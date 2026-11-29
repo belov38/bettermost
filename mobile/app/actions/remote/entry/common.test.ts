@@ -12,7 +12,7 @@ import {fetchMyTeams, handleKickFromTeam} from '@actions/remote/team';
 import {fetchMe} from '@actions/remote/user';
 import {Events, Screens, ServerErrors} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
-import {PUSH_PROXY_STATUS_VERIFIED} from '@constants/push_proxy';
+import {PUSH_PROXY_STATUS_NOT_AVAILABLE, PUSH_PROXY_STATUS_VERIFIED} from '@constants/push_proxy';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken} from '@queries/app/global';
@@ -75,6 +75,7 @@ describe('actions/remote/entry/common', () => {
         fetch: jest.fn().mockReturnValue(['true']),
     };
     const mockCollection = {
+        find: jest.fn(),
         query: jest.fn().mockReturnValue(mockQuery),
     };
     const mockDatabase = {
@@ -272,12 +273,14 @@ describe('actions/remote/entry/common', () => {
     });
 
     describe('verifyPushProxy', () => {
-        it('should verify push proxy status successfully', async () => {
+        it('skips the device ping for a previously verified server', async () => {
             jest.mocked(getDeviceToken).mockResolvedValueOnce('deviceToken');
+            mockCollection.find.mockResolvedValueOnce({value: PUSH_PROXY_STATUS_VERIFIED});
 
             await verifyPushProxy(serverUrl);
 
-            expect(mockClient.ping).toHaveBeenCalled();
+            expect(mockClient.ping).not.toHaveBeenCalled();
+            expect(mockOperator.handleSystem).not.toHaveBeenCalled();
         });
 
         it('should handle error gracefully', async () => {
@@ -289,16 +292,18 @@ describe('actions/remote/entry/common', () => {
             expect(mockOperator.handleSystem).not.toHaveBeenCalled();
         });
 
-        it('should handle verified push proxy response', async () => {
+        it.each(['true', true])('recovers a previously unavailable server when it accepts the current device (%p)', async (reply) => {
             jest.mocked(getDeviceToken).mockResolvedValueOnce('deviceToken');
+            mockCollection.find.mockResolvedValueOnce({value: PUSH_PROXY_STATUS_NOT_AVAILABLE});
             mockClient.ping.mockResolvedValueOnce({
                 data: {
-                    CanReceiveNotifications: true,
+                    CanReceiveNotifications: reply,
                 },
             });
 
             await verifyPushProxy(serverUrl);
 
+            expect(mockClient.ping).toHaveBeenCalledWith('deviceToken', undefined, undefined);
             expect(mockOperator.handleSystem).toHaveBeenCalledWith({
                 systems: [{
                     id: SYSTEM_IDENTIFIERS.PUSH_VERIFICATION_STATUS,
@@ -316,11 +321,11 @@ describe('actions/remote/entry/common', () => {
             expect(mockClient.ping).not.toHaveBeenCalled();
         });
 
-        it('should handle push proxy not available response', async () => {
+        it.each(['false', false])('stores an unavailable push status when the server rejects the device (%p)', async (reply) => {
             jest.mocked(getDeviceToken).mockResolvedValueOnce('deviceToken');
             mockClient.ping.mockResolvedValueOnce({
                 data: {
-                    CanReceiveNotifications: 'false',
+                    CanReceiveNotifications: reply,
                 },
             });
 
@@ -335,11 +340,11 @@ describe('actions/remote/entry/common', () => {
             });
         });
 
-        it('should handle push proxy unknown response', async () => {
+        it.each(['unknown', undefined])('does not mark an inconclusive push reply (%s) as verified', async (reply) => {
             jest.mocked(getDeviceToken).mockResolvedValueOnce('deviceToken');
             mockClient.ping.mockResolvedValueOnce({
                 data: {
-                    CanReceiveNotifications: 'unknown',
+                    CanReceiveNotifications: reply,
                 },
             });
 
