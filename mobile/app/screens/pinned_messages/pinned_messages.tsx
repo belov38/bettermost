@@ -1,0 +1,166 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import React, {useCallback, useMemo, useState} from 'react';
+import {FlatList, type ListRenderItemInfo, StyleSheet, View} from 'react-native';
+import {type Edge, SafeAreaView} from 'react-native-safe-area-context';
+
+import {fetchPinnedPosts} from '@actions/remote/post';
+import Loading from '@components/loading';
+import DateSeparator from '@components/post_list/date_separator';
+import Post from '@components/post_list/post';
+import {Screens} from '@constants';
+import {PostConfigProvider} from '@context/post_config';
+import {useServerUrl} from '@context/server';
+import {useTheme} from '@context/theme';
+import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
+import useDidMount from '@hooks/did_mount';
+import {navigateBack} from '@screens/navigation';
+import {getDateForDateLine, selectOrderedPosts} from '@utils/post_list';
+import {emitPostsInViewport} from '@utils/post_list/viewport';
+
+import EmptyState from './empty';
+
+import type {PostListItem, PostListOtherItem, ViewableItemsChanged} from '@typings/components/post_list';
+import type PostModel from '@typings/database/models/servers/post';
+import type UserModel from '@typings/database/models/servers/user';
+
+type Props = {
+    appsEnabled: boolean;
+    channelId: string;
+    currentUser: UserModel;
+    currentTimezone: string | null;
+    customEmojiNames: string[];
+    isCRTEnabled: boolean;
+    posts: PostModel[];
+    isChannelAutotranslated: boolean;
+}
+
+const edges: Edge[] = ['bottom', 'left', 'right'];
+
+const styles = StyleSheet.create({
+    flex: {
+        flex: 1,
+    },
+    empty: {
+        alignItems: 'center',
+        flex: 1,
+        justifyContent: 'center',
+    },
+    list: {
+        paddingVertical: 8,
+    },
+});
+
+function SavedMessages({
+    appsEnabled,
+    channelId,
+    currentUser,
+    currentTimezone,
+    customEmojiNames,
+    isCRTEnabled,
+    posts,
+    isChannelAutotranslated,
+}: Props) {
+    const [loading, setLoading] = useState(!posts.length);
+    const [refreshing, setRefreshing] = useState(false);
+    const theme = useTheme();
+    const serverUrl = useServerUrl();
+
+    const data = useMemo(() => selectOrderedPosts(posts, 0, false, '', '', false, currentTimezone, false), [currentTimezone, posts]);
+
+    useDidMount(() => {
+        fetchPinnedPosts(serverUrl, channelId).finally(() => {
+            setLoading(false);
+        });
+    });
+
+    useAndroidHardwareBackHandler(Screens.PINNED_MESSAGES, navigateBack);
+
+    const onViewableItemsChanged = useCallback(({viewableItems}: ViewableItemsChanged) => {
+        if (!viewableItems.length) {
+            return;
+        }
+
+        emitPostsInViewport(Screens.PINNED_MESSAGES, viewableItems);
+    }, []);
+
+    const handleRefresh = useCallback(async () => {
+        setRefreshing(true);
+        await fetchPinnedPosts(serverUrl, channelId);
+        setRefreshing(false);
+    }, [serverUrl, channelId]);
+
+    const emptyList = useMemo(() => (
+        <View style={styles.empty}>
+            {loading ? (
+                <Loading
+                    color={theme.buttonBg}
+                    size='large'
+                />
+            ) : (
+                <EmptyState/>
+            )}
+        </View>
+    ), [loading, theme.buttonBg]);
+
+    const renderItem = useCallback(({item}: ListRenderItemInfo<PostListItem | PostListOtherItem>) => {
+        switch (item.type) {
+            case 'date':
+                return (
+                    <DateSeparator
+                        key={item.value}
+                        date={getDateForDateLine(item.value)}
+                        timezone={currentTimezone}
+                    />
+                );
+            case 'post':
+                return (
+                    <Post
+                        appsEnabled={appsEnabled}
+                        customEmojiNames={customEmojiNames}
+                        currentUser={currentUser}
+                        highlightPinnedOrSaved={false}
+                        isCRTEnabled={isCRTEnabled}
+                        location={Screens.PINNED_MESSAGES}
+                        key={item.value.currentPost.id}
+                        nextPost={undefined}
+                        post={item.value.currentPost}
+                        previousPost={undefined}
+                        showAddReaction={false}
+                        shouldRenderReplyButton={false}
+                        skipSavedHeader={true}
+                        skipPinnedHeader={true}
+                        testID='pinned_messages.post_list.post'
+                        isChannelAutotranslated={isChannelAutotranslated}
+                    />
+                );
+            default:
+                return null;
+        }
+    }, [appsEnabled, currentTimezone, currentUser, customEmojiNames, isCRTEnabled, isChannelAutotranslated]);
+
+    return (
+        <SafeAreaView
+            edges={edges}
+            style={styles.flex}
+            testID='pinned_messages.screen'
+        >
+            <PostConfigProvider>
+                <FlatList
+                    contentContainerStyle={data.length ? styles.list : [styles.empty]}
+                    ListEmptyComponent={emptyList}
+                    data={data}
+                    onRefresh={handleRefresh}
+                    refreshing={refreshing}
+                    renderItem={renderItem}
+                    scrollToOverflowEnabled={true}
+                    onViewableItemsChanged={onViewableItemsChanged}
+                    testID='pinned_messages.post_list.flat_list'
+                />
+            </PostConfigProvider>
+        </SafeAreaView>
+    );
+}
+
+export default SavedMessages;

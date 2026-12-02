@@ -1,0 +1,46 @@
+name: prepare-android-build
+description: Action to prepare environment for android build
+
+inputs:
+  sign:
+    description: Flag to enable android package signing
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: ci/prepare-mobile-build
+      uses: ./.github/actions/prepare-mobile-build
+
+    - name: ci/setup-java
+      uses: actions/setup-java@ad2b38190b15e4d6bdf0c97fb4fca8412226d287 # v5.3.0
+      with:
+        distribution: temurin
+        java-version: "17"
+
+    - name: ci/jetify-android-libraries
+      shell: bash
+      run: |
+        echo "::group::jetify-android-libraries"
+        ./node_modules/.bin/jetify
+        echo "::endgroup::"
+
+    - name: ci/checkout-private-repo
+      if: ${{ inputs.sign == 'true' }}
+      uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      with:
+        repository: mattermost/mattermost-mobile-private
+        token: ${{ env.MATTERMOST_BUILD_GH_TOKEN }}
+        path: ${{ github.workspace }}/mattermost-mobile-private
+
+    - name: ci/append-keystore-to-android-build-for-signing
+      if: ${{ inputs.sign == 'true' }}
+      shell: bash
+      run: |
+        echo "::group::append-keystore-to-android-build-for-signing"
+        cp ${{ github.workspace }}/mattermost-mobile-private/android/${STORE_FILE} android/app/${STORE_FILE}
+        echo "" | tee -a android/gradle.properties > /dev/null
+        echo MATTERMOST_RELEASE_STORE_FILE=${STORE_FILE} | tee -a android/gradle.properties > /dev/null
+        echo ${STORE_ALIAS} | tee -a android/gradle.properties > /dev/null
+        echo ${STORE_PASSWORD} | tee -a android/gradle.properties > /dev/null
+        echo "::endgroup::"

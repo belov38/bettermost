@@ -1,0 +1,104 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import React from 'react';
+import {useIntl} from 'react-intl';
+import {Platform, ScrollView, View} from 'react-native';
+import {SafeAreaView, type Edge} from 'react-native-safe-area-context';
+
+import ErrorBoundary from '@components/markdown/error_boundary';
+import MathView from '@components/math_view';
+import {Screens} from '@constants';
+import {useTheme} from '@context/theme';
+import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
+import {navigateBack} from '@screens/navigation';
+import {splitLatexCodeInLines} from '@utils/markdown/latex';
+import {makeStyleSheetFromTheme} from '@utils/theme';
+import {typography} from '@utils/typography';
+
+export type LatexScreenProps = {
+    content: string;
+}
+
+const edges: Edge[] = ['left', 'right'];
+
+const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
+    const codeVerticalPadding = Platform.select({
+        ios: 4,
+        android: 0,
+    });
+
+    return {
+        scrollContainer: {
+            flex: 1,
+        },
+        container: {
+            minHeight: '100%',
+        },
+        scrollCode: {
+            minHeight: '100%',
+            flexDirection: 'column',
+            paddingLeft: 10,
+            paddingVertical: 10,
+        },
+        code: {
+            flexDirection: 'row',
+            justifyContent: 'flex-start',
+            marginHorizontal: 5,
+            paddingVertical: codeVerticalPadding,
+        },
+        errorText: {
+            ...typography('Body', 100),
+            marginHorizontal: 5,
+            color: theme.errorTextColor,
+        },
+    };
+});
+
+const Latex = ({content}: LatexScreenProps) => {
+    const intl = useIntl();
+    const theme = useTheme();
+    const style = getStyleSheet(theme);
+    const lines = splitLatexCodeInLines(content);
+
+    useAndroidHardwareBackHandler(Screens.LATEX, navigateBack);
+
+    return (
+        <SafeAreaView
+            edges={edges}
+            style={style.scrollContainer}
+        >
+            <ScrollView
+                style={style.scrollContainer}
+                contentContainerStyle={style.container}
+            >
+                <ScrollView
+                    style={style.scrollContainer}
+                    contentContainerStyle={style.scrollCode}
+                    horizontal={true}
+                >
+                    <ErrorBoundary
+                        error={intl.formatMessage({id: 'markdown.latex.error', defaultMessage: 'Latex render error'})}
+                        theme={theme}
+                    >
+                        <>
+                            {lines.map((latexCode) => (
+                                <View
+                                    style={style.code}
+                                    key={latexCode}
+                                >
+                                    <MathView
+                                        latexCode={latexCode}
+                                        errorStyle={style.errorText}
+                                    />
+                                </View>
+                            ))}
+                        </>
+                    </ErrorBoundary>
+                </ScrollView>
+            </ScrollView>
+        </SafeAreaView>
+    );
+};
+
+export default Latex;
