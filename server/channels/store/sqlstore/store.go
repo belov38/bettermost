@@ -49,7 +49,7 @@ const (
 	// After 10, it's major and minor only.
 	// 10.1 would be 100001.
 	// 9.6.3 would be 90603.
-	minimumRequiredPostgresVersion = 150000
+	minimumRequiredPostgresVersion = model.MinimumPostgresMajorVersion * 10000
 
 	migrationsDirectionUp   migrationDirection = "up"
 	migrationsDirectionDown migrationDirection = "down"
@@ -492,8 +492,8 @@ func (ss *SqlStore) GetReplica() *sqlxDBWrapper {
 	return ss.GetMaster()
 }
 
-func (ss *SqlStore) analyticsContext() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), time.Duration(*ss.settings.AnalyticsQueryTimeout)*time.Second)
+func (ss *SqlStore) analyticsContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, time.Duration(*ss.settings.AnalyticsQueryTimeout)*time.Second)
 }
 
 // noTimeoutContext returns a context that suppresses automatic timeout injection

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -143,13 +144,13 @@ func (rcs *Service) sendFrameToRemote(timeout time.Duration, rc *model.RemoteClu
 
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errInvalidRemoteURL, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(model.HeaderRemoteclusterId, rc.RemoteId)
 	req.Header.Set(model.HeaderRemoteclusterToken, rc.RemoteToken)
 
-	body, err = rcs.sendRemoteRequest(req.WithContext(ctx))
+	body, err = rcs.sendRemoteRequest(rcs.httpClient, req.WithContext(ctx))
 	if metrics := rcs.server.GetMetrics(); metrics != nil {
 		if err != nil {
 			var timeoutErr interface{ Timeout() bool }

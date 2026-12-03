@@ -4,6 +4,7 @@
 package healthcheck
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
@@ -18,6 +19,7 @@ var (
 	ReasonPluginsUnavailable     = TranslationId("health.reason.plugins_unavailable")
 	ReasonLicenseUnavailable     = TranslationId("health.reason.license_unavailable")
 	ReasonDiagnosticsUnavailable = TranslationId("health.reason.diagnostics_unavailable")
+	ReasonDiagnosticsFailed      = TranslationId("health.reason.diagnostics_failed")
 	ReasonCollectedAtUnknown     = TranslationId("health.reason.collected_at_unknown")
 )
 
@@ -88,12 +90,7 @@ func (e *Engine) EvaluateRule(s *Snapshot, code string) ([]Evaluation, error) {
 }
 
 func (e *Engine) evaluateRule(s *Snapshot, rule Rule, evaluatedAt time.Time) []Evaluation {
-	deployment := Deployment{}
-	if s != nil {
-		deployment = s.Deployment
-	}
-
-	if !rule.AppliesTo(deployment) {
+	if !rule.AppliesTo(s.IsCloud()) {
 		return nil
 	}
 
@@ -150,9 +147,7 @@ func stampScope(results []Result, hostname string) []Result {
 
 func stampSubject(results []Result, ruleSubject string) []Result {
 	for i := range results {
-		if results[i].Subject == "" {
-			results[i].Subject = ruleSubject
-		}
+		results[i].Subject = cmp.Or(results[i].Subject, ruleSubject)
 	}
 
 	return results

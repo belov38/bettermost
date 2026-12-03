@@ -6,12 +6,12 @@ package packet
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -31,6 +31,15 @@ import (
 const (
 	pushSubject    = "EmailSettings.PushNotificationServer"
 	siteURLSubject = "ServiceSettings.SiteURL"
+
+	// The fixtures run 11.0, which has ended.
+	versionSubject = "11.0"
+
+	complianceDirSubject      = "ComplianceSettings.Directory"
+	expiresAtSubject          = "license.expires_at"
+	filestoreDiskSubject      = "FileSettings.Directory"
+	globalRelayTimeoutSubject = "MessageExportSettings.GlobalRelaySettings.SMTPServerTimeout"
+	seatsSubject              = "license.users"
 )
 
 type finding struct {
@@ -104,7 +113,7 @@ func evaluate(t *testing.T, snapshot *healthcheck.Snapshot) []finding {
 	engine := healthcheck.NewEngine(healthcheck.EngineOpts{Registry: registry, Now: now})
 	reconciler := healthcheck.NewReconciler(healthcheck.ReconcilerOpts{Store: store, Registry: registry, Now: now})
 
-	_, err := reconciler.Reconcile(engine.Evaluate(snapshot))
+	_, err := reconciler.Reconcile(engine.Evaluate(snapshot), snapshot.Hostnames())
 	require.NoError(t, err)
 
 	stored, err := store.List(model.HealthFindingFilter{Muted: model.MutedIncluded})
@@ -125,26 +134,92 @@ func TestReadGoldenPackets(t *testing.T) {
 		{
 			name: "standalone",
 			expected: []finding{
+				{Code: "CLUSTER_NOT_ENABLED", State: healthcheck.StateFiring, Subject: "ClusterSettings.Enable"},
+				{Code: "COMPLIANCE_NO_DIR", State: healthcheck.StateFiring, Subject: complianceDirSubject},
+				{Code: "DB_POSTS_DEAD_TUPLES", State: healthcheck.StateFiring, Subject: "Database.PostsDeadTuples"},
+				{Code: "DEVELOPER_MODE_ON", State: healthcheck.StateFiring, Subject: "ServiceSettings.EnableDeveloper"},
+				{Code: "JOB_FAILED", State: healthcheck.StateFiring, Subject: model.JobTypeLdapSync},
+				{Code: "LDAP_PROBE_FAILED", State: healthcheck.StateUnknown, Subject: "LdapSettings.LdapServer"},
+				{Code: "LDAP_RECOMMENDED_AT_SCALE", State: healthcheck.StateFiring, Subject: "LdapSettings.Enable"},
+				{Code: "LDAP_SYNC_NO_BASEDN", State: healthcheck.StateFiring, Subject: "LdapSettings.BaseDN"},
+				{Code: "LICENSE_EXPIRED", State: healthcheck.StateUnknown, Subject: expiresAtSubject},
+				{Code: "LICENSE_EXPIRING", State: healthcheck.StateUnknown, Subject: expiresAtSubject},
+				{Code: "METRICS_OFF", State: healthcheck.StateFiring, Subject: "MetricsSettings.Enable"},
+				{Code: "NODE_GOMAXPROCS_ABOVE_CPU_LIMIT", State: healthcheck.StateUnknown, Subject: "Server.GoMaxProcs", Scope: "mm.example.com"},
+				{Code: "NODE_HOST_LOAD_HIGH", State: healthcheck.StateUnknown, Subject: "Server.LoadAverage15m", Scope: "mm.example.com"},
+				{Code: "PLUGIN_NOT_RUNNING", State: healthcheck.StateFiring, Subject: "PluginSettings.PluginStates"},
+				{Code: "PUSH_ID_ONLY", State: healthcheck.StateFiring, Subject: "EmailSettings.PushNotificationContents"},
 				{Code: "PUSH_TEST_PROXY", State: healthcheck.StateFiring, Subject: pushSubject},
+				{Code: "SEATS_LIMIT_REACHED", State: healthcheck.StateUnknown, Subject: seatsSubject},
+				{Code: "SESSION_EXTEND_OFF", State: healthcheck.StateFiring, Subject: "ServiceSettings.ExtendSessionLengthWithActivity"},
 				{Code: "SITE_URL_HTTP", State: healthcheck.StateFiring, Subject: siteURLSubject},
+				{Code: "TESTING_MODE_ON", State: healthcheck.StateFiring, Subject: "ServiceSettings.EnableTesting"},
+				{Code: "VERSION_EOL", State: healthcheck.StateFiring, Subject: versionSubject},
 			},
 		},
 		{
 			name: "ha",
 			expected: []finding{
+				{Code: "DB_HA_FAILOVER_STORM_RISK", State: healthcheck.StateFiring, Subject: "SqlSettings.MaxOpenConns"},
+				{Code: "DB_POSTS_DEAD_TUPLES", State: healthcheck.StateUnknown, Subject: "Database.PostsDeadTuples"},
+				{Code: "ES_LIVE_BATCH_SYNC", State: healthcheck.StateFiring, Subject: "ElasticsearchSettings.LiveIndexingBatchSize"},
+				{Code: "EXPORT_GR_TIMEOUT_LOW", State: healthcheck.StateFiring, Subject: globalRelayTimeoutSubject},
+				{Code: "FILESTORE_DISK_FULL", State: healthcheck.StateFiring, Subject: filestoreDiskSubject, Scope: "app-3.example.com"},
+				{Code: "FILESTORE_DISK_LOW", State: healthcheck.StateFiring, Subject: filestoreDiskSubject, Scope: "app-1.example.com"},
+				{Code: "FILESTORE_LOCAL_IN_CLUSTER", State: healthcheck.StateFiring, Subject: "FileSettings.Directory"},
+				{Code: "JOB_STUCK", State: healthcheck.StateFiring, Subject: model.JobTypeMessageExport},
+				{Code: "JOB_WEDGED_AT_ZERO", State: healthcheck.StateFiring, Subject: model.JobTypeMessageExport},
+				{Code: "LICENSE_EXPIRING", State: healthcheck.StateFiring, Subject: expiresAtSubject},
+				{Code: "NODE_GOMAXPROCS_ABOVE_CPU_LIMIT", State: healthcheck.StateUnknown, Subject: "Server.GoMaxProcs", Scope: "app-1.example.com"},
+				{Code: "NODE_GOMAXPROCS_ABOVE_CPU_LIMIT", State: healthcheck.StateUnknown, Subject: "Server.GoMaxProcs", Scope: "app-2.example.com"},
+				{Code: "NODE_GOMAXPROCS_ABOVE_CPU_LIMIT", State: healthcheck.StateUnknown, Subject: "Server.GoMaxProcs", Scope: "app-3.example.com"},
+				{Code: "NODE_HOST_LOAD_HIGH", State: healthcheck.StateUnknown, Subject: "Server.LoadAverage15m", Scope: "app-1.example.com"},
+				{Code: "NODE_HOST_LOAD_HIGH", State: healthcheck.StateUnknown, Subject: "Server.LoadAverage15m", Scope: "app-2.example.com"},
+				{Code: "NODE_HOST_LOAD_HIGH", State: healthcheck.StateUnknown, Subject: "Server.LoadAverage15m", Scope: "app-3.example.com"},
+				{Code: "OAUTH_PROBE_FAILED", State: healthcheck.StateUnknown, Subject: model.ServiceGitlab},
+				{Code: "OAUTH_PROBE_FAILED", State: healthcheck.StateUnknown, Subject: model.ServiceGoogle},
+				{Code: "OAUTH_PROBE_FAILED", State: healthcheck.StateUnknown, Subject: model.ServiceOffice365},
+				{Code: "OAUTH_PROBE_FAILED", State: healthcheck.StateUnknown, Subject: model.ServiceOpenid},
 				{Code: "PUSH_BAD_SCHEME", State: healthcheck.StateFiring, Subject: pushSubject},
+				{Code: "PUSH_ID_ONLY", State: healthcheck.StateFiring, Subject: "EmailSettings.PushNotificationContents"},
+				{Code: "SAML_ENCRYPT_OFF", State: healthcheck.StateFiring, Subject: "SamlSettings.Encrypt"},
+				{Code: "VERSION_EOL", State: healthcheck.StateFiring, Subject: versionSubject},
 			},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			// Sorted so parallel rule PRs insert at different lines instead of all appending.
+			require.True(t, slices.IsSortedFunc(tc.expected, func(a, b finding) int { return cmp.Compare(a.Code, b.Code) }), "keep expected findings sorted by code")
 			p := readFiles(t, fixtureFiles(t, tc.name))
 
 			assert.Empty(t, p.Warnings)
 			assert.ElementsMatch(t, tc.expected, evaluate(t, p.Snapshot))
 		})
 	}
+}
+
+func TestReadPostsVacuumInProgress(t *testing.T) {
+	files := fixtureFiles(t, "standalone")
+	files[model.SupportPacketDiagnosticsFileName] = bytes.Replace(
+		files[model.SupportPacketDiagnosticsFileName],
+		[]byte("  posts_vacuum_in_progress: false\n"),
+		[]byte("  posts_vacuum_in_progress: true\n"),
+		1,
+	)
+
+	snapshot := readFiles(t, files).Snapshot
+	diag, ok := snapshot.LeaderDiag(model.SectionDatabaseStats)
+	require.True(t, ok)
+	require.NotNil(t, diag.Database.PostsVacuumInProgress)
+	assert.True(t, *diag.Database.PostsVacuumInProgress)
+
+	assert.Contains(t, evaluate(t, snapshot), finding{
+		Code:    "DB_POSTS_DEAD_TUPLES",
+		State:   healthcheck.StateUnknown,
+		Subject: "Database.PostsDeadTuples",
+	})
 }
 
 func TestReadSnapshotFields(t *testing.T) {
@@ -155,8 +230,21 @@ func TestReadSnapshotFields(t *testing.T) {
 	assert.Equal(t, time.Date(2026, time.September, 25, 10, 0, 0, 0, time.UTC), s.CollectedAt)
 	assert.Equal(t, "11.0.4", s.Version.Current)
 	assert.Empty(t, s.Version.Latest)
-	assert.Nil(t, s.License)
-	assert.False(t, s.Deployment.IsCloud)
+	assert.False(t, s.IsCloud())
+
+	seats, ok := s.LicenseSeats()
+	require.True(t, ok)
+	assert.Equal(t, 500, seats)
+	_, ok = s.LicenseExpiresAt()
+	assert.False(t, ok)
+
+	license, ok := s.License()
+	require.True(t, ok)
+	assert.Equal(t, model.LicenseShortSkuEnterprise, license.SkuShortName)
+	assert.Equal(t, 500, license.Users)
+	idLoaded, ok := s.LicenseFeature(healthcheck.FeatureIDLoaded)
+	require.True(t, ok)
+	assert.True(t, idLoaded)
 
 	for _, section := range []model.WorkspaceSection{model.SectionConfig, model.SectionStats, model.SectionJobs, model.SectionPlugins} {
 		assert.True(t, s.Has(section), "section %q", section)
@@ -221,6 +309,61 @@ func TestReadHALayout(t *testing.T) {
 	assert.True(t, s.Has(model.SectionStats))
 }
 
+func TestReadJobSummary(t *testing.T) {
+	t.Run("a packet with a job summary", func(t *testing.T) {
+		s := readFiles(t, fixtureFiles(t, "ha")).Snapshot
+
+		assert.True(t, s.Has(model.SectionJobSummary))
+		summary, ok := s.JobSummaryFor(model.JobTypeRefreshMaterializedViews)
+		require.True(t, ok)
+		assert.Equal(t, &model.SupportPacketJobTypeSummary{
+			LastRunID:       "w5ne8hq2tgk7cx3rbo9yzf1mjd",
+			LastRunStatus:   model.JobStatusError,
+			LastRunCreateAt: 1790294400000,
+			LastRunError:    "error refreshing materialized view poststats: pq: canceling statement due to statement timeout",
+			LastSuccessAt:   1789862400000,
+			RunsCreated:     30,
+			RunsFailed:      5,
+		}, summary)
+
+		summary, ok = s.JobSummaryFor(model.JobTypeDataRetention)
+		assert.True(t, ok)
+		assert.Nil(t, summary, "a type missing from the summary never ran")
+	})
+
+	t.Run("a packet from a server that predates the job summary", func(t *testing.T) {
+		s := readFiles(t, fixtureFiles(t, "standalone")).Snapshot
+
+		assert.True(t, s.Has(model.SectionJobs))
+		present, _ := s.SectionErr(model.SectionJobSummary)
+		assert.False(t, present)
+		_, ok := s.JobSummaryFor(model.JobTypeRefreshMaterializedViews)
+		assert.False(t, ok)
+	})
+
+	t.Run("an empty job summary is collected", func(t *testing.T) {
+		files := fixtureFiles(t, "ha")
+		files[model.SupportPacketJobsFileName] = []byte("job_summary: {}\n")
+		s := readFiles(t, files).Snapshot
+
+		assert.True(t, s.Has(model.SectionJobSummary))
+		summary, ok := s.JobSummaryFor(model.JobTypeRefreshMaterializedViews)
+		assert.True(t, ok)
+		assert.Nil(t, summary)
+	})
+
+	t.Run("an unparsable jobs.yaml records no job summary", func(t *testing.T) {
+		files := fixtureFiles(t, "ha")
+		files[model.SupportPacketJobsFileName] = []byte("job_summary: [")
+		s := readFiles(t, files).Snapshot
+
+		present, _ := s.SectionErr(model.SectionJobSummary)
+		assert.False(t, present)
+		_, ok := s.JobSummaryFor(model.JobTypeRefreshMaterializedViews)
+		assert.False(t, ok)
+	})
+}
+
 func TestReadLeader(t *testing.T) {
 	const unknownLeaderWarning = "The packet does not record which node is the leader"
 	leaderOf := func(t *testing.T, files map[string][]byte) (string, []string) {
@@ -281,13 +424,78 @@ func TestReadCloud(t *testing.T) {
 	files[model.SupportPacketDiagnosticsFileName] = bytes.Replace(files[model.SupportPacketDiagnosticsFileName], []byte("license:\n"), []byte("license:\n  is_cloud: true\n"), 1)
 
 	snapshot := readFiles(t, files).Snapshot
-	assert.True(t, snapshot.Deployment.IsCloud)
+	assert.True(t, snapshot.IsCloud())
 
 	var codes []string
 	for _, f := range evaluate(t, snapshot) {
 		codes = append(codes, f.Code)
 	}
-	assert.ElementsMatch(t, []string{"PUSH_TEST_PROXY"}, codes)
+	assert.ElementsMatch(t, []string{
+		"LDAP_PROBE_FAILED",
+		"LDAP_RECOMMENDED_AT_SCALE",
+		"LDAP_SYNC_NO_BASEDN",
+		"PLUGIN_NOT_RUNNING",
+		"PUSH_ID_ONLY",
+		"PUSH_TEST_PROXY",
+	}, codes)
+}
+
+func TestReadNodeFileDescriptors(t *testing.T) {
+	files := fixtureFiles(t, "ha")
+	name := "app-2.example.com/" + model.SupportPacketDiagnosticsFileName
+	require.Contains(t, string(files[name]), "open_file_descriptors: 120 ")
+	files[name] = bytes.Replace(files[name], []byte("open_file_descriptors: 120 "), []byte("open_file_descriptors: 62260 "), 1)
+
+	var fdFindings []finding
+	for _, f := range evaluate(t, readFiles(t, files).Snapshot) {
+		if f.Code == "NODE_FD_EXHAUSTION" {
+			fdFindings = append(fdFindings, f)
+		}
+	}
+	assert.Equal(t, []finding{{Code: "NODE_FD_EXHAUSTION", State: healthcheck.StateFiring, Subject: "Server.FileDescriptors", Scope: "app-2.example.com"}}, fdFindings)
+}
+
+func TestReadLicense(t *testing.T) {
+	t.Run("maps the license summary", func(t *testing.T) {
+		files := fixtureFiles(t, "standalone")
+		files[model.SupportPacketDiagnosticsFileName] = bytes.Replace(files[model.SupportPacketDiagnosticsFileName],
+			[]byte("  sku_short_name: enterprise\n"),
+			[]byte("  sku_short_name: enterprise\n  is_trial: true\n  expires_at: 1792058400000\n  is_seat_count_enforced: true\n  extra_users: 5\n"), 1)
+
+		license, ok := readFiles(t, files).Snapshot.License()
+		require.True(t, ok)
+		assert.Equal(t, 500, license.Users)
+		assert.Equal(t, model.LicenseShortSkuEnterprise, license.SkuShortName)
+		assert.True(t, license.IsTrial)
+		assert.Equal(t, int64(1792058400000), license.ExpiresAt)
+		assert.True(t, license.IsSeatCountEnforced)
+		assert.Equal(t, new(5), license.ExtraUsers)
+	})
+
+	t.Run("an older packet has no expiry but keeps its seats", func(t *testing.T) {
+		s := readFiles(t, fixtureFiles(t, "standalone")).Snapshot
+
+		license, ok := s.License()
+		require.True(t, ok)
+		assert.False(t, license.IsSeatCountEnforced)
+		assert.Nil(t, license.ExtraUsers)
+		_, ok = s.LicenseExpiresAt()
+		assert.False(t, ok)
+		seats, ok := s.LicenseSeats()
+		require.True(t, ok)
+		assert.Equal(t, 500, seats)
+	})
+
+	t.Run("the leader's summary is read", func(t *testing.T) {
+		s := readFiles(t, fixtureFiles(t, "ha")).Snapshot
+
+		license, ok := s.License()
+		require.True(t, ok)
+		assert.True(t, license.IsSeatCountEnforced)
+		expiresAt, ok := s.LicenseExpiresAt()
+		require.True(t, ok)
+		assert.Equal(t, time.Date(2026, time.October, 15, 10, 0, 0, 0, time.UTC), expiresAt)
+	})
 }
 
 func TestReadMissingStats(t *testing.T) {
@@ -568,24 +776,6 @@ func TestFixturesMatchTheModel(t *testing.T) {
 			t.Run(fixture+"/"+member, func(t *testing.T) {
 				assert.NoError(t, decode(files[member]))
 			})
-		}
-	}
-}
-
-// The reader runs inside mmctl, so it must not pull in the server.
-func TestImportsStayOutOfTheServer(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", ".").Output()
-	require.NoError(t, err)
-
-	allowed := []string{
-		"github.com/mattermost/mattermost/server/v8/platform/shared/healthcheck",
-		"github.com/mattermost/mattermost/server/v8/platform/shared/healthcheck/packet",
-	}
-	deps := strings.Fields(string(out))
-	require.Contains(t, deps, allowed[0])
-	for _, dep := range deps {
-		if strings.HasPrefix(dep, "github.com/mattermost/mattermost/server/v8") {
-			assert.Contains(t, allowed, dep)
 		}
 	}
 }

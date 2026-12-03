@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto"
 	"crypto/dsa" //nolint:staticcheck // DSA keys are generated only to verify they are rejected
+	"crypto/fips140"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func TestPluginPublicKeys(t *testing.T) {
 	mockStore.On("GetDBSchemaVersion").Return(1, nil)
 
 	path, _ := fileutils.FindDir("tests")
-	publicKeyFilename := "test-public-key.plugin.gpg"
+	publicKeyFilename := "development-public-key.gpg"
 	publicKey, err := os.ReadFile(filepath.Join(path, publicKeyFilename))
 	require.NoError(t, err)
 	fileReader, err := os.Open(filepath.Join(path, publicKeyFilename))
@@ -301,6 +302,10 @@ func TestVerifyBinarySignatureRejectsWeakKeys(t *testing.T) {
 	})
 
 	t.Run("DSA is rejected", func(t *testing.T) {
+		if fips140.Enabled() {
+			t.Skip("skipping under FIPS: crypto/dsa refuses to generate keys in FIPS 140 mode")
+		}
+
 		var dsaKey dsa.PrivateKey
 		require.NoError(t, dsa.GenerateParameters(&dsaKey.Parameters, rand.Reader, dsa.L2048N256))
 		require.NoError(t, dsa.GenerateKey(&dsaKey, rand.Reader))
