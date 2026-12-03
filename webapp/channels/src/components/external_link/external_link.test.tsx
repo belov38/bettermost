@@ -30,7 +30,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://mattermost.com'
+                href='https://bettermost.app'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -42,7 +42,7 @@ describe('components/external_link', () => {
         expect(linkElement).toBeInTheDocument();
         expect(linkElement).toHaveAttribute('target', '_blank');
         expect(linkElement).toHaveAttribute('rel', 'noopener noreferrer');
-        expect(linkElement).toHaveAttribute('href', expect.stringContaining('https://mattermost.com'));
+        expect(linkElement).toHaveAttribute('href', expect.stringContaining('https://bettermost.app'));
     });
 
     it('should attach parameters', () => {
@@ -61,7 +61,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://mattermost.com'
+                href='https://bettermost.app'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -72,7 +72,7 @@ describe('components/external_link', () => {
 
         expect(linkElement).toHaveAttribute(
             'href',
-            expect.stringMatching('utm_source=mattermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid='),
+            expect.stringMatching('utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid='),
         );
     });
 
@@ -97,7 +97,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://mattermost.com'
+                href='https://bettermost.app'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -126,7 +126,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://mattermost.com?test=true'
+                href='https://bettermost.app?test=true'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -135,11 +135,11 @@ describe('components/external_link', () => {
 
         expect(screen.queryByText('Click Me')).toHaveAttribute(
             'href',
-            'https://mattermost.com/?utm_source=mattermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=&test=true',
+            'https://bettermost.app/?utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=&test=true',
         );
     });
 
-    it("should not attach parameters if href isn't *.mattermost.com enabled", () => {
+    it("should not attach parameters if href isn't *.bettermost.app enabled", () => {
         const state = {
             ...initialState,
             entities: {
@@ -164,7 +164,7 @@ describe('components/external_link', () => {
 
         expect(screen.queryByText('Click Me')).not.toHaveAttribute(
             'href',
-            'utm_source=mattermost&utm_medium=in-product&utm_content=&uid=currentUserId&sid=',
+            'utm_source=bettermost&utm_medium=in-product&utm_content=&uid=currentUserId&sid=',
         );
     });
 
@@ -219,7 +219,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://mattermost.com#desktop'
+                href='https://bettermost.app#desktop'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -228,7 +228,7 @@ describe('components/external_link', () => {
 
         expect(screen.queryByText('Click Me')).toHaveAttribute(
             'href',
-            'https://mattermost.com/?utm_source=mattermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=#desktop',
+            'https://bettermost.app/?utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=#desktop',
         );
     });
 });

@@ -102,7 +102,7 @@ describe('patchCategory', () => {
             delay(50).
             reply(200, {...category1, display_name: 'Category A'});
 
-        store.dispatch(Actions.patchCategory(category1.id, {
+        const request = store.dispatch(Actions.patchCategory(category1.id, {
             sorting: CategorySorting.Alphabetical,
         }));
 
@@ -110,7 +110,7 @@ describe('patchCategory', () => {
             sorting: CategorySorting.Alphabetical,
         });
 
-        await TestHelper.wait(100);
+        await request;
 
         expect(mock.isDone()).toBe(true);
         expect(getCategory(store.getState(), category1.id)).toMatchObject({
@@ -126,7 +126,7 @@ describe('patchCategory', () => {
             delay(50).
             reply(500, {message: 'test error'});
 
-        store.dispatch(Actions.patchCategory(category1.id, {
+        const request = store.dispatch(Actions.patchCategory(category1.id, {
             sorting: CategorySorting.Alphabetical,
         }));
 
@@ -134,7 +134,7 @@ describe('patchCategory', () => {
             sorting: CategorySorting.Alphabetical,
         });
 
-        await TestHelper.wait(100);
+        await request;
 
         expect(mock.isDone()).toBe(true);
         expect(getCategory(store.getState(), category1.id)).toMatchObject({
