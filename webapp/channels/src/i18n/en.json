@@ -7899,14 +7899,6 @@
     "defaultMessage": "Enable Amazon S3 Debugging:",
     "description": "Setting label (toggle) on the File Storage admin page enabling verbose S3 logging; ends with a colon."
   },
-  "admin.image.archiveRecursionDescription": {
-    "defaultMessage": "When enabled, content of documents within ZIP files will be returned in search results. This may have an impact on server performance for large files.",
-    "description": "Admin console help text under the toggle for searching document content inside ZIP archives on the File Storage page."
-  },
-  "admin.image.archiveRecursionTitle": {
-    "defaultMessage": "Enable searching content of documents within ZIP files:",
-    "description": "Setting label (toggle) on the File Storage admin page; controls whether documents inside ZIP files are indexed for search. Ends with a colon."
-  },
   "admin.image.azureAccessKeyDescription": {
     "defaultMessage": "The shared key for your Azure Storage account.",
     "description": "Admin console help text under the Azure Storage Account Key field on the File Storage page."
@@ -14656,11 +14648,11 @@
     "description": "Admin console label for a true/false setting enabling automatic certificates from Let's Encrypt (a certificate authority brand name); ends with a colon before the radio buttons."
   },
   "admin.service.useLetsEncryptDescription": {
-    "defaultMessage": "Enable the automatic retrieval of certificates from Let's Encrypt. The certificate will be retrieved when a client attempts to connect from a new domain. This will work with multiple domains.",
+    "defaultMessage": "Enable the automatic retrieval of certificates from Let's Encrypt. A certificate will only be retrieved for the hostname of the Site URL.",
     "description": "Help text for the Use Let's Encrypt setting on the System Console Web Server page; Let's Encrypt is a certificate authority (keep name)."
   },
   "admin.service.useLetsEncryptDescription.disabled": {
-    "defaultMessage": "Enable the automatic retrieval of certificates from Let's Encrypt. The certificate will be retrieved when a client attempts to connect from a new domain. This will work with multiple domains.\n \nThis setting cannot be enabled unless the [Forward port 80 to 443](#ServiceSettings.Forward80To443) setting is set to true.",
+    "defaultMessage": "Enable the automatic retrieval of certificates from Let's Encrypt. A certificate will only be retrieved for the hostname of the Site URL.\n \nThis setting cannot be enabled unless the [Forward port 80 to 443](#ServiceSettings.Forward80To443) setting is set to true.",
     "description": "Help text variant for the Use Let's Encrypt setting shown when it cannot be enabled; contains a markdown link [Forward port 80 to 443](#...) — keep the link target unchanged."
   },
   "admin.service.userAccessTokensDescription": {

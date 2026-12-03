@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/i18n"
@@ -17,6 +18,35 @@ import (
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
+
+// neutralizeCSVField mitigates CSV formula injection (CWE-1236) by prefixing
+// fields that begin with spreadsheet formula triggers or control characters
+// (including after leading ASCII whitespace) with a single quote.
+func neutralizeCSVField(field string) string {
+	if field == "" {
+		return field
+	}
+	switch field[0] {
+	case '=', '+', '-', '@', '\t', '\r', '\n':
+		return "'" + field
+	}
+	trimmed := strings.TrimLeft(field, " \t\r\n")
+	if trimmed != "" {
+		switch trimmed[0] {
+		case '=', '+', '-', '@':
+			return "'" + field
+		}
+	}
+	return field
+}
+
+func neutralizeCSVRecord(record []string) []string {
+	sanitized := make([]string, len(record))
+	for i, field := range record {
+		sanitized[i] = neutralizeCSVField(field)
+	}
+	return sanitized
+}
 
 func (a *App) SaveReportChunk(format string, prefix string, count int, reportData []model.ReportableObject) *model.AppError {
 	switch format {
@@ -31,7 +61,7 @@ func (a *App) saveCSVChunk(prefix string, count int, reportData []model.Reportab
 	w := csv.NewWriter(&buf)
 
 	for _, report := range reportData {
-		err := w.Write(report.ToReport())
+		err := w.Write(neutralizeCSVRecord(report.ToReport()))
 		if err != nil {
 			return model.NewAppError("saveCSVChunk", "app.save_csv_chunk.write_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
@@ -58,7 +88,7 @@ func (a *App) compileCSVChunks(prefix string, numberOfChunks int, headers []stri
 
 	var compiledBuf bytes.Buffer
 	w := csv.NewWriter(&compiledBuf)
-	err := w.Write(headers)
+	err := w.Write(neutralizeCSVRecord(headers))
 	if err != nil {
 		return model.NewAppError("compileCSVChunks", "app.compile_csv_chunks.header_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
