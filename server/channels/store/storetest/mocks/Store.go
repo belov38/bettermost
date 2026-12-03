@@ -44,6 +44,26 @@ func (_m *Store) AccessControlPolicy() store.AccessControlPolicyStore {
 	return r0
 }
 
+// AgentHarness provides a mock function with no fields
+func (_m *Store) AgentHarness() store.AgentHarnessStore {
+	ret := _m.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for AgentHarness")
+	}
+
+	var r0 store.AgentHarnessStore
+	if rf, ok := ret.Get(0).(func() store.AgentHarnessStore); ok {
+		r0 = rf()
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(store.AgentHarnessStore)
+		}
+	}
+
+	return r0
+}
+
 // Attributes provides a mock function with no fields
 func (_m *Store) Attributes() store.AttributesStore {
 	ret := _m.Called()

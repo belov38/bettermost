@@ -109,6 +109,54 @@ type Store interface {
 	TemporaryPost() TemporaryPostStore
 	ChannelJoinRequest() ChannelJoinRequestStore
 	HealthFinding() HealthFindingStore
+	AgentHarness() AgentHarnessStore
+}
+
+type AgentHarnessStore interface {
+	// Environments
+	SaveEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error)
+	GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error)
+	GetEnvironmentByOwner(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error)
+	GetEnvironmentByTokenHash(rctx request.CTX, tokenHash string) (*model.AgentEnvironment, error)
+	UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error)
+	UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error
+	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
+	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
+	DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error
+
+	// ProviderInstances
+	UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error
+	ListProviderInstancesByEnv(rctx request.CTX, envID string) ([]*model.AgentProviderInstance, error)
+
+	// Threads
+	SaveThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error)
+	GetThread(rctx request.CTX, id string) (*model.AgentThread, error)
+	GetThreadByRootPostID(rctx request.CTX, rootPostID string) (*model.AgentThread, error)
+	ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error)
+	UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error)
+	SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error
+	DeleteThread(rctx request.CTX, id string, deleteAt int64) error
+
+	// Runs
+	SaveRun(rctx request.CTX, run *model.AgentRun) (*model.AgentRun, error)
+	GetRun(rctx request.CTX, id string) (*model.AgentRun, error)
+	GetRunByResponsePostID(rctx request.CTX, responsePostID string) (*model.AgentRun, error)
+	ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error)
+	UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error
+	CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error)
+	InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
+
+	// TurnItems
+	UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error)
+	ListTurnItemsByRun(rctx request.CTX, runID string) ([]*model.AgentTurnItem, error)
+
+	// RuntimeRequests
+	SaveRuntimeRequest(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.AgentRuntimeRequest, error)
+	GetRuntimeRequest(rctx request.CTX, id string) (*model.AgentRuntimeRequest, error)
+	ListPendingRequestsByThread(rctx request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error)
+	ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error)
+	ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error
+	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
 }
 
 type HealthFindingStore interface {

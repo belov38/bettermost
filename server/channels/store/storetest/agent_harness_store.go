@@ -1,0 +1,713 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package storetest
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
+)
+
+func TestAgentHarnessStore(t *testing.T, rctx request.CTX, ss store.Store) {
+	t.Run("Environments", func(t *testing.T) { testAgentHarnessEnvironments(t, rctx, ss) })
+	t.Run("ProviderInstances", func(t *testing.T) { testAgentHarnessProviderInstances(t, rctx, ss) })
+	t.Run("Threads", func(t *testing.T) { testAgentHarnessThreads(t, rctx, ss) })
+	t.Run("Runs", func(t *testing.T) { testAgentHarnessRuns(t, rctx, ss) })
+	t.Run("TurnItems", func(t *testing.T) { testAgentHarnessTurnItems(t, rctx, ss) })
+	t.Run("RuntimeRequests", func(t *testing.T) { testAgentHarnessRuntimeRequests(t, rctx, ss) })
+}
+
+func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	ownerID := model.NewId()
+	tokenHash := "sha256-" + model.NewId()
+
+	env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:        ownerID,
+		Name:               "alice-sandbox",
+		ProvisionerKind:    model.AgentProvisionerK8s,
+		Status:             model.AgentEnvStatusProvisioning,
+		K8sStatefulSetName: "runner-alice",
+		K8sSecretName:      "runner-secret-alice",
+		K8sPVCName:         "runner-workspace-alice",
+		AuthTokenHash:      tokenHash,
+		WorkspaceRoot:      "/workspace",
+		IdleSuspendMinutes: 30,
+		Metadata:           json.RawMessage(`{"runtime_class":"kata-fc"}`),
+	})
+	require.NoError(t, err)
+	require.True(t, model.IsValidId(env.Id))
+	assert.Equal(t, ownerID, env.OwnerUserId)
+
+	// Duplicate active owner returns ErrConflict
+	_, err = hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     ownerID,
+		ProvisionerKind: model.AgentProvisionerK8s,
+		Status:          model.AgentEnvStatusProvisioning,
+	})
+	var conflictErr *store.ErrConflict
+	require.ErrorAs(t, err, &conflictErr)
+
+	// Duplicate active token hash returns ErrConflict
+	_, err = hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerK8s,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   tokenHash,
+	})
+	require.ErrorAs(t, err, &conflictErr)
+
+	// Lookup by ID, owner, and token hash
+	gotByID, err := hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, env.Id, gotByID.Id)
+	assert.Equal(t, tokenHash, gotByID.AuthTokenHash)
+	assert.JSONEq(t, `{"runtime_class":"kata-fc"}`, string(gotByID.Metadata))
+
+	gotByOwner, err := hs.GetEnvironmentByOwner(rctx, ownerID)
+	require.NoError(t, err)
+	assert.Equal(t, env.Id, gotByOwner.Id)
+
+	gotByToken, err := hs.GetEnvironmentByTokenHash(rctx, tokenHash)
+	require.NoError(t, err)
+	assert.Equal(t, env.Id, gotByToken.Id)
+
+	// UpdateEnvironment
+	toUpdate := gotByID.Clone()
+	toUpdate.Name = "alice-sandbox-v2"
+	toUpdate.IdleSuspendMinutes = 15
+	toUpdate.Metadata = json.RawMessage(`{"runtime_class":"gvisor"}`)
+	updated, err := hs.UpdateEnvironment(rctx, toUpdate)
+	require.NoError(t, err)
+	assert.Equal(t, "alice-sandbox-v2", updated.Name)
+	assert.Equal(t, 15, updated.IdleSuspendMinutes)
+	assert.GreaterOrEqual(t, updated.UpdateAt, env.UpdateAt)
+
+	// UpdateEnvironmentStatus sets status, connectedNodeID, heartbeat
+	hb1 := model.GetMillis()
+	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-1", hb1))
+	reloaded, err := hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusReady, reloaded.Status)
+	assert.Equal(t, "node-1", reloaded.ConnectedNodeId)
+	assert.Equal(t, hb1, reloaded.LastHeartbeatAt)
+
+	// Status change with heartbeatAt == 0 preserves LastHeartbeatAt
+	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusDegraded, "", 0))
+	reloaded, err = hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusDegraded, reloaded.Status)
+	assert.Equal(t, "", reloaded.ConnectedNodeId)
+	assert.Equal(t, hb1, reloaded.LastHeartbeatAt)
+
+	// TouchEnvironmentActivity and ListIdleEnvironments
+	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-1", hb1))
+	baseTime := int64(1_700_000_000_000)
+	require.NoError(t, hs.TouchEnvironmentActivity(rctx, env.Id, baseTime))
+
+	// Create a second ready environment that was active recently (not idle)
+	activeEnv, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:        model.NewId(),
+		ProvisionerKind:    model.AgentProvisionerK8s,
+		Status:             model.AgentEnvStatusReady,
+		IdleSuspendMinutes: 30,
+	})
+	require.NoError(t, err)
+	require.NoError(t, hs.TouchEnvironmentActivity(rctx, activeEnv.Id, baseTime+14*60_000))
+
+	// Create a suspended environment that is old (should NOT be returned by ListIdleEnvironments)
+	suspendedEnv, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:        model.NewId(),
+		ProvisionerKind:    model.AgentProvisionerK8s,
+		Status:             model.AgentEnvStatusSuspended,
+		IdleSuspendMinutes: 5,
+	})
+	require.NoError(t, err)
+	require.NoError(t, hs.TouchEnvironmentActivity(rctx, suspendedEnv.Id, baseTime))
+
+	// At baseTime + 15min: env (idleSuspend=15) is idle; activeEnv (1min since activity) is NOT; suspendedEnv is suspended
+	idle, err := hs.ListIdleEnvironments(rctx, baseTime+15*60_000)
+	require.NoError(t, err)
+	idleIDs := make([]string, 0, len(idle))
+	for _, e := range idle {
+		idleIDs = append(idleIDs, e.Id)
+	}
+	assert.Contains(t, idleIDs, env.Id)
+	assert.NotContains(t, idleIDs, activeEnv.Id)
+	assert.NotContains(t, idleIDs, suspendedEnv.Id)
+
+	// DeleteEnvironment soft-deletes and allows recreating an env for the same owner
+	delAt := model.GetMillis()
+	require.NoError(t, hs.DeleteEnvironment(rctx, env.Id, delAt))
+
+	var nfErr *store.ErrNotFound
+	_, err = hs.GetEnvironment(rctx, env.Id)
+	require.ErrorAs(t, err, &nfErr)
+	_, err = hs.GetEnvironmentByOwner(rctx, ownerID)
+	require.ErrorAs(t, err, &nfErr)
+	_, err = hs.GetEnvironmentByTokenHash(rctx, tokenHash)
+	require.ErrorAs(t, err, &nfErr)
+
+	// New environment for the same owner succeeds after soft delete
+	recreated, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     ownerID,
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, env.Id, recreated.Id)
+}
+
+func testAgentHarnessProviderInstances(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	env1, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerK8s,
+		Status:          model.AgentEnvStatusReady,
+	})
+	require.NoError(t, err)
+
+	env2, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerK8s,
+		Status:          model.AgentEnvStatusReady,
+	})
+	require.NoError(t, err)
+
+	err = hs.UpsertProviderInstancesForEnv(rctx, env1.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverOpenCode,
+			InstanceKey: "default",
+			DisplayName: "OpenCode",
+			Enabled:     true,
+			Status:      "ready",
+			Version:     "1.2.0",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Capabilities: model.ProviderCapabilities{
+				SupportsInterrupt: true,
+				SupportsResume:    true,
+			},
+			Models: []model.AgentProviderModel{
+				{ID: "anthropic/claude-sonnet-4-5", DisplayName: "Claude Sonnet 4.5", IsDefault: true},
+			},
+		},
+		{
+			DriverKind:  model.AgentDriverCodex,
+			InstanceKey: "default",
+			DisplayName: "Codex",
+			Enabled:     true,
+			Status:      "ready",
+			Version:     "0.40.0",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Capabilities: model.ProviderCapabilities{
+				SupportsSteer:     true,
+				SupportsInterrupt: true,
+				SupportsPlanMode:  true,
+				RuntimeModes:      []model.AgentRuntimeMode{model.AgentRuntimeModeApprovalRequired, model.AgentRuntimeModeAuto},
+			},
+			Models: []model.AgentProviderModel{
+				{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", ContextWindow: 200000, IsDefault: true},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// Separate env2 provider should not be affected by env1 upserts
+	err = hs.UpsertProviderInstancesForEnv(rctx, env2.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude Code",
+			Enabled:     true,
+			Status:      "ready",
+		},
+	})
+	require.NoError(t, err)
+
+	list1, err := hs.ListProviderInstancesByEnv(rctx, env1.Id)
+	require.NoError(t, err)
+	require.Len(t, list1, 2)
+	// Sorted by driverkind ASC, instancekey ASC -> codex before opencode
+	assert.Equal(t, model.AgentDriverCodex, list1[0].DriverKind)
+	assert.Equal(t, model.AgentDriverOpenCode, list1[1].DriverKind)
+	assert.True(t, list1[0].Capabilities.SupportsSteer)
+	require.Len(t, list1[0].Models, 1)
+	assert.Equal(t, "gpt-5-codex", list1[0].Models[0].ID)
+
+	originalCodexID := list1[0].Id
+
+	// Re-probe env1: update codex version, drop opencode, add claude -> codex ID MUST stay stable!
+	err = hs.UpsertProviderInstancesForEnv(rctx, env1.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverCodex,
+			InstanceKey: "default",
+			DisplayName: "Codex Updated",
+			Enabled:     true,
+			Status:      "ready",
+			Version:     "0.41.0",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+		},
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude Code",
+			Enabled:     true,
+			Status:      "ready",
+			Version:     "1.0.5",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+		},
+	})
+	require.NoError(t, err)
+
+	list1After, err := hs.ListProviderInstancesByEnv(rctx, env1.Id)
+	require.NoError(t, err)
+	require.Len(t, list1After, 2)
+	assert.Equal(t, model.AgentDriverClaude, list1After[0].DriverKind)
+	assert.Equal(t, model.AgentDriverCodex, list1After[1].DriverKind)
+	assert.Equal(t, originalCodexID, list1After[1].Id, "re-probing must preserve existing provider instance ID")
+	assert.Equal(t, "0.41.0", list1After[1].Version)
+
+	// env2 untouched
+	list2, err := hs.ListProviderInstancesByEnv(rctx, env2.Id)
+	require.NoError(t, err)
+	require.Len(t, list2, 1)
+}
+
+func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	ownerID := model.NewId()
+	otherOwnerID := model.NewId()
+	envID := model.NewId()
+	channelID := model.NewId()
+	botID := model.NewId()
+
+	t1, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   ownerID,
+		EnvironmentId: envID,
+		ChannelId:     channelID,
+		RootPostId:    model.NewId(),
+		BotUserId:     botID,
+		Title:         "Thread One",
+		DriverKind:    model.AgentDriverCodex,
+		Model:         "gpt-5-codex",
+		CreateAt:      1000,
+	})
+	require.NoError(t, err)
+
+	// Duplicate active RootPostId returns ErrConflict
+	_, err = hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   ownerID,
+		EnvironmentId: envID,
+		ChannelId:     channelID,
+		RootPostId:    t1.RootPostId,
+		BotUserId:     botID,
+		DriverKind:    model.AgentDriverCodex,
+	})
+	var conflictErr *store.ErrConflict
+	require.ErrorAs(t, err, &conflictErr)
+
+	t2, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   ownerID,
+		EnvironmentId: envID,
+		ChannelId:     channelID,
+		RootPostId:    model.NewId(),
+		BotUserId:     botID,
+		Title:         "Thread Two",
+		DriverKind:    model.AgentDriverClaude,
+		Model:         "claude-sonnet-4-5",
+		CreateAt:      2000,
+	})
+	require.NoError(t, err)
+
+	t3, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   ownerID,
+		EnvironmentId: envID,
+		ChannelId:     channelID,
+		RootPostId:    model.NewId(),
+		BotUserId:     botID,
+		Title:         "Thread Three",
+		DriverKind:    model.AgentDriverOpenCode,
+		CreateAt:      3000,
+	})
+	require.NoError(t, err)
+
+	// Other owner's thread should never leak into ownerID listings
+	_, err = hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   otherOwnerID,
+		EnvironmentId: envID,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     botID,
+		Title:         "Other Owner Thread",
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	// GetThread & GetThreadByRootPostID
+	got, err := hs.GetThread(rctx, t1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "Thread One", got.Title)
+
+	gotByRoot, err := hs.GetThreadByRootPostID(rctx, t2.RootPostId)
+	require.NoError(t, err)
+	assert.Equal(t, t2.Id, gotByRoot.Id)
+
+	// ListThreadsByOwner ordered by updateat DESC
+	allThreads, err := hs.ListThreadsByOwner(rctx, ownerID, model.AgentThreadListOptions{Page: 0, PerPage: 10})
+	require.NoError(t, err)
+	require.Len(t, allThreads, 3)
+	assert.Equal(t, []string{t3.Id, t2.Id, t1.Id}, []string{allThreads[0].Id, allThreads[1].Id, allThreads[2].Id})
+
+	// Pagination
+	page1, err := hs.ListThreadsByOwner(rctx, ownerID, model.AgentThreadListOptions{Page: 1, PerPage: 2})
+	require.NoError(t, err)
+	require.Len(t, page1, 1)
+	assert.Equal(t, t1.Id, page1[0].Id)
+
+	// UpdateThread bumps UpdateAt and persists switch to Claude + TokenUsage
+	t1Updated := got.Clone()
+	t1Updated.Title = "Renamed Thread"
+	t1Updated.TitleSource = model.AgentTitleSourceUser
+	t1Updated.DriverKind = model.AgentDriverClaude
+	t1Updated.NativeThreadId = "claude-sess-1"
+	t1Updated.TokenUsage = model.AgentTokenUsage{InputTokens: 500, OutputTokens: 120, TotalTokens: 620}
+	t1Saved, err := hs.UpdateThread(rctx, t1Updated)
+	require.NoError(t, err)
+	assert.Equal(t, "Renamed Thread", t1Saved.Title)
+	assert.Equal(t, model.AgentTitleSourceUser, t1Saved.TitleSource)
+	assert.Equal(t, int64(620), t1Saved.TokenUsage.TotalTokens)
+
+	// Archive t2 -> archived filter works
+	require.NoError(t, hs.SetThreadArchived(rctx, t2.Id, model.GetMillis()))
+	archivedFalse := false
+	archivedTrue := true
+	activeOnly, err := hs.ListThreadsByOwner(rctx, ownerID, model.AgentThreadListOptions{Archived: &archivedFalse, Page: 0, PerPage: 10})
+	require.NoError(t, err)
+	require.Len(t, activeOnly, 2)
+	archivedOnly, err := hs.ListThreadsByOwner(rctx, ownerID, model.AgentThreadListOptions{Archived: &archivedTrue, Page: 0, PerPage: 10})
+	require.NoError(t, err)
+	require.Len(t, archivedOnly, 1)
+	assert.Equal(t, t2.Id, archivedOnly[0].Id)
+
+	// Unarchive t2
+	require.NoError(t, hs.SetThreadArchived(rctx, t2.Id, 0))
+	activeAfterUnarchive, err := hs.ListThreadsByOwner(rctx, ownerID, model.AgentThreadListOptions{Archived: &archivedFalse, Page: 0, PerPage: 10})
+	require.NoError(t, err)
+	require.Len(t, activeAfterUnarchive, 3)
+
+	// DeleteThread soft-deletes
+	require.NoError(t, hs.DeleteThread(rctx, t3.Id, model.GetMillis()))
+	var nfErr *store.ErrNotFound
+	_, err = hs.GetThread(rctx, t3.Id)
+	require.ErrorAs(t, err, &nfErr)
+	_, err = hs.GetThreadByRootPostID(rctx, t3.RootPostId)
+	require.ErrorAs(t, err, &nfErr)
+}
+
+func testAgentHarnessRuns(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	env1 := model.NewId()
+	env2 := model.NewId()
+
+	th1, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   model.NewId(),
+		EnvironmentId: env1,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	th2, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   model.NewId(),
+		EnvironmentId: env2,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverClaude,
+	})
+	require.NoError(t, err)
+
+	respPost1 := model.NewId()
+	r1, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th1.Id,
+		TriggerPostId:  model.NewId(),
+		ResponsePostId: respPost1,
+		DriverKind:     model.AgentDriverCodex,
+		Model:          "gpt-5-codex",
+		Status:         model.AgentRunStatusQueued,
+		CreateAt:       1000,
+	})
+	require.NoError(t, err)
+
+	r2, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th1.Id,
+		TriggerPostId:  model.NewId(),
+		ResponsePostId: model.NewId(),
+		DriverKind:     model.AgentDriverCodex,
+		Model:          "gpt-5-codex",
+		Status:         model.AgentRunStatusWaitingApproval,
+		CreateAt:       2000,
+	})
+	require.NoError(t, err)
+
+	r3, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th1.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusCompleted,
+		CreateAt:      3000,
+	})
+	require.NoError(t, err)
+
+	// Run on env2 should remain unaffected by env1 operations
+	rOther, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th2.Id,
+		DriverKind:    model.AgentDriverClaude,
+		Status:        model.AgentRunStatusRunning,
+		CreateAt:      4000,
+	})
+	require.NoError(t, err)
+
+	gotByID, err := hs.GetRun(rctx, r1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, r1.Id, gotByID.Id)
+
+	gotByResp, err := hs.GetRunByResponsePostID(rctx, respPost1)
+	require.NoError(t, err)
+	assert.Equal(t, r1.Id, gotByResp.Id)
+
+	runs, err := hs.ListRunsByThread(rctx, th1.Id, 0)
+	require.NoError(t, err)
+	require.Len(t, runs, 3)
+	assert.Equal(t, []string{r1.Id, r2.Id, r3.Id}, []string{runs[0].Id, runs[1].Id, runs[2].Id})
+
+	limited, err := hs.ListRunsByThread(rctx, th1.Id, 2)
+	require.NoError(t, err)
+	require.Len(t, limited, 2)
+
+	// UpdateRunStatus: queued -> running sets StartedAt & NativeTurnId
+	require.NoError(t, hs.UpdateRunStatus(rctx, r1.Id, model.AgentRunStatusRunning, "turn-native-1", "", "", nil, 0))
+	r1Running, err := hs.GetRun(rctx, r1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, r1Running.Status)
+	assert.Equal(t, "turn-native-1", r1Running.NativeTurnId)
+	assert.Greater(t, r1Running.StartedAt, int64(0))
+
+	// CountActiveRunsByEnv counts r1 (running) and r2 (waiting_approval), excludes r3 (completed)
+	activeCount, err := hs.CountActiveRunsByEnv(rctx, env1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), activeCount)
+
+	// InterruptAllActiveRuns interrupts r1 & r2 on env1 only
+	interruptedAt := model.GetMillis()
+	interrupted, err := hs.InterruptAllActiveRuns(rctx, env1, "runner_disconnected", "Runner connection lost", interruptedAt)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), interrupted)
+
+	activeAfter, err := hs.CountActiveRunsByEnv(rctx, env1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), activeAfter)
+
+	r1After, err := hs.GetRun(rctx, r1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, r1After.Status)
+	assert.Equal(t, "runner_disconnected", r1After.ErrorCode)
+	assert.Equal(t, interruptedAt, r1After.CompletedAt)
+
+	// r3 stays completed; rOther on env2 stays running
+	r3After, err := hs.GetRun(rctx, r3.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusCompleted, r3After.Status)
+
+	rOtherAfter, err := hs.GetRun(rctx, rOther.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, rOtherAfter.Status)
+
+	// UpdateRunStatus with usage
+	usage := &model.AgentTokenUsage{InputTokens: 100, OutputTokens: 50, TotalTokens: 150}
+	doneAt := model.GetMillis()
+	require.NoError(t, hs.UpdateRunStatus(rctx, rOther.Id, model.AgentRunStatusCompleted, "", "", "", usage, doneAt))
+	rOtherDone, err := hs.GetRun(rctx, rOther.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusCompleted, rOtherDone.Status)
+	assert.Equal(t, int64(150), rOtherDone.Usage.TotalTokens)
+	assert.Equal(t, doneAt, rOtherDone.CompletedAt)
+}
+
+func testAgentHarnessTurnItems(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	runID := model.NewId()
+
+	// Insert item with nativeitemid
+	i1, err := hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        runID,
+		Ordinal:      2,
+		NativeItemId: "call_abc",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusRunning,
+		Title:        "Running tests",
+		Payload:      json.RawMessage(`{"cmd":"go test"}`),
+	})
+	require.NoError(t, err)
+
+	// Insert item without nativeitemid at earlier ordinal
+	i0, err := hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:   runID,
+		Ordinal: 1,
+		Kind:    model.AgentTurnItemKindReasoning,
+		Status:  model.AgentTurnItemStatusCompleted,
+		Title:   "Thinking",
+		Payload: json.RawMessage(`{"summary":"checking store layer"}`),
+	})
+	require.NoError(t, err)
+
+	// Upsert again with same (runid, nativeitemid) and DIFFERENT id -> updates existing row, preserves ID & CreateAt
+	i1Updated, err := hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        runID,
+		Ordinal:      2,
+		NativeItemId: "call_abc",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "Tests passed",
+		Payload:      json.RawMessage(`{"cmd":"go test","exit_code":0}`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, i1.Id, i1Updated.Id)
+	assert.Equal(t, i1.CreateAt, i1Updated.CreateAt)
+
+	// Upsert i0 by its explicit ID (nativeitemid == "")
+	i0.Title = "Thinking done"
+	i0Updated, err := hs.UpsertTurnItem(rctx, i0)
+	require.NoError(t, err)
+	assert.Equal(t, i0.Id, i0Updated.Id)
+
+	items, err := hs.ListTurnItemsByRun(rctx, runID)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	assert.Equal(t, i0.Id, items[0].Id)
+	assert.Equal(t, "Thinking done", items[0].Title)
+	assert.Equal(t, i1.Id, items[1].Id)
+	assert.Equal(t, model.AgentTurnItemStatusCompleted, items[1].Status)
+	assert.JSONEq(t, `{"cmd":"go test","exit_code":0}`, string(items[1].Payload))
+}
+
+func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	env1 := model.NewId()
+	env2 := model.NewId()
+
+	th1, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   model.NewId(),
+		EnvironmentId: env1,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverClaude,
+	})
+	require.NoError(t, err)
+
+	th2, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   model.NewId(),
+		EnvironmentId: env2,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	run1ID := model.NewId()
+	run2ID := model.NewId()
+
+	req1, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           run1ID,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "toolu_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Payload:         json.RawMessage(`{"tool":"bash","command":"rm -rf tmp"}`),
+		CreateAt:        1000,
+	})
+	require.NoError(t, err)
+
+	req2, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           run1ID,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "toolu_2",
+		Kind:            model.AgentRuntimeRequestKindUserInput,
+		Payload:         json.RawMessage(`{"question":"Which branch?"}`),
+		CreateAt:        2000,
+	})
+	require.NoError(t, err)
+
+	reqOtherEnv, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:         run2ID,
+		AgentThreadId: th2.Id,
+		Kind:          model.AgentRuntimeRequestKindPlanReview,
+		Payload:       json.RawMessage(`{"plan":"step 1"}`),
+		CreateAt:      3000,
+	})
+	require.NoError(t, err)
+
+	got, err := hs.GetRuntimeRequest(rctx, req1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusPending, got.Status)
+
+	pending, err := hs.ListPendingRequestsByThread(rctx, th1.Id)
+	require.NoError(t, err)
+	require.Len(t, pending, 2)
+	assert.Equal(t, []string{req1.Id, req2.Id}, []string{pending[0].Id, pending[1].Id})
+
+	byRun, err := hs.ListRequestsByRun(rctx, run1ID)
+	require.NoError(t, err)
+	require.Len(t, byRun, 2)
+
+	// Resolve req1
+	resolvedAt := model.GetMillis()
+	require.NoError(t, hs.ResolveRuntimeRequest(rctx, req1.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), resolvedAt))
+
+	req1After, err := hs.GetRuntimeRequest(rctx, req1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusApproved, req1After.Status)
+	assert.JSONEq(t, `{"allow":true}`, string(req1After.Response))
+	assert.Equal(t, resolvedAt, req1After.ResolvedAt)
+
+	// Re-resolving an already-resolved request returns ErrConflict
+	err = hs.ResolveRuntimeRequest(rctx, req1.Id, model.AgentRuntimeRequestStatusRejected, json.RawMessage(`{}`), model.GetMillis())
+	var conflictErr *store.ErrConflict
+	require.True(t, errors.As(err, &conflictErr), "expected ErrConflict on double-resolve, got: %v", err)
+
+	// Resolving non-existent request returns ErrNotFound
+	err = hs.ResolveRuntimeRequest(rctx, model.NewId(), model.AgentRuntimeRequestStatusRejected, json.RawMessage(`{}`), model.GetMillis())
+	var nfErr *store.ErrNotFound
+	require.True(t, errors.As(err, &nfErr), "expected ErrNotFound for unknown request, got: %v", err)
+
+	// Pending list now only has req2
+	pendingAfterResolve, err := hs.ListPendingRequestsByThread(rctx, th1.Id)
+	require.NoError(t, err)
+	require.Len(t, pendingAfterResolve, 1)
+	assert.Equal(t, req2.Id, pendingAfterResolve[0].Id)
+
+	// ExpireAllPendingRequests expires req2 on env1, leaves req1 (approved) and reqOtherEnv (env2) intact
+	expiredAt := model.GetMillis()
+	expiredCount, err := hs.ExpireAllPendingRequests(rctx, env1, expiredAt)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), expiredCount)
+
+	req2After, err := hs.GetRuntimeRequest(rctx, req2.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, req2After.Status)
+	assert.Equal(t, expiredAt, req2After.ResolvedAt)
+
+	reqOtherAfter, err := hs.GetRuntimeRequest(rctx, reqOtherEnv.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusPending, reqOtherAfter.Status)
+}

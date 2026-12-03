@@ -22,6 +22,7 @@ type bot struct {
 	Description    string `json:"description"`
 	OwnerId        string `json:"owner_id"`
 	LastIconUpdate int64  `json:"last_icon_update"`
+	IsAgent        bool   `json:"is_agent"`
 	CreateAt       int64  `json:"create_at"`
 	UpdateAt       int64  `json:"update_at"`
 	DeleteAt       int64  `json:"delete_at"`
@@ -33,6 +34,7 @@ func botFromModel(b *model.Bot) *bot {
 		Description:    b.Description,
 		OwnerId:        b.OwnerId,
 		LastIconUpdate: b.LastIconUpdate,
+		IsAgent:        b.IsAgent,
 		CreateAt:       b.CreateAt,
 		UpdateAt:       b.UpdateAt,
 		DeleteAt:       b.DeleteAt,
@@ -59,7 +61,7 @@ func newSqlBotStore(sqlStore *SqlStore, metrics einterfaces.MetricsInterface) st
 
 	// note: we are providing field names explicitly here to maintain order of columns (needed when using raw queries)
 	bs.botsQuery = bs.getQueryBuilder().
-		Select("b.UserId", "u.Username", "u.FirstName AS DisplayName", "b.Description", "b.OwnerId", "COALESCE(b.LastIconUpdate, 0) AS LastIconUpdate", "b.CreateAt", "b.UpdateAt", "b.DeleteAt").
+		Select("b.UserId", "u.Username", "u.FirstName AS DisplayName", "b.Description", "b.OwnerId", "COALESCE(b.LastIconUpdate, 0) AS LastIconUpdate", "COALESCE(b.IsAgent, FALSE) AS IsAgent", "b.CreateAt", "b.UpdateAt", "b.DeleteAt").
 		From("Bots b").
 		Join("Users u ON ( u.Id = b.UserId )")
 
@@ -81,6 +83,7 @@ func (us SqlBotStore) Get(botUserId string, includeDeleted bool) (*model.Bot, er
 			b.Description,
 			b.OwnerId,
 			COALESCE(b.LastIconUpdate, 0) AS LastIconUpdate,
+			COALESCE(b.IsAgent, FALSE) AS IsAgent,
 			b.CreateAt,
 			b.UpdateAt,
 			b.DeleteAt
@@ -134,6 +137,7 @@ func (us SqlBotStore) GetAll(options *model.BotGetOptions) ([]*model.Bot, error)
 			    b.Description,
 			    b.OwnerId,
 			    COALESCE(b.LastIconUpdate, 0) AS LastIconUpdate,
+			    COALESCE(b.IsAgent, FALSE) AS IsAgent,
 			    b.CreateAt,
 			    b.UpdateAt,
 			    b.DeleteAt
@@ -173,9 +177,9 @@ func (us SqlBotStore) Save(bot *model.Bot) (*model.Bot, error) {
 	}
 
 	if _, err := us.GetMaster().NamedExec(`INSERT INTO Bots
-		(UserId, Description, OwnerId, LastIconUpdate, CreateAt, UpdateAt, DeleteAt)
+		(UserId, Description, OwnerId, LastIconUpdate, IsAgent, CreateAt, UpdateAt, DeleteAt)
 		VALUES
-		(:UserId, :Description, :OwnerId, :LastIconUpdate, :CreateAt, :UpdateAt, :DeleteAt)`, botFromModel(bot)); err != nil {
+		(:UserId, :Description, :OwnerId, :LastIconUpdate, :IsAgent, :CreateAt, :UpdateAt, :DeleteAt)`, botFromModel(bot)); err != nil {
 		return nil, errors.Wrapf(err, "insert: user_id=%s", bot.UserId)
 	}
 
@@ -200,13 +204,14 @@ func (us SqlBotStore) Update(bot *model.Bot) (*model.Bot, error) {
 	oldBot.Description = bot.Description
 	oldBot.OwnerId = bot.OwnerId
 	oldBot.LastIconUpdate = bot.LastIconUpdate
+	oldBot.IsAgent = bot.IsAgent
 	oldBot.UpdateAt = bot.UpdateAt
 	oldBot.DeleteAt = bot.DeleteAt
 	bot = oldBot
 
 	res, err := us.GetMaster().NamedExec(`UPDATE Bots
 		SET Description=:Description, OwnerId=:OwnerId, LastIconUpdate=:LastIconUpdate,
-			UpdateAt=:UpdateAt, DeleteAt=:DeleteAt
+			IsAgent=:IsAgent, UpdateAt=:UpdateAt, DeleteAt=:DeleteAt
 		WHERE UserId=:UserId`, botFromModel(bot))
 	if err != nil {
 		return nil, errors.Wrapf(err, "update: user_id=%s", bot.UserId)

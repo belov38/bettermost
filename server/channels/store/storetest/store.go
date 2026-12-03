@@ -82,6 +82,7 @@ type Store struct {
 	ViewStore                       mocks.ViewStore
 	ChannelJoinRequestStore         mocks.ChannelJoinRequestStore
 	HealthFindingStore              mocks.HealthFindingStore
+	AgentHarnessStore               mocks.AgentHarnessStore
 }
 
 func (s *Store) Logger() mlog.LoggerIFace                      { return s.logger }
@@ -203,6 +204,9 @@ func (s *Store) ChannelJoinRequest() store.ChannelJoinRequestStore {
 func (s *Store) HealthFinding() store.HealthFindingStore {
 	return &s.HealthFindingStore
 }
+func (s *Store) AgentHarness() store.AgentHarnessStore {
+	return &s.AgentHarnessStore
+}
 func (s *Store) View() store.ViewStore {
 	return &s.ViewStore
 }
@@ -272,5 +276,6 @@ func (s *Store) AssertExpectations(t mock.TestingT) bool {
 		&s.ViewStore,
 		&s.ChannelJoinRequestStore,
 		&s.HealthFindingStore,
+		&s.AgentHarnessStore,
 	)
 }

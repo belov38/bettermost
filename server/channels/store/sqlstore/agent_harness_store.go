@@ -1,0 +1,1531 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package sqlstore
+
+import (
+	"database/sql"
+	"encoding/json"
+
+	sq "github.com/mattermost/squirrel"
+	"github.com/pkg/errors"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
+)
+
+const (
+	agentEnvironmentsTable     = "agentenvironments"
+	agentProviderInstancesTbl  = "agentproviderinstances"
+	agentThreadsTable          = "agentthreads"
+	agentRunsTable             = "agentruns"
+	agentTurnItemsTable        = "agentturnitems"
+	agentRuntimeRequestsTable  = "agentruntimerequests"
+	agentThreadDefaultPerPage  = 60
+	agentThreadMaxPerPage      = 200
+)
+
+var activeAgentRunStatuses = []string{
+	string(model.AgentRunStatusQueued),
+	string(model.AgentRunStatusRunning),
+	string(model.AgentRunStatusWaitingApproval),
+}
+
+var awakeAgentEnvStatuses = []string{
+	string(model.AgentEnvStatusReady),
+	string(model.AgentEnvStatusDegraded),
+}
+
+type SqlAgentHarnessStore struct {
+	*SqlStore
+}
+
+func newSqlAgentHarnessStore(sqlStore *SqlStore) store.AgentHarnessStore {
+	return &SqlAgentHarnessStore{SqlStore: sqlStore}
+}
+
+// --- Row mappings ---
+
+type agentEnvironmentRow struct {
+	Id                 string `db:"id"`
+	OwnerUserId        string `db:"owneruserid"`
+	Name               string `db:"name"`
+	ProvisionerKind    string `db:"provisionerkind"`
+	Status             string `db:"status"`
+	K8sStatefulSetName string `db:"k8sstatefulsetname"`
+	K8sSecretName      string `db:"k8ssecretname"`
+	K8sPVCName         string `db:"k8spvcname"`
+	AuthTokenHash      string `db:"authtokenhash"`
+	WorkspaceRoot      string `db:"workspaceroot"`
+	IdleSuspendMinutes int    `db:"idlesuspendminutes"`
+	LastActivityAt     int64  `db:"lastactivityat"`
+	LastHeartbeatAt    int64  `db:"lastheartbeatat"`
+	ConnectedNodeId    string `db:"connectednodeid"`
+	Metadata           []byte `db:"metadata"`
+	CreateAt           int64  `db:"createat"`
+	UpdateAt           int64  `db:"updateat"`
+	DeleteAt           int64  `db:"deleteat"`
+}
+
+func (r *agentEnvironmentRow) toModel() *model.AgentEnvironment {
+	meta := json.RawMessage(`{}`)
+	if len(r.Metadata) > 0 {
+		meta = append(json.RawMessage(nil), r.Metadata...)
+	}
+	return &model.AgentEnvironment{
+		Id:                 r.Id,
+		OwnerUserId:        r.OwnerUserId,
+		Name:               r.Name,
+		ProvisionerKind:    model.AgentProvisionerKind(r.ProvisionerKind),
+		Status:             model.AgentEnvironmentStatus(r.Status),
+		K8sStatefulSetName: r.K8sStatefulSetName,
+		K8sSecretName:      r.K8sSecretName,
+		K8sPVCName:         r.K8sPVCName,
+		AuthTokenHash:      r.AuthTokenHash,
+		WorkspaceRoot:      r.WorkspaceRoot,
+		IdleSuspendMinutes: r.IdleSuspendMinutes,
+		LastActivityAt:     r.LastActivityAt,
+		LastHeartbeatAt:    r.LastHeartbeatAt,
+		ConnectedNodeId:    r.ConnectedNodeId,
+		Metadata:           meta,
+		CreateAt:           r.CreateAt,
+		UpdateAt:           r.UpdateAt,
+		DeleteAt:           r.DeleteAt,
+	}
+}
+
+type agentProviderInstanceRow struct {
+	Id            string `db:"id"`
+	EnvironmentId string `db:"environmentid"`
+	DriverKind    string `db:"driverkind"`
+	InstanceKey   string `db:"instancekey"`
+	DisplayName   string `db:"displayname"`
+	Enabled       bool   `db:"enabled"`
+	Status        string `db:"status"`
+	Version       string `db:"version"`
+	AuthStatus    string `db:"authstatus"`
+	Capabilities  []byte `db:"capabilities"`
+	Models        []byte `db:"models"`
+	UpdateAt      int64  `db:"updateat"`
+}
+
+func (r *agentProviderInstanceRow) toModel() (*model.AgentProviderInstance, error) {
+	var caps model.ProviderCapabilities
+	if len(r.Capabilities) > 0 {
+		if err := json.Unmarshal(r.Capabilities, &caps); err != nil {
+			return nil, errors.Wrap(err, "failed to unmarshal provider capabilities")
+		}
+	}
+	models := []model.AgentProviderModel{}
+	if len(r.Models) > 0 {
+		if err := json.Unmarshal(r.Models, &models); err != nil {
+			return nil, errors.Wrap(err, "failed to unmarshal provider models")
+		}
+	}
+	return &model.AgentProviderInstance{
+		Id:            r.Id,
+		EnvironmentId: r.EnvironmentId,
+		DriverKind:    model.AgentDriverKind(r.DriverKind),
+		InstanceKey:   r.InstanceKey,
+		DisplayName:   r.DisplayName,
+		Enabled:       r.Enabled,
+		Status:        r.Status,
+		Version:       r.Version,
+		AuthStatus:    model.AgentProviderAuthStatus(r.AuthStatus),
+		Capabilities:  caps,
+		Models:        models,
+		UpdateAt:      r.UpdateAt,
+	}, nil
+}
+
+type agentThreadRow struct {
+	Id                 string `db:"id"`
+	OwnerUserId        string `db:"owneruserid"`
+	EnvironmentId      string `db:"environmentid"`
+	ChannelId          string `db:"channelid"`
+	RootPostId         string `db:"rootpostid"`
+	BotUserId          string `db:"botuserid"`
+	Title              string `db:"title"`
+	TitleSource        string `db:"titlesource"`
+	DriverKind         string `db:"driverkind"`
+	ProviderInstanceId string `db:"providerinstanceid"`
+	NativeThreadId     string `db:"nativethreadid"`
+	Model              string `db:"model"`
+	RuntimeMode        string `db:"runtimemode"`
+	InteractionMode    string `db:"interactionmode"`
+	Cwd                string `db:"cwd"`
+	TokenUsage         []byte `db:"tokenusage"`
+	ArchivedAt         int64  `db:"archivedat"`
+	CreateAt           int64  `db:"createat"`
+	UpdateAt           int64  `db:"updateat"`
+	DeleteAt           int64  `db:"deleteat"`
+}
+
+func (r *agentThreadRow) toModel() (*model.AgentThread, error) {
+	var usage model.AgentTokenUsage
+	if len(r.TokenUsage) > 0 {
+		if err := json.Unmarshal(r.TokenUsage, &usage); err != nil {
+			return nil, errors.Wrap(err, "failed to unmarshal thread token usage")
+		}
+	}
+	return &model.AgentThread{
+		Id:                 r.Id,
+		OwnerUserId:        r.OwnerUserId,
+		EnvironmentId:      r.EnvironmentId,
+		ChannelId:          r.ChannelId,
+		RootPostId:         r.RootPostId,
+		BotUserId:          r.BotUserId,
+		Title:              r.Title,
+		TitleSource:        model.AgentTitleSource(r.TitleSource),
+		DriverKind:         model.AgentDriverKind(r.DriverKind),
+		ProviderInstanceId: r.ProviderInstanceId,
+		NativeThreadId:     r.NativeThreadId,
+		Model:              r.Model,
+		RuntimeMode:        model.AgentRuntimeMode(r.RuntimeMode),
+		InteractionMode:    model.AgentInteractionMode(r.InteractionMode),
+		Cwd:                r.Cwd,
+		TokenUsage:         usage,
+		ArchivedAt:         r.ArchivedAt,
+		CreateAt:           r.CreateAt,
+		UpdateAt:           r.UpdateAt,
+		DeleteAt:           r.DeleteAt,
+	}, nil
+}
+
+type agentRunRow struct {
+	Id             string `db:"id"`
+	AgentThreadId  string `db:"agentthreadid"`
+	TriggerPostId  string `db:"triggerpostid"`
+	ResponsePostId string `db:"responsepostid"`
+	NativeTurnId   string `db:"nativeturnid"`
+	DriverKind     string `db:"driverkind"`
+	Model          string `db:"model"`
+	Status         string `db:"status"`
+	ErrorCode      string `db:"errorcode"`
+	ErrorMessage   string `db:"errormessage"`
+	Usage          []byte `db:"usage"`
+	StartedAt      int64  `db:"startedat"`
+	CompletedAt    int64  `db:"completedat"`
+	CreateAt       int64  `db:"createat"`
+}
+
+func (r *agentRunRow) toModel() (*model.AgentRun, error) {
+	var usage model.AgentTokenUsage
+	if len(r.Usage) > 0 {
+		if err := json.Unmarshal(r.Usage, &usage); err != nil {
+			return nil, errors.Wrap(err, "failed to unmarshal run usage")
+		}
+	}
+	return &model.AgentRun{
+		Id:             r.Id,
+		AgentThreadId:  r.AgentThreadId,
+		TriggerPostId:  r.TriggerPostId,
+		ResponsePostId: r.ResponsePostId,
+		NativeTurnId:   r.NativeTurnId,
+		DriverKind:     model.AgentDriverKind(r.DriverKind),
+		Model:          r.Model,
+		Status:         model.AgentRunStatus(r.Status),
+		ErrorCode:      r.ErrorCode,
+		ErrorMessage:   r.ErrorMessage,
+		Usage:          usage,
+		StartedAt:      r.StartedAt,
+		CompletedAt:    r.CompletedAt,
+		CreateAt:       r.CreateAt,
+	}, nil
+}
+
+type agentTurnItemRow struct {
+	Id           string `db:"id"`
+	RunId        string `db:"runid"`
+	Ordinal      int    `db:"ordinal"`
+	NativeItemId string `db:"nativeitemid"`
+	Kind         string `db:"kind"`
+	Status       string `db:"status"`
+	Title        string `db:"title"`
+	Payload      []byte `db:"payload"`
+	CreateAt     int64  `db:"createat"`
+	UpdateAt     int64  `db:"updateat"`
+}
+
+func (r *agentTurnItemRow) toModel() *model.AgentTurnItem {
+	payload := json.RawMessage(`{}`)
+	if len(r.Payload) > 0 {
+		payload = append(json.RawMessage(nil), r.Payload...)
+	}
+	return &model.AgentTurnItem{
+		Id:           r.Id,
+		RunId:        r.RunId,
+		Ordinal:      r.Ordinal,
+		NativeItemId: r.NativeItemId,
+		Kind:         model.AgentTurnItemKind(r.Kind),
+		Status:       model.AgentTurnItemStatus(r.Status),
+		Title:        r.Title,
+		Payload:      payload,
+		CreateAt:     r.CreateAt,
+		UpdateAt:     r.UpdateAt,
+	}
+}
+
+type agentRuntimeRequestRow struct {
+	Id              string `db:"id"`
+	RunId           string `db:"runid"`
+	AgentThreadId   string `db:"agentthreadid"`
+	NativeRequestId string `db:"nativerequestid"`
+	Kind            string `db:"kind"`
+	Status          string `db:"status"`
+	Payload         []byte `db:"payload"`
+	Response        []byte `db:"response"`
+	CreateAt        int64  `db:"createat"`
+	ResolvedAt      int64  `db:"resolvedat"`
+}
+
+func (r *agentRuntimeRequestRow) toModel() *model.AgentRuntimeRequest {
+	payload := json.RawMessage(`{}`)
+	if len(r.Payload) > 0 {
+		payload = append(json.RawMessage(nil), r.Payload...)
+	}
+	resp := json.RawMessage(`{}`)
+	if len(r.Response) > 0 {
+		resp = append(json.RawMessage(nil), r.Response...)
+	}
+	return &model.AgentRuntimeRequest{
+		Id:              r.Id,
+		RunId:           r.RunId,
+		AgentThreadId:   r.AgentThreadId,
+		NativeRequestId: r.NativeRequestId,
+		Kind:            model.AgentRuntimeRequestKind(r.Kind),
+		Status:          model.AgentRuntimeRequestStatus(r.Status),
+		Payload:         payload,
+		Response:        resp,
+		CreateAt:        r.CreateAt,
+		ResolvedAt:      r.ResolvedAt,
+	}
+}
+
+func jsonBytesOrDefault(raw json.RawMessage, fallback string) string {
+	if len(raw) == 0 {
+		return fallback
+	}
+	return string(raw)
+}
+
+// --- Environments ---
+
+func (s *SqlAgentHarnessStore) envSelectBuilder() sq.SelectBuilder {
+	return s.getQueryBuilder().
+		Select(
+			"id",
+			"owneruserid",
+			"name",
+			"provisionerkind",
+			"status",
+			"k8sstatefulsetname",
+			"k8ssecretname",
+			"k8spvcname",
+			"authtokenhash",
+			"workspaceroot",
+			"idlesuspendminutes",
+			"lastactivityat",
+			"lastheartbeatat",
+			"connectednodeid",
+			"metadata",
+			"createat",
+			"updateat",
+			"deleteat",
+		).
+		From(agentEnvironmentsTable)
+}
+
+func (s *SqlAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	env = env.Clone()
+	env.PreSave()
+	if err := env.IsValid(); err != nil {
+		return nil, err
+	}
+
+	query := s.getQueryBuilder().
+		Insert(agentEnvironmentsTable).
+		Columns(
+			"id",
+			"owneruserid",
+			"name",
+			"provisionerkind",
+			"status",
+			"k8sstatefulsetname",
+			"k8ssecretname",
+			"k8spvcname",
+			"authtokenhash",
+			"workspaceroot",
+			"idlesuspendminutes",
+			"lastactivityat",
+			"lastheartbeatat",
+			"connectednodeid",
+			"metadata",
+			"createat",
+			"updateat",
+			"deleteat",
+		).
+		Values(
+			env.Id,
+			env.OwnerUserId,
+			env.Name,
+			string(env.ProvisionerKind),
+			string(env.Status),
+			env.K8sStatefulSetName,
+			env.K8sSecretName,
+			env.K8sPVCName,
+			env.AuthTokenHash,
+			env.WorkspaceRoot,
+			env.IdleSuspendMinutes,
+			env.LastActivityAt,
+			env.LastHeartbeatAt,
+			env.ConnectedNodeId,
+			jsonBytesOrDefault(env.Metadata, "{}"),
+			env.CreateAt,
+			env.UpdateAt,
+			env.DeleteAt,
+		)
+
+	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+		if IsUniqueConstraintError(err, []string{"idx_agentenvironments_owner_active", "idx_agentenvironments_authtokenhash"}) {
+			return nil, store.NewErrConflict("AgentEnvironment", err, "owner_user_id="+env.OwnerUserId)
+		}
+		return nil, errors.Wrap(err, "failed to save AgentEnvironment")
+	}
+
+	return env, nil
+}
+
+func (s *SqlAgentHarnessStore) GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error) {
+	query := s.envSelectBuilder().Where(sq.Eq{"id": id, "deleteat": 0})
+	var row agentEnvironmentRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentEnvironment", id)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentEnvironment id=%s", id)
+	}
+	return row.toModel(), nil
+}
+
+func (s *SqlAgentHarnessStore) GetEnvironmentByOwner(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
+	query := s.envSelectBuilder().Where(sq.Eq{"owneruserid": ownerUserID, "deleteat": 0})
+	var row agentEnvironmentRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentEnvironment", "owner_user_id="+ownerUserID)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentEnvironment by owner=%s", ownerUserID)
+	}
+	return row.toModel(), nil
+}
+
+func (s *SqlAgentHarnessStore) GetEnvironmentByTokenHash(rctx request.CTX, tokenHash string) (*model.AgentEnvironment, error) {
+	if tokenHash == "" {
+		return nil, store.NewErrNotFound("AgentEnvironment", "authtokenhash=")
+	}
+	query := s.envSelectBuilder().Where(sq.Eq{"authtokenhash": tokenHash, "deleteat": 0})
+	var row agentEnvironmentRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentEnvironment", "authtokenhash")
+		}
+		return nil, errors.Wrap(err, "failed to get AgentEnvironment by token hash")
+	}
+	return row.toModel(), nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	env = env.Clone()
+	env.PreUpdate()
+	if err := env.IsValid(); err != nil {
+		return nil, err
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(map[string]any{
+			"name":               env.Name,
+			"provisionerkind":    string(env.ProvisionerKind),
+			"status":             string(env.Status),
+			"k8sstatefulsetname": env.K8sStatefulSetName,
+			"k8ssecretname":      env.K8sSecretName,
+			"k8spvcname":         env.K8sPVCName,
+			"authtokenhash":      env.AuthTokenHash,
+			"workspaceroot":      env.WorkspaceRoot,
+			"idlesuspendminutes": env.IdleSuspendMinutes,
+			"lastactivityat":     env.LastActivityAt,
+			"lastheartbeatat":    env.LastHeartbeatAt,
+			"connectednodeid":    env.ConnectedNodeId,
+			"metadata":           jsonBytesOrDefault(env.Metadata, "{}"),
+			"updateat":           env.UpdateAt,
+		}).
+		Where(sq.Eq{"id": env.Id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		if IsUniqueConstraintError(err, []string{"idx_agentenvironments_authtokenhash"}) {
+			return nil, store.NewErrConflict("AgentEnvironment", err, "id="+env.Id)
+		}
+		return nil, errors.Wrapf(err, "failed to update AgentEnvironment id=%s", env.Id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to read RowsAffected on AgentEnvironment update")
+	}
+	if n == 0 {
+		return nil, store.NewErrNotFound("AgentEnvironment", env.Id)
+	}
+
+	return env, nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+	if !status.IsValid() {
+		return store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+	}
+
+	fields := map[string]any{
+		"status":          string(status),
+		"connectednodeid": connectedNodeID,
+		"updateat":        model.GetMillis(),
+	}
+	if heartbeatAt > 0 {
+		fields["lastheartbeatat"] = heartbeatAt
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(fields).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to update AgentEnvironment status id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on AgentEnvironment status update")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
+	if at <= 0 {
+		at = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("lastactivityat", at).
+		Set("updateat", sq.Expr("GREATEST(updateat, ?)", at)).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to touch AgentEnvironment activity id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on TouchEnvironmentActivity")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
+	query := s.envSelectBuilder().
+		Where(sq.Eq{
+			"deleteat": 0,
+			"status":   awakeAgentEnvStatuses,
+		}).
+		Where(sq.Gt{"idlesuspendminutes": 0}).
+		Where(sq.Expr("COALESCE(NULLIF(lastactivityat, 0), createat) <= ? - (idlesuspendminutes::bigint * 60000)", nowMillis)).
+		OrderBy("lastactivityat ASC", "id ASC")
+
+	var rows []agentEnvironmentRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrap(err, "failed to list idle AgentEnvironments")
+	}
+
+	envs := make([]*model.AgentEnvironment, 0, len(rows))
+	for i := range rows {
+		envs = append(envs, rows[i].toModel())
+	}
+	return envs, nil
+}
+
+func (s *SqlAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error {
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("deleteat", deleteAt).
+		Set("updateat", deleteAt).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to delete AgentEnvironment id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on DeleteEnvironment")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	return nil
+}
+
+// --- ProviderInstances ---
+
+func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	if len(instances) == 0 {
+		delQuery := s.getQueryBuilder().
+			Delete(agentProviderInstancesTbl).
+			Where(sq.Eq{"environmentid": envID})
+		if _, err = tx.ExecBuilder(delQuery); err != nil {
+			return errors.Wrapf(err, "failed to clear AgentProviderInstances for env=%s", envID)
+		}
+		if err = tx.Commit(); err != nil {
+			return errors.Wrap(err, "commit_transaction")
+		}
+		return nil
+	}
+
+	keptIDs := make([]string, 0, len(instances))
+	for _, rawInst := range instances {
+		if rawInst == nil {
+			continue
+		}
+		inst := rawInst.Clone()
+		inst.EnvironmentId = envID
+		inst.PreSave()
+		if appErr := inst.IsValid(); appErr != nil {
+			err = appErr
+			return err
+		}
+
+		capsJSON, marshalErr := json.Marshal(inst.Capabilities)
+		if marshalErr != nil {
+			err = errors.Wrap(marshalErr, "failed to marshal provider capabilities")
+			return err
+		}
+		modelsJSON, marshalErr := json.Marshal(inst.Models)
+		if marshalErr != nil {
+			err = errors.Wrap(marshalErr, "failed to marshal provider models")
+			return err
+		}
+
+		upsertSQL, args, buildErr := s.getQueryBuilder().
+			Insert(agentProviderInstancesTbl).
+			Columns(
+				"id",
+				"environmentid",
+				"driverkind",
+				"instancekey",
+				"displayname",
+				"enabled",
+				"status",
+				"version",
+				"authstatus",
+				"capabilities",
+				"models",
+				"updateat",
+			).
+			Values(
+				inst.Id,
+				inst.EnvironmentId,
+				string(inst.DriverKind),
+				inst.InstanceKey,
+				inst.DisplayName,
+				inst.Enabled,
+				inst.Status,
+				inst.Version,
+				string(inst.AuthStatus),
+				string(capsJSON),
+				string(modelsJSON),
+				inst.UpdateAt,
+			).
+			Suffix(`ON CONFLICT (environmentid, driverkind, instancekey) DO UPDATE SET
+				displayname = EXCLUDED.displayname,
+				enabled = EXCLUDED.enabled,
+				status = EXCLUDED.status,
+				version = EXCLUDED.version,
+				authstatus = EXCLUDED.authstatus,
+				capabilities = EXCLUDED.capabilities,
+				models = EXCLUDED.models,
+				updateat = EXCLUDED.updateat
+				RETURNING id`).
+			ToSql()
+		if buildErr != nil {
+			err = errors.Wrap(buildErr, "failed to build provider upsert sql")
+			return err
+		}
+
+		var persistedID string
+		if err = tx.Get(&persistedID, upsertSQL, args...); err != nil {
+			return errors.Wrapf(err, "failed to upsert AgentProviderInstance env=%s key=%s", envID, inst.InstanceKey)
+		}
+		keptIDs = append(keptIDs, persistedID)
+	}
+
+	cleanupQuery := s.getQueryBuilder().
+		Delete(agentProviderInstancesTbl).
+		Where(sq.Eq{"environmentid": envID})
+	if len(keptIDs) > 0 {
+		cleanupQuery = cleanupQuery.Where(sq.NotEq{"id": keptIDs})
+	}
+	if _, err = tx.ExecBuilder(cleanupQuery); err != nil {
+		return errors.Wrapf(err, "failed to prune stale AgentProviderInstances for env=%s", envID)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return errors.Wrap(err, "commit_transaction")
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) ListProviderInstancesByEnv(rctx request.CTX, envID string) ([]*model.AgentProviderInstance, error) {
+	query := s.getQueryBuilder().
+		Select(
+			"id",
+			"environmentid",
+			"driverkind",
+			"instancekey",
+			"displayname",
+			"enabled",
+			"status",
+			"version",
+			"authstatus",
+			"capabilities",
+			"models",
+			"updateat",
+		).
+		From(agentProviderInstancesTbl).
+		Where(sq.Eq{"environmentid": envID}).
+		OrderBy("driverkind ASC", "instancekey ASC")
+
+	var rows []agentProviderInstanceRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentProviderInstances for env=%s", envID)
+	}
+
+	res := make([]*model.AgentProviderInstance, 0, len(rows))
+	for i := range rows {
+		inst, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		res = append(res, inst)
+	}
+	return res, nil
+}
+
+// --- Threads ---
+
+func (s *SqlAgentHarnessStore) threadSelectBuilder() sq.SelectBuilder {
+	return s.getQueryBuilder().
+		Select(
+			"id",
+			"owneruserid",
+			"environmentid",
+			"channelid",
+			"rootpostid",
+			"botuserid",
+			"title",
+			"titlesource",
+			"driverkind",
+			"providerinstanceid",
+			"nativethreadid",
+			"model",
+			"runtimemode",
+			"interactionmode",
+			"cwd",
+			"tokenusage",
+			"archivedat",
+			"createat",
+			"updateat",
+			"deleteat",
+		).
+		From(agentThreadsTable)
+}
+
+func (s *SqlAgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	thread = thread.Clone()
+	thread.PreSave()
+	if err := thread.IsValid(); err != nil {
+		return nil, err
+	}
+
+	usageJSON, err := json.Marshal(thread.TokenUsage)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to marshal thread token usage")
+	}
+
+	query := s.getQueryBuilder().
+		Insert(agentThreadsTable).
+		Columns(
+			"id",
+			"owneruserid",
+			"environmentid",
+			"channelid",
+			"rootpostid",
+			"botuserid",
+			"title",
+			"titlesource",
+			"driverkind",
+			"providerinstanceid",
+			"nativethreadid",
+			"model",
+			"runtimemode",
+			"interactionmode",
+			"cwd",
+			"tokenusage",
+			"archivedat",
+			"createat",
+			"updateat",
+			"deleteat",
+		).
+		Values(
+			thread.Id,
+			thread.OwnerUserId,
+			thread.EnvironmentId,
+			thread.ChannelId,
+			thread.RootPostId,
+			thread.BotUserId,
+			thread.Title,
+			string(thread.TitleSource),
+			string(thread.DriverKind),
+			thread.ProviderInstanceId,
+			thread.NativeThreadId,
+			thread.Model,
+			string(thread.RuntimeMode),
+			string(thread.InteractionMode),
+			thread.Cwd,
+			string(usageJSON),
+			thread.ArchivedAt,
+			thread.CreateAt,
+			thread.UpdateAt,
+			thread.DeleteAt,
+		)
+
+	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+		if IsUniqueConstraintError(err, []string{"idx_agentthreads_rootpostid"}) {
+			return nil, store.NewErrConflict("AgentThread", err, "root_post_id="+thread.RootPostId)
+		}
+		return nil, errors.Wrap(err, "failed to save AgentThread")
+	}
+
+	return thread, nil
+}
+
+func (s *SqlAgentHarnessStore) GetThread(rctx request.CTX, id string) (*model.AgentThread, error) {
+	query := s.threadSelectBuilder().Where(sq.Eq{"id": id, "deleteat": 0})
+	var row agentThreadRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentThread", id)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentThread id=%s", id)
+	}
+	return row.toModel()
+}
+
+func (s *SqlAgentHarnessStore) GetThreadByRootPostID(rctx request.CTX, rootPostID string) (*model.AgentThread, error) {
+	query := s.threadSelectBuilder().Where(sq.Eq{"rootpostid": rootPostID, "deleteat": 0})
+	var row agentThreadRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentThread", "root_post_id="+rootPostID)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentThread by root_post_id=%s", rootPostID)
+	}
+	return row.toModel()
+}
+
+func (s *SqlAgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
+	perPage := opts.PerPage
+	if perPage <= 0 {
+		perPage = agentThreadDefaultPerPage
+	} else if perPage > agentThreadMaxPerPage {
+		perPage = agentThreadMaxPerPage
+	}
+	page := max(opts.Page, 0)
+
+	query := s.threadSelectBuilder().
+		Where(sq.Eq{"owneruserid": ownerUserID, "deleteat": 0})
+
+	if opts.Archived != nil {
+		if *opts.Archived {
+			query = query.Where(sq.Gt{"archivedat": 0})
+		} else {
+			query = query.Where(sq.Eq{"archivedat": 0})
+		}
+	}
+
+	query = query.
+		OrderBy("updateat DESC", "id DESC").
+		Limit(uint64(perPage)).
+		Offset(uint64(page) * uint64(perPage))
+
+	var rows []agentThreadRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentThreads for owner=%s", ownerUserID)
+	}
+
+	threads := make([]*model.AgentThread, 0, len(rows))
+	for i := range rows {
+		th, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		threads = append(threads, th)
+	}
+	return threads, nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	thread = thread.Clone()
+	thread.PreUpdate()
+	if err := thread.IsValid(); err != nil {
+		return nil, err
+	}
+
+	usageJSON, err := json.Marshal(thread.TokenUsage)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to marshal thread token usage")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentThreadsTable).
+		SetMap(map[string]any{
+			"title":              thread.Title,
+			"titlesource":        string(thread.TitleSource),
+			"driverkind":         string(thread.DriverKind),
+			"providerinstanceid": thread.ProviderInstanceId,
+			"nativethreadid":     thread.NativeThreadId,
+			"model":              thread.Model,
+			"runtimemode":        string(thread.RuntimeMode),
+			"interactionmode":    string(thread.InteractionMode),
+			"cwd":                thread.Cwd,
+			"tokenusage":         string(usageJSON),
+			"archivedat":         thread.ArchivedAt,
+			"updateat":           thread.UpdateAt,
+		}).
+		Where(sq.Eq{"id": thread.Id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to update AgentThread id=%s", thread.Id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to read RowsAffected on AgentThread update")
+	}
+	if n == 0 {
+		return nil, store.NewErrNotFound("AgentThread", thread.Id)
+	}
+
+	return thread, nil
+}
+
+func (s *SqlAgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error {
+	query := s.getQueryBuilder().
+		Update(agentThreadsTable).
+		Set("archivedat", archivedAt).
+		Set("updateat", model.GetMillis()).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to set archived on AgentThread id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on SetThreadArchived")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentThread", id)
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteAt int64) error {
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentThreadsTable).
+		Set("deleteat", deleteAt).
+		Set("updateat", deleteAt).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to delete AgentThread id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on DeleteThread")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentThread", id)
+	}
+	return nil
+}
+
+// --- Runs ---
+
+func (s *SqlAgentHarnessStore) runSelectBuilder() sq.SelectBuilder {
+	return s.getQueryBuilder().
+		Select(
+			"id",
+			"agentthreadid",
+			"triggerpostid",
+			"responsepostid",
+			"nativeturnid",
+			"driverkind",
+			"model",
+			"status",
+			"errorcode",
+			"errormessage",
+			"usage",
+			"startedat",
+			"completedat",
+			"createat",
+		).
+		From(agentRunsTable)
+}
+
+func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*model.AgentRun, error) {
+	run = run.Clone()
+	run.PreSave()
+	if err := run.IsValid(); err != nil {
+		return nil, err
+	}
+
+	usageJSON, err := json.Marshal(run.Usage)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to marshal run usage")
+	}
+
+	query := s.getQueryBuilder().
+		Insert(agentRunsTable).
+		Columns(
+			"id",
+			"agentthreadid",
+			"triggerpostid",
+			"responsepostid",
+			"nativeturnid",
+			"driverkind",
+			"model",
+			"status",
+			"errorcode",
+			"errormessage",
+			"usage",
+			"startedat",
+			"completedat",
+			"createat",
+		).
+		Values(
+			run.Id,
+			run.AgentThreadId,
+			run.TriggerPostId,
+			run.ResponsePostId,
+			run.NativeTurnId,
+			string(run.DriverKind),
+			run.Model,
+			string(run.Status),
+			run.ErrorCode,
+			run.ErrorMessage,
+			string(usageJSON),
+			run.StartedAt,
+			run.CompletedAt,
+			run.CreateAt,
+		)
+
+	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+		return nil, errors.Wrap(err, "failed to save AgentRun")
+	}
+	return run, nil
+}
+
+func (s *SqlAgentHarnessStore) GetRun(rctx request.CTX, id string) (*model.AgentRun, error) {
+	query := s.runSelectBuilder().Where(sq.Eq{"id": id})
+	var row agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentRun", id)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentRun id=%s", id)
+	}
+	return row.toModel()
+}
+
+func (s *SqlAgentHarnessStore) GetRunByResponsePostID(rctx request.CTX, responsePostID string) (*model.AgentRun, error) {
+	if responsePostID == "" {
+		return nil, store.NewErrNotFound("AgentRun", "response_post_id=")
+	}
+	query := s.runSelectBuilder().
+		Where(sq.Eq{"responsepostid": responsePostID}).
+		OrderBy("createat DESC").
+		Limit(1)
+
+	var row agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentRun", "response_post_id="+responsePostID)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentRun by response_post_id=%s", responsePostID)
+	}
+	return row.toModel()
+}
+
+func (s *SqlAgentHarnessStore) ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error) {
+	query := s.runSelectBuilder().
+		Where(sq.Eq{"agentthreadid": agentThreadID}).
+		OrderBy("createat ASC", "id ASC")
+	if limit > 0 {
+		query = query.Limit(uint64(limit))
+	}
+
+	var rows []agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentRuns for thread=%s", agentThreadID)
+	}
+
+	runs := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		r, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateRunStatus(
+	rctx request.CTX,
+	id string,
+	status model.AgentRunStatus,
+	nativeTurnID string,
+	errorCode string,
+	errorMessage string,
+	usage *model.AgentTokenUsage,
+	completedAt int64,
+) error {
+	if !status.IsValid() {
+		return store.NewErrInvalidInput("AgentRun", "Status", string(status))
+	}
+
+	ub := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(status)).
+		Set("errorcode", errorCode).
+		Set("errormessage", errorMessage)
+
+	if nativeTurnID != "" {
+		ub = ub.Set("nativeturnid", nativeTurnID)
+	}
+	if status == model.AgentRunStatusRunning {
+		ub = ub.Set("startedat", sq.Expr("CASE WHEN startedat = 0 THEN ? ELSE startedat END", model.GetMillis()))
+	}
+	if usage != nil {
+		usageJSON, err := json.Marshal(usage)
+		if err != nil {
+			return errors.Wrap(err, "failed to marshal run usage")
+		}
+		ub = ub.Set("usage", string(usageJSON))
+	}
+	if completedAt > 0 {
+		ub = ub.Set("completedat", completedAt)
+	}
+
+	ub = ub.Where(sq.Eq{"id": id})
+
+	res, err := s.GetMaster().ExecBuilder(ub)
+	if err != nil {
+		return errors.Wrapf(err, "failed to update AgentRun status id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on UpdateRunStatus")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentRun", id)
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error) {
+	query := s.getQueryBuilder().
+		Select("COUNT(*)").
+		From(agentRunsTable + " r").
+		Join(agentThreadsTable + " t ON t.id = r.agentthreadid").
+		Where(sq.Eq{
+			"t.environmentid": envID,
+			"t.deleteat":      0,
+			"r.status":        activeAgentRunStatuses,
+		})
+
+	var count int64
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&count, query); err != nil {
+		return 0, errors.Wrapf(err, "failed to count active AgentRuns for env=%s", envID)
+	}
+	return count, nil
+}
+
+func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"environmentid": envID, "deleteat": 0}).
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build thread subquery for InterruptAllActiveRuns")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(model.AgentRunStatusInterrupted)).
+		Set("errorcode", errorCode).
+		Set("errormessage", errorMessage).
+		Set("completedat", completedAt).
+		Where(sq.Eq{"status": activeAgentRunStatuses}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to interrupt active AgentRuns for env=%s", envID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read RowsAffected on InterruptAllActiveRuns")
+	}
+	return n, nil
+}
+
+// --- TurnItems ---
+
+func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
+	item = item.Clone()
+	item.PreSave()
+	if err := item.IsValid(); err != nil {
+		return nil, err
+	}
+
+	conflictClause := `ON CONFLICT (id) DO UPDATE SET
+		ordinal = EXCLUDED.ordinal,
+		nativeitemid = EXCLUDED.nativeitemid,
+		kind = EXCLUDED.kind,
+		status = EXCLUDED.status,
+		title = EXCLUDED.title,
+		payload = EXCLUDED.payload,
+		updateat = EXCLUDED.updateat
+		RETURNING id, createat, updateat`
+
+	if item.NativeItemId != "" {
+		conflictClause = `ON CONFLICT (runid, nativeitemid) WHERE nativeitemid <> '' DO UPDATE SET
+			ordinal = EXCLUDED.ordinal,
+			kind = EXCLUDED.kind,
+			status = EXCLUDED.status,
+			title = EXCLUDED.title,
+			payload = EXCLUDED.payload,
+			updateat = EXCLUDED.updateat
+			RETURNING id, createat, updateat`
+	}
+
+	sqlStr, args, err := s.getQueryBuilder().
+		Insert(agentTurnItemsTable).
+		Columns(
+			"id",
+			"runid",
+			"ordinal",
+			"nativeitemid",
+			"kind",
+			"status",
+			"title",
+			"payload",
+			"createat",
+			"updateat",
+		).
+		Values(
+			item.Id,
+			item.RunId,
+			item.Ordinal,
+			item.NativeItemId,
+			string(item.Kind),
+			string(item.Status),
+			item.Title,
+			jsonBytesOrDefault(item.Payload, "{}"),
+			item.CreateAt,
+			item.UpdateAt,
+		).
+		Suffix(conflictClause).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build UpsertTurnItem sql")
+	}
+
+	var returned struct {
+		Id       string `db:"id"`
+		CreateAt int64  `db:"createat"`
+		UpdateAt int64  `db:"updateat"`
+	}
+	if err := s.GetMaster().Get(&returned, sqlStr, args...); err != nil {
+		return nil, errors.Wrapf(err, "failed to upsert AgentTurnItem run_id=%s", item.RunId)
+	}
+	item.Id = returned.Id
+	item.CreateAt = returned.CreateAt
+	item.UpdateAt = returned.UpdateAt
+
+	return item, nil
+}
+
+func (s *SqlAgentHarnessStore) ListTurnItemsByRun(rctx request.CTX, runID string) ([]*model.AgentTurnItem, error) {
+	query := s.getQueryBuilder().
+		Select(
+			"id",
+			"runid",
+			"ordinal",
+			"nativeitemid",
+			"kind",
+			"status",
+			"title",
+			"payload",
+			"createat",
+			"updateat",
+		).
+		From(agentTurnItemsTable).
+		Where(sq.Eq{"runid": runID}).
+		OrderBy("ordinal ASC", "createat ASC", "id ASC")
+
+	var rows []agentTurnItemRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentTurnItems for run=%s", runID)
+	}
+
+	items := make([]*model.AgentTurnItem, 0, len(rows))
+	for i := range rows {
+		items = append(items, rows[i].toModel())
+	}
+	return items, nil
+}
+
+// --- RuntimeRequests ---
+
+func (s *SqlAgentHarnessStore) runtimeRequestSelectBuilder() sq.SelectBuilder {
+	return s.getQueryBuilder().
+		Select(
+			"id",
+			"runid",
+			"agentthreadid",
+			"nativerequestid",
+			"kind",
+			"status",
+			"payload",
+			"response",
+			"createat",
+			"resolvedat",
+		).
+		From(agentRuntimeRequestsTable)
+}
+
+func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.AgentRuntimeRequest, error) {
+	req = req.Clone()
+	req.PreSave()
+	if err := req.IsValid(); err != nil {
+		return nil, err
+	}
+
+	query := s.getQueryBuilder().
+		Insert(agentRuntimeRequestsTable).
+		Columns(
+			"id",
+			"runid",
+			"agentthreadid",
+			"nativerequestid",
+			"kind",
+			"status",
+			"payload",
+			"response",
+			"createat",
+			"resolvedat",
+		).
+		Values(
+			req.Id,
+			req.RunId,
+			req.AgentThreadId,
+			req.NativeRequestId,
+			string(req.Kind),
+			string(req.Status),
+			jsonBytesOrDefault(req.Payload, "{}"),
+			jsonBytesOrDefault(req.Response, "{}"),
+			req.CreateAt,
+			req.ResolvedAt,
+		)
+
+	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+		if IsUniqueConstraintError(err, []string{"idx_agentruntimerequests_run_nativereqid"}) {
+			return nil, store.NewErrConflict("AgentRuntimeRequest", err, "run_id="+req.RunId+" native_request_id="+req.NativeRequestId)
+		}
+		return nil, errors.Wrap(err, "failed to save AgentRuntimeRequest")
+	}
+
+	return req, nil
+}
+
+func (s *SqlAgentHarnessStore) GetRuntimeRequest(rctx request.CTX, id string) (*model.AgentRuntimeRequest, error) {
+	query := s.runtimeRequestSelectBuilder().Where(sq.Eq{"id": id})
+	var row agentRuntimeRequestRow
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentRuntimeRequest", id)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentRuntimeRequest id=%s", id)
+	}
+	return row.toModel(), nil
+}
+
+func (s *SqlAgentHarnessStore) ListPendingRequestsByThread(rctx request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error) {
+	query := s.runtimeRequestSelectBuilder().
+		Where(sq.Eq{
+			"agentthreadid": agentThreadID,
+			"status":        string(model.AgentRuntimeRequestStatusPending),
+		}).
+		OrderBy("createat ASC", "id ASC")
+
+	var rows []agentRuntimeRequestRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list pending AgentRuntimeRequests for thread=%s", agentThreadID)
+	}
+
+	reqs := make([]*model.AgentRuntimeRequest, 0, len(rows))
+	for i := range rows {
+		reqs = append(reqs, rows[i].toModel())
+	}
+	return reqs, nil
+}
+
+func (s *SqlAgentHarnessStore) ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error) {
+	query := s.runtimeRequestSelectBuilder().
+		Where(sq.Eq{"runid": runID}).
+		OrderBy("createat ASC", "id ASC")
+
+	var rows []agentRuntimeRequestRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentRuntimeRequests for run=%s", runID)
+	}
+
+	reqs := make([]*model.AgentRuntimeRequest, 0, len(rows))
+	for i := range rows {
+		reqs = append(reqs, rows[i].toModel())
+	}
+	return reqs, nil
+}
+
+func (s *SqlAgentHarnessStore) ResolveRuntimeRequest(
+	rctx request.CTX,
+	id string,
+	status model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+	resolvedAt int64,
+) error {
+	if !status.IsValid() || status == model.AgentRuntimeRequestStatusPending {
+		return store.NewErrInvalidInput("AgentRuntimeRequest", "Status", string(status))
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(status)).
+		Set("response", jsonBytesOrDefault(response, "{}")).
+		Set("resolvedat", resolvedAt).
+		Where(sq.Eq{
+			"id":     id,
+			"status": string(model.AgentRuntimeRequestStatusPending),
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to resolve AgentRuntimeRequest id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on ResolveRuntimeRequest")
+	}
+	if n > 0 {
+		return nil
+	}
+
+	// Distinguish not-found from already-resolved conflict.
+	var existingStatus string
+	checkQuery := s.getQueryBuilder().
+		Select("status").
+		From(agentRuntimeRequestsTable).
+		Where(sq.Eq{"id": id})
+	if err := s.GetMaster().GetBuilder(&existingStatus, checkQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return store.NewErrNotFound("AgentRuntimeRequest", id)
+		}
+		return errors.Wrapf(err, "failed to check AgentRuntimeRequest existence id=%s", id)
+	}
+
+	return store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+id+" status="+existingStatus)
+}
+
+func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error) {
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"environmentid": envID, "deleteat": 0}).
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build thread subquery for ExpireAllPendingRequests")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+		Set("resolvedat", resolvedAt).
+		Where(sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to expire pending AgentRuntimeRequests for env=%s", envID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read RowsAffected on ExpireAllPendingRequests")
+	}
+	return n, nil
+}

@@ -123,6 +123,7 @@ type SqlStoreStores struct {
 	temporaryPost              store.TemporaryPostStore
 	channelJoinRequest         store.ChannelJoinRequestStore
 	healthFinding              store.HealthFindingStore
+	agentHarness               store.AgentHarnessStore
 }
 
 type SqlStore struct {
@@ -319,6 +320,7 @@ func New(settings model.SqlSettings, logger mlog.LoggerIFace, metrics einterface
 	store.stores.temporaryPost = newSqlTemporaryPostStore(store, metrics)
 	store.stores.channelJoinRequest = newSqlChannelJoinRequestStore(store)
 	store.stores.healthFinding = newSqlHealthFindingStore(store)
+	store.stores.agentHarness = newSqlAgentHarnessStore(store)
 
 	store.stores.preference.(*SqlPreferenceStore).deleteUnusedFeatures()
 
@@ -986,6 +988,10 @@ func (ss *SqlStore) ChannelJoinRequest() store.ChannelJoinRequestStore {
 
 func (ss *SqlStore) HealthFinding() store.HealthFindingStore {
 	return ss.stores.healthFinding
+}
+
+func (ss *SqlStore) AgentHarness() store.AgentHarnessStore {
+	return ss.stores.agentHarness
 }
 
 func (ss *SqlStore) DropAllTables() {
