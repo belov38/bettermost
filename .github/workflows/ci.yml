@@ -117,6 +117,9 @@ jobs:
       - uses: jdx/mise-action@v2
         with:
           working_directory: webapp
+      # boat mounts /tmp on a separate filesystem; Parcel renames temp files into
+      # .parcel-cache and fails with EXDEV, so keep temp files on the work disk.
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - run: make setup-webapp
       - run: cd webapp && mise exec -- npm run check-types
       - run: cd webapp && mise exec -- npm run build
