@@ -119,6 +119,7 @@ type AgentHarnessStore interface {
 	GetEnvironmentByOwner(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error)
 	GetEnvironmentByTokenHash(rctx request.CTX, tokenHash string) (*model.AgentEnvironment, error)
 	UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error)
+	RotateEnvironmentTokenHash(rctx request.CTX, envID string, newTokenHash string, updateAt int64) error
 	UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error
 	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)

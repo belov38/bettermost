@@ -387,14 +387,24 @@ func testBotStoreSave(t *testing.T, rctx request.CTX, ss store.Store) {
 		require.Len(t, all, 1)
 		require.True(t, all[0].IsAgent)
 
-		after, err := ss.Bot().GetAllAfter(100, "")
-		require.NoError(t, err)
 		var foundAfter *model.Bot
-		for _, b := range after {
-			if b.UserId == agentBot.UserId {
-				foundAfter = b
+		afterID := ""
+		for {
+			page, err := ss.Bot().GetAllAfter(100, afterID)
+			require.NoError(t, err)
+			if len(page) == 0 {
 				break
 			}
+			for _, b := range page {
+				if b.UserId == agentBot.UserId {
+					foundAfter = b
+					break
+				}
+			}
+			if foundAfter != nil {
+				break
+			}
+			afterID = page[len(page)-1].UserId
 		}
 		require.NotNil(t, foundAfter)
 		require.True(t, foundAfter.IsAgent)

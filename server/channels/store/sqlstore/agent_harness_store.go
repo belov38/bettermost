@@ -6,6 +6,7 @@ package sqlstore
 import (
 	"database/sql"
 	"encoding/json"
+	"unicode/utf8"
 
 	sq "github.com/mattermost/squirrel"
 	"github.com/pkg/errors"
@@ -16,20 +17,28 @@ import (
 )
 
 const (
-	agentEnvironmentsTable     = "agentenvironments"
-	agentProviderInstancesTbl  = "agentproviderinstances"
-	agentThreadsTable          = "agentthreads"
-	agentRunsTable             = "agentruns"
-	agentTurnItemsTable        = "agentturnitems"
-	agentRuntimeRequestsTable  = "agentruntimerequests"
-	agentThreadDefaultPerPage  = 60
-	agentThreadMaxPerPage      = 200
+	agentEnvironmentsTable    = "agentenvironments"
+	agentProviderInstancesTbl = "agentproviderinstances"
+	agentThreadsTable         = "agentthreads"
+	agentRunsTable            = "agentruns"
+	agentTurnItemsTable       = "agentturnitems"
+	agentRuntimeRequestsTable = "agentruntimerequests"
+	agentThreadDefaultPerPage = 60
+	agentThreadMaxPerPage     = 200
 )
 
 var activeAgentRunStatuses = []string{
 	string(model.AgentRunStatusQueued),
+	string(model.AgentRunStatusProvisioningEnvironment),
 	string(model.AgentRunStatusRunning),
 	string(model.AgentRunStatusWaitingApproval),
+	string(model.AgentRunStatusWaitingInput),
+}
+
+var terminalAgentRunStatuses = []string{
+	string(model.AgentRunStatusCompleted),
+	string(model.AgentRunStatusInterrupted),
+	string(model.AgentRunStatusFailed),
 }
 
 var awakeAgentEnvStatuses = []string{
@@ -427,7 +436,8 @@ func (s *SqlAgentHarnessStore) GetEnvironmentByTokenHash(rctx request.CTX, token
 	}
 	query := s.envSelectBuilder().Where(sq.Eq{"authtokenhash": tokenHash, "deleteat": 0})
 	var row agentEnvironmentRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	// Always read from master so token rotations and soft-deletes take effect immediately for runner auth.
+	if err := s.GetMaster().GetBuilder(&row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentEnvironment", "authtokenhash")
 		}
@@ -443,47 +453,80 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 		return nil, err
 	}
 
-	query := s.getQueryBuilder().
+	// Only update configuration fields; runtime state (status, connectednodeid,
+	// lastheartbeatat, lastactivityat) and authtokenhash have dedicated mutators
+	// so stale snapshots cannot clobber concurrent heartbeats or token rotations.
+	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
 			"name":               env.Name,
 			"provisionerkind":    string(env.ProvisionerKind),
-			"status":             string(env.Status),
 			"k8sstatefulsetname": env.K8sStatefulSetName,
 			"k8ssecretname":      env.K8sSecretName,
 			"k8spvcname":         env.K8sPVCName,
-			"authtokenhash":      env.AuthTokenHash,
 			"workspaceroot":      env.WorkspaceRoot,
 			"idlesuspendminutes": env.IdleSuspendMinutes,
-			"lastactivityat":     env.LastActivityAt,
-			"lastheartbeatat":    env.LastHeartbeatAt,
-			"connectednodeid":    env.ConnectedNodeId,
 			"metadata":           jsonBytesOrDefault(env.Metadata, "{}"),
 			"updateat":           env.UpdateAt,
 		}).
-		Where(sq.Eq{"id": env.Id, "deleteat": 0})
+		Where(sq.Eq{"id": env.Id, "deleteat": 0}).
+		Suffix(`RETURNING id, owneruserid, name, provisionerkind, status,
+			k8sstatefulsetname, k8ssecretname, k8spvcname, authtokenhash,
+			workspaceroot, idlesuspendminutes, lastactivityat, lastheartbeatat,
+			connectednodeid, metadata, createat, updateat, deleteat`).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build UpdateEnvironment sql")
+	}
+
+	var row agentEnvironmentRow
+	if err := s.GetMaster().Get(&row, sqlStr, args...); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentEnvironment", env.Id)
+		}
+		return nil, errors.Wrapf(err, "failed to update AgentEnvironment id=%s", env.Id)
+	}
+
+	return row.toModel(), nil
+}
+
+func (s *SqlAgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envID string, newTokenHash string, updateAt int64) error {
+	if newTokenHash == "" || utf8.RuneCountInString(newTokenHash) > model.AgentEnvAuthTokenHashMaxRunes {
+		return store.NewErrInvalidInput("AgentEnvironment", "AuthTokenHash", "")
+	}
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("authtokenhash", newTokenHash).
+		Set("updateat", sq.Expr("GREATEST(updateat, ?)", updateAt)).
+		Where(sq.Eq{"id": envID, "deleteat": 0})
 
 	res, err := s.GetMaster().ExecBuilder(query)
 	if err != nil {
 		if IsUniqueConstraintError(err, []string{"idx_agentenvironments_authtokenhash"}) {
-			return nil, store.NewErrConflict("AgentEnvironment", err, "id="+env.Id)
+			return store.NewErrConflict("AgentEnvironment", err, "id="+envID)
 		}
-		return nil, errors.Wrapf(err, "failed to update AgentEnvironment id=%s", env.Id)
+		return errors.Wrapf(err, "failed to rotate AgentEnvironment token hash id=%s", envID)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to read RowsAffected on AgentEnvironment update")
+		return errors.Wrap(err, "failed to read RowsAffected on RotateEnvironmentTokenHash")
 	}
 	if n == 0 {
-		return nil, store.NewErrNotFound("AgentEnvironment", env.Id)
+		return store.NewErrNotFound("AgentEnvironment", envID)
 	}
-
-	return env, nil
+	return nil
 }
 
 func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
 	if !status.IsValid() {
 		return store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+	}
+	if utf8.RuneCountInString(connectedNodeID) > model.AgentEnvConnectedNodeIdMaxRunes {
+		return store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", connectedNodeID)
 	}
 
 	fields := map[string]any{
@@ -521,7 +564,7 @@ func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id str
 
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
-		Set("lastactivityat", at).
+		Set("lastactivityat", sq.Expr("GREATEST(lastactivityat, ?)", at)).
 		Set("updateat", sq.Expr("GREATEST(updateat, ?)", at)).
 		Where(sq.Eq{"id": id, "deleteat": 0})
 
@@ -540,6 +583,17 @@ func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id str
 }
 
 func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
+	activeRunSubSQL, activeRunSubArgs, err := s.getSubQueryBuilder().
+		Select("1").
+		From(agentRunsTable + " r").
+		Join(agentThreadsTable + " t ON t.id = r.agentthreadid").
+		Where("t.environmentid = " + agentEnvironmentsTable + ".id").
+		Where(sq.Eq{"r.status": activeAgentRunStatuses}).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build active run subquery for ListIdleEnvironments")
+	}
+
 	query := s.envSelectBuilder().
 		Where(sq.Eq{
 			"deleteat": 0,
@@ -547,10 +601,12 @@ func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis 
 		}).
 		Where(sq.Gt{"idlesuspendminutes": 0}).
 		Where(sq.Expr("COALESCE(NULLIF(lastactivityat, 0), createat) <= ? - (idlesuspendminutes::bigint * 60000)", nowMillis)).
+		Where(sq.Expr("NOT EXISTS ("+activeRunSubSQL+")", activeRunSubArgs...)).
 		OrderBy("lastactivityat ASC", "id ASC")
 
+	// Read from master so freshly started runs and recent activity touches are immediately visible to the idle reaper.
 	var rows []agentEnvironmentRow
-	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+	if err := s.GetMaster().SelectBuilder(&rows, query); err != nil {
 		return nil, errors.Wrap(err, "failed to list idle AgentEnvironments")
 	}
 
@@ -589,13 +645,48 @@ func (s *SqlAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, de
 // --- ProviderInstances ---
 
 func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+	// Validate the entire batch upfront before opening a transaction so invalid or nil entries fail atomically.
+	prepared := make([]*model.AgentProviderInstance, 0, len(instances))
+	for _, rawInst := range instances {
+		if rawInst == nil {
+			return store.NewErrInvalidInput("AgentProviderInstance", "instance", "nil")
+		}
+		inst := rawInst.Clone()
+		inst.EnvironmentId = envID
+		inst.PreSave()
+		if appErr := inst.IsValid(); appErr != nil {
+			return appErr
+		}
+		prepared = append(prepared, inst)
+	}
+
 	tx, err := s.GetMaster().Begin()
 	if err != nil {
 		return errors.Wrap(err, "begin_transaction")
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	if len(instances) == 0 {
+	// Lock the parent environment row to serialize concurrent provider snapshots and reject missing/deleted envs.
+	lockSQL, lockArgs, buildErr := s.getQueryBuilder().
+		Select("id").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("FOR UPDATE").
+		ToSql()
+	if buildErr != nil {
+		err = errors.Wrap(buildErr, "failed to build environment lock sql")
+		return err
+	}
+	var lockedEnvID string
+	if err = tx.Get(&lockedEnvID, lockSQL, lockArgs...); err != nil {
+		if err == sql.ErrNoRows {
+			err = store.NewErrNotFound("AgentEnvironment", envID)
+			return err
+		}
+		return errors.Wrapf(err, "failed to lock AgentEnvironment id=%s", envID)
+	}
+
+	if len(prepared) == 0 {
 		delQuery := s.getQueryBuilder().
 			Delete(agentProviderInstancesTbl).
 			Where(sq.Eq{"environmentid": envID})
@@ -608,19 +699,8 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		return nil
 	}
 
-	keptIDs := make([]string, 0, len(instances))
-	for _, rawInst := range instances {
-		if rawInst == nil {
-			continue
-		}
-		inst := rawInst.Clone()
-		inst.EnvironmentId = envID
-		inst.PreSave()
-		if appErr := inst.IsValid(); appErr != nil {
-			err = appErr
-			return err
-		}
-
+	keptIDs := make([]string, 0, len(prepared))
+	for _, inst := range prepared {
 		capsJSON, marshalErr := json.Marshal(inst.Capabilities)
 		if marshalErr != nil {
 			err = errors.Wrap(marshalErr, "failed to marshal provider capabilities")
@@ -687,10 +767,8 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 
 	cleanupQuery := s.getQueryBuilder().
 		Delete(agentProviderInstancesTbl).
-		Where(sq.Eq{"environmentid": envID})
-	if len(keptIDs) > 0 {
-		cleanupQuery = cleanupQuery.Where(sq.NotEq{"id": keptIDs})
-	}
+		Where(sq.Eq{"environmentid": envID}).
+		Where(sq.NotEq{"id": keptIDs})
 	if _, err = tx.ExecBuilder(cleanupQuery); err != nil {
 		return errors.Wrapf(err, "failed to prune stale AgentProviderInstances for env=%s", envID)
 	}
@@ -971,13 +1049,19 @@ func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteA
 		deleteAt = model.GetMillis()
 	}
 
-	query := s.getQueryBuilder().
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	delThreadQuery := s.getQueryBuilder().
 		Update(agentThreadsTable).
 		Set("deleteat", deleteAt).
 		Set("updateat", deleteAt).
 		Where(sq.Eq{"id": id, "deleteat": 0})
 
-	res, err := s.GetMaster().ExecBuilder(query)
+	res, err := tx.ExecBuilder(delThreadQuery)
 	if err != nil {
 		return errors.Wrapf(err, "failed to delete AgentThread id=%s", id)
 	}
@@ -986,7 +1070,38 @@ func (s *SqlAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteA
 		return errors.Wrap(err, "failed to read RowsAffected on DeleteThread")
 	}
 	if n == 0 {
-		return store.NewErrNotFound("AgentThread", id)
+		err = store.NewErrNotFound("AgentThread", id)
+		return err
+	}
+
+	interruptRunsQuery := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(model.AgentRunStatusInterrupted)).
+		Set("errorcode", "thread_deleted").
+		Set("errormessage", "Thread was deleted").
+		Set("completedat", deleteAt).
+		Where(sq.Eq{
+			"agentthreadid": id,
+			"status":        activeAgentRunStatuses,
+		})
+	if _, err = tx.ExecBuilder(interruptRunsQuery); err != nil {
+		return errors.Wrapf(err, "failed to interrupt active AgentRuns on DeleteThread id=%s", id)
+	}
+
+	cancelReqsQuery := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusCancelled)).
+		Set("resolvedat", deleteAt).
+		Where(sq.Eq{
+			"agentthreadid": id,
+			"status":        string(model.AgentRuntimeRequestStatusPending),
+		})
+	if _, err = tx.ExecBuilder(cancelReqsQuery); err != nil {
+		return errors.Wrapf(err, "failed to cancel pending AgentRuntimeRequests on DeleteThread id=%s", id)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return errors.Wrap(err, "commit_transaction")
 	}
 	return nil
 }
@@ -1135,6 +1250,12 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	if !status.IsValid() {
 		return store.NewErrInvalidInput("AgentRun", "Status", string(status))
 	}
+	if utf8.RuneCountInString(nativeTurnID) > model.AgentNativeIdMaxRunes {
+		return store.NewErrInvalidInput("AgentRun", "NativeTurnId", nativeTurnID)
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
 
 	ub := s.getQueryBuilder().
 		Update(agentRunsTable).
@@ -1159,7 +1280,8 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 		ub = ub.Set("completedat", completedAt)
 	}
 
-	ub = ub.Where(sq.Eq{"id": id})
+	// Never allow a late event to reopen or mutate an already-terminal run.
+	ub = ub.Where(sq.Eq{"id": id}).Where(sq.NotEq{"status": terminalAgentRunStatuses})
 
 	res, err := s.GetMaster().ExecBuilder(ub)
 	if err != nil {
@@ -1169,10 +1291,23 @@ func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	if err != nil {
 		return errors.Wrap(err, "failed to read RowsAffected on UpdateRunStatus")
 	}
-	if n == 0 {
-		return store.NewErrNotFound("AgentRun", id)
+	if n > 0 {
+		return nil
 	}
-	return nil
+
+	var existingStatus string
+	checkQuery := s.getQueryBuilder().
+		Select("status").
+		From(agentRunsTable).
+		Where(sq.Eq{"id": id})
+	if err := s.GetMaster().GetBuilder(&existingStatus, checkQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return store.NewErrNotFound("AgentRun", id)
+		}
+		return errors.Wrapf(err, "failed to check AgentRun existence id=%s", id)
+	}
+
+	return store.NewErrConflict("AgentRun", errors.New("run is already in terminal status"), "id="+id+" status="+existingStatus)
 }
 
 func (s *SqlAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error) {
@@ -1182,7 +1317,6 @@ func (s *SqlAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID stri
 		Join(agentThreadsTable + " t ON t.id = r.agentthreadid").
 		Where(sq.Eq{
 			"t.environmentid": envID,
-			"t.deleteat":      0,
 			"r.status":        activeAgentRunStatuses,
 		})
 
@@ -1201,7 +1335,7 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("id").
 		From(agentThreadsTable).
-		Where(sq.Eq{"environmentid": envID, "deleteat": 0}).
+		Where(sq.Eq{"environmentid": envID}).
 		ToSql()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to build thread subquery for InterruptAllActiveRuns")
@@ -1236,15 +1370,17 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 		return nil, err
 	}
 
+	// Scope ID-based upserts to the same runid and preserve any existing non-empty nativeitemid.
 	conflictClause := `ON CONFLICT (id) DO UPDATE SET
 		ordinal = EXCLUDED.ordinal,
-		nativeitemid = EXCLUDED.nativeitemid,
+		nativeitemid = COALESCE(NULLIF(agentturnitems.nativeitemid, ''), EXCLUDED.nativeitemid),
 		kind = EXCLUDED.kind,
 		status = EXCLUDED.status,
 		title = EXCLUDED.title,
 		payload = EXCLUDED.payload,
 		updateat = EXCLUDED.updateat
-		RETURNING id, createat, updateat`
+		WHERE agentturnitems.runid = EXCLUDED.runid
+		RETURNING id, nativeitemid, createat, updateat`
 
 	if item.NativeItemId != "" {
 		conflictClause = `ON CONFLICT (runid, nativeitemid) WHERE nativeitemid <> '' DO UPDATE SET
@@ -1254,7 +1390,7 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 			title = EXCLUDED.title,
 			payload = EXCLUDED.payload,
 			updateat = EXCLUDED.updateat
-			RETURNING id, createat, updateat`
+			RETURNING id, nativeitemid, createat, updateat`
 	}
 
 	sqlStr, args, err := s.getQueryBuilder().
@@ -1290,14 +1426,19 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 	}
 
 	var returned struct {
-		Id       string `db:"id"`
-		CreateAt int64  `db:"createat"`
-		UpdateAt int64  `db:"updateat"`
+		Id           string `db:"id"`
+		NativeItemId string `db:"nativeitemid"`
+		CreateAt     int64  `db:"createat"`
+		UpdateAt     int64  `db:"updateat"`
 	}
 	if err := s.GetMaster().Get(&returned, sqlStr, args...); err != nil {
+		if err == sql.ErrNoRows || IsUniqueConstraintError(err, []string{"agentturnitems_pkey"}) {
+			return nil, store.NewErrConflict("AgentTurnItem", errors.New("turn item id belongs to another run"), "id="+item.Id+" run_id="+item.RunId)
+		}
 		return nil, errors.Wrapf(err, "failed to upsert AgentTurnItem run_id=%s", item.RunId)
 	}
 	item.Id = returned.Id
+	item.NativeItemId = returned.NativeItemId
 	item.CreateAt = returned.CreateAt
 	item.UpdateAt = returned.UpdateAt
 
@@ -1387,11 +1528,32 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 			req.ResolvedAt,
 		)
 
-	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
-		if IsUniqueConstraintError(err, []string{"idx_agentruntimerequests_run_nativereqid"}) {
-			return nil, store.NewErrConflict("AgentRuntimeRequest", err, "run_id="+req.RunId+" native_request_id="+req.NativeRequestId)
-		}
+	// Idempotent deduplication for replayed request.opened events after dropped ACK.
+	if req.NativeRequestId != "" {
+		query = query.Suffix(`ON CONFLICT (runid, nativerequestid) WHERE nativerequestid <> '' DO NOTHING`)
+	}
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
 		return nil, errors.Wrap(err, "failed to save AgentRuntimeRequest")
+	}
+
+	if req.NativeRequestId != "" {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to read RowsAffected on SaveRuntimeRequest")
+		}
+		if n == 0 {
+			existingQuery := s.runtimeRequestSelectBuilder().Where(sq.Eq{
+				"runid":           req.RunId,
+				"nativerequestid": req.NativeRequestId,
+			})
+			var existingRow agentRuntimeRequestRow
+			if err := s.GetMaster().GetBuilder(&existingRow, existingQuery); err != nil {
+				return nil, errors.Wrapf(err, "failed to load existing AgentRuntimeRequest run_id=%s native_request_id=%s", req.RunId, req.NativeRequestId)
+			}
+			return existingRow.toModel(), nil
+		}
 	}
 
 	return req, nil
@@ -1506,7 +1668,7 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID 
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("id").
 		From(agentThreadsTable).
-		Where(sq.Eq{"environmentid": envID, "deleteat": 0}).
+		Where(sq.Eq{"environmentid": envID}).
 		ToSql()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to build thread subquery for ExpireAllPendingRequests")

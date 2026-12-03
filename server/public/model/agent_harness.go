@@ -14,11 +14,19 @@ const (
 
 	AgentEnvDefaultIdleSuspendMinutes = 30
 	AgentEnvNameMaxRunes              = 128
+	AgentEnvK8sNameMaxRunes           = 253
+	AgentEnvAuthTokenHashMaxRunes     = 128
 	AgentEnvWorkspaceRootMaxRunes     = 1024
+	AgentEnvConnectedNodeIdMaxRunes   = 128
 	AgentProviderKeyMaxRunes          = 128
 	AgentProviderDisplayNameMaxRunes  = 128
+	AgentProviderStatusMaxRunes       = 32
+	AgentProviderVersionMaxRunes      = 64
 	AgentThreadTitleMaxRunes          = 256
 	AgentThreadCwdMaxRunes            = 1024
+	AgentNativeIdMaxRunes             = 256
+	AgentModelNameMaxRunes            = 128
+	AgentRunErrorCodeMaxRunes         = 128
 	AgentTurnItemTitleMaxRunes        = 512
 )
 
@@ -93,6 +101,18 @@ const (
 	AgentAuthStatusError           AgentProviderAuthStatus = "error"
 )
 
+func (s AgentProviderAuthStatus) IsValid() bool {
+	switch s {
+	case AgentAuthStatusUnknown,
+		AgentAuthStatusAuthenticated,
+		AgentAuthStatusUnauthenticated,
+		AgentAuthStatusError:
+		return true
+	default:
+		return false
+	}
+}
+
 // AgentTitleSource tracks how a thread's title was established.
 type AgentTitleSource string
 
@@ -154,19 +174,23 @@ func (m AgentInteractionMode) IsValid() bool {
 type AgentRunStatus string
 
 const (
-	AgentRunStatusQueued          AgentRunStatus = "queued"
-	AgentRunStatusRunning         AgentRunStatus = "running"
-	AgentRunStatusWaitingApproval AgentRunStatus = "waiting_approval"
-	AgentRunStatusCompleted       AgentRunStatus = "completed"
-	AgentRunStatusInterrupted     AgentRunStatus = "interrupted"
-	AgentRunStatusFailed          AgentRunStatus = "failed"
+	AgentRunStatusQueued                  AgentRunStatus = "queued"
+	AgentRunStatusProvisioningEnvironment AgentRunStatus = "provisioning_environment"
+	AgentRunStatusRunning                 AgentRunStatus = "running"
+	AgentRunStatusWaitingApproval         AgentRunStatus = "waiting_approval"
+	AgentRunStatusWaitingInput            AgentRunStatus = "waiting_input"
+	AgentRunStatusCompleted               AgentRunStatus = "completed"
+	AgentRunStatusInterrupted             AgentRunStatus = "interrupted"
+	AgentRunStatusFailed                  AgentRunStatus = "failed"
 )
 
 func (s AgentRunStatus) IsValid() bool {
 	switch s {
 	case AgentRunStatusQueued,
+		AgentRunStatusProvisioningEnvironment,
 		AgentRunStatusRunning,
 		AgentRunStatusWaitingApproval,
+		AgentRunStatusWaitingInput,
 		AgentRunStatusCompleted,
 		AgentRunStatusInterrupted,
 		AgentRunStatusFailed:
@@ -178,7 +202,11 @@ func (s AgentRunStatus) IsValid() bool {
 
 func (s AgentRunStatus) IsActive() bool {
 	switch s {
-	case AgentRunStatusQueued, AgentRunStatusRunning, AgentRunStatusWaitingApproval:
+	case AgentRunStatusQueued,
+		AgentRunStatusProvisioningEnvironment,
+		AgentRunStatusRunning,
+		AgentRunStatusWaitingApproval,
+		AgentRunStatusWaitingInput:
 		return true
 	default:
 		return false
@@ -235,6 +263,19 @@ const (
 	AgentTurnItemStatusRejected  AgentTurnItemStatus = "rejected"
 )
 
+func (s AgentTurnItemStatus) IsValid() bool {
+	switch s {
+	case AgentTurnItemStatusPending,
+		AgentTurnItemStatusRunning,
+		AgentTurnItemStatusCompleted,
+		AgentTurnItemStatusFailed,
+		AgentTurnItemStatusRejected:
+		return true
+	default:
+		return false
+	}
+}
+
 // AgentRuntimeRequestKind categorizes interactive pauses waiting on user input.
 type AgentRuntimeRequestKind string
 
@@ -257,11 +298,12 @@ func (k AgentRuntimeRequestKind) IsValid() bool {
 type AgentRuntimeRequestStatus string
 
 const (
-	AgentRuntimeRequestStatusPending  AgentRuntimeRequestStatus = "pending"
-	AgentRuntimeRequestStatusApproved AgentRuntimeRequestStatus = "approved"
-	AgentRuntimeRequestStatusRejected AgentRuntimeRequestStatus = "rejected"
-	AgentRuntimeRequestStatusAnswered AgentRuntimeRequestStatus = "answered"
-	AgentRuntimeRequestStatusExpired  AgentRuntimeRequestStatus = "expired"
+	AgentRuntimeRequestStatusPending   AgentRuntimeRequestStatus = "pending"
+	AgentRuntimeRequestStatusApproved  AgentRuntimeRequestStatus = "approved"
+	AgentRuntimeRequestStatusRejected  AgentRuntimeRequestStatus = "rejected"
+	AgentRuntimeRequestStatusAnswered  AgentRuntimeRequestStatus = "answered"
+	AgentRuntimeRequestStatusExpired   AgentRuntimeRequestStatus = "expired"
+	AgentRuntimeRequestStatusCancelled AgentRuntimeRequestStatus = "cancelled"
 )
 
 func (s AgentRuntimeRequestStatus) IsValid() bool {
@@ -270,7 +312,8 @@ func (s AgentRuntimeRequestStatus) IsValid() bool {
 		AgentRuntimeRequestStatusApproved,
 		AgentRuntimeRequestStatusRejected,
 		AgentRuntimeRequestStatusAnswered,
-		AgentRuntimeRequestStatusExpired:
+		AgentRuntimeRequestStatusExpired,
+		AgentRuntimeRequestStatusCancelled:
 		return true
 	default:
 		return false
@@ -378,8 +421,23 @@ func (e *AgentEnvironment) IsValid() *AppError {
 	if !e.Status.IsValid() {
 		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.status.app_error", nil, "", http.StatusBadRequest)
 	}
+	if utf8.RuneCountInString(e.K8sStatefulSetName) > AgentEnvK8sNameMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.k8s_statefulset_name.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(e.K8sSecretName) > AgentEnvK8sNameMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.k8s_secret_name.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(e.K8sPVCName) > AgentEnvK8sNameMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.k8s_pvc_name.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(e.AuthTokenHash) > AgentEnvAuthTokenHashMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.auth_token_hash.app_error", nil, "", http.StatusBadRequest)
+	}
 	if utf8.RuneCountInString(e.WorkspaceRoot) > AgentEnvWorkspaceRootMaxRunes {
 		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.workspace_root.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(e.ConnectedNodeId) > AgentEnvConnectedNodeIdMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.connected_node_id.app_error", nil, "", http.StatusBadRequest)
 	}
 	if e.IdleSuspendMinutes < 0 {
 		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.idle_suspend_minutes.app_error", nil, "", http.StatusBadRequest)
@@ -448,6 +506,15 @@ func (p *AgentProviderInstance) IsValid() *AppError {
 	}
 	if utf8.RuneCountInString(p.DisplayName) > AgentProviderDisplayNameMaxRunes {
 		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.display_name.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(p.Status) > AgentProviderStatusMaxRunes {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.status.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(p.Version) > AgentProviderVersionMaxRunes {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.version.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !p.AuthStatus.IsValid() {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.auth_status.app_error", nil, "", http.StatusBadRequest)
 	}
 	if p.UpdateAt == 0 {
 		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
@@ -556,6 +623,15 @@ func (t *AgentThread) IsValid() *AppError {
 	if !t.DriverKind.IsValid() {
 		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.driver_kind.app_error", nil, "", http.StatusBadRequest)
 	}
+	if t.ProviderInstanceId != "" && !IsValidId(t.ProviderInstanceId) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.provider_instance_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(t.NativeThreadId) > AgentNativeIdMaxRunes {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.native_thread_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(t.Model) > AgentModelNameMaxRunes {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.model.app_error", nil, "", http.StatusBadRequest)
+	}
 	if !t.RuntimeMode.IsValid() {
 		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.runtime_mode.app_error", nil, "", http.StatusBadRequest)
 	}
@@ -619,11 +695,26 @@ func (r *AgentRun) IsValid() *AppError {
 	if !IsValidId(r.AgentThreadId) {
 		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.agent_thread_id.app_error", nil, "", http.StatusBadRequest)
 	}
+	if r.TriggerPostId != "" && !IsValidId(r.TriggerPostId) {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.trigger_post_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if r.ResponsePostId != "" && !IsValidId(r.ResponsePostId) {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.response_post_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(r.NativeTurnId) > AgentNativeIdMaxRunes {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.native_turn_id.app_error", nil, "", http.StatusBadRequest)
+	}
 	if !r.DriverKind.IsValid() {
 		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.driver_kind.app_error", nil, "", http.StatusBadRequest)
 	}
+	if utf8.RuneCountInString(r.Model) > AgentModelNameMaxRunes {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.model.app_error", nil, "", http.StatusBadRequest)
+	}
 	if !r.Status.IsValid() {
 		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.status.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(r.ErrorCode) > AgentRunErrorCodeMaxRunes {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.error_code.app_error", nil, "", http.StatusBadRequest)
 	}
 	if r.CreateAt == 0 {
 		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
@@ -681,8 +772,14 @@ func (i *AgentTurnItem) IsValid() *AppError {
 	if !IsValidId(i.RunId) {
 		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.run_id.app_error", nil, "", http.StatusBadRequest)
 	}
+	if utf8.RuneCountInString(i.NativeItemId) > AgentNativeIdMaxRunes {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.native_item_id.app_error", nil, "", http.StatusBadRequest)
+	}
 	if !i.Kind.IsValid() {
 		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if i.Status != "" && !i.Status.IsValid() {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.status.app_error", nil, "", http.StatusBadRequest)
 	}
 	if utf8.RuneCountInString(i.Title) > AgentTurnItemTitleMaxRunes {
 		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.title.app_error", nil, "", http.StatusBadRequest)
@@ -748,6 +845,9 @@ func (r *AgentRuntimeRequest) IsValid() *AppError {
 	}
 	if !IsValidId(r.AgentThreadId) {
 		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.agent_thread_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(r.NativeRequestId) > AgentNativeIdMaxRunes {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.native_request_id.app_error", nil, "", http.StatusBadRequest)
 	}
 	if !r.Kind.IsValid() {
 		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.kind.app_error", nil, "", http.StatusBadRequest)

@@ -71,17 +71,44 @@ func TestAgentHarnessEnums(t *testing.T) {
 
 	t.Run("AgentRunStatus", func(t *testing.T) {
 		assert.True(t, AgentRunStatusQueued.IsActive())
+		assert.True(t, AgentRunStatusProvisioningEnvironment.IsActive())
 		assert.True(t, AgentRunStatusRunning.IsActive())
 		assert.True(t, AgentRunStatusWaitingApproval.IsActive())
+		assert.True(t, AgentRunStatusWaitingInput.IsActive())
 		assert.False(t, AgentRunStatusCompleted.IsActive())
 		assert.False(t, AgentRunStatusInterrupted.IsActive())
 		assert.False(t, AgentRunStatusFailed.IsActive())
 
+		assert.True(t, AgentRunStatusProvisioningEnvironment.IsValid())
+		assert.True(t, AgentRunStatusWaitingInput.IsValid())
 		assert.True(t, AgentRunStatusCompleted.IsTerminal())
 		assert.True(t, AgentRunStatusInterrupted.IsTerminal())
 		assert.True(t, AgentRunStatusFailed.IsTerminal())
 		assert.False(t, AgentRunStatusRunning.IsTerminal())
 		assert.False(t, AgentRunStatus("bogus").IsValid())
+	})
+
+	t.Run("AgentProviderAuthStatus and AgentTurnItemStatus", func(t *testing.T) {
+		for _, st := range []AgentProviderAuthStatus{
+			AgentAuthStatusUnknown,
+			AgentAuthStatusAuthenticated,
+			AgentAuthStatusUnauthenticated,
+			AgentAuthStatusError,
+		} {
+			assert.True(t, st.IsValid(), "expected valid auth status: %s", st)
+		}
+		assert.False(t, AgentProviderAuthStatus("expired").IsValid())
+
+		for _, st := range []AgentTurnItemStatus{
+			AgentTurnItemStatusPending,
+			AgentTurnItemStatusRunning,
+			AgentTurnItemStatusCompleted,
+			AgentTurnItemStatusFailed,
+			AgentTurnItemStatusRejected,
+		} {
+			assert.True(t, st.IsValid(), "expected valid item status: %s", st)
+		}
+		assert.False(t, AgentTurnItemStatus("bogus").IsValid())
 	})
 
 	t.Run("AgentTurnItemKind", func(t *testing.T) {
@@ -112,10 +139,11 @@ func TestAgentHarnessEnums(t *testing.T) {
 			AgentRuntimeRequestStatusRejected,
 			AgentRuntimeRequestStatusAnswered,
 			AgentRuntimeRequestStatusExpired,
+			AgentRuntimeRequestStatusCancelled,
 		} {
 			assert.True(t, st.IsValid(), "expected valid request status: %s", st)
 		}
-		assert.False(t, AgentRuntimeRequestStatus("cancelled").IsValid())
+		assert.False(t, AgentRuntimeRequestStatus("bogus").IsValid())
 	})
 }
 
@@ -424,5 +452,194 @@ func TestAgentRunTurnItemAndRuntimeRequest(t *testing.T) {
 		assert.Equal(t, WebsocketEventType("custom_mattermost-ai_postupdate"), WebsocketEventAgentsPostUpdate)
 		assert.Equal(t, WebsocketEventType("custom_mattermost-ai_tool_call_status_updated"), WebsocketEventAgentsToolCallStatusUpdated)
 		assert.Equal(t, "custom_llmbot", PostTypeLLMBot)
+	})
+}
+
+func TestAgentHarnessValidationBoundariesAndOptionalIDs(t *testing.T) {
+	t.Run("AgentEnvironment bounded string lengths", func(t *testing.T) {
+		mk := func() *AgentEnvironment {
+			e := &AgentEnvironment{OwnerUserId: NewId()}
+			e.PreSave()
+			return e
+		}
+
+		// Exact limits pass
+		ok := mk()
+		ok.Name = strings.Repeat("a", AgentEnvNameMaxRunes)
+		ok.K8sStatefulSetName = strings.Repeat("b", AgentEnvK8sNameMaxRunes)
+		ok.K8sSecretName = strings.Repeat("c", AgentEnvK8sNameMaxRunes)
+		ok.K8sPVCName = strings.Repeat("d", AgentEnvK8sNameMaxRunes)
+		ok.AuthTokenHash = strings.Repeat("e", AgentEnvAuthTokenHashMaxRunes)
+		ok.WorkspaceRoot = strings.Repeat("f", AgentEnvWorkspaceRootMaxRunes)
+		ok.ConnectedNodeId = strings.Repeat("g", AgentEnvConnectedNodeIdMaxRunes)
+		require.Nil(t, ok.IsValid())
+
+		// Limit + 1 fails
+		for _, tc := range []struct {
+			name   string
+			mutate func(*AgentEnvironment)
+			errID  string
+		}{
+			{"k8s_statefulset_name", func(e *AgentEnvironment) { e.K8sStatefulSetName = strings.Repeat("a", AgentEnvK8sNameMaxRunes+1) }, "model.agent_environment.is_valid.k8s_statefulset_name.app_error"},
+			{"k8s_secret_name", func(e *AgentEnvironment) { e.K8sSecretName = strings.Repeat("a", AgentEnvK8sNameMaxRunes+1) }, "model.agent_environment.is_valid.k8s_secret_name.app_error"},
+			{"k8s_pvc_name", func(e *AgentEnvironment) { e.K8sPVCName = strings.Repeat("a", AgentEnvK8sNameMaxRunes+1) }, "model.agent_environment.is_valid.k8s_pvc_name.app_error"},
+			{"auth_token_hash", func(e *AgentEnvironment) { e.AuthTokenHash = strings.Repeat("a", AgentEnvAuthTokenHashMaxRunes+1) }, "model.agent_environment.is_valid.auth_token_hash.app_error"},
+			{"connected_node_id", func(e *AgentEnvironment) { e.ConnectedNodeId = strings.Repeat("a", AgentEnvConnectedNodeIdMaxRunes+1) }, "model.agent_environment.is_valid.connected_node_id.app_error"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				e := mk()
+				tc.mutate(e)
+				appErr := e.IsValid()
+				require.NotNil(t, appErr)
+				assert.Equal(t, tc.errID, appErr.Id)
+			})
+		}
+	})
+
+	t.Run("AgentProviderInstance status, version, auth_status boundaries", func(t *testing.T) {
+		mk := func() *AgentProviderInstance {
+			p := &AgentProviderInstance{
+				EnvironmentId: NewId(),
+				DriverKind:    AgentDriverCodex,
+				InstanceKey:   "default",
+			}
+			p.PreSave()
+			return p
+		}
+
+		ok := mk()
+		ok.Status = strings.Repeat("s", AgentProviderStatusMaxRunes)
+		ok.Version = strings.Repeat("v", AgentProviderVersionMaxRunes)
+		require.Nil(t, ok.IsValid())
+
+		badStatus := mk()
+		badStatus.Status = strings.Repeat("s", AgentProviderStatusMaxRunes+1)
+		require.NotNil(t, badStatus.IsValid())
+		assert.Equal(t, "model.agent_provider_instance.is_valid.status.app_error", badStatus.IsValid().Id)
+
+		badVer := mk()
+		badVer.Version = strings.Repeat("v", AgentProviderVersionMaxRunes+1)
+		require.NotNil(t, badVer.IsValid())
+		assert.Equal(t, "model.agent_provider_instance.is_valid.version.app_error", badVer.IsValid().Id)
+
+		badAuth := mk()
+		badAuth.AuthStatus = "bogus"
+		require.NotNil(t, badAuth.IsValid())
+		assert.Equal(t, "model.agent_provider_instance.is_valid.auth_status.app_error", badAuth.IsValid().Id)
+	})
+
+	t.Run("AgentThread optional ProviderInstanceId and string boundaries", func(t *testing.T) {
+		mk := func() *AgentThread {
+			th := &AgentThread{
+				OwnerUserId:   NewId(),
+				EnvironmentId: NewId(),
+				ChannelId:     NewId(),
+				RootPostId:    NewId(),
+				BotUserId:     NewId(),
+				DriverKind:    AgentDriverCodex,
+			}
+			th.PreSave()
+			return th
+		}
+
+		ok := mk()
+		ok.ProviderInstanceId = NewId()
+		ok.NativeThreadId = strings.Repeat("n", AgentNativeIdMaxRunes)
+		ok.Model = strings.Repeat("m", AgentModelNameMaxRunes)
+		require.Nil(t, ok.IsValid())
+
+		badProv := mk()
+		badProv.ProviderInstanceId = "not-a-valid-id"
+		require.NotNil(t, badProv.IsValid())
+		assert.Equal(t, "model.agent_thread.is_valid.provider_instance_id.app_error", badProv.IsValid().Id)
+
+		badNative := mk()
+		badNative.NativeThreadId = strings.Repeat("n", AgentNativeIdMaxRunes+1)
+		require.NotNil(t, badNative.IsValid())
+		assert.Equal(t, "model.agent_thread.is_valid.native_thread_id.app_error", badNative.IsValid().Id)
+
+		badModel := mk()
+		badModel.Model = strings.Repeat("m", AgentModelNameMaxRunes+1)
+		require.NotNil(t, badModel.IsValid())
+		assert.Equal(t, "model.agent_thread.is_valid.model.app_error", badModel.IsValid().Id)
+	})
+
+	t.Run("AgentRun optional post IDs and string boundaries", func(t *testing.T) {
+		mk := func() *AgentRun {
+			r := &AgentRun{
+				AgentThreadId: NewId(),
+				DriverKind:    AgentDriverClaude,
+			}
+			r.PreSave()
+			return r
+		}
+
+		ok := mk()
+		ok.TriggerPostId = NewId()
+		ok.ResponsePostId = NewId()
+		ok.NativeTurnId = strings.Repeat("t", AgentNativeIdMaxRunes)
+		ok.Model = strings.Repeat("m", AgentModelNameMaxRunes)
+		ok.ErrorCode = strings.Repeat("e", AgentRunErrorCodeMaxRunes)
+		require.Nil(t, ok.IsValid())
+
+		badTrigger := mk()
+		badTrigger.TriggerPostId = "bad"
+		require.NotNil(t, badTrigger.IsValid())
+		assert.Equal(t, "model.agent_run.is_valid.trigger_post_id.app_error", badTrigger.IsValid().Id)
+
+		badResp := mk()
+		badResp.ResponsePostId = "bad"
+		require.NotNil(t, badResp.IsValid())
+		assert.Equal(t, "model.agent_run.is_valid.response_post_id.app_error", badResp.IsValid().Id)
+
+		badNative := mk()
+		badNative.NativeTurnId = strings.Repeat("t", AgentNativeIdMaxRunes+1)
+		require.NotNil(t, badNative.IsValid())
+		assert.Equal(t, "model.agent_run.is_valid.native_turn_id.app_error", badNative.IsValid().Id)
+
+		badModel := mk()
+		badModel.Model = strings.Repeat("m", AgentModelNameMaxRunes+1)
+		require.NotNil(t, badModel.IsValid())
+		assert.Equal(t, "model.agent_run.is_valid.model.app_error", badModel.IsValid().Id)
+
+		badErrCode := mk()
+		badErrCode.ErrorCode = strings.Repeat("e", AgentRunErrorCodeMaxRunes+1)
+		require.NotNil(t, badErrCode.IsValid())
+		assert.Equal(t, "model.agent_run.is_valid.error_code.app_error", badErrCode.IsValid().Id)
+	})
+
+	t.Run("AgentTurnItem and AgentRuntimeRequest boundaries", func(t *testing.T) {
+		item := &AgentTurnItem{
+			RunId:        NewId(),
+			Kind:         AgentTurnItemKindText,
+			NativeItemId: strings.Repeat("i", AgentNativeIdMaxRunes),
+			Status:       AgentTurnItemStatusCompleted,
+		}
+		item.PreSave()
+		require.Nil(t, item.IsValid())
+
+		itemBadStatus := item.Clone()
+		itemBadStatus.Status = "bogus"
+		require.NotNil(t, itemBadStatus.IsValid())
+		assert.Equal(t, "model.agent_turn_item.is_valid.status.app_error", itemBadStatus.IsValid().Id)
+
+		itemBadNative := item.Clone()
+		itemBadNative.NativeItemId = strings.Repeat("i", AgentNativeIdMaxRunes+1)
+		require.NotNil(t, itemBadNative.IsValid())
+		assert.Equal(t, "model.agent_turn_item.is_valid.native_item_id.app_error", itemBadNative.IsValid().Id)
+
+		req := &AgentRuntimeRequest{
+			RunId:           NewId(),
+			AgentThreadId:   NewId(),
+			Kind:            AgentRuntimeRequestKindApproval,
+			NativeRequestId: strings.Repeat("r", AgentNativeIdMaxRunes),
+		}
+		req.PreSave()
+		require.Nil(t, req.IsValid())
+
+		reqBadNative := req.Clone()
+		reqBadNative.NativeRequestId = strings.Repeat("r", AgentNativeIdMaxRunes+1)
+		require.NotNil(t, reqBadNative.IsValid())
+		assert.Equal(t, "model.agent_runtime_request.is_valid.native_request_id.app_error", reqBadNative.IsValid().Id)
 	})
 }

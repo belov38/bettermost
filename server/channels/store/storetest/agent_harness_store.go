@@ -113,6 +113,44 @@ func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store
 	baseTime := int64(1_700_000_000_000)
 	require.NoError(t, hs.TouchEnvironmentActivity(rctx, env.Id, baseTime))
 
+	// Out-of-order older activity timestamp must NOT rewind LastActivityAt (Item #11)
+	require.NoError(t, hs.TouchEnvironmentActivity(rctx, env.Id, baseTime-60_000))
+	afterOlderTouch, err := hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, baseTime, afterOlderTouch.LastActivityAt)
+
+	// Stale snapshot UpdateEnvironment must NOT overwrite rotated token hash, status, node, heartbeat, or activity (Item #5)
+	staleSnapshot := afterOlderTouch.Clone()
+	rotatedHash := "sha256-rotated-" + model.NewId()
+	rotateAt := baseTime + 5_000
+	require.NoError(t, hs.RotateEnvironmentTokenHash(rctx, env.Id, rotatedHash, rotateAt))
+	hb2 := hb1 + 10_000
+	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-2", hb2))
+	require.NoError(t, hs.TouchEnvironmentActivity(rctx, env.Id, baseTime+1_000))
+
+	staleSnapshot.Name = "alice-renamed-from-stale"
+	staleSnapshot.AuthTokenHash = "stale-hash-ignored"
+	staleSnapshot.Status = model.AgentEnvStatusError
+	staleSnapshot.ConnectedNodeId = "stale-node"
+	staleSnapshot.LastHeartbeatAt = 1
+	staleSnapshot.LastActivityAt = 1
+	updatedFromStale, err := hs.UpdateEnvironment(rctx, staleSnapshot)
+	require.NoError(t, err)
+	assert.Equal(t, "alice-renamed-from-stale", updatedFromStale.Name)
+	assert.Equal(t, rotatedHash, updatedFromStale.AuthTokenHash)
+	assert.Equal(t, model.AgentEnvStatusReady, updatedFromStale.Status)
+	assert.Equal(t, "node-2", updatedFromStale.ConnectedNodeId)
+	assert.Equal(t, hb2, updatedFromStale.LastHeartbeatAt)
+	assert.Equal(t, baseTime+1_000, updatedFromStale.LastActivityAt)
+
+	// Old token hash is revoked; rotated token hash resolves on master (Items #2 & #5)
+	var nfErr *store.ErrNotFound
+	_, err = hs.GetEnvironmentByTokenHash(rctx, tokenHash)
+	require.ErrorAs(t, err, &nfErr)
+	gotByRotated, err := hs.GetEnvironmentByTokenHash(rctx, rotatedHash)
+	require.NoError(t, err)
+	assert.Equal(t, env.Id, gotByRotated.Id)
+
 	// Create a second ready environment that was active recently (not idle)
 	activeEnv, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
 		OwnerUserId:        model.NewId(),
@@ -133,8 +171,44 @@ func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store
 	require.NoError(t, err)
 	require.NoError(t, hs.TouchEnvironmentActivity(rctx, suspendedEnv.Id, baseTime))
 
-	// At baseTime + 15min: env (idleSuspend=15) is idle; activeEnv (1min since activity) is NOT; suspendedEnv is suspended
-	idle, err := hs.ListIdleEnvironments(rctx, baseTime+15*60_000)
+	// Environments with expired activity BUT an active run in any active status MUST NOT be returned as idle (Item #3)
+	busyStatuses := []model.AgentRunStatus{
+		model.AgentRunStatusQueued,
+		model.AgentRunStatusProvisioningEnvironment,
+		model.AgentRunStatusRunning,
+		model.AgentRunStatusWaitingInput,
+		model.AgentRunStatusWaitingApproval,
+	}
+	busyEnvIDs := make([]string, 0, len(busyStatuses))
+	for _, st := range busyStatuses {
+		busyEnv, bErr := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+			OwnerUserId:        model.NewId(),
+			ProvisionerKind:    model.AgentProvisionerK8s,
+			Status:             model.AgentEnvStatusReady,
+			IdleSuspendMinutes: 5,
+		})
+		require.NoError(t, bErr)
+		require.NoError(t, hs.TouchEnvironmentActivity(rctx, busyEnv.Id, baseTime))
+		busyThread, tErr := hs.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId:   busyEnv.OwnerUserId,
+			EnvironmentId: busyEnv.Id,
+			ChannelId:     model.NewId(),
+			RootPostId:    model.NewId(),
+			BotUserId:     model.NewId(),
+			DriverKind:    model.AgentDriverCodex,
+		})
+		require.NoError(t, tErr)
+		_, rErr := hs.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: busyThread.Id,
+			DriverKind:    model.AgentDriverCodex,
+			Status:        st,
+		})
+		require.NoError(t, rErr)
+		busyEnvIDs = append(busyEnvIDs, busyEnv.Id)
+	}
+
+	// At baseTime + 15min + 1s: env (idleSuspend=15) is idle; activeEnv, suspendedEnv, and all busyEnvs are NOT
+	idle, err := hs.ListIdleEnvironments(rctx, baseTime+15*60_000+1_000)
 	require.NoError(t, err)
 	idleIDs := make([]string, 0, len(idle))
 	for _, e := range idle {
@@ -143,17 +217,19 @@ func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store
 	assert.Contains(t, idleIDs, env.Id)
 	assert.NotContains(t, idleIDs, activeEnv.Id)
 	assert.NotContains(t, idleIDs, suspendedEnv.Id)
+	for i, busyID := range busyEnvIDs {
+		assert.NotContains(t, idleIDs, busyID, "env with active run status %s must not be returned as idle", busyStatuses[i])
+	}
 
 	// DeleteEnvironment soft-deletes and allows recreating an env for the same owner
 	delAt := model.GetMillis()
 	require.NoError(t, hs.DeleteEnvironment(rctx, env.Id, delAt))
 
-	var nfErr *store.ErrNotFound
 	_, err = hs.GetEnvironment(rctx, env.Id)
 	require.ErrorAs(t, err, &nfErr)
 	_, err = hs.GetEnvironmentByOwner(rctx, ownerID)
 	require.ErrorAs(t, err, &nfErr)
-	_, err = hs.GetEnvironmentByTokenHash(rctx, tokenHash)
+	_, err = hs.GetEnvironmentByTokenHash(rctx, rotatedHash)
 	require.ErrorAs(t, err, &nfErr)
 
 	// New environment for the same owner succeeds after soft delete
@@ -279,6 +355,27 @@ func testAgentHarnessProviderInstances(t *testing.T, rctx request.CTX, ss store.
 	list2, err := hs.ListProviderInstancesByEnv(rctx, env2.Id)
 	require.NoError(t, err)
 	require.Len(t, list2, 1)
+
+	// Invalid / nil element rolls back without clearing existing provider instances (Item #6)
+	err = hs.UpsertProviderInstancesForEnv(rctx, env1.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverOpenCode,
+			InstanceKey: "default",
+		},
+		nil,
+	})
+	var invalidErr *store.ErrInvalidInput
+	require.ErrorAs(t, err, &invalidErr)
+
+	list1StillIntact, err := hs.ListProviderInstancesByEnv(rctx, env1.Id)
+	require.NoError(t, err)
+	require.Len(t, list1StillIntact, 2)
+	assert.Equal(t, originalCodexID, list1StillIntact[1].Id)
+
+	// Missing / deleted environment returns ErrNotFound (Item #6)
+	var nfErr *store.ErrNotFound
+	err = hs.UpsertProviderInstancesForEnv(rctx, model.NewId(), []*model.AgentProviderInstance{})
+	require.ErrorAs(t, err, &nfErr)
 }
 
 func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -403,13 +500,42 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	require.NoError(t, err)
 	require.Len(t, activeAfterUnarchive, 3)
 
-	// DeleteThread soft-deletes
-	require.NoError(t, hs.DeleteThread(rctx, t3.Id, model.GetMillis()))
+	// DeleteThread atomically interrupts active runs and cancels pending requests (Item #7)
+	activeRunOnT3, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: t3.Id,
+		DriverKind:    model.AgentDriverOpenCode,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	pendingReqOnT3, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:         activeRunOnT3.Id,
+		AgentThreadId: t3.Id,
+		Kind:          model.AgentRuntimeRequestKindApproval,
+	})
+	require.NoError(t, err)
+
+	delThreadAt := model.GetMillis()
+	require.NoError(t, hs.DeleteThread(rctx, t3.Id, delThreadAt))
 	var nfErr *store.ErrNotFound
 	_, err = hs.GetThread(rctx, t3.Id)
 	require.ErrorAs(t, err, &nfErr)
 	_, err = hs.GetThreadByRootPostID(rctx, t3.RootPostId)
 	require.ErrorAs(t, err, &nfErr)
+
+	runAfterDelete, err := hs.GetRun(rctx, activeRunOnT3.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, runAfterDelete.Status)
+	assert.Equal(t, "thread_deleted", runAfterDelete.ErrorCode)
+	assert.Equal(t, delThreadAt, runAfterDelete.CompletedAt)
+
+	reqAfterDelete, err := hs.GetRuntimeRequest(rctx, pendingReqOnT3.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusCancelled, reqAfterDelete.Status)
+	assert.Equal(t, delThreadAt, reqAfterDelete.ResolvedAt)
+
+	envActiveRuns, err := hs.CountActiveRunsByEnv(rctx, envID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), envActiveRuns)
 }
 
 func testAgentHarnessRuns(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -523,6 +649,16 @@ func testAgentHarnessRuns(t *testing.T, rctx request.CTX, ss store.Store) {
 	assert.Equal(t, "runner_disconnected", r1After.ErrorCode)
 	assert.Equal(t, interruptedAt, r1After.CompletedAt)
 
+	// Reopening a terminal run must fail with ErrConflict without mutating status or completedat (Item #4)
+	err = hs.UpdateRunStatus(rctx, r1.Id, model.AgentRunStatusRunning, "late-turn-id", "", "", nil, 0)
+	var conflictErr *store.ErrConflict
+	require.ErrorAs(t, err, &conflictErr)
+	r1StillInterrupted, err := hs.GetRun(rctx, r1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, r1StillInterrupted.Status)
+	assert.Equal(t, interruptedAt, r1StillInterrupted.CompletedAt)
+	assert.Equal(t, "turn-native-1", r1StillInterrupted.NativeTurnId)
+
 	// r3 stays completed; rOther on env2 stays running
 	r3After, err := hs.GetRun(rctx, r3.Id)
 	require.NoError(t, err)
@@ -598,6 +734,46 @@ func testAgentHarnessTurnItems(t *testing.T, rctx request.CTX, ss store.Store) {
 	assert.Equal(t, i1.Id, items[1].Id)
 	assert.Equal(t, model.AgentTurnItemStatusCompleted, items[1].Status)
 	assert.JSONEq(t, `{"cmd":"go test","exit_code":0}`, string(items[1].Payload))
+
+	// Upserting by explicit ID with empty NativeItemId on SAME run preserves existing NativeItemId (Item #1)
+	i1SameRunEmptyNative, err := hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		Id:      i1.Id,
+		RunId:   runID,
+		Ordinal: 2,
+		Kind:    model.AgentTurnItemKindToolCall,
+		Status:  model.AgentTurnItemStatusCompleted,
+		Title:   "Tests passed (preserved native id)",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "call_abc", i1SameRunEmptyNative.NativeItemId)
+
+	// Cross-run UpsertTurnItem with colliding explicit ID must fail with ErrConflict and leave original untouched (Item #1)
+	otherRunID := model.NewId()
+	var conflictErr *store.ErrConflict
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		Id:      i0.Id,
+		RunId:   otherRunID,
+		Ordinal: 1,
+		Kind:    model.AgentTurnItemKindText,
+		Title:   "Hijack attempt",
+	})
+	require.ErrorAs(t, err, &conflictErr)
+
+	_, err = hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		Id:           i1.Id,
+		RunId:        otherRunID,
+		Ordinal:      1,
+		NativeItemId: "other_native_id",
+		Kind:         model.AgentTurnItemKindText,
+		Title:        "Hijack attempt with native id",
+	})
+	require.ErrorAs(t, err, &conflictErr)
+
+	itemsStillIntact, err := hs.ListTurnItemsByRun(rctx, runID)
+	require.NoError(t, err)
+	require.Len(t, itemsStillIntact, 2)
+	assert.Equal(t, "Thinking done", itemsStillIntact[0].Title)
+	assert.Equal(t, "call_abc", itemsStillIntact[1].NativeItemId)
 }
 
 func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -637,6 +813,19 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 		CreateAt:        1000,
 	})
 	require.NoError(t, err)
+
+	// Replayed request.opened with same (run_id, native_request_id) is idempotent and returns existing row (Item #10)
+	req1Replay, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           run1ID,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "toolu_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Payload:         json.RawMessage(`{"tool":"bash","command":"rm -rf tmp"}`),
+		CreateAt:        1500,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, req1.Id, req1Replay.Id)
+	assert.Equal(t, req1.CreateAt, req1Replay.CreateAt)
 
 	req2, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
 		RunId:           run1ID,

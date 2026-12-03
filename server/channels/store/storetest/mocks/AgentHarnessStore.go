@@ -607,6 +607,24 @@ func (_m *AgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, 
 	return r0
 }
 
+// RotateEnvironmentTokenHash provides a mock function with given fields: rctx, envID, newTokenHash, updateAt
+func (_m *AgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envID string, newTokenHash string, updateAt int64) error {
+	ret := _m.Called(rctx, envID, newTokenHash, updateAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RotateEnvironmentTokenHash")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) error); ok {
+		r0 = rf(rctx, envID, newTokenHash, updateAt)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
 // SaveEnvironment provides a mock function with given fields: rctx, env
 func (_m *AgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
 	ret := _m.Called(rctx, env)

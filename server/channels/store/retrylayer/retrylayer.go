@@ -1336,6 +1336,27 @@ func (s *RetryLayerAgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id
 
 }
 
+func (s *RetryLayerAgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envID string, newTokenHash string, updateAt int64) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.RotateEnvironmentTokenHash(rctx, envID, newTokenHash, updateAt)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
 
 	tries := 0

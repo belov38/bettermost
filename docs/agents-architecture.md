@@ -131,7 +131,7 @@ One row per agent turn execution inside an `AgentThread`.
 | `nativeturnid` | `VARCHAR(256)` | `NOT NULL DEFAULT ''` | Harness-native turn ID |
 | `driverkind` | `VARCHAR(32)` | `NOT NULL` | Driver used for this run |
 | `model` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | Model used for this run |
-| `status` | `VARCHAR(32)` | `NOT NULL` | `queued` \| `running` \| `waiting_approval` \| `completed` \| `interrupted` \| `failed` |
+| `status` | `VARCHAR(32)` | `NOT NULL` | `queued` \| `provisioning_environment` \| `running` \| `waiting_approval` \| `waiting_input` \| `completed` \| `interrupted` \| `failed` |
 | `errorcode` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | Machine-readable error code |
 | `errormessage` | `TEXT` | `NOT NULL DEFAULT ''` | Safe human-readable error message |
 | `usage` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb` | Per-run `AgentTokenUsage` |
@@ -176,7 +176,7 @@ Interactive approval / user-input / plan-review requests paused inside an active
 | `agentthreadid` | `VARCHAR(26)` | `NOT NULL` | Parent `AgentThread.Id` |
 | `nativerequestid` | `VARCHAR(256)` | `NOT NULL DEFAULT ''` | Harness-native request/tool_use ID |
 | `kind` | `VARCHAR(32)` | `NOT NULL` | `approval` \| `user_input` \| `plan_review` |
-| `status` | `VARCHAR(32)` | `NOT NULL` | `pending` \| `approved` \| `rejected` \| `answered` \| `expired` |
+| `status` | `VARCHAR(32)` | `NOT NULL` | `pending` \| `approved` \| `rejected` \| `answered` \| `expired` \| `cancelled` |
 | `payload` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb` | Prompt, tool name, arguments, options |
 | `response` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb` | User's decision / answers |
 | `createat` | `BIGINT` | `NOT NULL` | Epoch ms |
@@ -229,7 +229,7 @@ Mounted at `/plugins/mattermost-ai/...` (served natively by the server when the 
 | Method & Path | Response / Request | Semantics |
 | --- | --- | --- |
 | `GET /plugins/mattermost-ai/ai_bots` | `{ "bots": [LLMBot], "searchEnabled": false, "allowUnsafeLinks": false }` | Returns the system agent bot (`Bots.IsAgent = true`) with user's `dmChannelID` and `is_default: true`. |
-| `GET /api/v4/agents` | `{ "agents": [BridgeAgentInfo] }` | Returns available native agent bot(s). |
+| `GET /api/v4/agents` | `BridgeAgentInfo[]` (bare JSON array) | Returns available native agent bot(s); bare array matches `webapp/platform/client/src/client4.ts` and `mobile/app/products/agents/client/rest.ts`. |
 | `GET /api/v4/agents/status` | `{ "available": true, "reason": "" }` | Reports whether `HarnessSettings.Enable` is active. |
 | `GET /plugins/mattermost-ai/ai_threads` | `RawAIThread[]` (`id`, `root_post_id`, `channel_id`, `bot_id`, `title`, `message`, `reply_count`, `update_at`) | Lists caller's non-archived `AgentThread` rows ordered by `updateat DESC`. |
 | `GET /plugins/mattermost-ai/conversations/{id}` | `ConversationResponse` (`id`, `user_id`, `bot_id`, `channel_id`, `root_post_id`, `title`, `operation`, `turns: Turn[]`) | Projects `agentruns`, `agentturnitems`, and `agentruntimerequests` into Agents 2.x `Turn` / `ContentBlock` (`text`, `thinking`, `tool_use`, `tool_result`, `annotations`) with computed `approval_state` (`call` \| `result` \| `done`). |
@@ -250,20 +250,18 @@ Mounted at `/plugins/mattermost-ai/...` (served natively by the server when the 
     "annotations": "<optional_json_encoded_Annotation[]>"
   }
   ```
-- `custom_mattermost-ai_tool_call_status_updated`:
+- `custom_mattermost-ai_tool_call_status_updated` (routed by mobile directly into `handleAgentPostUpdate` / `StreamingStore`, so it uses the `PostUpdateWebsocketMessage` wire shape):
   ```json
   {
     "post_id": "<response_post_id>",
-    "channel_id": "<dm_channel_id>",
-    "tool_calls": [/* ToolCall[] */]
+    "control": "tool_call",
+    "tool_call": "<json_encoded_ToolCall[]>"
   }
   ```
 - `custom_mattermost-ai_conversation_updated`:
   ```json
   {
-    "conversation_id": "<agent_thread_id>",
-    "root_post_id": "<root_post_id>",
-    "title": "<updated_title>"
+    "conversation_id": "<agent_thread_id>"
   }
   ```
 
@@ -334,28 +332,30 @@ All frames are UTF-8 JSON objects:
 }
 ```
 
-- `seq` is a monotonically increasing integer per connection on `runner.event` frames; the server confirms durability with `server.ack { "ack_seq": 42 }`. Runners buffer unacknowledged events in memory for short reconnect replay.
+- `seq` is a **monotonically increasing integer scoped per `run_id`** (starting at `1` for every new run and never resetting across WSS reconnects). Runless events (`runner.heartbeat`, `providers.probed`, `title.generated`) carry complete, idempotent snapshots rather than incremental deltas.
+- The server tracks `last_acked_seq` per active `run_id` and confirms durability with `server.ack { "run_id": "<run_id>", "ack_seq": 42 }`. Runners buffer unacknowledged `runner.event` frames in memory and replay anything with `seq > last_acked_seq` after reconnect; if a duplicate frame arrives with `seq <= last_acked_seq`, the server treats it as a no-op and re-sends `server.ack`.
+- Persistence for structured entities is additionally idempotent: `UpsertTurnItem` deduplicates on `(run_id, native_item_id)` and `SaveRuntimeRequest` deduplicates on `(run_id, native_request_id)` returning the existing row without error.
 
 ### 4.2 Runner → Server Messages
 
 | Type | Payload Summary | Semantics |
 | --- | --- | --- |
-| `runner.hello` | `{ "environment_id", "runner_version", "protocol_version": 1, "workspace_root", "pod_name", "providers": AgentProviderInstance[] }` | Sent immediately on connect. Server marks environment `ready`, stores `connected_node_id`, upserts provider instances, and broadcasts `agent_environment_status_updated`. |
+| `runner.hello` | `{ "environment_id", "runner_version", "protocol_version": 1, "workspace_root", "pod_name", "providers": AgentProviderInstance[], "active_runs"?: [{ "run_id": string, "last_seq": number }] }` | Sent immediately on connect. `providers` ALWAYS contains the **complete** provider inventory for the environment. Server marks environment `ready`, stores `connected_node_id`, atomically replaces provider instances (`FOR UPDATE` on environment), replies with `server.ack` carrying `acked_runs: [{ "run_id", "last_acked_seq" }]` for replay alignment, and broadcasts `agent_environment_status_updated`. |
 | `runner.heartbeat` | `{ "environment_id", "active_run_ids": string[], "loaded_thread_ids": string[], "uptime_seconds": number }` | Sent every 20–30s. Server updates `lastheartbeatat` and reconciles any orphaned runs. |
-| `runner.event` | `{ "kind": string, "thread_id": string, "run_id"?: string, "native_thread_id"?: string, "native_turn_id"?: string, "data": object }` | Ordered event stream (`seq` required). Event `kind` values: `run.started`, `text.delta`, `reasoning.delta`, `reasoning.done`, `item.upsert`, `request.opened`, `request.expired`, `run.completed`, `run.interrupted`, `run.failed`, `title.generated`, `providers.probed`. |
+| `runner.event` | `{ "kind": string, "thread_id": string, "run_id"?: string, "native_thread_id"?: string, "native_turn_id"?: string, "data": object }` | Event stream (`seq` required and monotonic per `run_id` for run-scoped events). Event `kind` values: `run.started`, `text.delta`, `reasoning.delta`, `reasoning.done`, `item.upsert`, `request.opened`, `request.expired`, `run.completed`, `run.interrupted`, `run.failed`, `title.generated`, `providers.probed` (full environment provider inventory snapshot). |
 
 ### 4.3 Server → Runner Messages
 
 | Type | Payload Summary | Semantics |
 | --- | --- | --- |
-| `server.ack` | `{ "ack_seq": number, "ref_id"?: string, "error"?: string }` | Confirms receipt/persistence of a `runner.event` (or reports a protocol error). |
+| `server.ack` | `{ "run_id"?: string, "ack_seq"?: number, "acked_runs"?: [{ "run_id": string, "last_acked_seq": number }], "ref_id"?: string, "error"?: string }` | Confirms receipt/persistence of a run-scoped `runner.event` (or reports `acked_runs` in response to `runner.hello`, or reports a protocol error). |
 | `server.start_turn` | `{ "run_id", "thread_id", "driver_kind", "provider_instance_id", "native_thread_id"?, "model", "runtime_mode", "interaction_mode", "cwd", "prompt", "attachments"?: [...], "handoff"?: { "reason": "driver_switch" \| "session_lost", "summary": string, "recent_turns": [...] } }` | Starts a turn on the selected harness. If `native_thread_id` is empty or unrecognized by the runner, the runner boots a new native session seeded with `handoff`. |
 | `server.steer_turn` | `{ "run_id", "thread_id", "message" }` | Delivers mid-turn steering input to an active run. |
 | `server.interrupt_turn` | `{ "run_id", "thread_id", "reason"? }` | Cancels an active run; runner responds with `runner.event (run.interrupted)`. |
 | `server.respond_request` | `{ "request_id", "run_id", "thread_id", "native_request_id", "status": "approved" \| "rejected" \| "answered", "response": object }` | Unblocks a paused tool approval / user input / plan review inside the harness. |
 | `server.unload_thread` | `{ "thread_id", "driver_kind", "native_thread_id"? }` | Releases in-memory harness session state (on archive or delete). |
 | `server.generate_title` | `{ "thread_id", "driver_kind", "model"?, "prompt_excerpt", "response_excerpt" }` | Requests concise auto-title generation; runner emits `runner.event (title.generated)`. |
-| `server.probe_providers` | `{ "drivers"?: string[] }` | Re-probes installed CLI/SDK binaries, versions, auth status, capabilities, and models; runner emits `runner.event (providers.probed)`. |
+| `server.probe_providers` | `{ "drivers"?: string[] }` | Re-probes requested (or all) installed CLI/SDK binaries, versions, auth status, capabilities, and models; runner emits `runner.event (providers.probed)` containing the **complete** updated provider inventory snapshot for the environment. |
 
 ### 4.4 Disconnect & Recovery Semantics
 
