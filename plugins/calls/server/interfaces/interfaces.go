@@ -1,0 +1,45 @@
+// Copyright (c) 2020-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package interfaces
+
+import (
+	"database/sql"
+	"net/http"
+
+	"github.com/mattermost/mattermost/server/public/model"
+
+	"github.com/mattermost/morph/models"
+)
+
+type Metrics interface {
+	Handler() http.Handler
+	IncWebSocketEvent(direction, evType string)
+	IncWebSocketConn()
+	DecWebSocketConn()
+	IncClusterEvent(evType string)
+	IncStoreOp(op string)
+	ObserveClusterMutexGrabTime(group string, elapsed float64)
+	ObserveClusterMutexLockedTime(group string, elapsed float64)
+	IncClusterMutexLockRetries(group string)
+	ObserveLiveCaptionsAudioLen(elapsed float64)
+	IncLiveCaptionsWindowDropped()
+	IncLiveCaptionsTranscriberBufFull()
+	IncLiveCaptionsPktPayloadChBufFull()
+	ObserveAppHandlersTime(handler string, elapsed float64)
+	ObserveStoreMethodsTime(method string, elapsed float64)
+	RegisterDBMetrics(db *sql.DB, name string)
+}
+
+type StoreMetrics interface {
+	IncStoreOp(op string)
+	ObserveStoreMethodsTime(method string, elapsed float64)
+}
+
+type Store interface {
+	Migrate(direction models.Direction, dryRun bool) error
+	Close() error
+	GetPost(postID string) (*model.Post, error)
+	UpdateFileInfoPostID(fileID, channelID, postID string) error
+	KVGet(pluginID, key string, fromWriter bool) ([]byte, error)
+}

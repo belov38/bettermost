@@ -1,0 +1,34 @@
+port: 7880
+bind_addresses:
+  - "0.0.0.0"
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_ice_lite: true
+# Distributed mode: required for the SIP bridge, which reaches LiveKit only over
+# the Redis PSRPC bus. `redis` is the dedicated SIP Redis in docker-compose.yaml.
+redis:
+  address: redis:6379
+# LiveKit's `keys:` block is an api_key -> api_secret map (LiveKit signs/
+# verifies JWTs against this pair).
+keys:
+  # api_key: api_secret
+  # Used by the plugin; must match MM_CALLS_LIVE_KIT_API_KEY / _SECRET in
+  # .github/workflows/e2e.yml.
+  devkey_for_livekit_e2e_ci_tests: secret_for_livekit_server_ci_e2e_tests
+  # Used by the SIP bridge (the shared ../../dev/livekit-sip.yaml). A second pair on the same
+  # server lets the bridge config stay byte-identical to the dev compose's.
+  devkey: this-is-a-32-plus-character-dev-secret
+# LiveKit POSTs participant lifecycle events to the plugin's webhook receiver,
+# signed with the secret for `api_key` below. This must be the key the plugin
+# verifies with — devkey_for_livekit_e2e_ci_tests (MM_CALLS_LIVE_KIT_API_KEY in
+# .github/workflows/e2e.yml) — NOT the bridge's `devkey`. `mm-server` is the
+# haproxy alias for the Mattermost nodes in the compose network (nginx.conf);
+# the webhook carries no auth cookie, but the handler is DB/cluster-lock backed
+# so consistent-hash routing to either node handles it correctly.
+webhook:
+  api_key: devkey_for_livekit_e2e_ci_tests
+  urls:
+    - http://mm-server:8065/plugins/com.mattermost.calls/livekit-webhook
+logging:
+  level: info

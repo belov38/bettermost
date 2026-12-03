@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "esnext",
+    "lib": [
+      "dom",
+      "esnext"
+    ],
+    "skipLibCheck": true,
+    "strict": true,
+    "module": "es2020",
+    "moduleResolution": "bundler",
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react",
+    "types": [
+      "node",
+      "jest"
+    ],
+    "paths": {
+      "src/*": [
+        "./src/*",
+        "../standalone/src/*"
+      ],
+      "plugin/*": [
+        "./src/*"
+      ]
+    }
+  },
+  "include": [
+    "./**/*"
+  ],
+  "exclude": [
+    "dist",
+    "mattermost-webapp"
+  ]
+}

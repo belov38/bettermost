@@ -1,0 +1,129 @@
+// Copyright (c) 2020-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import {getChannel as getChannelAction, getChannelMembers} from 'mattermost-redux/actions/channels';
+import {getMyPreferences} from 'mattermost-redux/actions/preferences';
+import {getMyTeamMembers, getMyTeams, getTeam as getTeamAction, selectTeam} from 'mattermost-redux/actions/teams';
+import {getMe} from 'mattermost-redux/actions/users';
+import {getChannel} from 'mattermost-redux/selectors/entities/channels';
+import {getCurrentUserLocale} from 'mattermost-redux/selectors/entities/i18n';
+import {getTeams} from 'mattermost-redux/selectors/entities/teams';
+import {isOpenChannel, isPrivateChannel} from 'mattermost-redux/utils/channel_utils';
+import CallWidget from 'plugin/components/call_widget';
+import {logDebug} from 'plugin/log';
+import {Store} from 'plugin/types/mattermost-webapp';
+import {
+    getTranslations,
+    playSound, sendDesktopError,
+    sendDesktopEvent,
+} from 'plugin/utils';
+import React from 'react';
+import {createRoot, Root} from 'react-dom/client';
+import {IntlProvider} from 'react-intl';
+import {Provider} from 'react-redux';
+
+import initialiseEmbedApp, {InitCbProps} from '../index';
+
+initialiseEmbedApp({
+    name: 'widget',
+    initCb: initWidget,
+    initStore: initStoreWidget,
+    closeCb: deinitWidget,
+}).catch(deinitWidget);
+
+let widgetRoot: Root | null = null;
+
+async function initWidget({store, startingCall}: InitCbProps) {
+    if (window.desktopAPI?.getAppInfo) {
+        logDebug('desktopAPI.getAppInfo');
+        window.desktop = await window.desktopAPI.getAppInfo();
+    } else {
+        // DEPRECATED: legacy Desktop API logic (<= 5.6.0)
+        window.addEventListener('message', (ev: MessageEvent) => {
+            if (ev.origin !== window.origin) {
+                return;
+            }
+            switch (ev.data?.type) {
+            case 'register-desktop':
+                window.desktop = ev.data.message;
+                break;
+            }
+        });
+
+        // DEPRECATED: legacy Desktop API logic (<= 5.6.0)
+        sendDesktopEvent('get-app-version');
+    }
+
+    const locale = getCurrentUserLocale(store.getState()) || 'en';
+
+    const rootEl = document.getElementById('root');
+    if (rootEl) {
+        widgetRoot = createRoot(rootEl);
+        widgetRoot.render(
+            <Provider store={store}>
+                <IntlProvider
+                    locale={locale}
+                    key={locale}
+                    defaultLocale='en'
+                    messages={getTranslations(locale)}
+                >
+                    <CallWidget
+                        global={true}
+                        startingCall={startingCall}
+                        position={{bottom: 4, left: 2}}
+                    />
+                </IntlProvider>
+            </Provider>,
+        );
+    }
+}
+
+async function initStoreWidget(store: Store, channelID: string) {
+    // initialize some basic state.
+    await Promise.all([
+        store.dispatch(getMe()),
+        store.dispatch(getMyPreferences()),
+        store.dispatch(getMyTeams()),
+        store.dispatch(getMyTeamMembers()),
+        store.dispatch(getChannelAction(channelID)),
+    ]);
+
+    const channel = getChannel(store.getState(), channelID);
+    if (!channel) {
+        return;
+    }
+
+    if (isOpenChannel(channel) || isPrivateChannel(channel)) {
+        await store.dispatch(getTeamAction(channel.team_id));
+    } else {
+        await store.dispatch(getChannelMembers(channel.id));
+        const teams = getTeams(store.getState());
+        store.dispatch(selectTeam(Object.values(teams)[0]));
+    }
+}
+
+function deinitWidget(err?: Error) {
+    playSound('leave_self');
+
+    if (err) {
+        sendDesktopError(window.callsClient?.channelID, err.message);
+    }
+
+    // Using setTimeout to give the app enough time to play the sound before
+    // closing the widget window.
+    setTimeout(() => {
+        delete window.callsClient;
+        widgetRoot?.unmount();
+        widgetRoot = null;
+
+        if (window.desktopAPI?.leaveCall) {
+            logDebug('desktopAPI.leaveCall');
+            window.desktopAPI.leaveCall();
+        } else {
+            logDebug('sending leave call message to desktop app');
+
+            // DEPRECATED: legacy Desktop API logic (<= 5.6.0)
+            sendDesktopEvent('calls-leave-call');
+        }
+    }, 250);
+}

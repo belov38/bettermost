@@ -1,0 +1,141 @@
+version: '2.4'
+services:
+  postgres:
+    image: "postgres:14"
+    restart: always
+    tmpfs: /var/lib/postgresql/data
+    networks:
+      default:
+        aliases:
+          - postgres
+    environment:
+      POSTGRES_USER: mmuser
+      # 14+ characters: FIPS servers reject shorter HMAC keys during SCRAM auth.
+      POSTGRES_PASSWORD: mostest-e2e-password
+      POSTGRES_DB: mattermost_test
+    command: postgres -c 'config_file=/etc/postgresql/postgresql.conf'
+    volumes:
+     - "./postgres.conf:/etc/postgresql/postgresql.conf"
+    healthcheck:
+      test: [ "CMD", "pg_isready", "-h", "localhost" ]
+      interval: 5s
+      timeout: 10s
+      retries: 3
+
+  haproxy:
+    image: nginx
+    container_name: ${CONTAINER_PROXY}
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf
+    restart: on-failure
+    networks:
+      default:
+        aliases:
+          - mm-server
+    ports:
+      - "8065:8065"
+
+  livekit:
+    # The FIPS e2e job overrides the LiveKit, Redis and SIP images with
+    # Chainguard FIPS builds.
+    image: ${IMAGE_LIVEKIT:-livekit/livekit-server:v1.13.10}
+    restart: on-failure
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml
+    command: --config /etc/livekit.yaml
+    depends_on:
+      - redis
+    networks:
+      default:
+        aliases:
+          - livekit
+          # The shared ../../dev/livekit-sip.yaml dials LiveKit at ws://livekit-dev:7880
+          # (the dev compose's service name); this alias makes it resolve here too.
+          - livekit-dev
+
+  # --- SIP outbound test harness (MM-69368) -----------------------------------
+  # Dedicated Redis for the LiveKit <-> SIP PSRPC bus (see the design note in the
+  # dev compose, dev/docker-compose.livekit.yaml, for why it isn't shared with anything else).
+  redis:
+    image: ${IMAGE_REDIS:-redis:8.10.2-alpine}
+    restart: on-failure
+    networks:
+      default:
+        aliases:
+          - redis
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  # LiveKit SIP bridge. Shares the dev compose's config (../../dev/livekit-sip.yaml) so the
+  # two paths can't drift; the smoke test drives it via the LiveKit SIP API.
+  livekit-sip:
+    image: ${IMAGE_LIVEKIT_SIP:-livekit/sip:v1.20.0}
+    restart: on-failure
+    # Chainguard's entrypoint already passes --config=/sip/config.yaml, so the
+    # config is mounted there for both images.
+    volumes:
+      - ../../dev/livekit-sip.yaml:/sip/config.yaml
+    command: --config /sip/config.yaml
+    depends_on:
+      redis:
+        condition: service_healthy
+      livekit:
+        condition: service_started
+    networks:
+      default:
+        aliases:
+          - livekit-sip
+
+  # Auto-answering SIPp UAS — the deterministic CI sink the bridge dials.
+  sipp:
+    build: ./sipp
+    restart: on-failure
+    networks:
+      default:
+        aliases:
+          - sipp
+
+  # Job service for recording/transcription (MM-69770). Spawns the recorder and
+  # transcriber containers named in the plugin manifest as siblings on
+  # ${DOCKER_NETWORK}, so they can reach livekit and mm-server by alias.
+  # DEV_MODE is deliberately off: it forces local :master images and host
+  # networking, which would bypass the production image-pull path.
+  calls-offloader:
+    image: ${IMAGE_CALLS_OFFLOADER}
+    container_name: ${CONTAINER_OFFLOADER}
+    restart: on-failure
+    user: root
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:rw
+    environment:
+      API_SECURITY_ALLOWSELFREGISTRATION: "true"
+      JOBS_MAXCONCURRENTJOBS: "20"
+      LOGGER_ENABLEFILE: "false"
+      LOGGER_CONSOLELEVEL: DEBUG
+      DOCKER_NETWORK: ${DOCKER_NETWORK}
+    networks:
+      default:
+        aliases:
+          - calls-offloader
+
+  start_dependencies:
+    image: mattermost/mattermost-wait-for-dep:latest
+    depends_on:
+      - postgres
+      - haproxy
+      - livekit
+      - redis
+      - livekit-sip
+      - sipp
+      - calls-offloader
+    command: postgres:5432
+    networks:
+      default:
+
+networks:
+  default:
+    name: ${DOCKER_NETWORK}
+    external: true

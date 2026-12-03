@@ -1,0 +1,469 @@
+// Copyright (c) 2020-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+/* eslint-disable max-lines */
+import {
+    CallHostChangedData,
+    CallJobState,
+    CallJobStateData,
+    HostControlLowerHand,
+    HostControlMsg,
+    HostControlRemoved,
+    LiveCaptionData,
+    Reaction,
+    UserDismissedNotification,
+    UserJoinedData,
+    UserLeftData,
+    UserReactionData,
+    UserRemovedData,
+    UserScreenOnOffData,
+} from '@mattermost/calls-common/lib/types';
+import {BaseWebSocketMessage} from '@mattermost/client';
+import {getChannel} from 'mattermost-redux/selectors/entities/channels';
+import {getCurrentUserId, getUser} from 'mattermost-redux/selectors/entities/users';
+import {generateId} from 'mattermost-redux/utils/helpers';
+import {
+    callEnd,
+    displayCallErrorModal,
+    followThread,
+    getCallsConfig,
+    incomingCallOnChannel,
+    joinUser,
+    leaveUser,
+    liveCaptionReceived,
+    removeIncomingCallNotification,
+} from 'src/actions';
+import {
+    HostRemovedYouFromCallErr,
+    userLeftChannelErr,
+    userRemovedFromChannelErr,
+} from 'src/components/error_modal/error_messages';
+import {
+    HOST_CONTROL_NOTICE_TIMEOUT,
+    JOB_TYPE_CAPTIONING,
+    JOB_TYPE_RECORDING,
+    REACTION_TIMEOUT_IN_REACTION_STREAM,
+} from 'src/constants';
+import {logWarn} from 'src/log';
+import {handlePhoneCallEnd, leaveCallEndedByServer} from 'src/phone_call';
+import {getPhoneCallProps} from 'src/phone_utils';
+import {userScreenShared, userScreenUnshared} from 'src/state/screen_sharing_ids/actions';
+import {userReacted, userReactedTimeout} from 'src/state/session/actions';
+import {profilesInCurrentCallMap} from 'src/state/session/selectors';
+import {
+    CallEndData,
+    HostControlNotice,
+    HostControlNoticeType,
+    PhoneCallStartData,
+} from 'src/types/types';
+
+import {
+    CALL_HOST,
+    CALL_LIVE_CAPTIONS_STATE,
+    CALL_RECORDING_STATE,
+    CALL_STATE,
+    DISMISS_CALL,
+    HOST_CONTROL_NOTICE,
+    HOST_CONTROL_NOTICE_TIMEOUT_EVENT,
+} from './action_types';
+import {applyCallHostChanged} from './host_change';
+import {
+    channelIDForCurrentCall,
+    ringingEnabled,
+} from './selectors';
+import {Store} from './types/mattermost-webapp';
+import {
+    getCallsClient,
+    getUserDisplayName,
+    hasLiveCallClient,
+} from './utils';
+
+export type WebSocketMessage<T> = BaseWebSocketMessage<string, T>;
+
+// Channel ID saved when the client is evicted from a LiveKit room (PARTICIPANT_REMOVED).
+// Lets handleUserRemovedFromChannel show the error modal even if the Mattermost WS
+// user_removed event arrives after window.callsClient has already been torn down.
+// It expires, since not every eviction is followed by a user_removed event (a host
+// removing the participant isn't), and a stale one would show the error modal for
+// a later removal from that channel. Also cleared on any non-eviction disconnect.
+const PARTICIPANT_REMOVED_TTL_MS = 15_000;
+let participantRemoved: {channelID: string, expiresAt: number} | undefined;
+
+export function setParticipantRemovedChannelID(channelID: string) {
+    participantRemoved = channelID ? {channelID, expiresAt: Date.now() + PARTICIPANT_REMOVED_TTL_MS} : undefined;
+}
+
+function getParticipantRemovedChannelID() {
+    if (participantRemoved && Date.now() >= participantRemoved.expiresAt) {
+        participantRemoved = undefined;
+    }
+    return participantRemoved?.channelID ?? '';
+}
+
+const CONFIG_FETCH_MIN_DELAY_MS = 1_000;
+const CONFIG_FETCH_JITTER_MS = 4_000;
+let configRefetchTimer: ReturnType<typeof setTimeout> | undefined;
+
+// Core sends config_changed to every client on any config save, plugin settings
+// included, and can send it before the plugin has loaded the new config. The
+// delay covers that, and the random spread keeps every client from refetching
+// at the same moment.
+export function handleConfigChanged(store: Store) {
+    clearTimeout(configRefetchTimer);
+
+    const configFetchDelayMs = CONFIG_FETCH_MIN_DELAY_MS + (Math.random() * CONFIG_FETCH_JITTER_MS);
+    configRefetchTimer = setTimeout(() => store.dispatch(getCallsConfig()), configFetchDelayMs);
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleCallEnd(store: Store, ev: WebSocketMessage<CallEndData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+    const callID = ev.data.call_id ?? '';
+    leaveCallEndedByServer(store, channelID, callID);
+    store.dispatch(callEnd(channelID));
+    handlePhoneCallEnd(store, callID, ev.data.reason);
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleCallStart(store: Store, ev: WebSocketMessage<PhoneCallStartData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+
+    // Clear the old recording and live captions state (if any).
+    store.dispatch({
+        type: CALL_RECORDING_STATE,
+        data: {
+            callID: channelID,
+            jobState: null,
+        },
+    });
+    store.dispatch({
+        type: CALL_LIVE_CAPTIONS_STATE,
+        data: {
+            callID: channelID,
+            jobState: null,
+        },
+    });
+
+    store.dispatch({
+        type: CALL_STATE,
+        data: {
+            ID: ev.data.id,
+            channelID,
+            startAt: ev.data.start_at,
+            ownerID: ev.data.owner_id,
+            hostID: ev.data.host_id,
+            threadID: ev.data.thread_id,
+            phone: getPhoneCallProps(ev.data),
+        },
+    });
+    store.dispatch({
+        type: CALL_HOST,
+        data: {
+            channelID,
+            hostID: ev.data.host_id,
+            hostChangeAt: ev.data.start_at,
+        },
+    });
+
+    if (getCallsClient()?.channelID === channelID) {
+        const channel = getChannel(store.getState(), channelID);
+        if (channel) {
+            followThread(store, channel.id, channel.team_id);
+        }
+    } else if (ringingEnabled(store.getState())) {
+        // the call that started is not the call we're currently in.
+        store.dispatch(incomingCallOnChannel(channelID, ev.data.id, ev.data.owner_id, ev.data.start_at));
+    }
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleUserLeft(store: Store, ev: WebSocketMessage<UserLeftData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+
+    // The channel-wide join/leave broadcast keeps the call post's participant list live for
+    // observers. Where this renderer owns the live LiveKit client, that state arrives via LiveKit
+    // events instead, so skip the broadcast to avoid racing it.
+    if (hasLiveCallClient(channelID)) {
+        return;
+    }
+    store.dispatch(leaveUser(channelID, ev.data.user_id, ev.data.session_id));
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleUserJoined(store: Store, ev: WebSocketMessage<UserJoinedData & {is_sip_participant?: boolean}>) {
+    const userID = ev.data.user_id;
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+    const sessionID = ev.data.session_id;
+
+    // The channel-wide join/leave broadcast keeps the call post's participant list live for
+    // observers. Where this renderer owns the live LiveKit client, that state arrives via LiveKit
+    // events instead, so skip the broadcast to avoid racing it.
+    if (hasLiveCallClient(channelID)) {
+        return;
+    }
+
+    // The phone leg is tracked through phoneLegs, not as a participant.
+    if (ev.data.is_sip_participant) {
+        return;
+    }
+    store.dispatch(joinUser(channelID, userID, sessionID, false));
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleUserScreenOn(store: Store, ev: WebSocketMessage<UserScreenOnOffData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+
+    // The broadcast keeps observers' screen state live. Where this renderer owns
+    // the live client, the sharer is derived from LiveKit track state instead, so
+    // skip the broadcast to avoid racing it — the same split as join/leave.
+    if (hasLiveCallClient(channelID)) {
+        return;
+    }
+    store.dispatch(userScreenShared(channelID, ev.data.session_id, ev.data.userID));
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleUserScreenOff(store: Store, ev: WebSocketMessage<UserScreenOnOffData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+
+    if (hasLiveCallClient(channelID)) {
+        return;
+    }
+    store.dispatch(userScreenUnshared(channelID, ev.data.session_id, ev.data.userID));
+}
+
+// dispatchReaction stores a reaction (with the sender's display name resolved from the
+// current call's profiles) in Redux and schedules its removal after the standard timeout.
+// Shared by the plugin-WS handler and the LiveKit data-message bridge so both transports
+// produce identical state.
+export function dispatchReaction(store: Store, channelID: string, data: UserReactionData) {
+    if (channelIDForCurrentCall(store.getState()) !== channelID) {
+        return;
+    }
+
+    const profiles = profilesInCurrentCallMap(store.getState());
+    const displayName = getUserDisplayName(profiles[data.user_id]);
+    const reaction: Reaction = {
+        ...data,
+        displayName,
+    };
+    store.dispatch(userReacted(channelID, data.user_id, data.session_id, reaction));
+    setTimeout(() => {
+        store.dispatch(userReactedTimeout(channelID, data.user_id, data.session_id, reaction));
+    }, REACTION_TIMEOUT_IN_REACTION_STREAM);
+}
+
+export function handleUserReaction(store: Store, ev: WebSocketMessage<UserReactionData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+    dispatchReaction(store, channelID, ev.data);
+}
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleCallHostChanged(store: Store, ev: WebSocketMessage<CallHostChangedData>) {
+    const channelID = ev.data.channelID || ev.broadcast.channel_id;
+    applyCallHostChanged(store, channelID, ev.data.hostID, ev.data.call_id);
+}
+
+export {applyCallHostChanged};
+
+// NOTE: it's important this function is kept synchronous in order to guarantee the order of
+// state mutating operations.
+export function handleCallJobState(store: Store, ev: WebSocketMessage<CallJobStateData>) {
+    applyCallJobState(store, ev.data.callID, ev.data.jobState);
+}
+
+/**
+ * Applies recording, transcription or live-caption job state. Shared between the
+ * observer WebSocket broadcast and the LiveKit room metadata, which carries the
+ * job sub-objects in this same shape for exactly that reason.
+ */
+export function applyCallJobState(store: Store, callID: string, jobState: CallJobState) {
+    if (jobState.err) {
+        jobState.error_at = Date.now();
+    }
+
+    let type = '';
+    switch (jobState.type) {
+    case JOB_TYPE_RECORDING:
+        type = CALL_RECORDING_STATE;
+        break;
+    case JOB_TYPE_CAPTIONING:
+        type = CALL_LIVE_CAPTIONS_STATE;
+        break;
+    }
+
+    store.dispatch({
+        type,
+        data: {
+            callID,
+            jobState,
+        },
+    });
+}
+
+export function handleUserDismissedNotification(store: Store, ev: WebSocketMessage<UserDismissedNotification>) {
+    // For now we are only handling our own dismissed (and that's all we should be receiving).
+    const userID = getCurrentUserId(store.getState());
+    if (ev.data.userID !== userID) {
+        return;
+    }
+    store.dispatch(removeIncomingCallNotification(ev.data.callID));
+    store.dispatch({
+        type: DISMISS_CALL,
+        data: {
+            callID: ev.data.callID,
+        },
+    });
+}
+
+export function handleUserRemovedFromChannel(store: Store, ev: WebSocketMessage<UserRemovedData>) {
+    const channelID = ev.data.channel_id || ev.broadcast.channel_id;
+    const currentUserID = getCurrentUserId(store.getState());
+    const removedUserID = ev.data.user_id || ev.broadcast.user_id;
+    const removerUserID = ev.data.remover_id;
+
+    // channelIDForCurrentCall reads window.callsClient?.channelID, which may already
+    // be deleted when user_removed arrives after a LiveKit PARTICIPANT_REMOVED kick.
+    // The saved eviction channel is set in that case and survives the disconnect.
+    const currentCallChannelID = channelIDForCurrentCall(store.getState()) ||
+        getParticipantRemovedChannelID();
+    if (removedUserID === currentUserID && channelID === currentCallChannelID) {
+        setParticipantRemovedChannelID('');
+        const errorMessage = removerUserID === currentUserID ? userLeftChannelErr : userRemovedFromChannelErr;
+        store.dispatch(displayCallErrorModal(errorMessage, channelID));
+        getCallsClient()?.disconnect();
+    }
+}
+
+export function dispatchCaption(store: Store, channelID: string, userID: string, sessionID: string, text: string) {
+    const currentChannelID = channelIDForCurrentCall(store.getState());
+    if (currentChannelID !== channelID) {
+        logWarn('dispatchCaption: caption ignored, not for the current call', {channelID, currentChannelID});
+        return;
+    }
+
+    const profiles = profilesInCurrentCallMap(store.getState());
+    store.dispatch(liveCaptionReceived(channelID, userID, sessionID, getUserDisplayName(profiles[userID]), text));
+}
+
+export function handleCaption(store: Store, ev: WebSocketMessage<LiveCaptionData>) {
+    dispatchCaption(store, ev.data.channel_id, ev.data.user_id, ev.data.session_id, ev.data.text);
+}
+
+export function handleHostScreenOff(store: Store, ev: WebSocketMessage<HostControlMsg>) {
+    const channelID = ev.data.channel_id;
+    const client = getCallsClient();
+    if (!client || client?.channelID !== channelID) {
+        return;
+    }
+
+    const sessionID = client.getSessionID();
+    if (ev.data.session_id !== sessionID) {
+        return;
+    }
+
+    client.unshareScreen();
+}
+
+export function handleHostLowerHand(store: Store, ev: WebSocketMessage<HostControlLowerHand>) {
+    const channelID = ev.data.channel_id;
+    const client = getCallsClient();
+    if (!client || client?.channelID !== channelID) {
+        return;
+    }
+
+    const sessionID = client.getSessionID();
+    if (ev.data.session_id !== sessionID) {
+        return;
+    }
+
+    client.unraiseHand();
+
+    const hostID = ev.data.host_id;
+    const hostProfile = profilesInCurrentCallMap(store.getState())[hostID] || getUser(store.getState(), hostID);
+    if (!hostProfile) {
+        return;
+    }
+
+    const displayName = getUserDisplayName(hostProfile);
+
+    const hostNotice: HostControlNotice = {
+        type: HostControlNoticeType.LowerHand,
+        callID: ev.data.call_id,
+        noticeID: generateId(),
+        displayName,
+    };
+
+    // Put the notification on the end of the event loop so that unraiseHand can be processed before
+    // we continue. This prevents the "raised hand" and "host has lowered your hand" reaction chips
+    // from being shown at the same time.
+    setTimeout(() => {
+        store.dispatch({
+            type: HOST_CONTROL_NOTICE,
+            data: hostNotice,
+        });
+    }, 0);
+
+    setTimeout(() => {
+        store.dispatch({
+            type: HOST_CONTROL_NOTICE_TIMEOUT_EVENT,
+            data: {
+                callID: ev.data.call_id,
+                noticeID: hostNotice.noticeID,
+            },
+        });
+    }, HOST_CONTROL_NOTICE_TIMEOUT);
+}
+
+export function handleHostRemoved(store: Store, ev: WebSocketMessage<HostControlRemoved>) {
+    const channelID = ev.data.channel_id;
+    const client = getCallsClient();
+    if (!client || client?.channelID !== channelID) {
+        return;
+    }
+
+    const sessionID = client.getSessionID();
+    if (ev.data.session_id === sessionID) {
+        store.dispatch(displayCallErrorModal(HostRemovedYouFromCallErr, channelID));
+        getCallsClient()?.disconnect();
+        return;
+    }
+
+    const userID = ev.data.user_id;
+    const userProfile = profilesInCurrentCallMap(store.getState())[userID] || getUser(store.getState(), userID);
+    if (!userProfile) {
+        return;
+    }
+
+    const displayName = getUserDisplayName(userProfile);
+
+    const hostNotice: HostControlNotice = {
+        type: HostControlNoticeType.HostRemoved,
+        callID: ev.data.call_id,
+        noticeID: generateId(),
+        displayName,
+    };
+
+    store.dispatch({
+        type: HOST_CONTROL_NOTICE,
+        data: hostNotice,
+    });
+
+    setTimeout(() => {
+        store.dispatch({
+            type: HOST_CONTROL_NOTICE_TIMEOUT_EVENT,
+            data: {
+                callID: ev.data.call_id,
+                noticeID: hostNotice.noticeID,
+            },
+        });
+    }, HOST_CONTROL_NOTICE_TIMEOUT);
+}
+

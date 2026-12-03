@@ -1,0 +1,62 @@
+[
+  {
+    "id": "app.add_user_session.group_calls_not_allowed_error",
+    "translation": "Calls on unlicensed servers are only available in DMs."
+  },
+  {
+    "id": "app.call.canceled_by_caller_message",
+    "translation": "Call canceled"
+  },
+  {
+    "id": "app.call.declined_message",
+    "translation": "Call declined"
+  },
+  {
+    "id": "app.call.ended_message",
+    "translation": "Call ended"
+  },
+  {
+    "id": "app.call.failed_message",
+    "translation": "Call failed"
+  },
+  {
+    "id": "app.call.new_recording_and_transcription_message",
+    "translation": "Here's the call recording. Transcription is processing and will be posted when ready."
+  },
+  {
+    "id": "app.call.new_recording_message",
+    "translation": "Here's the call recording"
+  },
+  {
+    "id": "app.call.new_transcription_message",
+    "translation": "Here's the call transcription"
+  },
+  {
+    "id": "app.call.no_answer_message",
+    "translation": "No answer"
+  },
+  {
+    "id": "app.call.started_message",
+    "translation": "{{.Username}} started a call"
+  },
+  {
+    "id": "app.call.started_message_fullname",
+    "translation": "{{.FirstName}} {{.LastName}} started a call"
+  },
+  {
+    "id": "app.push_notification.generic_message",
+    "translation": "You've been invited to a call"
+  },
+  {
+    "id": "app.push_notification.inviting_message",
+    "translation": "{{.SenderName}} is inviting you to a call"
+  },
+  {
+    "id": "app.push_notification.phone_call_message",
+    "translation": "{{.SenderName}} called you"
+  },
+  {
+    "id": "app.save_config.error",
+    "translation": "Failed to save config."
+  }
+]
