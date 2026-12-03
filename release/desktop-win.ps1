@@ -1,0 +1,48 @@
+# Runs on the Windows signing host. Builds the desktop app for Windows (x64 + arm64,
+# .zip + .msi) from an extracted source tree and signs every binary with Trusted Signing.
+param(
+  [Parameter(Mandatory)] [string]$Src,       # extracted repo (desktop\ and release\)
+  [string]$NodeVersion = '24.16.0',
+  [Parameter(Mandatory)] [string]$Kit,       # Trusted Signing kit (see release/local.env.example)
+  [Parameter(Mandatory)] [string]$Publisher, # expected signer, e.g. 'My Company Ltd'
+  [switch]$SkipBuild                         # only sign + verify an existing build
+)
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$tools = Split-Path -Parent $Src
+$node = Join-Path $tools "node-v$NodeVersion-win-x64"
+if (-not (Test-Path "$node\node.exe")) {
+  Invoke-WebRequest "https://nodejs.org/dist/v$NodeVersion/node-v$NodeVersion-win-x64.zip" -OutFile "$tools\node.zip"
+  Expand-Archive "$tools\node.zip" $tools -Force; Remove-Item "$tools\node.zip"
+}
+$env:PATH = "$node;$env:PATH"
+$env:WIN_SIGN_KIT = $Kit
+$md = Join-Path $tools 'sign-metadata.json'
+$meta = Get-Content "$Kit\metadata.json" -Raw | ConvertFrom-Json
+$meta.CorrelationId = 'bettermost-desktop'
+$meta | ConvertTo-Json | Set-Content $md -Encoding ascii
+$env:WIN_SIGN_METADATA = $md
+Set-Location "$Src\desktop"
+function Run { $exe, $rest = $args; & $exe @rest; if ($LASTEXITCODE -ne 0) { throw "$args failed: $LASTEXITCODE" } }
+if (-not $SkipBuild) {
+  Run npm.cmd ci
+  Run npm.cmd run build-prod
+  Run npx.cmd electron-builder --win zip msi --x64 --arm64 --publish=never "-c.win.signtoolOptions.sign=../release/win-sign.js"
+}
+# electron-builder signs the binaries it packs but not the .msi itself.
+foreach ($m in Get-ChildItem release -Recurse -Filter *.msi) {
+  if ((Get-AuthenticodeSignature $m.FullName).Status -ne 'Valid') {
+    Run node.exe -e "require('../release/win-sign.js').default({path: process.argv[1]}).catch((e) => { console.error(e); process.exit(1); })" $m.FullName
+  }
+}
+# Every PE inside the zips and the .msi files must carry a valid signature: ours, or
+# Microsoft's on the redistributables Electron ships (d3dcompiler_47.dll).
+$bad = @()
+$check = Get-ChildItem release\win-unpacked, release\win-arm64-unpacked -Recurse -Include *.exe,*.dll,*.node -EA SilentlyContinue
+$check += Get-ChildItem release -Recurse -Filter *.msi
+foreach ($f in $check) {
+  $s = Get-AuthenticodeSignature $f.FullName
+  if ($s.Status -ne 'Valid' -or ($s.SignerCertificate.Subject -notlike "*CN=$Publisher*" -and $s.SignerCertificate.Subject -notlike 'CN=Microsoft *')) { $bad += "$($s.Status) $($f.FullName) $($s.SignerCertificate.Subject)" }
+}
+"checked $($check.Count) files"
+if ($bad) { $bad; throw "unsigned or foreign-signed files: $($bad.Count)" }
+Get-ChildItem release -Recurse -Include *.zip,*.msi | select -Expand FullName

@@ -9,6 +9,7 @@
 #   make build          build everything that can be built on this machine
 #   make build-ios-sim  build the iOS app for the simulator (macOS + Xcode, ad-hoc signed)
 #   make build-android  build the Android debug APK (needs the Android SDK, see README)
+#   make release VERSION=vX.Y.Z  build, sign and publish a tagged release (see release/README.md)
 #
 # Server tests need Docker (Postgres, MinIO, ...). If host port 5432 is taken,
 # see "Server tests" in README.md.
@@ -19,7 +20,7 @@ MISE := mise exec --
 .PHONY: help setup setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy \
 	test test-server test-server-quick test-webapp test-mobile test-desktop test-calls test-push-proxy \
 	build build-server build-webapp build-desktop build-calls build-push-proxy build-ios-sim setup-ios \
-	setup-android build-android check
+	setup-android build-android check release
 
 help:
 	@sed -n 's/^#   //p' $(firstword $(MAKEFILE_LIST))
@@ -130,3 +131,10 @@ setup-android:
 
 build-android: setup-android
 	cd mobile/android && $(MISE) ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a
+
+## ---- release -------------------------------------------------------------
+
+# Builds every artifact of a pushed tag in a clean worktree and publishes the GitHub
+# release. Machine-specific signing settings: release/local.env (see local.env.example).
+release:
+	@release/release.sh $(VERSION)
