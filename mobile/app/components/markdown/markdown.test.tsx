@@ -322,4 +322,49 @@ describe('Markdown', () => {
             expect(screen.getByText('Call 555-123-4567')).toBeVisible();
         });
     });
+
+    describe('URL scheme allowlist for autolinks and unsafe links', () => {
+        it('should not autolink unknown schemes like sha256: or nginx: and keep normal text color', () => {
+            renderWithIntl(
+                <Markdown
+                    {...baseProps}
+                    value='Check sha256:abc123 and nginx:latest'
+                />,
+            );
+
+            expect(screen.queryAllByTestId('markdown_link')).toHaveLength(0);
+            const textNode = screen.getByText('Check sha256:abc123 and nginx:latest');
+            expect(textNode).toBeVisible();
+            expect(textNode.props.style).not.toEqual(expect.arrayContaining([expect.objectContaining({color: baseProps.theme.linkColor})]));
+        });
+
+        it('should autolink allowlisted and custom schemes and bare www domains', () => {
+            renderWithIntl(
+                <Markdown
+                    {...baseProps}
+                    customUrlSchemes={['customapp']}
+                    value='Visit https://example.com www.example.com and customapp://open'
+                />,
+            );
+
+            const links = screen.getAllByTestId('markdown_link');
+            expect(links).toHaveLength(3);
+            expect(links.map((l) => l.props.href)).toEqual([
+                'https://example.com',
+                'http://www.example.com',
+                'customapp://open',
+            ]);
+        });
+
+        it('should block unsafe explicit links including encoded whitespace prefixes', () => {
+            renderWithIntl(
+                <Markdown
+                    {...baseProps}
+                    value='[click](<%09javascript:alert(1)>) and <javascript:alert(2)>'
+                />,
+            );
+
+            expect(screen.queryAllByTestId('markdown_link')).toHaveLength(0);
+        });
+    });
 });

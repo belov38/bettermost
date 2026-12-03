@@ -8,7 +8,7 @@ import {DeepLink} from '@constants';
 import {parseDeepLink} from '@utils/deep_link';
 import {escapeRegex} from '@utils/markdown';
 import {findPhoneNumbers} from '@utils/phone_number';
-import {safeDecodeURIComponent} from '@utils/url';
+import {hasUrlScheme, isUrlSafe, safeDecodeURIComponent} from '@utils/url';
 
 import type {HighlightWithoutNotificationKey, SearchPattern, UserMentionKey} from '@typings/global/markdown';
 import type {DeepLinkChannel, DeepLinkPermalink} from '@typings/launch';
@@ -450,7 +450,14 @@ export function parseTaskLists(ast: Node) {
  */
 export function parseCitationUrl(url: string, serverUrl?: string): {entityType: string; entityId: string; linkUrl: string} | null {
     const decodedUrl = safeDecodeURIComponent(url);
+    if (!isUrlSafe(decodedUrl)) {
+        return null;
+    }
+
     const parsedUrl = urlParse(decodedUrl, true);
+    if (hasUrlScheme(decodedUrl) && parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        return null;
+    }
 
     // Check if view=citation is a proper query parameter
     if (parsedUrl.query.view !== 'citation') {
