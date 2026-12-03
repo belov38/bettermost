@@ -36,6 +36,9 @@ const (
 
 const oauthTokenRedacted = "[REDACTED]"
 
+// maxOAuthErrorBodyBytes bounds how much of a bad token response is kept for error details.
+const maxOAuthErrorBodyBytes = 64 * 1024
+
 // oauthTokenPattern matches an access_token, refresh_token, or id_token field name (in JSON or
 // form-encoded format, with literal, percent-encoded, or JSON-unicode-escaped underscores) followed
 // by its value. Group 1 captures everything up to and including the value's opening delimiter so it
@@ -1169,6 +1172,9 @@ func (a *App) AuthorizeOAuthUser(rctx request.CTX, w http.ResponseWriter, r *htt
 	var ar *model.AccessResponse
 	err = json.NewDecoder(tee).Decode(&ar)
 	if err != nil || resp.StatusCode != http.StatusOK {
+		// buf only holds what the decoder happened to read before failing (its read size
+		// varies between Go versions); read the rest so the error detail has the whole body.
+		_, _ = io.Copy(&buf, io.LimitReader(resp.Body, maxOAuthErrorBodyBytes))
 		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.bad_response.app_error", nil, fmt.Sprintf("response_body=%s, status_code=%d, error=%v", redactOAuthTokenResponse(buf.String()), resp.StatusCode, err), http.StatusInternalServerError).Wrap(err)
 	}
 
