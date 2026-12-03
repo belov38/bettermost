@@ -70,10 +70,10 @@ describe('components/feature_discovery', () => {
             const featureLink = screen.getByTestId('featureDiscovery_secondaryCallToAction');
 
             expect(featureLink).toBeInTheDocument();
-            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/');
             expect(featureLink).toHaveTextContent('Learn more');
-            expect(screen.getByText('Mattermost Software Evaluation Agreement')).toHaveAttribute('href', 'https://mattermost.com/pl/software-and-services-license-agreement?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
-            expect(screen.getByText('Privacy Policy')).toHaveAttribute('href', AboutLinks.PRIVACY_POLICY + '?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(screen.getByText('Mattermost Software Evaluation Agreement')).toHaveAttribute('href', 'https://mattermost.com/pl/software-and-services-license-agreement');
+            expect(screen.getByText('Privacy Policy')).toHaveAttribute('href', AboutLinks.PRIVACY_POLICY + '?utm_source=bettermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
 
             expect(getPrevTrialLicense).toHaveBeenCalled();
             expect(getCloudSubscription).not.toHaveBeenCalled();
@@ -128,12 +128,12 @@ describe('components/feature_discovery', () => {
             //this option is visible only when it is cloud environment
             expect(screen.getByRole('button', {name: 'Contact sales'})).toBeInTheDocument();
 
-            expect(screen.getByTestId('featureDiscovery_secondaryCallToAction')).toHaveAttribute('href', 'https://test.mattermost.com/secondary/?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(screen.getByTestId('featureDiscovery_secondaryCallToAction')).toHaveAttribute('href', 'https://test.mattermost.com/secondary/');
 
             const featureLink = screen.getByTestId('featureDiscovery_secondaryCallToAction');
 
             expect(featureLink).toBeInTheDocument();
-            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/');
             expect(featureLink).toHaveTextContent('Learn more');
 
             expect(getPrevTrialLicense).toHaveBeenCalled();
@@ -246,7 +246,7 @@ describe('components/feature_discovery', () => {
 
             const featureLink = screen.getByTestId('featureDiscovery_secondaryCallToAction');
             expect(featureLink).toBeInTheDocument();
-            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/');
             expect(featureLink).toHaveTextContent('Learn more');
             expect(featureLink.tagName).toBe('A');
             expect(featureLink.className).toMatch(/size-medium/);
@@ -307,7 +307,7 @@ describe('components/feature_discovery', () => {
 
             const featureLink = screen.getByTestId('featureDiscovery_secondaryCallToAction');
             expect(featureLink).toBeInTheDocument();
-            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/');
             expect(featureLink).toHaveTextContent('Learn more');
             expect(featureLink.tagName).toBe('A');
             expect(featureLink.className).toMatch(/size-medium/);
@@ -370,7 +370,7 @@ describe('components/feature_discovery', () => {
 
             const featureLink = screen.getByTestId('featureDiscovery_secondaryCallToAction');
             expect(featureLink).toBeInTheDocument();
-            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/?utm_source=mattermost&utm_medium=in-product&utm_content=feature_discovery&uid=&sid=&edition=team&server_version=');
+            expect(featureLink).toHaveAttribute('href', 'https://test.mattermost.com/secondary/');
             expect(featureLink).toHaveTextContent('Learn more');
             expect(featureLink.tagName).toBe('A');
             expect(featureLink.closest('button')).toBeNull();

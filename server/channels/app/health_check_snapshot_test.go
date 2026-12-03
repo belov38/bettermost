@@ -249,7 +249,9 @@ func TestBuildHealthSnapshotLatestVersionTimeout(t *testing.T) {
 		<-r.Context().Done()
 	}))
 	t.Cleanup(stalled.Close)
-	th := Setup(t, LatestVersionURL(stalled.URL))
+	th := SetupConfig(t, func(cfg *model.Config) {
+		cfg.ServiceSettings.EnableSecurityFixAlert = model.NewPointer(true)
+	}, LatestVersionURL(stalled.URL))
 
 	err := th.App.clearLatestVersionCache()
 	require.NoError(t, err)
@@ -280,7 +282,9 @@ func TestBuildHealthSnapshotLatestVersionDropsTagPrefix(t *testing.T) {
 		assert.NoError(t, writeErr)
 	}))
 	t.Cleanup(release.Close)
-	th := Setup(t, LatestVersionURL(release.URL))
+	th := SetupConfig(t, func(cfg *model.Config) {
+		cfg.ServiceSettings.EnableSecurityFixAlert = model.NewPointer(true)
+	}, LatestVersionURL(release.URL))
 
 	err = th.App.clearLatestVersionCache()
 	require.NoError(t, err)
@@ -323,6 +327,7 @@ func TestBuildHealthSnapshotSkipsLatestVersionWithSecurityAlertsOff(t *testing.T
 func TestHealthSnapshotLiveOfflineParity(t *testing.T) {
 	th := Setup(t, LatestVersionURL(latestVersionServer(t).URL)).InitBasic(t)
 	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.ServiceSettings.EnableSecurityFixAlert = model.NewPointer(true)
 		cfg.ServiceSettings.SiteURL = model.NewPointer("http://chat.example.com")
 		cfg.EmailSettings.SendPushNotifications = model.NewPointer(true)
 		cfg.EmailSettings.PushNotificationServer = model.NewPointer("http://push.example.com")

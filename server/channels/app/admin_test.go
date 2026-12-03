@@ -29,6 +29,9 @@ import (
 func TestGetLatestVersion(t *testing.T) {
 	mainHelper.Parallel(t)
 	th := Setup(t).InitBasic(t)
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.ServiceSettings.EnableSecurityFixAlert = model.NewPointer(true)
+	})
 
 	version := &model.GithubReleaseInfo{
 		Id:          57117096,
