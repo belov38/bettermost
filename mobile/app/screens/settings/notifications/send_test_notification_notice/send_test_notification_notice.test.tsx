@@ -86,7 +86,7 @@ describe('SendTestNotificationNotice', () => {
     it('should open the correct url for troubleshooting docs', () => {
         const wrapper = renderWithEverything(<SendTestNotificationNotice {...getBaseProps()}/>, {database});
         fireEvent.press(wrapper.getByText('Troubleshooting docs'));
-        expect(tryOpenURL).toHaveBeenCalledWith('https://mattermost.com/pl/troubleshoot-notifications?utm_source=mattermost&utm_medium=in-product-cloud&utm_content=&uid=someUserId&sid=someId');
+        expect(tryOpenURL).toHaveBeenCalledWith('https://github.com/belov38/bettermost#readme');
     });
 
     it('should call send notification action when the send notification button is clicked, and all states go through correctly', async () => {

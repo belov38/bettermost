@@ -205,11 +205,12 @@ var config = {
         // Generate manifest.json, honouring any configured publicPath. This also handles injecting
         // <link rel="apple-touch-icon" ... /> and <meta name="apple-*" ... /> tags into root.html.
         new WebpackPwaManifest({
-            name: 'Mattermost',
-            short_name: 'Mattermost',
+            name: 'Bettermost',
+            short_name: 'Bettermost',
             start_url: '..',
-            description: 'Mattermost is an open source, self-hosted Slack-alternative',
-            background_color: '#ffffff',
+            description: 'Bettermost is an open source, self-hosted team messaging platform',
+            background_color: '#f8f6fc',
+            theme_color: '#15112e',
             inject: true,
             ios: true,
             fingerprints: false,
@@ -219,6 +220,23 @@ var config = {
                 src: path.resolve('src/images/favicon/android-chrome-192x192.png'),
                 type: 'image/png',
                 sizes: '192x192',
+                purpose: 'any',
+            }, {
+                src: path.resolve('src/images/favicon/android-chrome-512x512.png'),
+                type: 'image/png',
+                sizes: '512x512',
+                purpose: 'any',
+            }, {
+                src: path.resolve('src/images/favicon/android-chrome-maskable-512x512.png'),
+                type: 'image/png',
+                sizes: '512x512',
+                purpose: 'maskable',
+                destination: 'maskable',
+            }, {
+                src: path.resolve('src/images/favicon/apple-touch-icon-180x180.png'),
+                type: 'image/png',
+                sizes: '180x180',
+                ios: true,
             }, {
                 src: path.resolve('src/images/favicon/apple-touch-icon-120x120.png'),
                 type: 'image/png',
@@ -270,6 +288,9 @@ var config = {
         }),
         new MonacoWebpackPlugin({
             languages: [],
+            // monaco-editor 0.57's exports map sends monaco-editor/esm/* to esm/vs/*,
+            // so the plugin cannot resolve esm/metadata.js unless given the package directory.
+            monacoEditorPath: path.resolve(__dirname, '../node_modules/monaco-editor'),
 
             // don't include features we disable. these generally correspond to the options
             // passed to editor initialization in note-content-editor.tsx

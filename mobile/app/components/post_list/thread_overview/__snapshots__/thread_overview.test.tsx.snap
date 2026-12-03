@@ -6,7 +6,7 @@ exports[`ThreadOverview should match snapshot when post is saved and has replies
     [
       {
         "borderBottomWidth": 1,
-        "borderColor": "rgba(63,67,80,0.1)",
+        "borderColor": "rgba(36,32,57,0.1)",
         "borderTopWidth": 1,
         "flexDirection": "row",
         "marginVertical": 12,
@@ -28,7 +28,7 @@ exports[`ThreadOverview should match snapshot when post is saved and has replies
     <Text
       style={
         {
-          "color": "rgba(63,67,80,0.64)",
+          "color": "rgba(36,32,57,0.64)",
           "fontFamily": "OpenSans",
           "fontSize": 16,
           "fontWeight": "400",
@@ -90,7 +90,7 @@ exports[`ThreadOverview should match snapshot when post is saved and has replies
         style={
           [
             {
-              "color": "rgba(63,67,80,0.64)",
+              "color": "rgba(36,32,57,0.64)",
               "fontSize": 24,
             },
             undefined,
@@ -148,7 +148,7 @@ exports[`ThreadOverview should match snapshot when post is saved and has replies
         style={
           [
             {
-              "color": "rgba(63,67,80,0.64)",
+              "color": "rgba(36,32,57,0.64)",
               "fontSize": 24,
             },
             undefined,

@@ -5,23 +5,29 @@ package api4
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/dgryski/dgoogauth"
+	"github.com/gorilla/websocket"
+	"github.com/mattermost/mattermost/server/v8/platform/shared/mfa"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -30,6 +36,8 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/app"
+	"github.com/mattermost/mattermost/server/v8/channels/app/password/hashers"
+	"github.com/mattermost/mattermost/server/v8/channels/app/password/phcparser"
 	"github.com/mattermost/mattermost/server/v8/channels/utils/testutils"
 	"github.com/mattermost/mattermost/server/v8/einterfaces/mocks"
 	"github.com/mattermost/mattermost/server/v8/platform/shared/mail"
@@ -4147,6 +4155,18 @@ func TestGetUsersNotInChannelAbacMatchOnly(t *testing.T) {
 		mock.Anything,
 	).Return([]*model.User{user1}, int64(1), nil).Maybe()
 
+	// Reading the target channel is now gated on channel_read_access, and these
+	// channels carry a policy, so the gate asks whether that policy declares the
+	// action before the dispatcher is reached. A membership-only policy does not.
+	// That gate has its own coverage; answer it permissively here so a denial
+	// cannot be mistaken for the unfiltered branch.
+	mockACS.On("ActionHasPermissionPolicy", mock.Anything, mock.Anything).
+		Return(false, nil).Maybe()
+	mockACS.On("ResourcePolicyGovernsAction", mock.Anything, mock.Anything, mock.Anything).
+		Return(false, nil).Maybe()
+	mockACS.On("AccessEvaluation", mock.Anything, mock.Anything).
+		Return(model.AccessDecision{Decision: true}, nil).Maybe()
+
 	listUsers := func(t *testing.T, channelID string, abacMatchOnly bool) []string {
 		t.Helper()
 		query := url.Values{}
@@ -4431,7 +4451,7 @@ func TestUserLoginMFAFlow(t *testing.T) {
 		err = th.Server.Store().User().UpdateMfaSecret(th.BasicUser.Id, secret.Secret)
 		require.NoError(t, err)
 
-		code := dgoogauth.ComputeCode(secret.Secret, time.Now().UTC().Unix()/30)
+		code := mfa.ComputeCode(secret.Secret, time.Now().UTC().Unix()/30)
 
 		user, _, err := th.Client.LoginWithMFA(context.Background(), th.BasicUser.Email, th.BasicUser.Password, fmt.Sprintf("%06d", code))
 		require.NoError(t, err)
@@ -4707,14 +4727,8 @@ func TestUpdateUserHashedPasswordForGuestSessionAndEmail(t *testing.T) {
 	}
 
 	t.Run("magic link guest password change email", func(t *testing.T) {
-		inbucketHost := os.Getenv("CI_INBUCKET_HOST")
-		if inbucketHost == "" {
-			inbucketHost = "localhost"
-		}
-		inbucketSMTPPort := os.Getenv("CI_INBUCKET_SMTP_PORT")
-		if inbucketSMTPPort == "" {
-			inbucketSMTPPort = "10025"
-		}
+		inbucketHost := cmp.Or(os.Getenv("CI_INBUCKET_HOST"), "localhost")
+		inbucketSMTPPort := cmp.Or(os.Getenv("CI_INBUCKET_SMTP_PORT"), "10025")
 		th.App.UpdateConfig(func(cfg *model.Config) {
 			*cfg.EmailSettings.SMTPServer = inbucketHost
 			*cfg.EmailSettings.SMTPPort = inbucketSMTPPort
@@ -4792,14 +4806,8 @@ func TestUpdateUserHashedPasswordForGuestSessionAndEmail(t *testing.T) {
 	})
 
 	t.Run("password change email", func(t *testing.T) {
-		inbucketHost := os.Getenv("CI_INBUCKET_HOST")
-		if inbucketHost == "" {
-			inbucketHost = "localhost"
-		}
-		inbucketSMTPPort := os.Getenv("CI_INBUCKET_SMTP_PORT")
-		if inbucketSMTPPort == "" {
-			inbucketSMTPPort = "10025"
-		}
+		inbucketHost := cmp.Or(os.Getenv("CI_INBUCKET_HOST"), "localhost")
+		inbucketSMTPPort := cmp.Or(os.Getenv("CI_INBUCKET_SMTP_PORT"), "10025")
 		th.App.UpdateConfig(func(cfg *model.Config) {
 			*cfg.EmailSettings.SMTPServer = inbucketHost
 			*cfg.EmailSettings.SMTPPort = inbucketSMTPPort
@@ -5852,6 +5860,95 @@ func TestLoginWithGuestMagicLinkTokenRejectsDeactivatedUser(t *testing.T) {
 	})
 }
 
+func TestGetLoginType(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t).InitBasic(t)
+
+	_, err := th.Client.Logout(context.Background())
+	require.NoError(t, err)
+
+	// The webapp decodes every response body as JSON whatever the status code is, so a body
+	// it chokes on surfaces as "Received invalid response from the server." instead of the
+	// real error. Go through the raw client to assert on the body the webapp actually sees.
+	postLoginType := func(t *testing.T, loginID string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, th.Client.APIURL+"/users/login/type", strings.NewReader(model.MapToJSON(map[string]string{"login_id": loginID})))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := th.Client.HTTPClient.Do(req)
+		require.NoError(t, err)
+		defer closeBody(resp)
+
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body), "response body must be valid JSON")
+
+		return resp.StatusCode, body
+	}
+
+	// The webapp renders body["message"], so the translated string is part of the contract
+	// and not just the error id.
+	assertMagicLinkUnavailable := func(t *testing.T, loginID string) {
+		t.Helper()
+		status, body := postLoginType(t, loginID)
+		assert.Equal(t, http.StatusNotFound, status)
+		assert.Equal(t, "api.user.login.guest_magic_link.disabled.error", body["id"])
+		assert.Equal(t, "Login with magic link is disabled.", body["message"])
+	}
+
+	t.Run("returns an empty login type for a password account when guest magic link is available", func(t *testing.T) {
+		th.App.Srv().SetLicense(model.NewTestLicense("guest_accounts"))
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.GuestAccountsSettings.Enable = true
+			*cfg.GuestAccountsSettings.EnableGuestMagicLink = true
+		})
+
+		status, body := postLoginType(t, th.BasicUser.Email)
+		assert.Equal(t, http.StatusOK, status)
+		assert.Equal(t, "", body["auth_service"])
+	})
+
+	t.Run("returns a JSON error when guest accounts are disabled", func(t *testing.T) {
+		th.App.Srv().SetLicense(model.NewTestLicense("guest_accounts"))
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.GuestAccountsSettings.Enable = false
+			*cfg.GuestAccountsSettings.EnableGuestMagicLink = true
+		})
+
+		assertMagicLinkUnavailable(t, th.BasicUser.Email)
+	})
+
+	t.Run("returns a JSON error when guest magic link is disabled", func(t *testing.T) {
+		th.App.Srv().SetLicense(model.NewTestLicense("guest_accounts"))
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.GuestAccountsSettings.Enable = true
+			*cfg.GuestAccountsSettings.EnableGuestMagicLink = false
+		})
+
+		assertMagicLinkUnavailable(t, th.BasicUser.Email)
+	})
+
+	t.Run("returns a JSON error when the license does not include guest accounts", func(t *testing.T) {
+		th.App.Srv().SetLicense(model.NewTestLicenseWithFalseDefaults("guest_accounts"))
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.GuestAccountsSettings.Enable = true
+			*cfg.GuestAccountsSettings.EnableGuestMagicLink = true
+		})
+
+		assertMagicLinkUnavailable(t, th.BasicUser.Email)
+	})
+
+	t.Run("returns a JSON error when the server is unlicensed", func(t *testing.T) {
+		th.App.Srv().SetLicense(nil)
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.GuestAccountsSettings.Enable = true
+			*cfg.GuestAccountsSettings.EnableGuestMagicLink = true
+		})
+
+		assertMagicLinkUnavailable(t, th.BasicUser.Email)
+	})
+}
+
 func TestLoginCookies(t *testing.T) {
 	mainHelper.Parallel(t)
 	t.Run("should return cookies with X-Requested-With header", func(t *testing.T) {
@@ -5952,10 +6049,14 @@ func TestLoginCookies(t *testing.T) {
 		}
 		th := SetupAndApplyConfigBeforeLogin(t, updateConfig).InitBasic(t)
 
-		th.App.Srv().SetCWSTokenOverride(token)
-		t.Cleanup(func() { th.App.Srv().SetCWSTokenOverride("") })
 		th.App.Srv().SetLicense(model.NewTestLicense("cloud"))
 		user := th.CreateUser(t)
+		th.App.Srv().SetCWSTokenOverride(token)
+		th.App.Srv().SetCWSLoginIDOverride(user.Email)
+		t.Cleanup(func() {
+			th.App.Srv().SetCWSTokenOverride("")
+			th.App.Srv().SetCWSLoginIDOverride("")
+		})
 
 		form := url.Values{}
 		form.Add("login_id", user.Email)
@@ -5984,6 +6085,190 @@ func TestLoginCookies(t *testing.T) {
 			}
 		}
 		assert.True(t, found, "should have found cookie")
+	})
+
+	t.Run("cws login with the CWS login ID", func(t *testing.T) {
+		th := Setup(t).InitBasic(t)
+		th.Client.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+
+		testCases := []struct {
+			name           string
+			cloud          bool
+			bindTo         func(user, otherUser *model.User) string
+			prepare        func(t *testing.T, user *model.User)
+			expectedStatus int
+			expectSession  bool
+		}{
+			{
+				name:           "self-hosted license with a matching login ID",
+				bindTo:         func(user, _ *model.User) string { return user.Username },
+				expectedStatus: http.StatusFound,
+				expectSession:  true,
+			},
+			{
+				name:           "self-hosted license without the CWS login ID",
+				bindTo:         func(_, _ *model.User) string { return "" },
+				expectedStatus: http.StatusFound,
+			},
+			{
+				name:           "self-hosted license with a mismatched login ID",
+				bindTo:         func(_, otherUser *model.User) string { return otherUser.Username },
+				expectedStatus: http.StatusFound,
+			},
+			{
+				name:   "self-hosted license with a deactivated user",
+				bindTo: func(user, _ *model.User) string { return user.Username },
+				prepare: func(t *testing.T, user *model.User) {
+					_, appErr := th.App.UpdateActive(th.Context, user, false)
+					require.Nil(t, appErr)
+				},
+				expectedStatus: http.StatusFound,
+			},
+			{
+				name:   "self-hosted license with a user who has logged in before",
+				bindTo: func(user, _ *model.User) string { return user.Username },
+				prepare: func(t *testing.T, user *model.User) {
+					require.NoError(t, th.App.Srv().Store().User().UpdateLastLogin(user.Id, model.GetMillis()))
+				},
+				expectedStatus: http.StatusFound,
+			},
+			{
+				name:           "Cloud license without the CWS login ID",
+				cloud:          true,
+				bindTo:         func(_, _ *model.User) string { return "" },
+				expectedStatus: http.StatusFound,
+			},
+			{
+				name:           "Cloud license with a matching login ID",
+				cloud:          true,
+				bindTo:         func(user, _ *model.User) string { return user.Username },
+				expectedStatus: http.StatusFound,
+				expectSession:  true,
+			},
+			{
+				name:           "Cloud license with a mismatched login ID",
+				cloud:          true,
+				bindTo:         func(_, otherUser *model.User) string { return otherUser.Username },
+				expectedStatus: http.StatusFound,
+			},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				token := model.NewRandomString(64)
+				license := model.NewTestLicense()
+				license.Features.Cloud = new(tc.cloud)
+				th.App.Srv().SetLicense(license)
+				user := th.CreateUser(t)
+				otherUser := th.CreateUser(t)
+				th.App.Srv().SetCWSTokenOverride(token)
+				th.App.Srv().SetCWSLoginIDOverride(tc.bindTo(user, otherUser))
+				t.Cleanup(func() {
+					th.App.Srv().SetCWSTokenOverride("")
+					th.App.Srv().SetCWSLoginIDOverride("")
+				})
+				if tc.prepare != nil {
+					tc.prepare(t, user)
+				}
+
+				form := url.Values{}
+				form.Add("login_id", user.Username)
+				form.Add("cws_token", token)
+				r, _ := th.Client.DoAPIRequestWithHeaders(context.Background(),
+					http.MethodPost,
+					"/users/login/cws",
+					form.Encode(),
+					map[string]string{
+						"Content-Type": "application/x-www-form-urlencoded",
+					},
+				)
+				require.NotNil(t, r)
+				defer closeBody(r)
+
+				assert.Equal(t, tc.expectedStatus, r.StatusCode)
+				hasSession := false
+				for _, cookie := range r.Cookies() {
+					if cookie.Name == model.SessionCookieToken && cookie.Value != "" {
+						hasSession = true
+					}
+				}
+				assert.Equal(t, tc.expectSession, hasSession)
+			})
+		}
+	})
+
+	t.Run("cws login redirect for cloud previews", func(t *testing.T) {
+		siteURL := "https://testchips.cloud.mattermost.com"
+		th := SetupAndApplyConfigBeforeLogin(t, func(cfg *model.Config) {
+			*cfg.ServiceSettings.SiteURL = siteURL
+		}).InitBasic(t)
+		th.Client.HTTPClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+
+		testCases := []struct {
+			name             string
+			preview          bool
+			useCase          string
+			campaign         string
+			landing          string
+			expectedLocation string
+		}{
+			{name: "use case wins over the landing path", preview: true, useCase: "mission-ops", landing: "/nato/channels/daily-briefing", expectedLocation: siteURL + "/mission-ops-hq"},
+			{name: "landing path without a use case", preview: true, landing: "/nato/channels/daily-briefing", expectedLocation: siteURL + "/nato/channels/daily-briefing"},
+			{name: "landing path with an unknown use case", preview: true, useCase: "nato-dir", landing: "/nato", expectedLocation: siteURL + "/nato"},
+			{name: "relative landing path is ignored", preview: true, landing: "nato", expectedLocation: siteURL},
+			{name: "landing path applies with a non-trial license", landing: "/nato/channels/daily-briefing", expectedLocation: siteURL + "/nato/channels/daily-briefing"},
+			{name: "use case is ignored with a non-trial license", useCase: "mission-ops", landing: "/nato", expectedLocation: siteURL + "/nato"},
+			{name: "relative landing path is ignored with a non-trial license", landing: "nato", expectedLocation: siteURL},
+			{name: "no landing path with a non-trial license", expectedLocation: siteURL},
+			{name: "campaign wins over the landing path", campaign: "focalboard", landing: "/nato", expectedLocation: siteURL + "/boards"},
+		}
+
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				license := model.NewTestLicenseSKU(model.LicenseShortSkuEnterpriseAdvanced)
+				if tc.preview {
+					license = model.NewTestLicense("cloud")
+					license.IsTrial = true
+					license.StartsAt = model.GetMillis()
+					license.ExpiresAt = license.StartsAt + time.Hour.Milliseconds()
+				}
+				th.App.Srv().SetLicense(license)
+				th.App.UpdateConfig(func(cfg *model.Config) {
+					*cfg.CloudSettings.PreviewLandingPath = tc.landing
+				})
+				token := model.NewRandomString(64)
+				user := th.CreateUser(t)
+				th.App.Srv().SetCWSTokenOverride(token)
+				th.App.Srv().SetCWSLoginIDOverride(user.Username)
+				t.Cleanup(func() {
+					th.App.Srv().SetCWSTokenOverride("")
+					th.App.Srv().SetCWSLoginIDOverride("")
+				})
+
+				form := url.Values{}
+				form.Add("login_id", user.Username)
+				form.Add("cws_token", token)
+				form.Add("use_case", tc.useCase)
+				form.Add("utm_campaign", tc.campaign)
+				r, _ := th.Client.DoAPIRequestWithHeaders(context.Background(),
+					http.MethodPost,
+					"/users/login/cws",
+					form.Encode(),
+					map[string]string{
+						"Content-Type": "application/x-www-form-urlencoded",
+					},
+				)
+				require.NotNil(t, r)
+				defer closeBody(r)
+
+				assert.Equal(t, http.StatusFound, r.StatusCode)
+				assert.Equal(t, tc.expectedLocation, r.Header.Get("Location"))
+			})
+		}
 	})
 
 	t.Run("should NOT return cookie with MMCLOUDURL for cloud installations without expected format of cloud URL", func(t *testing.T) {
@@ -8436,6 +8721,141 @@ func TestLoginLockout(t *testing.T) {
 	// Check if lock is active
 	_, _, err = th.Client.Login(context.Background(), th.BasicUser2.Email, th.BasicUser2.Password)
 	CheckErrorID(t, err, "api.user.check_user_login_attempts.too_many.app_error")
+}
+
+// countingCompareHasher counts CompareHashAndPassword calls for one password
+// that actually ran the inner hasher's key derivation, so that parallel tests
+// sharing the global test hasher do not affect the count.
+type countingCompareHasher struct {
+	inner    hashers.PasswordHasher
+	password string
+	compares atomic.Int64
+}
+
+func (h *countingCompareHasher) Hash(password string) (string, error) {
+	return h.inner.Hash(password)
+}
+
+func (h *countingCompareHasher) IsPHCValid(phc phcparser.PHC) bool {
+	return h.inner.IsPHCValid(phc)
+}
+
+func (h *countingCompareHasher) CompareHashAndPassword(phc phcparser.PHC, password string) error {
+	err := h.inner.CompareHashAndPassword(phc, password)
+	if password == h.password && (err == nil || errors.Is(err, hashers.ErrMismatchedHashAndPassword)) {
+		h.compares.Add(1)
+	}
+	return err
+}
+
+func TestLoginUnknownAccountHashesPassword(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+
+	_, err := th.Client.Logout(context.Background())
+	require.NoError(t, err)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.EmailSettings.EnableSignInWithEmail = true
+		*cfg.EmailSettings.EnableSignInWithUsername = true
+		*cfg.ServiceSettings.MaximumLoginAttempts = 10
+	})
+
+	wrongPassword := "wrong-password-" + model.NewId()
+	previous := hashers.GetLatestHasher()
+	counter := &countingCompareHasher{inner: hashers.FastTestHasher(), password: wrongPassword}
+	hashers.SetTestHasher(counter)
+	t.Cleanup(func() { hashers.SetTestHasher(previous) })
+
+	user := th.CreateUser(t)
+
+	testCases := []struct {
+		name        string
+		loginID     string
+		wantCompare bool
+	}{
+		{
+			name:        "unknown username",
+			loginID:     "doesnotexist" + model.NewId(),
+			wantCompare: true,
+		},
+		{
+			name:        "unknown email",
+			loginID:     "doesnotexist-" + model.NewId() + "@example.com",
+			wantCompare: true,
+		},
+		{
+			// checkUserPassword resolves the hasher from the stored PHC string and never
+			// returns the installed test hasher, so the counter cannot observe this path.
+			name:    "existing user with wrong password",
+			loginID: user.Email,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := counter.compares.Load()
+
+			_, resp, err := th.Client.Login(context.Background(), tc.loginID, wrongPassword)
+			CheckErrorID(t, err, "api.user.login.invalid_credentials_email_username")
+			CheckUnauthorizedStatus(t, resp)
+
+			if tc.wantCompare {
+				assert.GreaterOrEqual(t, counter.compares.Load()-before, int64(1), "expected a password hash comparison for an unknown account")
+			}
+		})
+	}
+}
+
+func TestLoginNonPasswordAccountHashesPassword(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+
+	_, err := th.Client.Logout(context.Background())
+	require.NoError(t, err)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.EmailSettings.EnableSignInWithEmail = true
+		*cfg.EmailSettings.EnableSignInWithUsername = true
+		*cfg.ServiceSettings.MaximumLoginAttempts = 10
+		*cfg.LdapSettings.Enable = false
+	})
+
+	wrongPassword := "wrong-password-" + model.NewId()
+	previous := hashers.GetLatestHasher()
+	counter := &countingCompareHasher{inner: hashers.FastTestHasher(), password: wrongPassword}
+	hashers.SetTestHasher(counter)
+	t.Cleanup(func() { hashers.SetTestHasher(previous) })
+
+	testCases := []struct {
+		name        string
+		authService string
+	}{
+		{name: "gitlab account", authService: model.UserAuthServiceGitlab},
+		{name: "saml account", authService: model.UserAuthServiceSaml},
+		{name: "openid account", authService: model.ServiceOpenid},
+		{name: "ldap account with ldap unavailable", authService: model.UserAuthServiceLdap},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			authData := model.NewId()
+			user, appErr := th.App.CreateUser(th.Context, &model.User{
+				Email:         "success+" + model.NewId() + "@simulator.amazonses.com",
+				Username:      "un_" + model.NewId(),
+				EmailVerified: true,
+				AuthService:   tc.authService,
+				AuthData:      &authData,
+			})
+			require.Nil(t, appErr)
+
+			before := counter.compares.Load()
+
+			_, resp, err := th.Client.Login(context.Background(), user.Email, wrongPassword)
+			CheckErrorID(t, err, "api.user.login.invalid_credentials_email_username")
+			CheckUnauthorizedStatus(t, resp)
+
+			assert.GreaterOrEqual(t, counter.compares.Load()-before, int64(1), "expected a password hash comparison for an account whose login response is indistinguishable from an unknown account")
+		})
+	}
 }
 
 func TestDemoteUserToGuest(t *testing.T) {
@@ -12137,7 +12557,7 @@ func TestSearchUsersWithMfaEnforced(t *testing.T) {
 		err = th.Server.Store().User().UpdateMfaSecret(userWithMFAOK.Id, secret.Secret)
 		require.NoError(t, err)
 
-		code := dgoogauth.ComputeCode(secret.Secret, time.Now().UTC().Unix()/30)
+		code := mfa.ComputeCode(secret.Secret, time.Now().UTC().Unix()/30)
 
 		client := th.CreateClient()
 		user, _, err := client.LoginWithMFA(context.Background(), th.BasicUser.Email, th.BasicUser.Password, fmt.Sprintf("%06d", code))
@@ -12342,4 +12762,266 @@ func TestSessionAttributesDeviceMismatchRejectsSubsequentRequest(t *testing.T) {
 	_, resp, err := th.Client.GetMe(context.Background(), "")
 	require.Error(t, err)
 	CheckUnauthorizedStatus(t, resp)
+}
+
+func TestSessionAttributesProxyDeviceIDIsRequestScoped(t *testing.T) {
+	th := SetupConfig(t, func(cfg *model.Config) {
+		cfg.FeatureFlags.PermissionPolicies = true
+		cfg.FeatureFlags.SessionAttributes = true
+	}).InitBasic(t)
+	th.App.Srv().SetLicense(model.NewTestLicenseSKU(model.LicenseShortSkuEnterpriseAdvanced))
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.AccessControlSettings.EnableAttributeBasedAccessControl = true
+		*cfg.AccessControlSettings.TrustProxyDeviceIdentityHeader = true
+	})
+
+	group, appErr := th.App.GetPropertyGroup(th.Context, model.SessionAttributesPropertyGroupName)
+	require.Nil(t, appErr)
+	fields, appErr := th.App.SearchPropertyFields(th.Context, group.ID, model.PropertyFieldSearchOpts{
+		ObjectType: model.PropertyFieldObjectTypeSession,
+		PerPage:    100,
+	})
+	require.Nil(t, appErr)
+	var deviceIDField *model.PropertyField
+	for _, field := range fields {
+		if field.Name == model.SessionAttributesPropertyFieldTLSDDeviceID {
+			deviceIDField = field
+			break
+		}
+	}
+	require.NotNil(t, deviceIDField)
+	deviceIDField.Attrs["enabled"] = true
+	_, _, appErr = th.App.UpdatePropertyFields(th.Context, group.ID, []*model.PropertyField{deviceIDField}, true, "")
+	require.Nil(t, appErr)
+
+	const managedDeviceID = "managed-device"
+
+	// Stands in for a policy that grants downloads only to the managed device.
+	mockACS := &mocks.AccessControlServiceInterface{}
+	original := th.App.Srv().Channels().AccessControl
+	th.App.Srv().Channels().AccessControl = mockACS
+	t.Cleanup(func() { th.App.Srv().Channels().AccessControl = original })
+	mockACS.On("AccessEvaluation", mock.Anything, mock.MatchedBy(func(req model.AccessRequest) bool {
+		return req.Action == model.AccessControlPolicyActionDownloadFileAttachment
+	})).Return(func(_ request.CTX, req model.AccessRequest) (model.AccessDecision, *model.AppError) {
+		return model.AccessDecision{Decision: req.Subject.Session[model.SessionAttributesPropertyFieldTLSDDeviceID] == managedDeviceID}, nil
+	})
+	mockACS.On("AccessEvaluation", mock.Anything, mock.Anything).
+		Return(model.AccessDecision{Decision: true}, (*model.AppError)(nil)).Maybe()
+
+	// The managed device reaches the server through the mTLS proxy, which adds
+	// the device header. The same session token used directly carries none.
+	serverURL, err := url.Parse(th.Client.URL)
+	require.NoError(t, err)
+	newDeviceProxy := func(t *testing.T, deviceID string) *httptest.Server {
+		t.Helper()
+		reverseProxy := httputil.NewSingleHostReverseProxy(serverURL)
+		direct := reverseProxy.Director
+		reverseProxy.Director = func(r *http.Request) {
+			direct(r)
+			r.Header.Set(model.SessionAttributeHeaderProxyDeviceID, deviceID)
+		}
+		proxyServer := httptest.NewServer(reverseProxy)
+		t.Cleanup(proxyServer.Close)
+		return proxyServer
+	}
+	proxyServer := newDeviceProxy(t, managedDeviceID)
+
+	managedClient := model.NewAPIv4Client(proxyServer.URL)
+	managedClient.SetToken(th.Client.AuthToken)
+
+	uploadFile := func(t *testing.T) *model.FileInfo {
+		t.Helper()
+		fileResponse, _, err := managedClient.UploadFile(context.Background(), []byte("managed devices only"), th.BasicChannel.Id, "report.txt")
+		require.NoError(t, err)
+		require.Len(t, fileResponse.FileInfos, 1)
+		return fileResponse.FileInfos[0]
+	}
+
+	t.Run("HTTP requests without the device header are evaluated without a device ID", func(t *testing.T) {
+		fileInfo := uploadFile(t)
+
+		_, _, err := managedClient.GetFile(context.Background(), fileInfo.Id)
+		require.NoError(t, err)
+
+		_, resp, err := th.Client.GetFile(context.Background(), fileInfo.Id)
+		require.Error(t, err)
+		CheckForbiddenStatus(t, resp)
+
+		_, _, err = managedClient.GetFile(context.Background(), fileInfo.Id)
+		require.NoError(t, err)
+	})
+
+	t.Run("websocket connections keep the device ID of their upgrade request", func(t *testing.T) {
+		connect := func(t *testing.T, baseURL string) *model.WebSocketClient {
+			t.Helper()
+			wsURL := "ws" + strings.TrimPrefix(baseURL, "http")
+			client, err := model.NewReliableWebSocketClientWithDialer(websocket.DefaultDialer, wsURL, th.Client.AuthToken, "", 0, true)
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
+			client.Listen()
+			awaitWebSocketEvent(t, client, model.WebsocketEventHello)
+			return client
+		}
+		// Connections that authenticate after the upgrade still take the device
+		// ID from their upgrade request.
+		connectWithChallenge := func(t *testing.T, baseURL string) *model.WebSocketClient {
+			t.Helper()
+			client, err := model.NewWebSocketClient4("ws"+strings.TrimPrefix(baseURL, "http"), th.Client.AuthToken)
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
+			client.Listen()
+			awaitWebSocketEvent(t, client, model.WebsocketEventHello)
+			return client
+		}
+		managedWS := connect(t, proxyServer.URL)
+		directWS := connect(t, th.Client.URL)
+		managedChallengeWS := connectWithChallenge(t, proxyServer.URL)
+		directChallengeWS := connectWithChallenge(t, th.Client.URL)
+
+		post := th.CreatePostInChannelWithFiles(t, th.BasicChannel, uploadFile(t))
+
+		postedOn := func(t *testing.T, client *model.WebSocketClient) *model.Post {
+			t.Helper()
+			for {
+				event := awaitWebSocketEvent(t, client, model.WebsocketEventPosted)
+				var received model.Post
+				require.NoError(t, json.Unmarshal([]byte(event.GetData()["post"].(string)), &received))
+				if received.Id == post.Id {
+					return &received
+				}
+			}
+		}
+
+		for _, client := range []*model.WebSocketClient{managedWS, managedChallengeWS} {
+			assert.Len(t, postedOn(t, client).FileIds, 1)
+		}
+
+		for _, client := range []*model.WebSocketClient{directWS, directChallengeWS} {
+			deniedPost := postedOn(t, client)
+			assert.Empty(t, deniedPost.FileIds)
+			require.NotNil(t, deniedPost.Metadata)
+			assert.Equal(t, 1, deniedPost.Metadata.RedactedFileCount)
+		}
+
+		bookmarkFile, err := th.App.Srv().Store().FileInfo().Save(th.Context, &model.FileInfo{
+			Id:        model.NewId(),
+			ChannelId: th.BasicChannel.Id,
+			CreatorId: model.BookmarkFileOwner,
+			Path:      "report.txt",
+			Name:      "report.txt",
+		})
+		require.NoError(t, err)
+		bookmark, appErr := th.App.CreateChannelBookmark(th.Context.WithSession(&model.Session{UserId: th.BasicUser.Id}), &model.ChannelBookmark{
+			ChannelId:   th.BasicChannel.Id,
+			DisplayName: "report",
+			Type:        model.ChannelBookmarkFile,
+			FileId:      bookmarkFile.Id,
+		}, "")
+		require.Nil(t, appErr)
+
+		bookmarkCreatedOn := func(t *testing.T, client *model.WebSocketClient) *model.ChannelBookmarkWithFileInfo {
+			t.Helper()
+			for {
+				event := awaitWebSocketEvent(t, client, model.WebsocketEventChannelBookmarkCreated)
+				var received model.ChannelBookmarkWithFileInfo
+				require.NoError(t, json.Unmarshal([]byte(event.GetData()["bookmark"].(string)), &received))
+				if received.Id == bookmark.Id {
+					return &received
+				}
+			}
+		}
+
+		assert.NotNil(t, bookmarkCreatedOn(t, managedWS).FileInfo)
+		assert.NotNil(t, bookmarkCreatedOn(t, managedChallengeWS).FileInfo)
+		assert.Nil(t, bookmarkCreatedOn(t, directWS).FileInfo)
+		assert.Nil(t, bookmarkCreatedOn(t, directChallengeWS).FileInfo)
+	})
+
+	t.Run("an authentication challenge that fails device ID consistency closes the connection", func(t *testing.T) {
+		th.App.UpdateConfig(func(cfg *model.Config) { *cfg.AccessControlSettings.EnforceDeviceIDConsistency = true })
+		t.Cleanup(func() {
+			th.App.UpdateConfig(func(cfg *model.Config) { *cfg.AccessControlSettings.EnforceDeviceIDConsistency = false })
+		})
+
+		client := th.CreateClient()
+		_, _, err := client.Login(context.Background(), th.BasicUser.Email, th.BasicUser.Password)
+		require.NoError(t, err)
+
+		viaManagedProxy := model.NewAPIv4Client(proxyServer.URL)
+		viaManagedProxy.SetToken(client.AuthToken)
+		_, _, err = viaManagedProxy.GetMe(context.Background(), "")
+		require.NoError(t, err)
+
+		otherProxy := newDeviceProxy(t, "other-device")
+		ws, err := model.NewWebSocketClient4("ws"+strings.TrimPrefix(otherProxy.URL, "http"), client.AuthToken)
+		require.NoError(t, err)
+		t.Cleanup(ws.Close)
+		ws.Listen()
+
+		timeout := time.After(5 * time.Second)
+	waitForClose:
+		for {
+			select {
+			case event, ok := <-ws.EventChannel:
+				if !ok {
+					break waitForClose
+				}
+				require.NotEqual(t, model.WebsocketEventHello, event.EventType(), "connection must not be registered")
+			case <-timeout:
+				require.FailNow(t, "timed out waiting for the websocket to close")
+			}
+		}
+
+		_, resp, err := client.GetMe(context.Background(), "")
+		require.Error(t, err)
+		CheckUnauthorizedStatus(t, resp)
+	})
+
+	t.Run("a cookie-authenticated upgrade that fails device ID consistency is rejected", func(t *testing.T) {
+		th.App.UpdateConfig(func(cfg *model.Config) { *cfg.AccessControlSettings.EnforceDeviceIDConsistency = true })
+		t.Cleanup(func() {
+			th.App.UpdateConfig(func(cfg *model.Config) { *cfg.AccessControlSettings.EnforceDeviceIDConsistency = false })
+		})
+
+		client := th.CreateClient()
+		_, _, err := client.Login(context.Background(), th.BasicUser.Email, th.BasicUser.Password)
+		require.NoError(t, err)
+
+		viaManagedProxy := model.NewAPIv4Client(proxyServer.URL)
+		viaManagedProxy.SetToken(client.AuthToken)
+		_, _, err = viaManagedProxy.GetMe(context.Background(), "")
+		require.NoError(t, err)
+
+		otherProxy := newDeviceProxy(t, "other-device")
+		wsURL := "ws" + strings.TrimPrefix(otherProxy.URL, "http") + model.APIURLSuffix + "/websocket"
+		conn, httpResp, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+			"Cookie": {model.SessionCookieToken + "=" + client.AuthToken},
+		})
+		if conn != nil {
+			t.Cleanup(func() { conn.Close() })
+		}
+		require.Error(t, err)
+		require.NotNil(t, httpResp)
+		assert.Equal(t, http.StatusUnauthorized, httpResp.StatusCode)
+
+		_, resp, err := client.GetMe(context.Background(), "")
+		require.Error(t, err)
+		CheckUnauthorizedStatus(t, resp)
+	})
+}
+
+func awaitWebSocketEvent(t *testing.T, client *model.WebSocketClient, eventType model.WebsocketEventType) *model.WebSocketEvent {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case event := <-client.EventChannel:
+			if event.EventType() == eventType {
+				return event
+			}
+		case <-timeout:
+			require.FailNow(t, "timed out waiting for websocket event", eventType)
+		}
+	}
 }

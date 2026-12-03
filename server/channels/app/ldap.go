@@ -4,7 +4,6 @@
 package app
 
 import (
-	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -75,11 +74,7 @@ func (a *App) checkLdapTestBindPassword(where string, settings model.LdapSetting
 
 func (a *App) TestLdapConnection(rctx request.CTX, settings model.LdapSettings) *model.AppError {
 	if err := a.checkLdapTestBindPassword("TestLdapConnection", settings); err != nil {
-		var appErr *model.AppError
-		if errors.As(err, &appErr) {
-			return appErr
-		}
-		return model.NewAppError("TestLdapConnection", "ent.ldap.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
+		return model.AsAppError(err)
 	}
 
 	license := a.Srv().License()
@@ -97,11 +92,7 @@ func (a *App) TestLdapConnection(rctx request.CTX, settings model.LdapSettings) 
 
 func (a *App) TestLdapDiagnostics(rctx request.CTX, testType model.LdapDiagnosticTestType, settings model.LdapSettings) ([]model.LdapDiagnosticResult, *model.AppError) {
 	if err := a.checkLdapTestBindPassword("TestLdapDiagnostics", settings); err != nil {
-		var appErr *model.AppError
-		if errors.As(err, &appErr) {
-			return nil, appErr
-		}
-		return nil, model.NewAppError("TestLdapDiagnostics", "ent.ldap.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
+		return nil, model.AsAppError(err)
 	}
 
 	license := a.Srv().License()
@@ -256,7 +247,7 @@ func (a *App) MigrateIdLDAP(rctx request.CTX, toAttribute string) *model.AppErro
 	return model.NewAppError("IdMigrateLDAP", "ent.ldap.disabled.app_error", nil, "", http.StatusNotImplemented)
 }
 
-func (a *App) writeLdapFile(filename string, fileData *multipart.FileHeader) *model.AppError {
+func (a *App) writeLdapFile(filename string, fileData *multipart.FileHeader) error {
 	file, err := fileData.Open()
 	if err != nil {
 		return model.NewAppError("AddLdapCertificate", "api.admin.add_certificate.open.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
@@ -278,7 +269,7 @@ func (a *App) writeLdapFile(filename string, fileData *multipart.FileHeader) *mo
 
 func (a *App) AddLdapPublicCertificate(fileData *multipart.FileHeader) *model.AppError {
 	if err := a.writeLdapFile(model.LdapPublicCertificateName, fileData); err != nil {
-		return err
+		return model.AsAppError(err)
 	}
 
 	cfg := a.Config().Clone()
@@ -295,7 +286,7 @@ func (a *App) AddLdapPublicCertificate(fileData *multipart.FileHeader) *model.Ap
 
 func (a *App) AddLdapPrivateCertificate(fileData *multipart.FileHeader) *model.AppError {
 	if err := a.writeLdapFile(model.LdapPrivateKeyName, fileData); err != nil {
-		return err
+		return model.AsAppError(err)
 	}
 
 	cfg := a.Config().Clone()
@@ -310,7 +301,7 @@ func (a *App) AddLdapPrivateCertificate(fileData *multipart.FileHeader) *model.A
 	return nil
 }
 
-func (a *App) removeLdapFile(filename string) *model.AppError {
+func (a *App) removeLdapFile(filename string) error {
 	if err := a.Srv().platform.RemoveConfigFile(filename); err != nil {
 		return model.NewAppError("RemoveLdapFile", "api.admin.remove_certificate.delete.app_error", map[string]any{"Filename": filename}, "", http.StatusInternalServerError).Wrap(err)
 	}
@@ -319,7 +310,7 @@ func (a *App) removeLdapFile(filename string) *model.AppError {
 
 func (a *App) RemoveLdapPublicCertificate() *model.AppError {
 	if err := a.removeLdapFile(*a.Config().LdapSettings.PublicCertificateFile); err != nil {
-		return err
+		return model.AsAppError(err)
 	}
 
 	cfg := a.Config().Clone()
@@ -336,7 +327,7 @@ func (a *App) RemoveLdapPublicCertificate() *model.AppError {
 
 func (a *App) RemoveLdapPrivateCertificate() *model.AppError {
 	if err := a.removeLdapFile(*a.Config().LdapSettings.PrivateKeyFile); err != nil {
-		return err
+		return model.AsAppError(err)
 	}
 
 	cfg := a.Config().Clone()

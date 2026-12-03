@@ -1,0 +1,170 @@
+# Bettermost upstream tracking manifest
+#
+# Records the upstream base commits (watermarks) for each imported Mattermost
+# component, plus individual PRs cherry-picked, adapted, or explicitly skipped
+# after the watermark.
+#
+# Usage:
+#   python3 tools/check-upstream.py
+#
+# Policy:
+# - Anything merged into an upstream branch at or before `watermark.commit` is
+#   already included in Bettermost (except excluded paths listed under `excludes`).
+# - Whenever a PR or commit is pulled, adapted, or explicitly rejected from
+#   upstream, update this file and include Git trailers in the commit message:
+#     Upstream: <owner>/<repo>#<number>
+#     Upstream-Status: cherry-picked | adapted | synced
+
+version: 1
+
+components:
+  mattermost:
+    path: "."
+    repo: mattermost/mattermost
+    branch: master
+    initial_tag: v12.1.1
+    initial_commit: e3b9a7f6
+    watermark_commit: 290188c9
+    watermark_date: "2026-12-03"
+    bettermost_commit: 1e00a889
+    excludes:
+      - server/enterprise/
+      - .github/
+      - CODEOWNERS
+      - .coderabbit.yaml
+      - .claude/
+      - docs/vendor/mattermost-plugin-agents
+
+  mobile:
+    path: mobile
+    repo: mattermost/mattermost-mobile
+    branch: main
+    initial_tag: v2.46.2
+    initial_commit: abc2c164
+    watermark_commit: bd642761
+    watermark_date: "2026-12-03"
+    bettermost_commit: 659f0b9e
+    excludes:
+      - .github/
+      - .ruby-version
+      - ios/Podfile.lock
+      - android/app/google-services.json
+
+  desktop:
+    path: desktop
+    repo: mattermost/desktop
+    branch: master
+    initial_tag: v6.4.0
+    initial_commit: 8bc5c9ca
+    watermark_commit: d8d8a2d6
+    watermark_date: "2026-12-02"
+    bettermost_commit: c0df4f9c
+    excludes:
+      - .github/
+      - .coderabbit.yaml
+      - .cursor/
+
+  calls:
+    path: plugins/calls
+    repo: mattermost/mattermost-plugin-calls
+    branch: v2
+    initial_tag: v2.0.16
+    initial_commit: 1b2337f4
+    watermark_commit: 08497bde
+    watermark_date: "2026-12-02"
+    bettermost_commit: 0fdc1db4
+    excludes:
+      - server/enterprise/
+
+  push-proxy:
+    path: push-proxy
+    repo: mattermost/mattermost-push-proxy
+    branch: master
+    initial_tag: v6.6.0
+    initial_commit: 20f2a046
+    watermark_commit: 20f2a046
+    watermark_date: "2026-08-05"
+    bettermost_commit: 9508d3f8
+    excludes:
+      - .github/
+
+# Individual PRs pulled or adapted outside the component watermark
+# (e.g. open/unmerged upstream PRs or targeted backports).
+tracked_prs:
+  - repo: mattermost/mattermost
+    pr: 36587
+    status: adapted
+    category: security
+    upstream_state_at_import: open
+    upstream_head_sha: 7aa8a9e56394d9c962ba0eb1da907c2de3081dea
+    bettermost_commit: 485265aa
+    date: "2026-12-04"
+    title: "Prevent CSV formula injection in exported user reports"
+    notes: "Hardened beyond upstream PR: also neutralizes leading ASCII whitespace + LF bypasses, avoids mutating caller slice, neutralizes CSV headers, and adds unit tests in report_test.go."
+
+  - repo: mattermost/mattermost
+    pr: 40200
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: open
+    upstream_head_sha: e5edd0ee4311b0f2a6aa2c9db72b5e775d042879
+    bettermost_commit: 485265aa
+    date: "2026-12-04"
+    title: "fix(markdown): avoid slice-bounds panic on autolinks with invalid UTF-8"
+    notes: "Applied cleanly to server/public/shared/markdown/autolink.go and autolink_test.go."
+
+  - repo: mattermost/mattermost
+    pr: 39313
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: open
+    upstream_head_sha: 7ad0020ef47bb2c506b45c91a9caf0fa155c26b9
+    bettermost_commit: 485265aa
+    date: "2026-12-04"
+    title: "Fix RenderHTML panic on a whitespace-only fenced code info string"
+    notes: "Applied cleanly to server/public/shared/markdown/html.go and html_test.go (upstream blocked only on author CLA)."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10356
+    status: adapted
+    category: security
+    upstream_state_at_import: open
+    upstream_head_sha: 2d398dc2c94a6be37c5dbf478b60c44eeb248085
+    bettermost_commit: 0fcefd12
+    date: "2026-12-04"
+    title: "Apply URL scheme allowlist to markdown autolinks and block unsafe links"
+    notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl."
+
+  - repo: mattermost/desktop
+    pr: 4123
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: open
+    upstream_head_sha: c01f621e60fa1e22ead46feade6c6a0b83518e64
+    bettermost_commit: 00d709d7
+    date: "2026-12-04"
+    title: "MM-71359 Improve local network request handling"
+    notes: "Applied cleanly (WHATWG URL fail-closed, IPv6 ::, trailing-dot localhost., fail-closed onBeforeRequest)."
+
+  - repo: mattermost/mattermost-push-proxy
+    pr: 172
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: open
+    upstream_head_sha: 88d66daf3fef04f51f2df8e1140ac54ef7ed5a26
+    bettermost_commit: e1ad76e3
+    date: "2026-12-04"
+    title: "Don't retry FCM QUOTA_EXCEEDED errors"
+    notes: "Applied cleanly to push-proxy/server/android_notification_server.go and test."
+
+# Upstream PRs explicitly reviewed and rejected/skipped so they are not re-audited.
+skipped_prs:
+  - repo: mattermost/mattermost
+    pr: 38572
+    date: "2026-12-04"
+    reason: "Superseded: Bettermost already has the stronger isSitePluginActionURL + CheckRedirect guard from v12.1.1; PR #38572 would regress scheme/port/redirect checks."
+
+  - repo: mattermost/mattermost-push-proxy
+    pr: 173
+    date: "2026-12-04"
+    reason: "Upstream GitHub Actions workflow change only (.github/workflows/ci.yml); Bettermost uses its own CI."

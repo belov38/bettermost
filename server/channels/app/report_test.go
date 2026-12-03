@@ -45,6 +45,36 @@ var testData []model.ReportableObject = []model.ReportableObject{
 	},
 }
 
+func TestNeutralizeCSVField(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{name: "empty", input: "", expected: ""},
+		{name: "plain text", input: "Alice Smith", expected: "Alice Smith"},
+		{name: "leading space plain text", input: " Alice", expected: " Alice"},
+		{name: "email", input: "alice@example.com", expected: "alice@example.com"},
+		{name: "equals formula", input: "=HYPERLINK(\"http://evil\",\"click\")", expected: "'=HYPERLINK(\"http://evil\",\"click\")"},
+		{name: "plus formula", input: "+1+1", expected: "'+1+1"},
+		{name: "minus formula", input: "-2+3", expected: "'-2+3"},
+		{name: "at formula", input: "@SUM(A1:A2)", expected: "'@SUM(A1:A2)"},
+		{name: "leading tab", input: "\t=1+1", expected: "'\t=1+1"},
+		{name: "leading cr", input: "\r=1+1", expected: "'\r=1+1"},
+		{name: "leading lf", input: "\n=1+1", expected: "'\n=1+1"},
+		{name: "leading space then formula", input: " =1+1", expected: "' =1+1"},
+		{name: "multiple spaces then plus", input: "  +cmd|' /C calc'!A0", expected: "'  +cmd|' /C calc'!A0"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.expected, neutralizeCSVField(tc.input))
+		})
+	}
+}
+
 func TestSaveReportChunk(t *testing.T) {
 	mainHelper.Parallel(t)
 	th := Setup(t).InitBasic(t)
@@ -59,6 +89,29 @@ func TestSaveReportChunk(t *testing.T) {
 		require.Nil(t, err)
 		require.NotNil(t, bytes)
 		require.Equal(t, "some-name,400,2024-01-01\n", string(bytes))
+	})
+
+	t.Run("should neutralize CSV formula injection payloads", func(t *testing.T) {
+		prefix := model.NewId()
+		payloads := []model.ReportableObject{
+			&MockReportable{
+				TestField1: `=HYPERLINK("http://evil.example","click")`,
+				TestField2: 1,
+				TestField3: time.Date(2024, 1, 1, 0, 0, 0, 0, time.Local),
+			},
+			&MockReportable{
+				TestField1: " =1+1",
+				TestField2: 2,
+				TestField3: time.Date(2024, 1, 2, 0, 0, 0, 0, time.Local),
+			},
+		}
+		err := th.App.SaveReportChunk("csv", prefix, 998, payloads)
+		require.Nil(t, err)
+
+		filePath := fmt.Sprintf("admin_reports/batch_report_%s__998.csv", prefix)
+		bytes, err := th.App.ReadFile(filePath)
+		require.Nil(t, err)
+		require.Equal(t, "\"'=HYPERLINK(\"\"http://evil.example\"\",\"\"click\"\")\",1,2024-01-01\n' =1+1,2,2024-01-02\n", string(bytes))
 	})
 
 	t.Run("should fail if the report format is not supported", func(t *testing.T) {

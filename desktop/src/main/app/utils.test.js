@@ -99,15 +99,15 @@ jest.mock('main/server/serverInfo', () => ({
 describe('main/app/utils', () => {
     describe('getDeeplinkingURL', () => {
         it('should return undefined if deeplinking URL is not last argument', () => {
-            expect(getDeeplinkingURL(['mattermost', 'mattermost://server-1.com', '--oops'])).toBeUndefined();
+            expect(getDeeplinkingURL(['bettermost', 'bettermost://server-1.com', '--oops'])).toBeUndefined();
         });
 
         it('should return undefined if deeplinking URL is not valid', () => {
-            expect(getDeeplinkingURL(['mattermost', 'mattermost://,a<lolbad'])).toBeUndefined();
+            expect(getDeeplinkingURL(['bettermost', 'bettermost://,a<lolbad'])).toBeUndefined();
         });
 
         it('should return url if deeplinking URL is valid', () => {
-            expect(getDeeplinkingURL(['mattermost', 'mattermost://server-1.com'])).toBe('mattermost://server-1.com');
+            expect(getDeeplinkingURL(['bettermost', 'bettermost://server-1.com'])).toBe('bettermost://server-1.com');
         });
     });
 

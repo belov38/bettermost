@@ -65,7 +65,7 @@ exports[`Thread item in the channel list Threads Component should match snapshot
           },
           [
             {
-              "color": "rgba(255,255,255,0.5)",
+              "color": "rgba(227,220,248,0.5)",
               "fontSize": 24,
               "marginRight": 12,
             },
@@ -96,7 +96,7 @@ exports[`Thread item in the channel list Threads Component should match snapshot
             "lineHeight": 24,
           },
           {
-            "color": "rgba(255,255,255,0.72)",
+            "color": "rgba(227,220,248,0.72)",
           },
           false,
           false,
@@ -175,13 +175,13 @@ exports[`Thread item in the channel list Threads Component should match snapshot
           },
           [
             {
-              "color": "rgba(255,255,255,0.5)",
+              "color": "rgba(227,220,248,0.5)",
               "fontSize": 24,
               "marginRight": 12,
             },
             false,
             {
-              "color": "rgba(63,67,80,0.72)",
+              "color": "rgba(36,32,57,0.72)",
             },
           ],
           {
@@ -208,12 +208,12 @@ exports[`Thread item in the channel list Threads Component should match snapshot
             "lineHeight": 24,
           },
           {
-            "color": "rgba(255,255,255,0.72)",
+            "color": "rgba(227,220,248,0.72)",
           },
           false,
           false,
           {
-            "color": "#3f4350",
+            "color": "#242039",
           },
         ]
       }

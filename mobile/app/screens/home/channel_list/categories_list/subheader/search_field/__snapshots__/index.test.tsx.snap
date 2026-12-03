@@ -21,7 +21,7 @@ exports[`Search Field should match snapshot 1`] = `
   onStartShouldSetResponder={[Function]}
   style={
     {
-      "backgroundColor": "rgba(255,255,255,0.12)",
+      "backgroundColor": "rgba(227,220,248,0.12)",
       "borderRadius": 8,
       "flex": 1,
       "height": 40,
@@ -49,7 +49,7 @@ exports[`Search Field should match snapshot 1`] = `
             "fontSize": 12,
           },
           {
-            "color": "rgba(255,255,255,0.72)",
+            "color": "rgba(227,220,248,0.72)",
             "fontSize": 24,
             "width": 24,
           },
@@ -67,7 +67,7 @@ exports[`Search Field should match snapshot 1`] = `
     <Text
       style={
         {
-          "color": "rgba(255,255,255,0.72)",
+          "color": "rgba(227,220,248,0.72)",
           "fontFamily": "OpenSans",
           "fontSize": 16,
           "fontWeight": "400",

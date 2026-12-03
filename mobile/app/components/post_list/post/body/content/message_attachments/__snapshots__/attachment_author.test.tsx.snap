@@ -54,11 +54,11 @@ exports[`AttachmentAuthor it matches snapshot when both name and icon are provid
     style={
       [
         {
-          "color": "rgba(63,67,80,0.5)",
+          "color": "rgba(36,32,57,0.5)",
           "fontSize": 11,
         },
         {
-          "color": "rgba(56,111,229,0.5)",
+          "color": "rgba(87,54,152,0.5)",
         },
       ]
     }
@@ -134,11 +134,11 @@ exports[`AttachmentAuthor it matches snapshot when only name is provided 1`] = `
     style={
       [
         {
-          "color": "rgba(63,67,80,0.5)",
+          "color": "rgba(36,32,57,0.5)",
           "fontSize": 11,
         },
         {
-          "color": "rgba(56,111,229,0.5)",
+          "color": "rgba(87,54,152,0.5)",
         },
       ]
     }

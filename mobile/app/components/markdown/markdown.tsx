@@ -19,7 +19,7 @@ import {computeTextStyle, getMarkdownBlockStyles, getMarkdownTextStyles} from '@
 import PostListPerformance from '@utils/performance/post_list_performance';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
-import {getScheme} from '@utils/url';
+import {getScheme, isUrlSafe, isValidAutoLink} from '@utils/url';
 
 import AtMention from './at_mention';
 import ChannelMention from './channel_mention';
@@ -53,6 +53,7 @@ export type MarkdownProps = {
     baseParagraphStyle?: StyleProp<TextStyle>;
     channelId?: string;
     channelMentions?: ChannelMentions;
+    customUrlSchemes?: string[];
     disableAtChannelMentionHighlight?: boolean;
     disableAtMentions?: boolean;
     disableBlockQuote?: boolean;
@@ -165,6 +166,7 @@ const Markdown = ({
     baseTextStyle,
     channelId,
     channelMentions,
+    customUrlSchemes,
     disableAtChannelMentionHighlight,
     disableAtMentions,
     disableBlockQuote,
@@ -503,7 +505,7 @@ const Markdown = ({
     }, [baseTextStyle, enableInlineLatex, isUnsafeLinksPost, renderText, theme]);
 
     const renderLink = useCallback(({children, href}: {children: ReactElement; href: string}) => {
-        if (isUnsafeLinksPost || disableLinks) {
+        if (isUnsafeLinksPost || disableLinks || !isUrlSafe(href) || (/^x-(javascript|vbscript|data|file):/i).test(href)) {
             return renderText({context: [], literal: href});
         }
 
@@ -681,12 +683,12 @@ const Markdown = ({
         });
     };
 
-    // Pattern suggested in https://react.dev/reference/react/useRef#avoiding-recreating-the-ref-contents
-    const parserRef = useRef<Parser | null>(null);
-    if (parserRef.current === null) {
-        parserRef.current = new Parser({minimumHashtagLength});
-    }
-    const parser = parserRef.current;
+    const parser = useMemo(() => {
+        return new Parser({
+            minimumHashtagLength,
+            urlFilter: (url: string) => isValidAutoLink(url, customUrlSchemes),
+        });
+    }, [customUrlSchemes, minimumHashtagLength]);
 
     const renderer = useMemo(createRenderer, [
         renderText,
@@ -722,7 +724,8 @@ const Markdown = ({
         const startTime = performance.now();
         let ast;
         try {
-            ast = parser.parse(value.toString());
+            const markdownValue = value.toString().replace(/\uFFFC/g, '');
+            ast = parser.parse(markdownValue);
 
             ast = combineTextNodes(ast);
             ast = addListItemIndices(ast);

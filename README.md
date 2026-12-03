@@ -10,11 +10,11 @@ It is a one-time fork and is **not** kept in sync with upstream. Security fixes 
 
 | Path | Component | Imported from | Version | License |
 |---|---|---|---|---|
-| `server/`, `webapp/`, `api/`, `e2e-tests/`, … | Server and web client | [mattermost/mattermost](https://github.com/mattermost/mattermost) | v12.1.1 (`e3b9a7f`) | AGPL v3 (server), Apache 2.0 (webapp, config) |
-| `mobile/` | iOS and Android app (React Native) | [mattermost/mattermost-mobile](https://github.com/mattermost/mattermost-mobile) | v2.46.2 (`abc2c16`) | Apache 2.0 |
-| `desktop/` | Desktop app (Electron) | [mattermost/desktop](https://github.com/mattermost/desktop) | v6.4.0 (`8bc5c9c`) | Apache 2.0 |
+| `server/`, `webapp/`, `api/`, `e2e-tests/`, … | Server and web client | [mattermost/mattermost](https://github.com/mattermost/mattermost) | `master` (`290188c9`, post-v12.1.1) | AGPL v3 (server), Apache 2.0 (webapp, config) |
+| `mobile/` | iOS and Android app (React Native) | [mattermost/mattermost-mobile](https://github.com/mattermost/mattermost-mobile) | `main` (`bd64276`, post-v2.46.2) | Apache 2.0 |
+| `desktop/` | Desktop app (Electron) | [mattermost/desktop](https://github.com/mattermost/desktop) | `master` (`d8d8a2d`, post-v6.4.0) | Apache 2.0 |
 | `push-proxy/` | Push notification proxy (APNs, FCM) | [mattermost/mattermost-push-proxy](https://github.com/mattermost/mattermost-push-proxy) | v6.6.0 (`20f2a04`) | Apache 2.0 |
-| `plugins/calls/` | Calls plugin (v2, LiveKit) | [mattermost/mattermost-plugin-calls](https://github.com/mattermost/mattermost-plugin-calls) | v2.0.16 (`1b2337f`) | AGPL v3 |
+| `plugins/calls/` | Calls plugin (v2, LiveKit) | [mattermost/mattermost-plugin-calls](https://github.com/mattermost/mattermost-plugin-calls) | `v2` (`08497bd`, post-v2.0.16) | AGPL v3 |
 
 Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
 
@@ -86,6 +86,8 @@ export MM_SQLSETTINGS_DATASOURCE="$TEST_DATABASE_POSTGRESQL_DSN&binary_parameter
 
 ## Pulling a fix from upstream
 
+Upstream sync watermarks, cherry-picked/adapted PRs, and skipped PRs are tracked in [UPSTREAM.yaml](UPSTREAM.yaml). Run `python3 tools/check-upstream.py` to check for new upstream commits, security advisories, or updates to tracked PRs.
+
 ```sh
 git remote add mm https://github.com/mattermost/mattermost.git
 git fetch mm <tag>
@@ -97,6 +99,8 @@ For `mobile/`, `desktop/`, `push-proxy/` and `plugins/calls/`, apply the upstrea
 ```sh
 git -C /path/to/upstream-clone format-patch -1 <sha> --stdout | git am --directory=mobile
 ```
+
+Update [UPSTREAM.yaml](UPSTREAM.yaml) and add `Upstream: <owner>/<repo>#<number>` and `Upstream-Status: cherry-picked|adapted` trailers to the commit message.
 
 ## License
 

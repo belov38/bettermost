@@ -36,6 +36,8 @@ import {
     elasticsearchServerConfig,
     enableAIBridgeTestMode,
     ensureAzurite,
+    ensureChannelIntroActions,
+    ensureDemoPlugin,
     ensureElasticsearch,
     ensureFeatureFlag,
     ensureDefaultServerEnv,
@@ -200,6 +202,7 @@ export class PlaywrightExtended {
     readonly getFileFromAsset;
 
     // ./server
+    readonly ensureChannelIntroActions;
     readonly ensurePluginsLoaded;
     readonly getAdminClient;
     readonly resetConfig;
@@ -212,6 +215,7 @@ export class PlaywrightExtended {
     readonly createMockAIAgent;
     readonly rewriteCompletion;
     readonly recapCompletion;
+    readonly ensureDemoPlugin;
     readonly installAndEnablePlugin;
     readonly isPluginActive;
 
@@ -330,6 +334,7 @@ export class PlaywrightExtended {
         this.getFileFromAsset = getFileFromAsset;
 
         // ./server
+        this.ensureChannelIntroActions = ensureChannelIntroActions;
         this.ensurePluginsLoaded = ensurePluginsLoaded;
         this.initSetup = initSetup;
         this.getAdminClient = getAdminClient;
@@ -343,6 +348,7 @@ export class PlaywrightExtended {
         this.rewriteCompletion = rewriteCompletion;
         this.recapCompletion = recapCompletion;
         this.isOutsideRemoteUserHour = isOutsideRemoteUserHour;
+        this.ensureDemoPlugin = ensureDemoPlugin;
         this.installAndEnablePlugin = installAndEnablePlugin;
         this.isPluginActive = isPluginActive;
 

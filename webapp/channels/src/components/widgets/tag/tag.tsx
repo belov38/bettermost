@@ -9,6 +9,8 @@ import styled, {css} from 'styled-components';
 import glyphMap from '@mattermost/compass-icons/components';
 import type {IconGlyphTypes} from '@mattermost/compass-icons/IconGlyphs';
 
+import BrandMark from 'components/widgets/icons/brand_mark';
+
 export type TagVariant = 'info' | 'success' | 'warning' | 'danger' | 'dangerDim' | 'default';
 
 export type TagSize = 'xs' | 'sm' | 'md' | 'lg';
@@ -137,7 +139,7 @@ const Tag = React.forwardRef<HTMLElement, Props>(({
     uppercase = false,
     ...rest
 }, ref) => {
-    const Icon = iconName ? glyphMap[iconName] : null;
+    const Icon = iconName && (iconName === 'mattermost' ? BrandMark : glyphMap[iconName]);
     const element = onClick ? 'button' : 'div';
 
     const iconSize = useMemo(() => {

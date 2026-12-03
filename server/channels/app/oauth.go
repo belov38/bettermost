@@ -5,8 +5,10 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	b64 "encoding/base64"
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,8 +38,8 @@ const (
 
 const oauthTokenRedacted = "[REDACTED]"
 
-// maxOAuthErrorBodyBytes bounds how much of a bad token response is kept for error details.
-const maxOAuthErrorBodyBytes = 64 * 1024
+// maxOAuthTokenResponseSize caps how much of a token endpoint response is read.
+const maxOAuthTokenResponseSize = 1024 * 1024
 
 // oauthTokenPattern matches an access_token, refresh_token, or id_token field name (in JSON or
 // form-encoded format, with literal, percent-encoded, or JSON-unicode-escaped underscores) followed
@@ -70,19 +72,14 @@ func (a *App) CreateOAuthAppInternal(app *model.OAuthApp, generateSecret bool) (
 
 	oauthApp, err := a.Srv().Store().OAuth().SaveApp(app)
 	if err != nil {
-		var appErr *model.AppError
-		var invErr *store.ErrInvalidInput
-
 		a.Log().Error("Error saving OAuth app", mlog.Err(err), mlog.String("name", app.Name))
 
-		switch {
-		case errors.As(err, &appErr):
+		if appErr, ok := stderrors.AsType[*model.AppError](err); ok {
 			return nil, appErr
-		case errors.As(err, &invErr):
+		} else if _, ok := stderrors.AsType[*store.ErrInvalidInput](err); ok {
 			return nil, model.NewAppError("CreateOAuthApp", "app.oauth.save_app.existing.app_error", nil, "", http.StatusBadRequest).Wrap(err)
-		default:
-			return nil, model.NewAppError("CreateOAuthApp", "app.oauth.save_app.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
+		return nil, model.NewAppError("CreateOAuthApp", "app.oauth.save_app.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
 	return oauthApp, nil
@@ -95,13 +92,10 @@ func (a *App) GetOAuthApp(appID string) (*model.OAuthApp, *model.AppError) {
 
 	oauthApp, err := a.Srv().Store().OAuth().GetApp(appID)
 	if err != nil {
-		var nfErr *store.ErrNotFound
-		switch {
-		case errors.As(err, &nfErr):
+		if _, ok := stderrors.AsType[*store.ErrNotFound](err); ok {
 			return nil, model.NewAppError("GetOAuthApp", "app.oauth.get_app.find.app_error", nil, "", http.StatusNotFound).Wrap(err)
-		default:
-			return nil, model.NewAppError("GetOAuthApp", "app.oauth.get_app.finding.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
+		return nil, model.NewAppError("GetOAuthApp", "app.oauth.get_app.finding.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
 	return oauthApp, nil
@@ -120,16 +114,12 @@ func (a *App) UpdateOAuthApp(oldApp, updatedApp *model.OAuthApp) (*model.OAuthAp
 
 	oauthApp, err := a.Srv().Store().OAuth().UpdateApp(updatedApp)
 	if err != nil {
-		var appErr *model.AppError
-		var invErr *store.ErrInvalidInput
-		switch {
-		case errors.As(err, &appErr):
+		if appErr, ok := stderrors.AsType[*model.AppError](err); ok {
 			return nil, appErr
-		case errors.As(err, &invErr):
+		} else if _, ok := stderrors.AsType[*store.ErrInvalidInput](err); ok {
 			return nil, model.NewAppError("UpdateOAuthApp", "app.oauth.update_app.find.app_error", nil, "", http.StatusBadRequest).Wrap(err)
-		default:
-			return nil, model.NewAppError("UpdateOAuthApp", "app.oauth.update_app.updating.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
+		return nil, model.NewAppError("UpdateOAuthApp", "app.oauth.update_app.updating.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
 	return oauthApp, nil
@@ -230,19 +220,14 @@ func (a *App) AllowOAuthAppAccessToUser(rctx request.CTX, userID string, authReq
 		return "", model.NewAppError("AllowOAuthAppAccessToUser", "api.oauth.allow_oauth.turn_off.app_error", nil, "", http.StatusNotImplemented)
 	}
 
-	if authRequest.Scope == "" {
-		authRequest.Scope = model.DefaultScope
-	}
+	authRequest.Scope = cmp.Or(authRequest.Scope, model.DefaultScope)
 
 	oauthApp, nErr := a.Srv().Store().OAuth().GetApp(authRequest.ClientId)
 	if nErr != nil {
-		var nfErr *store.ErrNotFound
-		switch {
-		case errors.As(nErr, &nfErr):
+		if _, ok := stderrors.AsType[*store.ErrNotFound](nErr); ok {
 			return "", model.NewAppError("AllowOAuthAppAccessToUser", "app.oauth.get_app.find.app_error", nil, "", http.StatusNotFound).Wrap(nErr)
-		default:
-			return "", model.NewAppError("AllowOAuthAppAccessToUser", "app.oauth.get_app.finding.app_error", nil, "", http.StatusInternalServerError).Wrap(nErr)
 		}
+		return "", model.NewAppError("AllowOAuthAppAccessToUser", "app.oauth.get_app.finding.app_error", nil, "", http.StatusInternalServerError).Wrap(nErr)
 	}
 
 	if !oauthApp.IsValidRedirectURL(authRequest.RedirectURI) {
@@ -704,16 +689,12 @@ func (a *App) RegenerateOAuthAppSecret(app *model.OAuthApp) (*model.OAuthApp, *m
 
 	app.ClientSecret = model.NewId()
 	if _, err := a.Srv().Store().OAuth().UpdateApp(app); err != nil {
-		var appErr *model.AppError
-		var invErr *store.ErrInvalidInput
-		switch {
-		case errors.As(err, &appErr):
+		if appErr, ok := stderrors.AsType[*model.AppError](err); ok {
 			return nil, appErr
-		case errors.As(err, &invErr):
+		} else if _, ok := stderrors.AsType[*store.ErrInvalidInput](err); ok {
 			return nil, model.NewAppError("RegenerateOAuthAppSecret", "app.oauth.update_app.find.app_error", nil, "", http.StatusBadRequest).Wrap(err)
-		default:
-			return nil, model.NewAppError("RegenerateOAuthAppSecret", "app.oauth.update_app.updating.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
+		return nil, model.NewAppError("RegenerateOAuthAppSecret", "app.oauth.update_app.updating.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
 	return app, nil
@@ -734,14 +715,15 @@ func (a *App) RevokeAccessToken(rctx request.CTX, token string) *model.AppError 
 	return nil
 }
 
-func (a *App) CompleteOAuth(rctx request.CTX, service string, auth *OAuthAuthorization, props map[string]string) (*model.User, *model.AppError) {
+// CompleteOAuth finishes an OAuth/OIDC login or signup.
+func (a *App) CompleteOAuth(rctx request.CTX, service string, auth *OAuthAuthorization, props map[string]string) (user *model.User, userWasCreated bool, appErr *model.AppError) {
 	defer auth.UserInfo.Close()
 
 	// Read once: every branch parses the user info, and the attribute sync
 	// reads it again once the user is known.
 	userInfo, err := io.ReadAll(auth.UserInfo)
 	if err != nil {
-		return nil, model.NewAppError("CompleteOAuth", "api.user.login_by_oauth.parse.app_error",
+		return nil, false, model.NewAppError("CompleteOAuth", "api.user.login_by_oauth.parse.app_error",
 			map[string]any{"Service": service}, "", http.StatusBadRequest).Wrap(err)
 	}
 
@@ -751,22 +733,20 @@ func (a *App) CompleteOAuth(rctx request.CTX, service string, auth *OAuthAuthori
 	inviteToken := props["invite_token"]
 	inviteId := props["invite_id"]
 
-	var user *model.User
-	var appErr *model.AppError
 	switch action {
 	case model.OAuthActionSignup:
-		user, appErr = a.CreateOAuthUser(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
+		user, userWasCreated, appErr = a.CreateOAuthUser(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
 	case model.OAuthActionLogin:
-		user, appErr = a.LoginByOAuth(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
+		user, userWasCreated, appErr = a.LoginByOAuth(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
 	case model.OAuthActionEmailToSSO:
 		user, appErr = a.CompleteSwitchWithOAuth(rctx, service, bytes.NewReader(userInfo), props["email"], auth.TokenUser)
 	case model.OAuthActionSSOToEmail:
-		user, appErr = a.LoginByOAuth(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
+		user, userWasCreated, appErr = a.LoginByOAuth(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
 	default:
-		user, appErr = a.LoginByOAuth(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
+		user, userWasCreated, appErr = a.LoginByOAuth(rctx, service, bytes.NewReader(userInfo), inviteToken, inviteId, auth.TokenUser)
 	}
 	if appErr != nil {
-		return nil, appErr
+		return nil, false, appErr
 	}
 
 	// A user switching from SSO to email sign-in is leaving the provider, so
@@ -775,7 +755,7 @@ func (a *App) CompleteOAuth(rctx request.CTX, service string, auth *OAuthAuthori
 		a.syncOAuthUserAttributes(rctx, service, user, userInfo, auth.IDToken)
 	}
 
-	return user, nil
+	return user, userWasCreated, nil
 }
 
 // oauthAuthorizationScope is the scope an authorization request through
@@ -806,65 +786,64 @@ func (a *App) getSSOProvider(service string) (einterfaces.OAuthProvider, *model.
 	return provider, nil
 }
 
-// TODO: merge conflict, needs teamID string
-func (a *App) LoginByOAuth(rctx request.CTX, service string, userData io.Reader, inviteToken string, inviteId string, tokenUser *model.User) (*model.User, *model.AppError) {
+func (a *App) LoginByOAuth(rctx request.CTX, service string, userData io.Reader, inviteToken string, inviteId string, tokenUser *model.User) (user *model.User, userWasCreated bool, err *model.AppError) {
 	provider, e := a.getSSOProvider(service)
 	if e != nil {
-		return nil, e
+		return nil, false, e
 	}
 
 	buf := bytes.Buffer{}
-	if _, err := buf.ReadFrom(userData); err != nil {
-		return nil, model.NewAppError("LoginByOAuth2", "api.user.login_by_oauth.parse.app_error",
+	if _, readErr := buf.ReadFrom(userData); readErr != nil {
+		return nil, false, model.NewAppError("LoginByOAuth2", "api.user.login_by_oauth.parse.app_error",
 			map[string]any{"Service": service}, "", http.StatusBadRequest)
 	}
 
-	settings, err := provider.GetSSOSettings(rctx, a.Config(), service)
-	if err != nil {
-		return nil, model.NewAppError("LoginByOAuth", "api.user.oauth.get_settings.app_error",
-			map[string]any{"Service": service}, "", http.StatusBadRequest).Wrap(err)
+	settings, err2 := provider.GetSSOSettings(rctx, a.Config(), service)
+	if err2 != nil {
+		return nil, false, model.NewAppError("LoginByOAuth", "api.user.oauth.get_settings.app_error",
+			map[string]any{"Service": service}, "", http.StatusBadRequest).Wrap(err2)
 	}
 
-	authUser, err := provider.GetUserFromJSON(rctx, bytes.NewReader(buf.Bytes()), tokenUser, settings)
-	if err != nil {
-		return nil, model.NewAppError("LoginByOAuth", "api.user.login_by_oauth.parse.app_error",
-			map[string]any{"Service": service}, "", http.StatusBadRequest).Wrap(err)
+	authUser, err2 := provider.GetUserFromJSON(rctx, bytes.NewReader(buf.Bytes()), tokenUser, settings)
+	if err2 != nil {
+		return nil, false, model.NewAppError("LoginByOAuth", "api.user.login_by_oauth.parse.app_error",
+			map[string]any{"Service": service}, "", http.StatusBadRequest).Wrap(err2)
 	}
 
 	if *authUser.AuthData == "" {
-		return nil, model.NewAppError("LoginByOAuth3", "api.user.login_by_oauth.parse.app_error",
+		return nil, false, model.NewAppError("LoginByOAuth3", "api.user.login_by_oauth.parse.app_error",
 			map[string]any{"Service": service}, "", http.StatusBadRequest)
 	}
 
 	user, appErr := a.GetUserByAuth(new(*authUser.AuthData), service)
 	if appErr != nil {
 		if appErr.Id == MissingAuthAccountError {
-			user, appErr = a.CreateOAuthUser(rctx, service, bytes.NewReader(buf.Bytes()), inviteToken, inviteId, tokenUser)
+			user, userWasCreated, appErr = a.CreateOAuthUser(rctx, service, bytes.NewReader(buf.Bytes()), inviteToken, inviteId, tokenUser)
 		} else {
-			return nil, appErr
+			return nil, false, appErr
 		}
 	} else {
 		// OAuth doesn't run through CheckUserPreflightAuthenticationCriteria, so prevent bot login
 		// here manually. Technically, the auth data above will fail to match a bot in the first
 		// place, but explicit is always better.
 		if user.IsBot {
-			return nil, model.NewAppError("loginByOAuth", "api.user.login_by_oauth.bot_login_forbidden.app_error", nil, "", http.StatusForbidden)
+			return nil, false, model.NewAppError("loginByOAuth", "api.user.login_by_oauth.bot_login_forbidden.app_error", nil, "", http.StatusForbidden)
 		}
 
 		if appErr = a.UpdateOAuthUserAttrs(rctx, bytes.NewReader(buf.Bytes()), user, provider, service, tokenUser); appErr != nil {
-			return nil, appErr
+			return nil, false, appErr
 		}
 
-		if appErr = a.AddUserToTeamByInviteIfNeeded(rctx, user, inviteToken, inviteId); appErr != nil {
-			rctx.Logger().Warn("Failed to add user to team", mlog.Err(appErr))
+		if inviteErr := a.AddUserToTeamByInviteIfNeeded(rctx, user, inviteToken, inviteId); inviteErr != nil {
+			rctx.Logger().Warn("Failed to add user to team", mlog.Err(inviteErr))
 		}
 	}
 
 	if appErr != nil {
-		return nil, appErr
+		return nil, false, appErr
 	}
 
-	return user, nil
+	return user, userWasCreated, nil
 }
 
 // LoginByIntune authenticates a user using a Microsoft Entra ID access_token from MSAL
@@ -982,13 +961,10 @@ func (a *App) CreateOAuthStateToken(extra string) (*model.Token, *model.AppError
 	token := model.NewToken(model.TokenTypeOAuth, extra)
 
 	if err := a.Srv().Store().Token().Save(token); err != nil {
-		var appErr *model.AppError
-		switch {
-		case errors.As(err, &appErr):
+		if appErr, ok := stderrors.AsType[*model.AppError](err); ok {
 			return nil, appErr
-		default:
-			return nil, model.NewAppError("CreateOAuthStateToken", "app.recover.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
+		return nil, model.NewAppError("CreateOAuthStateToken", "app.recover.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
 	return token, nil
@@ -1167,23 +1143,24 @@ func (a *App) AuthorizeOAuthUser(rctx request.CTX, w http.ResponseWriter, r *htt
 	}
 	defer resp.Body.Close()
 
-	var buf bytes.Buffer
-	tee := io.TeeReader(resp.Body, &buf)
+	// Read the whole body up front so the error details below always carry the
+	// complete response, regardless of how much the JSON decoder consumes
+	// before it gives up on a malformed one.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxOAuthTokenResponseSize))
 	var ar *model.AccessResponse
-	err = json.NewDecoder(tee).Decode(&ar)
+	if err == nil {
+		err = json.Unmarshal(body, &ar)
+	}
 	if err != nil || resp.StatusCode != http.StatusOK {
-		// buf only holds what the decoder happened to read before failing (its read size
-		// varies between Go versions); read the rest so the error detail has the whole body.
-		_, _ = io.Copy(&buf, io.LimitReader(resp.Body, maxOAuthErrorBodyBytes))
-		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.bad_response.app_error", nil, fmt.Sprintf("response_body=%s, status_code=%d, error=%v", redactOAuthTokenResponse(buf.String()), resp.StatusCode, err), http.StatusInternalServerError).Wrap(err)
+		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.bad_response.app_error", nil, fmt.Sprintf("response_body=%s, status_code=%d, error=%v", redactOAuthTokenResponse(string(body)), resp.StatusCode, err), http.StatusInternalServerError).Wrap(err)
 	}
 
 	if strings.ToLower(ar.TokenType) != model.AccessTokenType {
-		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.bad_token.app_error", nil, "token_type="+ar.TokenType+", response_body="+redactOAuthTokenResponse(buf.String()), http.StatusInternalServerError)
+		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.bad_token.app_error", nil, "token_type="+ar.TokenType+", response_body="+redactOAuthTokenResponse(string(body)), http.StatusInternalServerError)
 	}
 
 	if ar.AccessToken == "" {
-		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.missing.app_error", nil, "response_body="+redactOAuthTokenResponse(buf.String()), http.StatusInternalServerError)
+		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.missing.app_error", nil, "response_body="+redactOAuthTokenResponse(string(body)), http.StatusInternalServerError)
 	}
 
 	p = url.Values{}
@@ -1360,19 +1337,14 @@ func (a *App) RegisterOAuthClient(rctx request.CTX, req *model.ClientRegistratio
 
 	oauthApp, err := a.Srv().Store().OAuth().SaveApp(app)
 	if err != nil {
-		var appErr *model.AppError
-		var invErr *store.ErrInvalidInput
-
 		a.Log().Error("Error saving OAuth app via DCR", mlog.Err(err), mlog.String("name", app.Name))
 
-		switch {
-		case errors.As(err, &appErr):
+		if appErr, ok := stderrors.AsType[*model.AppError](err); ok {
 			return nil, appErr
-		case errors.As(err, &invErr):
+		} else if _, ok := stderrors.AsType[*store.ErrInvalidInput](err); ok {
 			return nil, model.NewAppError("RegisterOAuthClient", "app.oauth.save_app.existing.app_error", nil, "", http.StatusBadRequest).Wrap(err)
-		default:
-			return nil, model.NewAppError("RegisterOAuthClient", "app.oauth.save_app.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}
+		return nil, model.NewAppError("RegisterOAuthClient", "app.oauth.save_app.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
 	return oauthApp, nil

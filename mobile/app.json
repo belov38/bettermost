@@ -1,8 +1,8 @@
 {
   "name": "Mattermost",
-  "displayName": "Mattermost",
+  "displayName": "Bettermost",
   "expo": {
-    "scheme": "mattermost",
+    "scheme": "bettermost",
     "plugins": [
       "expo-router"
     ]

@@ -3,41 +3,42 @@
 <plist version="1.0">
 <dict>
 	<key>AppGroupIdentifier</key>
-	<string>group.com.mattermost.rnbeta</string>
+	<string>group.app.bettermost.mobile</string>
 	<key>BundleEntryFilename</key>
 	<string>index.js</string>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Mattermost Beta</string>
+	<string>Bettermost</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.mattermost.rnbeta</string>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>$(PRODUCT_NAME)</string>
+	<string>Bettermost</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.46.2</string>
+	<string>2.47.0</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.mattermost</string>
+			<string>app.bettermost</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>mattermost</string>
-				<string>mmauthbeta</string>
+				<string>bettermost</string>
+				<string>bmauth</string>
+				<string>bmauthbeta</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>841</string>
+	<string>843</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
@@ -56,25 +57,25 @@
 		</dict>
 	</dict>
 	<key>NSAppleMusicUsageDescription</key>
-	<string>Enabling access to your media library means you can attach files from your media library to your messages in $(PRODUCT_NAME).</string>
+	<string>Enabling access to your media library means you can attach files from your media library to your messages in Bettermost.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Enabling access to Bluetooth means we can synchronize content across your devices and clients.</string>
+	<string>Enabling access to Bluetooth means Bettermost can connect to audio peripherals for calls and synchronize content across your devices.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
-	<string>Enabling access to Bluetooth means we can connect to audio peripherals for calls, and synchronize content across your devices and clients.</string>
+	<string>Enabling access to Bluetooth means Bettermost can connect to audio peripherals for calls and synchronize content across your devices.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Allowing access to your camera enables you to take photos or videos and attach them to messages.</string>
+	<string>Allowing access to your camera enables you to take photos or videos and attach them to messages in Bettermost.</string>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Enabling access to your Face ID means we can restrict unauthorized users from accessing $(PRODUCT_NAME) on your device.</string>
+	<string>Enabling access to your Face ID means Bettermost can restrict unauthorized users from accessing the app on your device.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Your location can be used to report the Wi-Fi network name to your administrator when required by your organization's security policy.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Enabling access to your device's microphones means you can capture audio for calls or videos to share in $(PRODUCT_NAME).</string>
+	<string>Enabling access to your device's microphones means you can capture audio for calls, voice messages, or videos to share in Bettermost.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Enabling write access to your photo library means you can save downloaded photos and videos from $(PRODUCT_NAME) to your device.</string>
+	<string>Enabling write access to your photo library means you can save downloaded photos and videos from Bettermost to your device.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Allowing access to your photo library enables you to select photos or videos and attach them to messages.</string>
+	<string>Allowing access to your photo library enables you to select photos or videos and attach them to messages in Bettermost.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Enabling your device to send user data to Apple means you can send voice messages to $(PRODUCT_NAME).</string>
+	<string>Enabling speech recognition allows you to dictate voice messages in Bettermost.</string>
 	<key>NSUserActivityTypes</key>
 	<array>
 		<string>INSendMessageIntent</string>

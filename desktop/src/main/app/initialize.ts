@@ -259,7 +259,7 @@ function initializeInterCommunicationEventListeners() {
     ipcMain.handle(GET_APP_INFO, handleAppVersion);
 
     if (process.platform !== 'darwin') {
-        ipcMain.on(OPEN_APP_MENU, handleOpenAppMenu);
+        ipcMain.on(OPEN_APP_MENU, ipcValidate(handleOpenAppMenu, [Joi.number().integer().min(0).required()]));
     }
 
     ipcMain.on(QUIT, handleQuit);
@@ -331,7 +331,7 @@ async function initializeAfterAppReady() {
     ServerManager.init();
     ServerManager.off(SERVER_ADDED, PreAuthManager.loadPreAuthSecretForServer);
 
-    app.setAppUserModelId('Mattermost.Desktop'); // Use explicit AppUserModelID
+    app.setAppUserModelId('app.bettermost.desktop'); // Use explicit AppUserModelID
     const defaultSession = session.defaultSession;
     defaultSession.webRequest.onBeforeRequest(async (details, callback) => {
         try {
@@ -348,6 +348,8 @@ async function initializeAfterAppReady() {
             }
         } catch (error) {
             log.warn('Error while checking local network request policy', {error});
+            callback({cancel: true});
+            return;
         }
 
         callback({});

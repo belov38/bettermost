@@ -13,7 +13,7 @@ import {
     screen,
     userEvent,
 } from 'tests/react_testing_utils';
-import {LicenseLinks, OverActiveUserLimits, Preferences, SelfHostedProducts, StatTypes} from 'utils/constants';
+import {LicenseLinks, OverActiveUserLimits, Preferences, StatTypes} from 'utils/constants';
 import {TestHelper} from 'utils/test_helper';
 import {generateId} from 'utils/utils';
 
@@ -81,19 +81,6 @@ describe('components/invitation_modal/overage_users_banner_notice', () => {
                 myPreferences: {},
             },
             cloud: {},
-            hostedCustomer: {
-                products: {
-                    productsLoaded: true,
-                    products: {
-                        prod_professional: TestHelper.getProductMock({
-                            id: 'prod_professional',
-                            name: 'Professional',
-                            sku: SelfHostedProducts.PROFESSIONAL,
-                            price_per_seat: 7.5,
-                        }),
-                    },
-                },
-            },
         },
     };
 
@@ -221,8 +208,7 @@ describe('components/invitation_modal/overage_users_banner_notice', () => {
         await userEvent.click(screen.getByText(contactSalesTextLink));
         expect(screen.getByRole('link')).toHaveAttribute(
             'href',
-            LicenseLinks.CONTACT_SALES +
-                '?utm_source=mattermost&utm_medium=in-product&utm_content=overage_users_banner&uid=current_user&sid=&edition=team&server_version=',
+            LicenseLinks.CONTACT_SALES,
         );
     });
 
@@ -322,8 +308,7 @@ describe('components/invitation_modal/overage_users_banner_notice', () => {
         await userEvent.click(screen.getByText(contactSalesTextLink));
         expect(screen.getByRole('link')).toHaveAttribute(
             'href',
-            LicenseLinks.CONTACT_SALES +
-                '?utm_source=mattermost&utm_medium=in-product&utm_content=overage_users_banner&uid=current_user&sid=&edition=team&server_version=',
+            LicenseLinks.CONTACT_SALES,
         );
     });
 

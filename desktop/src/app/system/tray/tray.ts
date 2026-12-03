@@ -35,7 +35,7 @@ export class TrayIcon {
 
         if (process.platform === 'darwin') {
             systemPreferences.subscribeNotification('AppleInterfaceThemeChangedNotification', () => {
-                this.tray?.setImage(this.images.normal);
+                this.tray?.setImage(this.images[this.status] || this.images.normal);
             });
         }
 
@@ -63,13 +63,15 @@ export class TrayIcon {
         {
             const osxNormal = nativeImage.createFromPath(path.resolve(assetsDir, 'osx/menuIcons/MenuIcon16Template.png'));
             const osxUnread = nativeImage.createFromPath(path.resolve(assetsDir, 'osx/menuIcons/MenuIconUnread16Template.png'));
+            const osxMention = nativeImage.createFromPath(path.resolve(assetsDir, 'osx/menuIcons/MenuIconMention16Template.png'));
+            osxMention.setTemplateImage(true);
             osxNormal.setTemplateImage(true);
             osxUnread.setTemplateImage(true);
 
             this.images = {
                 normal: osxNormal,
                 unread: osxUnread,
-                mention: osxUnread,
+                mention: osxMention,
             };
 
             break;

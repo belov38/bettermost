@@ -1,19 +1,19 @@
 {
-  "name": "mattermost-desktop",
-  "productName": "Mattermost",
-  "version": "6.4.0",
-  "description": "Mattermost",
+  "name": "bettermost-desktop",
+  "productName": "Bettermost",
+  "version": "6.5.0-develop.1",
+  "description": "Bettermost Desktop App",
   "main": "dist/index.js",
-  "author": "Mattermost, Inc. <feedback@mattermost.com>",
+  "author": "Bettermost Contributors <support@bettermost.app>",
   "license": "Apache-2.0",
-  "desktopName": "com.Mattermost.Desktop",
-  "homepage": "https://mattermost.com",
+  "desktopName": "app.bettermost.desktop",
+  "homepage": "https://bettermost.app",
   "engines": {
     "node": ">=24.0.0"
   },
   "repository": {
     "type": "git",
-    "url": "git://github.com/mattermost/desktop.git"
+    "url": "https://github.com/belov38/bettermost.git"
   },
   "scripts": {
     "postinstall": "patch-package && electron-builder install-app-deps && node node_modules/electron/install.js",

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 493 58">
+  <rect width="493" height="58" fill="#FFFFFF"/>
+  <path d="M374 0H493V58H354Z" fill="#1E1B4B"/>
+  <path d="M389 0 369 58m28-58-20 58" stroke="#534482"/>
+  <g transform="translate(434 3) scale(.52)">{{mark}}</g>
+</svg>

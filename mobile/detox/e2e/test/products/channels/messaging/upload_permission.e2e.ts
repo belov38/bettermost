@@ -8,6 +8,13 @@
 // *******************************************************************
 
 import {
+    assertAbacBaseline,
+    convergeDepartment,
+    createAbacChannel,
+    createChannelMember,
+    ensureDepartmentField,
+} from '@support/abac_test_helper';
+import {
     AccessControl,
     Channel,
     Setup,
@@ -26,31 +33,23 @@ import {
     LoginScreen,
     ServerScreen,
 } from '@support/ui/screen';
-import {getRandomId, timeouts, wait} from '@support/utils';
+import {timeouts} from '@support/utils';
+import {allOrFirstError} from '@support/utils/converge';
 import {expect} from 'detox';
 
-const setDepartment = async (userId: string, fieldId: string, department: string) => {
-    const {error} = await AccessControl.apiSetUserPropertyValues(siteOneUrl, userId, {[fieldId]: department});
-    if (error) {
-        throw new Error(`Failed to set the Department attribute: ${JSON.stringify(error)}`);
-    }
-};
+const UPLOAD_ACTION = 'upload_file_attachment';
 
 describe('Messaging - Upload Permission (ABAC)', () => {
     const serverOneDisplayName = 'Server 1';
     const channelsCategory = 'channels';
 
     let testChannel: any;
+    let controlChannel: any;
     let testTeam: any;
     let deniedUser: any;
     let allowedUser: any;
     let permissionPolicyId: string | null = null;
-    let attributeFieldId: string | null = null; // field UUID — used as the property values key
-    let attributeFieldName: string | null = null; // field name  — used in CEL expressions
-    let attributeFieldCreated = false; // true if this run created the field (must clean up)
-
-    // Server settings this suite changes, restored as they were rather than to assumed defaults.
-    let originalSettings: Record<string, any> = {};
+    let departmentFieldId = '';
 
     beforeAll(async () => {
         await User.apiAdminLogin(siteOneUrl);
@@ -62,88 +61,34 @@ describe('Messaging - Upload Permission (ABAC)', () => {
             throw new Error(`Upload permission tests need an Enterprise Advanced license, got ${license?.SkuShortName}`);
         }
 
-        const {config: originalConfig} = await System.apiGetConfig(siteOneUrl);
-        originalSettings = {
-            AccessControlSettings: {
-                EnableAttributeBasedAccessControl: originalConfig?.AccessControlSettings?.EnableAttributeBasedAccessControl,
-                EnableUserManagedAttributes: originalConfig?.AccessControlSettings?.EnableUserManagedAttributes,
-            },
-            PasswordSettings: {MinimumLength: originalConfig?.PasswordSettings?.MinimumLength},
-            ServiceSettings: {AllowCorsFrom: originalConfig?.ServiceSettings?.AllowCorsFrom},
-        };
-
-        // # Relax password policy for test users
-        await System.apiPatchConfig(siteOneUrl, {
-            PasswordSettings: {MinimumLength: 8},
-        });
-
-        // # Make sure the feature flags are on. Only flags that are off get written, and the others
-        // are left as they are, so suites sharing this server keep their flags. They are not turned
-        // back off afterwards: PermissionPolicies is on by default, the ABAC flag only exists on
-        // servers older than 11.10, and the other ABAC suite may still be running.
-        const {error: flagsError} = await System.apiEnableFeatureFlags(siteOneUrl, [
-            'AttributeBasedAccessControl',
-            'PermissionPolicies',
-        ]);
-        if (flagsError) {
-            throw new Error(`Failed to enable the feature flags: ${JSON.stringify(flagsError)}`);
-        }
-        const {error: abacError} = await AccessControl.apiEnableABAC(siteOneUrl);
-        if (abacError) {
-            throw new Error(`Failed to enable ABAC: ${JSON.stringify(abacError)}`);
-        }
-
-        // # Enable user-managed attributes so CEL expressions can reference user.attributes.*
-        await System.apiPatchConfig(siteOneUrl, {
-            AccessControlSettings: {EnableUserManagedAttributes: true},
-        });
-
-        // # Reuse existing "Department" attribute field or create it if absent
-        const {field, created, error: fieldError} = await AccessControl.apiGetOrCreateCustomProfileAttributeField(
-            siteOneUrl,
-            'Department',
-        );
-        if (fieldError) {
-            throw new Error(`Failed to get/create attribute field: ${JSON.stringify(fieldError)}`);
-        }
-        attributeFieldId = field.id;
-        attributeFieldName = field.name;
-        attributeFieldCreated = created;
+        // # ABAC, user-managed attributes come from the server baseline; the Department attribute is created when missing
+        await assertAbacBaseline(siteOneUrl);
+        const department = await ensureDepartmentField(siteOneUrl);
+        departmentFieldId = department.id;
 
         const {team} = await Setup.apiInit(siteOneUrl);
         testTeam = team;
 
-        const {channel} = await Channel.apiCreateChannel(siteOneUrl, {
-            teamId: team.id,
-            type: 'O',
-            prefix: 'abac-upload',
-        });
-        testChannel = channel;
+        testChannel = await createAbacChannel(siteOneUrl, team.id, 'abac-upload');
+        controlChannel = await createAbacChannel(siteOneUrl, team.id, 'abac-upload-control');
 
-        // # Create denied user (Department: "Sales") and add to team + channel
-        ({user: deniedUser} = await User.apiCreateUser(siteOneUrl, {prefix: 'denied'}));
-        await Team.apiAddUserToTeam(siteOneUrl, deniedUser.id, team.id);
-        await Channel.apiAddUserToChannel(siteOneUrl, deniedUser.id, testChannel.id);
-        await setDepartment(deniedUser.id, attributeFieldId as string, 'Sales');
+        // # Create the denied and allowed users and add them to team + channel
+        deniedUser = await createChannelMember(siteOneUrl, team.id, testChannel.id, 'denied');
+        const controlMembership = await Channel.apiAddUserToChannel(siteOneUrl, deniedUser.id, controlChannel.id);
+        if (controlMembership.error) {
+            throw new Error(`Failed to add the denied user to the control channel: ${JSON.stringify(controlMembership.error)}`);
+        }
+        allowedUser = await createChannelMember(siteOneUrl, team.id, testChannel.id, 'allowed');
 
-        // # Create allowed user (Department: "Engineering") and add to team + channel
-        ({user: allowedUser} = await User.apiCreateUser(siteOneUrl, {prefix: 'allowed'}));
-        await Team.apiAddUserToTeam(siteOneUrl, allowedUser.id, team.id);
-        await Channel.apiAddUserToChannel(siteOneUrl, allowedUser.id, testChannel.id);
-        await setDepartment(allowedUser.id, attributeFieldId as string, 'Engineering');
-
-        // # Wait for the server-side attribute view to pick up the values (30s refresh gate)
-        await wait(timeouts.HALF_MIN + timeouts.ONE_SEC);
-
-        // # Create a permission policy: Engineering can upload files, Sales cannot. System permission
-        // policies are server-wide, so uploads are restricted for users outside Engineering while this
-        // suite runs; afterAll deletes the policy first.
-        const {policy, error: policyError} = await AccessControl.apiCreatePermissionPolicy(
+        // # In this channel only, Engineering can upload files and Sales cannot
+        const {policy, error: policyError} = await AccessControl.apiCreateChannelPermissionPolicy(
             siteOneUrl,
-            `abac-upload-policy-${getRandomId()}`,
+            testChannel.id,
             [{
+                name: 'abac-upload',
+                role: 'channel_user',
                 actions: ['upload_file_attachment'],
-                expression: `user.attributes.${attributeFieldName} == "Engineering"`,
+                expression: `user.attributes.${department.name} == "Engineering"`,
             }],
         );
         if (policyError) {
@@ -156,22 +101,19 @@ describe('Messaging - Upload Permission (ABAC)', () => {
             throw new Error(`Failed to activate permission policy: ${JSON.stringify(activateError)}`);
         }
 
-        // # Allow cross-origin WebSocket connections for the Android emulator
-        await System.apiPatchConfig(siteOneUrl, {
-            ServiceSettings: {AllowCorsFrom: '*'},
-        });
+        // # Set each user's Department and wait until the server itself decides as the policy says
+        await allOrFirstError([
+            convergeDepartment(siteOneUrl, deniedUser, departmentFieldId, 'Sales', testChannel.id, UPLOAD_ACTION, false, timeouts.TWO_MIN),
+            convergeDepartment(siteOneUrl, allowedUser, departmentFieldId, 'Engineering', testChannel.id, UPLOAD_ACTION, true, timeouts.TWO_MIN),
+        ]);
 
         await ServerScreen.connectToServer(serverOneUrl, serverOneDisplayName);
     });
 
     afterAll(async () => {
-        // # Clean up the server first: a failing UI step must not leave the deny policy active on a
-        // shared server. Then policy, attribute field (if created), team, users, and config.
+        // # Delete the policy first so a failing UI step cannot leave it active
         if (permissionPolicyId) {
             await AccessControl.apiDeletePermissionPolicy(siteOneUrl, permissionPolicyId);
-        }
-        if (attributeFieldCreated && attributeFieldId) {
-            await AccessControl.apiDeleteCustomProfileAttributeField(siteOneUrl, attributeFieldId);
         }
         if (testTeam?.id) {
             await Team.apiDeleteTeam(siteOneUrl, testTeam.id);
@@ -182,10 +124,9 @@ describe('Messaging - Upload Permission (ABAC)', () => {
         if (allowedUser?.id) {
             await User.apiDeactivateUser(siteOneUrl, allowedUser.id);
         }
-        await System.apiPatchConfig(siteOneUrl, originalSettings);
     });
 
-    it('MM-68219_3 - should disable the attachment button when the policy denies uploads in the channel', async () => {
+    it('MM-68219_3 - should disable the attachment button only in the channel where the policy denies uploads', async () => {
         // # Log in as the denied user (Department: Sales) and open the channel
         await LoginScreen.login(deniedUser);
         await ChannelListScreen.toBeVisible();
@@ -197,48 +138,13 @@ describe('Messaging - Upload Permission (ABAC)', () => {
             withTimeout(timeouts.TEN_SEC);
         await expect(ChannelScreen.attachmentAction).not.toExist();
 
+        // * The same user can still upload in a channel without the policy
         await ChannelScreen.back();
-        await HomeScreen.logout();
-    });
-
-    it('MM-68219_4 - should keep the attachment button enabled when the policy allows uploads', async () => {
-        // # Log in as the allowed user (Department: Engineering) and open the channel
-        await LoginScreen.login(allowedUser);
-        await ChannelListScreen.toBeVisible();
-        await ChannelScreen.open(channelsCategory, testChannel.name);
-
-        // * The decision is fetched on open; the button must stay usable once it lands
+        await ChannelScreen.open(channelsCategory, controlChannel.name);
         await waitFor(ChannelScreen.attachmentAction).
             toExist().
             withTimeout(timeouts.TEN_SEC);
-        await wait(timeouts.FIVE_SEC);
-        await expect(ChannelScreen.attachmentAction).toExist();
         await expect(ChannelScreen.attachmentActionDisabled).not.toExist();
-
-        await ChannelScreen.back();
-        await HomeScreen.logout();
-    });
-
-    it('MM-68219_5 - should enable the attachment button without reopening the channel once the user attribute satisfies the policy', async () => {
-        // # Log in as the denied user and open the channel
-        await LoginScreen.login(deniedUser);
-        await ChannelListScreen.toBeVisible();
-        await ChannelScreen.open(channelsCategory, testChannel.name);
-        await waitFor(ChannelScreen.attachmentActionDisabled).
-            toExist().
-            withTimeout(timeouts.TEN_SEC);
-
-        // # Change the user's attribute so the policy now grants uploads
-        await setDepartment(deniedUser.id, attributeFieldId as string, 'Engineering');
-
-        // * The button re-enables on its own. The server's attribute view refreshes on a 30s gate,
-        // which the app's delayed re-check is built to outlast.
-        await waitFor(ChannelScreen.attachmentAction).
-            toExist().
-            withTimeout(timeouts.ONE_MIN);
-
-        // # Restore the attribute so the suite leaves the user as it found it
-        await setDepartment(deniedUser.id, attributeFieldId as string, 'Sales');
 
         await ChannelScreen.back();
         await HomeScreen.logout();

@@ -5,7 +5,7 @@ import {Alert} from 'react-native';
 
 import {handleDeepLink, matchDeepLink} from '@utils/deep_link';
 
-import {normalizeProtocol, tryOpenURL} from './index';
+import {isUrlSafe, normalizeProtocol, tryOpenURL} from './index';
 
 import type {IntlShape} from 'react-intl';
 
@@ -24,7 +24,7 @@ export const onOpenLinkError = (intl: IntlShape) => {
 
 export const openLink = async (link: string, serverUrl: string, siteURL: string, intl: IntlShape) => {
     const url = normalizeProtocol(link);
-    if (!url) {
+    if (!url || !isUrlSafe(url)) {
         return;
     }
 

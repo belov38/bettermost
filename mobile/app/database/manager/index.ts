@@ -181,7 +181,7 @@ class DatabaseManagerSingleton {
                 });
 
                 const database = new Database({adapter, modelClasses});
-                const operator = new ServerDataOperator(database, serverUrl);
+                const operator = new ServerDataOperator(database);
                 const serverDatabase = {database, operator};
 
                 this.serverDatabases[serverUrl] = serverDatabase;
@@ -623,7 +623,7 @@ class DatabaseManagerSingleton {
     * On iOS, it will point towards the AppGroup shared directory while on Android, it will point towards the Files Directory.
     * Please note that in each case, the *.db files will be created/grouped under a 'databases' sub-folder.
     * iOS Simulator : appGroup => /Users/{username}/Library/Developer/CoreSimulator/Devices/DA6F1C73/data/Containers/Shared/AppGroup/ACA65327/databases"}
-    * Android Device: file:///data/user/0/com.mattermost.rnbeta/files/databases
+    * Android Device: file:///data/user/0/app.bettermost.mobile/files/databases
     *
     * @param {string} dbName
     * @returns {string}

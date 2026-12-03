@@ -7,17 +7,17 @@ cd "$(dirname "$THIS_PATH")"
 FULL_PATH=$(pwd)
 cd "$WORKING_DIR"
 
-cat <<EOS > com.Mattermost.Desktop.desktop
+cat <<EOS > app.bettermost.desktop.desktop
 [Desktop Entry]
-Name=Mattermost
-Comment=Mattermost Desktop application for Linux
-Exec="${FULL_PATH}/com.Mattermost.Desktop" %U
+Name=Bettermost
+Comment=Bettermost Desktop application for Linux
+Exec="${FULL_PATH}/bettermost-desktop" %U
 Terminal=false
 Type=Application
-MimeType=x-scheme-handler/mattermost
+MimeType=x-scheme-handler/bettermost
 Icon="${FULL_PATH}/app_icon.png"
 Categories=Network;InstantMessaging;
-StartupWMClass=com.Mattermost.Desktop
+StartupWMClass=app.bettermost.desktop
 EOS
 
-chmod +x com.Mattermost.Desktop.desktop
+chmod +x app.bettermost.desktop.desktop

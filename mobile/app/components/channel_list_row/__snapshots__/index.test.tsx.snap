@@ -61,7 +61,7 @@ exports[`components/channel_list_row should be selected 1`] = `
               "fontSize": 20,
             },
             {
-              "color": "rgba(63,67,80,0.56)",
+              "color": "rgba(36,32,57,0.56)",
               "padding": 2,
             },
             {
@@ -89,7 +89,7 @@ exports[`components/channel_list_row should be selected 1`] = `
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",
@@ -105,7 +105,7 @@ exports[`components/channel_list_row should be selected 1`] = `
           numberOfLines={1}
           style={
             {
-              "color": "rgba(63,67,80,0.64)",
+              "color": "rgba(36,32,57,0.64)",
               "flexShrink": 1,
               "fontFamily": "OpenSans",
               "fontSize": 12,
@@ -124,7 +124,7 @@ exports[`components/channel_list_row should be selected 1`] = `
           style={
             [
               {
-                "color": "#1c58d9",
+                "color": "#006658",
                 "fontSize": 28,
               },
               undefined,
@@ -206,7 +206,7 @@ exports[`components/channel_list_row should match snapshot with delete_at filled
               "fontSize": 20,
             },
             {
-              "color": "rgba(63,67,80,0.56)",
+              "color": "rgba(36,32,57,0.56)",
               "padding": 2,
             },
             {
@@ -234,7 +234,7 @@ exports[`components/channel_list_row should match snapshot with delete_at filled
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",
@@ -312,7 +312,7 @@ exports[`components/channel_list_row should match snapshot with open channel ico
               "fontSize": 20,
             },
             {
-              "color": "rgba(63,67,80,0.56)",
+              "color": "rgba(36,32,57,0.56)",
               "padding": 2,
             },
             {
@@ -340,7 +340,7 @@ exports[`components/channel_list_row should match snapshot with open channel ico
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",
@@ -418,7 +418,7 @@ exports[`components/channel_list_row should match snapshot with private channel 
               "fontSize": 20,
             },
             {
-              "color": "rgba(63,67,80,0.56)",
+              "color": "rgba(36,32,57,0.56)",
               "padding": 2,
             },
             {
@@ -446,7 +446,7 @@ exports[`components/channel_list_row should match snapshot with private channel 
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",
@@ -524,7 +524,7 @@ exports[`components/channel_list_row should match snapshot with purpose filled i
               "fontSize": 20,
             },
             {
-              "color": "rgba(63,67,80,0.56)",
+              "color": "rgba(36,32,57,0.56)",
               "padding": 2,
             },
             {
@@ -552,7 +552,7 @@ exports[`components/channel_list_row should match snapshot with purpose filled i
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",
@@ -568,7 +568,7 @@ exports[`components/channel_list_row should match snapshot with purpose filled i
           numberOfLines={1}
           style={
             {
-              "color": "rgba(63,67,80,0.64)",
+              "color": "rgba(36,32,57,0.64)",
               "flexShrink": 1,
               "fontFamily": "OpenSans",
               "fontSize": 12,
@@ -646,7 +646,7 @@ exports[`components/channel_list_row should match snapshot with shared filled in
               "fontSize": 20,
             },
             {
-              "color": "rgba(63,67,80,0.56)",
+              "color": "rgba(36,32,57,0.56)",
               "padding": 2,
             },
             {
@@ -674,7 +674,7 @@ exports[`components/channel_list_row should match snapshot with shared filled in
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",

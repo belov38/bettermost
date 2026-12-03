@@ -1,0 +1,6 @@
+<resources>
+    <style name="AppTheme" parent="AppThemeBase">
+        <item name="android:windowSplashScreenBackground">@color/splashscreen_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_system</item>
+    </style>
+</resources>

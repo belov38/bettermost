@@ -49,8 +49,8 @@ after_all do |lane|
   if ENV['CI'] != 'true'
     if ENV['RESET_GIT_BRANCH'] == 'true'
       branch = ENV['BRANCH_TO_BUILD'] || 'main'
-      package_id = ENV['MAIN_APP_IDENTIFIER'] || 'com.mattermost.rnbeta'
-      beta_dir = '../android/app/src/main/java/com/mattermost/rnbeta'
+      package_id = ENV['MAIN_APP_IDENTIFIER'] || 'app.bettermost.mobile'
+      beta_dir = '../android/app/src/main/java/app/bettermost/mobile'
       release_dir = "../android/app/src/main/java/#{package_id.gsub '.', '/'}"
 
       if beta_dir != release_dir
@@ -187,8 +187,8 @@ lane :configure do
   end
 
   # Configure the auth schemes
-  auth_scheme = ENV['APP_AUTH_SCHEME'].to_s.empty? ? 'mmauth' : ENV['APP_AUTH_SCHEME']
-  auth_scheme_dev = ENV['APP_AUTH_SCHEME_BETA'].to_s.empty? ? 'mmauthbeta' : ENV['APP_AUTH_SCHEME_BETA']
+  auth_scheme = ENV['APP_AUTH_SCHEME'].to_s.empty? ? 'bmauth' : ENV['APP_AUTH_SCHEME']
+  auth_scheme_dev = ENV['APP_AUTH_SCHEME_BETA'].to_s.empty? ? 'bmauthbeta' : ENV['APP_AUTH_SCHEME_BETA']
   json["AuthUrlScheme"] = auth_scheme.end_with?('://') ? auth_scheme : "#{auth_scheme}://"
   json["AuthUrlSchemeDev"] = auth_scheme_dev.end_with?('://') ? auth_scheme_dev : "#{auth_scheme_dev}://"
 
@@ -383,21 +383,21 @@ lane :github do
     build = android_get_version_code(gradle_file: './android/app/build.gradle')
     changelog = File.read("metadata/changelog")
     android = [
-      "    * [Mattermost arm64-v8a](https://releases.mattermost.com/mattermost-mobile/#{version}/#{build}/Mattermost-arm64-v8a.apk)",
-      "    * [Mattermost armeabi-v7a](https://releases.mattermost.com/mattermost-mobile/#{version}/#{build}/Mattermost-armeabi-v7a.apk)",
-      "    * [Mattermost x86](https://releases.mattermost.com/mattermost-mobile/#{version}/#{build}/Mattermost-x86.apk)",
-      "    * [Mattermost x86_64](https://releases.mattermost.com/mattermost-mobile/#{version}/#{build}/Mattermost-x86_64.apk)",
+      "    * [Bettermost arm64-v8a](https://github.com/belov38/bettermost/releases/download/#{tag}/Bettermost-arm64-v8a.apk)",
+      "    * [Bettermost armeabi-v7a](https://github.com/belov38/bettermost/releases/download/#{tag}/Bettermost-armeabi-v7a.apk)",
+      "    * [Bettermost x86](https://github.com/belov38/bettermost/releases/download/#{tag}/Bettermost-x86.apk)",
+      "    * [Bettermost x86_64](https://github.com/belov38/bettermost/releases/download/#{tag}/Bettermost-x86_64.apk)",
     ]
     changelog.concat("* Android\n#{android.join("\n")}\n")
-    changelog.concat("* iOS\n    * [Mattermost](https://releases.mattermost.com/mattermost-mobile/#{version}/#{build}/Mattermost.ipa)")
+    changelog.concat("* iOS\n    * [Bettermost](https://github.com/belov38/bettermost/releases/download/#{tag}/Bettermost.ipa)")
 
     github_release = set_github_release(
-      repository_name: "mattermost/mattermost-mobile",
+      repository_name: "belov38/bettermost",
       api_token: ENV["GITHUB_TOKEN"],
       name: "Mobile Version #{version}",
       tag_name: tag,
       description: changelog,
-      upload_assets: ["./Mattermost-unsigned.ipa", "./Mattermost-unsigned.apk"],
+      upload_assets: ["./Bettermost-unsigned.ipa", "./Bettermost-unsigned.apk"],
       is_draft: true
     )
   end
@@ -501,11 +501,11 @@ platform :ios do
 
   lane :update_settings do
     # Configure Main app settings
-    app_name = ENV['APP_NAME'] || 'Mattermost Beta'
-    app_bundle_id = ENV['MAIN_APP_IDENTIFIER'] || 'com.mattermost.rnbeta'
-    app_group_id = ENV['IOS_APP_GROUP'] || 'group.com.mattermost.rnbeta'
-    icloud_container = ENV['IOS_ICLOUD_CONTAINER'] || 'iCloud.com.mattermost.rnbeta'
-    app_scheme = ENV['APP_SCHEME'] || 'mattermost'
+    app_name = ENV['APP_NAME'] || 'Bettermost'
+    app_bundle_id = ENV['MAIN_APP_IDENTIFIER'] || 'app.bettermost.mobile'
+    app_group_id = ENV['IOS_APP_GROUP'] || 'group.app.bettermost.mobile'
+    icloud_container = ENV['IOS_ICLOUD_CONTAINER'] || 'iCloud.app.bettermost.mobile'
+    app_scheme = ENV['APP_SCHEME'] || 'bettermost'
     app_auth_scheme = get_auth_scheme
     keychain_group = "$(AppIdentifierPrefix)#{ENV["IOS_KEYCHAIN_GROUP"] || app_bundle_id}"
     
@@ -521,7 +521,7 @@ platform :ios do
 
     find_replace_string(
         path_to_file: './ios/Mattermost.xcodeproj/project.pbxproj',
-        old_string: 'com.mattermost.rnbeta',
+        old_string: 'app.bettermost.mobile',
         new_string: app_bundle_id
     )
 
@@ -546,7 +546,7 @@ platform :ios do
     )
 
     # Configure Share extension settings
-    extension_bundle_id = ENV['EXTENSION_APP_IDENTIFIER'] || 'com.mattermost.rnbeta.MattermostShare'
+    extension_bundle_id = ENV['EXTENSION_APP_IDENTIFIER'] || 'app.bettermost.mobile.Share'
     
     update_info_plist(
       xcodeproj: './ios/Mattermost.xcodeproj',
@@ -560,7 +560,7 @@ platform :ios do
 
     find_replace_string(
         path_to_file: './ios/Mattermost.xcodeproj/project.pbxproj',
-        old_string: 'com.mattermost.rnbeta.MattermostShare',
+        old_string: 'app.bettermost.mobile.Share',
         new_string: extension_bundle_id
     )
 
@@ -570,7 +570,7 @@ platform :ios do
     )
 
     # Configure Notification Service settings
-    notification_bundle_id = ENV['NOTIFICATION_SERVICE_IDENTIFIER'] || 'com.mattermost.rnbeta.NotificationService'
+    notification_bundle_id = ENV['NOTIFICATION_SERVICE_IDENTIFIER'] || 'app.bettermost.mobile.NotificationService'
     update_info_plist(
       xcodeproj: './ios/Mattermost.xcodeproj',
       plist_path: 'NotificationService/Info.plist',
@@ -588,7 +588,7 @@ platform :ios do
 
     find_replace_string(
         path_to_file: './ios/Mattermost.xcodeproj/project.pbxproj',
-        old_string: 'com.mattermost.rnbeta.NotificationService',
+        old_string: 'app.bettermost.mobile.NotificationService',
         new_string: notification_bundle_id
     )
 
@@ -617,7 +617,7 @@ platform :ios do
           xcodeproj: './ios/Mattermost.xcodeproj',
           plist_path: 'Mattermost/Info.plist',
           block: proc do |plist|
-            urlScheme = plist["CFBundleURLTypes"].find{|scheme| scheme["CFBundleURLName"] == "com.mattermost"}
+            urlScheme = plist["CFBundleURLTypes"].find{|scheme| scheme["CFBundleURLName"] == "app.bettermost"}
             urlScheme[:CFBundleURLSchemes] = [
               app_scheme,
               app_auth_scheme,
@@ -629,7 +629,7 @@ platform :ios do
             ]
 
             plist["IntuneMAMSettings"] = {
-              "AppGroupIdentifiers" => [ENV['IOS_APP_GROUP'] || 'group.com.mattermost.rnbeta'],
+              "AppGroupIdentifiers" => [ENV['IOS_APP_GROUP'] || 'group.app.bettermost.mobile'],
               "MAMTelemetryDisabled" => true,
               "MultiIdentity" => true,
               "ADALLogOverrideDisabled" => true,
@@ -870,16 +870,16 @@ platform :android do
         stringsFile: './android/app/src/main/res/values/strings.xml'
     )
 
-    package_id = ENV['MAIN_APP_IDENTIFIER'] || 'com.mattermost.rnbeta'
+    package_id = ENV['MAIN_APP_IDENTIFIER'] || 'app.bettermost.mobile'
     android_change_package_identifier(newIdentifier: package_id, manifest: './android/app/src/main/AndroidManifest.xml')
     android_update_application_id(app_folder_name: 'android/app', application_id: package_id)
     android_update_namespace(app_folder_name: 'android/app', namespace: package_id)
 
-    app_scheme = ENV['APP_SCHEME'] || 'mattermost'
+    app_scheme = ENV['APP_SCHEME'] || 'bettermost'
     find_replace_string(
       path_to_file: "./android/app/src/main/AndroidManifest.xml",
-      old_string: 'scheme="mattermost"',
-      new_string: "scheme=\'#{app_scheme}\'"
+      old_string: 'scheme="bettermost"',
+      new_string: "scheme=\"#{app_scheme}\""
     )
 
     
@@ -887,12 +887,12 @@ platform :android do
 
     find_replace_string(
         path_to_file: "./android/app/src/main/AndroidManifest.xml",
-        old_string: 'scheme="mmauthbeta"',
+        old_string: 'scheme="bmauthbeta"',
         new_string: "scheme=\"#{app_auth_scheme}\"",
     )
 
     helpers_dir = './android/app/src/main/java/com/mattermost/helpers/'
-    beta_dir = './android/app/src/main/java/com/mattermost/rnbeta/'
+    beta_dir = './android/app/src/main/java/app/bettermost/mobile/'
     release_dir = "./android/app/src/main/java/#{package_id.gsub '.', '/'}/"
     if release_dir != beta_dir
       unless Dir.exist?(".#{release_dir}")
@@ -904,7 +904,7 @@ platform :android do
       Dir.glob(".#{release_dir}*.java") do |item|
         find_replace_string(
             path_to_file: item[1..-1],
-            old_string: 'package com.mattermost.rnbeta;',
+            old_string: 'package app.bettermost.mobile;',
             new_string: "package #{package_id};"
         )
       end
@@ -912,7 +912,7 @@ platform :android do
       Dir.glob(".#{release_dir}*.kt") do |item|
         find_replace_string(
             path_to_file: item[1..-1],
-            old_string: 'package com.mattermost.rnbeta',
+            old_string: 'package app.bettermost.mobile',
             new_string: "package #{package_id}"
         )
       end
@@ -920,7 +920,7 @@ platform :android do
       Dir.glob('../android/app/src/main/java/com/mattermost/share/*.java') do |item|
         find_replace_string(
             path_to_file: item[1..-1],
-            old_string: 'import com.mattermost.rnbeta.MainApplication;',
+            old_string: 'import app.bettermost.mobile.MainApplication;',
             new_string: "import #{package_id}.MainApplication;"
         )
       end
@@ -928,7 +928,7 @@ platform :android do
       Dir.glob('../android/app/src/main/java/com/mattermost/helpers/*.java') do |item|
         find_replace_string(
             path_to_file: item[1..-1],
-            old_string: 'import com.mattermost.rnbeta.*;',
+            old_string: 'import app.bettermost.mobile.*;',
             new_string: "import #{package_id}.*;"
         )
       end
@@ -936,7 +936,7 @@ platform :android do
       Dir.glob('../android/app/src/main/java/com/mattermost/helpers/*.kt') do |item|
         find_replace_string(
             path_to_file: item[1..-1],
-            old_string: 'import com.mattermost.rnbeta.*',
+            old_string: 'import app.bettermost.mobile.*',
             new_string: "import #{package_id}.*"
         )
       end
@@ -1058,9 +1058,9 @@ end
 
 def get_auth_scheme
   if ENV['BETA_BUILD'] == 'true'
-    ENV['APP_AUTH_SCHEME_BETA'].to_s.empty? ? 'mmauthbeta' : ENV['APP_AUTH_SCHEME_BETA']
+    ENV['APP_AUTH_SCHEME_BETA'].to_s.empty? ? 'bmauthbeta' : ENV['APP_AUTH_SCHEME_BETA']
   else
-    ENV['APP_AUTH_SCHEME'].to_s.empty? ? 'mmauth' : ENV['APP_AUTH_SCHEME']
+    ENV['APP_AUTH_SCHEME'].to_s.empty? ? 'bmauth' : ENV['APP_AUTH_SCHEME']
   end
 end
 
@@ -1225,7 +1225,7 @@ def submit_to_google_play(file_path)
 
   if ENV['BETA_BUILD'] == 'true'
     pretext = '#### New Android beta published to Google Play'
-    msg = "Sign up as a beta tester [here](https://play.google.com/apps/testing/com.mattermost.rnbeta).\nDownload links:\n#{links}"
+    msg = "Sign up as a beta tester [here](https://play.google.com/apps/testing/app.bettermost.mobile.beta).\nDownload links:\n#{links}"
   end
 
   send_message_to_mattermost({

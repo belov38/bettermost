@@ -234,7 +234,7 @@ func (s *Server) Stop() {
 }
 
 func root(w http.ResponseWriter, r *http.Request) {
-	_, _ = w.Write([]byte("<html><body>Mattermost Push Proxy</body></html>"))
+	_, _ = w.Write([]byte("<html><body>Bettermost Push Proxy</body></html>"))
 }
 
 func (s *Server) version(w http.ResponseWriter, _ *http.Request) {

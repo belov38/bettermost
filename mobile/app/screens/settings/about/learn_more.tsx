@@ -39,7 +39,7 @@ type LearnMoreProps = {
 const messages = defineMessages({
     teamEditionLearn: {
         id: 'about.teamEditionLearn',
-        defaultMessage: 'Join the Mattermost community at ',
+        defaultMessage: 'Join the Bettermost community at ',
     },
     enterpriseEditionLearn: {
         id: 'about.enterpriseEditionLearn',
@@ -47,7 +47,7 @@ const messages = defineMessages({
     },
     planNameLearn: {
         id: 'about.planNameLearn',
-        defaultMessage: 'Learn more about Mattermost {planName} at ',
+        defaultMessage: 'Learn more about Bettermost {planName} at ',
     },
 });
 

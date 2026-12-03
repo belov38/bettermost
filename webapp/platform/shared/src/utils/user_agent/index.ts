@@ -79,7 +79,7 @@ export function isEdge(): boolean {
 }
 
 export function isDesktopApp(): boolean {
-    return userAgent().indexOf('Mattermost') !== -1 && userAgent().indexOf('Electron') !== -1;
+    return (userAgent().indexOf('Bettermost') !== -1 || userAgent().indexOf('Mattermost') !== -1) && userAgent().indexOf('Electron') !== -1;
 }
 
 export function isMacApp(): boolean {
@@ -100,7 +100,7 @@ export function isLinux(): boolean {
 
 export function getDesktopVersion(): string {
     // use if the value window.desktop.version is not set yet
-    const regex = /Mattermost\/(\d+\.\d+\.\d+)/gm;
+    const regex = /(?:Bettermost|Mattermost)\/(\d+\.\d+\.\d+)/gm;
     const match = regex.exec(window.navigator.appVersion)?.[1] || '';
     return match;
 }

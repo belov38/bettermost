@@ -52,7 +52,7 @@ export default function LiveKitPrivateURL(props: CustomComponentProps) {
                     data-testid={props.id + 'help-text'}
                     className='help-text'
                 >
-                    {formatMessage({defaultMessage: '(Optional) The URL the Mattermost server uses to reach LiveKit for room administration and SIP, such as an in-cluster service address (e.g. ws://livekit-server.livekit.svc.cluster.local). Defaults to the LiveKit server URL when empty.'})}
+                    {formatMessage({defaultMessage: '(Optional) The URL the Bettermost server uses to reach LiveKit for room administration and SIP, such as an in-cluster service address (e.g. ws://livekit-server.livekit.svc.cluster.local). Defaults to the LiveKit server URL when empty.'})}
                 </div>
                 {overridden &&
                     <div className='alert alert-warning'>

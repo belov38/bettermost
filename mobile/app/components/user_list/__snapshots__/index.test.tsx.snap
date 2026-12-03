@@ -31,7 +31,7 @@ exports[`components/channel_list_row should show no results 1`] = `
   stickyHeaderIndices={[]}
   style={
     {
-      "backgroundColor": "#ffffff",
+      "backgroundColor": "#f8f6fc",
       "flex": 1,
     }
   }
@@ -111,7 +111,7 @@ exports[`components/channel_list_row should show no results 1`] = `
               <RNSVGRect
                 fill={
                   {
-                    "payload": 4280047833,
+                    "payload": 4278216280,
                     "type": 0,
                   }
                 }
@@ -131,7 +131,7 @@ exports[`components/channel_list_row should show no results 1`] = `
               <RNSVGRect
                 fill={
                   {
-                    "payload": 4280047833,
+                    "payload": 4278216280,
                     "type": 0,
                   }
                 }
@@ -151,7 +151,7 @@ exports[`components/channel_list_row should show no results 1`] = `
               <RNSVGRect
                 fill={
                   {
-                    "payload": 4280047833,
+                    "payload": 4278216280,
                     "type": 0,
                   }
                 }
@@ -184,7 +184,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -206,7 +206,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -215,7 +215,7 @@ exports[`components/channel_list_row should show no results 1`] = `
               <RNSVGRect
                 fill={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -269,7 +269,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 rx={0.5}
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -282,7 +282,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 d="M62.5706 11.2232C72.1732 11.1625 80.6832 14.6952 88.0764 21.8213C95.0689 29.0809 98.5773 37.5423 98.5773 47.2299C98.5652 56.9053 95.0689 65.3789 88.0764 72.6385C80.6832 79.7646 72.1975 83.2973 62.5706 83.2366C52.9559 83.1637 44.4459 79.7039 37.077 72.8206C30.0724 65.3061 26.5761 56.7839 26.564 47.2299C26.5761 37.6759 30.0845 29.1416 37.0892 21.627C44.4702 14.7559 52.968 11.2839 62.5706 11.2232Z"
                 fill={
                   {
-                    "payload": 4294967295,
+                    "payload": 4294506236,
                     "type": 0,
                   }
                 }
@@ -308,7 +308,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -319,7 +319,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 d="M88.076 21.8213C80.6829 14.6952 72.1729 11.1625 62.5703 11.2232C52.9677 11.2839 44.4698 14.7559 37.0888 21.627C30.0841 29.1416 26.5757 37.6759 26.5636 47.2299C26.5757 56.7839 30.072 65.3061 37.0767 72.8206C44.4455 79.7039 52.9555 83.1638 62.5703 83.2366C72.1971 83.2973 80.6829 79.7646 88.076 72.6385C95.0685 65.3789 98.5648 56.9053 98.577 47.2299C98.577 37.5423 95.0685 29.0809 88.076 21.8213ZM84.5637 25.3086C78.1852 19.1606 70.8432 16.1128 62.5586 16.1652C54.274 16.2175 46.9424 19.213 40.5745 25.1411C34.5312 31.6242 31.5043 38.9872 31.4939 47.2299C31.5043 55.4726 34.5207 62.8251 40.564 69.3083C46.9215 75.2468 54.2635 78.2318 62.5586 78.2947C70.8642 78.347 78.1852 75.2992 84.5637 69.1512C90.5965 62.888 93.6129 55.5774 93.6233 47.2299C93.6233 38.872 90.5965 31.5719 84.5637 25.3086Z"
                 fill={
                   {
-                    "payload": 4294967295,
+                    "payload": 4294506236,
                     "type": 0,
                   }
                 }
@@ -336,7 +336,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 d="M88.076 21.8213C80.6828 14.6952 72.1728 11.1625 62.5702 11.2232C52.9676 11.2839 44.4697 14.7559 37.0887 21.627C30.0841 29.1416 26.5757 37.6759 26.5635 47.2299C26.5757 56.7839 30.0719 65.3061 37.0766 72.8206C44.4455 79.7039 52.9555 83.1638 62.5702 83.2366C72.1971 83.2973 80.6828 79.7646 88.076 72.6385C95.0685 65.3789 98.5648 56.9053 98.5769 47.2299C98.5769 37.5423 95.0685 29.0809 88.076 21.8213ZM84.5636 25.3086C78.1852 19.1606 70.8432 16.1128 62.5585 16.1652C54.2739 16.2175 46.9424 19.213 40.5744 25.1411C34.5312 31.6242 31.5043 38.9872 31.4938 47.2299C31.5043 55.4726 34.5207 62.8251 40.564 69.3083C46.9214 75.2468 54.2634 78.2318 62.5585 78.2947C70.8641 78.347 78.1852 75.2992 84.5636 69.1512C90.5964 62.888 93.6128 55.5774 93.6233 47.2299C93.6233 38.872 90.5964 31.5719 84.5636 25.3086Z"
                 fill={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -366,7 +366,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -377,7 +377,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 cy={36}
                 fill={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -407,7 +407,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -431,7 +431,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -455,7 +455,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -479,7 +479,7 @@ exports[`components/channel_list_row should show no results 1`] = `
                 }
                 stroke={
                   {
-                    "payload": 4282336080,
+                    "payload": 4280557625,
                     "type": 0,
                   }
                 }
@@ -521,7 +521,7 @@ exports[`components/channel_list_row should show no results 1`] = `
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "Metropolis-SemiBold",
               "fontSize": 20,
               "fontWeight": "600",
@@ -536,7 +536,7 @@ exports[`components/channel_list_row should show no results 1`] = `
         <Text
           style={
             {
-              "color": "rgba(63,67,80,0.72)",
+              "color": "rgba(36,32,57,0.72)",
               "fontFamily": "OpenSans",
               "fontSize": 16,
               "fontWeight": "400",
@@ -562,7 +562,7 @@ exports[`components/channel_list_row should show no results 1`] = `
         }
       >
         <ActivityIndicator
-          color="#1c58d9"
+          color="#006658"
           size="large"
         />
       </View>
@@ -644,7 +644,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
   stickyHeaderIndices={[]}
   style={
     {
-      "backgroundColor": "#ffffff",
+      "backgroundColor": "#f8f6fc",
       "flex": 1,
     }
   }
@@ -659,14 +659,14 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
       <View
         style={
           {
-            "backgroundColor": "#ffffff",
+            "backgroundColor": "#f8f6fc",
           }
         }
       >
         <View
           style={
             {
-              "backgroundColor": "rgba(63,67,80,0.08)",
+              "backgroundColor": "rgba(36,32,57,0.08)",
               "height": 24,
               "justifyContent": "center",
               "paddingLeft": 16,
@@ -676,7 +676,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans-SemiBold",
                 "fontSize": 12,
                 "fontWeight": "600",
@@ -765,7 +765,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
             testID="create_direct_message.user_list.user_item.1.1.profile_picture"
           >
             <ViewManagerAdapter_ExpoImage
-              backgroundColor={4294967295}
+              backgroundColor={4293387500}
               borderRadius={12}
               collapsable={false}
               containerViewRef={"[React.ref]"}
@@ -789,7 +789,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
               }
               jestInlineStyle={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -814,7 +814,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
               }
               style={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -847,7 +847,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
                 numberOfLines={1}
                 style={
                   {
-                    "color": "#3f4350",
+                    "color": "#242039",
                     "flex": 0,
                     "flexShrink": 1,
                     "fontFamily": "OpenSans",
@@ -882,7 +882,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
                   style={
                     [
                       {
-                        "color": "rgba(63,67,80,0.32)",
+                        "color": "rgba(36,32,57,0.32)",
                         "fontSize": 28,
                       },
                       undefined,
@@ -921,7 +921,7 @@ exports[`components/channel_list_row should show results and tutorial 1`] = `
         }
       >
         <ActivityIndicator
-          color="#1c58d9"
+          color="#006658"
           size="large"
         />
       </View>
@@ -1003,7 +1003,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
   stickyHeaderIndices={[]}
   style={
     {
-      "backgroundColor": "#ffffff",
+      "backgroundColor": "#f8f6fc",
       "flex": 1,
     }
   }
@@ -1018,14 +1018,14 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
       <View
         style={
           {
-            "backgroundColor": "#ffffff",
+            "backgroundColor": "#f8f6fc",
           }
         }
       >
         <View
           style={
             {
-              "backgroundColor": "rgba(63,67,80,0.08)",
+              "backgroundColor": "rgba(36,32,57,0.08)",
               "height": 24,
               "justifyContent": "center",
               "paddingLeft": 16,
@@ -1035,7 +1035,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans-SemiBold",
                 "fontSize": 12,
                 "fontWeight": "600",
@@ -1124,7 +1124,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
             testID="create_direct_message.user_list.user_item.1.1.profile_picture"
           >
             <ViewManagerAdapter_ExpoImage
-              backgroundColor={4294967295}
+              backgroundColor={4293387500}
               borderRadius={12}
               collapsable={false}
               containerViewRef={"[React.ref]"}
@@ -1148,7 +1148,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
               }
               jestInlineStyle={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -1173,7 +1173,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
               }
               style={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -1206,7 +1206,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
                 numberOfLines={1}
                 style={
                   {
-                    "color": "#3f4350",
+                    "color": "#242039",
                     "flex": 0,
                     "flexShrink": 1,
                     "fontFamily": "OpenSans",
@@ -1241,7 +1241,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
                   style={
                     [
                       {
-                        "color": "rgba(63,67,80,0.32)",
+                        "color": "rgba(36,32,57,0.32)",
                         "fontSize": 28,
                       },
                       undefined,
@@ -1280,7 +1280,7 @@ exports[`components/channel_list_row should show results no tutorial 1`] = `
         }
       >
         <ActivityIndicator
-          color="#1c58d9"
+          color="#006658"
           size="large"
         />
       </View>
@@ -1400,7 +1400,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
   stickyHeaderIndices={[]}
   style={
     {
-      "backgroundColor": "#ffffff",
+      "backgroundColor": "#f8f6fc",
       "flex": 1,
     }
   }
@@ -1415,14 +1415,14 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
       <View
         style={
           {
-            "backgroundColor": "#ffffff",
+            "backgroundColor": "#f8f6fc",
           }
         }
       >
         <View
           style={
             {
-              "backgroundColor": "rgba(63,67,80,0.08)",
+              "backgroundColor": "rgba(36,32,57,0.08)",
               "height": 24,
               "justifyContent": "center",
               "paddingLeft": 16,
@@ -1432,7 +1432,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans-SemiBold",
                 "fontSize": 12,
                 "fontWeight": "600",
@@ -1521,7 +1521,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
             testID="create_direct_message.user_list.user_item.1.1.profile_picture"
           >
             <ViewManagerAdapter_ExpoImage
-              backgroundColor={4294967295}
+              backgroundColor={4293387500}
               borderRadius={12}
               collapsable={false}
               containerViewRef={"[React.ref]"}
@@ -1545,7 +1545,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
               }
               jestInlineStyle={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -1570,7 +1570,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
               }
               style={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -1603,7 +1603,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
                 numberOfLines={1}
                 style={
                   {
-                    "color": "#3f4350",
+                    "color": "#242039",
                     "flex": 0,
                     "flexShrink": 1,
                     "fontFamily": "OpenSans",
@@ -1638,7 +1638,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
                   style={
                     [
                       {
-                        "color": "rgba(63,67,80,0.32)",
+                        "color": "rgba(36,32,57,0.32)",
                         "fontSize": 28,
                       },
                       undefined,
@@ -1672,14 +1672,14 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
       <View
         style={
           {
-            "backgroundColor": "#ffffff",
+            "backgroundColor": "#f8f6fc",
           }
         }
       >
         <View
           style={
             {
-              "backgroundColor": "rgba(63,67,80,0.08)",
+              "backgroundColor": "rgba(36,32,57,0.08)",
               "height": 24,
               "justifyContent": "center",
               "paddingLeft": 16,
@@ -1689,7 +1689,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans-SemiBold",
                 "fontSize": 12,
                 "fontWeight": "600",
@@ -1778,7 +1778,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
             testID="create_direct_message.user_list.user_item.2.2.profile_picture"
           >
             <ViewManagerAdapter_ExpoImage
-              backgroundColor={4294967295}
+              backgroundColor={4293387500}
               borderRadius={12}
               collapsable={false}
               containerViewRef={"[React.ref]"}
@@ -1802,7 +1802,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
               }
               jestInlineStyle={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -1827,7 +1827,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
               }
               style={
                 {
-                  "backgroundColor": "#ffffff",
+                  "backgroundColor": "rgba(231,228,236,1)",
                   "borderRadius": 12,
                   "height": 24,
                   "width": 24,
@@ -1860,7 +1860,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
                 numberOfLines={1}
                 style={
                   {
-                    "color": "#3f4350",
+                    "color": "#242039",
                     "flex": 0,
                     "flexShrink": 1,
                     "fontFamily": "OpenSans",
@@ -1895,7 +1895,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
                   style={
                     [
                       {
-                        "color": "rgba(63,67,80,0.32)",
+                        "color": "rgba(36,32,57,0.32)",
                         "fontSize": 28,
                       },
                       undefined,
@@ -1934,7 +1934,7 @@ exports[`components/channel_list_row should show results no tutorial 2 users 1`]
         }
       >
         <ActivityIndicator
-          color="#1c58d9"
+          color="#006658"
           size="large"
         />
       </View>

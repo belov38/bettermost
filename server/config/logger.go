@@ -4,7 +4,10 @@
 package config
 
 import (
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -83,15 +86,15 @@ func MloggerConfigFromAuditConfig(auditSettings model.ExperimentalAuditSettings,
 	var err error
 
 	// add the simple audit config
-	if *auditSettings.FileEnabled {
-		targetCfg, err = makeSimpleFileTarget(*auditSettings.FileName, "error", true)
+	if model.SafeDereference(auditSettings.FileEnabled) {
+		targetCfg, err = makeSimpleFileTarget(model.SafeDereference(auditSettings.FileName), "error", true)
 		if err != nil {
 			return nil, err
 		}
 
 		// apply audit specific levels. Cloned so the target can never alias, and mutate,
-		// the package-level slice shared with auditLevelIDs and IsAuditLevelActive.
-		targetCfg.Levels = slices.Clone(basicAuditFileLevels)
+		// the shared mlog slice.
+		targetCfg.Levels = slices.Clone(mlog.MLvlAuditGeneral)
 
 		// apply audit specific formatting
 		targetCfg.FormatOptions = json.RawMessage(`{"disable_timestamp": false, "disable_msg": true, "disable_stacktrace": true, "disable_level": true}`)
@@ -110,89 +113,146 @@ func MloggerConfigFromAuditConfig(auditSettings model.ExperimentalAuditSettings,
 	return cfg, nil
 }
 
-// basicAuditFileLevels is the fixed set of levels bound to the built-in `_defAudit` file
-// target created from ExperimentalAuditSettings.FileEnabled.
+// auditLevelIDs is the set of mlog level IDs for general audit logging (mlog.MLvlAuditGeneral),
+// which are also the levels bound to the built-in `_defAudit` file target.
 //
 // audit-delivery is deliberately excluded: it produces one record per post per recipient,
-// which is far too high volume for the basic single-file audit sink. An admin opts in by
-// adding a target for it via ExperimentalAuditSettings.AdvancedLoggingJSON.
-var basicAuditFileLevels = []mlog.Level{mlog.LvlAuditAPI, mlog.LvlAuditContent, mlog.LvlAuditPerms, mlog.LvlAuditCLI}
-
-// auditLevelIDs is the set of mlog level IDs the basic audit file target consumes
-// (audit-api, audit-content, audit-permissions, audit-cli).
-//
-// This is derived from basicAuditFileLevels rather than mlog.MLvlAuditAll on purpose: a
-// config whose only audit target is bound to audit-delivery is not emitting general audit
-// records, so IsAuditLoggingActive must still report false for it.
+// which is far too high volume for the basic single-file audit sink, and a config whose only
+// audit target is bound to it is not emitting general audit records, so IsAuditLoggingActive
+// must still report false for it.
 var auditLevelIDs = func() map[logr.LevelID]struct{} {
-	m := make(map[logr.LevelID]struct{}, len(basicAuditFileLevels))
-	for _, l := range basicAuditFileLevels {
+	m := make(map[logr.LevelID]struct{}, len(mlog.MLvlAuditGeneral))
+	for _, l := range mlog.MLvlAuditGeneral {
 		m[l.ID] = struct{}{}
 	}
 	return m
 }()
 
-// IsAuditLoggingActive reports whether the server is actually emitting audit logs to at
-// least one sink, given the audit settings and whether advanced logging is licensed.
-//
-// It returns true when basic file auditing is enabled, or when the advanced audit logging
-// config defines at least one target bound to an audit level. A valid advanced-logging
-// config that routes nothing to an audit level returns false.
-func IsAuditLoggingActive(auditSettings model.ExperimentalAuditSettings, allowAdvancedLogging bool) bool {
-	if auditSettings.FileEnabled != nil && *auditSettings.FileEnabled {
-		return true
-	}
+// AdditionalAuditTargetsEnv names the environment variable whose audit targets the server
+// adds on top of ExperimentalAuditSettings, whether or not advanced logging is licensed.
+const AdditionalAuditTargetsEnv = "MM_EXPERIMENTALAUDITSETTINGS_ADDITIONAL"
 
-	if !allowAdvancedLogging {
-		return false
+// AdditionalAuditConfig returns the audit targets defined by AdditionalAuditTargetsEnv, or nil
+// when it is unset.
+func AdditionalAuditConfig() (mlog.LoggerConfiguration, error) {
+	additionalJSON := strings.TrimSpace(os.Getenv(AdditionalAuditTargetsEnv))
+	if additionalJSON == "" {
+		return nil, nil
 	}
 
 	cfg := make(mlog.LoggerConfiguration)
-	if err := json.Unmarshal(auditSettings.GetAdvancedLoggingConfig(), &cfg); err != nil {
+	if err := json.Unmarshal([]byte(additionalJSON), &cfg); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// EffectiveAuditConfig returns the audit targets the server configures: the basic `_defAudit`
+// file target, the advanced config from configSrc, then AdditionalAuditTargetsEnv. Later
+// targets replace earlier ones of the same name.
+func EffectiveAuditConfig(auditSettings model.ExperimentalAuditSettings, configSrc LogConfigSrc) (mlog.LoggerConfiguration, error) {
+	cfg, err := MloggerConfigFromAuditConfig(auditSettings, configSrc)
+	if err != nil {
+		return nil, fmt.Errorf("invalid config for audit, %w", err)
+	}
+
+	cfgAdditional, err := AdditionalAuditConfig()
+	if err != nil {
+		return nil, fmt.Errorf("invalid additional config for audit, %w", err)
+	}
+	cfg.Append(cfgAdditional)
+
+	return cfg, nil
+}
+
+// IsAuditLoggingActive reports whether the audit settings configure at least one sink for
+// audit logs, given whether advanced logging is licensed.
+//
+// It returns true when the effective audit config has at least one target bound to an
+// audit level. A config that routes nothing to an audit level returns false, and so does
+// any config the server would fail to apply, even though logr keeps the targets it added
+// before reaching the failing one.
+//
+// This only inspects config. A running server should ask its audit logger instead
+// (audit.Audit.IsActive), since targets that fail to start and config edits made since
+// startup are not reflected here.
+func IsAuditLoggingActive(auditSettings model.ExperimentalAuditSettings, allowAdvancedLogging bool) bool {
+	var configSrc LogConfigSrc
+	if dsn := auditSettings.GetAdvancedLoggingConfig(); allowAdvancedLogging && !utils.IsEmptyJSON(dsn) {
+		src, err := newJSONSrc(dsn)
+		if err != nil {
+			return false
+		}
+		configSrc = src
+	}
+
+	cfg, err := EffectiveAuditConfig(auditSettings, configSrc)
+	if err != nil {
+		return false
+	}
+
+	if err := validateAuditTargets(cfg); err != nil {
 		return false
 	}
 
 	for _, target := range cfg {
-		for _, level := range target.Levels {
-			if _, ok := auditLevelIDs[level.ID]; ok {
-				return true
-			}
+		// logr builds no target for type "none", so nothing it is bound to gets written.
+		if strings.EqualFold(target.Type, "none") {
+			continue
+		}
+		if slices.ContainsFunc(target.Levels, func(l mlog.Level) bool {
+			_, ok := auditLevelIDs[l.ID]
+			return ok
+		}) {
+			return true
 		}
 	}
 
 	return false
 }
 
-// IsAuditLevelActive reports whether records logged at the given audit level would actually
-// reach a sink.
-//
-// Unlike IsAuditLoggingActive, basic file auditing only counts when the requested level is
-// one the built-in `_defAudit` target is bound to. Enabling
-// ExperimentalAuditSettings.FileEnabled does not make audit-delivery active, for example.
-func IsAuditLevelActive(auditSettings model.ExperimentalAuditSettings, allowAdvancedLogging bool, level mlog.Level) bool {
-	if auditSettings.FileEnabled != nil && *auditSettings.FileEnabled &&
-		slices.ContainsFunc(basicAuditFileLevels, func(l mlog.Level) bool { return l.ID == level.ID }) {
-		return true
+// validateAuditTargets applies the structural target checks, so a target the server would
+// reject is not counted as active. The checks do not create targets or open their outputs.
+func validateAuditTargets(cfg mlog.LoggerConfiguration) error {
+	if err := cfg.CheckTargets(); err != nil {
+		return err
 	}
 
-	if !allowAdvancedLogging {
-		return false
-	}
-
-	cfg := make(mlog.LoggerConfiguration)
-	if err := json.Unmarshal(auditSettings.GetAdvancedLoggingConfig(), &cfg); err != nil {
-		return false
-	}
-
-	for _, target := range cfg {
-		for _, targetLevel := range target.Levels {
-			if targetLevel.ID == level.ID {
-				return true
-			}
+	// CheckTargets applies the same certificate rule. This call keeps validateInlineCert as
+	// the check used when a standard-base64 certificate is evaluated for a TLS syslog target.
+	for name, target := range cfg {
+		if !strings.EqualFold(target.Type, "syslog") || len(target.Options) == 0 {
+			continue
+		}
+		var opts struct {
+			TLS  bool   `json:"tls"`
+			Cert string `json:"cert"`
+		}
+		if err := json.Unmarshal(target.Options, &opts); err != nil {
+			return fmt.Errorf("invalid audit target %s: %w", name, err)
+		}
+		if !opts.TLS {
+			continue
+		}
+		if err := validateInlineCert(opts.Cert); err != nil {
+			return fmt.Errorf("invalid audit target %s: %w", name, err)
 		}
 	}
+	return nil
+}
 
-	return false
+// validateInlineCert rejects a base64 cert that does not hold a PEM certificate. Any other value
+// is a file path on the server's filesystem (or the server's default cert when empty), which
+// can't be checked from here: offline Support Packet evaluation runs on another machine.
+func validateInlineCert(cert string) error {
+	der, err := base64.StdEncoding.DecodeString(cert)
+	if cert == "" || err != nil {
+		return nil
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM(der) {
+		return errors.New("cannot parse cert")
+	}
+	return nil
 }
 
 func GetLogFileLocation(fileLocation string) string {
@@ -324,6 +384,112 @@ const LogPathInvalidWarning = "Log file path in logging config is outside the lo
 // treated as fatal rather than merely logged. Nil-safe: cfg may carry no feature flags at all.
 func IsLogPathEnforcementEnabled(cfg *model.Config) bool {
 	return cfg != nil && cfg.FeatureFlags != nil && cfg.FeatureFlags.EnforceLogPathRoot
+}
+
+// errAdvancedLoggingCert is returned when a TLS syslog or tcp target certificate is not a
+// base64-encoded PEM certificate and is not the value already stored for that target with TLS on.
+// The text does not include the certificate value.
+var errAdvancedLoggingCert = errors.New("advanced logging certificate must be a base64-encoded PEM certificate")
+
+// ValidateAdvancedLoggingCerts checks TLS syslog and tcp targets in
+// LogSettings.AdvancedLoggingJSON and ExperimentalAuditSettings.AdvancedLoggingJSON.
+// A certificate must be a standard-base64 PEM certificate that parses as PEM,
+// unless that same string is already stored on the target in active and that target has TLS on.
+func ValidateAdvancedLoggingCerts(cfg, active *model.Config) error {
+	if cfg == nil {
+		return nil
+	}
+
+	var activeLog, activeAudit json.RawMessage
+	if active != nil {
+		activeLog = active.LogSettings.AdvancedLoggingJSON
+		activeAudit = active.ExperimentalAuditSettings.AdvancedLoggingJSON
+	}
+
+	if err := validateLoggingJSONCerts(cfg.LogSettings.AdvancedLoggingJSON, activeLog); err != nil {
+		return err
+	}
+	return validateLoggingJSONCerts(cfg.ExperimentalAuditSettings.AdvancedLoggingJSON, activeAudit)
+}
+
+func validateLoggingJSONCerts(raw, activeRaw json.RawMessage) error {
+	if utils.IsEmptyJSON(raw) {
+		return nil
+	}
+
+	cfg := make(mlog.LoggerConfiguration)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil
+	}
+
+	stored := storedLoggingCerts(activeRaw)
+	for name, target := range cfg {
+		cert, ok := tlsLoggingCert(target)
+		if !ok {
+			continue
+		}
+		if cert == "" || advancedLoggingCertIsInline(cert) {
+			continue
+		}
+		if prev, found := stored[name]; found && prev == cert {
+			continue
+		}
+		return errAdvancedLoggingCert
+	}
+	return nil
+}
+
+// storedLoggingCerts maps each TLS tcp or syslog target name to the certificate
+// string stored on that target. A target with TLS off is omitted, as is any other type.
+func storedLoggingCerts(raw json.RawMessage) map[string]string {
+	certs := make(map[string]string)
+	if utils.IsEmptyJSON(raw) {
+		return certs
+	}
+
+	cfg := make(mlog.LoggerConfiguration)
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return certs
+	}
+
+	for name, target := range cfg {
+		cert, ok := tlsLoggingCert(target)
+		if !ok {
+			continue
+		}
+		certs[name] = cert
+	}
+	return certs
+}
+
+// tlsLoggingCert returns the certificate of a TLS tcp or syslog target.
+func tlsLoggingCert(target mlog.TargetCfg) (string, bool) {
+	switch strings.ToLower(target.Type) {
+	case "tcp", "syslog":
+	default:
+		return "", false
+	}
+	if len(target.Options) == 0 {
+		return "", false
+	}
+
+	var opts struct {
+		TLS  bool   `json:"tls"`
+		Cert string `json:"cert"`
+	}
+	if err := json.Unmarshal(target.Options, &opts); err != nil || !opts.TLS {
+		return "", false
+	}
+	return opts.Cert, true
+}
+
+// advancedLoggingCertIsInline reports whether cert is a standard-base64 PEM certificate.
+func advancedLoggingCertIsInline(cert string) bool {
+	der, err := base64.StdEncoding.DecodeString(cert)
+	if err != nil || len(der) == 0 {
+		return false
+	}
+	return x509.NewCertPool().AppendCertsFromPEM(der)
 }
 
 // ValidateLogPaths checks every log and audit file path in cfg against loggingRoot, returning an

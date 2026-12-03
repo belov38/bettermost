@@ -9,7 +9,7 @@ import {getChannelByName} from 'mattermost-redux/selectors/entities/channels';
 import {getIsCrossTeamSearchEnabled} from 'mattermost-redux/selectors/entities/general';
 import {getCurrentTeamId} from 'mattermost-redux/selectors/entities/teams';
 
-import {showChannelFiles, showFlaggedPosts, showMentions, showPinnedPosts, showSearchResults, updateRhsState, updateSearchTeam, updateSearchTerms, updateSearchType} from 'actions/views/rhs';
+import {showChannelFiles, showFlaggedPosts, showPinnedPosts, showSearchResults, updateMentionFilters, updateRhsState, updateSearchTeam, updateSearchTerms, updateSearchType} from 'actions/views/rhs';
 import {getIsRhsExpanded, getRhsState} from 'selectors/rhs';
 
 import useSearchResultsActions from 'components/common/hooks/use_search_results_actions';
@@ -17,6 +17,7 @@ import SearchResults from 'components/search_results';
 
 import {getHistory} from 'utils/browser_history';
 import {RHSStates} from 'utils/constants';
+import {mentionFiltersFromSearchParams} from 'utils/mention_search';
 import {ID_PATH_REGEX} from 'utils/path';
 import usePopoutTitle from 'utils/popouts/use_popout_title';
 
@@ -39,6 +40,7 @@ export default function RhsSearchPopout() {
         const channelIdentifier = queryParams.get('channel') ?? '';
         const rawSearchTeamId = queryParams.get('searchTeamId');
         const searchTeamId = rawSearchTeamId === '' || ID_PATH_REGEX.test(rawSearchTeamId ?? '') ? rawSearchTeamId : null;
+        const mentionFilters = mentionFiltersFromSearchParams(queryParams);
 
         return {
             mode,
@@ -46,6 +48,7 @@ export default function RhsSearchPopout() {
             searchType,
             channelIdentifier,
             searchTeamId,
+            mentionFilters,
         };
     }, [location.search]);
 
@@ -83,11 +86,11 @@ export default function RhsSearchPopout() {
             }
             break;
         case RHSStates.MENTION:
-            if (query.searchTerms.trim()) {
-                dispatch(showSearchResults(true));
-            } else {
-                dispatch(showMentions());
-            }
+
+            // Recent mentions are rebuilt from their filters rather than from the terms, and an
+            // empty searchTeamId means the search spans every team rather than the team this
+            // window happens to be opened on.
+            dispatch(updateMentionFilters(query.mentionFilters, query.searchTeamId || null));
             return;
         case RHSStates.FLAG:
             dispatch(showFlaggedPosts());

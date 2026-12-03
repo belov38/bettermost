@@ -5,7 +5,7 @@ exports[`components/integration_selector/option_list_row should match snapshot f
   style={
     {
       "alignItems": "center",
-      "backgroundColor": "#ffffff",
+      "backgroundColor": "#f8f6fc",
       "flexDirection": "row",
       "height": 40,
     }
@@ -75,7 +75,7 @@ exports[`components/integration_selector/option_list_row should match snapshot f
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans",
                 "fontSize": 16,
                 "fontWeight": "400",

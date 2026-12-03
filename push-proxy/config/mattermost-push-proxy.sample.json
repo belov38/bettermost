@@ -8,31 +8,27 @@
     "RetryTimeoutSec": 8,
     "ApplePushSettings":[
         {
-            "Type":"apple",
+            "Type":"apple_rn",
             "ApplePushUseDevelopment":false,
             "ApplePushCertPrivate":"",
             "ApplePushCertPassword":"",
-            "ApplePushTopic":"com.mattermost.Mattermost",
+            "ApplePushTopic":"app.bettermost.mobile",
             "AppleAuthKeyFile": "",
             "AppleAuthKeyID": "",
             "AppleTeamID": ""
         },
         {
-            "Type":"apple_rn",
-            "ApplePushUseDevelopment":false,
+            "Type":"apple_rnbeta",
+            "ApplePushUseDevelopment":true,
             "ApplePushCertPrivate":"",
             "ApplePushCertPassword":"",
-            "ApplePushTopic":"com.mattermost.react.native",
+            "ApplePushTopic":"app.bettermost.mobile.beta",
             "AppleAuthKeyFile": "",
             "AppleAuthKeyID": "",
             "AppleTeamID": ""
         }
     ],
     "AndroidPushSettings": [
-        {
-            "Type":"android",
-            "ServiceFileLocation":""
-        },
         {
             "Type":"android_rn",
             "ServiceFileLocation":""

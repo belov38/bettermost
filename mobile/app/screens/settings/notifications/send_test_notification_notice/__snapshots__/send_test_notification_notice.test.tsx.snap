@@ -18,8 +18,8 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
           "borderWidth": 1,
         },
         {
-          "backgroundColor": "rgba(93,137,234,0.08)",
-          "borderColor": "rgba(93,137,234,0.16)",
+          "backgroundColor": "rgba(46,242,197,0.08)",
+          "borderColor": "rgba(46,242,197,0.16)",
         },
         {
           "borderRadius": 4,
@@ -48,7 +48,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
               "fontSize": 20,
             },
             {
-              "color": "#5d89ea",
+              "color": "#2ef2c5",
             },
             {
               "fontFamily": "compass-icons",
@@ -74,7 +74,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
         <Text
           style={
             {
-              "color": "#3f4350",
+              "color": "#242039",
               "fontFamily": "OpenSans-SemiBold",
               "fontSize": 14,
               "fontWeight": "600",
@@ -102,7 +102,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
               selectable={false}
               style={
                 {
-                  "color": "#3f4350",
+                  "color": "#242039",
                   "fontFamily": "OpenSans",
                   "fontSize": 14,
                   "fontWeight": "400",
@@ -182,7 +182,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
                 style={
                   {
                     "alignItems": "center",
-                    "backgroundColor": "#1c58d9",
+                    "backgroundColor": "#006658",
                     "borderColor": "#2089dc",
                     "borderRadius": 4,
                     "borderWidth": 0,
@@ -281,7 +281,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
                 style={
                   {
                     "alignItems": "center",
-                    "backgroundColor": "rgba(28,88,217,0.08)",
+                    "backgroundColor": "rgba(0,102,88,0.08)",
                     "borderColor": "#2089dc",
                     "borderRadius": 4,
                     "borderWidth": 0,
@@ -310,7 +310,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
                       style={
                         [
                           {
-                            "color": "#1c58d9",
+                            "color": "#006658",
                             "fontSize": 18,
                           },
                           undefined,
@@ -331,7 +331,7 @@ exports[`SendTestNotificationNotice should match snapshot 1`] = `
                     numberOfLines={1}
                     style={
                       {
-                        "color": "#1c58d9",
+                        "color": "#006658",
                         "fontFamily": "OpenSans-SemiBold",
                         "fontSize": 14,
                         "fontWeight": "600",

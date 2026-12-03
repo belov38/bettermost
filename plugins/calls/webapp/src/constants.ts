@@ -43,9 +43,9 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
     missingAudioInputPermissions: {
         type: CallAlertType.Error,
         icon: 'microphone-off',
-        bannerText: defineMessage({defaultMessage: 'Allow microphone access to Mattermost.'}),
+        bannerText: defineMessage({defaultMessage: 'Allow microphone access to Bettermost.'}),
         tooltipText: defineMessage({defaultMessage: 'No audio input permissions'}),
-        tooltipSubtext: defineMessage({defaultMessage: 'Allow microphone access to Mattermost.'}),
+        tooltipSubtext: defineMessage({defaultMessage: 'Allow microphone access to Bettermost.'}),
         dismissable: true,
     },
     missingScreenPermissions: {
@@ -53,7 +53,7 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
         icon: 'monitor-off',
         bannerText: defineMessage({defaultMessage: 'Screen sharing access is not currently allowed or was canceled.'}),
         tooltipText: defineMessage({defaultMessage: 'No screen sharing permissions'}),
-        tooltipSubtext: defineMessage({defaultMessage: 'Allow screen sharing access to Mattermost.'}),
+        tooltipSubtext: defineMessage({defaultMessage: 'Allow screen sharing access to Bettermost.'}),
         dismissable: true,
     },
     screenShareBlockedByRemote: {
@@ -92,6 +92,40 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
         bannerText: defineMessage({defaultMessage: 'Your browser blocked call audio.'}),
         actionText: defineMessage({defaultMessage: 'Enable audio'}),
         dismissable: false,
+    },
+    cameraPermissionDenied: {
+        type: CallAlertType.Error,
+        icon: 'video-outline',
+        bannerText: defineMessage({defaultMessage: 'Allow camera access to Bettermost to turn on your camera.'}),
+        tooltipText: defineMessage({defaultMessage: 'No camera permissions'}),
+        tooltipSubtext: defineMessage({defaultMessage: 'Allow camera access to Bettermost.'}),
+        dismissable: true,
+    },
+    cameraNotFound: {
+        type: CallAlertType.Error,
+        icon: 'video-outline',
+        bannerText: defineMessage({defaultMessage: 'No camera found. Try plugging in a camera.'}),
+        tooltipText: defineMessage({defaultMessage: 'No camera found'}),
+        tooltipSubtext: defineMessage({defaultMessage: 'Try plugging in a camera.'}),
+        dismissable: true,
+    },
+    cameraInUse: {
+        type: CallAlertType.Error,
+        icon: 'video-outline',
+        bannerText: defineMessage({defaultMessage: 'Your camera is being used by another app.'}),
+        dismissable: true,
+    },
+    cameraDisconnected: {
+        type: CallAlertType.Warning,
+        icon: 'video-outline',
+        bannerText: defineMessage({defaultMessage: 'Your camera was disconnected.'}),
+        dismissable: true,
+    },
+    cameraFailed: {
+        type: CallAlertType.Error,
+        icon: 'video-outline',
+        bannerText: defineMessage({defaultMessage: 'Unable to turn on your camera.'}),
+        dismissable: true,
     },
 };
 

@@ -291,7 +291,7 @@ describe('app/menus/appMenu/help', () => {
             const menu = createHelpMenu();
             const reportProblemItem = menu.submenu.find((item) => item.label === 'Report a problem');
             reportProblemItem.click();
-            expect(shell.openExternal).toHaveBeenCalledWith('https://support.mattermost.com/hc/en-us/requests/new');
+            expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/belov38/bettermost/issues');
         });
 
         it('should use default report problem link for team edition', () => {
@@ -307,7 +307,7 @@ describe('app/menus/appMenu/help', () => {
             const menu = createHelpMenu();
             const reportProblemItem = menu.submenu.find((item) => item.label === 'Report a problem');
             reportProblemItem.click();
-            expect(shell.openExternal).toHaveBeenCalledWith('https://mattermost.com/pl/report-a-bug');
+            expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/belov38/bettermost/issues');
         });
 
         describe('should only show report problem link if the link is a valid http or https URL', () => {

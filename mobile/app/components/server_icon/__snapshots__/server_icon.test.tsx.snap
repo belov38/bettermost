@@ -50,7 +50,7 @@ exports[`Server Icon Server Icon Component should match snapshot 1`] = `
       style={
         [
           {
-            "color": "rgba(255,255,255,0.56)",
+            "color": "rgba(245,238,255,0.56)",
             "fontSize": 24,
           },
           undefined,
@@ -120,7 +120,7 @@ exports[`Server Icon Server Icon Component should match snapshot with mentions 1
       style={
         [
           {
-            "color": "rgba(255,255,255,0.56)",
+            "color": "rgba(245,238,255,0.56)",
             "fontSize": 24,
           },
           undefined,
@@ -141,11 +141,11 @@ exports[`Server Icon Server Icon Component should match snapshot with mentions 1
       style={
         {
           "alignSelf": "flex-end",
-          "backgroundColor": "#ffffff",
-          "borderColor": "#162545",
+          "backgroundColor": "#2ef2c5",
+          "borderColor": "#15112e",
           "borderRadius": 11,
           "borderWidth": 2,
-          "color": "#1e325c",
+          "color": "#17312d",
           "fontFamily": "OpenSans-Bold",
           "fontSize": 12,
           "height": 22,
@@ -224,7 +224,7 @@ exports[`Server Icon Server Icon Component should match snapshot with unreads 1`
       style={
         [
           {
-            "color": "rgba(255,255,255,0.56)",
+            "color": "rgba(245,238,255,0.56)",
             "fontSize": 24,
           },
           undefined,
@@ -245,11 +245,11 @@ exports[`Server Icon Server Icon Component should match snapshot with unreads 1`
       style={
         {
           "alignSelf": "flex-end",
-          "backgroundColor": "#ffffff",
-          "borderColor": "#162545",
+          "backgroundColor": "#2ef2c5",
+          "borderColor": "#15112e",
           "borderRadius": 6,
           "borderWidth": 2,
-          "color": "#1e325c",
+          "color": "#17312d",
           "fontFamily": "OpenSans-Bold",
           "fontSize": 12,
           "height": 12,

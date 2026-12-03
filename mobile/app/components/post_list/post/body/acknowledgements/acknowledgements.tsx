@@ -51,7 +51,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             color: theme.onlineIndicator,
         },
         textActive: {
-            color: '#fff',
+            color: theme.buttonColor,
         },
         icon: {
             marginRight: 4,
@@ -154,7 +154,7 @@ const Acknowledgements = ({currentUserId, currentUserTimezone, hasReactions, loc
                 style={[style.container, acknowledgedAt ? style.containerActive : undefined]}
             >
                 <CompassIcon
-                    color={acknowledgedAt ? '#fff' : theme.onlineIndicator}
+                    color={acknowledgedAt ? theme.buttonColor : theme.onlineIndicator}
                     name='check-circle-outline'
                     size={24}
                     style={style.icon}

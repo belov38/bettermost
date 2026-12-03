@@ -74,6 +74,15 @@ func (a *App) ServeInternalPluginRequest(userID string, w http.ResponseWriter, r
 	}
 
 	hooks, err := pluginsEnvironment.HooksForPlugin(targetPluginID)
+	if err != nil && pluginsEnvironment.IsStarting(targetPluginID) {
+		a.Log().Debug("Internal plugin request to a plugin that is still starting",
+			mlog.String("source_plugin_id", sourcePluginID),
+			mlog.String("target_plugin_id", targetPluginID),
+			mlog.String("url", r.URL.Path),
+		)
+		http.Error(w, "plugin is starting", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		// Log the path only; the query string can carry an access_token.
 		a.Log().Error("Access to route for non-existent plugin in internal plugin request",
@@ -101,7 +110,7 @@ func (a *App) ServeInternalPluginRequest(userID string, w http.ResponseWriter, r
 		r.Header.Set("Mattermost-Plugin-ID", sourcePluginID)
 	} else {
 		// Core server call - use special identifier
-		r.Header.Set("Mattermost-Plugin-ID", "com.mattermost.server")
+		r.Header.Set("Mattermost-Plugin-ID", model.CoreServerPluginID)
 	}
 
 	hooks.ServeHTTP(context, w, r)
@@ -273,8 +282,7 @@ func (ch *Channels) servePluginRequest(w http.ResponseWriter, r *http.Request, h
 	maxBodyBytes := *ch.cfgSvc.Config().ServiceSettings.MaximumPayloadSizeBytes + bytes.MinRead
 	csrfValid, err := validateCSRFForPluginRequest(rctx, w, r, session, cookieAuth, *ch.cfgSvc.Config().ServiceSettings.ExperimentalStrictCSRFEnforcement, maxBodyBytes)
 	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			http.Error(w, http.StatusText(http.StatusRequestEntityTooLarge), http.StatusRequestEntityTooLarge)
 			return
 		}

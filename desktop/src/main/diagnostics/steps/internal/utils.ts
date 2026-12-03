@@ -72,7 +72,11 @@ export async function isOnline(logger: MainLogger = log, url = IS_ONLINE_ENDPOIN
 
             // The whole response has been received. Print out the result.
             resp.on('end', () => {
-                logger.debug('resp.on.end', {data, url});
+                logger.debug('resp.on.end', {data, statusCode: resp.statusCode, url});
+                if (url === IS_ONLINE_ENDPOINT) {
+                    resolve(resp.statusCode !== undefined && resp.statusCode >= 200 && resp.statusCode < 400);
+                    return;
+                }
                 if (data.length) {
                     try {
                         const respBody = JSON.parse(data);
