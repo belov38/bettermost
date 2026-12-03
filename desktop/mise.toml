@@ -1,0 +1,3 @@
+# Matches desktop/.nvmrc.
+[tools]
+node = "24.16.0"

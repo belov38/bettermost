@@ -31,6 +31,10 @@ func TestFindFile(t *testing.T) {
 			err = os.RemoveAll(tmpDir1)
 			require.NoError(t, err)
 		}()
+		// On macOS the temp dir lives behind a symlink (/var -> /private/var).
+		// Resolve it so the working directory and the expected paths agree.
+		tmpDir1, err = filepath.EvalSymlinks(tmpDir1)
+		require.NoError(t, err)
 
 		tmpDir2, err := os.MkdirTemp(tmpDir1, "")
 		require.NoError(t, err)

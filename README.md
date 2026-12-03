@@ -23,21 +23,64 @@ Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
 - **No Source Available code.** Code under the Mattermost Source Available License is not redistributed:
   - `server/enterprise/` is reduced to an empty AGPL package;
   - `plugins/calls/server/enterprise/` is replaced by Bettermost's own AGPL license checker, which enables all Calls features.
+- **Builds with current toolchains.** Test fixes for macOS (`/var` symlink), Xcode 27 (minimum iOS 15 for pods, libc++ and `-no_compact_unwind` linker flags) and the Calls license checker.
 - **Upstream CI is disabled.** Upstream GitHub Actions workflows, `dependabot.yml` and `CODEOWNERS` are parked in `.github/upstream-disabled/` because they depend on Mattermost's infrastructure.
 - **No Firebase config.** Mattermost's `mobile/android/app/google-services.json` is removed. Create your own Firebase project and put its config there; see `google-services.json.example` for the format.
 - **Upstream README.** The original README is kept as `README.upstream.md`.
 
-## Building
+## Development
+
+### Prerequisites
+
+- [mise](https://mise.jdx.dev): every component pins its own toolchain in a `mise.toml`:
+
+  | Component | Go | Node | Other |
+  |---|---|---|---|
+  | `server/` | 1.26.10 | — | `TZ=UTC` |
+  | `webapp/` (root `mise.toml`) | — | 24.11.1 | — |
+  | `mobile/` | — | 24.15.0 | Ruby 3.2.11 (CocoaPods) |
+  | `desktop/` | — | 24.16.0 | — |
+  | `plugins/calls/` | 1.27.3 | 24.18.1 | `TZ=UTC` |
+  | `push-proxy/` | 1.26.3 | — | — |
+
+  Versions differ on purpose: each one is the version its upstream CI uses, so tests and golden files match.
+- Docker, for server tests (Postgres, MinIO, Redis, ...).
+- Xcode, for iOS builds only. Android builds need a JDK and the Android SDK.
+
+### Commands
 
 ```sh
-# server (once: generates server/go.work)
-cd server && make setup-go-work && go build ./cmd/mattermost
-
-# calls plugin
-cd plugins/calls && go work init . ./server/public ./build && make apply && go build ./server/...
+make setup            # toolchains + dependencies for every component
+make test             # every test suite
+make test-server      # one suite: server, webapp, mobile, desktop, calls, push-proxy
+make test-server-quick  # server packages that need no database
+make build            # server, webapp, desktop (unsigned .app), calls, push-proxy
+make build-ios-sim    # unsigned iOS simulator build (arm64)
 ```
 
-See each component's own README for full build instructions.
+### Server tests
+
+`make test-server` starts dependencies with Docker Compose and runs the whole suite (about 90 minutes on a 14-core laptop; `channels/api4` alone is the bulk). CI splits it into 8 shards.
+
+If host port 5432 is already taken, map Postgres elsewhere in `server/docker-compose.override.yaml` (gitignored):
+
+```yaml
+services:
+  postgres:
+    ports: !override
+      - "5442:5432"
+```
+
+and point the tests at it:
+
+```sh
+export TEST_DATABASE_POSTGRESQL_DSN="postgres://mmuser:mostest_password@localhost:5442/mattermost_test?sslmode=disable&connect_timeout=10"
+export MM_SQLSETTINGS_DATASOURCE="$TEST_DATABASE_POSTGRESQL_DSN&binary_parameters=yes"
+```
+
+### CI
+
+`.github/workflows/ci.yml` runs only the jobs whose component changed; a manual run (`workflow_dispatch`) runs everything.
 
 ## Pulling a fix from upstream
 

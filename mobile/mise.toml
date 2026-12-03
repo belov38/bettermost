@@ -1,0 +1,9 @@
+# Matches mobile/.nvmrc and mobile/.ruby-version (Ruby is for CocoaPods/fastlane).
+[tools]
+node = "24.15.0"
+ruby = "3.2.11"
+
+[env]
+# CocoaPods needs a UTF-8 locale.
+LANG = "en_US.UTF-8"
+LC_ALL = "en_US.UTF-8"

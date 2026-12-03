@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      server: ${{ steps.filter.outputs.server }}
+      webapp: ${{ steps.filter.outputs.webapp }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      calls: ${{ steps.filter.outputs.calls }}
+      push-proxy: ${{ steps.filter.outputs.push-proxy }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            ci: &ci
+              - .github/workflows/ci.yml
+              - Makefile
+            server:
+              - *ci
+              - server/**
+            webapp:
+              - *ci
+              - webapp/**
+              - mise.toml
+            mobile:
+              - *ci
+              - mobile/**
+            desktop:
+              - *ci
+              - desktop/**
+            calls:
+              - *ci
+              - plugins/calls/**
+            push-proxy:
+              - *ci
+              - push-proxy/**
+
+  push-proxy:
+    needs: changes
+    if: needs.changes.outputs.push-proxy == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: push-proxy
+      - run: make setup-push-proxy test-push-proxy build-push-proxy
+
+  calls:
+    needs: changes
+    if: needs.changes.outputs.calls == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: plugins/calls
+      - run: make setup-calls
+      - run: make test-calls
+      - run: make build-calls
+
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: desktop
+      - run: make setup-desktop
+      - run: make test-desktop
+      - run: cd desktop && mise exec -- npm run build-prod
+
+  mobile:
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Ruby is only needed for CocoaPods/fastlane (iOS builds).
+      MISE_DISABLE_TOOLS: ruby
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: mobile
+      - run: make setup-mobile
+      - run: make test-mobile
+
+  webapp:
+    needs: changes
+    if: needs.changes.outputs.webapp == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: webapp
+      - run: make setup-webapp
+      - run: cd webapp && mise exec -- npm run check-types
+      - run: cd webapp && mise exec -- npm run build
+      - run: cd webapp && mise exec -- npm run test-ci
+
+  server-build:
+    needs: changes
+    if: needs.changes.outputs.server == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: server
+      - run: make setup-server
+      - run: make build-server
+      - run: cd server && mise exec -- go vet ./...
+
+  # The two heaviest packages are split by the first letter of the test name;
+  # everything else runs as a few package groups.
+  server-test:
+    needs: changes
+    if: needs.changes.outputs.server == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: api4 A-C, pkgs: ./channels/api4, run: '^Test[A-C]' }
+          - { name: api4 D-G, pkgs: ./channels/api4, run: '^Test[D-G]' }
+          - { name: api4 H-P, pkgs: ./channels/api4, run: '^Test[H-P]' }
+          - { name: api4 Q-Z, pkgs: ./channels/api4, run: '^Test[Q-Z]' }
+          - { name: app A-G, pkgs: ./channels/app, run: '^Test[A-G]' }
+          - { name: app H-Z, pkgs: ./channels/app, run: '^Test[H-Z]' }
+          - { name: store, pkgs: ./channels/store/..., run: '' }
+          - { name: rest, pkgs: REST, run: '' }
+    name: server-test (${{ matrix.name }})
+    env:
+      TZ: UTC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: server
+      - run: make setup-server
+      - name: Start dependencies
+        run: cd server && mise exec -- make start-docker BUILD_ENTERPRISE=false
+      - name: Test
+        working-directory: server
+        run: |
+          pkgs='${{ matrix.pkgs }}'
+          if [ "$pkgs" = REST ]; then
+            pkgs=$( (mise exec -- go list ./public/... ; mise exec -- go list ./... ) \
+              | grep -vE '/server/v8/channels/(api4|app)$|/server/v8/channels/store($|/)' )
+          fi
+          args=(-timeout=110m)
+          if [ -n '${{ matrix.run }}' ]; then args+=(-run '${{ matrix.run }}'); fi
+          mise exec -- go run gotest.tools/gotestsum@v1.12.0 --format testname --rerun-fails=2 \
+            --packages="$(echo $pkgs)" -- "${args[@]}"

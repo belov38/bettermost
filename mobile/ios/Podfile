@@ -121,6 +121,10 @@ post_install do |installer|
       bc.build_settings['OTHER_LDFLAGS']        = ['$(inherited)', '-ObjC']
       bc.build_settings['STRIP_SWIFT_SYMBOLS']  = 'NO'
       bc.build_settings['ENABLE_BITCODE']       = 'NO'
+      # Xcode 27 rejects deployment targets below iOS 15; several pods still declare 9.0-14.0.
+      if Gem::Version.new(bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] || '0') < Gem::Version.new(app_deployment_target)
+        bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = app_deployment_target
+      end
     end
 
   end

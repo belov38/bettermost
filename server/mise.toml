@@ -1,0 +1,7 @@
+# Go toolchain for the server; matches server/.go-version and upstream CI.
+# Tests assume UTC (upstream CI runs them in a UTC container).
+[tools]
+go = "1.26.10"
+
+[env]
+TZ = "UTC"
