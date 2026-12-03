@@ -94,23 +94,36 @@ const SITE_URL = process.env.SITE_1_URL || _platformSiteOneUrl || 'http://localh
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || 'sysadmin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'Sys@dmin-sample1';
 
-// Prepackaged plugins to keep enabled.
-const PREPACKAGED_PLUGINS = new Set([
-    'antivirus',
-    'mattermost-autolink',
-    'com.mattermost.aws-sns',
-    'com.mattermost.plugin-channel-export',
-    'com.mattermost.custom-attributes',
-    'github',
-    'com.github.manland.mattermost-plugin-gitlab',
-    'com.mattermost.plugin-incident-management',
-    'jenkins',
-    'jira',
-    'com.mattermost.calls',
-    'com.mattermost.nps',
-    'com.mattermost.welcomebot',
-    'zoom',
-]);
+// Keep in sync with isSpecOwnedServerSetup in support/server_role.ts.
+const SPEC_OWNED_SERVER_SETUP = process.env.CI !== 'true' || process.env.E2E_PIPELINE === 'v2';
+
+// Where specs own server setup, only prepackaged plugins stay enabled and a spec that needs another enables it
+// (Setup.ensureDemoPlugin). On the legacy CI pipeline provisioning owns these too (provision/constants.ts).
+const PROVISIONED_PLUGINS = new Set(SPEC_OWNED_SERVER_SETUP ? [] : ['mattermost-ai', 'com.mattermost.calls', 'com.mattermost.demo-plugin']);
+
+// Prepackaged plugins to keep enabled (shared with provisioning).
+const PREPACKAGED_PLUGINS = new Set(require('../shared/prepackaged-plugins.json'));
+
+async function disableStrayPlugins(headers) {
+    try {
+        const plugins = await axios.get(`${SITE_URL}/api/v4/plugins`, {headers});
+        const active = plugins.data?.active || [];
+        const toDisable = active.filter(
+            (plugin) => !PREPACKAGED_PLUGINS.has(plugin.id) && !PROVISIONED_PLUGINS.has(plugin.id),
+        );
+        await Promise.all(toDisable.map((plugin) => {
+            process.stdout.write(`[globalSetup] Disabling plugin: ${plugin.id}\n`);
+            return axios.post(
+                `${SITE_URL}/api/v4/plugins/${encodeURIComponent(plugin.id)}/disable`,
+                null,
+                {headers},
+            );
+        }));
+        process.stdout.write('[globalSetup] ✅ Plugin cleanup done\n');
+    } catch (err) {
+        process.stderr.write(`[globalSetup] ⚠️ Could not clean up plugins: ${err.message}\n`);
+    }
+}
 
 // Match Maestro seed.ts: Matterwick can 403 / serve the inactive portal for ~2min.
 const WARMUP_RETRIES = 8;
@@ -227,8 +240,23 @@ async function serverSetup() {
     );
     process.stdout.write('[globalSetup] ✅ Server health check passed\n');
 
+    const login = await retryAxios(
+        () => axios.post(`${SITE_URL}/api/v4/users/login`, {
+            login_id: ADMIN_USERNAME,
+            password: ADMIN_PASSWORD,
+        }),
+        {retries: WARMUP_RETRIES, delayMs: WARMUP_DELAY_MS, label: 'admin login'},
+    );
+    const token = login.headers.token;
+    if (!token) {
+        throw new Error('Admin login did not return a token');
+    }
+    const headers = {Authorization: `Bearer ${token}`};
+    process.stdout.write('[globalSetup] ✅ Admin login successful\n');
+
+    // Logged in: newer servers (master after 12.1) leave every FeatureFlag* key out of the anonymous client config.
     const clientConfig = await retryAxios(
-        () => axios.get(`${SITE_URL}/api/v4/config/client?format=old`),
+        () => axios.get(`${SITE_URL}/api/v4/config/client?format=old`, {headers}),
         {retries: WARMUP_RETRIES, delayMs: WARMUP_DELAY_MS, label: 'client config'},
     );
     const cfg = clientConfig.data || {};
@@ -259,20 +287,6 @@ async function serverSetup() {
         process.stdout.write(`[globalSetup] FeatureFlagChannelAttributes is absent on ${cfg.Version} — the Channel Attributes suite will be skipped\n`);
     }
 
-    const login = await retryAxios(
-        () => axios.post(`${SITE_URL}/api/v4/users/login`, {
-            login_id: ADMIN_USERNAME,
-            password: ADMIN_PASSWORD,
-        }),
-        {retries: WARMUP_RETRIES, delayMs: WARMUP_DELAY_MS, label: 'admin login'},
-    );
-    const token = login.headers.token;
-    if (!token) {
-        throw new Error('Admin login did not return a token');
-    }
-    const headers = {Authorization: `Bearer ${token}`};
-    process.stdout.write('[globalSetup] ✅ Admin login successful\n');
-
     const policyActions = await detectPolicyActions(headers);
     if (policyActions === undefined) {
         process.stderr.write('[globalSetup] ⚠️ Could not detect supported permission policy actions — no suite will be skipped for them\n');
@@ -289,32 +303,39 @@ async function serverSetup() {
         process.stderr.write(`[globalSetup] ⚠️ post-login ping failed (${err.message}) — continuing\n`);
     }
 
-    try {
-        await axios.put(`${SITE_URL}/api/v4/config/patch`, {
-            ConnectedWorkspacesSettings: {EnableRemoteClusterService: true},
-        }, {headers});
-        process.stdout.write('[globalSetup] ✅ Mutable server config initialized for E2E tests\n');
-    } catch (err) {
-        process.stderr.write(`[globalSetup] ⚠️ Could not patch server config: ${err.message}\n`);
-    }
+    // Server config is the spec's: test/setup.ts applies the baseline per spec file; this only probes it.
 
-    try {
-        const plugins = await axios.get(`${SITE_URL}/api/v4/plugins`, {headers});
-        const active = plugins.data?.active || [];
-        const toDisable = active.filter(
-            (plugin) => !PREPACKAGED_PLUGINS.has(plugin.id) && plugin.id !== 'com.mattermost.demo-plugin',
+    // Shared Channels needs the license feature and a running remote-cluster service; probing here
+    // lets the suite report as skipped rather than passed on a server that cannot run it.
+    const license = await retryAxios(
+        () => axios.get(`${SITE_URL}/api/v4/license/client?format=old`, {headers}),
+        {retries: WARMUP_RETRIES, delayMs: WARMUP_DELAY_MS, label: 'client license'},
+    );
+    let sharedChannelsReason = `license ${license.data?.SkuShortName || 'none'} has no SharedChannels`;
+    process.env.MM_SERVER_HAS_SHARED_CHANNELS = 'false';
+    if (license.data?.SharedChannels === 'true') {
+        const remotes = await retryAxios(
+            () => axios.get(`${SITE_URL}/api/v4/remotecluster`, {headers, validateStatus: () => true}),
+            {retries: WARMUP_RETRIES, delayMs: WARMUP_DELAY_MS, label: 'remote cluster probe'},
         );
-        await Promise.all(toDisable.map((plugin) => {
-            process.stdout.write(`[globalSetup] Disabling plugin: ${plugin.id}\n`);
-            return axios.post(
-                `${SITE_URL}/api/v4/plugins/${encodeURIComponent(plugin.id)}/disable`,
-                null,
-                {headers},
-            );
-        }));
-        process.stdout.write('[globalSetup] ✅ Plugin cleanup done\n');
-    } catch (err) {
-        process.stderr.write(`[globalSetup] ⚠️ Could not clean up plugins: ${err.message}\n`);
+        process.env.MM_SERVER_HAS_SHARED_CHANNELS = remotes.status === 200 ? 'true' : 'false';
+        sharedChannelsReason = `license ${license.data.SkuShortName}, GET /remotecluster returned ${remotes.status}`;
+    }
+    process.stdout.write(`[globalSetup] Shared Channels available: ${process.env.MM_SERVER_HAS_SHARED_CHANNELS} (${sharedChannelsReason})\n`);
+
+    // An env-pinned MaxFileSize ignores API patches, so a spec that must shrink it cannot run.
+    const environment = await retryAxios(
+        () => axios.get(`${SITE_URL}/api/v4/config/environment`, {headers}),
+        {retries: WARMUP_RETRIES, delayMs: WARMUP_DELAY_MS, label: 'config environment'},
+    );
+    process.env.MM_SERVER_MAX_FILE_SIZE_PINNED = environment.data?.FileSettings?.MaxFileSize === true ? 'true' : 'false';
+    process.stdout.write(`[globalSetup] MaxFileSize env-pinned: ${process.env.MM_SERVER_MAX_FILE_SIZE_PINNED}\n`);
+
+    // Pool servers are read-only to shards; provisioning disables stray plugins there once per run.
+    if (process.env.CI === 'true' && process.env.E2E_SERVER_ROLE === 'pool') {
+        process.stdout.write('[globalSetup] Plugin cleanup skipped on a pool shard (owned by provisioning)\n');
+    } else {
+        await disableStrayPlugins(headers);
     }
 }
 
