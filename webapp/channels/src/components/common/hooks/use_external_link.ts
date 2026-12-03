@@ -51,7 +51,7 @@ export function useExternalLink(href: string, location: string = '', overwriteQu
             return [href, {}];
         }
 
-        if (parsedUrl.hostname !== 'mattermost.com' && !parsedUrl.hostname.endsWith('.mattermost.com')) {
+        if (parsedUrl.hostname !== 'bettermost.app' && !parsedUrl.hostname.endsWith('.bettermost.app')) {
             return [href, {}];
         }
 
@@ -73,7 +73,7 @@ export function useExternalLink(href: string, location: string = '', overwriteQu
         const existingURLSearchParams = parsedUrl.searchParams;
         const existingQueryParamsObj = Object.fromEntries(existingURLSearchParams.entries());
         const queryParams = {
-            utm_source: 'mattermost',
+            utm_source: 'bettermost',
             utm_medium: 'in-product',
             utm_content: location,
             uid: userId,

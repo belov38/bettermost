@@ -130,11 +130,11 @@ describe('emailLogs', () => {
         }));
     });
 
-    it('should fall back to Mattermost in subject when siteName is undefined', async () => {
+    it('should fall back to Bettermost in subject when siteName is undefined', async () => {
         await emailLogs(metadata, undefined, 'support@example.com', false);
 
         expect(Share.shareSingle).toHaveBeenCalledWith(expect.objectContaining({
-            subject: 'Problem with Mattermost mobile app',
+            subject: 'Problem with Bettermost mobile app',
         }));
     });
 
@@ -191,14 +191,14 @@ describe('emailLogs', () => {
 });
 
 describe('getDefaultReportAProblemLink', () => {
-    it('should return licensed link when isLicensed is true', () => {
+    it('should return Bettermost issue tracker link when isLicensed is true', () => {
         const link = getDefaultReportAProblemLink(true);
-        expect(link).toBe('https://mattermost.com/pl/report_a_problem_licensed');
+        expect(link).toBe('https://github.com/belov38/bettermost/issues');
     });
 
-    it('should return unlicensed link when isLicensed is false', () => {
+    it('should return Bettermost issue tracker link when isLicensed is false', () => {
         const link = getDefaultReportAProblemLink(false);
-        expect(link).toBe('https://mattermost.com/pl/report_a_problem_unlicensed');
+        expect(link).toBe('https://github.com/belov38/bettermost/issues');
     });
 });
 

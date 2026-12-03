@@ -1,10 +1,10 @@
 {
-  "name": "mattermost-mobile",
+  "name": "bettermost-mobile",
   "version": "2.47.0",
-  "description": "Mattermost Mobile with React Native",
+  "description": "Bettermost Mobile with React Native",
   "main": "index.tsx",
-  "repository": "git@github.com:mattermost/mattermost-mobile.git",
-  "author": "Mattermost, Inc.",
+  "repository": "https://github.com/belov38/bettermost.git",
+  "author": "Bettermost Contributors",
   "license": "Apache 2.0",
   "private": true,
   "engines": {

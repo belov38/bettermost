@@ -205,10 +205,10 @@ var config = {
         // Generate manifest.json, honouring any configured publicPath. This also handles injecting
         // <link rel="apple-touch-icon" ... /> and <meta name="apple-*" ... /> tags into root.html.
         new WebpackPwaManifest({
-            name: 'Mattermost',
-            short_name: 'Mattermost',
+            name: 'Bettermost',
+            short_name: 'Bettermost',
             start_url: '..',
-            description: 'Mattermost is an open source, self-hosted Slack-alternative',
+            description: 'Bettermost is an open source, self-hosted team messaging platform',
             background_color: '#f8f6fc',
             theme_color: '#15112e',
             inject: true,

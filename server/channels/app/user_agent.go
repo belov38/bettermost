@@ -31,7 +31,7 @@ const platformNameAndroid = "Android"
 func getPlatformName(ua *uasurfer.UserAgent, userAgentString string) string {
 	platform := ua.OS.Platform
 
-	if platform == uasurfer.PlatformUnknown && strings.Contains(userAgentString, "Mattermost Mobile/") {
+	if platform == uasurfer.PlatformUnknown && (strings.Contains(userAgentString, "Bettermost Mobile/") || strings.Contains(userAgentString, "Mattermost Mobile/")) {
 		if strings.Contains(userAgentString, "iPhone") {
 			platform = uasurfer.PlatformiPhone
 		} else if strings.Contains(userAgentString, "iPad") {
@@ -97,7 +97,7 @@ func getOSName(ua *uasurfer.UserAgent, userAgentString string) string {
 
 	osName := os.Name
 
-	if osName == uasurfer.OSUnknown && strings.Contains(userAgentString, "Mattermost Mobile/") {
+	if osName == uasurfer.OSUnknown && (strings.Contains(userAgentString, "Bettermost Mobile/") || strings.Contains(userAgentString, "Mattermost Mobile/")) {
 		if strings.Contains(userAgentString, "iPhone") {
 			osName = uasurfer.OSiOS
 		} else if strings.Contains(userAgentString, "iPad") {
@@ -115,26 +115,38 @@ func getOSName(ua *uasurfer.UserAgent, userAgentString string) string {
 	return osNames[uasurfer.OSUnknown]
 }
 
-const desktopAppVersionPrefix = "Mattermost/"
+const (
+	desktopAppVersionPrefix       = "Bettermost/"
+	legacyDesktopAppVersionPrefix = "Mattermost/"
+)
+
+var desktopAppVersionPrefixes = []string{
+	desktopAppVersionPrefix,
+	legacyDesktopAppVersionPrefix,
+}
 
 var versionPrefixes = []string{
+	"Bettermost Mobile/",
 	"Mattermost Mobile/",
 	desktopAppVersionPrefix,
+	legacyDesktopAppVersionPrefix,
 	"mmctl/",
 	"Franz/",
 }
 
 func GetDesktopAppVersion(userAgentString string) (version string, ok bool) {
-	idx := strings.Index(userAgentString, desktopAppVersionPrefix)
-	if idx == -1 {
-		return "", false
-	}
-	if idx > 0 && userAgentString[idx-1] != ' ' {
-		return "", false
-	}
-	after := userAgentString[idx+len(desktopAppVersionPrefix):]
-	if fields := strings.Fields(after); len(fields) > 0 {
-		return limitStringLength(fields[0], maxUserAgentVersionLength), true
+	for _, prefix := range desktopAppVersionPrefixes {
+		idx := strings.Index(userAgentString, prefix)
+		if idx == -1 {
+			continue
+		}
+		if idx > 0 && userAgentString[idx-1] != ' ' {
+			continue
+		}
+		after := userAgentString[idx+len(prefix):]
+		if fields := strings.Fields(after); len(fields) > 0 {
+			return limitStringLength(fields[0], maxUserAgentVersionLength), true
+		}
 	}
 	return "", false
 }
@@ -178,11 +190,13 @@ func getBrowserName(ua *uasurfer.UserAgent, userAgentString string) string {
 	browser := ua.Browser.Name
 
 	if strings.Contains(userAgentString, "Electron") ||
-		(strings.Contains(userAgentString, "Mattermost") && !strings.Contains(userAgentString, "Mattermost Mobile")) {
+		((strings.Contains(userAgentString, "Bettermost") || strings.Contains(userAgentString, "Mattermost")) &&
+			!strings.Contains(userAgentString, "Bettermost Mobile") &&
+			!strings.Contains(userAgentString, "Mattermost Mobile")) {
 		return "Desktop App"
 	}
 
-	if strings.Contains(userAgentString, "Mattermost Mobile") {
+	if strings.Contains(userAgentString, "Bettermost Mobile") || strings.Contains(userAgentString, "Mattermost Mobile") {
 		return "Mobile App"
 	}
 

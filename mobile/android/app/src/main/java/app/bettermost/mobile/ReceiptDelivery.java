@@ -1,4 +1,4 @@
-package com.mattermost.rnbeta;
+package app.bettermost.mobile;
 
 import android.os.Bundle;
 

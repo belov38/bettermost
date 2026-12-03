@@ -22,12 +22,13 @@ function fixSetuid(context) {
 }
 
 function getAppFileName(context) {
+    const productFilename = context.packager.appInfo.productFilename || 'Bettermost';
     switch (context.electronPlatformName) {
     case 'win32':
-        return 'Mattermost.exe';
+        return `${productFilename}.exe`;
     case 'darwin':
     case 'mas':
-        return 'Mattermost.app';
+        return `${productFilename}.app`;
     case 'linux':
         return context.packager.executableName;
     default:

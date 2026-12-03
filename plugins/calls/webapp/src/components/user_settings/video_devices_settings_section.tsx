@@ -332,7 +332,7 @@ export default function VideoDevicesSettingsSection() {
             <SettingsSectionCollapsed
                 id={SECTION_ID}
                 title={title}
-                description={formatMessage({defaultMessage: 'Set up video devices to be used for Mattermost calls.'})}
+                description={formatMessage({defaultMessage: 'Set up video devices to be used for Bettermost calls.'})}
                 focusEdit={focusEdit}
                 onEdit={handleOpen}
             />
@@ -382,7 +382,7 @@ export default function VideoDevicesSettingsSection() {
                     >
                         {loadFailed && (
                             <span className='CallsSettingsSection__error'>
-                                {formatMessage({defaultMessage: 'Unable to load video devices. Make sure a camera is connected and that Mattermost is allowed to use it.'})}
+                                {formatMessage({defaultMessage: 'Unable to load video devices. Make sure a camera is connected and that Bettermost is allowed to use it.'})}
                             </span>
                         )}
                         {cameraError && (

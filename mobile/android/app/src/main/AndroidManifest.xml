@@ -86,13 +86,14 @@
           <action android:name="android.intent.action.VIEW" />
           <category android:name="android.intent.category.DEFAULT" />
           <category android:name="android.intent.category.BROWSABLE" />
-          <data android:scheme="mattermost" />
+          <data android:scheme="bettermost" />
         </intent-filter>
         <intent-filter>
           <action android:name="android.intent.action.VIEW" />
           <category android:name="android.intent.category.DEFAULT" />
           <category android:name="android.intent.category.BROWSABLE" />
-          <data android:scheme="mmauthbeta" />
+          <data android:scheme="bmauth" />
+          <data android:scheme="bmauthbeta" />
         </intent-filter>
       </activity>
       <service android:name=".NotificationDismissService"
@@ -106,7 +107,7 @@
         android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
         android:windowSoftInputMode="adjustResize"
         android:theme="@style/AppTheme"
-        android:taskAffinity="com.mattermost.share"
+        android:taskAffinity="app.bettermost.mobile.share"
         android:exported="true"
       >
           <intent-filter>

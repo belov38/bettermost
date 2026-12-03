@@ -102,7 +102,7 @@ android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdkVersion rootProject.ext.compileSdkVersion
-    namespace "com.mattermost.rnbeta"
+    namespace "app.bettermost.mobile"
 
     lintOptions {
         checkReleaseBuilds false
@@ -110,7 +110,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.mattermost.rnbeta"
+        applicationId "app.bettermost.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 843
@@ -129,11 +129,15 @@ android {
 
     signingConfigs {
         release {
-            if (project.hasProperty('MATTERMOST_RELEASE_STORE_FILE')) {
-                storeFile file(MATTERMOST_RELEASE_STORE_FILE)
-                storePassword MATTERMOST_RELEASE_PASSWORD
-                keyAlias MATTERMOST_RELEASE_KEY_ALIAS
-                keyPassword MATTERMOST_RELEASE_PASSWORD
+            def releaseStoreFile = findProperty('BETTERMOST_RELEASE_STORE_FILE') ?: findProperty('MATTERMOST_RELEASE_STORE_FILE')
+            def releaseStorePassword = findProperty('BETTERMOST_RELEASE_STORE_PASSWORD') ?: findProperty('BETTERMOST_RELEASE_PASSWORD') ?: findProperty('MATTERMOST_RELEASE_PASSWORD')
+            def releaseKeyAlias = findProperty('BETTERMOST_RELEASE_KEY_ALIAS') ?: findProperty('MATTERMOST_RELEASE_KEY_ALIAS')
+            def releaseKeyPassword = findProperty('BETTERMOST_RELEASE_KEY_PASSWORD') ?: releaseStorePassword
+            if (releaseStoreFile) {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
             }
         }
         debug {
@@ -152,7 +156,7 @@ android {
         }
     }
     buildTypes {
-        def useReleaseKey = project.hasProperty('MATTERMOST_RELEASE_STORE_FILE')
+        def useReleaseKey = project.hasProperty('BETTERMOST_RELEASE_STORE_FILE') || project.hasProperty('MATTERMOST_RELEASE_STORE_FILE')
         release {
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"

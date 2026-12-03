@@ -165,7 +165,7 @@ export default function AudioDevicesSettingsSection() {
             <SettingsSectionCollapsed
                 id='audioDevices'
                 title={title}
-                description={formatMessage({defaultMessage: 'Set up audio devices to be used for Mattermost calls.'})}
+                description={formatMessage({defaultMessage: 'Set up audio devices to be used for Bettermost calls.'})}
                 focusEdit={focusEdit}
                 onEdit={open}
             />
@@ -199,7 +199,7 @@ export default function AudioDevicesSettingsSection() {
                         className='CallsSettingsSection__fieldMessage CallsSettingsSection__error'
                         role='alert'
                     >
-                        {formatMessage({defaultMessage: 'Couldn\'t load your microphones and speakers. Make sure a microphone is connected and that Mattermost is allowed to use it.'})}
+                        {formatMessage({defaultMessage: 'Couldn\'t load your microphones and speakers. Make sure a microphone is connected and that Bettermost is allowed to use it.'})}
                     </span>
                 )}
             </div>

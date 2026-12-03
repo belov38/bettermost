@@ -38,23 +38,23 @@ describe('useExternalLink', () => {
         expect(queryParams).toEqual({});
     });
 
-    it('mailto links are untouched even if to mattermost emails', () => {
-        const mailtoURL = 'mailto:example@mattermost.com?subject=123&body=456';
+    it('mailto links are untouched even if to bettermost emails', () => {
+        const mailtoURL = 'mailto:example@bettermost.app?subject=123&body=456';
         const {result: {current: [mailtoHref, mailtoQueryParams]}} = renderHookWithContext(() => useExternalLink(mailtoURL), getBaseState());
         expect(mailtoHref).toEqual(mailtoURL);
         expect(mailtoQueryParams).toEqual({});
     });
 
     it('all base queries are set correctly', () => {
-        const url = 'https://www.mattermost.com/some/url';
+        const url = 'https://www.bettermost.app/some/url';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(url), getBaseState());
         const parsedLink = new URL(href);
-        expect(parsedLink.searchParams.get('utm_source')).toBe('mattermost');
+        expect(parsedLink.searchParams.get('utm_source')).toBe('bettermost');
         expect(parsedLink.searchParams.get('utm_medium')).toBe('in-product');
         expect(parsedLink.searchParams.get('utm_content')).toBe('');
         expect(parsedLink.searchParams.get('uid')).toBe(baseCurrentUserId);
         expect(parsedLink.searchParams.get('sid')).toBe(baseTelemetryId);
-        expect(queryParams.utm_source).toBe('mattermost');
+        expect(queryParams.utm_source).toBe('bettermost');
         expect(queryParams.utm_medium).toBe('in-product');
         expect(queryParams.utm_content).toBe('');
         expect(queryParams.uid).toBe(baseCurrentUserId);
@@ -63,7 +63,7 @@ describe('useExternalLink', () => {
     });
 
     it('provided location is added to the params', () => {
-        const url = 'https://www.mattermost.com/some/url';
+        const url = 'https://www.bettermost.app/some/url';
         const location = 'someLocation';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(url, location), getBaseState());
         const parsedLink = new URL(href);
@@ -72,7 +72,7 @@ describe('useExternalLink', () => {
     });
 
     it('non cloud environments set the proper utm medium', () => {
-        const url = 'https://www.mattermost.com/some/url';
+        const url = 'https://www.bettermost.app/some/url';
         const state = getBaseState();
         state.entities!.general!.license!.Cloud = 'false';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(url), state);
@@ -82,7 +82,7 @@ describe('useExternalLink', () => {
     });
 
     it('keep existing query parameters untouched', () => {
-        const url = 'https://www.mattermost.com/some/url?myParameter=true';
+        const url = 'https://www.bettermost.app/some/url?myParameter=true';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(url), getBaseState());
         const parsedLink = new URL(href);
         expect(parsedLink.searchParams.get('myParameter')).toBe('true');
@@ -90,14 +90,14 @@ describe('useExternalLink', () => {
     });
 
     it('keep anchors untouched', () => {
-        const url = 'https://www.mattermost.com/some/url?myParameter=true#myAnchor';
+        const url = 'https://www.bettermost.app/some/url?myParameter=true#myAnchor';
         const {result: {current: [href]}} = renderHookWithContext(() => useExternalLink(url), getBaseState());
         const parsedLink = new URL(href);
         expect(parsedLink.hash).toBe('#myAnchor');
     });
 
     it('overwriting params gets preference over default params', () => {
-        const url = 'https://www.mattermost.com/some/url';
+        const url = 'https://www.bettermost.app/some/url';
         const location = 'someLocation';
         const expectedContent = 'someOtherLocation';
         const expectedSource = 'someOtherSource';
@@ -115,7 +115,7 @@ describe('useExternalLink', () => {
         const overwrittenSource = 'someOtherSource';
         const expectedContent = 'differentLocation';
         const expectedSource = 'differentSource';
-        const url = `https://www.mattermost.com/some/url?utm_content=${expectedContent}&utm_source=${expectedSource}`;
+        const url = `https://www.bettermost.app/some/url?utm_content=${expectedContent}&utm_source=${expectedSource}`;
 
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(url, location, {utm_content: overwrittenContent, utm_source: overwrittenSource}), getBaseState());
         const parsedLink = new URL(href);
@@ -126,7 +126,7 @@ describe('useExternalLink', () => {
     });
 
     it('results are stable between re-renders', () => {
-        const url = 'https://www.mattermost.com/some/url';
+        const url = 'https://www.bettermost.app/some/url';
         const overwriteQueryParams = {utm_content: 'overwrittenContent', utm_source: 'overwrittenSource'};
 
         const {result, rerender} = renderHookWithContext(() => useExternalLink(url, 'someLocation', overwriteQueryParams), getBaseState());
@@ -138,7 +138,7 @@ describe('useExternalLink', () => {
     });
 
     it('do not substitute %20 on query params', () => {
-        const url = 'https://www.mattermost.com/some/url?subject=hello%20world';
+        const url = 'https://www.bettermost.app/some/url?subject=hello%20world';
         const {result: {current: [href]}} = renderHookWithContext(() => useExternalLink(url), getBaseState());
         expect(href).toContain('subject=hello%20world');
     });
@@ -150,34 +150,34 @@ describe('useExternalLink', () => {
         expect(queryParams).toEqual({});
     });
 
-    it('do not modify arbitrary links that happen to include mattermost.com', () => {
-        const invalidUrl = 'https://example.com/mattermost.com';
+    it('do not modify arbitrary links that happen to include bettermost.app', () => {
+        const invalidUrl = 'https://example.com/bettermost.app';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(invalidUrl), getBaseState());
         expect(href).toBe(invalidUrl);
         expect(queryParams).toEqual({});
     });
 
-    it('do not modify mailto links on mattermost.com', () => {
-        const mailtoUrl = 'mailto:support@mattermost.com';
+    it('do not modify mailto links on bettermost.app', () => {
+        const mailtoUrl = 'mailto:support@bettermost.app';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(mailtoUrl), getBaseState());
         expect(href).toBe(mailtoUrl);
         expect(queryParams).toEqual({});
     });
 
-    it('do not modify links to the server itself when it is hosted on mattermost.com', () => {
-        const url = 'https://hub.mattermost.com/_documentation/';
+    it('do not modify links to the server itself when it is hosted on bettermost.app', () => {
+        const url = 'https://hub.bettermost.app/_documentation/';
         const state = getBaseState();
-        state.entities!.general!.config!.SiteURL = 'https://hub.mattermost.com';
+        state.entities!.general!.config!.SiteURL = 'https://hub.bettermost.app';
         const {result: {current: [href, queryParams]}} = renderHookWithContext(() => useExternalLink(url, 'menu_item_external_link'), state);
         expect(href).toBe(url);
         expect(queryParams).toEqual({});
     });
 
-    it('still tracks other mattermost.com links when the server is hosted on mattermost.com', () => {
-        const url = 'https://docs.mattermost.com/some/page';
+    it('still tracks other bettermost.app links when the server is hosted on bettermost.app', () => {
+        const url = 'https://docs.bettermost.app/some/page';
         const state = getBaseState();
-        state.entities!.general!.config!.SiteURL = 'https://hub.mattermost.com';
+        state.entities!.general!.config!.SiteURL = 'https://hub.bettermost.app';
         const {result: {current: [href]}} = renderHookWithContext(() => useExternalLink(url), state);
-        expect(new URL(href).searchParams.get('utm_source')).toBe('mattermost');
+        expect(new URL(href).searchParams.get('utm_source')).toBe('bettermost');
     });
 });

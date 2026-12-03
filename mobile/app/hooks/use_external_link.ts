@@ -30,7 +30,7 @@ export function useExternalLink(
     overwriteQueryParams: ExternalLinkQueryParams = {},
 ): [string, Record<string, string>] {
     return useMemo(() => {
-        if (!href?.includes('mattermost.com') || href.startsWith('mailto:')) {
+        if (!href?.includes('bettermost.app') || href.startsWith('mailto:')) {
             return [href, {}];
         }
 
@@ -39,7 +39,7 @@ export function useExternalLink(
         const existingURLSearchParams = parsedUrl.searchParams;
         const existingQueryParamsObj = Object.fromEntries(existingURLSearchParams.entries());
         const queryParams = {
-            utm_source: 'mattermost',
+            utm_source: 'bettermost',
             utm_medium: isCloud ? 'in-product-cloud' : 'in-product',
             utm_content: location,
             uid: userId,
