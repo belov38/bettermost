@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 608 277">
+  <rect width="608" height="277" fill="#EAE3F4"/>
+  <rect x="34" y="28" width="540" height="221" rx="15" fill="{{surface}}"/>
+  <path d="M49 28H183V249H49Q34 249 34 234V43Q34 28 49 28Z" fill="#1E1B4B"/>
+  <g transform="translate(51 42) scale(.42)">{{logo-light}}</g>
+  <path d="M55 97H126M55 125H138M55 153H118M55 181H125" stroke="#BAABFF" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="532" cy="58" r="14" fill="#BAABFF"/>
+  <path d="M225 71H352M225 97H315" stroke="{{foreground}}" stroke-width="7" stroke-linecap="round"/>
+  <g stroke="{{foreground}}" stroke-width="2">
+    <rect x="223" y="130" width="140" height="83" rx="8" fill="#F8F6FC"/><rect x="383" y="130" width="140" height="83" rx="8" fill="#242039"/>
+  </g>
+  <path d="M237 151H248V193H237M260 159H335M260 172H315M260 185H326" stroke="#877AAA" stroke-width="4" stroke-linecap="round"/>
+  <path d="M397 151H408V193H397M420 159H495M420 172H475M420 185H486" stroke="#BAABFF" stroke-width="4" stroke-linecap="round"/>
+  <rect x="{{selection}}" y="127" width="146" height="89" rx="10" fill="none" stroke="{{accent}}" stroke-width="4"/>
+</svg>

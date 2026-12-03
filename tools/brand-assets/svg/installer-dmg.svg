@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 542 353">
+  <defs>
+    <linearGradient id="dmg-field" x2="100%" y2="100%">
+      <stop stop-color="#15112E"/>
+      <stop offset="1" stop-color="#322353"/>
+    </linearGradient>
+    <pattern id="dmg-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#483761"/>
+    </pattern>
+  </defs>
+  <rect width="542" height="353" fill="url(#dmg-field)"/>
+  <path d="M300 0H542V353H200Z" fill="url(#dmg-grid)"/>
+  <g transform="translate(26 23) scale(.48)">{{logo-light}}</g>
+  <path d="M234 165H307m-12-12 12 12-12 12" fill="none" stroke="#2EF2C5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M35 316H507" stroke="#573D78"/>
+</svg>

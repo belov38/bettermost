@@ -3,7 +3,7 @@
 
 import React from 'react';
 
-import CompassIcon from '@components/compass_icon';
+import BrandMark from '@components/brand_mark';
 import {View as ViewConstants} from '@constants';
 
 type Props = {
@@ -12,9 +12,8 @@ type Props = {
 
 const SystemAvatar = ({theme}: Props) => {
     return (
-        <CompassIcon
-            name='mattermost'
-            color={theme.centerChannelColor}
+        <BrandMark
+            upperColor={theme.centerChannelColor}
             size={ViewConstants.PROFILE_PICTURE_SIZE}
         />
     );

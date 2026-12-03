@@ -7,6 +7,7 @@ import {Text, useWindowDimensions, View, type LayoutChangeEvent} from 'react-nat
 import {KeyboardAwareScrollView} from 'react-native-keyboard-controller';
 import Animated from 'react-native-reanimated';
 
+import BrandMark from '@components/brand_mark';
 import FormattedText from '@components/formatted_text';
 import {Screens} from '@constants';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
@@ -39,6 +40,9 @@ export interface LoginOptionsProps extends LaunchProps {
 }
 
 const getStyles = makeStyleSheetFromTheme((theme: Theme) => ({
+    brandMark: {
+        marginBottom: 16,
+    },
     centered: {
         width: '100%',
         maxWidth: 600,
@@ -208,6 +212,12 @@ const LoginOptions = ({
                         onLayout={onLayout}
                         style={styles.centered}
                     >
+                        <BrandMark
+                            upperColor={theme.buttonBg}
+                            lowerColor={theme.linkColor}
+                            size={48}
+                            style={styles.brandMark}
+                        />
                         {title}
                         {description}
                         {hasLoginForm &&

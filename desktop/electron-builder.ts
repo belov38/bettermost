@@ -1,8 +1,15 @@
 // Copyright (c) 2016-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
+const path = require('node:path');
+
 const semver = require('semver');
 
 const pkg = require('./package.json');
+
+function installerBitmap(name) {
+    const file = path.resolve(__dirname, 'src/assets/windows', name);
+    return process.platform === 'win32' ? file : path.win32.join('Z:', file);
+}
 
 function getMacVersions() {
     const stableVersion = semver.coerce(pkg.version)?.version || pkg.version;
@@ -86,6 +93,7 @@ const config = {
     ],
     linux: {
         category: 'Network;InstantMessaging',
+        icon: 'src/assets/icons',
         target: [
             'deb',
             'tar.gz',
@@ -210,6 +218,11 @@ const config = {
     },
     msi: {
         additionalWixArgs: ['-ext', 'WixUtilExtension'],
+        additionalLightArgs: [
+            `-dWixUIBannerBmp=${installerBitmap('installer-banner.bmp')}`,
+            `-dWixUIDialogBmp=${installerBitmap('installer-dialog.bmp')}`,
+        ],
+        oneClick: false,
         upgradeCode: '{8523DAF0-699D-4CC7-9A65-C5E696A9DE6D}',
         perMachine: true,
         createDesktopShortcut: false,

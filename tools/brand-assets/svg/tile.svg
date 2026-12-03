@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="tile-ink" x2="100%" y2="100%">
+      <stop stop-color="#352761"/>
+      <stop offset=".64" stop-color="#1E1B4B"/>
+      <stop offset="1" stop-color="#15112E"/>
+    </linearGradient>
+  </defs>
+  <rect id="plate" width="100" height="100" fill="url(#tile-ink)"/>
+</svg>
