@@ -1,3 +1,3 @@
 module github.com/mattermost/mattermost/docs/site/scripts/gen-plugin-manifest-docs
 
-go 1.26
+go 1.27.4
