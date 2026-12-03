@@ -17,9 +17,11 @@ import {
     getShortenedURL,
     getUrlAfterRedirect,
     getYouTubeVideoId,
+    hasUrlScheme,
     isImageLink,
     isParsableUrl,
     isUrlSafe,
+    isValidAutoLink,
     isValidUrl,
     isYoutubeLink,
     normalizeProtocol,
@@ -511,5 +513,43 @@ describe('isParsableUrl', () => {
         expect(isParsableUrl('   ')).toBe(false);
         expect(isParsableUrl(null as unknown as string)).toBe(false);
         expect(isParsableUrl(undefined as unknown as string)).toBe(false);
+    });
+});
+
+describe('hasUrlScheme and isValidAutoLink', () => {
+    it('detects schemes even with encoded whitespace or control characters', () => {
+        expect(hasUrlScheme('https://example.com')).toBe(true);
+        expect(hasUrlScheme('sha256:abcdef')).toBe(true);
+        expect(hasUrlScheme('%09javascript:alert(1)')).toBe(true);
+        expect(hasUrlScheme('  evil://test')).toBe(true);
+        expect(hasUrlScheme('www.example.com')).toBe(false);
+        expect(hasUrlScheme('/relative/path:with:colon')).toBe(false);
+    });
+
+    it('allows default autolink schemes and bare domains', () => {
+        expect(isValidAutoLink('https://example.com')).toBe(true);
+        expect(isValidAutoLink('HTTP://EXAMPLE.COM')).toBe(true);
+        expect(isValidAutoLink('mailto:user@example.com')).toBe(true);
+        expect(isValidAutoLink('tel:+15551234567')).toBe(true);
+        expect(isValidAutoLink('mattermost://server/team')).toBe(true);
+        expect(isValidAutoLink('www.example.com')).toBe(true);
+    });
+
+    it('rejects non-allowlisted and unsafe schemes', () => {
+        expect(isValidAutoLink('sha256:abc123')).toBe(false);
+        expect(isValidAutoLink('nginx:latest')).toBe(false);
+        expect(isValidAutoLink('intent://scan')).toBe(false);
+        // eslint-disable-next-line no-script-url
+        expect(isValidAutoLink('javascript:alert(1)')).toBe(false);
+        expect(isValidAutoLink('%09javascript:alert(1)')).toBe(false);
+        // eslint-disable-next-line no-script-url
+        expect(isValidAutoLink('javascript:alert(1)', ['javascript'])).toBe(false);
+        expect(isValidAutoLink('data:text/html,<script>alert(1)</script>', ['data'])).toBe(false);
+    });
+
+    it('allows configured custom schemes when safe', () => {
+        expect(isValidAutoLink('customapp://open', ['customapp'])).toBe(true);
+        expect(isValidAutoLink('CUSTOMAPP://open', [' customapp '])).toBe(true);
+        expect(isValidAutoLink('other://open', ['customapp'])).toBe(false);
     });
 });

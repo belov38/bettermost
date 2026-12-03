@@ -6,13 +6,49 @@ import {Linking} from 'react-native';
 import urlParse from 'url-parse';
 
 import * as ClientConstants from '@client/rest/constants';
-import {Files} from '@constants';
+import {Files, General} from '@constants';
 import {emptyFunction} from '@utils/general';
 import {logDebug} from '@utils/log';
 
 import {latinise} from './latinise';
 
 const ytRegex = /(?:http|https):\/\/(?:www\.|m\.)?(?:(?:youtube\.com\/(?:(?:v\/)|(?:(?:watch|embed\/watch)(?:\/|.*v=))|(?:embed\/)|(?:user\/[^/]+\/u\/[0-9]\/)))|(?:youtu\.be\/))([^#&?]*)/;
+const LEADING_SCHEME_REGEX = /^([a-z][a-z0-9+.-]*):/i;
+const DEFAULT_ALLOWED_URL_SCHEMES = new Set(General.DEFAULT_AUTOLINKED_URL_SCHEMES.map((s) => s.toLowerCase()));
+
+function normalizeUrlForSchemeCheck(url: string): string {
+    return safeDecodeURIComponent(url).replace(/[\u0000-\u001F]/g, '').trim();
+}
+
+export function hasUrlScheme(url: string): boolean {
+    if (!url) {
+        return false;
+    }
+    return LEADING_SCHEME_REGEX.test(normalizeUrlForSchemeCheck(url));
+}
+
+export function isValidAutoLink(url: string, customSchemes?: string[]): boolean {
+    if (!url || !isUrlSafe(url)) {
+        return false;
+    }
+
+    const normalized = normalizeUrlForSchemeCheck(url);
+    const match = LEADING_SCHEME_REGEX.exec(normalized);
+    if (!match) {
+        return true;
+    }
+
+    const scheme = match[1].toLowerCase();
+    if (DEFAULT_ALLOWED_URL_SCHEMES.has(scheme)) {
+        return true;
+    }
+
+    if (customSchemes?.length) {
+        return customSchemes.some((s) => s.trim().toLowerCase() === scheme);
+    }
+
+    return false;
+}
 
 export function isValidUrl(url = '') {
     const regex = /^https?:\/\//i;

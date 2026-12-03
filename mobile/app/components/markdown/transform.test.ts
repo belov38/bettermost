@@ -3803,6 +3803,21 @@ describe('Components.Markdown.transform', () => {
             // Verify the external link is NOT an inline_entity_link
             expect(entityLinks.some((link) => link.entityId === validPostId1)).toBe(false);
         });
+
+        it('should reject unsafe or non-http(s) citation URLs', () => {
+            const unsafe = parser.parse(`[bad](javascript://localhost/team/pl/${validPostId1}?view=citation) and [encoded](%09javascript:alert(1)?view=citation)`);
+            const result = processInlineEntities(unsafe);
+
+            const walker = result.walker();
+            let foundInlineEntity = false;
+            let e;
+            while ((e = walker.next())) {
+                if (e.entering && e.node.type === 'inline_entity_link') {
+                    foundInlineEntity = true;
+                }
+            }
+            expect(foundInlineEntity).toBe(false);
+        });
     });
 });
 
