@@ -1,0 +1,30 @@
+# Bettermost fork radar tracking manifest
+#
+# Tracks notable community/downstream forks of upstream Mattermost repositories
+# monitored by `python3 tools/check-forks.py`, plus ignored forks and reviewed
+# fork commits so the same changes are not re-audited.
+#
+# Usage:
+#   python3 tools/check-forks.py
+#   python3 tools/check-forks.py --component mobile --days 30
+#   python3 tools/check-forks.py --json
+
+version: 1
+
+# Active, high-signal forks always checked regardless of GitHub's global push order.
+watched_forks:
+  - repo: Infomaniak/mobile-kchat
+    component: mobile
+    notes: "Active Apache-2.0 production mobile fork (Infomaniak kChat); watch for iOS/Android reliability & UX fixes."
+
+  - repo: AntimatterChat/antimatter-plugin-calls
+    component: calls
+    notes: "Active Calls plugin fork with security/audit branches; verify license before porting anything."
+
+# Forks explicitly ignored so they do not clutter `check-forks.py` output.
+ignored_forks:
+  - repo: belov38/bettermost
+    reason: "Bettermost itself."
+
+# Fork commits/branches already audited (cherry-picked, adapted, or skipped).
+reviewed_commits: []
