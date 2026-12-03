@@ -43,7 +43,7 @@ export const POPOUT_RATE_LIMIT = 1000;
 export const MAX_URL_LENGTH = 8192;
 
 // We use this URL inside the Diagnostics to check if the computer has internet connectivity
-export const IS_ONLINE_ENDPOINT = 'https://bettermost.app';
+export const IS_ONLINE_ENDPOINT = 'https://connectivitycheck.gstatic.com/generate_204';
 
 export const COOKIE_NAME_USER_ID = 'MMUSERID';
 export const COOKIE_NAME_CSRF = 'MMCSRF';
