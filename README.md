@@ -23,7 +23,7 @@ Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
 - **No Source Available code.** Code under the Mattermost Source Available License is not redistributed:
   - `server/enterprise/` is reduced to an empty AGPL package;
   - `plugins/calls/server/enterprise/` is replaced by Bettermost's own AGPL license checker, which enables all Calls features.
-- **Builds with current toolchains.** Test fixes for macOS (`/var` symlink), Xcode 27 (minimum iOS 15 for pods, libc++ and `-no_compact_unwind` linker flags) and the Calls license checker.
+- **Builds with current toolchains.** Test fixes for macOS (`/var` symlink) and the Calls license checker. Xcode 27 fixes: minimum iOS 15 for pods, libc++ for the extensions, and ratex's Rust library linked as a dynamic framework (`mobile/scripts/ratex-dynamic-ios.sh`) because the app otherwise exceeds compact unwind's three personality routines.
 - **Upstream CI is disabled.** Upstream GitHub Actions workflows, `dependabot.yml` and `CODEOWNERS` are parked in `.github/upstream-disabled/` because they depend on Mattermost's infrastructure.
 - **No Firebase config.** Mattermost's `mobile/android/app/google-services.json` is removed. Create your own Firebase project and put its config there; see `google-services.json.example` for the format.
 - **Upstream README.** The original README is kept as `README.upstream.md`.
@@ -38,14 +38,15 @@ Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
   |---|---|---|---|
   | `server/` | 1.27.4 | — | `TZ=UTC` |
   | `webapp/` (root `mise.toml`) | — | 24.11.1 | — |
-  | `mobile/` | — | 24.15.0 | Ruby 3.2.11 (CocoaPods) |
+  | `mobile/` | — | 24.15.0 | Ruby 3.2.11 (CocoaPods), Java 17 (Temurin), `ANDROID_HOME` |
   | `desktop/` | — | 24.16.0 | — |
   | `plugins/calls/` | 1.27.4 | 24.18.1 | `TZ=UTC` |
   | `push-proxy/` | 1.27.4 | — | — |
 
   Go is the same everywhere. Node versions differ on purpose: each is the version its upstream CI uses (Electron and React Native constrain desktop and mobile, and ICU data in Node affects mobile date snapshots).
 - Docker, for server tests (Postgres, MinIO, Redis, ...).
-- Xcode, for iOS builds only. Android builds need a JDK and the Android SDK.
+- Xcode, for iOS builds only.
+- Android SDK, for Android builds only: `brew install --cask android-commandlinetools`, then `make setup-android` installs the SDK packages into `~/Library/Android/sdk` (Java comes from mise).
 
 ### Commands
 
@@ -55,12 +56,13 @@ make test             # every test suite
 make test-server      # one suite: server, webapp, mobile, desktop, calls, push-proxy
 make test-server-quick  # server packages that need no database
 make build            # server, webapp, desktop (unsigned .app), calls, push-proxy
-make build-ios-sim    # unsigned iOS simulator build (arm64)
+make build-ios-sim    # iOS simulator build (arm64, ad-hoc signed)
+make build-android    # Android debug APK (arm64)
 ```
 
 ### Server tests
 
-`make test-server` starts dependencies with Docker Compose and runs the whole suite (about 90 minutes on a 14-core laptop; `channels/api4` alone is the bulk). CI splits it into 8 shards.
+`make test-server` starts dependencies with Docker Compose and runs the whole suite (about 90 minutes on a 14-core laptop; `channels/api4` alone is the bulk). CI splits it into 4 shards.
 
 If host port 5432 is already taken, map Postgres elsewhere in `server/docker-compose.override.yaml` (gitignored):
 

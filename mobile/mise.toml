@@ -1,9 +1,14 @@
 # Matches mobile/.nvmrc and mobile/.ruby-version (Ruby is for CocoaPods/fastlane).
+# Java 17 is what React Native 0.83 / AGP expect for Android builds.
 [tools]
 node = "24.15.0"
 ruby = "3.2.11"
+java = "temurin-17"
 
 [env]
 # CocoaPods needs a UTF-8 locale.
 LANG = "en_US.UTF-8"
 LC_ALL = "en_US.UTF-8"
+
+# Android SDK (see README: brew install --cask android-commandlinetools).
+ANDROID_HOME = "{{env.HOME}}/Library/Android/sdk"

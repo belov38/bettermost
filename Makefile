@@ -7,7 +7,8 @@
 #   make test           run every test suite
 #   make test-<name>    run one suite: server, webapp, mobile, desktop, calls, push-proxy
 #   make build          build everything that can be built on this machine
-#   make build-ios-sim  build the iOS app for the simulator (macOS + Xcode, unsigned)
+#   make build-ios-sim  build the iOS app for the simulator (macOS + Xcode, ad-hoc signed)
+#   make build-android  build the Android debug APK (needs the Android SDK, see README)
 #
 # Server tests need Docker (Postgres, MinIO, ...). If host port 5432 is taken,
 # see "Server tests" in README.md.
@@ -17,7 +18,8 @@ MISE := mise exec --
 
 .PHONY: help setup setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy \
 	test test-server test-server-quick test-webapp test-mobile test-desktop test-calls test-push-proxy \
-	build build-server build-webapp build-desktop build-calls build-push-proxy build-ios-sim setup-ios check
+	build build-server build-webapp build-desktop build-calls build-push-proxy build-ios-sim setup-ios \
+	setup-android build-android check
 
 help:
 	@sed -n 's/^#   //p' $(firstword $(MAKEFILE_LIST))
@@ -110,3 +112,21 @@ build-ios-sim: setup-ios
 		-configuration Debug -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
 		-derivedDataPath ios/build CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO \
 		DEVELOPMENT_TEAM= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES build
+
+## ---- Android -------------------------------------------------------------
+
+ANDROID_SDK_PACKAGES := "platform-tools" "platforms;android-36" "build-tools;36.0.0" \
+	"ndk;27.1.12297006" "cmake;3.22.1" "emulator" "system-images;android-36;google_apis;arm64-v8a"
+
+# Needs `brew install --cask android-commandlinetools` (provides sdkmanager).
+# Firebase config is not in the repo; a placeholder is generated for local builds.
+setup-android:
+	cd mobile && mise install
+	cd mobile && yes | $(MISE) sh -c 'sdkmanager --sdk_root="$$ANDROID_HOME" --licenses' >/dev/null
+	cd mobile && $(MISE) sh -c 'sdkmanager --sdk_root="$$ANDROID_HOME" $(ANDROID_SDK_PACKAGES)' | grep -v '^\['
+	cd mobile/android/app && test -f google-services.json || \
+		sed 's/your\.app\.packagebeta/com.mattermost.rnbeta/; s/"your\.app\.package"/"com.mattermost.rn"/' \
+		google-services.json.example > google-services.json
+
+build-android: setup-android
+	cd mobile/android && $(MISE) ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a
