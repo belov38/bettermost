@@ -12,6 +12,10 @@ require File.join(File.dirname(`node --print "require.resolve('react-native/pack
 node_require('react-native-permissions/scripts/setup.rb')
 
 require 'json'
+
+# Xcode 27: link ratex's Rust code as a dynamic framework so the app stays within
+# compact unwind's three personality routines (see the script for details).
+system(File.join(__dir__, '../scripts/ratex-dynamic-ios.sh')) or raise 'ratex-dynamic-ios.sh failed'
 podfile_properties = JSON.parse(File.read(File.join(__dir__, 'Podfile.properties.json'))) rescue {}
 
 def ccache_enabled?(podfile_properties)

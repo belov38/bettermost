@@ -1,8 +1,8 @@
 diff --git a/node_modules/ratex-react-native/ios/RaTeXViewManager.mm b/node_modules/ratex-react-native/ios/RaTeXViewManager.mm
-index 10323ea..99d35a5 100644
+index 00fbe5c..d22a4cc 100644
 --- a/node_modules/ratex-react-native/ios/RaTeXViewManager.mm
 +++ b/node_modules/ratex-react-native/ios/RaTeXViewManager.mm
-@@ -14,7 +14,11 @@
+@@ -17,7 +17,11 @@
  #endif
  
  // Swift-generated header (module name derived from podspec/target name)
@@ -16,10 +16,10 @@ index 10323ea..99d35a5 100644
  // ---------------------------------------------------------------------------
  // MARK: - New Architecture (Fabric)
 diff --git a/node_modules/ratex-react-native/ratex-react-native.podspec b/node_modules/ratex-react-native/ratex-react-native.podspec
-index 09ce3d9..7e4bc0c 100644
+index 09ce3d9..001a9af 100644
 --- a/node_modules/ratex-react-native/ratex-react-native.podspec
 +++ b/node_modules/ratex-react-native/ratex-react-native.podspec
-@@ -13,8 +13,23 @@ Pod::Spec.new do |s|
+@@ -13,11 +13,29 @@ Pod::Spec.new do |s|
    s.source         = { :git => "https://github.com/erweixin/RaTeX.git", :tag => s.version.to_s }
  
    # Swift source files + ObjC++ bridge
@@ -27,7 +27,9 @@ index 09ce3d9..7e4bc0c 100644
 +  s.source_files   = "ios/*.{h,m,mm,swift}"
    s.swift_version  = "5.9"
 +  s.module_name    = "ratex_react_native"
-+
+ 
+-  # Prebuilt static library (libratex_ffi.a) packaged as XCFramework
+-  s.vendored_frameworks = "ios/RaTeX.xcframework"
 +  s.pod_target_xcconfig = {
 +    "USE_HEADERMAP" => "YES",
 +    "DEFINES_MODULE" => "YES",
@@ -41,6 +43,12 @@ index 09ce3d9..7e4bc0c 100644
 +  s.user_target_xcconfig = {
 +    "HEADER_SEARCH_PATHS" => '"${PODS_CONFIGURATION_BUILD_DIR}/ratex-react-native/Swift Compatibility Header"',
 +  }
++
++  # Prebuilt static library (libratex_ffi.a) packaged as XCFramework.
++  # Bettermost: linked as the dynamic RaTeXFFI.xcframework built from it by
++  # mobile/scripts/ratex-dynamic-ios.sh (run from the Podfile), so the Rust
++  # personality routine stays out of the app binary (Xcode 27 compact unwind limit).
++  s.vendored_frameworks = "ios/RaTeXFFI.xcframework"
  
-   # Prebuilt static library (libratex_ffi.a) packaged as XCFramework
-   s.vendored_frameworks = "ios/RaTeX.xcframework"
+   # KaTeX fonts — loaded at runtime from this bundle
+   s.resource_bundles = {

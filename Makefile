@@ -103,8 +103,10 @@ setup-ios:
 	cd mobile && mise install && $(MISE) gem install bundler -v 2.5.11 && $(MISE) bundle install
 	cd mobile/ios && RCT_NEW_ARCH_ENABLED=1 $(MISE) bundle exec pod install
 
-# Unsigned arm64 simulator build into mobile/ios/build.
+# arm64 simulator build into mobile/ios/build. Ad-hoc signed (no Apple team needed):
+# a fully unsigned build has no keychain entitlement and crashes at launch.
 build-ios-sim: setup-ios
 	cd mobile && xcodebuild -workspace ios/Mattermost.xcworkspace -scheme Mattermost \
 		-configuration Debug -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
-		-derivedDataPath ios/build CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES build
+		-derivedDataPath ios/build CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=NO \
+		DEVELOPMENT_TEAM= ARCHS=arm64 ONLY_ACTIVE_ARCH=YES build
