@@ -12,7 +12,7 @@ It is a one-time fork and is **not** kept in sync with upstream. Security fixes 
 |---|---|---|---|---|
 | `server/`, `webapp/`, `api/`, `e2e-tests/`, … | Server and web client | [mattermost/mattermost](https://github.com/mattermost/mattermost) | `master` (`290188c9`, post-v12.1.1) | AGPL v3 (server), Apache 2.0 (webapp, config) |
 | `mobile/` | iOS and Android app (React Native) | [mattermost/mattermost-mobile](https://github.com/mattermost/mattermost-mobile) | `main` (`bd64276`, post-v2.46.2) | Apache 2.0 |
-| `desktop/` | Desktop app (Electron) | [mattermost/desktop](https://github.com/mattermost/desktop) | `master` (`d8d8a2d`, post-v6.4.0) | Apache 2.0 |
+| `desktop/` | Desktop app (Electron) | [mattermost/desktop](https://github.com/mattermost/desktop) | `master` (`38053597`, post-v6.4.0) | Apache 2.0 |
 | `push-proxy/` | Push notification proxy (APNs, FCM) | [mattermost/mattermost-push-proxy](https://github.com/mattermost/mattermost-push-proxy) | v6.6.0 (`20f2a04`) | Apache 2.0 |
 | `plugins/calls/` | Calls plugin (v2, LiveKit) | [mattermost/mattermost-plugin-calls](https://github.com/mattermost/mattermost-plugin-calls) | `v2` (`08497bd`, post-v2.0.16) | AGPL v3 |
 

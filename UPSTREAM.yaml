@@ -56,9 +56,9 @@ components:
     branch: master
     initial_tag: v6.4.0
     initial_commit: 8bc5c9ca
-    watermark_commit: d8d8a2d6
-    watermark_date: "2026-12-02"
-    bettermost_commit: c0df4f9c
+    watermark_commit: 38053597
+    watermark_date: "2026-12-03"
+    bettermost_commit: 00d709d7
     excludes:
       - .github/
       - .coderabbit.yaml
@@ -134,17 +134,6 @@ tracked_prs:
     date: "2026-12-04"
     title: "Apply URL scheme allowlist to markdown autolinks and block unsafe links"
     notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl."
-
-  - repo: mattermost/desktop
-    pr: 4123
-    status: cherry-picked
-    category: security
-    upstream_state_at_import: open
-    upstream_head_sha: c01f621e60fa1e22ead46feade6c6a0b83518e64
-    bettermost_commit: 00d709d7
-    date: "2026-12-04"
-    title: "MM-71359 Improve local network request handling"
-    notes: "Applied cleanly (WHATWG URL fail-closed, IPv6 ::, trailing-dot localhost., fail-closed onBeforeRequest)."
 
   - repo: mattermost/mattermost-push-proxy
     pr: 172
