@@ -3148,6 +3148,149 @@ func (s *AgentsProviderSettings) SetDefaults() {
 	}
 }
 
+// HarnessSettings configures Bettermost's native AI agent harness subsystem.
+type HarnessSettings struct {
+	Enable                        *bool                    `access:"manage_system_write,cloud_restrictable"`
+	DefaultDriver                 *string                  `access:"manage_system_write,cloud_restrictable"`
+	DefaultRuntimeMode            *string                  `access:"manage_system_write,cloud_restrictable"`
+	DefaultIdleSuspendMinutes     *int                     `access:"manage_system_write,cloud_restrictable"`
+	RunnerWSEndpointURL           *string                  `access:"manage_system_write,cloud_restrictable"`
+	RunnerHeartbeatTimeoutSeconds *int                     `access:"manage_system_write,cloud_restrictable"`
+	WakeTimeoutSeconds            *int                     `access:"manage_system_write,cloud_restrictable"`
+	MaxActiveRunsPerUser          *int                     `access:"manage_system_write,cloud_restrictable"`
+	SystemBotUsername             *string                  `access:"manage_system_write,cloud_restrictable"`
+	SystemBotDisplayName          *string                  `access:"manage_system_write,cloud_restrictable"`
+	K8s                           *HarnessK8sSettings      `access:"manage_system_write,cloud_restrictable"`
+	Tailscale                     *HarnessTailscaleSettings `access:"manage_system_write,cloud_restrictable"`
+}
+
+// HarnessK8sSettings configures Kubernetes/k3s runner provisioning (per-user StatefulSet 0 <-> 1).
+type HarnessK8sSettings struct {
+	Enable               *bool   `access:"manage_system_write,cloud_restrictable"`
+	Namespace            *string `access:"manage_system_write,cloud_restrictable"`
+	RunnerImage          *string `access:"manage_system_write,cloud_restrictable"`
+	ImagePullPolicy      *string `access:"manage_system_write,cloud_restrictable"`
+	ImagePullSecret      *string `access:"manage_system_write,cloud_restrictable"`
+	RuntimeClassName     *string `access:"manage_system_write,cloud_restrictable"`
+	StorageClassName     *string `access:"manage_system_write,cloud_restrictable"`
+	WorkspaceSizeGi      *int    `access:"manage_system_write,cloud_restrictable"`
+	CPURequest           *string `access:"manage_system_write,cloud_restrictable"`
+	CPULimit             *string `access:"manage_system_write,cloud_restrictable"`
+	MemoryRequest        *string `access:"manage_system_write,cloud_restrictable"`
+	MemoryLimit          *string `access:"manage_system_write,cloud_restrictable"`
+	KubeconfigPath       *string `access:"manage_system_write,cloud_restrictable"`
+	NetworkPolicyEnabled *bool   `access:"manage_system_write,cloud_restrictable"`
+}
+
+// HarnessTailscaleSettings configures optional Tailscale (tsnet) connectivity for runners.
+type HarnessTailscaleSettings struct {
+	Enable         *bool   `access:"manage_system_write,cloud_restrictable"`
+	ControlURL     *string `access:"manage_system_write,cloud_restrictable"`
+	HostnamePrefix *string `access:"manage_system_write,cloud_restrictable"`
+	AuthKey        *string `access:"manage_system_write,cloud_restrictable"`
+}
+
+func (s *HarnessSettings) SetDefaults() {
+	if s.Enable == nil {
+		s.Enable = new(false)
+	}
+	if s.DefaultDriver == nil {
+		s.DefaultDriver = new(string(AgentDriverCodex))
+	}
+	if s.DefaultRuntimeMode == nil {
+		s.DefaultRuntimeMode = new(string(AgentRuntimeModeApprovalRequired))
+	}
+	if s.DefaultIdleSuspendMinutes == nil {
+		s.DefaultIdleSuspendMinutes = new(AgentEnvDefaultIdleSuspendMinutes)
+	}
+	if s.RunnerWSEndpointURL == nil {
+		s.RunnerWSEndpointURL = new("")
+	}
+	if s.RunnerHeartbeatTimeoutSeconds == nil {
+		s.RunnerHeartbeatTimeoutSeconds = new(90)
+	}
+	if s.WakeTimeoutSeconds == nil {
+		s.WakeTimeoutSeconds = new(120)
+	}
+	if s.MaxActiveRunsPerUser == nil {
+		s.MaxActiveRunsPerUser = new(3)
+	}
+	if s.SystemBotUsername == nil {
+		s.SystemBotUsername = new("bettermost-agent")
+	}
+	if s.SystemBotDisplayName == nil {
+		s.SystemBotDisplayName = new("Bettermost Agent")
+	}
+	if s.K8s == nil {
+		s.K8s = &HarnessK8sSettings{}
+	}
+	s.K8s.SetDefaults()
+	if s.Tailscale == nil {
+		s.Tailscale = &HarnessTailscaleSettings{}
+	}
+	s.Tailscale.SetDefaults()
+}
+
+func (s *HarnessK8sSettings) SetDefaults() {
+	if s.Enable == nil {
+		s.Enable = new(false)
+	}
+	if s.Namespace == nil {
+		s.Namespace = new("bettermost-runners")
+	}
+	if s.RunnerImage == nil {
+		s.RunnerImage = new("ghcr.io/bettermost/bettermost-runner:latest")
+	}
+	if s.ImagePullPolicy == nil {
+		s.ImagePullPolicy = new("IfNotPresent")
+	}
+	if s.ImagePullSecret == nil {
+		s.ImagePullSecret = new("")
+	}
+	if s.RuntimeClassName == nil {
+		s.RuntimeClassName = new("")
+	}
+	if s.StorageClassName == nil {
+		s.StorageClassName = new("")
+	}
+	if s.WorkspaceSizeGi == nil {
+		s.WorkspaceSizeGi = new(20)
+	}
+	if s.CPURequest == nil {
+		s.CPURequest = new("500m")
+	}
+	if s.CPULimit == nil {
+		s.CPULimit = new("2000m")
+	}
+	if s.MemoryRequest == nil {
+		s.MemoryRequest = new("1Gi")
+	}
+	if s.MemoryLimit == nil {
+		s.MemoryLimit = new("4Gi")
+	}
+	if s.KubeconfigPath == nil {
+		s.KubeconfigPath = new("")
+	}
+	if s.NetworkPolicyEnabled == nil {
+		s.NetworkPolicyEnabled = new(true)
+	}
+}
+
+func (s *HarnessTailscaleSettings) SetDefaults() {
+	if s.Enable == nil {
+		s.Enable = new(false)
+	}
+	if s.ControlURL == nil {
+		s.ControlURL = new("")
+	}
+	if s.HostnamePrefix == nil {
+		s.HostnamePrefix = new("bettermost-runner")
+	}
+	if s.AuthKey == nil {
+		s.AuthKey = new("")
+	}
+}
+
 type SamlSettings struct {
 	// Basic
 	Enable                        *bool `access:"authentication_saml"`
@@ -4450,6 +4593,7 @@ type Config struct {
 	DeliveryTrackingSettings    DeliveryTrackingSettings
 	AutoTranslationSettings     AutoTranslationSettings
 	AIRecapSettings             AIRecapSettings
+	HarnessSettings             HarnessSettings
 }
 
 func (o *Config) Auditable() map[string]any {
@@ -4546,6 +4690,7 @@ func (o *Config) SetDefaults() {
 	o.ComplianceSettings.SetDefaults()
 	o.LocalizationSettings.SetDefaults()
 	o.AutoTranslationSettings.SetDefaults()
+	o.HarnessSettings.SetDefaults()
 	o.ElasticsearchSettings.SetDefaults()
 	o.NativeAppSettings.SetDefaults()
 	o.IntuneSettings.SetDefaults()
@@ -4697,6 +4842,10 @@ func (o *Config) IsValid() *AppError {
 	}
 
 	if appErr := o.AutoTranslationSettings.isValid(); appErr != nil {
+		return appErr
+	}
+
+	if appErr := o.HarnessSettings.isValid(); appErr != nil {
 		return appErr
 	}
 
@@ -5625,6 +5774,56 @@ func (s *AutoTranslationSettings) isValid() *AppError {
 	return nil
 }
 
+func (s *HarnessSettings) isValid() *AppError {
+	if s.Enable == nil || !*s.Enable {
+		return nil
+	}
+
+	if s.DefaultDriver == nil || !AgentDriverKind(*s.DefaultDriver).IsValid() {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.default_driver.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.DefaultRuntimeMode == nil || !AgentRuntimeMode(*s.DefaultRuntimeMode).IsValid() {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.default_runtime_mode.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.DefaultIdleSuspendMinutes == nil || *s.DefaultIdleSuspendMinutes < 1 {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.idle_suspend_minutes.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.RunnerHeartbeatTimeoutSeconds == nil || *s.RunnerHeartbeatTimeoutSeconds < 10 {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.heartbeat_timeout.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.WakeTimeoutSeconds == nil || *s.WakeTimeoutSeconds < 10 {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.wake_timeout.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.MaxActiveRunsPerUser == nil || *s.MaxActiveRunsPerUser < 1 {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.max_active_runs.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.K8s != nil && s.K8s.Enable != nil && *s.K8s.Enable {
+		if s.K8s.Namespace == nil || *s.K8s.Namespace == "" {
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.namespace.app_error", nil, "", http.StatusBadRequest)
+		}
+		if s.K8s.RunnerImage == nil || *s.K8s.RunnerImage == "" {
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.runner_image.app_error", nil, "", http.StatusBadRequest)
+		}
+		if s.K8s.WorkspaceSizeGi == nil || *s.K8s.WorkspaceSizeGi < 1 {
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.k8s.workspace_size_gi.app_error", nil, "", http.StatusBadRequest)
+		}
+	}
+
+	if s.Tailscale != nil && s.Tailscale.Enable != nil && *s.Tailscale.Enable {
+		if s.Tailscale.ControlURL != nil && *s.Tailscale.ControlURL != "" && !IsValidHTTPURL(*s.Tailscale.ControlURL) {
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.tailscale.control_url.app_error", nil, "", http.StatusBadRequest)
+		}
+	}
+
+	return nil
+}
+
 func (s *LocalizationSettings) isValid() *AppError {
 	if *s.AvailableLocales != "" {
 		if !strings.Contains(*s.AvailableLocales, *s.DefaultClientLocale) {
@@ -5855,6 +6054,12 @@ func (o *Config) Sanitize(pluginManifests []*Manifest, opts *SanitizeOptions) {
 		o.AutoTranslationSettings.LibreTranslate.APIKey != nil &&
 		*o.AutoTranslationSettings.LibreTranslate.APIKey != "" {
 		*o.AutoTranslationSettings.LibreTranslate.APIKey = FakeSetting
+	}
+
+	if o.HarnessSettings.Tailscale != nil &&
+		o.HarnessSettings.Tailscale.AuthKey != nil &&
+		*o.HarnessSettings.Tailscale.AuthKey != "" {
+		*o.HarnessSettings.Tailscale.AuthKey = FakeSetting
 	}
 
 	o.PluginSettings.Sanitize(pluginManifests)

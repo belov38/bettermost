@@ -17105,6 +17105,236 @@
     "description": "API error when a post acknowledgement has a malformed user ID for the acknowledging user."
   },
   {
+    "id": "model.agent_environment.is_valid.create_at.app_error",
+    "translation": "Invalid agent environment create_at timestamp.",
+    "description": "Validation error when an AI agent runner environment record has a missing or zero creation timestamp."
+  },
+  {
+    "id": "model.agent_environment.is_valid.id.app_error",
+    "translation": "Invalid agent environment ID.",
+    "description": "Validation error when an AI agent runner environment record has a malformed ID."
+  },
+  {
+    "id": "model.agent_environment.is_valid.idle_suspend_minutes.app_error",
+    "translation": "Invalid agent environment idle suspend timeout.",
+    "description": "Validation error when an AI agent runner environment has a negative idle-suspend duration in minutes."
+  },
+  {
+    "id": "model.agent_environment.is_valid.name.app_error",
+    "translation": "Invalid agent environment name.",
+    "description": "Validation error when an AI agent runner environment name exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_environment.is_valid.owner_user_id.app_error",
+    "translation": "Invalid agent environment owner user ID.",
+    "description": "Validation error when an AI agent runner environment references a malformed owner user ID."
+  },
+  {
+    "id": "model.agent_environment.is_valid.provisioner_kind.app_error",
+    "translation": "Invalid agent environment provisioner kind.",
+    "description": "Validation error when an AI agent runner environment specifies an unsupported provisioner type."
+  },
+  {
+    "id": "model.agent_environment.is_valid.status.app_error",
+    "translation": "Invalid agent environment status.",
+    "description": "Validation error when an AI agent runner environment specifies an unrecognized lifecycle status."
+  },
+  {
+    "id": "model.agent_environment.is_valid.update_at.app_error",
+    "translation": "Invalid agent environment update_at timestamp.",
+    "description": "Validation error when an AI agent runner environment record has a missing or zero update timestamp."
+  },
+  {
+    "id": "model.agent_environment.is_valid.workspace_root.app_error",
+    "translation": "Invalid agent environment workspace root.",
+    "description": "Validation error when an AI agent runner environment workspace root path exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.display_name.app_error",
+    "translation": "Invalid agent provider display name.",
+    "description": "Validation error when a probed AI agent harness provider display name exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.driver_kind.app_error",
+    "translation": "Invalid agent provider driver kind.",
+    "description": "Validation error when a probed AI agent provider specifies an unsupported harness driver."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.environment_id.app_error",
+    "translation": "Invalid agent provider environment ID.",
+    "description": "Validation error when a probed AI agent provider references a malformed environment ID."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.id.app_error",
+    "translation": "Invalid agent provider instance ID.",
+    "description": "Validation error when a probed AI agent provider record has a malformed ID."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.instance_key.app_error",
+    "translation": "Invalid agent provider instance key.",
+    "description": "Validation error when a probed AI agent provider has an empty or overly long instance key."
+  },
+  {
+    "id": "model.agent_provider_instance.is_valid.update_at.app_error",
+    "translation": "Invalid agent provider update_at timestamp.",
+    "description": "Validation error when a probed AI agent provider record has a missing or zero update timestamp."
+  },
+  {
+    "id": "model.agent_run.is_valid.agent_thread_id.app_error",
+    "translation": "Invalid agent run thread ID.",
+    "description": "Validation error when an AI agent run references a malformed agent thread ID."
+  },
+  {
+    "id": "model.agent_run.is_valid.create_at.app_error",
+    "translation": "Invalid agent run create_at timestamp.",
+    "description": "Validation error when an AI agent run record has a missing or zero creation timestamp."
+  },
+  {
+    "id": "model.agent_run.is_valid.driver_kind.app_error",
+    "translation": "Invalid agent run driver kind.",
+    "description": "Validation error when an AI agent run specifies an unsupported harness driver."
+  },
+  {
+    "id": "model.agent_run.is_valid.id.app_error",
+    "translation": "Invalid agent run ID.",
+    "description": "Validation error when an AI agent run record has a malformed ID."
+  },
+  {
+    "id": "model.agent_run.is_valid.status.app_error",
+    "translation": "Invalid agent run status.",
+    "description": "Validation error when an AI agent run specifies an unrecognized execution status."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.agent_thread_id.app_error",
+    "translation": "Invalid runtime request thread ID.",
+    "description": "Validation error when an interactive AI agent runtime request references a malformed agent thread ID."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.create_at.app_error",
+    "translation": "Invalid runtime request create_at timestamp.",
+    "description": "Validation error when an interactive AI agent runtime request has a missing or zero creation timestamp."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.id.app_error",
+    "translation": "Invalid runtime request ID.",
+    "description": "Validation error when an interactive AI agent runtime request has a malformed ID."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.kind.app_error",
+    "translation": "Invalid runtime request kind.",
+    "description": "Validation error when an interactive AI agent runtime request specifies an unsupported request kind."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.run_id.app_error",
+    "translation": "Invalid runtime request run ID.",
+    "description": "Validation error when an interactive AI agent runtime request references a malformed run ID."
+  },
+  {
+    "id": "model.agent_runtime_request.is_valid.status.app_error",
+    "translation": "Invalid runtime request status.",
+    "description": "Validation error when an interactive AI agent runtime request specifies an unrecognized resolution status."
+  },
+  {
+    "id": "model.agent_thread.is_valid.bot_user_id.app_error",
+    "translation": "Invalid agent thread bot user ID.",
+    "description": "Validation error when an AI agent thread references a malformed system agent bot user ID."
+  },
+  {
+    "id": "model.agent_thread.is_valid.channel_id.app_error",
+    "translation": "Invalid agent thread channel ID.",
+    "description": "Validation error when an AI agent thread references a malformed DM channel ID."
+  },
+  {
+    "id": "model.agent_thread.is_valid.create_at.app_error",
+    "translation": "Invalid agent thread create_at timestamp.",
+    "description": "Validation error when an AI agent thread record has a missing or zero creation timestamp."
+  },
+  {
+    "id": "model.agent_thread.is_valid.cwd.app_error",
+    "translation": "Invalid agent thread working directory.",
+    "description": "Validation error when an AI agent thread working directory path exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_thread.is_valid.driver_kind.app_error",
+    "translation": "Invalid agent thread driver kind.",
+    "description": "Validation error when an AI agent thread specifies an unsupported harness driver."
+  },
+  {
+    "id": "model.agent_thread.is_valid.environment_id.app_error",
+    "translation": "Invalid agent thread environment ID.",
+    "description": "Validation error when an AI agent thread references a malformed runner environment ID."
+  },
+  {
+    "id": "model.agent_thread.is_valid.id.app_error",
+    "translation": "Invalid agent thread ID.",
+    "description": "Validation error when an AI agent thread record has a malformed ID."
+  },
+  {
+    "id": "model.agent_thread.is_valid.interaction_mode.app_error",
+    "translation": "Invalid agent thread interaction mode.",
+    "description": "Validation error when an AI agent thread specifies an unsupported interaction mode."
+  },
+  {
+    "id": "model.agent_thread.is_valid.owner_user_id.app_error",
+    "translation": "Invalid agent thread owner user ID.",
+    "description": "Validation error when an AI agent thread references a malformed owner user ID."
+  },
+  {
+    "id": "model.agent_thread.is_valid.root_post_id.app_error",
+    "translation": "Invalid agent thread root post ID.",
+    "description": "Validation error when an AI agent thread references a malformed root post ID."
+  },
+  {
+    "id": "model.agent_thread.is_valid.runtime_mode.app_error",
+    "translation": "Invalid agent thread runtime mode.",
+    "description": "Validation error when an AI agent thread specifies an unsupported runtime approval mode."
+  },
+  {
+    "id": "model.agent_thread.is_valid.title.app_error",
+    "translation": "Invalid agent thread title.",
+    "description": "Validation error when an AI agent thread title exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_thread.is_valid.title_source.app_error",
+    "translation": "Invalid agent thread title source.",
+    "description": "Validation error when an AI agent thread specifies an unrecognized title source."
+  },
+  {
+    "id": "model.agent_thread.is_valid.update_at.app_error",
+    "translation": "Invalid agent thread update_at timestamp.",
+    "description": "Validation error when an AI agent thread record has a missing or zero update timestamp."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.create_at.app_error",
+    "translation": "Invalid agent turn item create_at timestamp.",
+    "description": "Validation error when an AI agent turn item has a missing or zero creation timestamp."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.id.app_error",
+    "translation": "Invalid agent turn item ID.",
+    "description": "Validation error when an AI agent turn item record has a malformed ID."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.kind.app_error",
+    "translation": "Invalid agent turn item kind.",
+    "description": "Validation error when an AI agent turn item specifies an unsupported item kind."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.run_id.app_error",
+    "translation": "Invalid agent turn item run ID.",
+    "description": "Validation error when an AI agent turn item references a malformed run ID."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.title.app_error",
+    "translation": "Invalid agent turn item title.",
+    "description": "Validation error when an AI agent turn item title exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_turn_item.is_valid.update_at.app_error",
+    "translation": "Invalid agent turn item update_at timestamp.",
+    "description": "Validation error when an AI agent turn item has a missing or zero update timestamp."
+  },
+  {
     "id": "model.app_error.internal_error",
     "translation": "An internal error occurred.",
     "description": "Generic fallback returned to API clients when an unexpected internal error (one without a more specific error) reaches the API; shown as the error message, so keep it short and user-facing."
@@ -18138,6 +18368,56 @@
     "id": "model.config.is_valid.guest_accounts.cannot_enforce_multifactor_authentication_when_guest_magic_link_is_enabled.app_error",
     "translation": "You cannot enforce multifactor authentication for guest accounts when magic link authentication is enabled.",
     "description": "Config validation error shown to system admins configuring guest accounts; MFA enforcement conflicts with magic-link (emailed sign-in link) authentication for guests."
+  },
+  {
+    "id": "model.config.is_valid.harness.default_driver.app_error",
+    "translation": "Invalid default agent harness driver. Must be 'codex', 'claude', or 'opencode'.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultDriver; 'codex', 'claude', and 'opencode' are literal driver identifiers and must not be translated."
+  },
+  {
+    "id": "model.config.is_valid.harness.default_runtime_mode.app_error",
+    "translation": "Invalid default agent harness runtime mode.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultRuntimeMode with an unrecognized approval mode."
+  },
+  {
+    "id": "model.config.is_valid.harness.heartbeat_timeout.app_error",
+    "translation": "Runner heartbeat timeout must be at least 10 seconds.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.RunnerHeartbeatTimeoutSeconds."
+  },
+  {
+    "id": "model.config.is_valid.harness.idle_suspend_minutes.app_error",
+    "translation": "Default idle suspend duration must be at least 1 minute.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultIdleSuspendMinutes."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.namespace.app_error",
+    "translation": "Kubernetes namespace must be set when Kubernetes runner provisioning is enabled.",
+    "description": "Config validation error shown to system admins enabling HarnessSettings.K8s without a namespace."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.runner_image.app_error",
+    "translation": "Runner container image must be set when Kubernetes runner provisioning is enabled.",
+    "description": "Config validation error shown to system admins enabling HarnessSettings.K8s without a runner container image."
+  },
+  {
+    "id": "model.config.is_valid.harness.k8s.workspace_size_gi.app_error",
+    "translation": "Kubernetes runner workspace size must be at least 1 GiB.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.K8s.WorkspaceSizeGi."
+  },
+  {
+    "id": "model.config.is_valid.harness.max_active_runs.app_error",
+    "translation": "Maximum active agent runs per user must be at least 1.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.MaxActiveRunsPerUser."
+  },
+  {
+    "id": "model.config.is_valid.harness.tailscale.control_url.app_error",
+    "translation": "Invalid Tailscale control server URL.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.Tailscale.ControlURL with a malformed HTTP/HTTPS URL."
+  },
+  {
+    "id": "model.config.is_valid.harness.wake_timeout.app_error",
+    "translation": "Runner wake timeout must be at least 10 seconds.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.WakeTimeoutSeconds."
   },
   {
     "id": "model.config.is_valid.image_decoder_concurrency.app_error",

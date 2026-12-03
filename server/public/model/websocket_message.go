@@ -126,6 +126,17 @@ const (
 	WebsocketEventChannelJoinRequestCreated  WebsocketEventType = "channel_join_request_created"
 	WebsocketEventChannelJoinRequestUpdated  WebsocketEventType = "channel_join_request_updated"
 
+	// Native AI Agent Harness events
+	WebsocketEventAgentThreadUpdated            WebsocketEventType = "agent_thread_updated"
+	WebsocketEventAgentEnvironmentStatusUpdated WebsocketEventType = "agent_environment_status_updated"
+	WebsocketEventAgentRuntimeRequestOpened     WebsocketEventType = "agent_runtime_request_opened"
+	WebsocketEventAgentRuntimeRequestResolved   WebsocketEventType = "agent_runtime_request_resolved"
+
+	// Agents 2.x compatibility events
+	WebsocketEventAgentsPostUpdate            WebsocketEventType = "custom_mattermost-ai_postupdate"
+	WebsocketEventAgentsToolCallStatusUpdated WebsocketEventType = "custom_mattermost-ai_tool_call_status_updated"
+	WebsocketEventAgentsConversationUpdated   WebsocketEventType = "custom_mattermost-ai_conversation_updated"
+
 	WebSocketMsgTypeResponse = "response"
 	WebSocketMsgTypeEvent    = "event"
 )

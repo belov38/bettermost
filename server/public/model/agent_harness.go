@@ -1,0 +1,776 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package model
+
+import (
+	"encoding/json"
+	"net/http"
+	"unicode/utf8"
+)
+
+const (
+	PostTypeLLMBot = "custom_llmbot"
+
+	AgentEnvDefaultIdleSuspendMinutes = 30
+	AgentEnvNameMaxRunes              = 128
+	AgentEnvWorkspaceRootMaxRunes     = 1024
+	AgentProviderKeyMaxRunes          = 128
+	AgentProviderDisplayNameMaxRunes  = 128
+	AgentThreadTitleMaxRunes          = 256
+	AgentThreadCwdMaxRunes            = 1024
+	AgentTurnItemTitleMaxRunes        = 512
+)
+
+// AgentDriverKind identifies the underlying native agent harness.
+type AgentDriverKind string
+
+const (
+	AgentDriverCodex    AgentDriverKind = "codex"
+	AgentDriverClaude   AgentDriverKind = "claude"
+	AgentDriverOpenCode AgentDriverKind = "opencode"
+)
+
+func (d AgentDriverKind) IsValid() bool {
+	switch d {
+	case AgentDriverCodex, AgentDriverClaude, AgentDriverOpenCode:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentProvisionerKind identifies how a user's runner environment is provisioned.
+type AgentProvisionerKind string
+
+const (
+	AgentProvisionerK8s      AgentProvisionerKind = "k8s"
+	AgentProvisionerExternal AgentProvisionerKind = "external"
+)
+
+func (p AgentProvisionerKind) IsValid() bool {
+	switch p {
+	case AgentProvisionerK8s, AgentProvisionerExternal:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentEnvironmentStatus represents the runtime lifecycle state of a runner environment.
+type AgentEnvironmentStatus string
+
+const (
+	AgentEnvStatusProvisioning AgentEnvironmentStatus = "provisioning"
+	AgentEnvStatusSuspended    AgentEnvironmentStatus = "suspended"
+	AgentEnvStatusWaking       AgentEnvironmentStatus = "waking"
+	AgentEnvStatusReady        AgentEnvironmentStatus = "ready"
+	AgentEnvStatusDegraded     AgentEnvironmentStatus = "degraded"
+	AgentEnvStatusError        AgentEnvironmentStatus = "error"
+)
+
+func (s AgentEnvironmentStatus) IsValid() bool {
+	switch s {
+	case AgentEnvStatusProvisioning,
+		AgentEnvStatusSuspended,
+		AgentEnvStatusWaking,
+		AgentEnvStatusReady,
+		AgentEnvStatusDegraded,
+		AgentEnvStatusError:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentProviderAuthStatus indicates the authentication state of a probed harness provider.
+type AgentProviderAuthStatus string
+
+const (
+	AgentAuthStatusUnknown         AgentProviderAuthStatus = "unknown"
+	AgentAuthStatusAuthenticated   AgentProviderAuthStatus = "authenticated"
+	AgentAuthStatusUnauthenticated AgentProviderAuthStatus = "unauthenticated"
+	AgentAuthStatusError           AgentProviderAuthStatus = "error"
+)
+
+// AgentTitleSource tracks how a thread's title was established.
+type AgentTitleSource string
+
+const (
+	AgentTitleSourceFallback AgentTitleSource = "fallback"
+	AgentTitleSourceAuto     AgentTitleSource = "auto"
+	AgentTitleSourceUser     AgentTitleSource = "user"
+)
+
+func (s AgentTitleSource) IsValid() bool {
+	switch s {
+	case AgentTitleSourceFallback, AgentTitleSourceAuto, AgentTitleSourceUser:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentRuntimeMode controls tool/filesystem approval behavior inside a harness.
+type AgentRuntimeMode string
+
+const (
+	AgentRuntimeModeApprovalRequired AgentRuntimeMode = "approval-required"
+	AgentRuntimeModeAutoAcceptEdits  AgentRuntimeMode = "auto-accept-edits"
+	AgentRuntimeModeAuto             AgentRuntimeMode = "auto"
+	AgentRuntimeModeFullAccess       AgentRuntimeMode = "full-access"
+)
+
+func (m AgentRuntimeMode) IsValid() bool {
+	switch m {
+	case AgentRuntimeModeApprovalRequired,
+		AgentRuntimeModeAutoAcceptEdits,
+		AgentRuntimeModeAuto,
+		AgentRuntimeModeFullAccess:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentInteractionMode controls the conversation interaction style (e.g. default vs plan).
+type AgentInteractionMode string
+
+const (
+	AgentInteractionModeDefault AgentInteractionMode = "default"
+	AgentInteractionModePlan    AgentInteractionMode = "plan"
+)
+
+func (m AgentInteractionMode) IsValid() bool {
+	switch m {
+	case AgentInteractionModeDefault, AgentInteractionModePlan:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentRunStatus represents the lifecycle state of a single turn execution.
+type AgentRunStatus string
+
+const (
+	AgentRunStatusQueued          AgentRunStatus = "queued"
+	AgentRunStatusRunning         AgentRunStatus = "running"
+	AgentRunStatusWaitingApproval AgentRunStatus = "waiting_approval"
+	AgentRunStatusCompleted       AgentRunStatus = "completed"
+	AgentRunStatusInterrupted     AgentRunStatus = "interrupted"
+	AgentRunStatusFailed          AgentRunStatus = "failed"
+)
+
+func (s AgentRunStatus) IsValid() bool {
+	switch s {
+	case AgentRunStatusQueued,
+		AgentRunStatusRunning,
+		AgentRunStatusWaitingApproval,
+		AgentRunStatusCompleted,
+		AgentRunStatusInterrupted,
+		AgentRunStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s AgentRunStatus) IsActive() bool {
+	switch s {
+	case AgentRunStatusQueued, AgentRunStatusRunning, AgentRunStatusWaitingApproval:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s AgentRunStatus) IsTerminal() bool {
+	switch s {
+	case AgentRunStatusCompleted, AgentRunStatusInterrupted, AgentRunStatusFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentTurnItemKind categorizes an item emitted during a run.
+type AgentTurnItemKind string
+
+const (
+	AgentTurnItemKindText       AgentTurnItemKind = "text"
+	AgentTurnItemKindReasoning  AgentTurnItemKind = "reasoning"
+	AgentTurnItemKindToolCall   AgentTurnItemKind = "tool_call"
+	AgentTurnItemKindCommand    AgentTurnItemKind = "command"
+	AgentTurnItemKindFileChange AgentTurnItemKind = "file_change"
+	AgentTurnItemKindPlan       AgentTurnItemKind = "plan"
+	AgentTurnItemKindAnnotation AgentTurnItemKind = "annotation"
+	AgentTurnItemKindError      AgentTurnItemKind = "error"
+)
+
+func (k AgentTurnItemKind) IsValid() bool {
+	switch k {
+	case AgentTurnItemKindText,
+		AgentTurnItemKindReasoning,
+		AgentTurnItemKindToolCall,
+		AgentTurnItemKindCommand,
+		AgentTurnItemKindFileChange,
+		AgentTurnItemKindPlan,
+		AgentTurnItemKindAnnotation,
+		AgentTurnItemKindError:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentTurnItemStatus tracks the state of a turn item.
+type AgentTurnItemStatus string
+
+const (
+	AgentTurnItemStatusPending   AgentTurnItemStatus = "pending"
+	AgentTurnItemStatusRunning   AgentTurnItemStatus = "running"
+	AgentTurnItemStatusCompleted AgentTurnItemStatus = "completed"
+	AgentTurnItemStatusFailed    AgentTurnItemStatus = "failed"
+	AgentTurnItemStatusRejected  AgentTurnItemStatus = "rejected"
+)
+
+// AgentRuntimeRequestKind categorizes interactive pauses waiting on user input.
+type AgentRuntimeRequestKind string
+
+const (
+	AgentRuntimeRequestKindApproval   AgentRuntimeRequestKind = "approval"
+	AgentRuntimeRequestKindUserInput  AgentRuntimeRequestKind = "user_input"
+	AgentRuntimeRequestKindPlanReview AgentRuntimeRequestKind = "plan_review"
+)
+
+func (k AgentRuntimeRequestKind) IsValid() bool {
+	switch k {
+	case AgentRuntimeRequestKindApproval, AgentRuntimeRequestKindUserInput, AgentRuntimeRequestKindPlanReview:
+		return true
+	default:
+		return false
+	}
+}
+
+// AgentRuntimeRequestStatus represents the resolution status of a runtime request.
+type AgentRuntimeRequestStatus string
+
+const (
+	AgentRuntimeRequestStatusPending  AgentRuntimeRequestStatus = "pending"
+	AgentRuntimeRequestStatusApproved AgentRuntimeRequestStatus = "approved"
+	AgentRuntimeRequestStatusRejected AgentRuntimeRequestStatus = "rejected"
+	AgentRuntimeRequestStatusAnswered AgentRuntimeRequestStatus = "answered"
+	AgentRuntimeRequestStatusExpired  AgentRuntimeRequestStatus = "expired"
+)
+
+func (s AgentRuntimeRequestStatus) IsValid() bool {
+	switch s {
+	case AgentRuntimeRequestStatusPending,
+		AgentRuntimeRequestStatusApproved,
+		AgentRuntimeRequestStatusRejected,
+		AgentRuntimeRequestStatusAnswered,
+		AgentRuntimeRequestStatusExpired:
+		return true
+	default:
+		return false
+	}
+}
+
+// ProviderCapabilities describes the runtime capabilities reported by a harness provider.
+type ProviderCapabilities struct {
+	SupportsSteer       bool                   `json:"supports_steer"`
+	SupportsInterrupt   bool                   `json:"supports_interrupt"`
+	SupportsPlanMode    bool                   `json:"supports_plan_mode"`
+	SupportsApprovals   bool                   `json:"supports_approvals"`
+	SupportsUserInput   bool                   `json:"supports_user_input"`
+	SupportsReasoning   bool                   `json:"supports_reasoning"`
+	SupportsResume      bool                   `json:"supports_resume"`
+	SupportsAttachments bool                   `json:"supports_attachments"`
+	RuntimeModes        []AgentRuntimeMode     `json:"runtime_modes,omitempty"`
+	InteractionModes    []AgentInteractionMode `json:"interaction_modes,omitempty"`
+}
+
+// AgentProviderModel describes a selectable model exposed by a harness provider.
+type AgentProviderModel struct {
+	ID                string `json:"id"`
+	DisplayName       string `json:"display_name"`
+	ContextWindow     int    `json:"context_window,omitempty"`
+	SupportsReasoning bool   `json:"supports_reasoning,omitempty"`
+	IsDefault         bool   `json:"is_default,omitempty"`
+}
+
+// AgentTokenUsage aggregates token consumption for a run or thread.
+type AgentTokenUsage struct {
+	InputTokens       int64 `json:"input_tokens"`
+	OutputTokens      int64 `json:"output_tokens"`
+	CachedInputTokens int64 `json:"cached_input_tokens,omitempty"`
+	ReasoningTokens   int64 `json:"reasoning_tokens,omitempty"`
+	TotalTokens       int64 `json:"total_tokens,omitempty"`
+}
+
+// AgentEnvironment represents a user's isolated runner sandbox.
+type AgentEnvironment struct {
+	Id                 string                 `json:"id"`
+	OwnerUserId        string                 `json:"owner_user_id"`
+	Name               string                 `json:"name"`
+	ProvisionerKind    AgentProvisionerKind   `json:"provisioner_kind"`
+	Status             AgentEnvironmentStatus `json:"status"`
+	K8sStatefulSetName string                 `json:"k8s_statefulset_name,omitempty"`
+	K8sSecretName      string                 `json:"k8s_secret_name,omitempty"`
+	K8sPVCName         string                 `json:"k8s_pvc_name,omitempty"`
+	AuthTokenHash      string                 `json:"-"`
+	WorkspaceRoot      string                 `json:"workspace_root"`
+	IdleSuspendMinutes int                    `json:"idle_suspend_minutes"`
+	LastActivityAt     int64                  `json:"last_activity_at"`
+	LastHeartbeatAt    int64                  `json:"last_heartbeat_at"`
+	ConnectedNodeId    string                 `json:"connected_node_id,omitempty"`
+	Metadata           json.RawMessage        `json:"metadata"`
+	CreateAt           int64                  `json:"create_at"`
+	UpdateAt           int64                  `json:"update_at"`
+	DeleteAt           int64                  `json:"delete_at"`
+}
+
+func (e *AgentEnvironment) PreSave() {
+	if e.Id == "" {
+		e.Id = NewId()
+	}
+	if e.ProvisionerKind == "" {
+		e.ProvisionerKind = AgentProvisionerK8s
+	}
+	if e.Status == "" {
+		e.Status = AgentEnvStatusProvisioning
+	}
+	if e.IdleSuspendMinutes == 0 {
+		e.IdleSuspendMinutes = AgentEnvDefaultIdleSuspendMinutes
+	}
+	if len(e.Metadata) == 0 {
+		e.Metadata = json.RawMessage(`{}`)
+	}
+	now := GetMillis()
+	if e.CreateAt == 0 {
+		e.CreateAt = now
+	}
+	e.UpdateAt = e.CreateAt
+	e.DeleteAt = 0
+}
+
+func (e *AgentEnvironment) PreUpdate() {
+	e.UpdateAt = GetMillis()
+	if len(e.Metadata) == 0 {
+		e.Metadata = json.RawMessage(`{}`)
+	}
+}
+
+func (e *AgentEnvironment) IsValid() *AppError {
+	if !IsValidId(e.Id) {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(e.OwnerUserId) {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.owner_user_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(e.Name) > AgentEnvNameMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.name.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !e.ProvisionerKind.IsValid() {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.provisioner_kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !e.Status.IsValid() {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.status.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(e.WorkspaceRoot) > AgentEnvWorkspaceRootMaxRunes {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.workspace_root.app_error", nil, "", http.StatusBadRequest)
+	}
+	if e.IdleSuspendMinutes < 0 {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.idle_suspend_minutes.app_error", nil, "", http.StatusBadRequest)
+	}
+	if e.CreateAt == 0 {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	if e.UpdateAt == 0 {
+		return NewAppError("AgentEnvironment.IsValid", "model.agent_environment.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (e *AgentEnvironment) Clone() *AgentEnvironment {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	if e.Metadata != nil {
+		cp.Metadata = append(json.RawMessage(nil), e.Metadata...)
+	}
+	return &cp
+}
+
+// AgentProviderInstance describes a probed harness instance available in an environment.
+type AgentProviderInstance struct {
+	Id            string                  `json:"id"`
+	EnvironmentId string                  `json:"environment_id"`
+	DriverKind    AgentDriverKind         `json:"driver_kind"`
+	InstanceKey   string                  `json:"instance_key"`
+	DisplayName   string                  `json:"display_name"`
+	Enabled       bool                    `json:"enabled"`
+	Status        string                  `json:"status"`
+	Version       string                  `json:"version,omitempty"`
+	AuthStatus    AgentProviderAuthStatus `json:"auth_status"`
+	Capabilities  ProviderCapabilities    `json:"capabilities"`
+	Models        []AgentProviderModel    `json:"models"`
+	UpdateAt      int64                   `json:"update_at"`
+}
+
+func (p *AgentProviderInstance) PreSave() {
+	if p.Id == "" {
+		p.Id = NewId()
+	}
+	if p.AuthStatus == "" {
+		p.AuthStatus = AgentAuthStatusUnknown
+	}
+	if p.Models == nil {
+		p.Models = []AgentProviderModel{}
+	}
+	p.UpdateAt = GetMillis()
+}
+
+func (p *AgentProviderInstance) IsValid() *AppError {
+	if !IsValidId(p.Id) {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(p.EnvironmentId) {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.environment_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !p.DriverKind.IsValid() {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.driver_kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if p.InstanceKey == "" || utf8.RuneCountInString(p.InstanceKey) > AgentProviderKeyMaxRunes {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.instance_key.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(p.DisplayName) > AgentProviderDisplayNameMaxRunes {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.display_name.app_error", nil, "", http.StatusBadRequest)
+	}
+	if p.UpdateAt == 0 {
+		return NewAppError("AgentProviderInstance.IsValid", "model.agent_provider_instance.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (p *AgentProviderInstance) Clone() *AgentProviderInstance {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	if p.Capabilities.RuntimeModes != nil {
+		cp.Capabilities.RuntimeModes = append([]AgentRuntimeMode(nil), p.Capabilities.RuntimeModes...)
+	}
+	if p.Capabilities.InteractionModes != nil {
+		cp.Capabilities.InteractionModes = append([]AgentInteractionMode(nil), p.Capabilities.InteractionModes...)
+	}
+	if p.Models != nil {
+		cp.Models = append([]AgentProviderModel(nil), p.Models...)
+	}
+	return &cp
+}
+
+// AgentThread represents a thread-oriented agent conversation anchored to a DM root post.
+type AgentThread struct {
+	Id                 string               `json:"id"`
+	OwnerUserId        string               `json:"owner_user_id"`
+	EnvironmentId      string               `json:"environment_id"`
+	ChannelId          string               `json:"channel_id"`
+	RootPostId         string               `json:"root_post_id"`
+	BotUserId          string               `json:"bot_user_id"`
+	Title              string               `json:"title"`
+	TitleSource        AgentTitleSource     `json:"title_source"`
+	DriverKind         AgentDriverKind      `json:"driver_kind"`
+	ProviderInstanceId string               `json:"provider_instance_id,omitempty"`
+	NativeThreadId     string               `json:"native_thread_id,omitempty"`
+	Model              string               `json:"model,omitempty"`
+	RuntimeMode        AgentRuntimeMode     `json:"runtime_mode"`
+	InteractionMode    AgentInteractionMode `json:"interaction_mode"`
+	Cwd                string               `json:"cwd,omitempty"`
+	TokenUsage         AgentTokenUsage      `json:"token_usage"`
+	ArchivedAt         int64                `json:"archived_at"`
+	CreateAt           int64                `json:"create_at"`
+	UpdateAt           int64                `json:"update_at"`
+	DeleteAt           int64                `json:"delete_at"`
+}
+
+// AgentThreadListOptions filters and paginates owner thread listings.
+type AgentThreadListOptions struct {
+	Archived *bool
+	Page     int
+	PerPage  int
+}
+
+func (t *AgentThread) PreSave() {
+	if t.Id == "" {
+		t.Id = NewId()
+	}
+	if t.TitleSource == "" {
+		t.TitleSource = AgentTitleSourceFallback
+	}
+	if t.RuntimeMode == "" {
+		t.RuntimeMode = AgentRuntimeModeApprovalRequired
+	}
+	if t.InteractionMode == "" {
+		t.InteractionMode = AgentInteractionModeDefault
+	}
+	now := GetMillis()
+	if t.CreateAt == 0 {
+		t.CreateAt = now
+	}
+	t.UpdateAt = t.CreateAt
+	t.DeleteAt = 0
+}
+
+func (t *AgentThread) PreUpdate() {
+	t.UpdateAt = GetMillis()
+}
+
+func (t *AgentThread) IsValid() *AppError {
+	if !IsValidId(t.Id) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(t.OwnerUserId) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.owner_user_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(t.EnvironmentId) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.environment_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(t.ChannelId) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.channel_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(t.RootPostId) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.root_post_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(t.BotUserId) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.bot_user_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(t.Title) > AgentThreadTitleMaxRunes {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.title.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !t.TitleSource.IsValid() {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.title_source.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !t.DriverKind.IsValid() {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.driver_kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !t.RuntimeMode.IsValid() {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.runtime_mode.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !t.InteractionMode.IsValid() {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.interaction_mode.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(t.Cwd) > AgentThreadCwdMaxRunes {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.cwd.app_error", nil, "", http.StatusBadRequest)
+	}
+	if t.CreateAt == 0 {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	if t.UpdateAt == 0 {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (t *AgentThread) Clone() *AgentThread {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	return &cp
+}
+
+// AgentRun represents a single turn execution within an AgentThread.
+type AgentRun struct {
+	Id             string          `json:"id"`
+	AgentThreadId  string          `json:"agent_thread_id"`
+	TriggerPostId  string          `json:"trigger_post_id,omitempty"`
+	ResponsePostId string          `json:"response_post_id,omitempty"`
+	NativeTurnId   string          `json:"native_turn_id,omitempty"`
+	DriverKind     AgentDriverKind `json:"driver_kind"`
+	Model          string          `json:"model,omitempty"`
+	Status         AgentRunStatus  `json:"status"`
+	ErrorCode      string          `json:"error_code,omitempty"`
+	ErrorMessage   string          `json:"error_message,omitempty"`
+	Usage          AgentTokenUsage `json:"usage"`
+	StartedAt      int64           `json:"started_at"`
+	CompletedAt    int64           `json:"completed_at"`
+	CreateAt       int64           `json:"create_at"`
+}
+
+func (r *AgentRun) PreSave() {
+	if r.Id == "" {
+		r.Id = NewId()
+	}
+	if r.Status == "" {
+		r.Status = AgentRunStatusQueued
+	}
+	if r.CreateAt == 0 {
+		r.CreateAt = GetMillis()
+	}
+}
+
+func (r *AgentRun) IsValid() *AppError {
+	if !IsValidId(r.Id) {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(r.AgentThreadId) {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.agent_thread_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !r.DriverKind.IsValid() {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.driver_kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !r.Status.IsValid() {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.status.app_error", nil, "", http.StatusBadRequest)
+	}
+	if r.CreateAt == 0 {
+		return NewAppError("AgentRun.IsValid", "model.agent_run.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (r *AgentRun) Clone() *AgentRun {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	return &cp
+}
+
+// AgentTurnItem represents one structured item produced during an AgentRun.
+type AgentTurnItem struct {
+	Id           string              `json:"id"`
+	RunId        string              `json:"run_id"`
+	Ordinal      int                 `json:"ordinal"`
+	NativeItemId string              `json:"native_item_id,omitempty"`
+	Kind         AgentTurnItemKind   `json:"kind"`
+	Status       AgentTurnItemStatus `json:"status,omitempty"`
+	Title        string              `json:"title,omitempty"`
+	Payload      json.RawMessage     `json:"payload"`
+	CreateAt     int64               `json:"create_at"`
+	UpdateAt     int64               `json:"update_at"`
+}
+
+func (i *AgentTurnItem) PreSave() {
+	if i.Id == "" {
+		i.Id = NewId()
+	}
+	if len(i.Payload) == 0 {
+		i.Payload = json.RawMessage(`{}`)
+	}
+	now := GetMillis()
+	if i.CreateAt == 0 {
+		i.CreateAt = now
+	}
+	i.UpdateAt = now
+}
+
+func (i *AgentTurnItem) PreUpdate() {
+	i.UpdateAt = GetMillis()
+	if len(i.Payload) == 0 {
+		i.Payload = json.RawMessage(`{}`)
+	}
+}
+
+func (i *AgentTurnItem) IsValid() *AppError {
+	if !IsValidId(i.Id) {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(i.RunId) {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.run_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !i.Kind.IsValid() {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(i.Title) > AgentTurnItemTitleMaxRunes {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.title.app_error", nil, "", http.StatusBadRequest)
+	}
+	if i.CreateAt == 0 {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	if i.UpdateAt == 0 {
+		return NewAppError("AgentTurnItem.IsValid", "model.agent_turn_item.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (i *AgentTurnItem) Clone() *AgentTurnItem {
+	if i == nil {
+		return nil
+	}
+	cp := *i
+	if i.Payload != nil {
+		cp.Payload = append(json.RawMessage(nil), i.Payload...)
+	}
+	return &cp
+}
+
+// AgentRuntimeRequest represents an interactive approval or user-input prompt within an active run.
+type AgentRuntimeRequest struct {
+	Id              string                    `json:"id"`
+	RunId           string                    `json:"run_id"`
+	AgentThreadId   string                    `json:"agent_thread_id"`
+	NativeRequestId string                    `json:"native_request_id,omitempty"`
+	Kind            AgentRuntimeRequestKind   `json:"kind"`
+	Status          AgentRuntimeRequestStatus `json:"status"`
+	Payload         json.RawMessage           `json:"payload"`
+	Response        json.RawMessage           `json:"response"`
+	CreateAt        int64                     `json:"create_at"`
+	ResolvedAt      int64                     `json:"resolved_at"`
+}
+
+func (r *AgentRuntimeRequest) PreSave() {
+	if r.Id == "" {
+		r.Id = NewId()
+	}
+	if r.Status == "" {
+		r.Status = AgentRuntimeRequestStatusPending
+	}
+	if len(r.Payload) == 0 {
+		r.Payload = json.RawMessage(`{}`)
+	}
+	if len(r.Response) == 0 {
+		r.Response = json.RawMessage(`{}`)
+	}
+	if r.CreateAt == 0 {
+		r.CreateAt = GetMillis()
+	}
+}
+
+func (r *AgentRuntimeRequest) IsValid() *AppError {
+	if !IsValidId(r.Id) {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(r.RunId) {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.run_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(r.AgentThreadId) {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.agent_thread_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !r.Kind.IsValid() {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.kind.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !r.Status.IsValid() {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.status.app_error", nil, "", http.StatusBadRequest)
+	}
+	if r.CreateAt == 0 {
+		return NewAppError("AgentRuntimeRequest.IsValid", "model.agent_runtime_request.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (r *AgentRuntimeRequest) Clone() *AgentRuntimeRequest {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.Payload != nil {
+		cp.Payload = append(json.RawMessage(nil), r.Payload...)
+	}
+	if r.Response != nil {
+		cp.Response = append(json.RawMessage(nil), r.Response...)
+	}
+	return &cp
+}
