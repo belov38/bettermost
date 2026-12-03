@@ -4,6 +4,8 @@
 import classNames from 'classnames';
 import React from 'react';
 
+import BrandMark from 'components/widgets/icons/brand_mark';
+
 import './header_icon_button.scss';
 
 type HeaderIconButtonProps = React.HTMLAttributes<HTMLButtonElement> & {
@@ -28,7 +30,7 @@ const HeaderIconButton = React.forwardRef<HTMLButtonElement, HeaderIconButtonPro
             })}
             {...otherProps}
         >
-            <i className={`icon-${icon}`}/>
+            {icon === 'mattermost' ? <BrandMark/> : <i className={`icon-${icon}`}/>}
         </button>
     );
 });

@@ -209,7 +209,8 @@ var config = {
             short_name: 'Mattermost',
             start_url: '..',
             description: 'Mattermost is an open source, self-hosted Slack-alternative',
-            background_color: '#ffffff',
+            background_color: '#f8f6fc',
+            theme_color: '#15112e',
             inject: true,
             ios: true,
             fingerprints: false,
@@ -219,6 +220,23 @@ var config = {
                 src: path.resolve('src/images/favicon/android-chrome-192x192.png'),
                 type: 'image/png',
                 sizes: '192x192',
+                purpose: 'any',
+            }, {
+                src: path.resolve('src/images/favicon/android-chrome-512x512.png'),
+                type: 'image/png',
+                sizes: '512x512',
+                purpose: 'any',
+            }, {
+                src: path.resolve('src/images/favicon/android-chrome-maskable-512x512.png'),
+                type: 'image/png',
+                sizes: '512x512',
+                purpose: 'maskable',
+                destination: 'maskable',
+            }, {
+                src: path.resolve('src/images/favicon/apple-touch-icon-180x180.png'),
+                type: 'image/png',
+                sizes: '180x180',
+                ios: true,
             }, {
                 src: path.resolve('src/images/favicon/apple-touch-icon-120x120.png'),
                 type: 'image/png',

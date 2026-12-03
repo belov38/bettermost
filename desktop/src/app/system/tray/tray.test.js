@@ -111,7 +111,7 @@ describe('main/tray', () => {
         const darwinResultAllThemes = {
             normal: 'osx/menuIcons/MenuIcon16Template.png',
             unread: 'osx/menuIcons/MenuIconUnread16Template.png',
-            mention: 'osx/menuIcons/MenuIconUnread16Template.png',
+            mention: 'osx/menuIcons/MenuIconMention16Template.png',
         };
         const originalPlatform = process.platform;
         Object.defineProperty(process, 'platform', {

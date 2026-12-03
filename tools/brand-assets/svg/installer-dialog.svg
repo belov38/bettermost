@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 493 312">
+  <rect width="493" height="312" fill="#FFFFFF"/>
+  <rect width="164" height="312" fill="#1E1B4B"/>
+  <path d="M150 0 42 312m83-312L17 312M100 0 0 289" stroke="#453674"/>
+  <g transform="translate(30 83) scale(1.04)">{{mark}}</g>
+  <g transform="translate(22 186) scale(.52)">{{wordmark-light}}</g>
+</svg>
