@@ -1879,10 +1879,10 @@ func TestNetworkProbesOutgoingConnectionSettings(t *testing.T) {
 
 	for name := range configure {
 		t.Run(name, func(t *testing.T) {
-			t.Run("sends the Mattermost User-Agent", func(t *testing.T) {
+			t.Run("sends the Bettermost User-Agent", func(t *testing.T) {
 				agents, err := runProbe(t, name, "127.0.0.1")
 				require.NoError(t, err)
-				assert.Equal(t, []string{"Mattermost-Bot/1.1"}, agents)
+				assert.Equal(t, []string{"Bettermost-Bot/1.1"}, agents)
 			})
 
 			t.Run("internal address not in AllowedUntrustedInternalConnections", func(t *testing.T) {

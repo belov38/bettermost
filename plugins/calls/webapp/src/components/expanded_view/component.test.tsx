@@ -126,7 +126,7 @@ describe('ExpandedView mute button', () => {
         ['a ready unmuted mic', 'ready', true, 'Mute', '', true, false],
         ['a starting mic', 'starting', false, 'Unmute', 'Or hold space bar', false, true],
         ['a missing mic', 'missing', false, 'No audio input devices', 'Try plugging in an audio input device.', false, true],
-        ['a blocked mic', 'blocked', false, 'No audio input permissions', 'Allow microphone access to Mattermost.', true, true],
+        ['a blocked mic', 'blocked', false, 'No audio input permissions', 'Allow microphone access to Bettermost.', true, true],
     ] as const)('%s sets the tooltip, toggle and availability', (_, micStatus, unmuted, tooltipText, tooltipSubtext, canToggle, unavailable) => {
         const props = muteButton(micStatus, unmuted);
 

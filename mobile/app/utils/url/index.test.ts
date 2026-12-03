@@ -531,7 +531,7 @@ describe('hasUrlScheme and isValidAutoLink', () => {
         expect(isValidAutoLink('HTTP://EXAMPLE.COM')).toBe(true);
         expect(isValidAutoLink('mailto:user@example.com')).toBe(true);
         expect(isValidAutoLink('tel:+15551234567')).toBe(true);
-        expect(isValidAutoLink('mattermost://server/team')).toBe(true);
+        expect(isValidAutoLink('bettermost://server/team')).toBe(true);
         expect(isValidAutoLink('www.example.com')).toBe(true);
     });
 

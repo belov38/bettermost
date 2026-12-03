@@ -20,7 +20,7 @@ jest.mock('src/log', () => ({
     logErr: jest.fn(),
 }));
 
-const LOAD_ERROR_MESSAGE = 'Couldn\'t load your microphones and speakers. Make sure a microphone is connected and that Mattermost is allowed to use it.';
+const LOAD_ERROR_MESSAGE = 'Couldn\'t load your microphones and speakers. Make sure a microphone is connected and that Bettermost is allowed to use it.';
 
 const makeDevice = (kind: MediaDeviceKind, deviceId: string, label: string) => ({deviceId, label, kind, groupId: ''}) as MediaDeviceInfo;
 
@@ -87,7 +87,7 @@ describe('AudioDevicesSettingsSection', () => {
         const edit = screen.getByRole('button', {name: 'Audio devices Edit'});
         expect(edit).toHaveClass('section-min__edit');
         expect(edit.parentElement).toHaveClass('section-min__header');
-        expect(screen.getByText('Set up audio devices to be used for Mattermost calls.')).toBeInTheDocument();
+        expect(screen.getByText('Set up audio devices to be used for Bettermost calls.')).toBeInTheDocument();
     });
 
     test('labels both selects in the label column', async () => {
@@ -102,7 +102,7 @@ describe('AudioDevicesSettingsSection', () => {
         }
         expect(screen.getByRole('heading', {name: 'Audio devices'})).toBeInTheDocument();
         expect(screen.queryByText(/Saved on this device only/)).not.toBeInTheDocument();
-        expect(screen.queryByText('Set up audio devices to be used for Mattermost calls.')).not.toBeInTheDocument();
+        expect(screen.queryByText('Set up audio devices to be used for Bettermost calls.')).not.toBeInTheDocument();
     });
 
     test.each(['Save', 'Cancel'])('returns focus to Edit after %s', async (action) => {

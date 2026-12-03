@@ -89,7 +89,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
                   "fontSize": 12,
                 },
                 {
-                  "color": "#3f4350",
+                  "color": "#242039",
                   "fontFamily": "OpenSans",
                   "fontSize": 16,
                   "fontWeight": "400",
@@ -109,7 +109,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans",
                 "fontSize": 16,
                 "fontWeight": "400",
@@ -217,7 +217,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
                   "fontSize": 12,
                 },
                 {
-                  "color": "#3f4350",
+                  "color": "#242039",
                   "fontFamily": "OpenSans",
                   "fontSize": 16,
                   "fontWeight": "400",
@@ -237,7 +237,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans",
                 "fontSize": 16,
                 "fontWeight": "400",
@@ -345,7 +345,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
                   "fontSize": 12,
                 },
                 {
-                  "color": "#3f4350",
+                  "color": "#242039",
                   "fontFamily": "OpenSans",
                   "fontSize": 16,
                   "fontWeight": "400",
@@ -365,7 +365,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans",
                 "fontSize": 16,
                 "fontWeight": "400",
@@ -473,7 +473,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
                   "fontSize": 12,
                 },
                 {
-                  "color": "#3f4350",
+                  "color": "#242039",
                   "fontFamily": "OpenSans",
                   "fontSize": 16,
                   "fontWeight": "400",
@@ -493,7 +493,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans",
                 "fontSize": 16,
                 "fontWeight": "400",
@@ -601,7 +601,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
                   "fontSize": 12,
                 },
                 {
-                  "color": "#3f4350",
+                  "color": "#242039",
                   "fontFamily": "OpenSans",
                   "fontSize": 16,
                   "fontWeight": "400",
@@ -621,7 +621,7 @@ exports[`components/integration_selector/channel_list_row should match snapshot 
           <Text
             style={
               {
-                "color": "#3f4350",
+                "color": "#242039",
                 "fontFamily": "OpenSans",
                 "fontSize": 16,
                 "fontWeight": "400",

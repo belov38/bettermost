@@ -1257,7 +1257,7 @@ describe('camera video and device controls', () => {
     });
 
     test.each([
-        [CameraError.PermissionDenied, 'Allow camera access to Mattermost to turn on your camera.'],
+        [CameraError.PermissionDenied, 'Allow camera access to Bettermost to turn on your camera.'],
         [CameraError.NotFound, 'No camera found. Try plugging in a camera.'],
         [CameraError.DeviceInUse, 'Your camera is being used by another app.'],
         [CameraError.Disconnected, 'Your camera was disconnected.'],
@@ -1361,7 +1361,7 @@ describe('camera video and device controls', () => {
         });
 
         test.each([
-            ['a denied permission', () => client.emit(CALL_EVENT.ERROR, AudioInputPermissionsErr), 'Allow microphone access to Mattermost.'],
+            ['a denied permission', () => client.emit(CALL_EVENT.ERROR, AudioInputPermissionsErr), 'Allow microphone access to Bettermost.'],
             ['no inputs', () => client.setAudioDevices({inputs: [], outputs: []}), 'Unable to find a valid audio input device. Try plugging in an audio input device.'],
         ])('%s still shows its banner', (_, trigger, banner) => {
             renderWidget();

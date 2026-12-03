@@ -96,9 +96,9 @@ export const CallAlertConfigs: { [key: string]: CallAlertConfig } = {
     cameraPermissionDenied: {
         type: CallAlertType.Error,
         icon: 'video-outline',
-        bannerText: defineMessage({defaultMessage: 'Allow camera access to Mattermost to turn on your camera.'}),
+        bannerText: defineMessage({defaultMessage: 'Allow camera access to Bettermost to turn on your camera.'}),
         tooltipText: defineMessage({defaultMessage: 'No camera permissions'}),
-        tooltipSubtext: defineMessage({defaultMessage: 'Allow camera access to Mattermost.'}),
+        tooltipSubtext: defineMessage({defaultMessage: 'Allow camera access to Bettermost.'}),
         dismissable: true,
     },
     cameraNotFound: {

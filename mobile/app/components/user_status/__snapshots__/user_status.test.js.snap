@@ -11,7 +11,7 @@ exports[`UserStatus should match snapshot, away status 1`] = `
         "fontSize": 12,
       },
       {
-        "color": "#ffbc1f",
+        "color": "#805009",
         "fontSize": 32,
       },
       {
@@ -39,7 +39,7 @@ exports[`UserStatus should match snapshot, dnd status 1`] = `
         "fontSize": 12,
       },
       {
-        "color": "#d24b4e",
+        "color": "#ac3457",
         "fontSize": 32,
       },
       {
@@ -67,7 +67,7 @@ exports[`UserStatus should match snapshot, online status 1`] = `
         "fontSize": 12,
       },
       {
-        "color": "#3db887",
+        "color": "#006658",
         "fontSize": 32,
       },
       {

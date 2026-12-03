@@ -49,9 +49,9 @@ jest.mock('react-select', () => {
 });
 
 const MESSAGES_ID = 'videoInputMessages';
-const LOAD_ERROR_MESSAGE = 'Unable to load video devices. Make sure a camera is connected and that Mattermost is allowed to use it.';
+const LOAD_ERROR_MESSAGE = 'Unable to load video devices. Make sure a camera is connected and that Bettermost is allowed to use it.';
 const MIRRORED_CLASS = 'VideoDevicesSettings__video--mirrored';
-const DESCRIPTION = 'Set up video devices to be used for Mattermost calls.';
+const DESCRIPTION = 'Set up video devices to be used for Bettermost calls.';
 const SESSION_ID = 'session-id';
 
 const makeCamera = (deviceId: string, label: string) => ({deviceId, label, kind: 'videoinput', groupId: ''}) as MediaDeviceInfo;

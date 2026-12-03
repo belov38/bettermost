@@ -64,7 +64,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
           [
             [
               {
-                "color": "rgba(255,255,255,0.4)",
+                "color": "rgba(227,220,248,0.4)",
               },
               undefined,
               undefined,
@@ -107,7 +107,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
               "lineHeight": 24,
             },
             {
-              "color": "rgba(255,255,255,0.72)",
+              "color": "rgba(227,220,248,0.72)",
             },
             false,
             null,
@@ -200,7 +200,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
           [
             [
               {
-                "color": "rgba(255,255,255,0.4)",
+                "color": "rgba(227,220,248,0.4)",
               },
               undefined,
               undefined,
@@ -243,7 +243,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
               "lineHeight": 24,
             },
             {
-              "color": "rgba(255,255,255,0.72)",
+              "color": "rgba(227,220,248,0.72)",
             },
             false,
             null,
@@ -286,7 +286,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
                 "lineHeight": 24,
               },
               {
-                "color": "rgba(255,255,255,0.72)",
+                "color": "rgba(227,220,248,0.72)",
               },
               false,
               null,
@@ -377,7 +377,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
           [
             [
               {
-                "color": "rgba(255,255,255,0.4)",
+                "color": "rgba(227,220,248,0.4)",
               },
               undefined,
               undefined,
@@ -420,7 +420,7 @@ exports[`components/channel_list/categories/body/channel_item should match snaps
               "lineHeight": 24,
             },
             {
-              "color": "rgba(255,255,255,0.72)",
+              "color": "rgba(227,220,248,0.72)",
             },
             false,
             null,

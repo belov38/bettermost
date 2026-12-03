@@ -471,7 +471,7 @@ func TestMobileLoginWithOAuth(t *testing.T) {
 
 	t.Run("Should redirect to the SSO login page when valid URL Scheme is passed as redirect_to parameter", func(t *testing.T) {
 		responseWriter := httptest.NewRecorder()
-		request, err := http.NewRequest(http.MethodGet, th.App.GetSiteURL()+"/oauth/gitlab/mobile_login?redirect_to="+url.QueryEscape("mmauth://"), nil)
+		request, err := http.NewRequest(http.MethodGet, th.App.GetSiteURL()+"/oauth/gitlab/mobile_login?redirect_to="+url.QueryEscape("bmauth://"), nil)
 		require.NoError(t, err)
 		mobileLoginWithOAuth(c, responseWriter, request)
 		assert.Equal(t, responseWriter.Code, 302)
