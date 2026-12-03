@@ -122,13 +122,20 @@ func TestFillImageTransparency(t *testing.T) {
 
 			expectedBytes, err := os.ReadFile(imgDir + "/" + tc.outputName)
 			require.NoError(t, err)
+			expectedImg, _, err := d.Decode(bytes.NewReader(expectedBytes))
+			require.NoError(t, err)
 
 			FillImageTransparency(inputImg, tc.fillColor)
 
+			// The encoder must still produce a valid PNG, but compare pixels
+			// rather than bytes: image/png output is not stable across Go versions.
 			var b bytes.Buffer
 			err = e.EncodePNG(&b, inputImg)
 			require.NoError(t, err)
-			require.Equal(t, expectedBytes, b.Bytes())
+			gotImg, format, err := d.Decode(&b)
+			require.NoError(t, err)
+			require.Equal(t, "png", format)
+			requireSameImage(t, expectedImg, gotImg)
 		})
 	}
 

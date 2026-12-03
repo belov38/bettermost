@@ -36,14 +36,14 @@ Each component keeps its original `LICENSE.txt` and `NOTICE.txt`.
 
   | Component | Go | Node | Other |
   |---|---|---|---|
-  | `server/` | 1.26.10 | — | `TZ=UTC` |
+  | `server/` | 1.27.4 | — | `TZ=UTC` |
   | `webapp/` (root `mise.toml`) | — | 24.11.1 | — |
   | `mobile/` | — | 24.15.0 | Ruby 3.2.11 (CocoaPods) |
   | `desktop/` | — | 24.16.0 | — |
-  | `plugins/calls/` | 1.27.3 | 24.18.1 | `TZ=UTC` |
-  | `push-proxy/` | 1.26.3 | — | — |
+  | `plugins/calls/` | 1.27.4 | 24.18.1 | `TZ=UTC` |
+  | `push-proxy/` | 1.27.4 | — | — |
 
-  Versions differ on purpose: each one is the version its upstream CI uses, so tests and golden files match.
+  Go is the same everywhere. Node versions differ on purpose: each is the version its upstream CI uses (Electron and React Native constrain desktop and mobile, and ICU data in Node affects mobile date snapshots).
 - Docker, for server tests (Postgres, MinIO, Redis, ...).
 - Xcode, for iOS builds only. Android builds need a JDK and the Android SDK.
 
