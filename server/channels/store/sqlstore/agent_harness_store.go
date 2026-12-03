@@ -1141,6 +1141,27 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 		return nil, errors.Wrap(err, "failed to marshal run usage")
 	}
 
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return nil, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Coordinate with DeleteThread by taking a row share lock on the live parent thread.
+	lockThreadQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"id": run.AgentThreadId, "deleteat": 0}).
+		Suffix("FOR SHARE")
+	var lockedThreadID string
+	if err = tx.GetBuilder(&lockedThreadID, lockThreadQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = store.NewErrNotFound("AgentThread", run.AgentThreadId)
+			return nil, err
+		}
+		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRun", run.AgentThreadId)
+	}
+
 	query := s.getQueryBuilder().
 		Insert(agentRunsTable).
 		Columns(
@@ -1176,8 +1197,11 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 			run.CreateAt,
 		)
 
-	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+	if _, err = tx.ExecBuilder(query); err != nil {
 		return nil, errors.Wrap(err, "failed to save AgentRun")
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, errors.Wrap(err, "commit_transaction")
 	}
 	return run, nil
 }
@@ -1328,6 +1352,9 @@ func (s *SqlAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID stri
 }
 
 func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return 0, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
 	if completedAt <= 0 {
 		completedAt = model.GetMillis()
 	}
@@ -1432,10 +1459,37 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 		UpdateAt     int64  `db:"updateat"`
 	}
 	if err := s.GetMaster().Get(&returned, sqlStr, args...); err != nil {
-		if err == sql.ErrNoRows || IsUniqueConstraintError(err, []string{"agentturnitems_pkey"}) {
+		if item.NativeItemId != "" && IsUniqueConstraintError(err, []string{"agentturnitems_pkey"}) {
+			// Same-run item previously inserted with empty NativeItemId may now be acquiring its first NativeItemId.
+			updateSQL, updateArgs, buildErr := s.getQueryBuilder().
+				Update(agentTurnItemsTable).
+				Set("ordinal", item.Ordinal).
+				Set("nativeitemid", sq.Expr("COALESCE(NULLIF(nativeitemid, ''), ?)", item.NativeItemId)).
+				Set("kind", string(item.Kind)).
+				Set("status", string(item.Status)).
+				Set("title", item.Title).
+				Set("payload", jsonBytesOrDefault(item.Payload, "{}")).
+				Set("updateat", item.UpdateAt).
+				Where(sq.Eq{"id": item.Id, "runid": item.RunId}).
+				Suffix("RETURNING id, nativeitemid, createat, updateat").
+				ToSql()
+			if buildErr != nil {
+				return nil, errors.Wrap(buildErr, "failed to build UpsertTurnItem fallback update sql")
+			}
+			if updErr := s.GetMaster().Get(&returned, updateSQL, updateArgs...); updErr != nil {
+				if updErr == sql.ErrNoRows {
+					return nil, store.NewErrConflict("AgentTurnItem", errors.New("turn item id belongs to another run"), "id="+item.Id+" run_id="+item.RunId)
+				}
+				if IsUniqueConstraintError(updErr, []string{"idx_agentturnitems_run_native"}) {
+					return nil, store.NewErrConflict("AgentTurnItem", errors.New("native item id already bound to another turn item"), "run_id="+item.RunId+" native_item_id="+item.NativeItemId)
+				}
+				return nil, errors.Wrapf(updErr, "failed to update existing AgentTurnItem id=%s run_id=%s", item.Id, item.RunId)
+			}
+		} else if err == sql.ErrNoRows || IsUniqueConstraintError(err, []string{"agentturnitems_pkey"}) {
 			return nil, store.NewErrConflict("AgentTurnItem", errors.New("turn item id belongs to another run"), "id="+item.Id+" run_id="+item.RunId)
+		} else {
+			return nil, errors.Wrapf(err, "failed to upsert AgentTurnItem run_id=%s", item.RunId)
 		}
-		return nil, errors.Wrapf(err, "failed to upsert AgentTurnItem run_id=%s", item.RunId)
 	}
 	item.Id = returned.Id
 	item.NativeItemId = returned.NativeItemId
@@ -1501,6 +1555,27 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 		return nil, err
 	}
 
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return nil, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Coordinate with DeleteThread by taking a row share lock on the live parent thread.
+	lockThreadQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"id": req.AgentThreadId, "deleteat": 0}).
+		Suffix("FOR SHARE")
+	var lockedThreadID string
+	if err = tx.GetBuilder(&lockedThreadID, lockThreadQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = store.NewErrNotFound("AgentThread", req.AgentThreadId)
+			return nil, err
+		}
+		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRuntimeRequest", req.AgentThreadId)
+	}
+
 	query := s.getQueryBuilder().
 		Insert(agentRuntimeRequestsTable).
 		Columns(
@@ -1533,15 +1608,16 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 		query = query.Suffix(`ON CONFLICT (runid, nativerequestid) WHERE nativerequestid <> '' DO NOTHING`)
 	}
 
-	res, err := s.GetMaster().ExecBuilder(query)
+	res, err := tx.ExecBuilder(query)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to save AgentRuntimeRequest")
 	}
 
 	if req.NativeRequestId != "" {
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, errors.Wrap(err, "failed to read RowsAffected on SaveRuntimeRequest")
+		n, rowsErr := res.RowsAffected()
+		if rowsErr != nil {
+			err = errors.Wrap(rowsErr, "failed to read RowsAffected on SaveRuntimeRequest")
+			return nil, err
 		}
 		if n == 0 {
 			existingQuery := s.runtimeRequestSelectBuilder().Where(sq.Eq{
@@ -1549,13 +1625,19 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 				"nativerequestid": req.NativeRequestId,
 			})
 			var existingRow agentRuntimeRequestRow
-			if err := s.GetMaster().GetBuilder(&existingRow, existingQuery); err != nil {
+			if err = tx.GetBuilder(&existingRow, existingQuery); err != nil {
 				return nil, errors.Wrapf(err, "failed to load existing AgentRuntimeRequest run_id=%s native_request_id=%s", req.RunId, req.NativeRequestId)
+			}
+			if err = tx.Commit(); err != nil {
+				return nil, errors.Wrap(err, "commit_transaction")
 			}
 			return existingRow.toModel(), nil
 		}
 	}
 
+	if err = tx.Commit(); err != nil {
+		return nil, errors.Wrap(err, "commit_transaction")
+	}
 	return req, nil
 }
 

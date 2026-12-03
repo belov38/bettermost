@@ -6,6 +6,7 @@ package storetest
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -677,6 +678,21 @@ func testAgentHarnessRuns(t *testing.T, rctx request.CTX, ss store.Store) {
 	assert.Equal(t, model.AgentRunStatusCompleted, rOtherDone.Status)
 	assert.Equal(t, int64(150), rOtherDone.Usage.TotalTokens)
 	assert.Equal(t, doneAt, rOtherDone.CompletedAt)
+
+	// InterruptAllActiveRuns rejects oversized errorCode before writing to DB
+	var invErr *store.ErrInvalidInput
+	_, err = hs.InterruptAllActiveRuns(rctx, env1, strings.Repeat("e", model.AgentRunErrorCodeMaxRunes+1), "too long", model.GetMillis())
+	require.ErrorAs(t, err, &invErr)
+
+	// SaveRun on a deleted thread is rejected with ErrNotFound (coordinates with DeleteThread)
+	require.NoError(t, hs.DeleteThread(rctx, th1.Id, model.GetMillis()))
+	var nfErr *store.ErrNotFound
+	_, err = hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th1.Id,
+		DriverKind:    model.AgentDriverClaude,
+		Status:        model.AgentRunStatusQueued,
+	})
+	require.ErrorAs(t, err, &nfErr)
 }
 
 func testAgentHarnessTurnItems(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -725,6 +741,21 @@ func testAgentHarnessTurnItems(t *testing.T, rctx request.CTX, ss store.Store) {
 	i0Updated, err := hs.UpsertTurnItem(rctx, i0)
 	require.NoError(t, err)
 	assert.Equal(t, i0.Id, i0Updated.Id)
+
+	// Same-run item initially inserted without NativeItemId can acquire its first NativeItemId
+	i0WithNative, err := hs.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		Id:           i0.Id,
+		RunId:        runID,
+		Ordinal:      1,
+		NativeItemId: "reasoning_native_1",
+		Kind:         model.AgentTurnItemKindReasoning,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "Thinking done",
+		Payload:      json.RawMessage(`{"summary":"acquired native id"}`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, i0.Id, i0WithNative.Id)
+	assert.Equal(t, "reasoning_native_1", i0WithNative.NativeItemId)
 
 	items, err := hs.ListTurnItemsByRun(rctx, runID)
 	require.NoError(t, err)
@@ -899,4 +930,15 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	reqOtherAfter, err := hs.GetRuntimeRequest(rctx, reqOtherEnv.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRuntimeRequestStatusPending, reqOtherAfter.Status)
+
+	// SaveRuntimeRequest on a deleted thread is rejected with ErrNotFound (coordinates with DeleteThread)
+	require.NoError(t, hs.DeleteThread(rctx, th1.Id, model.GetMillis()))
+	_, err = hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           run1ID,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "toolu_after_delete",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Payload:         json.RawMessage(`{"tool":"bash"}`),
+	})
+	require.ErrorAs(t, err, &nfErr)
 }
