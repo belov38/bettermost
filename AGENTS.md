@@ -67,7 +67,9 @@ and explicitly skipped PRs in `UPSTREAM.yaml`.
 
 - Before auditing or porting an upstream PR, check `UPSTREAM.yaml` (and `git log --grep="Upstream:"`) to avoid duplicate work.
 - Whenever you sync a component, cherry-pick/adapt an upstream PR, or explicitly reject one, update `UPSTREAM.yaml` in the same commit/PR.
-- Include Git trailers in commits that port upstream changes:
+- **Preserve original commit authors** when porting upstream or community-fork commits: use `git am` (with `.patch`) or `git commit --author="Name <email>" --date="<author_date>"` for 1-to-1 ports (and `Author` or `Co-authored-by:` for adapted ports), and merge PRs via **Merge commit** (not Squash) so contributor attribution is preserved on GitHub.
+- Include Git trailers in commits that port upstream or fork changes:
   - `Upstream: <owner>/<repo>#<number>` (or `<owner>/<repo>@<sha>`)
   - `Upstream-Status: cherry-picked | adapted | synced`
 - Run `python3 tools/check-upstream.py` to see new commits after each watermark, status/HEAD changes on tracked open PRs, and recent security advisories.
+- Run `python3 tools/check-forks.py` (with `FORKS.yaml`) to scan recently active community/downstream forks for fixes and features not yet submitted upstream.
