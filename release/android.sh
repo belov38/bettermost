@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Android release APK (arm64-v8a + armeabi-v7a in one APK), signed with the release key
+# from ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASS_FILE / ANDROID_KEY_ALIAS.
+# Losing that keystore means existing installs can no longer be updated: back it up.
+# No Firebase config is shipped, so push notifications do not work in this build.
+. "$(dirname "$0")/lib.sh"
+need ANDROID_KEYSTORE ANDROID_KEYSTORE_PASS_FILE ANDROID_KEY_ALIAS
+ks=$ANDROID_KEYSTORE
+pass_file=$ANDROID_KEYSTORE_PASS_FILE
+[[ -f $ks && -f $pass_file ]] || { echo "missing $ks or $pass_file" >&2; exit 1; }
+cd "$ROOT"
+make setup-mobile setup-android
+cd mobile
+cd android
+log "android: assembleRelease"
+ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_STORE_FILE="$ks" \
+ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
+ORG_GRADLE_PROJECT_MATTERMOST_RELEASE_PASSWORD="$(cat "$pass_file")" \
+  $MISE ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a
+apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+apksigner=$(ls -d "${ANDROID_HOME:-/nonexistent}"/build-tools/*/apksigner 2>/dev/null | tail -1 || true)
+[[ -z $apksigner ]] && apksigner=$(ls -d "$HOME/Library/Android/sdk"/build-tools/*/apksigner | tail -1)
+$MISE "$apksigner" verify --print-certs "$apk" | grep -E 'Signer #1 certificate (DN|SHA-256)'
+cp "$apk" "$OUT/bettermost-android-$VERSION.apk"

@@ -219,3 +219,7 @@ server/docs/*.pdf
 server/docs/*.md
 server/data_dest/
 server/import/
+release/out/
+release/local.env
+# Release skills hold machine-specific signing details; keep them out of the repo.
+.claude/skills/release*/
