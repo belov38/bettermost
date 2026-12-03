@@ -52,7 +52,7 @@ const SendTestNotificationNotice = ({
         userId,
         isCloud,
         telemetryId,
-    }, 'https://mattermost.com/pl/troubleshoot-notifications');
+    }, 'https://github.com/belov38/bettermost#readme');
 
     const onGoToNotificationDocumentation = useCallback(() => {
         tryOpenURL(href);

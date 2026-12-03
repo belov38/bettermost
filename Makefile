@@ -125,8 +125,7 @@ setup-android:
 	cd mobile && yes | $(MISE) sh -c 'sdkmanager --sdk_root="$$ANDROID_HOME" --licenses' >/dev/null
 	cd mobile && $(MISE) sh -c 'sdkmanager --sdk_root="$$ANDROID_HOME" $(ANDROID_SDK_PACKAGES)' | grep -v '^\['
 	cd mobile/android/app && test -f google-services.json || \
-		sed 's/your\.app\.packagebeta/com.mattermost.rnbeta/; s/"your\.app\.package"/"com.mattermost.rn"/' \
-		google-services.json.example > google-services.json
+		cp google-services.json.example google-services.json
 
 build-android: setup-android
 	cd mobile/android && $(MISE) ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a

@@ -1,14 +1,14 @@
 {
-    "AuthUrlScheme": "mmauth://",
-    "AuthUrlSchemeDev": "mmauthbeta://",
+    "AuthUrlScheme": "bmauth://",
+    "AuthUrlSchemeDev": "bmauthbeta://",
     "DefaultServerUrl": "",
     "DefaultServerName": "",
     "TestServerUrl": "http://localhost:8065",
     "AutoSelectServerUrl": false,
 
-    "WebsiteURL": "https://mattermost.com",
-    "ServerNoticeURL": "https://github.com/mattermost/mattermost-server/blob/master/NOTICE.txt",
-    "MobileNoticeURL": "https://github.com/mattermost/mattermost-mobile/blob/master/NOTICE.txt",
+    "WebsiteURL": "https://bettermost.app",
+    "ServerNoticeURL": "https://github.com/belov38/bettermost/blob/main/NOTICE.txt",
+    "MobileNoticeURL": "https://github.com/belov38/bettermost/blob/main/mobile/NOTICE.txt",
 
     "RudderApiKey": "",
 

@@ -28,7 +28,7 @@ import androidx.core.app.Person;
 import androidx.core.app.RemoteInput;
 import androidx.core.graphics.drawable.IconCompat;
 
-import com.mattermost.rnbeta.*;
+import app.bettermost.mobile.*;
 import com.mattermost.rnutils.helpers.NotificationHelper;
 import com.nozbe.watermelondb.WMDatabase;
 import com.mattermost.turbolog.TurboLog;
@@ -238,18 +238,18 @@ public class CustomPushNotificationHelper {
     public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId) {
         if (signature == null) {
             // Backward compatibility with old push proxies
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", "No signature in the notification");
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signature in the notification");
             return true;
         }
 
         if (serverUrl == null) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", "No server_url for server_id");
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "No server_url for server_id");
             return false;
         }
 
         DatabaseHelper dbHelper = DatabaseHelper.Companion.getInstance();
         if (dbHelper == null) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", "Cannot access the database");
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot access the database");
             return false;
         }
 
@@ -257,18 +257,18 @@ public class CustomPushNotificationHelper {
         if (db == null) {
             boolean isZeroPersistence = isZeroPersistenceServer(dbHelper, serverUrl);
             if (!isZeroPersistence) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "Cannot access the server database");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot access the server database");
                 return false;
             }
 
             if (signature.equals("NO_SIGNATURE")) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "Cannot verify unsigned notification for zero-persistence server");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot verify unsigned notification for zero-persistence server");
                 return false;
             }
 
             String zeroPersistenceSigningKey = getZeroPersistenceSigningKey(dbHelper, serverUrl);
             if (zeroPersistenceSigningKey == null) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "No signing key stored for zero-persistence server");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signing key stored for zero-persistence server");
                 return false;
             }
             
@@ -278,12 +278,12 @@ public class CustomPushNotificationHelper {
         if (signature.equals("NO_SIGNATURE")) {
             String version = queryConfigServerVersion(db);
             if (version == null) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "No server version");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No server version");
                 return false;
             }
 
             if (!version.matches("[0-9]+(\\.[0-9]+)*")) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "Invalid server version");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Invalid server version");
                 return false;
             }
 
@@ -337,7 +337,7 @@ public class CustomPushNotificationHelper {
             }
 
             if (rejected) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "Server version should send signature");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Server version should send signature");
                 return false;
             }
 
@@ -347,7 +347,7 @@ public class CustomPushNotificationHelper {
 
         String signingKey = queryConfigSigningKey(db);
         if (signingKey == null) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", "No signing key");
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signing key");
             return false;
         }
 
@@ -362,17 +362,17 @@ public class CustomPushNotificationHelper {
 
             String storedDeviceToken = getDeviceToken(dbHelper);
             if (storedDeviceToken == null) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "No device token stored");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No device token stored");
                 return false;
             }
             String[] tokenParts = storedDeviceToken.split(":", 2);
             if (tokenParts.length != 2) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "Wrong stored device token format");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Wrong stored device token format");
                 return false;
             }
             String deviceToken = tokenParts[1].substring(0, tokenParts[1].length() -1 );
             if (deviceToken.isEmpty()) {
-                TurboLog.Companion.i("Mattermost Notifications Signature verification", "Empty stored device token");
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Empty stored device token");
                 return false;
             }
 
@@ -383,19 +383,19 @@ public class CustomPushNotificationHelper {
                     .build()
                     .parseSignedClaims(signature);
         } catch (MissingClaimException e) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", String.format("Missing claim: %s", e.getMessage()));
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Missing claim: %s", e.getMessage()));
             e.printStackTrace();
             return false;
         } catch (IncorrectClaimException e) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", String.format("Incorrect claim: %s", e.getMessage()));
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Incorrect claim: %s", e.getMessage()));
             e.printStackTrace();
             return false;
         } catch (JwtException e) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", String.format("Cannot verify JWT: %s", e.getMessage()));
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Cannot verify JWT: %s", e.getMessage()));
             e.printStackTrace();
             return false;
         } catch (Exception e) {
-            TurboLog.Companion.i("Mattermost Notifications Signature verification", String.format("Exception while parsing JWT: %s", e.getMessage()));
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Exception while parsing JWT: %s", e.getMessage()));
             e.printStackTrace();
             return false;
         }

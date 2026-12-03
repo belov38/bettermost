@@ -33,7 +33,7 @@ import Subtitle from './subtitle';
 import Title from './title';
 import TosPrivacyContainer from './tos_privacy';
 
-const MATTERMOST_BUNDLE_IDS = ['com.mattermost.rnbeta', 'com.mattermost.rn'];
+const BETTERMOST_BUNDLE_IDS = ['app.bettermost.mobile', 'app.bettermost.mobile.beta'];
 
 const TABLET_EXTRA_PADDING = 20;
 
@@ -326,9 +326,9 @@ const About = ({config, license}: AboutProps) => {
                         license={license}
                         onPress={handleAboutTeam}
                     />
-                    {!MATTERMOST_BUNDLE_IDS.includes(applicationId || '') &&
+                    {!BETTERMOST_BUNDLE_IDS.includes(applicationId || '') &&
                     <FormattedText
-                        defaultMessage='{site} is powered by Mattermost'
+                        defaultMessage='{site} is powered by Bettermost'
                         id={'settings.about.powered_by'}
                         style={styles.footerText}
                         testID='about.powered_by'
@@ -339,7 +339,7 @@ const About = ({config, license}: AboutProps) => {
                         style={styles.thinLine}
                     />
                     <FormattedText
-                        defaultMessage='Copyright 2015-{currentYear} Mattermost, Inc. All rights reserved'
+                        defaultMessage='Based on Mattermost. Copyright 2015-{currentYear} Mattermost, Inc. All rights reserved'
                         id={'settings.about.copyright'}
                         style={[styles.footerText, styles.copyrightText]}
                         testID='about.copyright'
@@ -355,7 +355,7 @@ const About = ({config, license}: AboutProps) => {
                     <View style={styles.noticeContainer}>
                         <FormattedText
                             id={'settings.notice_text'}
-                            defaultMessage='Mattermost is made possible by the open source software used in our {platform} and {mobile}.'
+                            defaultMessage='Bettermost is made possible by the open source software used in our {platform} and {mobile}.'
                             style={styles.footerText}
                             values={{
                                 platform: (

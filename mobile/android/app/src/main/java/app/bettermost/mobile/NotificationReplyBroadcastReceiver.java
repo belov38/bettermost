@@ -1,4 +1,4 @@
-package com.mattermost.rnbeta;
+package app.bettermost.mobile;
 
 import android.app.Notification;
 import android.app.NotificationManager;

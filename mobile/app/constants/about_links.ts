@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 export default {
-    TERMS_OF_SERVICE: 'https://about.mattermost.com/default-terms/',
-    PRIVACY_POLICY: 'https://about.mattermost.com/default-privacy-policy/',
-    FEEDBACK_FORUM: 'https://forum.mattermost.com',
+    TERMS_OF_SERVICE: 'https://bettermost.app/terms',
+    PRIVACY_POLICY: 'https://bettermost.app/privacy',
+    FEEDBACK_FORUM: 'https://github.com/belov38/bettermost/discussions',
 };
