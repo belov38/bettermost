@@ -59,3 +59,15 @@ Before you change any of it, read the ABAC rules in the enterprise repo,
 checked out next to this one: ../enterprise/abac/rules/. Each rule's
 header lists the paths it covers. Follow every rule that covers your
 change. No exceptions, however small the change.
+
+## Upstream Tracking (`UPSTREAM.yaml`)
+
+Bettermost tracks upstream Mattermost sync watermarks, cherry-picked/adapted PRs,
+and explicitly skipped PRs in `UPSTREAM.yaml`.
+
+- Before auditing or porting an upstream PR, check `UPSTREAM.yaml` (and `git log --grep="Upstream:"`) to avoid duplicate work.
+- Whenever you sync a component, cherry-pick/adapt an upstream PR, or explicitly reject one, update `UPSTREAM.yaml` in the same commit/PR.
+- Include Git trailers in commits that port upstream changes:
+  - `Upstream: <owner>/<repo>#<number>` (or `<owner>/<repo>@<sha>`)
+  - `Upstream-Status: cherry-picked | adapted | synced`
+- Run `python3 tools/check-upstream.py` to see new commits after each watermark, status/HEAD changes on tracked open PRs, and recent security advisories.

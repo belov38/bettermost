@@ -86,6 +86,8 @@ export MM_SQLSETTINGS_DATASOURCE="$TEST_DATABASE_POSTGRESQL_DSN&binary_parameter
 
 ## Pulling a fix from upstream
 
+Upstream sync watermarks, cherry-picked/adapted PRs, and skipped PRs are tracked in [UPSTREAM.yaml](UPSTREAM.yaml). Run `python3 tools/check-upstream.py` to check for new upstream commits, security advisories, or updates to tracked PRs.
+
 ```sh
 git remote add mm https://github.com/mattermost/mattermost.git
 git fetch mm <tag>
@@ -97,6 +99,8 @@ For `mobile/`, `desktop/`, `push-proxy/` and `plugins/calls/`, apply the upstrea
 ```sh
 git -C /path/to/upstream-clone format-patch -1 <sha> --stdout | git am --directory=mobile
 ```
+
+Update [UPSTREAM.yaml](UPSTREAM.yaml) and add `Upstream: <owner>/<repo>#<number>` and `Upstream-Status: cherry-picked|adapted` trailers to the commit message.
 
 ## License
 
