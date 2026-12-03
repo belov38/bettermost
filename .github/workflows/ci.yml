@@ -98,7 +98,7 @@ jobs:
     timeout-minutes: 60
     env:
       # Ruby is only needed for CocoaPods/fastlane (iOS builds).
-      MISE_DISABLE_TOOLS: ruby
+      MISE_DISABLE_TOOLS: ruby,java
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
