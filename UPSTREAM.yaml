@@ -56,9 +56,9 @@ components:
     branch: master
     initial_tag: v6.4.0
     initial_commit: 8bc5c9ca
-    watermark_commit: d8d8a2d6
-    watermark_date: "2026-12-02"
-    bettermost_commit: c0df4f9c
+    watermark_commit: 38053597
+    watermark_date: "2026-12-03"
+    bettermost_commit: 00d709d7
     excludes:
       - .github/
       - .coderabbit.yaml
@@ -135,17 +135,6 @@ tracked_prs:
     title: "Apply URL scheme allowlist to markdown autolinks and block unsafe links"
     notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl."
 
-  - repo: mattermost/desktop
-    pr: 4123
-    status: cherry-picked
-    category: security
-    upstream_state_at_import: open
-    upstream_head_sha: c01f621e60fa1e22ead46feade6c6a0b83518e64
-    bettermost_commit: 00d709d7
-    date: "2026-12-04"
-    title: "MM-71359 Improve local network request handling"
-    notes: "Applied cleanly (WHATWG URL fail-closed, IPv6 ::, trailing-dot localhost., fail-closed onBeforeRequest)."
-
   - repo: mattermost/mattermost-push-proxy
     pr: 172
     status: cherry-picked
@@ -156,6 +145,83 @@ tracked_prs:
     date: "2026-12-04"
     title: "Don't retry FCM QUOTA_EXCEEDED errors"
     notes: "Applied cleanly to push-proxy/server/android_notification_server.go and test."
+
+  - repo: mattermost/mattermost
+    pr: 40464
+    status: adapted
+    category: performance
+    upstream_state_at_import: merged
+    upstream_head_sha: a37eeafca2235fed30456b0d5f897e2cfcd6f64c
+    bettermost_commit: 5db387f6
+    date: "2026-12-04"
+    title: "[MM-72284] Estimate the post count from table statistics instead of counting every post"
+    notes: "Excluded 3 enterprise-only files under server/enterprise/ per Bettermost AGPL invariant; applied together with #40591."
+
+  - repo: mattermost/mattermost
+    pr: 40591
+    status: cherry-picked
+    category: reliability
+    upstream_state_at_import: merged
+    upstream_head_sha: b1f53000bf362c110ff77f33e88f7bdd352a053b
+    bettermost_commit: 5db387f6
+    date: "2026-12-04"
+    title: "Add missing request import to support_packet_test.go"
+    notes: "Companion compile fix for #40464 in server/channels/app/support_packet_test.go."
+
+  - repo: mattermost/mattermost
+    pr: 40461
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: aa3d92c9aa989662ec71c72fa537ebf1f103b4eb
+    bettermost_commit: 606eb1c9
+    date: "2026-12-04"
+    title: "[MM-72232] Test the on-screen SMTP settings in Test Connection"
+    notes: "Applied cleanly across server, api/v4, docs, and webapp."
+
+  - repo: mattermost/mattermost
+    pr: 40590
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    upstream_head_sha: 7734c15f9d1015377b8405068cffebecbc80f89b
+    bettermost_commit: 162f144c
+    date: "2026-12-04"
+    title: "[MM-71646] Only notify active system admins when a bot owner is deactivated"
+    notes: "Applied cleanly to server/channels/app/bot.go and bot_test.go."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10409
+    status: adapted
+    category: security
+    upstream_state_at_import: open
+    upstream_head_sha: d6b17fd4f3c25b27fc2ff35c5aadcda3e9e68183
+    bettermost_commit: bc605bf9
+    date: "2026-12-04"
+    title: "Handle links opened from outside the app only through deep link parsing"
+    notes: "Adapted for Bettermost Sso.REDIRECT_URL_SCHEME* schemes (case-insensitive check in launch.ts and +native-intent.ts) and hardened isCacheFilePath() with trailing-slash normalization, iterative percent-decoding, and null/query/fragment/backslash/root rejection."
+
+  - repo: mattermost/desktop
+    pr: 4125
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: open
+    upstream_head_sha: d8040f9df074bc4ca01836afaca52982f38d751a
+    bettermost_commit: 7beffed8
+    date: "2026-12-04"
+    title: "[MM-72634] Fix \"Download all\" saving a 0 B cancelled zip"
+    notes: "Applied cleanly to desktop/src/main/downloadsManager.ts and downloadsManager.test.js."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1428
+    status: cherry-picked
+    category: ux
+    upstream_state_at_import: open
+    upstream_head_sha: fac7fe425542e9714f59bd5f654af9f31ec4987c
+    bettermost_commit: 06f97036
+    date: "2026-12-04"
+    title: "Default lower-hand-on-unmute to enabled"
+    notes: "Applied cleanly to plugins/calls/webapp."
 
 # Upstream PRs explicitly reviewed and rejected/skipped so they are not re-audited.
 skipped_prs:
@@ -168,3 +234,28 @@ skipped_prs:
     pr: 173
     date: "2026-12-04"
     reason: "Upstream GitHub Actions workflow change only (.github/workflows/ci.yml); Bettermost uses its own CI."
+
+  - repo: mattermost/mattermost
+    pr: 40330
+    date: "2026-12-04"
+    reason: "Enterprise-only license gating (Enterprise Advanced requirement for Post Attributes); Bettermost stays AGPL/OSS without commercial license gates."
+
+  - repo: mattermost/mattermost
+    pr: 39632
+    date: "2026-12-04"
+    reason: "Enterprise LDAP/AD Group Syncable handling; not applicable to Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40367
+    date: "2026-12-04"
+    reason: "Commercial Mattermost plan docs update only (docs/main/product-overview/plans.mdx)."
+
+  - repo: mattermost/mattermost
+    pr: 40551
+    date: "2026-12-04"
+    reason: "Prepackaged MS Calendar plugin release bump to 2.1.0 in server/Makefile only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10364
+    date: "2026-12-04"
+    reason: "Enterprise Microsoft Intune MAM support (+2000 lines across Android/iOS build flavors and upstream CI workflows); out of scope for Bettermost."

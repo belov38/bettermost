@@ -4,6 +4,33 @@ Explicitly import subdirectory instruction files that must always be in context:
 @server/AGENTS.md
 @e2e-tests/playwright/AGENTS.md
 
+## Development & Merge Workflow (Mandatory)
+
+All changes to `main` **MUST** go through a Pull Request with a **green GitHub Actions CI**. No exceptions.
+
+### Hard Rules
+- **Never commit directly to `main`.** Always start work on a dedicated branch created from up-to-date `origin/main`.
+- **Never merge locally into `main` (`git checkout main && git merge ...`) and never push directly to `origin/main`.**
+- **Never merge a PR with red, pending, or missing CI checks.**
+- **When the user says "мерж в main" / "merge to main" / "заливай"**, it ALWAYS means the full GitHub PR flow:
+  1. Push the feature/fix/sync branch to `origin`.
+  2. Open (or update) a Pull Request into `main`.
+  3. Wait until GitHub Actions CI completes and is **100% green** (fix any failures on the same branch and re-run).
+  4. Merge the PR on GitHub (not locally) and delete the remote branch.
+  5. Sync local `main` via `git checkout main && git pull --ff-only`.
+- **Never push to `origin` unless the user asks** (asking to open a PR or merge to `main` authorizes pushing the working branch, never `main`).
+- **Never reuse an already-merged branch** — always create a fresh branch from `origin/main`.
+
+### Standard Development Cycle
+1. **Branch:** `git fetch origin && git checkout -b <type>/<short-slug> origin/main`
+   - Branch prefixes: `feat/`, `fix/`, `security/`, `sync/`, `chore/`, `release/`.
+2. **Implement:** Make focused, atomic commits (include `Upstream:` / `Upstream-Status:` trailers and `UPSTREAM.yaml` updates when porting upstream changes).
+3. **Verify locally:** Run targeted build/typecheck/lint/unit tests for every touched component before pushing.
+4. **Open PR:** Push the branch (`git push -u origin <branch>`) and open a PR against `main` summarizing changes, local checks, and upstream references.
+5. **Green CI Gate:** Wait for all triggered GitHub Actions checks in `.github/workflows/ci.yml` to pass. If anything fails, inspect logs, fix on the branch, push, and re-verify.
+6. **Merge via PR:** Merge only through GitHub after CI is green, delete the merged branch, and fast-forward local `main`.
+7. **Releases:** Release builds and tags are cut only from a green `main`.
+
 ## Pull Requests
 
 When creating a pull request, follow `.github/PULL_REQUEST_TEMPLATE.md` exactly:
