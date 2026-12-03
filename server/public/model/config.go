@@ -74,8 +74,8 @@ const (
 
 	GenericNoChannelNotification = "generic_no_channel"
 	GenericNotification          = "generic"
-	GenericNotificationServer    = "https://push-test.mattermost.com"
-	MmSupportAdvisorAddress      = "support-advisor@mattermost.com"
+	GenericNotificationServer    = ""
+	MmSupportAdvisorAddress      = "support@bettermost.app"
 	FullNotification             = "full"
 	IdLoadedNotification         = "id_loaded"
 
@@ -142,7 +142,7 @@ const (
 	ServiceSettingsDefaultMaxURLLength           = 2048
 	ServiceSettingsMaxUniqueReactionsPerPost     = 500
 
-	TeamSettingsDefaultSiteName              = "Mattermost"
+	TeamSettingsDefaultSiteName              = "Bettermost"
 	TeamSettingsDefaultMaxUsersPerTeam       = 50
 	TeamSettingsDefaultCustomBrandText       = ""
 	TeamSettingsDefaultCustomDescriptionText = ""
@@ -172,11 +172,11 @@ const (
 
 	EmailSettingsDefaultFeedbackOrganization = ""
 
-	SupportSettingsDefaultTermsOfServiceLink = "https://mattermost.com/pl/terms-of-use/"
-	SupportSettingsDefaultPrivacyPolicyLink  = "https://mattermost.com/pl/privacy-policy/"
-	SupportSettingsDefaultAboutLink          = "https://mattermost.com/pl/about-mattermost"
-	SupportSettingsDefaultHelpLink           = "https://mattermost.com/pl/help/"
-	SupportSettingsDefaultReportAProblemLink = "https://mattermost.com/pl/report-a-bug"
+	SupportSettingsDefaultTermsOfServiceLink = "https://bettermost.app/terms"
+	SupportSettingsDefaultPrivacyPolicyLink  = "https://bettermost.app/privacy"
+	SupportSettingsDefaultAboutLink          = "https://bettermost.app/about"
+	SupportSettingsDefaultHelpLink           = "https://github.com/belov38/bettermost#readme"
+	SupportSettingsDefaultReportAProblemLink = "https://github.com/belov38/bettermost/issues"
 	SupportSettingsDefaultSupportEmail       = ""
 	SupportSettingsDefaultReAcceptancePeriod = 365
 
@@ -219,9 +219,9 @@ const (
 	SamlSettingsCanonicalAlgorithmC14n11  = "Canonical1.1"
 	SamlSettingsDefaultCanonicalAlgorithm = SamlSettingsCanonicalAlgorithmC14n
 
-	NativeappSettingsDefaultAppDownloadLink        = "https://mattermost.com/pl/download-apps"
-	NativeappSettingsDefaultAndroidAppDownloadLink = "https://mattermost.com/pl/android-app/"
-	NativeappSettingsDefaultIosAppDownloadLink     = "https://mattermost.com/pl/ios-app/"
+	NativeappSettingsDefaultAppDownloadLink        = "https://github.com/belov38/bettermost/releases"
+	NativeappSettingsDefaultAndroidAppDownloadLink = "https://github.com/belov38/bettermost/releases"
+	NativeappSettingsDefaultIosAppDownloadLink     = "https://github.com/belov38/bettermost/releases"
 
 	ExperimentalSettingsDefaultLinkMetadataTimeoutMilliseconds                       = 5000
 	ExperimentalSettingsDefaultUsersStatusAndProfileFetchingPollIntervalMilliseconds = 3000
@@ -230,7 +230,7 @@ const (
 
 	AnnouncementSettingsDefaultBannerColor                  = "#f2a93b"
 	AnnouncementSettingsDefaultBannerTextColor              = "#333333"
-	AnnouncementSettingsDefaultNoticesJsonURL               = "https://notices.mattermost.com/"
+	AnnouncementSettingsDefaultNoticesJsonURL               = ""
 	AnnouncementSettingsDefaultNoticesFetchFrequencySeconds = 3600
 
 	AutoTranslationDefaultWorkers = 6
@@ -305,10 +305,10 @@ const (
 	Office365SettingsDefaultTokenEndpoint   = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
 	Office365SettingsDefaultUserAPIEndpoint = "https://graph.microsoft.com/v1.0/me"
 
-	CloudSettingsDefaultCwsURL        = "https://customers.mattermost.com"
-	CloudSettingsDefaultCwsAPIURL     = "https://portal.internal.prod.cloud.mattermost.com"
-	CloudSettingsDefaultCwsURLTest    = "https://portal.test.cloud.mattermost.com"
-	CloudSettingsDefaultCwsAPIURLTest = "https://api.internal.test.cloud.mattermost.com"
+	CloudSettingsDefaultCwsURL        = ""
+	CloudSettingsDefaultCwsAPIURL     = ""
+	CloudSettingsDefaultCwsURLTest    = ""
+	CloudSettingsDefaultCwsAPIURLTest = ""
 
 	OpenidSettingsDefaultScope = "profile openid email"
 
@@ -338,7 +338,7 @@ const (
 )
 
 func GetDefaultAppCustomURLSchemes() []string {
-	return []string{"mmauth://", "mmauthbeta://"}
+	return []string{"bmauth://", "bmauthbeta://"}
 }
 
 // globalRelayReservedHeaders are the headers the Global Relay EML export writes itself.
@@ -589,7 +589,7 @@ func (s *ServiceSettings) SetDefaults(isUpdate bool) {
 	}
 
 	if s.EnableSecurityFixAlert == nil {
-		s.EnableSecurityFixAlert = new(true)
+		s.EnableSecurityFixAlert = new(false)
 	}
 
 	if s.EnableInsecureOutgoingConnections == nil {
@@ -1762,7 +1762,7 @@ func (s *LogSettings) SetDefaults() {
 	}
 
 	if s.EnableDiagnostics == nil {
-		s.EnableDiagnostics = new(true)
+		s.EnableDiagnostics = new(false)
 	}
 
 	if s.EnableSentry == nil {

@@ -113,7 +113,7 @@ export default function AudioDevicesSettingsSection() {
     const [loadFailed, setLoadFailed] = useState(false);
 
     const title = formatMessage({defaultMessage: 'Audio devices'});
-    const description = formatMessage({defaultMessage: 'Set up audio devices to be used for Mattermost calls'});
+    const description = formatMessage({defaultMessage: 'Set up audio devices to be used for Bettermost calls'});
     const editLabel = formatMessage({defaultMessage: 'Edit'});
 
     const audioInputsRef = useRef<DevicesSelectionHandle>(null);
@@ -226,7 +226,7 @@ export default function AudioDevicesSettingsSection() {
                                     className='devices_settings_error'
                                     role='alert'
                                 >
-                                    {formatMessage({defaultMessage: 'Couldn\'t load your microphones and speakers. Make sure a microphone is connected and that Mattermost is allowed to use it.'})}
+                                    {formatMessage({defaultMessage: 'Couldn\'t load your microphones and speakers. Make sure a microphone is connected and that Bettermost is allowed to use it.'})}
                                 </span>
                             )}
                             <Description>{description}</Description>

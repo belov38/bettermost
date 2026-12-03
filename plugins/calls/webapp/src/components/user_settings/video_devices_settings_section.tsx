@@ -91,7 +91,7 @@ export default function VideoDevicesSettingsSection() {
     const latestStartRef = useRef(0);
 
     const title = formatMessage({defaultMessage: 'Video devices'});
-    const description = formatMessage({defaultMessage: 'Set up a camera to be used for Mattermost calls'});
+    const description = formatMessage({defaultMessage: 'Set up a camera to be used for Bettermost calls'});
     const editLabel = formatMessage({defaultMessage: 'Edit'});
     const cameraOnText = formatMessage({defaultMessage: 'Camera on'});
     const cameraOffText = formatMessage({defaultMessage: 'Camera off'});
@@ -365,7 +365,7 @@ export default function VideoDevicesSettingsSection() {
                                 >
                                     {loadFailed && (
                                         <span className='devices_settings_error'>
-                                            {formatMessage({defaultMessage: 'Unable to load video devices. Make sure a camera is connected and that Mattermost is allowed to use it.'})}
+                                            {formatMessage({defaultMessage: 'Unable to load video devices. Make sure a camera is connected and that Bettermost is allowed to use it.'})}
                                         </span>
                                     )}
                                     {cameraError && (

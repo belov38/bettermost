@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	PropSecurityURL      = "https://securityupdatecheck.mattermost.com"
+	PropSecurityURL      = ""
 	SecurityUpdatePeriod = 86400000 // 24 hours in milliseconds.
 
 	PropSecurityID              = "id"
@@ -33,7 +33,7 @@ const (
 )
 
 func (s *Server) DoSecurityUpdateCheck() {
-	if !*s.platform.Config().ServiceSettings.EnableSecurityFixAlert {
+	if PropSecurityURL == "" || !*s.platform.Config().ServiceSettings.EnableSecurityFixAlert {
 		return
 	}
 

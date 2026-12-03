@@ -94,7 +94,7 @@ func getCurrentVersionTgzURL() string {
 		version = model.BuildNumber
 	}
 
-	return "https://releases.mattermost.com/" + version + "/mattermost-" + version + "-linux-amd64.tar.gz"
+	return "https://github.com/belov38/bettermost/releases/download/v" + version + "/bettermost-" + version + "-linux-amd64.tar.gz"
 }
 
 func verifySignature(filename string, sigfilename string, publicKey []byte) error {
