@@ -174,5 +174,5 @@ jobs:
           fi
           args=(-timeout=110m)
           if [ -n '${{ matrix.run }}' ]; then args+=(-run '${{ matrix.run }}'); fi
-          mise exec -- go run gotest.tools/gotestsum@v1.12.0 --format testname --rerun-fails=2 \
+          mise exec -- go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
             --packages="$(echo $pkgs)" -- "${args[@]}"
