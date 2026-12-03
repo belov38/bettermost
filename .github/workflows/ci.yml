@@ -163,7 +163,12 @@ jobs:
           working_directory: server
       - run: make setup-server
       - name: Start dependencies
-        run: cd server && mise exec -- make start-docker BUILD_ENTERPRISE=false
+        run: |
+          cd server
+          # Retry: image pulls from registries occasionally reset the connection.
+          for i in 1 2 3; do mise exec -- make start-docker BUILD_ENTERPRISE=false && break; [ $i = 3 ] && exit 1; sleep 15; done
+          # Bucket used by the file-store tests (upstream CI creates it the same way).
+          docker exec mattermost-minio sh -c 'mkdir -p /data/mattermost-test'
       - name: Test
         working-directory: server
         run: |
