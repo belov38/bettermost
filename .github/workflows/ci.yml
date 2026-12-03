@@ -181,3 +181,41 @@ jobs:
           if [ -n '${{ matrix.run }}' ]; then args+=(-run '${{ matrix.run }}'); fi
           mise exec -- go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
             --packages="$(echo $pkgs)" -- "${args[@]}"
+
+  # Single required status check for branch protection on main.
+  # Succeeds when every triggered component job succeeds (untouched components are skipped).
+  ci-gate:
+    name: CI Gate
+    needs:
+      - changes
+      - push-proxy
+      - calls
+      - desktop
+      - mobile
+      - webapp
+      - server-build
+      - server-test
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all CI jobs passed or were skipped
+        env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          failed = []
+          for job, info in sorted(needs.items()):
+              result = info.get("result", "unknown")
+              print(f"{job}: {result}")
+              if job == "changes" and result != "success":
+                  failed.append((job, result))
+              elif result not in ("success", "skipped"):
+                  failed.append((job, result))
+
+          if failed:
+              print("CI Gate failed:", failed, file=sys.stderr)
+              sys.exit(1)
+          PY
