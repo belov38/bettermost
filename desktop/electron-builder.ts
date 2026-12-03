@@ -19,7 +19,7 @@ function getMacVersions() {
 }
 
 const config = {
-    appId: 'Mattermost.Desktop',
+    appId: 'app.bettermost.desktop',
     artifactName: '${version}/${name}-${version}-${os}-${arch}.${ext}',
     directories: {
         buildResources: 'src/assets',
@@ -59,9 +59,9 @@ const config = {
     ],
     protocols: [
         {
-            name: 'Mattermost',
+            name: 'Bettermost',
             schemes: [
-                'mattermost',
+                'bettermost',
             ],
         },
     ],
@@ -69,7 +69,7 @@ const config = {
     afterPack: 'scripts/afterpack.js',
     deb: {
         artifactName: '${version}/${name}_${version}-1_${arch}.${ext}',
-        synopsis: 'Mattermost Desktop App',
+        synopsis: 'Bettermost Desktop App',
         depends: [
             'libnotify4',
             'libxtst6',
@@ -93,8 +93,8 @@ const config = {
             'rpm',
             'flatpak',
         ],
-        appId: 'com.Mattermost.Desktop',
-        executableName: 'com.Mattermost.Desktop',
+        appId: 'app.bettermost.desktop',
+        executableName: 'bettermost-desktop',
         desktop: {
             entry: {
                 StartupWMClass: pkg.desktopName,
@@ -142,7 +142,7 @@ const config = {
         extendInfo: {
             NSMicrophoneUsageDescription: 'Microphone access is used to capture audio for voice communication and recordings.',
             NSCameraUsageDescription: 'Camera access is used to capture video for video conferencing and recordings.',
-            NSFocusStatusUsageDescription: 'Focus status is used by Mattermost to determine whether to send notifications or not.',
+            NSFocusStatusUsageDescription: 'Focus status is used by Bettermost to determine whether to send notifications or not.',
             LSFileQuarantineEnabled: true,
         },
         x64ArchFiles: '**/node_modules/@koromix/koffi-darwin-*/darwin_*/koffi.node',
@@ -202,15 +202,15 @@ const config = {
         ],
         signExts: ['.dll', '.node'],
         azureSignOptions: process.env.AZURE_CLIENT_ID ? {
-            certificateProfileName: 'mattermost-desktop-app',
-            codeSigningAccountName: 'DesktopAppCodeSigning',
-            endpoint: 'https://eus.codesigning.azure.net',
-            publisherName: 'CN="Mattermost, Inc.", O="Mattermost, Inc.", L=Palo Alto, S=California, C=US',
+            certificateProfileName: process.env.AZURE_CERT_PROFILE_NAME || 'bettermost-desktop-app',
+            codeSigningAccountName: process.env.AZURE_CODE_SIGNING_ACCOUNT_NAME || 'BettermostCodeSigning',
+            endpoint: process.env.AZURE_SIGN_ENDPOINT || 'https://eus.codesigning.azure.net',
+            publisherName: process.env.AZURE_PUBLISHER_NAME || 'CN="Bettermost"',
         } : null,
     },
     msi: {
         additionalWixArgs: ['-ext', 'WixUtilExtension'],
-        upgradeCode: '{8523DAF0-699D-4CC7-9A65-C5E696A9DE6D}',
+        upgradeCode: '{4A7E9C12-8B3F-4D6A-9E21-7C5F0B8A3D4E}',
         perMachine: true,
     },
     rpm: {

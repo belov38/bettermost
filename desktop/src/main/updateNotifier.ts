@@ -133,6 +133,10 @@ export class UpdateNotifier {
 
         const currentVersion = app.getVersion();
         const baseURL = buildConfig.updateNotificationURL;
+        if (!baseURL) {
+            log.info('No updateNotificationURL configured, skipping update check');
+            return null;
+        }
 
         let filename = 'latest.txt';
         const versionMatch = currentVersion.match(/^[0-9]+\.[0-9]+\.[0-9]+-([^.]+)/);
@@ -233,7 +237,7 @@ export class UpdateNotifier {
     };
 
     private getDownloadURL = (version: string, platformName: string, fileExt: string, archName: string): string => {
-        return `mattermost-desktop-${version}-${platformName}-${archName}.${fileExt}`;
+        return `bettermost-desktop-${version}-${platformName}-${archName}.${fileExt}`;
     };
 
     private skipVersion = (): void => {
