@@ -13,6 +13,7 @@ concurrency:
 permissions:
   contents: read
 
+# Heavy jobs run on boat runners (runs-on: boat*); the tiny path-filter job stays on GitHub.
 jobs:
   changes:
     runs-on: ubuntu-latest
@@ -55,7 +56,7 @@ jobs:
   push-proxy:
     needs: changes
     if: needs.changes.outputs.push-proxy == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat-small
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -66,7 +67,7 @@ jobs:
   calls:
     needs: changes
     if: needs.changes.outputs.calls == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -80,7 +81,7 @@ jobs:
   desktop:
     needs: changes
     if: needs.changes.outputs.desktop == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -93,7 +94,7 @@ jobs:
   mobile:
     needs: changes
     if: needs.changes.outputs.mobile == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat-large
     timeout-minutes: 60
     env:
       # Ruby is only needed for CocoaPods/fastlane (iOS builds).
@@ -109,7 +110,7 @@ jobs:
   webapp:
     needs: changes
     if: needs.changes.outputs.webapp == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat-large
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -124,7 +125,7 @@ jobs:
   server-build:
     needs: changes
     if: needs.changes.outputs.server == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -139,20 +140,16 @@ jobs:
   server-test:
     needs: changes
     if: needs.changes.outputs.server == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: boat-large
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: api4 A-C, pkgs: ./channels/api4, run: '^Test[A-C]' }
-          - { name: api4 D-G, pkgs: ./channels/api4, run: '^Test[D-G]' }
-          - { name: api4 H-P, pkgs: ./channels/api4, run: '^Test[H-P]' }
-          - { name: api4 Q-Z, pkgs: ./channels/api4, run: '^Test[Q-Z]' }
-          - { name: app A-G, pkgs: ./channels/app, run: '^Test[A-G]' }
-          - { name: app H-Z, pkgs: ./channels/app, run: '^Test[H-Z]' }
-          - { name: store, pkgs: ./channels/store/..., run: '' }
-          - { name: rest, pkgs: REST, run: '' }
+          - { name: api4 A-G, pkgs: ./channels/api4, run: '^Test[A-G]' }
+          - { name: api4 H-Z, pkgs: ./channels/api4, run: '^Test[H-Z]' }
+          - { name: app, pkgs: ./channels/app, run: '' }
+          - { name: store+rest, pkgs: REST, run: '' }
     name: server-test (${{ matrix.name }})
     env:
       TZ: UTC
@@ -175,7 +172,7 @@ jobs:
           pkgs='${{ matrix.pkgs }}'
           if [ "$pkgs" = REST ]; then
             pkgs=$( (mise exec -- go list ./public/... ; mise exec -- go list ./... ) \
-              | grep -vE '/server/v8/channels/(api4|app)$|/server/v8/channels/store($|/)' )
+              | grep -vE '/server/v8/channels/(api4|app)$' )
           fi
           args=(-timeout=110m)
           if [ -n '${{ matrix.run }}' ]; then args+=(-run '${{ matrix.run }}'); fi
