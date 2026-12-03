@@ -41,22 +41,22 @@
 
     &--acked {
         background: rgba(var(--online-indicator-rgb), 0.8);
-        color: #fff;
+        color: var(--button-color);
 
         > svg {
             margin-right: 3px;
-            fill: #fff;
+            fill: currentColor;
         }
 
         &.AcknowledgementButton--disabled,
         &.AcknowledgementButton--disabled:hover,
         &:disabled {
             background: rgba(var(--online-indicator-rgb), 0.8);
-            color: #fff;
+            color: var(--button-color);
 
             > svg {
                 margin-right: 3px;
-                fill: #fff;
+                fill: currentColor;
             }
         }
 
