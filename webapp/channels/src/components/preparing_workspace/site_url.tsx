@@ -201,7 +201,7 @@ const SiteUrl = (props: Props) => {
                             <Description>
                                 <FormattedMessage
                                     id='onboarding_wizard.site_url.description'
-                                    defaultMessage='This is the URL that users will use to access Mattermost. <a>See documentation</a> for more.'
+                                    defaultMessage='This is the URL that users will use to access Bettermost. <a>See documentation</a> for more.'
                                     values={{
                                         a: (chunks: React.ReactNode) => (
                                             <ExternalLink
@@ -249,7 +249,7 @@ const SiteUrl = (props: Props) => {
                                         <i className='icon icon-information-outline'/>
                                         <FormattedMessage
                                             id='onboarding_wizard.site_url.hint_loopback'
-                                            defaultMessage='This address only works on this computer. Other people won’t be able to reach Mattermost at it.'
+                                            defaultMessage='This address only works on this computer. Other people won’t be able to reach Bettermost at it.'
                                         />
                                     </div>
                                 )}

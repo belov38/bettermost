@@ -97,7 +97,7 @@ describe('components/channel_header/components/UserGuideDropdown', () => {
         );
 
         openMenu();
-        expect(screen.getByRole('link', {name: 'Mattermost documentation'})).toHaveAttribute(
+        expect(screen.getByRole('link', {name: 'Bettermost documentation'})).toHaveAttribute(
             'href',
             'https://chat.example.com/_documentation/',
         );
@@ -112,7 +112,7 @@ describe('components/channel_header/components/UserGuideDropdown', () => {
         );
 
         openMenu();
-        const link = screen.getByRole('link', {name: 'Mattermost documentation'});
+        const link = screen.getByRole('link', {name: 'Bettermost documentation'});
         expect(link).toHaveAttribute('href', expect.stringContaining(MATTERMOST_DOCS_URL));
         expect(link).not.toHaveAttribute('href', expect.stringContaining('/_documentation/'));
     });

@@ -17,6 +17,6 @@ describe('components/VersionBar', () => {
         rerender(
             <VersionBar buildHash='83ea110da12da84442f92b4634a1e0e2'/>,
         );
-        expect(screen.getByText('A new version of Mattermost is available.', {exact: false})).toBeInTheDocument();
+        expect(screen.getByText('A new version of Bettermost is available.', {exact: false})).toBeInTheDocument();
     });
 });

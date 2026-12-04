@@ -256,7 +256,7 @@ describe('ProductBranding', () => {
 
         renderWithContext(<ProductBranding/>, state);
 
-        expect(screen.getByText('Mattermost')).toBeInTheDocument();
+        expect(screen.getByText('Bettermost')).toBeInTheDocument();
     });
 
     test('should keep the product name while the rail is hidden, as on mobile', () => {

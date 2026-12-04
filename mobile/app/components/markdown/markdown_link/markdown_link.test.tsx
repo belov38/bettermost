@@ -85,7 +85,7 @@ describe('MarkdownLink', () => {
         const renderContent = jest.mocked(bottomSheet).mock.calls[0][0] as () => React.ReactElement;
         const {getByText: getSheetText} = renderWithIntl(renderContent());
 
-        fireEvent.press(getSheetText('Call with Mattermost'));
+        fireEvent.press(getSheetText('Call with Bettermost'));
 
         await waitFor(() => expect(startPhoneCall).toHaveBeenCalledWith(expect.any(Object), 'https://server.example.com', {number: '+15551234567'}));
     });

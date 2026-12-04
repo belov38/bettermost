@@ -65,7 +65,7 @@ const SiteUrlStatus = ({status}: {status: SiteUrlStatusType}) => {
                 <i className='icon icon-alert-outline'/>
                 <FormattedMessage
                     id='onboarding_wizard.site_url.test_unsuccessful'
-                    defaultMessage='Test unsuccessful. Mattermost couldn’t reach this URL.'
+                    defaultMessage='Test unsuccessful. Bettermost couldn’t reach this URL.'
                 />
             </div>
         );

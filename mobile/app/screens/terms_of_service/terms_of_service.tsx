@@ -91,7 +91,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
 });
 
 const TermsOfService = ({
-    siteName = 'Mattermost',
+    siteName = 'Bettermost',
     showToS,
 }: TermsOfServiceProps) => {
     const theme = useTheme();

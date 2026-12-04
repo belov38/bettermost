@@ -13,7 +13,7 @@ export default function MattermostLogo(props: React.HTMLAttributes<HTMLSpanEleme
             <BrandMark
                 role='img'
                 aria-hidden={undefined}
-                aria-label={formatMessage({id: 'generic_icons.mattermost', defaultMessage: 'Mattermost Logo'})}
+                aria-label={formatMessage({id: 'generic_icons.mattermost', defaultMessage: 'Bettermost Logo'})}
             />
         </span>
     );
