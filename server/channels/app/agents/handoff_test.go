@@ -5,6 +5,8 @@ package agents
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 func seedHandoffThread(t *testing.T, st *memHarnessStore, rctx request.CTX, title string) *model.AgentThread {
@@ -519,4 +522,216 @@ func TestBuildContextHandoffOptionsMaxRecentExcludeAndDisableTools(t *testing.T)
 		assert.NotContains(t, turn.Content, "server/handler.go")
 		assert.NotContains(t, turn.Content, "Tools & actions")
 	}
+}
+
+func renderCodexHandoffPrompt(h *ContextHandoff) string {
+	lines := []string{fmt.Sprintf(`<context_handoff reason="%s">`, h.Reason)}
+	if strings.TrimSpace(h.Summary) != "" {
+		lines = append(lines, "Summary of prior conversation:", strings.TrimSpace(h.Summary))
+	}
+	if len(h.RecentTurns) > 0 {
+		lines = append(lines, "Recent turns:")
+		for _, turn := range h.RecentTurns {
+			lines = append(lines, fmt.Sprintf("[%s]: %s", turn.Role, turn.Content))
+		}
+	}
+	lines = append(lines, "</context_handoff>", "")
+	return strings.Join(lines, "\n")
+}
+
+func TestRedactSecretsQuotedJSONTruncatedPEMAndProse(t *testing.T) {
+	// 1. Quoted shell/YAML/JSON assignments and truncated PEM keys must be redacted.
+	input := strings.Join([]string{
+		`PASSWORD="example secret value"`,
+		`DB_PASSWORD='single quoted pass'`,
+		`api_key: "secret_yaml_123"`,
+		`secret: 'yaml single secret'`,
+		`{"password": "json_pass_value", "token": "json_token_value", "api_key": "json_key_val"}`,
+		`Authorization: Basic dXNlcjpzdXBlcnNlY3JldA==`,
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA1234567890truncatedwithoutend",
+	}, "\n")
+
+	redacted := RedactSecrets(input)
+	for _, secret := range []string{
+		"example secret value",
+		"single quoted pass",
+		"secret_yaml_123",
+		"yaml single secret",
+		"json_pass_value",
+		"json_token_value",
+		"json_key_val",
+		"dXNlcjpzdXBlcnNlY3JldA==",
+		"MIIEpAIBAAKCAQEA1234567890truncatedwithoutend",
+	} {
+		assert.NotContains(t, redacted, secret, "secret %q must be redacted", secret)
+	}
+	assert.Contains(t, redacted, "[REDACTED]")
+	assert.Contains(t, redacted, "[REDACTED PRIVATE KEY]")
+
+	// 2. Normal prose mentioning sensitive nouns without assignment must NOT be mangled.
+	prose := "I reset my password yesterday after the token expired, and rotated the secret config."
+	assert.Equal(t, prose, RedactSecrets(prose))
+
+	// 3. Plan markdown containing a long PEM block must be redacted BEFORE truncation.
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+	th := seedHandoffThread(t, st, rctx, "Plan PEM redaction")
+	run := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000, "Rotate key", "Planned rotation")
+
+	pemMarkdown := "Rotate key:\n-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("ABCDEFGH12345678", 12) + "\n-----END PRIVATE KEY-----"
+	planPayload, _ := json.Marshal(map[string]any{"markdown": pemMarkdown})
+	_, err := st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        run.Id,
+		Ordinal:      1,
+		NativeItemId: "plan_pem",
+		Kind:         model.AgentTurnItemKindPlan,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "Key Rotation",
+		Payload:      planPayload,
+	})
+	require.NoError(t, err)
+
+	h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, DefaultHandoffOptions())
+	require.NoError(t, err)
+	require.NotNil(t, h)
+	rawJSON, _ := json.Marshal(h)
+	assert.NotContains(t, string(rawJSON), "ABCDEFGH12345678", "PEM key inside plan markdown must be redacted before truncation")
+	assert.Contains(t, string(rawJSON), "[REDACTED PRIVATE KEY]")
+}
+
+type errPostReader struct {
+	base    HandoffPostReader
+	err     error
+	calls   int
+	callIDs []string
+}
+
+func (r *errPostReader) GetPost(rctx request.CTX, postID string) (*model.Post, error) {
+	r.calls++
+	r.callIDs = append(r.callIDs, postID)
+	if r.err != nil {
+		return nil, r.err
+	}
+	return r.base.GetPost(rctx, postID)
+}
+
+type failingItemsStore struct {
+	*memHarnessStore
+	itemsErr error
+}
+
+func (s *failingItemsStore) ListTurnItemsByRun(rctx request.CTX, runID string) ([]*model.AgentTurnItem, error) {
+	if s.itemsErr != nil {
+		return nil, s.itemsErr
+	}
+	return s.memHarnessStore.ListTurnItemsByRun(rctx, runID)
+}
+
+func TestBuildContextHandoffPropagatesOperationalDBErrors(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+	th := seedHandoffThread(t, st, rctx, "DB error handling")
+	seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000, "Hello", "World")
+
+	// 1. Operational GetPost error (non-ErrNotFound) MUST propagate.
+	reader := &errPostReader{base: host, err: errors.New("postgres connection reset")}
+	h, err := BuildContextHandoff(rctx, st, reader, th, HandoffReasonSessionLost, DefaultHandoffOptions())
+	require.Error(t, err)
+	assert.Nil(t, h)
+	assert.Contains(t, err.Error(), "postgres connection reset")
+
+	// 2. Operational ListTurnItemsByRun error MUST propagate.
+	badStore := &failingItemsStore{memHarnessStore: st, itemsErr: errors.New("turn_items query timeout")}
+	h, err = BuildContextHandoff(rctx, badStore, host, th, HandoffReasonSessionLost, DefaultHandoffOptions())
+	require.Error(t, err)
+	assert.Nil(t, h)
+	assert.Contains(t, err.Error(), "turn_items query timeout")
+
+	// 3. store.ErrNotFound from GetPost is NOT an operational error and falls back cleanly.
+	nfReader := &errPostReader{base: host, err: store.NewErrNotFound("Post", "deleted")}
+	h, err = BuildContextHandoff(rctx, st, nfReader, th, HandoffReasonSessionLost, DefaultHandoffOptions())
+	require.NoError(t, err)
+	assert.Nil(t, h)
+}
+
+func TestBuildContextHandoffAccountsForRunnerFormattingOverheadAndTinyBudget(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+	th := seedHandoffThread(t, st, rctx, "Budget formatting overhead")
+
+	for i := 1; i <= 5; i++ {
+		seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, int64(i*1000),
+			fmt.Sprintf("User prompt %d: %s", i, strings.Repeat("αβγ🚀", 25)),
+			fmt.Sprintf("Assistant reply %d: %s", i, strings.Repeat("деж✅", 25)),
+		)
+	}
+
+	// 1. Rendered runner prompt (Summary + RecentTurns + runner XML/role markup) MUST fit within MaxRuneBudget!
+	for _, budget := range []int{300, 600, 1200} {
+		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonDriverSwitch, HandoffOptions{
+			MaxRuneBudget:        budget,
+			MaxRecentTurns:       12,
+			MaxTurnContentRunes:  400,
+			IncludeToolSummaries: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		rendered := renderCodexHandoffPrompt(h)
+		assert.True(t, utf8.ValidString(rendered))
+		assert.LessOrEqual(t, utf8.RuneCountInString(rendered), budget, "rendered handoff prompt must fit in MaxRuneBudget=%d", budget)
+	}
+
+	// 2. Tiny budget smaller than fixed runner wrapper overhead must not panic or return negative/invalid UTF-8.
+	for _, tinyBudget := range []int{10, 60, 100} {
+		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonSessionLost, HandoffOptions{
+			MaxRuneBudget:        tinyBudget,
+			MaxRecentTurns:       12,
+			MaxTurnContentRunes:  200,
+			IncludeToolSummaries: true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, h)
+		assert.True(t, h.Truncated)
+		assert.NotNil(t, h.RecentTurns, "recent_turns must remain a non-nil slice")
+		assert.Empty(t, h.RecentTurns)
+		assert.Greater(t, h.OmittedTurns, 0)
+		assert.True(t, utf8.ValidString(h.Summary))
+		assert.LessOrEqual(t, utf8.RuneCountInString(h.Summary), tinyBudget)
+	}
+}
+
+func TestBuildContextHandoffCapsInspectedTerminalRuns(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+	th := seedHandoffThread(t, st, rctx, "Long thread cap")
+
+	for i := 1; i <= 10; i++ {
+		seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, int64(i*1000),
+			fmt.Sprintf("Prompt #%d", i),
+			fmt.Sprintf("Response #%d", i),
+		)
+	}
+
+	countingReader := &errPostReader{base: host}
+	h, err := BuildContextHandoff(rctx, st, countingReader, th, HandoffReasonSessionLost, HandoffOptions{
+		MaxRuneBudget:        24000,
+		MaxRecentTurns:       4,
+		MaxTurnContentRunes:  3000,
+		IncludeToolSummaries: true,
+		MaxInspectRuns:       3,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, h)
+
+	// At most 3 runs * 2 posts = 6 GetPost calls (NOT 20!).
+	assert.LessOrEqual(t, countingReader.calls, 6, "BuildContextHandoff must cap inspected terminal runs to avoid N+1 scans")
+	assert.True(t, h.Truncated)
+	assert.GreaterOrEqual(t, h.OmittedTurns, 14, "7 skipped older runs + omitted from inspected window must be reflected in OmittedTurns")
+	require.Len(t, h.RecentTurns, 4)
+	assert.Equal(t, "Prompt #9", h.RecentTurns[0].Content)
+	assert.Equal(t, "Response #10", h.RecentTurns[3].Content)
 }

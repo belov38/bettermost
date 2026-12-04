@@ -5,6 +5,7 @@ package agents
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -30,7 +31,20 @@ const (
 	DefaultHandoffMaxRecentTurns      = 12
 	DefaultHandoffMaxTurnContentRunes = 3000
 
+	// Compact fallback defaults used on resumed turns (NativeThreadId != "") so unexpected
+	// session_lost misses recover cleanly without bloating normal traffic.
+	CompactHandoffMaxRuneBudget       = 12000
+	CompactHandoffMaxRecentTurns      = 8
+	CompactHandoffMaxTurnContentRunes = 2000
+
+	// Runner prompt formatting overhead (matches harness-runner/src/drivers/codex/codexDriver.ts
+	// formatHandoffPromptPrefix: <context_handoff reason="..."> + section headers + </context_handoff>
+	// and per-turn "[assistant]: ...\n" framing).
+	handoffHeaderOverheadRunes = 110
+	handoffTurnOverheadRunes   = 14
+
 	handoffTruncationMarker  = "[...truncated]"
+	defaultMinInspectRuns    = 40
 	maxToolSummariesPerRun   = 8
 	maxToolSummaryItemRunes  = 180
 	maxSummaryTopics         = 6
@@ -52,6 +66,9 @@ type HandoffOptions struct {
 	MaxTurnContentRunes  int
 	IncludeToolSummaries bool
 	ExcludeRunID         string
+	// MaxInspectRuns caps the number of most recent terminal runs queried for posts/turn items.
+	// Defaults to max(MaxRecentTurns*3, 40) to bound DB work on long threads.
+	MaxInspectRuns int
 }
 
 // DefaultHandoffOptions returns production defaults for portable context handoff.
@@ -60,6 +77,18 @@ func DefaultHandoffOptions() HandoffOptions {
 		MaxRuneBudget:        DefaultHandoffMaxRuneBudget,
 		MaxRecentTurns:       DefaultHandoffMaxRecentTurns,
 		MaxTurnContentRunes:  DefaultHandoffMaxTurnContentRunes,
+		IncludeToolSummaries: true,
+	}
+}
+
+// CompactFallbackHandoffOptions returns compact defaults attached as a fallback on resumed turns
+// so unexpected resume misses (e.g., pod restart within grace window or cleared disk session)
+// recover immediately in the same startTurn call.
+func CompactFallbackHandoffOptions() HandoffOptions {
+	return HandoffOptions{
+		MaxRuneBudget:        CompactHandoffMaxRuneBudget,
+		MaxRecentTurns:       CompactHandoffMaxRecentTurns,
+		MaxTurnContentRunes:  CompactHandoffMaxTurnContentRunes,
 		IncludeToolSummaries: true,
 	}
 }
@@ -74,6 +103,9 @@ func normalizeHandoffOptions(opts HandoffOptions) HandoffOptions {
 	if opts.MaxTurnContentRunes <= 0 {
 		opts.MaxTurnContentRunes = DefaultHandoffMaxTurnContentRunes
 	}
+	if opts.MaxInspectRuns <= 0 {
+		opts.MaxInspectRuns = max(opts.MaxRecentTurns*3, defaultMinInspectRuns)
+	}
 	return opts
 }
 
@@ -87,18 +119,38 @@ func normalizeHandoffWireReason(reason string) string {
 	}
 }
 
+func cloneContextHandoff(h *ContextHandoff) *ContextHandoff {
+	if h == nil {
+		return nil
+	}
+	cp := *h
+	if h.RecentTurns != nil {
+		cp.RecentTurns = append([]HandoffTurn(nil), h.RecentTurns...)
+	} else {
+		cp.RecentTurns = make([]HandoffTurn, 0)
+	}
+	return &cp
+}
+
 type secretRedactionRule struct {
 	pattern     *regexp.Regexp
 	replacement string
 }
 
+const sensitiveKeyPattern = `(?:\w*_)?(?:openai_api_key|anthropic_api_key|bettermost_runner_token|api_key|access_token|refresh_token|auth_token|client_secret|secret_key|private_key|password|passwd|token|secret|authorization)`
+
 var handoffSecretRules = []secretRedactionRule{
 	{
-		pattern:     regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`),
+		// Complete OR truncated PEM private key blocks (if closing END marker was cut off).
+		pattern:     regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)`),
 		replacement: "[REDACTED PRIVATE KEY]",
 	},
 	{
 		pattern:     regexp.MustCompile(`(?i)\b(Bearer\s+)[^\s"',;]+`),
+		replacement: "${1}[REDACTED]",
+	},
+	{
+		pattern:     regexp.MustCompile(`(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}`),
 		replacement: "${1}[REDACTED]",
 	},
 	{
@@ -118,7 +170,23 @@ var handoffSecretRules = []secretRedactionRule{
 		replacement: "[REDACTED]",
 	},
 	{
-		pattern:     regexp.MustCompile(`(?i)\b((?:OPENAI_API_KEY|ANTHROPIC_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY|PRIVATE_KEY|PASSWORD|PASSWD)\s*[=:]\s*)[^\s"',;]+`),
+		// JSON string fields: "password": "secret value", "token": "..."
+		pattern:     regexp.MustCompile(`(?i)("` + sensitiveKeyPattern + `"\s*:\s*)"(?:\\.|[^"\\])*"`),
+		replacement: `${1}"[REDACTED]"`,
+	},
+	{
+		// Double-quoted shell / YAML / env assignments: PASSWORD="example value", api_key: "secret123"
+		pattern:     regexp.MustCompile(`(?i)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)"(?:\\.|[^"\\])*"`),
+		replacement: `${1}"[REDACTED]"`,
+	},
+	{
+		// Single-quoted shell / YAML / env assignments: DB_PASSWORD='single quoted pass', secret: '...'
+		pattern:     regexp.MustCompile(`(?i)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)'[^']*'`),
+		replacement: `${1}'[REDACTED]'`,
+	},
+	{
+		// Unquoted shell / YAML / env assignments: OPENAI_API_KEY=secret123, api_key: abc
+		pattern:     regexp.MustCompile(`(?i)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)[^\s"',;{}\[\]]+`),
 		replacement: "${1}[REDACTED]",
 	},
 	{
@@ -127,7 +195,8 @@ var handoffSecretRules = []secretRedactionRule{
 	},
 }
 
-// RedactSecrets masks common API keys, bearer tokens, runner tokens, and credentials in text.
+// RedactSecrets masks common API keys, bearer/basic tokens, runner tokens, PEM keys (complete
+// or truncated), URL credentials, and quoted/unquoted key-value secrets without mangling prose.
 func RedactSecrets(text string) string {
 	if text == "" {
 		return ""
@@ -161,6 +230,14 @@ func truncateHandoffRunes(s string, maxRunes int) (string, bool) {
 	return prefix + handoffTruncationMarker, true
 }
 
+func isStoreNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	var nf *store.ErrNotFound
+	return errors.As(err, &nf)
+}
+
 type extractedHandoffTurn struct {
 	turn          HandoffTurn
 	topicExcerpt  string
@@ -172,6 +249,7 @@ type extractedHandoffTurn struct {
 // or handling pod recreation / environment resets.
 //
 // Returns (nil, nil) if the thread has no completed/terminal turns with recoverable content.
+// Propagates operational database/post-store errors (ignoring store.ErrNotFound for deleted posts).
 func BuildContextHandoff(
 	rctx request.CTX,
 	st store.AgentHarnessStore,
@@ -215,25 +293,42 @@ func BuildContextHandoff(
 		return orderedRuns[i].Id < orderedRuns[j].Id
 	})
 
+	// Bound DB reads on very long threads to the most recent MaxInspectRuns terminal runs.
+	skippedOldRuns := 0
+	if len(orderedRuns) > opts.MaxInspectRuns {
+		skippedOldRuns = len(orderedRuns) - opts.MaxInspectRuns
+		orderedRuns = orderedRuns[skippedOldRuns:]
+	}
+
 	extracted := make([]extractedHandoffTurn, 0, len(orderedRuns)*2)
 	for _, r := range orderedRuns {
 		var userMsg string
 		if r.TriggerPostId != "" && host != nil {
-			if p, pErr := host.GetPost(masterCtx, r.TriggerPostId); pErr == nil && p != nil {
+			p, pErr := host.GetPost(masterCtx, r.TriggerPostId)
+			if pErr != nil {
+				if !isStoreNotFound(pErr) {
+					return nil, fmt.Errorf("handoff get trigger post %s: %w", r.TriggerPostId, pErr)
+				}
+			} else if p != nil {
 				userMsg = strings.TrimSpace(p.Message)
 			}
 		}
 
 		var assistantMsg string
 		if r.ResponsePostId != "" && host != nil {
-			if p, pErr := host.GetPost(masterCtx, r.ResponsePostId); pErr == nil && p != nil {
+			p, pErr := host.GetPost(masterCtx, r.ResponsePostId)
+			if pErr != nil {
+				if !isStoreNotFound(pErr) {
+					return nil, fmt.Errorf("handoff get response post %s: %w", r.ResponsePostId, pErr)
+				}
+			} else if p != nil {
 				assistantMsg = strings.TrimSpace(p.Message)
 			}
 		}
 
-		var items []*model.AgentTurnItem
-		if list, iErr := st.ListTurnItemsByRun(masterCtx, r.Id); iErr == nil {
-			items = list
+		items, iErr := st.ListTurnItemsByRun(masterCtx, r.Id)
+		if iErr != nil && !isStoreNotFound(iErr) {
+			return nil, fmt.Errorf("handoff list turn items for run %s: %w", r.Id, iErr)
 		}
 
 		if assistantMsg == "" && len(items) > 0 {
@@ -246,6 +341,7 @@ func BuildContextHandoff(
 		}
 
 		if userMsg != "" {
+			// Always redact BEFORE collapsing/truncating.
 			sanitizedUser := RedactSecrets(userMsg)
 			topic, _ := truncateHandoffRunes(collapseWhitespace(sanitizedUser), maxSummaryTopicRunes)
 			extracted = append(extracted, extractedHandoffTurn{
@@ -260,6 +356,7 @@ func BuildContextHandoff(
 		}
 
 		if assistantMsg != "" || len(toolSummaries) > 0 {
+			// Always redact BEFORE combining/truncating.
 			sanitizedAssistant := RedactSecrets(assistantMsg)
 			combined := formatAssistantHandoffContent(sanitizedAssistant, toolSummaries)
 			extracted = append(extracted, extractedHandoffTurn{
@@ -278,8 +375,8 @@ func BuildContextHandoff(
 		return nil, nil
 	}
 
-	// Clamp each individual turn content to MaxTurnContentRunes.
-	anyTruncated := false
+	// Clamp each individual turn content to MaxTurnContentRunes (after redaction).
+	anyTruncated := skippedOldRuns > 0
 	for i := range extracted {
 		clamped, wasTruncated := truncateHandoffRunes(extracted[i].turn.Content, opts.MaxTurnContentRunes)
 		extracted[i].turn.Content = clamped
@@ -294,6 +391,24 @@ func BuildContextHandoff(
 		triggerLabel = wireReason
 	}
 	safeTitle := RedactSecrets(strings.TrimSpace(thread.Title))
+	skippedOldMessages := skippedOldRuns * 2
+	totalMessages := len(extracted) + skippedOldMessages
+
+	// Account for runner prompt framing overhead (<context_handoff>, section titles, role prefixes).
+	contentBudget := opts.MaxRuneBudget - handoffHeaderOverheadRunes
+	if contentBudget <= 0 {
+		// Tiny budget smaller than fixed runner wrapper: emit summary-only handoff cleanly bounded
+		// to MaxRuneBudget without panicking or underflowing.
+		summary := buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, extracted, skippedOldRuns)
+		summary, _ = truncateHandoffRunes(summary, opts.MaxRuneBudget)
+		return &ContextHandoff{
+			Reason:       wireReason,
+			Summary:      summary,
+			RecentTurns:  make([]HandoffTurn, 0),
+			OmittedTurns: totalMessages,
+			Truncated:    true,
+		}, nil
+	}
 
 	// Pass 1: Candidate window of up to MaxRecentTurns newest entries.
 	startIdx := 0
@@ -303,55 +418,56 @@ func BuildContextHandoff(
 	omitted := extracted[:startIdx]
 	kept := extracted[startIdx:]
 
-	summary := buildHandoffSummary(safeTitle, wireReason, triggerLabel, len(extracted), omitted)
-	keptRunes := sumExtractedTurnRunes(kept)
+	summary := buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, omitted, skippedOldRuns)
+	keptRunesWithOverhead := sumExtractedTurnRunesWithOverhead(kept)
 
-	if utf8.RuneCountInString(summary)+keptRunes <= opts.MaxRuneBudget {
+	if utf8.RuneCountInString(summary)+keptRunesWithOverhead <= contentBudget {
 		recent := make([]HandoffTurn, 0, len(kept))
 		for _, item := range kept {
 			recent = append(recent, item.turn)
 		}
-		if len(omitted) > 0 {
+		totalOmitted := len(omitted) + skippedOldMessages
+		if totalOmitted > 0 {
 			anyTruncated = true
 		}
 		return &ContextHandoff{
 			Reason:       wireReason,
 			Summary:      summary,
 			RecentTurns:  recent,
-			OmittedTurns: len(omitted),
+			OmittedTurns: totalOmitted,
 			Truncated:    anyTruncated,
 		}, nil
 	}
 
-	// Pass 2: Over total MaxRuneBudget — reserve space for structured Summary and pack newest turns first.
+	// Pass 2: Over contentBudget — reserve space for structured Summary and pack newest turns first.
 	anyTruncated = true
-	summaryReserve := min(opts.MaxRuneBudget/3, 4000)
-	if opts.MaxRuneBudget >= 600 && summaryReserve < 200 {
+	summaryReserve := min(contentBudget/3, 4000)
+	if contentBudget >= 600 && summaryReserve < 200 {
 		summaryReserve = 200
 	}
-	if summaryReserve > opts.MaxRuneBudget {
-		summaryReserve = opts.MaxRuneBudget
+	if summaryReserve > contentBudget {
+		summaryReserve = contentBudget
 	}
-	turnsBudget := opts.MaxRuneBudget - summaryReserve
+	turnsBudget := contentBudget - summaryReserve
 
 	packedRev := make([]HandoffTurn, 0, len(kept))
-	usedTurnRunes := 0
+	usedTurnBudget := 0
 	packedCount := 0
 
 	for i := len(kept) - 1; i >= 0; i-- {
 		t := kept[i].turn
-		rCount := utf8.RuneCountInString(t.Content)
-		if usedTurnRunes+rCount <= turnsBudget {
+		cost := utf8.RuneCountInString(t.Content) + handoffTurnOverheadRunes
+		if usedTurnBudget+cost <= turnsBudget {
 			packedRev = append(packedRev, t)
-			usedTurnRunes += rCount
+			usedTurnBudget += cost
 			packedCount++
 			continue
 		}
-		if packedCount == 0 && turnsBudget > 0 {
-			trimmed, _ := truncateHandoffRunes(t.Content, turnsBudget)
+		if packedCount == 0 && turnsBudget > handoffTurnOverheadRunes {
+			trimmed, _ := truncateHandoffRunes(t.Content, turnsBudget-handoffTurnOverheadRunes)
 			t.Content = trimmed
 			packedRev = append(packedRev, t)
-			usedTurnRunes += utf8.RuneCountInString(t.Content)
+			usedTurnBudget += utf8.RuneCountInString(t.Content) + handoffTurnOverheadRunes
 			packedCount++
 		}
 		break
@@ -363,11 +479,12 @@ func BuildContextHandoff(
 		recent[len(packedRev)-1-i] = packedRev[i]
 	}
 
-	omittedCount := len(extracted) - len(recent)
-	omittedAll := extracted[:omittedCount]
-	summary = buildHandoffSummary(safeTitle, wireReason, triggerLabel, len(extracted), omittedAll)
+	omittedInWindowCount := len(extracted) - len(recent)
+	omittedInWindow := extracted[:omittedInWindowCount]
+	totalOmitted := omittedInWindowCount + skippedOldMessages
+	summary = buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, omittedInWindow, skippedOldRuns)
 
-	remainingSummaryBudget := opts.MaxRuneBudget - usedTurnRunes
+	remainingSummaryBudget := contentBudget - usedTurnBudget
 	if remainingSummaryBudget < 0 {
 		remainingSummaryBudget = 0
 	}
@@ -379,15 +496,15 @@ func BuildContextHandoff(
 		Reason:       wireReason,
 		Summary:      summary,
 		RecentTurns:  recent,
-		OmittedTurns: omittedCount,
+		OmittedTurns: totalOmitted,
 		Truncated:    anyTruncated,
 	}, nil
 }
 
-func sumExtractedTurnRunes(items []extractedHandoffTurn) int {
+func sumExtractedTurnRunesWithOverhead(items []extractedHandoffTurn) int {
 	total := 0
 	for _, it := range items {
-		total += utf8.RuneCountInString(it.turn.Content)
+		total += utf8.RuneCountInString(it.turn.Content) + handoffTurnOverheadRunes
 	}
 	return total
 }
@@ -398,6 +515,7 @@ func buildHandoffSummary(
 	triggerLabel string,
 	totalTurns int,
 	omitted []extractedHandoffTurn,
+	skippedOldRuns int,
 ) string {
 	var b strings.Builder
 	reasonDesc := wireReason
@@ -411,11 +529,16 @@ func buildHandoffSummary(
 		fmt.Fprintf(&b, "Continuing thread (%d prior message(s)) after %s.", totalTurns, reasonDesc)
 	}
 
-	if len(omitted) == 0 {
+	totalOmitted := len(omitted) + skippedOldRuns*2
+	if totalOmitted == 0 {
 		return b.String()
 	}
 
-	fmt.Fprintf(&b, " %d earlier message(s) omitted and summarized below.", len(omitted))
+	if skippedOldRuns > 0 {
+		fmt.Fprintf(&b, " %d earlier message(s) omitted (including %d older run(s) beyond window) and summarized below.", totalOmitted, skippedOldRuns)
+	} else {
+		fmt.Fprintf(&b, " %d earlier message(s) omitted and summarized below.", totalOmitted)
+	}
 
 	topics := make([]string, 0, maxSummaryTopics)
 	tools := make([]string, 0, maxSummaryToolHighlights)
@@ -524,6 +647,7 @@ func extractCompactToolSummaries(items []*model.AgentTurnItem) []string {
 		if line == "" {
 			continue
 		}
+		// Final redaction pass before rune clamping.
 		line = RedactSecrets(line)
 		line, _ = truncateHandoffRunes(line, maxToolSummaryItemRunes)
 
@@ -553,9 +677,9 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 			ExitCode *int   `json:"exit_code"`
 		}
 		_ = json.Unmarshal(item.Payload, &p)
-		label := strings.TrimSpace(p.Command)
+		label := strings.TrimSpace(RedactSecrets(p.Command))
 		if label == "" {
-			label = strings.TrimSpace(item.Title)
+			label = strings.TrimSpace(RedactSecrets(item.Title))
 		}
 		if label == "" {
 			label = "command"
@@ -579,7 +703,7 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 		paths := make([]string, 0, len(p.Changes)+len(p.Files)+1)
 		seen := make(map[string]struct{})
 		addPath := func(s string) {
-			s = strings.TrimSpace(s)
+			s = strings.TrimSpace(RedactSecrets(s))
 			if s == "" {
 				return
 			}
@@ -596,7 +720,7 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 		}
 		addPath(p.Path)
 
-		title := collapseWhitespace(strings.TrimSpace(item.Title))
+		title := collapseWhitespace(strings.TrimSpace(RedactSecrets(item.Title)))
 		if len(paths) > 0 {
 			shown := paths
 			extra := ""
@@ -622,21 +746,21 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 			Error    string `json:"error"`
 		}
 		_ = json.Unmarshal(item.Payload, &p)
-		name := strings.TrimSpace(p.ToolName)
+		name := strings.TrimSpace(RedactSecrets(p.ToolName))
 		if name == "" {
-			name = strings.TrimSpace(p.Name)
+			name = strings.TrimSpace(RedactSecrets(p.Name))
 		}
 		if name == "" {
-			name = strings.TrimSpace(item.Title)
+			name = strings.TrimSpace(RedactSecrets(item.Title))
 		}
 		if name == "" {
 			name = "tool"
 		}
 		name = collapseWhitespace(name)
 		detail := ""
-		if q := collapseWhitespace(strings.TrimSpace(p.Query)); q != "" {
+		if q := collapseWhitespace(strings.TrimSpace(RedactSecrets(p.Query))); q != "" {
 			detail = ": " + q
-		} else if e := collapseWhitespace(strings.TrimSpace(p.Error)); e != "" {
+		} else if e := collapseWhitespace(strings.TrimSpace(RedactSecrets(p.Error))); e != "" {
 			detail = ": error=" + e
 		}
 		return fmt.Sprintf("[tool_call] %s%s (%s)", name, detail, status)
@@ -651,9 +775,9 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 			} `json:"steps"`
 		}
 		_ = json.Unmarshal(item.Payload, &p)
-		title := collapseWhitespace(strings.TrimSpace(item.Title))
+		title := collapseWhitespace(strings.TrimSpace(RedactSecrets(item.Title)))
 		if title == "" {
-			title = collapseWhitespace(strings.TrimSpace(p.Explanation))
+			title = collapseWhitespace(strings.TrimSpace(RedactSecrets(p.Explanation)))
 		}
 		if title == "" {
 			title = "Plan"
@@ -667,7 +791,9 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 			}
 			return fmt.Sprintf("[plan] %s (%d/%d steps completed)", title, done, len(p.Steps))
 		}
-		if md := collapseWhitespace(strings.TrimSpace(p.Markdown)); md != "" {
+		// Redact raw markdown BEFORE collapsing whitespace and truncating so truncated PEMs
+		// or multiline secrets can never leak across a truncation boundary.
+		if md := collapseWhitespace(strings.TrimSpace(RedactSecrets(p.Markdown))); md != "" {
 			excerpt, _ := truncateHandoffRunes(md, 90)
 			return fmt.Sprintf("[plan] %s: %s (%s)", title, excerpt, status)
 		}
@@ -679,9 +805,9 @@ func summarizeTurnItem(item *model.AgentTurnItem) string {
 			Message string `json:"message"`
 		}
 		_ = json.Unmarshal(item.Payload, &p)
-		msg := collapseWhitespace(strings.TrimSpace(p.Message))
+		msg := collapseWhitespace(strings.TrimSpace(RedactSecrets(p.Message)))
 		if msg == "" {
-			msg = collapseWhitespace(strings.TrimSpace(item.Title))
+			msg = collapseWhitespace(strings.TrimSpace(RedactSecrets(item.Title)))
 		}
 		if msg == "" {
 			msg = strings.TrimSpace(p.Code)
