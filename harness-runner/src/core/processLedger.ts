@@ -16,6 +16,12 @@ export interface ProcessIdentity {
   readonly startTime: string;
 }
 
+export interface ProcessMemberIdentity {
+  readonly pid: number;
+  readonly startTime: string;
+  readonly command: string;
+}
+
 export interface ProcessLedgerEntry {
   readonly version: 1;
   readonly pgid: number;
@@ -24,6 +30,7 @@ export interface ProcessLedgerEntry {
   readonly command: string;
   readonly stateDir: string;
   readonly owner: ProcessIdentity;
+  readonly members?: ReadonlyArray<ProcessMemberIdentity>;
 }
 
 export interface TrackedProcessHandle {
@@ -220,6 +227,24 @@ function parseEntry(raw: string): ProcessLedgerEntry | undefined {
     if (typeof owner.pid !== "number" || typeof owner.startTime !== "string") {
       return undefined;
     }
+    const members: ProcessMemberIdentity[] = [];
+    if (Array.isArray(parsed.members)) {
+      for (const item of parsed.members) {
+        if (
+          typeof item === "object" &&
+          item !== null &&
+          typeof (item as Record<string, unknown>).pid === "number" &&
+          typeof (item as Record<string, unknown>).startTime === "string" &&
+          typeof (item as Record<string, unknown>).command === "string"
+        ) {
+          members.push({
+            pid: (item as Record<string, unknown>).pid as number,
+            startTime: (item as Record<string, unknown>).startTime as string,
+            command: (item as Record<string, unknown>).command as string,
+          });
+        }
+      }
+    }
     return {
       version: 1,
       pgid: parsed.pgid,
@@ -231,6 +256,7 @@ function parseEntry(raw: string): ProcessLedgerEntry | undefined {
         pid: owner.pid,
         startTime: owner.startTime,
       },
+      ...(members.length > 0 ? { members } : {}),
     };
   } catch {
     return undefined;
@@ -284,13 +310,21 @@ export class ProcessLedger {
     if (this.recordable && this.owner) {
       try {
         const leader = await observeProcess(pgid);
+        let groupMembers: ObservedProcess[] | undefined;
         let member: ObservedProcess | undefined =
           leader && !leader.zombie && leader.pgid === pgid ? leader : undefined;
         if (!member) {
-          const members = await observeGroup(pgid);
-          member = members[0];
+          groupMembers = await observeGroup(pgid);
+          member = groupMembers[0];
         }
         if (member) {
+          const recordedMembers: ProcessMemberIdentity[] = (
+            groupMembers ?? [member]
+          ).map((m) => ({
+            pid: m.pid,
+            startTime: m.startTime,
+            command: m.command,
+          }));
           const entry: ProcessLedgerEntry = {
             version: 1,
             pgid,
@@ -299,6 +333,7 @@ export class ProcessLedger {
             command: member.command,
             stateDir: this.stateDir,
             owner: this.owner,
+            ...(recordedMembers.length > 0 ? { members: recordedMembers } : {}),
           };
           await writeFileAtomically(entryPath, JSON.stringify(entry));
           recordedEntry = entry;
@@ -319,12 +354,42 @@ export class ProcessLedger {
     };
 
     // Only untrack on leader exit if the entire process group is actually empty.
-    // If grandchildren remain alive in PGID, keep the ledger entry so crash recovery or stop() reaps them.
-    child.once("exit", () => {
+    // If grandchildren remain alive in PGID, record their verified identities so crash recovery
+    // can safely reap them without risking signaling a reused PGID.
+    const refreshOrUntrackOnExit = async (): Promise<void> => {
       if (!this.recordable || !groupExists(pgid)) {
-        void untrack();
+        await untrack();
+        return;
       }
-    });
+      const surviving = await observeGroup(pgid);
+      if (surviving.length === 0) {
+        await untrack();
+        return;
+      }
+      if (recordedEntry) {
+        const updated: ProcessLedgerEntry = {
+          ...recordedEntry,
+          members: surviving.map((m) => ({
+            pid: m.pid,
+            startTime: m.startTime,
+            command: m.command,
+          })),
+        };
+        recordedEntry = updated;
+        try {
+          await writeFileAtomically(entryPath, JSON.stringify(updated));
+        } catch {
+          // best effort
+        }
+      }
+    };
+    if (child.exitCode !== null || child.signalCode !== null) {
+      await refreshOrUntrackOnExit();
+    } else {
+      child.once("exit", () => {
+        void refreshOrUntrackOnExit();
+      });
+    }
 
     let stopPromise: Promise<void> | undefined;
     const stop = async (timeoutMs = DEFAULT_STOP_TIMEOUT_MS): Promise<void> => {
@@ -398,18 +463,20 @@ export class ProcessLedger {
             target.pgid === entry.pgid &&
             target.startTime === entry.startTime &&
             target.command === entry.command;
-        } else if (groupExists(entry.pgid)) {
-          // Recorded leader exited (or is zombie), but PGID still has live descendants.
-          // POSIX never reuses a PGID while any member remains in it; still guard against a new unrelated leader.
-          const members = await observeGroup(entry.pgid);
-          const foreignLeader = members.find(
-            (m) =>
-              m.pid === entry.pgid &&
-              (m.startTime !== entry.startTime || m.command !== entry.command),
+        } else if (groupExists(entry.pgid) && entry.members && entry.members.length > 0) {
+          // Recorded leader exited (or is zombie): ONLY signal if at least one live group member
+          // matches a previously recorded (pid, startTime, command) identity for this group.
+          // This guarantees a recycled PGID whose new leader also exited is NEVER signaled.
+          const liveMembers = await observeGroup(entry.pgid);
+          shouldSignal = liveMembers.some((live) =>
+            entry.members!.some(
+              (rec) =>
+                live.pid === rec.pid &&
+                live.pgid === entry.pgid &&
+                live.startTime === rec.startTime &&
+                live.command === rec.command,
+            ),
           );
-          if (members.length > 0 && !foreignLeader) {
-            shouldSignal = true;
-          }
         }
 
         if (shouldSignal) {

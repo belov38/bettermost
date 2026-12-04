@@ -241,14 +241,26 @@ export class RunnerWsClient {
     }
 
     if (this.totalBufferedBytes + entry.bytes > budgetLimit) {
-      // 2. Evict oldest unacknowledged terminal runs FIFO to keep global memory bounded
-      this.evictOldestTerminalRuns(entry.bytes, budgetLimit, runId);
-    }
-
-    if (this.totalBufferedBytes + entry.bytes > budgetLimit) {
       if (isCritical) {
-        // 3. Critical frames (request.opened, run.started, item.upsert, terminal) take priority over deltas
+        // 2. Critical frames (request.opened, run.started, item.upsert, terminal) first shed deltas
         this.shedDeltaFrames(entry.bytes, this.maxBufferedBytes);
+
+        // 3. For terminal frames, shed this run's own non-terminal frames before evicting other runs
+        if (isTerminal && this.totalBufferedBytes + entry.bytes > this.maxBufferedBytes) {
+          this.shedOwnNonTerminalFrames(runId, entry.bytes, this.maxBufferedBytes);
+        }
+
+        // 4. Only critical frames may evict oldest unacknowledged terminal runs FIFO;
+        //    non-critical deltas must NEVER evict another run's undelivered terminal event.
+        if (this.totalBufferedBytes + entry.bytes > this.maxBufferedBytes) {
+          this.evictOldestTerminalRuns(entry.bytes, this.maxBufferedBytes, runId);
+        }
+
+        // 5. If a terminal frame still doesn't fit offline, shed oldest other non-terminal frames
+        //    so the server is never left waiting indefinitely on a completed/failed run.
+        if (isTerminal && this.totalBufferedBytes + entry.bytes > this.maxBufferedBytes) {
+          this.shedOtherNonTerminalFrames(runId, entry.bytes, this.maxBufferedBytes);
+        }
 
         if (this.totalBufferedBytes + entry.bytes > this.maxBufferedBytes) {
           this.options.log?.(
@@ -575,16 +587,16 @@ export class RunnerWsClient {
       ) {
         let sentAny = false;
         for (const [runId, buffer] of [...this.runBuffers.entries()]) {
-          const lastSent = this.sentSeqByRunOnCurrentConn.get(runId) ?? buffer.lastAckedSeq;
-          const pending = buffer.entries.filter((e) => (e.frame.seq ?? 0) > lastSent);
-          for (const entry of pending) {
-            if (
-              this.stopped ||
-              this.ws !== socket ||
-              socket.readyState !== WebSocket.OPEN ||
-              !this.helloAcked
-            ) {
-              return;
+          while (
+            !this.stopped &&
+            this.ws === socket &&
+            socket.readyState === WebSocket.OPEN &&
+            this.helloAcked
+          ) {
+            const lastSent = this.sentSeqByRunOnCurrentConn.get(runId) ?? buffer.lastAckedSeq;
+            // Check whether there is anything left to send BEFORE awaiting drain.
+            if (!buffer.entries.some((e) => (e.frame.seq ?? 0) > lastSent)) {
+              break;
             }
             if (socket.bufferedAmount >= this.maxWsBufferedAmountBytes) {
               await this.waitForDrain(socket);
@@ -597,9 +609,16 @@ export class RunnerWsClient {
                 return;
               }
             }
+            // Pick the next unsent entry synchronously right before sendEncoded so
+            // coalescing during waitForDrain() can never cause duplicate delivery.
+            const freshLastSent = this.sentSeqByRunOnCurrentConn.get(runId) ?? buffer.lastAckedSeq;
+            const entry = buffer.entries.find((e) => (e.frame.seq ?? 0) > freshLastSent);
+            if (!entry) {
+              break;
+            }
             this.sendEncoded(socket, entry.encoded, "runner.event");
             entry.sent = true;
-            this.sentSeqByRunOnCurrentConn.set(runId, entry.frame.seq ?? lastSent);
+            this.sentSeqByRunOnCurrentConn.set(runId, entry.frame.seq ?? freshLastSent);
             sentAny = true;
           }
         }
@@ -704,6 +723,48 @@ export class RunnerWsClient {
     for (const buffer of this.runBuffers.values()) {
       while (this.totalBufferedBytes + neededBytes > budgetLimit && buffer.entries.length > 0) {
         const idx = buffer.entries.findIndex((e) => DELTA_EVENT_KINDS.has(e.frame.payload.kind));
+        if (idx === -1) break;
+        const [removed] = buffer.entries.splice(idx, 1);
+        if (removed) {
+          this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes - removed.bytes);
+        }
+      }
+      if (this.totalBufferedBytes + neededBytes <= budgetLimit) {
+        return;
+      }
+    }
+  }
+
+  private shedOwnNonTerminalFrames(
+    targetRunId: string,
+    neededBytes: number,
+    budgetLimit: number,
+  ): void {
+    const own = this.runBuffers.get(targetRunId);
+    if (!own) return;
+    while (this.totalBufferedBytes + neededBytes > budgetLimit && own.entries.length > 0) {
+      const idx = own.entries.findIndex(
+        (e) => !TERMINAL_RUN_EVENT_KINDS.has(e.frame.payload.kind),
+      );
+      if (idx === -1) break;
+      const [removed] = own.entries.splice(idx, 1);
+      if (removed) {
+        this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes - removed.bytes);
+      }
+    }
+  }
+
+  private shedOtherNonTerminalFrames(
+    targetRunId: string,
+    neededBytes: number,
+    budgetLimit: number,
+  ): void {
+    for (const [runId, buffer] of this.runBuffers.entries()) {
+      if (runId === targetRunId) continue;
+      while (this.totalBufferedBytes + neededBytes > budgetLimit && buffer.entries.length > 0) {
+        const idx = buffer.entries.findIndex(
+          (e) => !TERMINAL_RUN_EVENT_KINDS.has(e.frame.payload.kind),
+        );
         if (idx === -1) break;
         const [removed] = buffer.entries.splice(idx, 1);
         if (removed) {

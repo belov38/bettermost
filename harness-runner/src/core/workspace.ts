@@ -11,7 +11,10 @@ export class WorkspacePathError extends Error {
 
 const SAFE_THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const OPEN_DIR_NOFOLLOW_FLAGS =
-  fsConstants.constants.O_RDONLY | (fsConstants.constants.O_NOFOLLOW ?? 0);
+  fsConstants.constants.O_RDONLY |
+  (fsConstants.constants.O_NOFOLLOW ?? 0) |
+  (fsConstants.constants.O_DIRECTORY ?? 0) |
+  (fsConstants.constants.O_NONBLOCK ?? 0);
 
 function isWithinRoot(realRoot: string, candidate: string): boolean {
   const rel = path.relative(realRoot, candidate);
@@ -24,7 +27,30 @@ function isSymlinkOpenError(code: string | undefined): boolean {
 }
 
 async function openAndVerifyRealDirectory(dirPath: string, realRoot: string): Promise<string> {
-  const fh = await fs.open(dirPath, OPEN_DIR_NOFOLLOW_FLAGS);
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(dirPath, OPEN_DIR_NOFOLLOW_FLAGS);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "ENOTDIR") {
+      // macOS/BSD returns ENOTDIR (rather than ELOOP) when O_NOFOLLOW | O_DIRECTORY hits a symlink.
+      // lstat() never blocks on FIFOs and lets us distinguish symlinks from non-directory entries.
+      try {
+        const st = await fs.lstat(dirPath);
+        if (st.isSymbolicLink()) {
+          const symlinkErr = new Error(`Symlink encountered at "${dirPath}"`) as NodeJS.ErrnoException;
+          symlinkErr.code = "ELOOP";
+          throw symlinkErr;
+        }
+      } catch (lstatErr) {
+        if ((lstatErr as NodeJS.ErrnoException | undefined)?.code === "ELOOP") {
+          throw lstatErr;
+        }
+      }
+      throw new WorkspacePathError(`Requested cwd component "${dirPath}" is not a directory`);
+    }
+    throw err;
+  }
   try {
     const stat = await fh.stat();
     if (!stat.isDirectory()) {

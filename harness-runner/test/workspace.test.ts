@@ -1,9 +1,13 @@
+import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { resolveWorkspaceCwd, WorkspacePathError } from "../src/core/workspace.js";
+
+const execFileAsync = promisify(execFile);
 
 describe("resolveWorkspaceCwd", () => {
   let tmpBase: string;
@@ -130,6 +134,27 @@ describe("resolveWorkspaceCwd", () => {
         workspaceRoot,
         threadId: "t1",
         requestedCwd: "not-a-dir/child",
+      }),
+    ).rejects.toThrow(WorkspacePathError);
+  });
+
+  it("rejects FIFO (named pipe) components immediately without hanging", async () => {
+    const fifoPath = path.join(workspaceRoot, "named-pipe");
+    await execFileAsync("mkfifo", [fifoPath]);
+
+    await expect(
+      resolveWorkspaceCwd({
+        workspaceRoot,
+        threadId: "t1",
+        requestedCwd: "named-pipe",
+      }),
+    ).rejects.toThrow(WorkspacePathError);
+
+    await expect(
+      resolveWorkspaceCwd({
+        workspaceRoot,
+        threadId: "t1",
+        requestedCwd: "named-pipe/child",
       }),
     ).rejects.toThrow(WorkspacePathError);
   });

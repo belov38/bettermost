@@ -708,4 +708,223 @@ describe("RunnerWsClient", () => {
     }
     expect(warnings.some((w) => /expired/i.test(w))).toBe(true);
   });
+
+  it("never lets a delta evict another run's undelivered terminal event", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      maxBufferedBytes: 512,
+      terminalReserveBytes: 200,
+      terminalAckTtlMs: 60_000,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+    });
+    cleanups.push(() => client.stop());
+
+    // Offline: buffer run_a's terminal event, then push oversized deltas for run_b.
+    // run_a's run.completed MUST NOT be evicted by run_b's deltas!
+    client.sendRunEvent({
+      kind: "run.completed",
+      thread_id: "th_a",
+      run_id: "run_a",
+      data: {},
+    });
+    for (let i = 0; i < 4; i++) {
+      client.sendRunEvent({
+        kind: "text.delta",
+        thread_id: "th_b",
+        run_id: "run_b",
+        data: { native_item_id: "m1", delta: "x".repeat(180) },
+      });
+    }
+
+    expect(client.getBufferedBytes()).toBeLessThanOrEqual(512);
+
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const hello = server.received[0]!;
+    const beforeReplay = server.received.length;
+    server.sendToLatest({
+      id: "ack_pres_a",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello.id, acked_runs: [] },
+    });
+
+    await server.waitForFrames((frames) =>
+      frames
+        .slice(beforeReplay)
+        .some(
+          (f) =>
+            f.type === "runner.event" &&
+            f.payload.run_id === "run_a" &&
+            f.payload.kind === "run.completed",
+        ),
+    );
+  });
+
+  it("preserves an offline terminal frame when critical non-terminal frames consume the full byte budget", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      maxBufferedBytes: 512,
+      terminalReserveBytes: 200,
+      terminalAckTtlMs: 60_000,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+    });
+    cleanups.push(() => client.stop());
+
+    // Fill the entire 512-byte budget with critical non-terminal frames, then emit run_c's terminal event.
+    // run_c's run.completed MUST shed earlier non-terminal frames so the server is never left waiting!
+    client.sendRunEvent({
+      kind: "item.upsert",
+      thread_id: "th_c",
+      run_id: "run_c",
+      data: { native_item_id: "i1", summary: "y".repeat(260) },
+    });
+    client.sendRunEvent({
+      kind: "run.completed",
+      thread_id: "th_c",
+      run_id: "run_c",
+      data: {},
+    });
+
+    expect(client.getBufferedBytes()).toBeLessThanOrEqual(512);
+
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const hello = server.received[0]!;
+    const beforeReplay = server.received.length;
+    server.sendToLatest({
+      id: "ack_pres_c",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello.id, acked_runs: [] },
+    });
+
+    await server.waitForFrames((frames) =>
+      frames
+        .slice(beforeReplay)
+        .some(
+          (f) =>
+            f.type === "runner.event" &&
+            f.payload.run_id === "run_c" &&
+            f.payload.kind === "run.completed",
+        ),
+    );
+  });
+
+  it("does not duplicate deltas when socket backpressure pauses replay during coalescing", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const ackWaiter = makeAckWaiter();
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      maxBufferedBytes: 512,
+      terminalReserveBytes: 200,
+      maxWsBufferedAmountBytes: 1,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: ["run_bp"], loadedThreadIds: ["th_1"] }),
+      onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
+    });
+    cleanups.push(() => client.stop());
+
+    // Queue delta A offline, start and pause replay on a simulated backpressured socket
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const hello = server.received[0]!;
+
+    // Buffer A before hello ACK so flushPendingFrames picks it up
+    client.sendRunEvent({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_bp",
+      data: { native_item_id: "m1", delta: "A" },
+    });
+
+    // Simulate backpressure on the underlying socket during waitForDrain()
+    const rawWs = (client as unknown as { ws: { bufferedAmount: number } }).ws;
+    let fakeBuffered = 100;
+    Object.defineProperty(rawWs, "bufferedAmount", {
+      configurable: true,
+      get: () => fakeBuffered,
+    });
+
+    server.sendToLatest({
+      id: "ack_bp",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello.id, acked_runs: [] },
+    });
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === hello.id));
+
+    // While replay is blocked inside waitForDrain(), enqueue B and C so coalescing merges A+B+C -> "ABC"
+    client.sendRunEvent({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_bp",
+      data: { native_item_id: "m1", delta: "B" },
+    });
+    client.sendRunEvent({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_bp",
+      data: { native_item_id: "m1", delta: "C" },
+    });
+
+    // Release backpressure
+    fakeBuffered = 0;
+
+    // Emit terminal event so we know replay has flushed completely
+    client.sendRunEvent({
+      kind: "run.completed",
+      thread_id: "th_1",
+      run_id: "run_bp",
+      data: {},
+    });
+
+    await server.waitForFrames((frames) =>
+      frames.some((f) => f.type === "runner.event" && f.payload.kind === "run.completed"),
+    );
+
+    const combined = server.received
+      .filter((f) => f.type === "runner.event")
+      .filter((f) => f.payload.kind === "text.delta")
+      .map((f) => String(f.payload.data.delta))
+      .join("");
+    expect(combined).toBe("ABC");
+  });
 });
