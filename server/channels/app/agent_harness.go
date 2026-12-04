@@ -242,6 +242,31 @@ func (h *harnessAppHost) GetFileInfo(rctx request.CTX, fileID string) (*model.Fi
 
 var _ agents.AppHost = (*harnessAppHost)(nil)
 
+func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
+	var cfg *model.Config
+	if ch.cfgSvc != nil {
+		cfg = ch.cfgSvc.Config()
+	}
+	if cfg != nil && cfg.HarnessSettings.K8s != nil && model.SafeDereference(cfg.HarnessSettings.K8s.Enable) {
+		siteURL := model.SafeDereference(cfg.ServiceSettings.SiteURL)
+		k8sCfg := agents.K8sProvisionerConfigFromModel(cfg.HarnessSettings, siteURL, ch.srv.Log())
+		prov, err := agents.NewK8sProvisioner(k8sCfg)
+		if err != nil {
+			ch.srv.Log().Error("Failed to initialize Kubernetes agent harness provisioner; failing closed",
+				mlog.String("namespace", k8sCfg.Namespace),
+				mlog.Err(err),
+			)
+			return agents.NewUnavailableK8sProvisioner(err)
+		}
+		ch.srv.Log().Info("Initialized Kubernetes agent harness provisioner",
+			mlog.String("namespace", k8sCfg.Namespace),
+			mlog.String("runtime_class", k8sCfg.RuntimeClassName),
+		)
+		return prov
+	}
+	return agents.NewBYOProvisioner()
+}
+
 func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
 	nodeID := "local"
 	if ch.srv != nil && ch.srv.Platform() != nil {
@@ -252,8 +277,38 @@ func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
 	return agents.NewOrchestrator(agents.OrchestratorConfig{
 		Store:       ch.srv.Store().AgentHarness(),
 		Host:        &harnessAppHost{ch: ch},
-		Provisioner: agents.NewBYOProvisioner(),
+		Provisioner: ch.newAgentHarnessProvisioner(),
 		NodeID:      nodeID,
+	})
+}
+
+func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
+	if ch.agentHarness == nil || ch.srv == nil || ch.srv.Store() == nil {
+		return nil
+	}
+	return agents.NewIdleReaper(agents.IdleReaperConfig{
+		Store: ch.srv.Store().AgentHarness(),
+		SuspendEnvFn: func(rctx request.CTX, env *model.AgentEnvironment) error {
+			return ch.agentHarness.SuspendEnvironmentByID(rctx, env.Id, env.LastActivityAt, false)
+		},
+		IsEnabled: func() bool {
+			if ch.cfgSvc == nil {
+				return false
+			}
+			cfg := ch.cfgSvc.Config()
+			if cfg == nil || !model.SafeDereference(cfg.HarnessSettings.Enable) {
+				return false
+			}
+			if cfg.HarnessSettings.K8s == nil || !model.SafeDereference(cfg.HarnessSettings.K8s.Enable) {
+				return false
+			}
+			if ch.srv != nil && ch.srv.Platform() != nil && !ch.srv.Platform().IsLeader() {
+				return false
+			}
+			return true
+		},
+		Logger:   ch.srv.Log(),
+		Interval: agents.DefaultIdleReaperInterval,
 	})
 }
 

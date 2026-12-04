@@ -125,6 +125,7 @@ type AgentHarnessStore interface {
 	ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error)
 	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
+	ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error)
 	ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error)
 	DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error
 

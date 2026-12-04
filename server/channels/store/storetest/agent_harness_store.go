@@ -222,6 +222,51 @@ func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store
 		assert.NotContains(t, idleIDs, busyID, "env with active run status %s must not be returned as idle", busyStatuses[i])
 	}
 
+	// ClaimIdleEnvironmentForSuspend:
+	// 1) Stale expectedLastActivityAt == 0 fails once TouchEnvironmentActivity has run.
+	zeroEnv, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:        model.NewId(),
+		ProvisionerKind:    model.AgentProvisionerK8s,
+		Status:             model.AgentEnvStatusReady,
+		IdleSuspendMinutes: 15,
+		CreateAt:           baseTime,
+	})
+	require.NoError(t, err)
+	claimTime := baseTime + 20*60_000
+	require.NoError(t, hs.TouchEnvironmentActivity(rctx, zeroEnv.Id, baseTime+1_000))
+	claimed, err := hs.ClaimIdleEnvironmentForSuspend(rctx, zeroEnv.Id, 0, claimTime)
+	require.NoError(t, err)
+	assert.False(t, claimed, "expectedLastActivityAt=0 must fail after TouchEnvironmentActivity bumped lastactivityat")
+
+	// 2) Increasing IdleSuspendMinutes prevents claiming an environment that is no longer past threshold.
+	zeroEnv.IdleSuspendMinutes = 60
+	zeroEnv, err = hs.UpdateEnvironment(rctx, zeroEnv)
+	require.NoError(t, err)
+	claimed, err = hs.ClaimIdleEnvironmentForSuspend(rctx, zeroEnv.Id, baseTime+1_000, claimTime)
+	require.NoError(t, err)
+	assert.False(t, claimed, "increasing IdleSuspendMinutes must reject claim before new threshold")
+
+	// 3) Active run rejects claim even when activity matches and threshold elapsed.
+	claimed, err = hs.ClaimIdleEnvironmentForSuspend(rctx, busyEnvIDs[0], baseTime, claimTime)
+	require.NoError(t, err)
+	assert.False(t, claimed, "active run must prevent ClaimIdleEnvironmentForSuspend")
+
+	// 4) Eligible idle environment is claimed atomically and transitions to suspended; second claim returns false.
+	zeroEnv.IdleSuspendMinutes = 15
+	zeroEnv, err = hs.UpdateEnvironment(rctx, zeroEnv)
+	require.NoError(t, err)
+	claimed, err = hs.ClaimIdleEnvironmentForSuspend(rctx, zeroEnv.Id, baseTime+1_000, claimTime)
+	require.NoError(t, err)
+	assert.True(t, claimed)
+	claimedEnv, err := hs.GetEnvironment(rctx, zeroEnv.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusSuspended, claimedEnv.Status)
+	assert.Empty(t, claimedEnv.ConnectedNodeId)
+
+	claimedAgain, err := hs.ClaimIdleEnvironmentForSuspend(rctx, zeroEnv.Id, baseTime+1_000, claimTime)
+	require.NoError(t, err)
+	assert.False(t, claimedAgain)
+
 	// DeleteEnvironment soft-deletes and allows recreating an env for the same owner
 	delAt := model.GetMillis()
 	require.NoError(t, hs.DeleteEnvironment(rctx, env.Id, delAt))

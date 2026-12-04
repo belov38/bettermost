@@ -27,7 +27,12 @@ var (
 	ErrThreadArchived       = errors.New("agent thread is archived")
 	ErrInvalidRuntimeStatus = errors.New("invalid runtime request resolution status")
 	ErrSystemBotCollision   = errors.New("agent system bot username collision")
+	ErrProvisionerMismatch  = errors.New("environment provisioner kind does not match active provisioner")
 )
+
+type runnerTokenRotator interface {
+	RotateRunnerToken(ctx context.Context, env *model.AgentEnvironment, rawToken string) (secretUpdated bool, err error)
+}
 
 const (
 	defaultSystemBotUsername    = "bettermost-agent"
@@ -188,7 +193,7 @@ type dispatchedHandoffInfo struct {
 
 // Orchestrator coordinates the native AI agent control plane: environments, threads, runs,
 // turn queuing/steering, approvals, auto-titling, crash recovery, and Agents 2.x projections.
-// Strict lock ordering: lockThread -> lockRun -> lockRequest -> o.mu.
+// Strict lock ordering: lockThread -> lockEnv -> lockRun -> lockRequest -> o.mu.
 type Orchestrator struct {
 	store       store.AgentHarnessStore
 	host        AppHost
@@ -200,6 +205,7 @@ type Orchestrator struct {
 	mu                sync.Mutex
 	closed            bool
 	threadLocks       map[string]*lockEntry
+	envLocks          map[string]*lockEntry
 	runLocks          map[string]*lockEntry
 	requestLocks      map[string]*lockEntry
 	activeRunMeta     map[string]RunProjectionMeta // runID -> projection meta
@@ -237,6 +243,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		projector:         proj,
 		nodeID:            nodeID,
 		threadLocks:       make(map[string]*lockEntry),
+		envLocks:          make(map[string]*lockEntry),
 		runLocks:          make(map[string]*lockEntry),
 		requestLocks:      make(map[string]*lockEntry),
 		activeRunMeta:     make(map[string]RunProjectionMeta),
@@ -295,6 +302,10 @@ func (o *Orchestrator) acquireKeyedLock(m map[string]*lockEntry, key string) fun
 
 func (o *Orchestrator) lockThread(threadID string) func() {
 	return o.acquireKeyedLock(o.threadLocks, threadID)
+}
+
+func (o *Orchestrator) lockEnv(envID string) func() {
+	return o.acquireKeyedLock(o.envLocks, envID)
 }
 
 func (o *Orchestrator) lockRun(runID string) func() {
@@ -437,10 +448,16 @@ func (o *Orchestrator) EnsureSystemAgentBot(rctx request.CTX) (*model.Bot, error
 // --- Environments & Providers ---
 
 // EnsureUserEnvironment returns the user's personal environment, lazily creating one if missing.
-// rawToken is only non-empty when a new environment was just created.
+// If an existing environment row is stuck in status=error from a previous failed provision,
+// EnsureUserEnvironment retries provisioning with a fresh runner token.
+// rawToken is only non-empty when a new environment was created or re-provisioned from error.
 func (o *Orchestrator) EnsureUserEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, string, error) {
-	existing, err := o.store.GetEnvironmentByOwner(rctx, ownerUserID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	existing, err := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID)
 	if err == nil {
+		if existing.Status == model.AgentEnvStatusError {
+			return o.retryFailedEnvironmentProvision(masterCtx, existing.Id)
+		}
 		return existing, "", nil
 	}
 	var nf *store.ErrNotFound
@@ -463,24 +480,83 @@ func (o *Orchestrator) EnsureUserEnvironment(rctx request.CTX, ownerUserID strin
 		IdleSuspendMinutes: o.defaultIdleSuspendMinutes(),
 	}
 
-	saved, err := o.store.SaveEnvironment(rctx, env)
+	saved, err := o.store.SaveEnvironment(masterCtx, env)
 	if err != nil {
 		var conflict *store.ErrConflict
 		if errors.As(err, &conflict) {
-			if existing, getErr := o.store.GetEnvironmentByOwner(rctx, ownerUserID); getErr == nil {
+			if existing, getErr := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID); getErr == nil {
+				if existing.Status == model.AgentEnvStatusError {
+					return o.retryFailedEnvironmentProvision(masterCtx, existing.Id)
+				}
 				return existing, "", nil
 			}
 		}
 		return nil, "", err
 	}
 
-	if err := o.provisioner.EnsureEnvironment(rctx.Context(), saved, rawToken); err != nil {
+	unlockEnv := o.lockEnv(saved.Id)
+	defer unlockEnv()
+
+	prevSts, prevSec, prevPVC := saved.K8sStatefulSetName, saved.K8sSecretName, saved.K8sPVCName
+	if err := o.provisioner.EnsureEnvironment(masterCtx.Context(), saved, rawToken); err != nil {
 		o.host.Logger().Warn("Provisioner EnsureEnvironment failed", mlog.String("env_id", saved.Id), mlog.Err(err))
-		_ = o.store.UpdateEnvironmentStatus(rctx, saved.Id, model.AgentEnvStatusError, "", 0)
+		_ = o.store.UpdateEnvironmentStatus(masterCtx, saved.Id, model.AgentEnvStatusError, "", 0)
 		return nil, "", err
+	}
+	if saved.K8sStatefulSetName != prevSts || saved.K8sSecretName != prevSec || saved.K8sPVCName != prevPVC {
+		if updated, updErr := o.store.UpdateEnvironment(masterCtx, saved); updErr == nil && updated != nil {
+			saved = updated
+		}
 	}
 
 	return saved, rawToken, nil
+}
+
+func (o *Orchestrator) retryFailedEnvironmentProvision(masterCtx request.CTX, envID string) (*model.AgentEnvironment, string, error) {
+	unlockEnv := o.lockEnv(envID)
+	defer unlockEnv()
+
+	env, err := o.store.GetEnvironment(masterCtx, envID)
+	if err != nil {
+		return nil, "", err
+	}
+	if env.Status != model.AgentEnvStatusError {
+		return env, "", nil
+	}
+	if env.ProvisionerKind != o.provisioner.Kind() {
+		return nil, "", ErrProvisionerMismatch
+	}
+
+	rawToken, tokenHash, err := GenerateToken()
+	if err != nil {
+		return nil, "", err
+	}
+
+	prevSts, prevSec, prevPVC := env.K8sStatefulSetName, env.K8sSecretName, env.K8sPVCName
+	if err := o.provisioner.EnsureEnvironment(masterCtx.Context(), env, rawToken); err != nil {
+		o.host.Logger().Warn("Provisioner EnsureEnvironment retry failed", mlog.String("env_id", env.Id), mlog.Err(err))
+		_ = o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusError, "", env.LastHeartbeatAt)
+		return nil, "", err
+	}
+
+	now := model.GetMillis()
+	if err := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, tokenHash, now); err != nil {
+		return nil, "", err
+	}
+	env.AuthTokenHash = tokenHash
+
+	if env.K8sStatefulSetName != prevSts || env.K8sSecretName != prevSec || env.K8sPVCName != prevPVC {
+		if updated, updErr := o.store.UpdateEnvironment(masterCtx, env); updErr == nil && updated != nil {
+			env = updated
+		}
+	}
+
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusProvisioning, "", env.LastHeartbeatAt); err != nil {
+		return nil, "", err
+	}
+	env.Status = model.AgentEnvStatusProvisioning
+	env.ConnectedNodeId = ""
+	return env, rawToken, nil
 }
 
 func (o *Orchestrator) GetUserEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
@@ -489,10 +565,40 @@ func (o *Orchestrator) GetUserEnvironment(rctx request.CTX, ownerUserID string) 
 }
 
 func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID string, patch EnvironmentPatch) (*model.AgentEnvironment, error) {
-	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	// Validate patch fields BEFORE calling GetUserEnvironment so an invalid patch NEVER
+	// triggers environment creation, provisioning retries, or Kubernetes side effects!
+	if patch.Name != nil && utf8.RuneCountInString(strings.TrimSpace(*patch.Name)) > model.AgentEnvNameMaxRunes {
+		return nil, store.NewErrInvalidInput("AgentEnvironment", "Name", *patch.Name)
+	}
+	if patch.IdleSuspendMinutes != nil && *patch.IdleSuspendMinutes < 0 {
+		return nil, store.NewErrInvalidInput("AgentEnvironment", "IdleSuspendMinutes", *patch.IdleSuspendMinutes)
+	}
+	if patch.WorkspaceRoot != nil {
+		trimmed := strings.TrimSpace(*patch.WorkspaceRoot)
+		if o.provisioner.Kind() == model.AgentProvisionerK8s {
+			if _, valErr := ValidateWorkspaceRoot(trimmed); valErr != nil {
+				return nil, valErr
+			}
+		} else if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+			return nil, store.NewErrInvalidInput("AgentEnvironment", "WorkspaceRoot", trimmed)
+		}
+	}
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
+
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+
+	env, err = o.store.GetEnvironment(masterCtx, env.Id)
+	if err != nil {
+		return nil, err
+	}
+
+	workspaceChanged := false
 	if patch.Name != nil {
 		env.Name = strings.TrimSpace(*patch.Name)
 	}
@@ -500,47 +606,158 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 		env.IdleSuspendMinutes = *patch.IdleSuspendMinutes
 	}
 	if patch.WorkspaceRoot != nil {
-		env.WorkspaceRoot = strings.TrimSpace(*patch.WorkspaceRoot)
+		trimmed := strings.TrimSpace(*patch.WorkspaceRoot)
+		if env.ProvisionerKind == model.AgentProvisionerK8s {
+			validated, valErr := ValidateWorkspaceRoot(trimmed)
+			if valErr != nil {
+				return nil, valErr
+			}
+			trimmed = validated
+		}
+		if env.WorkspaceRoot != trimmed {
+			workspaceChanged = true
+		}
+		env.WorkspaceRoot = trimmed
 	}
 	if patch.Metadata != nil {
 		env.Metadata = append(json.RawMessage(nil), (*patch.Metadata)...)
 	}
-	return o.store.UpdateEnvironment(rctx, env)
+
+	env.PreUpdate()
+	if appErr := env.IsValid(); appErr != nil {
+		return nil, appErr
+	}
+
+	updated, err := o.store.UpdateEnvironment(masterCtx, env)
+	if err != nil {
+		return nil, err
+	}
+	// If an older K8s StatefulSet still has a narrower BETTERMOST_WORKSPACE_ROOT (e.g. /workspace/project-a),
+	// normalize it to the fixed /workspace PVC mount root (no-op if already /workspace) without changing replicas!
+	if workspaceChanged && updated.ProvisionerKind == model.AgentProvisionerK8s {
+		if norm, ok := o.provisioner.(interface {
+			NormalizeWorkspaceMountRoot(ctx context.Context, env *model.AgentEnvironment) error
+		}); ok {
+			if nErr := norm.NormalizeWorkspaceMountRoot(masterCtx.Context(), updated); nErr != nil {
+				o.host.Logger().Warn("Failed to normalize legacy K8s workspace mount root",
+					mlog.String("env_id", updated.Id),
+					mlog.Err(nErr),
+				)
+			}
+		}
+	}
+	return updated, nil
 }
 
 func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, string, error) {
-	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
 	if err != nil {
 		return nil, "", err
 	}
+
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+
+	env, err = o.store.GetEnvironment(masterCtx, env.Id)
+	if err != nil {
+		return nil, "", err
+	}
+	if env.ProvisionerKind == model.AgentProvisionerK8s && o.provisioner.Kind() != model.AgentProvisionerK8s {
+		return nil, "", ErrProvisionerMismatch
+	}
+
 	rawToken, tokenHash, err := GenerateToken()
 	if err != nil {
 		return nil, "", err
 	}
-	if err := o.store.RotateEnvironmentTokenHash(rctx, env.Id, tokenHash, model.GetMillis()); err != nil {
+
+	oldHash := env.AuthTokenHash
+
+	// Persist new hash in Postgres FIRST so a DB failure never mutates the K8s Secret.
+	if err := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, tokenHash, model.GetMillis()); err != nil {
 		return nil, "", err
 	}
+
+	if env.ProvisionerKind == model.AgentProvisionerK8s {
+		stillCurrent := func() (bool, error) {
+			cur, curErr := o.store.GetEnvironment(masterCtx, env.Id)
+			if curErr != nil {
+				return false, curErr
+			}
+			return cur.AuthTokenHash == tokenHash, nil
+		}
+		if checkedRotator, ok := o.provisioner.(interface {
+			RotateRunnerTokenIfCurrent(ctx context.Context, env *model.AgentEnvironment, rawToken string, stillCurrent func() (bool, error)) (bool, error)
+		}); ok {
+			secretUpdated, rotErr := checkedRotator.RotateRunnerTokenIfCurrent(masterCtx.Context(), env, rawToken, stillCurrent)
+			if rotErr != nil {
+				// Only roll back Postgres if the K8s Secret was confirmed NOT modified AND our
+				// rotation is still the current hash in Postgres (never overwrite a concurrent HA node's hash!).
+				if !secretUpdated && oldHash != "" {
+					if current, cErr := stillCurrent(); cErr == nil && current {
+						if rbErr := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, oldHash, model.GetMillis()); rbErr != nil {
+							o.host.Logger().Error("Failed to roll back environment auth token hash after K8s secret update failure",
+								mlog.String("env_id", env.Id),
+								mlog.Err(rbErr),
+							)
+						}
+					}
+				}
+				return nil, "", rotErr
+			}
+		} else if rotator, ok := o.provisioner.(runnerTokenRotator); ok {
+			secretUpdated, rotErr := rotator.RotateRunnerToken(masterCtx.Context(), env, rawToken)
+			if rotErr != nil {
+				if !secretUpdated && oldHash != "" {
+					if current, cErr := stillCurrent(); cErr == nil && current {
+						if rbErr := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, oldHash, model.GetMillis()); rbErr != nil {
+							o.host.Logger().Error("Failed to roll back environment auth token hash after K8s secret update failure",
+								mlog.String("env_id", env.Id),
+								mlog.Err(rbErr),
+							)
+						}
+					}
+				}
+				return nil, "", rotErr
+			}
+		}
+	}
+
 	o.gateway.CloseEnvironment(env.Id, false)
 	env.AuthTokenHash = tokenHash
 	return env, rawToken, nil
 }
 
 func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID string) error {
-	env, err := o.store.GetEnvironmentByOwner(rctx, ownerUserID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID)
 	if err != nil {
 		return err
 	}
+
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+
+	env, err = o.store.GetEnvironment(masterCtx, env.Id)
+	if err != nil {
+		return err
+	}
+	if o.provisioner.Kind() != env.ProvisionerKind {
+		return ErrProvisionerMismatch
+	}
+
 	now := model.GetMillis()
 	o.gateway.CloseEnvironment(env.Id, true)
-	_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_deleted", sanitizeRunErrorMessage("environment_deleted"), now)
-	_, _ = o.store.ExpireAllPendingRequests(rctx, env.Id, now)
-	o.cancelTrackedEnvStreams(rctx, env.Id, sanitizeRunErrorMessage("environment_deleted"))
+	_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, "environment_deleted", sanitizeRunErrorMessage("environment_deleted"), now)
+	_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
+	o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("environment_deleted"))
 	// Collect thread IDs owned by this environment before deletion so in-memory handoff maps
 	// (including entries added via MarkThreadHandoff without envID) are fully purged.
 	var envThreadIDs []string
 	const pageSize = 200
 	for page := 0; ; page++ {
-		threads, listErr := o.store.ListThreadsByOwner(rctx, ownerUserID, model.AgentThreadListOptions{
+		threads, listErr := o.store.ListThreadsByOwner(masterCtx, ownerUserID, model.AgentThreadListOptions{
 			Page:    page,
 			PerPage: pageSize,
 		})
@@ -557,10 +774,16 @@ func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID strin
 		}
 	}
 
-	if err := o.provisioner.Destroy(rctx.Context(), env); err != nil {
-		o.host.Logger().Warn("Provisioner Destroy failed", mlog.String("env_id", env.Id), mlog.Err(err))
+	// Never soft-delete the Postgres row if backing resource cleanup failed, so a retry can
+	// finish tearing down K8s resources without leaking StatefulSets/Secrets/PVCs.
+	if err := o.provisioner.Destroy(masterCtx.Context(), env); err != nil {
+		o.host.Logger().Warn("Provisioner Destroy failed; retaining environment record for retry",
+			mlog.String("env_id", env.Id),
+			mlog.Err(err),
+		)
+		return err
 	}
-	if err := o.store.DeleteEnvironment(rctx, env.Id, now); err != nil {
+	if err := o.store.DeleteEnvironment(masterCtx, env.Id, now); err != nil {
 		return err
 	}
 	o.purgeEnvironmentHandoffState(env.Id, envThreadIDs)
@@ -576,17 +799,42 @@ func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID stri
 }
 
 func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
-	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
-	if env.Status == model.AgentEnvStatusReady && o.gateway.IsConnected(env.Id) {
-		return env, nil
-	}
-	if err := o.provisioner.Wake(rctx.Context(), env); err != nil {
+	return o.wakeEnvironmentByID(masterCtx, env.Id)
+}
+
+func (o *Orchestrator) wakeEnvironmentByID(masterCtx request.CTX, envID string) (*model.AgentEnvironment, error) {
+	unlockEnv := o.lockEnv(envID)
+	defer unlockEnv()
+
+	env, err := o.store.GetEnvironment(masterCtx, envID)
+	if err != nil {
 		return nil, err
 	}
-	if err := o.store.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusWaking, env.ConnectedNodeId, env.LastHeartbeatAt); err != nil {
+	if o.provisioner.Kind() != env.ProvisionerKind {
+		return nil, ErrProvisionerMismatch
+	}
+
+	now := model.GetMillis()
+	if env.Status == model.AgentEnvStatusReady && o.gateway.IsConnected(env.Id) {
+		if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err == nil {
+			env.LastActivityAt = now
+		}
+		return env, nil
+	}
+	if err := o.provisioner.Wake(masterCtx.Context(), env); err != nil {
+		return nil, err
+	}
+	if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err != nil {
+		o.host.Logger().Warn("Failed to touch environment activity on wake", mlog.String("env_id", env.Id), mlog.Err(err))
+	} else {
+		env.LastActivityAt = now
+	}
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusWaking, env.ConnectedNodeId, env.LastHeartbeatAt); err != nil {
 		return nil, err
 	}
 	env.Status = model.AgentEnvStatusWaking
@@ -595,12 +843,91 @@ func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*m
 	return env, nil
 }
 
+func (o *Orchestrator) autoWakeManagedEnv(masterCtx request.CTX, envID string) bool {
+	if o.provisioner.Kind() == model.AgentProvisionerExternal {
+		return true
+	}
+	if _, err := o.wakeEnvironmentByID(masterCtx, envID); err != nil {
+		o.host.Logger().Warn("Failed to auto-wake managed environment for queued turn",
+			mlog.String("env_id", envID),
+			mlog.Err(err),
+		)
+		return false
+	}
+	return true
+}
+
 func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, force bool) (*model.AgentEnvironment, error) {
-	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
-	activeCount, err := o.store.CountActiveRunsByEnv(rctx, env.Id)
+	return o.suspendEnvironmentByID(masterCtx, env.Id, 0, false, force)
+}
+
+// SuspendEnvironmentByID suspends a specific environment row under lockEnv using master DB reads.
+// When force is false, it atomically claims the idle environment in Postgres via
+// ClaimIdleEnvironmentForSuspend (HA-safe against concurrent SaveRun on another node,
+// LastActivityAt updates including from 0, and IdleSuspendMinutes changes).
+func (o *Orchestrator) SuspendEnvironmentByID(rctx request.CTX, envID string, expectedLastActivityAt int64, force bool) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	_, err := o.suspendEnvironmentByID(masterCtx, envID, expectedLastActivityAt, !force, force)
+	return err
+}
+
+func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID string, expectedLastActivityAt int64, useIdleClaim bool, force bool) (*model.AgentEnvironment, error) {
+	unlockEnv := o.lockEnv(envID)
+	defer unlockEnv()
+
+	env, err := o.store.GetEnvironment(masterCtx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if o.provisioner.Kind() != env.ProvisionerKind {
+		return nil, ErrProvisionerMismatch
+	}
+
+	now := model.GetMillis()
+	if useIdleClaim && !force {
+		// HA-safe atomic claim in Postgres: verifies status IN (ready, degraded),
+		// lastactivityat == expectedLastActivityAt (even when 0), idle threshold elapsed,
+		// and NOT EXISTS active runs under row lock coordinated with SaveRun's FOR SHARE.
+		claimed, err := o.store.ClaimIdleEnvironmentForSuspend(masterCtx, env.Id, expectedLastActivityAt, now)
+		if err != nil {
+			return nil, err
+		}
+		if !claimed {
+			return nil, ErrActiveRunsExist
+		}
+
+		o.gateway.CloseEnvironment(env.Id, true)
+		if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
+			// Roll back DB status so the idle reaper can retry on a subsequent sweep.
+			_ = o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusDegraded, "", env.LastHeartbeatAt)
+			return nil, err
+		}
+		// HA post-suspend reconciliation: if another node admitted a turn or woke this environment
+		// between our Postgres claim and our K8s scale-down, immediately restore replicas=1 so the
+		// queued turn is never stranded by out-of-order scale calls!
+		freshEnv, fErr := o.store.GetEnvironment(masterCtx, env.Id)
+		activeNow, cErr := o.store.CountActiveRunsByEnv(masterCtx, env.Id)
+		if (fErr == nil && freshEnv != nil && freshEnv.Status != model.AgentEnvStatusSuspended) || (cErr == nil && activeNow > 0) {
+			wakeTarget := env
+			if freshEnv != nil {
+				wakeTarget = freshEnv
+			}
+			_ = o.provisioner.Wake(masterCtx.Context(), wakeTarget)
+			return nil, ErrActiveRunsExist
+		}
+		env.Status = model.AgentEnvStatusSuspended
+		env.ConnectedNodeId = ""
+		o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
+		o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
+		return env, nil
+	}
+
+	activeCount, err := o.store.CountActiveRunsByEnv(masterCtx, env.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -608,17 +935,16 @@ func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, 
 		return nil, ErrActiveRunsExist
 	}
 	if activeCount > 0 && force {
-		now := model.GetMillis()
-		_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_suspended", sanitizeRunErrorMessage("environment_suspended"), now)
-		_, _ = o.store.ExpireAllPendingRequests(rctx, env.Id, now)
-		o.cancelTrackedEnvStreams(rctx, env.Id, sanitizeRunErrorMessage("environment_suspended"))
+		_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, "environment_suspended", sanitizeRunErrorMessage("environment_suspended"), now)
+		_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
+		o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("environment_suspended"))
 	}
 
 	o.gateway.CloseEnvironment(env.Id, true)
-	if err := o.provisioner.Suspend(rctx.Context(), env); err != nil {
+	if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
 		return nil, err
 	}
-	if err := o.store.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusSuspended, "", env.LastHeartbeatAt); err != nil {
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusSuspended, "", env.LastHeartbeatAt); err != nil {
 		return nil, err
 	}
 	env.Status = model.AgentEnvStatusSuspended
@@ -1298,6 +1624,9 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		return nil, err
 	}
 
+	// Coordinate run admission + activity timestamp under lockEnv (strict lockThread -> lockEnv order)
+	// so SuspendEnvironmentByID cannot race with a newly admitted turn.
+	unlockEnv := o.lockEnv(thread.EnvironmentId)
 	run, err := o.store.SaveRun(masterCtx, &model.AgentRun{
 		Id:             runID,
 		AgentThreadId:  thread.Id,
@@ -1308,6 +1637,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		Status:         model.AgentRunStatusQueued,
 	})
 	if err != nil {
+		unlockEnv()
 		return nil, err
 	}
 
@@ -1319,6 +1649,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	})
 
 	_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
+	unlockEnv()
 
 	// Retain prompt until EventRunStarted or untrackRun so a dropped server.start_turn can be re-dispatched on reconnect.
 	o.mu.Lock()
@@ -1329,7 +1660,13 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	o.mu.Unlock()
 
 	// If another run is already active (executing OR already dispatched/queued), keep this run queued.
+	// If the managed runner is still disconnected (e.g. previous wake failed), ensure a wake is triggered/retried.
 	if anyActiveRun != nil {
+		if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.gateway.IsConnected(thread.EnvironmentId) {
+			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
+				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
+			}
+		}
 		return run, nil
 	}
 
@@ -1338,7 +1675,11 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// leave it queued without a dispatchedRuns entry so reconnect or a scheduled retry drains it cleanly!
 	gen, err := o.dispatchRunToRunner(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns)
 	if err != nil {
-		if errors.Is(err, ErrRunnerQueueFull) || (!errors.Is(err, ErrRunnerNotConnected) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0) {
+		if errors.Is(err, ErrRunnerNotConnected) {
+			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
+				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
+			}
+		} else if errors.Is(err, ErrRunnerQueueFull) || o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
 			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
 		}
 		return run, nil
@@ -2664,9 +3005,9 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 
 	runs, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
 	if err != nil {
-		if o.gateway == nil || o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
-			o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
-		}
+		// Always reschedule on transient DB read errors (even when runner is disconnected so
+		// pending wake retries are never silently abandoned during a DB hiccup).
+		o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
 		return
 	}
 	for _, r := range runs {
@@ -2718,7 +3059,13 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
 				o.mu.Unlock()
 			}
-			if errors.Is(err, ErrRunnerQueueFull) || (!errors.Is(err, ErrRunnerNotConnected) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0) {
+			if errors.Is(err, ErrRunnerNotConnected) {
+				if o.provisioner.Kind() != model.AgentProvisionerExternal {
+					if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
+						o.scheduleQueuedDrain(thread.Id, nextWakeRetryDelay(retryDelay))
+					}
+				}
+			} else if errors.Is(err, ErrRunnerQueueFull) || o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
 				o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
 			}
 			return
@@ -2735,6 +3082,17 @@ func nextDrainDelay(cur time.Duration) time.Duration {
 	}
 	if next > 500*time.Millisecond {
 		return 500 * time.Millisecond
+	}
+	return next
+}
+
+func nextWakeRetryDelay(cur time.Duration) time.Duration {
+	next := cur * 2
+	if next < 50*time.Millisecond {
+		return 50 * time.Millisecond
+	}
+	if next > 5*time.Second {
+		return 5 * time.Second
 	}
 	return next
 }

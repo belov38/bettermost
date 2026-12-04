@@ -713,6 +713,94 @@ func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis 
 	return envs, nil
 }
 
+func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	if envID == "" {
+		return false, nil
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+
+	// Execute inside an explicit transaction taking FOR UPDATE on the environment row FIRST so
+	// we wait for any concurrent SaveRun's FOR SHARE lock to commit, and then evaluate the active
+	// runs COUNT with a fresh statement snapshot (avoiding Postgres READ COMMITTED UPDATE snapshot race).
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var envRow struct {
+		Status             string `db:"status"`
+		IdleSuspendMinutes int    `db:"idlesuspendminutes"`
+		LastActivityAt     int64  `db:"lastactivityat"`
+		CreateAt           int64  `db:"createat"`
+	}
+	lockQuery := s.getQueryBuilder().
+		Select("status", "idlesuspendminutes", "lastactivityat", "createat").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("FOR UPDATE")
+	if err = tx.GetBuilder(&envRow, lockQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = nil
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to lock AgentEnvironment for idle suspend id=%s", envID)
+	}
+
+	isAwake := false
+	for _, st := range awakeAgentEnvStatuses {
+		if envRow.Status == st {
+			isAwake = true
+			break
+		}
+	}
+	if !isAwake || envRow.IdleSuspendMinutes <= 0 || envRow.LastActivityAt != expectedLastActivityAt {
+		return false, nil
+	}
+	refActivity := envRow.LastActivityAt
+	if refActivity == 0 {
+		refActivity = envRow.CreateAt
+	}
+	if refActivity > nowMillis-int64(envRow.IdleSuspendMinutes)*60000 {
+		return false, nil
+	}
+
+	// Fresh statement snapshot AFTER acquiring FOR UPDATE sees every SaveRun committed before or during lock wait.
+	var activeCount int64
+	activeQuery := s.getQueryBuilder().
+		Select("COUNT(*)").
+		From(agentRunsTable + " r").
+		Join(agentThreadsTable + " t ON t.id = r.agentthreadid").
+		Where(sq.Eq{
+			"t.environmentid": envID,
+			"r.status":        activeAgentRunStatuses,
+		})
+	if err = tx.GetBuilder(&activeCount, activeQuery); err != nil {
+		return false, errors.Wrapf(err, "failed to count active runs during idle suspend claim id=%s", envID)
+	}
+	if activeCount > 0 {
+		return false, nil
+	}
+
+	updateQuery := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(map[string]any{
+			"status":          string(model.AgentEnvStatusSuspended),
+			"connectednodeid": "",
+			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
+		}).
+		Where(sq.Eq{"id": envID, "deleteat": 0})
+	if _, err = tx.ExecBuilder(updateQuery); err != nil {
+		return false, errors.Wrapf(err, "failed to claim idle AgentEnvironment for suspend id=%s", envID)
+	}
+	if err = tx.Commit(); err != nil {
+		return false, errors.Wrap(err, "commit_transaction")
+	}
+	return true, nil
+}
+
 func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {
 	if nodeID == "" {
 		return []*model.AgentEnvironment{}, nil
@@ -1270,19 +1358,37 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	// Coordinate with DeleteThread by taking a row share lock on the live parent thread.
+	// Coordinate with DeleteThread by taking a row share lock on the live parent thread,
+	// and coordinate with ClaimIdleEnvironmentForSuspend across HA nodes by taking a row
+	// share lock on the live parent environment before inserting the active run.
 	lockThreadQuery := s.getQueryBuilder().
-		Select("id").
+		Select("id", "environmentid").
 		From(agentThreadsTable).
 		Where(sq.Eq{"id": run.AgentThreadId, "deleteat": 0}).
 		Suffix("FOR SHARE")
-	var lockedThreadID string
-	if err = tx.GetBuilder(&lockedThreadID, lockThreadQuery); err != nil {
+	var lockedThread struct {
+		Id            string `db:"id"`
+		EnvironmentId string `db:"environmentid"`
+	}
+	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
 		if err == sql.ErrNoRows {
 			err = store.NewErrNotFound("AgentThread", run.AgentThreadId)
 			return nil, err
 		}
 		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRun", run.AgentThreadId)
+	}
+
+	if lockedThread.EnvironmentId != "" {
+		lockEnvQuery := s.getQueryBuilder().
+			Select("id").
+			From(agentEnvironmentsTable).
+			Where(sq.Eq{"id": lockedThread.EnvironmentId, "deleteat": 0}).
+			Suffix("FOR SHARE")
+		var lockedEnvID string
+		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
+			err = errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on SaveRun", lockedThread.EnvironmentId)
+			return nil, err
+		}
 	}
 
 	query := s.getQueryBuilder().

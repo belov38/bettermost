@@ -1,0 +1,141 @@
+# Reference manifest illustrating the 3 resources automatically managed per employee
+# by Bettermost's K8sProvisioner (1 Secret + 1 PVC + 1 StatefulSet scaled 0 <-> 1).
+# Do not apply this file directly in production unless testing a manual sandbox.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: bm-agent-secret-exampleenv0000000000000001
+  namespace: bettermost-runners
+  labels:
+    app.kubernetes.io/name: bettermost-agent-runner
+    app.kubernetes.io/managed-by: bettermost
+    bettermost.io/environment-id: exampleenv0000000000000001
+    bettermost.io/owner-user-id: exampleusr0000000000000001
+type: Opaque
+stringData:
+  BETTERMOST_RUNNER_TOKEN: "replace-with-per-environment-bearer-token"
+  # User write-only API keys synced via PUT /api/v4/harness/environment/secrets:
+  # OPENAI_API_KEY: "sk-..."
+  # ANTHROPIC_API_KEY: "sk-ant-..."
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bm-agent-pvc-exampleenv0000000000000001
+  namespace: bettermost-runners
+  labels:
+    app.kubernetes.io/name: bettermost-agent-runner
+    app.kubernetes.io/managed-by: bettermost
+    bettermost.io/environment-id: exampleenv0000000000000001
+    bettermost.io/owner-user-id: exampleusr0000000000000001
+spec:
+  accessModes:
+    - ReadWriteOnce
+  # storageClassName: local-path # optional; omit to use cluster default StorageClass
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: bm-agent-exampleenv0000000000000001
+  namespace: bettermost-runners
+  labels:
+    app.kubernetes.io/name: bettermost-agent-runner
+    app.kubernetes.io/managed-by: bettermost
+    bettermost.io/environment-id: exampleenv0000000000000001
+    bettermost.io/owner-user-id: exampleusr0000000000000001
+spec:
+  serviceName: bm-agent-exampleenv0000000000000001
+  # Scaled 0 <-> 1 by Bettermost Control Plane (Wake / Auto-Suspend IdleReaper).
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bettermost-agent-runner
+      bettermost.io/environment-id: exampleenv0000000000000001
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bettermost-agent-runner
+        app.kubernetes.io/managed-by: bettermost
+        bettermost.io/environment-id: exampleenv0000000000000001
+        bettermost.io/owner-user-id: exampleusr0000000000000001
+    spec:
+      # Mandatory: runner pods MUST NOT mount a Kubernetes API ServiceAccount token.
+      automountServiceAccountToken: false
+      # Runtime isolation:
+      #   - Omit (empty) for dev/local k3s using default runc
+      #   - Set "kata-fc" (Kata Containers Firecracker) or "gvisor" (runsc) in production
+      # runtimeClassName: kata-fc
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: ghcr.io/bettermost/bettermost-runner:latest
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          envFrom:
+            - secretRef:
+                name: bm-agent-secret-exampleenv0000000000000001
+          env:
+            - name: BETTERMOST_WSS_URL
+              value: "wss://chat.example.com/api/v4/harness/runner/ws"
+            - name: BETTERMOST_ENVIRONMENT_ID
+              value: "exampleenv0000000000000001"
+            - name: BETTERMOST_WORKSPACE_ROOT
+              value: "/workspace"
+            - name: HARNESS_STATE_DIR
+              value: "/workspace/.bettermost-runner"
+            - name: CODEX_HOME
+              value: "/workspace/.codex"
+            - name: CLAUDE_CONFIG_DIR
+              value: "/workspace/.claude"
+            - name: OPENCODE_HOME
+              value: "/workspace/.opencode"
+            # Downward API metadata
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2000m"
+              memory: "4Gi"
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: bm-agent-pvc-exampleenv0000000000000001

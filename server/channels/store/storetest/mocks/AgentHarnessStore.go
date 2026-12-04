@@ -549,6 +549,34 @@ func (_m *AgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID str
 	return r0, r1
 }
 
+// ClaimIdleEnvironmentForSuspend provides a mock function with given fields: rctx, envID, expectedLastActivityAt, nowMillis
+func (_m *AgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	ret := _m.Called(rctx, envID, expectedLastActivityAt, nowMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClaimIdleEnvironmentForSuspend")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, int64) (bool, error)); ok {
+		return rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, int64) bool); ok {
+		r0 = rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64, int64) error); ok {
+		r1 = rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListIdleEnvironments provides a mock function with given fields: rctx, nowMillis
 func (_m *AgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
 	ret := _m.Called(rctx, nowMillis)
