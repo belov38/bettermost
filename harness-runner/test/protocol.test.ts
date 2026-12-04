@@ -98,6 +98,12 @@ describe("protocol codec", () => {
           interaction_mode: "plan",
           cwd: "repo",
           prompt: "Fix tests",
+          attachments: [
+            { id: "file_1", name: "spec.md", mime_type: "text/markdown", size: 1024 },
+          ],
+          scoped_run_token: "bmrt_payload.signature1234567890",
+          api_base_url: "https://chat.example.com/api/v4",
+          mcp_url: "https://chat.example.com/api/v4/harness/mcp",
           handoff: {
             reason: "driver_switch",
             summary: "Previously discussed auth refactor",
@@ -110,6 +116,12 @@ describe("protocol codec", () => {
     if (startTurn.type === "server.start_turn") {
       expect(startTurn.payload.handoff?.reason).toBe("driver_switch");
       expect(startTurn.payload.interaction_mode).toBe("plan");
+      expect(startTurn.payload.attachments).toEqual([
+        { id: "file_1", name: "spec.md", mime_type: "text/markdown", size: 1024 },
+      ]);
+      expect(startTurn.payload.scoped_run_token).toBe("bmrt_payload.signature1234567890");
+      expect(startTurn.payload.api_base_url).toBe("https://chat.example.com/api/v4");
+      expect(startTurn.payload.mcp_url).toBe("https://chat.example.com/api/v4/harness/mcp");
     }
 
     const respond = decodeServerFrame(

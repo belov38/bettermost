@@ -62,8 +62,11 @@ type AppHost interface {
 
 type OrchestratorConfig struct {
 	Store                 store.AgentHarnessStore
+	SystemStore           ScopedTokenKeyStore
+	TokenSigner           *ScopedTokenSigner
 	Host                  AppHost
 	Provisioner           EnvironmentProvisioner
+	TailscaleVerifier     TailscalePeerVerifier
 	NodeID                string
 	DisconnectGracePeriod time.Duration
 	PostCheckpointEvery   time.Duration
@@ -200,6 +203,7 @@ type Orchestrator struct {
 	provisioner EnvironmentProvisioner
 	gateway     *RunnerGateway
 	projector   *Projector
+	tokenSigner *ScopedTokenSigner
 	nodeID      string
 
 	mu                sync.Mutex
@@ -236,11 +240,21 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		CheckpointInterval: cfg.PostCheckpointEvery,
 	})
 
+	tokenSigner := cfg.TokenSigner
+	if tokenSigner == nil {
+		if cfg.SystemStore != nil {
+			tokenSigner = NewScopedTokenSigner(cfg.SystemStore, DefaultScopedRunTokenTTL)
+		} else {
+			tokenSigner = newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
+		}
+	}
+
 	orch := &Orchestrator{
 		store:             cfg.Store,
 		host:              cfg.Host,
 		provisioner:       prov,
 		projector:         proj,
+		tokenSigner:       tokenSigner,
 		nodeID:            nodeID,
 		threadLocks:       make(map[string]*lockEntry),
 		envLocks:          make(map[string]*lockEntry),
@@ -264,6 +278,8 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		NodeID:                nodeID,
 		DisconnectGracePeriod: cfg.DisconnectGracePeriod,
 		IsEnabled:             orch.isEnabled,
+		IsTailscaleEnabled:    orch.isTailscaleEnabled,
+		TailscaleVerifier:     cfg.TailscaleVerifier,
 		OnRunnerReady:         orch.onRunnerReady,
 		OnRunnerDisconnect:    orch.onRunnerDisconnect,
 		OnHeartbeat:           orch.onRunnerHeartbeat,
@@ -275,8 +291,33 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	return orch
 }
 
-func (o *Orchestrator) Gateway() *RunnerGateway { return o.gateway }
-func (o *Orchestrator) Projector() *Projector   { return o.projector }
+func (o *Orchestrator) Gateway() *RunnerGateway       { return o.gateway }
+func (o *Orchestrator) Projector() *Projector         { return o.projector }
+func (o *Orchestrator) TokenSigner() *ScopedTokenSigner { return o.tokenSigner }
+
+// IssueScopedRunToken mints a short-lived HMAC-signed per-run token scoped to thread/run/allowedFileIDs.
+func (o *Orchestrator) IssueScopedRunToken(thread *model.AgentThread, run *model.AgentRun, allowedFileIDs []string, scopes []string) (string, error) {
+	if thread == nil || run == nil {
+		return "", ErrScopedTokenInvalid
+	}
+	if len(scopes) == 0 {
+		scopes = DefaultScopedRunTokenScopes
+	}
+	return o.tokenSigner.Sign(ScopedRunTokenClaims{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		EnvironmentID:  thread.EnvironmentId,
+		OwnerUserID:    thread.OwnerUserId,
+		ChannelID:      thread.ChannelId,
+		AllowedFileIDs: allowedFileIDs,
+		Scopes:         scopes,
+	})
+}
+
+// VerifyScopedRunToken verifies signature, TTL, required scope, and live master-DB run/thread status.
+func (o *Orchestrator) VerifyScopedRunToken(rctx request.CTX, rawToken string, requiredScope string) (*VerifiedRunToken, error) {
+	return o.tokenSigner.VerifyScopedRunToken(rctx, o.store, rawToken, requiredScope)
+}
 
 func (o *Orchestrator) acquireKeyedLock(m map[string]*lockEntry, key string) func() {
 	o.mu.Lock()
@@ -394,6 +435,14 @@ func (o *Orchestrator) isEnabled() bool {
 		return false
 	}
 	return model.SafeDereference(cfg.HarnessSettings.Enable)
+}
+
+func (o *Orchestrator) isTailscaleEnabled() bool {
+	cfg := o.host.Config()
+	if cfg == nil || cfg.HarnessSettings.Tailscale == nil {
+		return false
+	}
+	return model.SafeDereference(cfg.HarnessSettings.Tailscale.Enable)
 }
 
 func (o *Orchestrator) heartbeatTimeoutSeconds() int {
@@ -1753,6 +1802,28 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	allowedFileIDs := make([]string, 0, len(attachments))
+	for _, att := range attachments {
+		if att.ID != "" {
+			allowedFileIDs = append(allowedFileIDs, att.ID)
+		}
+	}
+
+	scopedToken, tokErr := o.IssueScopedRunToken(thread, run, allowedFileIDs, DefaultScopedRunTokenScopes)
+	if tokErr != nil {
+		o.host.Logger().Warn("Failed to mint scoped run token; proceeding without scoped token",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("run_id", run.Id),
+			mlog.Err(tokErr),
+		)
+	}
+
+	apiBaseURL := deriveHarnessAPIBaseURL(o.host.Config())
+	mcpURL := ""
+	if apiBaseURL != "" {
+		mcpURL = apiBaseURL + "/harness/mcp"
+	}
+
 	payload := ServerStartTurnPayload{
 		RunID:              run.Id,
 		ThreadID:           thread.Id,
@@ -1766,6 +1837,9 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		Prompt:             prompt,
 		Attachments:        attachments,
 		Handoff:            handoff,
+		ScopedRunToken:     scopedToken,
+		APIBaseURL:         apiBaseURL,
+		MCPURL:             mcpURL,
 	}
 
 	gen, err := o.gateway.SendCommandSyncWithGen(rctx.Context(), thread.EnvironmentId, MsgServerStartTurn, payload)

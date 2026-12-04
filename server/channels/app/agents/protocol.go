@@ -238,6 +238,9 @@ type ServerStartTurnPayload struct {
 	Prompt             string                     `json:"prompt"`
 	Attachments        []TurnAttachment           `json:"attachments,omitempty"`
 	Handoff            *ContextHandoff            `json:"handoff,omitempty"`
+	ScopedRunToken     string                     `json:"scoped_run_token,omitempty"`
+	APIBaseURL         string                     `json:"api_base_url,omitempty"`
+	MCPURL             string                     `json:"mcp_url,omitempty"`
 }
 
 type ServerSteerTurnPayload struct {

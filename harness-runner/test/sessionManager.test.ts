@@ -501,4 +501,74 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("materializes turn attachments into <attached_files> without leaking scoped_run_token and cleans up on unload/shutdown", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const scopedToken = "bmrt_eyJydW5faWQiOiJydW5fYXR0In0.sig_secret_9876543210";
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      expect(url).toBe("https://chat.example.com/api/v4/harness/runs/run_att_1/attachments/file_1");
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${scopedToken}`);
+      expect(init?.redirect).toBe("error");
+      return new Response("diagram-data", {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      });
+    };
+
+    const sm = new SessionManager({
+      environmentId: "env_att",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: fakeFetch,
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "att_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_att_1",
+        thread_id: "th_att_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Summarize this file",
+        attachments: [{ id: "file_1", name: "notes.txt", mime_type: "text/plain", size: 12 }],
+        scoped_run_token: scopedToken,
+        api_base_url: "https://chat.example.com/api/v4",
+        mcp_url: "https://chat.example.com/api/v4/harness/mcp",
+      },
+    });
+
+    expect(driver.lastStartTurn).toBeDefined();
+    expect(driver.lastStartTurn?.prompt).toContain("<attached_files>");
+    expect(driver.lastStartTurn?.prompt).toContain("notes.txt");
+    expect(driver.lastStartTurn?.prompt).toContain("Summarize this file");
+    expect(driver.lastStartTurn?.prompt).not.toContain(scopedToken);
+    expect(driver.lastStartTurn?.prompt).not.toContain("bmrt_");
+
+    const localPath = driver.lastStartTurn?.attachments?.[0]?.path;
+    expect(localPath).toBeDefined();
+    expect(await fs.readFile(localPath!, "utf8")).toBe("diagram-data");
+
+    // Unloading thread cleans up materialized attachment files immediately.
+    await sm.handleServerFrame({
+      id: "att_unload",
+      type: "server.unload_thread",
+      ts: Date.now(),
+      payload: { thread_id: "th_att_1", driver_kind: "codex" },
+    });
+    await expect(fs.stat(localPath!)).rejects.toThrow();
+
+    await sm.shutdown();
+  });
 });

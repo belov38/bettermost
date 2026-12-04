@@ -340,6 +340,11 @@
     "description": "API error returned when a user attempts to suspend their personal AI agent environment without force while one or more agent runs are still active."
   },
   {
+    "id": "api.agent_harness.attachment.too_large.app_error",
+    "translation": "Uploaded agent attachment exceeds the maximum allowed file size.",
+    "description": "HTTP 413 error returned when a runner uploads an attachment to /api/v4/harness/runs/{run_id}/attachments that exceeds the configured maximum file size."
+  },
+  {
     "id": "api.agent_harness.conflict.app_error",
     "translation": "Agent resource state conflict.",
     "description": "API error returned when an AI agent harness operation conflicts with the current state of the thread, run, or runtime request."
@@ -358,6 +363,11 @@
     "id": "api.agent_harness.invalid_input.app_error",
     "translation": "Invalid agent request parameters.",
     "description": "API error returned when the request body or query parameters for a native AI agent harness endpoint are malformed or invalid."
+  },
+  {
+    "id": "api.agent_harness.mcp.body_too_large.app_error",
+    "translation": "MCP request payload exceeds the maximum allowed size.",
+    "description": "HTTP 413 error returned when a JSON-RPC request to /api/v4/harness/mcp exceeds the 1 MiB request size limit."
   },
   {
     "id": "api.agent_harness.not_found.app_error",
@@ -395,6 +405,21 @@
     "description": "API error returned when a command requires an active WebSocket connection from the user's personal AI agent runner, but no runner is currently connected."
   },
   {
+    "id": "api.agent_harness.scoped_token.forbidden.app_error",
+    "translation": "Scoped run token is not authorized for this operation.",
+    "description": "HTTP 403 error returned when a per-run scoped token lacks the required scope or does not match the requested run or thread."
+  },
+  {
+    "id": "api.agent_harness.scoped_token.invalid.app_error",
+    "translation": "Invalid, expired, or revoked scoped run token.",
+    "description": "HTTP 401 error returned when a per-run scoped token presented to an attachment or MCP endpoint fails signature validation, has expired, or belongs to a run that is no longer active."
+  },
+  {
+    "id": "api.agent_harness.scoped_token.missing.app_error",
+    "translation": "Missing scoped run authentication token.",
+    "description": "HTTP 401 error returned when a runner calls an attachment or MCP endpoint without an Authorization Bearer scoped run token."
+  },
+  {
     "id": "api.agent_harness.secrets_not_supported.app_error",
     "translation": "Server-side secret sync is not supported for external BYO runner environments.",
     "description": "HTTP 501 error returned when a user attempts to sync secrets on an external bring-your-own runner environment whose secrets must be configured directly on the runner host."
@@ -408,6 +433,16 @@
     "id": "api.agent_harness.system_bot_collision.app_error",
     "translation": "Unable to initialize the system AI agent bot because the configured username is already in use.",
     "description": "Server error returned when the native AI agent harness cannot create its trusted system bot because an untrusted user or bot already occupies HarnessSettings.SystemBotUsername."
+  },
+  {
+    "id": "api.agent_harness.tailscale_peer_forbidden.app_error",
+    "translation": "Tailscale peer is not authorized to connect to this agent environment.",
+    "description": "HTTP 403 error returned on the runner WebSocket handshake when Tailscale WhoIs verification fails or rejects the connecting node."
+  },
+  {
+    "id": "api.agent_harness.tailscale_unavailable.app_error",
+    "translation": "Tailscale peer verification is enabled but unavailable.",
+    "description": "HTTP 503 error returned on the runner WebSocket handshake when HarnessSettings.Tailscale.Enable is true but no Tailscale WhoIs verifier is configured."
   },
   {
     "id": "api.agent_harness.ws_upgrade.app_error",
