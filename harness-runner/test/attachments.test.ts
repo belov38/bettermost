@@ -160,4 +160,89 @@ describe("materializeTurnAttachments", () => {
     expect(sanitizeAttachmentFilename("...", "f1")).toBe("file-f1");
     expect(sanitizeAttachmentFilename("hello\x00\nworld.md", "f1")).toBe("helloworld.md");
   });
+
+  it("aborts in-flight download on caller AbortSignal and removes partial runDir", async () => {
+    const controller = new AbortController();
+    const { server, baseUrl } = await startTestServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.write("partial-chunk");
+      // Keep stream open until client aborts.
+    });
+    servers.push(server);
+
+    setTimeout(() => controller.abort(new Error("user interrupted")), 40);
+
+    await expect(
+      materializeTurnAttachments({
+        runId: "run_aborted",
+        threadId: "thread_1",
+        attachments: [{ id: "f1", name: "slow.bin" }],
+        scopedRunToken: "bmrt_payload.signature1234567890",
+        apiBaseUrl: baseUrl,
+        workspaceRoot: tmpWorkspace,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(AttachmentError);
+
+    const expectedDir = path.join(tmpWorkspace, ".bettermost-runner", "attachments", "run_aborted");
+    await expect(fs.stat(expectedDir)).rejects.toThrow();
+  });
+
+  it("allows steady chunked streaming past single-idle window but aborts stalled body streams", async () => {
+    // 1. Steady chunks arriving every 40ms across 160ms total (> 90ms idle timeout) MUST succeed.
+    const { server: steadySrv, baseUrl: steadyUrl } = await startTestServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      let count = 0;
+      const timer = setInterval(() => {
+        count++;
+        res.write(`chunk-${count};`);
+        if (count >= 4) {
+          clearInterval(timer);
+          res.end();
+        }
+      }, 40);
+    });
+    servers.push(steadySrv);
+
+    const steadyRes = await materializeTurnAttachments({
+      runId: "run_steady",
+      threadId: "thread_1",
+      attachments: [{ id: "f1", name: "steady.txt" }],
+      scopedRunToken: "bmrt_payload.signature1234567890",
+      apiBaseUrl: steadyUrl,
+      workspaceRoot: tmpWorkspace,
+      headerTimeoutMs: 500,
+      bodyIdleTimeoutMs: 120,
+      maxTotalTimeoutMs: 2_000,
+    });
+    expect(await fs.readFile(steadyRes.files[0]!.localPath, "utf8")).toBe(
+      "chunk-1;chunk-2;chunk-3;chunk-4;",
+    );
+    await cleanupRunAttachments(steadyRes.runDir);
+
+    // 2. Stalled stream (headers sent, then silence > bodyIdleTimeoutMs) MUST fail and clean up.
+    const { server: stallSrv, baseUrl: stallUrl } = await startTestServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.write("first");
+      // Stall indefinitely.
+    });
+    servers.push(stallSrv);
+
+    await expect(
+      materializeTurnAttachments({
+        runId: "run_stalled",
+        threadId: "thread_1",
+        attachments: [{ id: "f1", name: "stall.txt" }],
+        scopedRunToken: "bmrt_payload.signature1234567890",
+        apiBaseUrl: stallUrl,
+        workspaceRoot: tmpWorkspace,
+        headerTimeoutMs: 500,
+        bodyIdleTimeoutMs: 80,
+        maxTotalTimeoutMs: 2_000,
+      }),
+    ).rejects.toThrow(AttachmentError);
+
+    const stalledDir = path.join(tmpWorkspace, ".bettermost-runner", "attachments", "run_stalled");
+    await expect(fs.stat(stalledDir)).rejects.toThrow();
+  });
 });

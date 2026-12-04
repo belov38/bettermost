@@ -104,7 +104,7 @@ func (f *fakeMCPHost) ListChannelsForUser(_ request.CTX, _ string, teamID string
 	return out, nil
 }
 
-func (f *fakeMCPHost) GetUserProfile(_ request.CTX, userID, username string) (*MCPUserProfile, error) {
+func (f *fakeMCPHost) GetUserProfile(_ request.CTX, _ string, userID, username string) (*MCPUserProfile, error) {
 	if userID != "" {
 		if u, ok := f.usersByID[userID]; ok {
 			return u, nil
@@ -120,7 +120,7 @@ func (f *fakeMCPHost) GetUserProfile(_ request.CTX, userID, username string) (*M
 	return nil, ErrMCPNotFound
 }
 
-func (f *fakeMCPHost) PostThreadReply(_ request.CTX, botUserID, channelID, rootPostID, message string, fileIDs []string) (*MCPPostSummary, error) {
+func (f *fakeMCPHost) PostThreadReply(_ request.CTX, _ string, botUserID, channelID, rootPostID, message string, fileIDs []string) (*MCPPostSummary, error) {
 	for _, fid := range fileIDs {
 		fi, ok := f.files[fid]
 		if !ok || fi.ChannelId != channelID || fi.DeleteAt != 0 || fi.PostId != "" {
@@ -435,4 +435,58 @@ func TestMCPAuthRevocationErrorsAndBodyLimit(t *testing.T) {
 	require.NoError(t, st.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusCompleted, "", "", "", nil, model.GetMillis()))
 	rr = callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 	assert.Equal(t, http.StatusUnauthorized, rr.Code)
+}
+
+func TestMCPNotificationsBatchAndReplyRateLimit(t *testing.T) {
+	srv, _, host, _, _, _, _, tok := setupMCPTest(t)
+
+	// 1. Notification (no "id") for tools/call MUST NOT execute side effects and returns 202 Accepted.
+	rr := callMCP(t, srv, tok, `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"bettermost_post_thread_reply","arguments":{"message":"should not post"}}}`)
+	assert.Equal(t, http.StatusAccepted, rr.Code)
+	assert.Empty(t, rr.Body.String())
+	assert.Empty(t, host.postedReplies)
+
+	// 2. JSON-RPC 2.0 batch request: 2 calls + 1 notification -> array of 2 responses.
+	batchBody := `[
+		{"jsonrpc":"2.0","id":1,"method":"ping"},
+		{"jsonrpc":"2.0","method":"notifications/initialized"},
+		{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+	]`
+	rr = callMCP(t, srv, tok, batchBody)
+	require.Equal(t, http.StatusOK, rr.Code, rr.Body.String())
+	var batchResp []map[string]any
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &batchResp))
+	require.Len(t, batchResp, 2)
+
+	// Empty batch -> -32600
+	rr = callMCP(t, srv, tok, `[]`)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Body.String(), `-32600`)
+
+	// All-notification batch -> 202 Accepted
+	rr = callMCP(t, srv, tok, `[{"jsonrpc":"2.0","method":"notifications/initialized"}]`)
+	assert.Equal(t, http.StatusAccepted, rr.Code)
+
+	// Oversized batch (> 20) -> -32600
+	items := make([]string, 21)
+	for i := range items {
+		items[i] = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	}
+	rr = callMCP(t, srv, tok, "["+strings.Join(items, ",")+"]")
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Body.String(), `-32600`)
+
+	// 3. Per-run reply rate limit (max 20 replies per run).
+	for i := 0; i < mcpMaxRepliesPerRun; i++ {
+		rr = callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"bettermost_post_thread_reply","arguments":{"message":"reply"}}}`)
+		require.Equal(t, http.StatusOK, rr.Code)
+		assert.NotContains(t, rr.Body.String(), `"isError":true`)
+	}
+	assert.Len(t, host.postedReplies, mcpMaxRepliesPerRun)
+
+	// 21st reply in same run -> rate-limited!
+	rr = callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"bettermost_post_thread_reply","arguments":{"message":"too many"}}}`)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Body.String(), `"isError":true`)
+	assert.Len(t, host.postedReplies, mcpMaxRepliesPerRun)
 }

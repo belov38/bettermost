@@ -388,7 +388,7 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken := extractBearerToken(r.Header.Get("Authorization"))
+	rawToken := ExtractBearerToken(r.Header.Get("Authorization"))
 	if rawToken == "" {
 		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_token.app_error", http.StatusUnauthorized)
 		return
@@ -431,6 +431,10 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 				mlog.String("remote_addr", r.RemoteAddr),
 				mlog.Err(tsErr),
 			)
+			if errors.Is(tsErr, ErrTailscaleWhoIsUnavailable) {
+				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_unavailable.app_error", http.StatusServiceUnavailable)
+				return
+			}
 			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_peer_forbidden.app_error", http.StatusForbidden)
 			return
 		}
@@ -1194,7 +1198,8 @@ func (g *RunnerGateway) publishEnvironmentStatus(
 	g.cfg.Publisher.Publish(evt)
 }
 
-func extractBearerToken(header string) string {
+// ExtractBearerToken parses an HTTP Authorization Bearer header.
+func ExtractBearerToken(header string) string {
 	header = strings.TrimSpace(header)
 	if len(header) < len("Bearer ") {
 		return ""

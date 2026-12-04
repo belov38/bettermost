@@ -8,7 +8,10 @@ import { resolveWorkspaceCwd } from "./workspace.js";
 
 export const DEFAULT_MAX_ATTACHMENT_FILE_BYTES = 25 * 1024 * 1024; // 25 MiB
 export const DEFAULT_MAX_TURN_ATTACHMENT_BYTES = 50 * 1024 * 1024; // 50 MiB
-export const DEFAULT_ATTACHMENT_TIMEOUT_MS = 30_000;
+export const DEFAULT_ATTACHMENT_HEADER_TIMEOUT_MS = 30_000;
+export const DEFAULT_ATTACHMENT_BODY_IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_ATTACHMENT_TOTAL_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+export const DEFAULT_ATTACHMENT_TIMEOUT_MS = DEFAULT_ATTACHMENT_HEADER_TIMEOUT_MS;
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SAFE_FILE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -45,6 +48,10 @@ export interface MaterializeTurnAttachmentsOptions {
   readonly maxFileBytes?: number;
   readonly maxTurnBytes?: number;
   readonly requestTimeoutMs?: number;
+  readonly headerTimeoutMs?: number;
+  readonly bodyIdleTimeoutMs?: number;
+  readonly maxTotalTimeoutMs?: number;
+  readonly signal?: AbortSignal;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -116,11 +123,70 @@ function resolveAttachmentBaseDir(workspaceRoot: string, stateDir?: string): str
   return path.join(normalizedWorkspace, ".bettermost-runner", "attachments");
 }
 
+type StreamReadResult = Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>;
+
+function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+  signal: AbortSignal,
+): Promise<StreamReadResult> {
+  if (signal.aborted) {
+    return Promise.reject(
+      new AttachmentError(
+        signal.reason instanceof Error ? signal.reason.message : "Attachment download aborted",
+      ),
+    );
+  }
+
+  return new Promise<StreamReadResult>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void reader.cancel("aborted").catch(() => {});
+      reject(
+        new AttachmentError(
+          signal.reason instanceof Error ? signal.reason.message : "Attachment download aborted",
+        ),
+      );
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      void reader.cancel("body idle timeout").catch(() => {});
+      reject(new AttachmentError(`Attachment download stalled for ${idleTimeoutMs}ms`));
+    }, idleTimeoutMs);
+
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    reader.read().then(
+      (result) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function writeFileAtomicallyFromStream(
   targetPath: string,
   body: ReadableStream<Uint8Array> | null,
   maxFileBytes: number,
   remainingTurnBytes: number,
+  bodyIdleTimeoutMs: number,
+  signal: AbortSignal,
 ): Promise<number> {
   const tmpPath = `${targetPath}.tmp-${crypto.randomBytes(6).toString("hex")}`;
   const fh = await fs.open(tmpPath, "wx", 0o600);
@@ -131,7 +197,11 @@ async function writeFileAtomicallyFromStream(
       const reader = body.getReader();
       try {
         while (true) {
-          const { done, value } = await reader.read();
+          const { done, value } = await readChunkWithIdleTimeout(
+            reader,
+            bodyIdleTimeoutMs,
+            signal,
+          );
           if (done) {
             break;
           }
@@ -155,6 +225,9 @@ async function writeFileAtomicallyFromStream(
         reader.releaseLock();
       }
     }
+    if (signal.aborted) {
+      throw new AttachmentError("Attachment download aborted");
+    }
     await fh.close();
     await fs.rename(tmpPath, targetPath);
     return bytesWritten;
@@ -171,8 +244,14 @@ export async function materializeTurnAttachments(
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const maxFileBytes = options.maxFileBytes ?? DEFAULT_MAX_ATTACHMENT_FILE_BYTES;
   const maxTurnBytes = options.maxTurnBytes ?? DEFAULT_MAX_TURN_ATTACHMENT_BYTES;
-  const timeoutMs = options.requestTimeoutMs ?? DEFAULT_ATTACHMENT_TIMEOUT_MS;
+  const headerTimeoutMs =
+    options.headerTimeoutMs ?? options.requestTimeoutMs ?? DEFAULT_ATTACHMENT_HEADER_TIMEOUT_MS;
+  const bodyIdleTimeoutMs = options.bodyIdleTimeoutMs ?? DEFAULT_ATTACHMENT_BODY_IDLE_TIMEOUT_MS;
+  const maxTotalTimeoutMs = options.maxTotalTimeoutMs ?? DEFAULT_ATTACHMENT_TOTAL_TIMEOUT_MS;
 
+  if (options.signal?.aborted) {
+    throw new AttachmentError("Attachment download aborted");
+  }
   if (!SAFE_ID_RE.test(options.runId) || options.runId.includes("..")) {
     throw new AttachmentError(`Unsafe runId for attachment directory: "${options.runId}"`);
   }
@@ -197,6 +276,10 @@ export async function materializeTurnAttachments(
 
   try {
     for (let idx = 0; idx < options.attachments.length; idx++) {
+      if (options.signal?.aborted) {
+        throw new AttachmentError("Attachment download aborted");
+      }
+
       const att = options.attachments[idx]!;
       const fileId = att.id?.trim() ?? "";
       if (!fileId || !SAFE_FILE_ID_RE.test(fileId)) {
@@ -212,72 +295,107 @@ export async function materializeTurnAttachments(
 
       const downloadUrl = `${baseUrl}/harness/runs/${encodeURIComponent(options.runId)}/attachments/${encodeURIComponent(fileId)}`;
 
-      let resp: Response;
+      // Per-file AbortController combining caller signal, header timeout, and overall ceiling.
+      const fileAbort = new AbortController();
+      const onCallerAbort = () => {
+        fileAbort.abort(options.signal?.reason ?? new Error("Attachment download aborted"));
+      };
+      if (options.signal) {
+        if (options.signal.aborted) {
+          onCallerAbort();
+        } else {
+          options.signal.addEventListener("abort", onCallerAbort, { once: true });
+        }
+      }
+
+      const totalTimer = setTimeout(() => {
+        fileAbort.abort(
+          new Error(`Attachment ${fileId} exceeded total download timeout of ${maxTotalTimeoutMs}ms`),
+        );
+      }, maxTotalTimeoutMs);
+
+      const headerTimer = setTimeout(() => {
+        fileAbort.abort(
+          new Error(`Attachment ${fileId} response headers timed out after ${headerTimeoutMs}ms`),
+        );
+      }, headerTimeoutMs);
+
       try {
-        resp = await fetchFn(downloadUrl, {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${options.scopedRunToken}`,
-          },
-          redirect: "error",
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-      } catch (err) {
-        throw new AttachmentError(
-          `Failed to download attachment ${fileId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
+        let resp: Response;
+        try {
+          resp = await fetchFn(downloadUrl, {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${options.scopedRunToken}`,
+            },
+            redirect: "error",
+            signal: fileAbort.signal,
+          });
+        } catch (err) {
+          throw new AttachmentError(
+            `Failed to download attachment ${fileId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          clearTimeout(headerTimer);
+        }
 
-      // Explicitly reject 3xx even if a custom fetch implementation doesn't enforce redirect: "error".
-      if (resp.status >= 300 && resp.status < 400) {
-        await resp.body?.cancel().catch(() => {});
-        throw new AttachmentError(
-          `Refused redirect (${resp.status}) while downloading attachment ${fileId}`,
-        );
-      }
-
-      if (!resp.ok) {
-        await resp.body?.cancel().catch(() => {});
-        throw new AttachmentError(
-          `Attachment download failed for ${fileId} with HTTP ${resp.status}`,
-        );
-      }
-
-      const rawLen = resp.headers.get("content-length");
-      if (rawLen !== null) {
-        const declared = Number(rawLen);
-        if (Number.isFinite(declared) && declared > maxFileBytes) {
+        // Explicitly reject 3xx even if a custom fetch implementation doesn't enforce redirect: "error".
+        if (resp.status >= 300 && resp.status < 400) {
           await resp.body?.cancel().catch(() => {});
           throw new AttachmentError(
-            `Attachment ${fileId} exceeds per-file size limit of ${maxFileBytes} bytes`,
+            `Refused redirect (${resp.status}) while downloading attachment ${fileId}`,
           );
         }
-        if (Number.isFinite(declared) && totalBytes + declared > maxTurnBytes) {
+
+        if (!resp.ok) {
           await resp.body?.cancel().catch(() => {});
-          throw new AttachmentError("Turn attachments exceed total per-turn size limit");
+          throw new AttachmentError(
+            `Attachment download failed for ${fileId} with HTTP ${resp.status}`,
+          );
         }
+
+        const rawLen = resp.headers.get("content-length");
+        if (rawLen !== null) {
+          const declared = Number(rawLen);
+          if (Number.isFinite(declared) && declared > maxFileBytes) {
+            await resp.body?.cancel().catch(() => {});
+            throw new AttachmentError(
+              `Attachment ${fileId} exceeds per-file size limit of ${maxFileBytes} bytes`,
+            );
+          }
+          if (Number.isFinite(declared) && totalBytes + declared > maxTurnBytes) {
+            await resp.body?.cancel().catch(() => {});
+            throw new AttachmentError("Turn attachments exceed total per-turn size limit");
+          }
+        }
+
+        const written = await writeFileAtomicallyFromStream(
+          localPath,
+          resp.body,
+          maxFileBytes,
+          maxTurnBytes - totalBytes,
+          bodyIdleTimeoutMs,
+          fileAbort.signal,
+        );
+        totalBytes += written;
+
+        const mimeType =
+          att.mime_type?.trim() ||
+          resp.headers.get("content-type")?.split(";")[0]?.trim() ||
+          "application/octet-stream";
+
+        materialized.push({
+          fileId,
+          name: safeName,
+          mimeType,
+          size: written,
+          localPath,
+        });
+      } finally {
+        clearTimeout(headerTimer);
+        clearTimeout(totalTimer);
+        options.signal?.removeEventListener("abort", onCallerAbort);
       }
-
-      const written = await writeFileAtomicallyFromStream(
-        localPath,
-        resp.body,
-        maxFileBytes,
-        maxTurnBytes - totalBytes,
-      );
-      totalBytes += written;
-
-      const mimeType =
-        att.mime_type?.trim() ||
-        resp.headers.get("content-type")?.split(";")[0]?.trim() ||
-        "application/octet-stream";
-
-      materialized.push({
-        fileId,
-        name: safeName,
-        mimeType,
-        size: written,
-        localPath,
-      });
     }
   } catch (err) {
     await cleanupRunAttachments(runDir);

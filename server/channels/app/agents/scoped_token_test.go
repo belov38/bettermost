@@ -344,18 +344,95 @@ func TestDeriveHarnessAPIBaseURL(t *testing.T) {
 	cfg := &model.Config{}
 	cfg.SetDefaults()
 
+	// RunnerWSEndpointURL takes precedence over SiteURL when both are configured.
+	cfg.ServiceSettings.SiteURL = new("https://public.example.com/")
+	cfg.HarnessSettings.RunnerWSEndpointURL = new("wss://private-tailnet.internal/sub/api/v4/harness/runner/ws")
+	assert.Equal(t, "https://private-tailnet.internal/sub/api/v4", deriveHarnessAPIBaseURL(cfg))
+
+	cfg.HarnessSettings.RunnerWSEndpointURL = new("ws://127.0.0.1:8065/api/v4/harness/runner/ws")
+	assert.Equal(t, "http://127.0.0.1:8065/api/v4", deriveHarnessAPIBaseURL(cfg))
+
+	// Falls back to SiteURL when RunnerWSEndpointURL is empty.
+	cfg.HarnessSettings.RunnerWSEndpointURL = new("")
 	cfg.ServiceSettings.SiteURL = new("https://chat.example.com/")
 	assert.Equal(t, "https://chat.example.com/api/v4", deriveHarnessAPIBaseURL(cfg))
 
 	cfg.ServiceSettings.SiteURL = new("https://chat.example.com/subpath")
 	assert.Equal(t, "https://chat.example.com/subpath/api/v4", deriveHarnessAPIBaseURL(cfg))
+}
 
-	cfg.ServiceSettings.SiteURL = new("")
-	cfg.HarnessSettings.RunnerWSEndpointURL = new("wss://runner.example.com/sub/api/v4/harness/runner/ws")
-	assert.Equal(t, "https://runner.example.com/sub/api/v4", deriveHarnessAPIBaseURL(cfg))
+func TestScopedTokenOwnerDeactivationAndUserMetadataProtection(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:  st,
+		Host:   host,
+		NodeID: "node-1",
+	})
+	defer orch.Shutdown()
 
-	cfg.HarnessSettings.RunnerWSEndpointURL = new("ws://127.0.0.1:8065/api/v4/harness/runner/ws")
-	assert.Equal(t, "http://127.0.0.1:8065/api/v4", deriveHarnessAPIBaseURL(cfg))
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	host.users[ownerID] = &model.User{Id: ownerID, Username: "alice", DeleteAt: 0}
+
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	// User cannot set tailscale_* keys in PUT /harness/environment metadata.
+	badMeta := json.RawMessage(`{"tailscale_node_name":"attacker-node"}`)
+	_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{Metadata: &badMeta})
+	var invErr *store.ErrInvalidInput
+	assert.ErrorAs(t, err, &invErr)
+
+	// Admin-populated tailscale_* keys are preserved when user updates unrelated metadata.
+	env.Metadata = json.RawMessage(`{"tailscale_node_id":"node-admin-1"}`)
+	_, err = st.UpdateEnvironment(rctx, env)
+	require.NoError(t, err)
+
+	userMeta := json.RawMessage(`{"theme":"dark"}`)
+	updated, err := orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{Metadata: &userMeta})
+	require.NoError(t, err)
+	assert.Contains(t, string(updated.Metadata), `"tailscale_node_id":"node-admin-1"`)
+	assert.Contains(t, string(updated.Metadata), `"theme":"dark"`)
+
+	// Create thread + run and issue scoped token.
+	thread, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:    model.AgentDriverCodex,
+		InitialPrompt: "hello",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, run)
+
+	tok, err := orch.IssueScopedRunToken(thread, run, nil, DefaultScopedRunTokenScopes)
+	require.NoError(t, err)
+
+	// Valid while owner is active.
+	_, err = orch.VerifyScopedRunToken(rctx, tok, ScopeMCPRead)
+	require.NoError(t, err)
+
+	// Deactivate owner -> immediately revoked!
+	host.mu.Lock()
+	host.users[ownerID].DeleteAt = model.GetMillis()
+	host.mu.Unlock()
+
+	_, err = orch.VerifyScopedRunToken(rctx, tok, ScopeMCPRead)
+	assert.ErrorIs(t, err, ErrScopedTokenRevoked)
+
+	// Per-run attachment upload quota enforces MaxAttachmentsPerRun and releases on rollback.
+	for i := 0; i < MaxAttachmentsPerRun; i++ {
+		rel, ok := orch.ReserveAttachmentUploadQuota(run.Id, 1024)
+		require.True(t, ok, "slot %d should succeed", i)
+		require.NotNil(t, rel)
+		if i == MaxAttachmentsPerRun-1 {
+			// Exceeding quota fails.
+			_, okExtra := orch.ReserveAttachmentUploadQuota(run.Id, 1024)
+			assert.False(t, okExtra)
+			// Releasing a failed upload frees the slot again.
+			rel()
+			_, okRetry := orch.ReserveAttachmentUploadQuota(run.Id, 1024)
+			assert.True(t, okRetry)
+		}
+	}
 }
 
 func TestOrchestratorDispatchRunToRunnerDeliversScopedRunToken(t *testing.T) {

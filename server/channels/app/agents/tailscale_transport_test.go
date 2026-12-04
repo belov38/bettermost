@@ -45,7 +45,14 @@ func startMockTailscaleUnixServer(t *testing.T, handler http.HandlerFunc) string
 
 func TestLocalAPITailscaleVerifierUnixSocketAndPolicies(t *testing.T) {
 	var lastAddrQuery string
+	var lastHost string
 	sockPath := startMockTailscaleUnixServer(t, func(w http.ResponseWriter, r *http.Request) {
+		lastHost = r.Host
+		// Real tailscaled LocalAPI strictly requires Host: local-tailscaled.sock!
+		if r.Host != "local-tailscaled.sock" {
+			http.Error(w, "invalid localapi request", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path != "/localapi/v0/whois" {
 			http.NotFound(w, r)
 			return
@@ -77,6 +84,8 @@ func TestLocalAPITailscaleVerifierUnixSocketAndPolicies(t *testing.T) {
 			}`))
 		case "100.64.0.77:51234":
 			http.Redirect(w, r, "http://127.0.0.1/redirected", http.StatusFound)
+		case "100.64.0.88:51234":
+			http.Error(w, "access denied", http.StatusForbidden)
 		default:
 			http.Error(w, "not found", http.StatusNotFound)
 		}
@@ -84,7 +93,7 @@ func TestLocalAPITailscaleVerifierUnixSocketAndPolicies(t *testing.T) {
 
 	prefix := "bettermost-runner"
 	verifier := NewLocalAPITailscaleVerifier(LocalAPITailscaleConfig{
-		SocketPath:     sockPath,
+		SocketPathFunc: func() string { return sockPath },
 		HostnamePrefix: func() string { return prefix },
 	})
 
@@ -97,14 +106,36 @@ func TestLocalAPITailscaleVerifierUnixSocketAndPolicies(t *testing.T) {
 		}`),
 	}
 
-	// Valid peer matching HostnamePrefix + all env.Metadata policies
+	// Valid peer matching HostnamePrefix + all env.Metadata policies, verifying exact tailscaled Host header.
 	id, err := verifier.VerifyPeer(context.Background(), "100.64.0.10:51234", envWithPolicy)
 	require.NoError(t, err)
 	require.NotNil(t, id)
+	assert.Equal(t, "local-tailscaled.sock", lastHost)
 	assert.Equal(t, "node-stable-1", id.NodeID)
 	assert.Equal(t, "bettermost-runner-alice", id.ComputedName)
 	assert.Equal(t, "alice@example.com", id.LoginName)
 	assert.Equal(t, "100.64.0.10:51234", lastAddrQuery)
+
+	// tailscaled LocalAPI 403 -> ErrTailscaleWhoIsUnavailable (not peer forbidden)
+	_, err = verifier.VerifyPeer(context.Background(), "100.64.0.88:51234", nil)
+	assert.ErrorIs(t, err, ErrTailscaleWhoIsUnavailable)
+
+	// Fail-closed when admin configured neither HostnamePrefix nor AllowedTags (even if env.Metadata has keys!)
+	emptyPolicyVerifier := NewLocalAPITailscaleVerifier(LocalAPITailscaleConfig{
+		SocketPath: sockPath,
+	})
+	_, err = emptyPolicyVerifier.VerifyPeer(context.Background(), "100.64.0.10:51234", envWithPolicy)
+	assert.ErrorIs(t, err, ErrTailscalePeerForbidden)
+
+	// Admin AllowedTags policy works even when HostnamePrefix is empty.
+	tagOnlyVerifier := NewLocalAPITailscaleVerifier(LocalAPITailscaleConfig{
+		SocketPath:  sockPath,
+		AllowedTags: func() []string { return []string{"tag:bettermost-runner"} },
+	})
+	_, err = tagOnlyVerifier.VerifyPeer(context.Background(), "100.64.0.10:51234", nil)
+	require.NoError(t, err)
+	_, err = tagOnlyVerifier.VerifyPeer(context.Background(), "100.64.0.99:51234", nil)
+	assert.ErrorIs(t, err, ErrTailscalePeerForbidden)
 
 	// HostnamePrefix mismatch -> forbidden
 	_, err = verifier.VerifyPeer(context.Background(), "100.64.0.99:51234", nil)
@@ -207,6 +238,35 @@ func TestRunnerGatewayTailscaleEnforcement(t *testing.T) {
 		require.NoError(t, err)
 		defer resp.Body.Close()
 		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	})
+
+	t.Run("returns_503_when_tailscaled_returns_403_localapi_error", func(t *testing.T) {
+		whoIsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "invalid localapi request", http.StatusForbidden)
+		}))
+		defer whoIsSrv.Close()
+
+		gw := NewRunnerGateway(RunnerGatewayConfig{
+			Store:              st,
+			Logger:             mlog.CreateConsoleTestLogger(t),
+			IsTailscaleEnabled: func() bool { return true },
+			TailscaleVerifier: NewLocalAPITailscaleVerifier(LocalAPITailscaleConfig{
+				EndpointURL:    whoIsSrv.URL,
+				HostnamePrefix: func() string { return "bettermost-runner" },
+			}),
+		})
+		defer gw.Shutdown()
+
+		srv := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+		defer srv.Close()
+
+		req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+		req.Header.Set("Authorization", "Bearer "+rawToken)
+		req.Header.Set("X-Bettermost-Environment-Id", env.Id)
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 	})
 
 	t.Run("allows_ws_upgrade_when_whois_verifies_peer", func(t *testing.T) {

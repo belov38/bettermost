@@ -729,3 +729,221 @@ func TestAgentHarnessMCPE2E(t *testing.T) {
 		scopedTok, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"ping"}`), nil)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(raw))
 }
+
+func TestAgentHarnessSecurityParityP0AndP1(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+	th.LoginBasic(t)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+		cfg.GuestAccountsSettings.Enable = new(true)
+	})
+
+	// --- [P0] system_user_manager MUST NOT read another user's private channel or DM via MCP ---
+	userMgr := th.CreateUser(t)
+	th.LinkUserToTeam(t, userMgr, th.BasicTeam)
+	_, appErr := th.App.UpdateUserRoles(th.Context, userMgr.Id, model.SystemUserRoleId+" "+model.SystemUserManagerRoleId, false)
+	require.Nil(t, appErr)
+
+	userMgrClient := th.CreateClient()
+	_, _, loginErr := userMgrClient.Login(context.Background(), userMgr.Email, userMgr.Password)
+	require.NoError(t, loginErr)
+
+	// Private channel owned by BasicUser2 (userMgr is NOT a member).
+	victimPrivChan := th.CreatePrivateChannel(t)
+	require.Nil(t, th.App.RemoveUserFromChannel(th.Context, th.BasicUser.Id, th.BasicUser.Id, victimPrivChan))
+	_, appErr = th.App.AddUserToChannel(th.Context, th.BasicUser2, victimPrivChan, false)
+	require.Nil(t, appErr)
+	privRootPost, _, appErr := th.App.CreatePost(th.Context, &model.Post{
+		UserId:    th.BasicUser2.Id,
+		ChannelId: victimPrivChan.Id,
+		Message:   "SUPER SECRET PRIVATE CHANNEL CONTENT",
+	}, victimPrivChan, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+
+	// DM between BasicUser and BasicUser2 (userMgr is NOT a participant).
+	victimDM, appErr := th.App.GetOrCreateDirectChannel(th.Context, th.BasicUser.Id, th.BasicUser2.Id)
+	require.Nil(t, appErr)
+	dmRootPost, _, appErr := th.App.CreatePost(th.Context, &model.Post{
+		UserId:    th.BasicUser.Id,
+		ChannelId: victimDM.Id,
+		Message:   "SUPER SECRET DM CONTENT",
+	}, victimDM, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+
+	// Create agent thread & run owned by userMgr.
+	resp, raw := doAuthedJSONRequest(t, userMgrClient, http.MethodPost, "/api/v4/harness/threads", map[string]any{
+		"driver_kind":    "codex",
+		"initial_prompt": "Attempt cross-channel read",
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(raw))
+	var mgrThread model.AgentThread
+	require.NoError(t, json.Unmarshal(raw, &mgrThread))
+	mgrDetail, err := th.App.AgentHarness().GetThreadDetail(th.Context, mgrThread.Id)
+	require.NoError(t, err)
+	require.Len(t, mgrDetail.Runs, 1)
+	mgrRun := mgrDetail.Runs[0]
+
+	mgrTok, err := th.App.AgentHarness().IssueScopedRunToken(&mgrThread, mgrRun, nil, agents.DefaultScopedRunTokenScopes)
+	require.NoError(t, err)
+
+	callMCPTool := func(tok, name string, args map[string]any) (*http.Response, string) {
+		body, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params":  map[string]any{"name": name, "arguments": args},
+		})
+		r, b := doScopedTokenRequest(t, th.Client, http.MethodPost, "/api/v4/harness/mcp",
+			tok, "application/json", bytes.NewReader(body), nil)
+		return r, string(b)
+	}
+
+	// system_user_manager MUST be blocked on private channel & DM via both tools!
+	for _, tc := range []struct {
+		tool   string
+		args   map[string]any
+		secret string
+	}{
+		{"bettermost_get_channel_messages", map[string]any{"channel_id": victimPrivChan.Id}, "SUPER SECRET PRIVATE CHANNEL CONTENT"},
+		{"bettermost_get_thread", map[string]any{"root_post_id": privRootPost.Id}, "SUPER SECRET PRIVATE CHANNEL CONTENT"},
+		{"bettermost_get_channel_messages", map[string]any{"channel_id": victimDM.Id}, "SUPER SECRET DM CONTENT"},
+		{"bettermost_get_thread", map[string]any{"root_post_id": dmRootPost.Id}, "SUPER SECRET DM CONTENT"},
+	} {
+		r, out := callMCPTool(mgrTok, tc.tool, tc.args)
+		require.Equal(t, http.StatusOK, r.StatusCode, out)
+		assert.Contains(t, out, `"isError":true`, "system_user_manager must be denied on %s", tc.tool)
+		assert.NotContains(t, out, tc.secret)
+	}
+
+	// --- [P1] bettermost_get_user: ShowFullName=false sanitization & guest visibility restriction ---
+	targetUser := th.CreateUser(t)
+	targetUser.FirstName = "HiddenFirst"
+	targetUser.LastName = "HiddenLast"
+	_, appErr = th.App.UpdateUser(th.Context, targetUser, false)
+	require.Nil(t, appErr)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.PrivacySettings.ShowFullName = new(false)
+	})
+	r, out := callMCPTool(mgrTok, "bettermost_get_user", map[string]any{"user_id": targetUser.Id})
+	require.Equal(t, http.StatusOK, r.StatusCode, out)
+	assert.Contains(t, out, targetUser.Username)
+	assert.NotContains(t, out, "HiddenFirst")
+	assert.NotContains(t, out, "HiddenLast")
+
+	// Guest user in no shared team/channel with targetUser cannot see targetUser via bettermost_get_user.
+	guest := th.CreateGuestUser(t)
+	guestThread, guestRun, err := th.App.AgentHarness().CreateThread(th.Context, guest.Id, agents.CreateThreadRequest{
+		DriverKind:    model.AgentDriverCodex,
+		InitialPrompt: "Guest thread",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, guestRun)
+	guestTok, err := th.App.AgentHarness().IssueScopedRunToken(guestThread, guestRun, nil, agents.DefaultScopedRunTokenScopes)
+	require.NoError(t, err)
+
+	r, out = callMCPTool(guestTok, "bettermost_get_user", map[string]any{"user_id": targetUser.Id})
+	require.Equal(t, http.StatusOK, r.StatusCode, out)
+	assert.Contains(t, out, `"isError":true`)
+	assert.NotContains(t, out, targetUser.Username)
+
+	// --- [P2] User PUT /harness/environment rejects tailscale_* metadata keys ---
+	resp, raw = doAuthedJSONRequest(t, userMgrClient, http.MethodPut, "/api/v4/harness/environment", map[string]any{
+		"metadata": map[string]any{"tailscale_node_name": "evil-node"},
+	})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, string(raw))
+
+	// --- [P1] EnableFileAttachments=false blocks upload, download, and MCP reply with file_ids ---
+	allowedFI, appErr := th.App.UploadFileX(th.Context, mgrThread.ChannelId, "note.txt", strings.NewReader("payload"),
+		app.UploadFileSetUserId(userMgr.Id), app.UploadFileSetTimestamp(time.Now()))
+	require.Nil(t, appErr)
+	mgrTokWithFile, err := th.App.AgentHarness().IssueScopedRunToken(&mgrThread, mgrRun, []string{allowedFI.Id}, agents.DefaultScopedRunTokenScopes)
+	require.NoError(t, err)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.FileSettings.EnableFileAttachments = new(false)
+	})
+	resp, raw = doScopedTokenRequest(t, th.Client, http.MethodPost,
+		"/api/v4/harness/runs/"+mgrRun.Id+"/attachments",
+		mgrTokWithFile, "text/plain", strings.NewReader("blocked"),
+		map[string]string{"X-Bettermost-Filename": "blocked.txt"})
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(raw))
+
+	resp, raw = doScopedTokenRequest(t, th.Client, http.MethodGet,
+		"/api/v4/harness/runs/"+mgrRun.Id+"/attachments/"+allowedFI.Id,
+		mgrTokWithFile, "", nil, nil)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(raw))
+
+	r, out = callMCPTool(mgrTokWithFile, "bettermost_post_thread_reply", map[string]any{
+		"message":  "with file while disabled",
+		"file_ids": []string{allowedFI.Id},
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode, out)
+	assert.Contains(t, out, `"isError":true`)
+
+	// Re-enable file attachments and test per-run upload quota (> 20 -> 429).
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.FileSettings.EnableFileAttachments = new(true)
+	})
+	for i := 0; i < agents.MaxAttachmentsPerRun; i++ {
+		resp, raw = doScopedTokenRequest(t, th.Client, http.MethodPost,
+			"/api/v4/harness/runs/"+mgrRun.Id+"/attachments",
+			mgrTokWithFile, "text/plain", strings.NewReader("ok"),
+			map[string]string{"X-Bettermost-Filename": "q.txt"})
+		require.Equal(t, http.StatusCreated, resp.StatusCode, "upload %d failed: %s", i, string(raw))
+	}
+	resp, raw = doScopedTokenRequest(t, th.Client, http.MethodPost,
+		"/api/v4/harness/runs/"+mgrRun.Id+"/attachments",
+		mgrTokWithFile, "text/plain", strings.NewReader("over-quota"),
+		map[string]string{"X-Bettermost-Filename": "over.txt"})
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, string(raw))
+
+	// --- [P1] PostThreadReply with file_ids denied when owner lacks PermissionUploadFile ---
+	th.RemovePermissionFromRole(t, model.PermissionUploadFile.Id, model.SystemUserRoleId)
+	th.RemovePermissionFromRole(t, model.PermissionUploadFile.Id, model.ChannelUserRoleId)
+	defer func() {
+		th.AddPermissionToRole(t, model.PermissionUploadFile.Id, model.SystemUserRoleId)
+		th.AddPermissionToRole(t, model.PermissionUploadFile.Id, model.ChannelUserRoleId)
+	}()
+
+	r, out = callMCPTool(mgrTokWithFile, "bettermost_post_thread_reply", map[string]any{
+		"message":  "no upload_file perm",
+		"file_ids": []string{allowedFI.Id},
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode, out)
+	assert.Contains(t, out, `"isError":true`)
+
+	// Restore upload_file permission before archived-channel check.
+	th.AddPermissionToRole(t, model.PermissionUploadFile.Id, model.SystemUserRoleId)
+	th.AddPermissionToRole(t, model.PermissionUploadFile.Id, model.ChannelUserRoleId)
+
+	// --- [P1] Upload to archived channel returns 403 ---
+	mgrCh, appErr := th.App.GetChannel(th.Context, mgrThread.ChannelId)
+	require.Nil(t, appErr)
+	require.NoError(t, th.App.Srv().Store().Channel().Delete(mgrCh.Id, model.GetMillis()))
+	th.App.Srv().Store().Channel().InvalidateChannel(mgrCh.Id)
+
+	resp, raw = doScopedTokenRequest(t, th.Client, http.MethodPost,
+		"/api/v4/harness/runs/"+mgrRun.Id+"/attachments",
+		mgrTokWithFile, "text/plain", strings.NewReader("archived"),
+		map[string]string{"X-Bettermost-Filename": "arch.txt"})
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode, string(raw))
+
+	// Restore channel before owner deactivation check.
+	require.NoError(t, th.App.Srv().Store().Channel().Restore(mgrCh.Id, model.GetMillis()))
+	th.App.Srv().Store().Channel().InvalidateChannel(mgrCh.Id)
+
+	// --- [P1] Owner deactivation immediately revokes active bmrt_ token for MCP & attachments ---
+	_, appErr = th.App.UpdateActive(th.Context, userMgr, false)
+	require.Nil(t, appErr)
+
+	resp, raw = doScopedTokenRequest(t, th.Client, http.MethodPost, "/api/v4/harness/mcp",
+		mgrTokWithFile, "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":99,"method":"ping"}`), nil)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(raw))
+
+	resp, raw = doScopedTokenRequest(t, th.Client, http.MethodGet,
+		"/api/v4/harness/runs/"+mgrRun.Id+"/attachments/"+allowedFI.Id,
+		mgrTokWithFile, "", nil, nil)
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(raw))
+}

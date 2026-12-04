@@ -96,13 +96,26 @@ type atomicSystemInserter interface {
 	InsertIfExists(system *model.System) (*model.System, error)
 }
 
+// ScopedTokenOwnerChecker optionally validates that the token owner is still active
+// (DeleteAt == 0) and still has live read access to the thread's channel.
+type ScopedTokenOwnerChecker func(rctx request.CTX, ownerUserID, channelID string) error
+
 // ScopedTokenSigner signs and verifies compact HMAC-SHA256 per-run tokens (`bmrt_<b64>.<sig>`).
 type ScopedTokenSigner struct {
-	mu       sync.Mutex
-	key      []byte
-	sysStore ScopedTokenKeyStore
-	ttl      time.Duration
-	now      func() time.Time
+	mu           sync.Mutex
+	key          []byte
+	sysStore     ScopedTokenKeyStore
+	ttl          time.Duration
+	now          func() time.Time
+	ownerChecker ScopedTokenOwnerChecker
+}
+
+// SetOwnerAccessChecker configures live owner deactivation & channel-access verification
+// executed during VerifyScopedRunToken.
+func (s *ScopedTokenSigner) SetOwnerAccessChecker(fn ScopedTokenOwnerChecker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ownerChecker = fn
 }
 
 // NewScopedTokenSigner creates a signer backed by the shared System store for HA clusters.
@@ -149,7 +162,7 @@ func decodeScopedTokenKey(raw string) ([]byte, error) {
 	if b, err := hex.DecodeString(trimmed); err == nil && len(b) >= scopedTokenKeySize {
 		return b, nil
 	}
-	if b, err := base64.RawURLEncoding.DecodeString(trimmed); err == nil && len(b) >= scopedTokenKeySize {
+	if b, err := base64.RawURLEncoding.Strict().DecodeString(trimmed); err == nil && len(b) >= scopedTokenKeySize {
 		return b, nil
 	}
 	return nil, errors.New("invalid scoped token signing key encoding")
@@ -276,7 +289,7 @@ func (s *ScopedTokenSigner) ParseAndVerifySignature(rawToken string) (*ScopedRun
 	payloadB64 := body[:dotIdx]
 	sigB64 := body[dotIdx+1:]
 
-	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	gotSig, err := base64.RawURLEncoding.Strict().DecodeString(sigB64)
 	if err != nil || len(gotSig) != sha256.Size {
 		return nil, ErrScopedTokenInvalid
 	}
@@ -291,7 +304,7 @@ func (s *ScopedTokenSigner) ParseAndVerifySignature(rawToken string) (*ScopedRun
 		return nil, ErrScopedTokenInvalid
 	}
 
-	rawJSON, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	rawJSON, err := base64.RawURLEncoding.Strict().DecodeString(payloadB64)
 	if err != nil {
 		return nil, ErrScopedTokenInvalid
 	}
@@ -364,6 +377,15 @@ func (s *ScopedTokenSigner) VerifyScopedRunToken(
 		return nil, ErrScopedTokenMismatch
 	}
 
+	s.mu.Lock()
+	ownerChecker := s.ownerChecker
+	s.mu.Unlock()
+	if ownerChecker != nil {
+		if err := ownerChecker(masterCtx, claims.OwnerUserID, claims.ChannelID); err != nil {
+			return nil, err
+		}
+	}
+
 	return &VerifiedRunToken{
 		Claims: claims,
 		Run:    run,
@@ -371,22 +393,12 @@ func (s *ScopedTokenSigner) VerifyScopedRunToken(
 	}, nil
 }
 
-// deriveHarnessAPIBaseURL computes the Bettermost `/api/v4` base URL from Server config
-// (preferring ServiceSettings.SiteURL and falling back to HarnessSettings.RunnerWSEndpointURL).
+// deriveHarnessAPIBaseURL computes the Bettermost `/api/v4` base URL for runners,
+// preferring HarnessSettings.RunnerWSEndpointURL (private/tailnet endpoint) over
+// ServiceSettings.SiteURL so scoped run tokens stay off public ingress when configured.
 func deriveHarnessAPIBaseURL(cfg *model.Config) string {
 	if cfg == nil {
 		return ""
-	}
-	if siteURL := strings.TrimSpace(model.SafeDereference(cfg.ServiceSettings.SiteURL)); siteURL != "" {
-		if u, err := url.Parse(siteURL); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
-			u.RawQuery = ""
-			u.Fragment = ""
-			base := strings.TrimRight(u.String(), "/")
-			if strings.HasSuffix(base, "/api/v4") {
-				return base
-			}
-			return base + "/api/v4"
-		}
 	}
 	if wsURL := strings.TrimSpace(model.SafeDereference(cfg.HarnessSettings.RunnerWSEndpointURL)); wsURL != "" {
 		if u, err := url.Parse(wsURL); err == nil && u.Host != "" {
@@ -406,6 +418,17 @@ func deriveHarnessAPIBaseURL(cfg *model.Config) string {
 			p = strings.TrimSuffix(p, "/harness/runner/ws")
 			u.Path = strings.TrimRight(p, "/") + "/api/v4"
 			return u.String()
+		}
+	}
+	if siteURL := strings.TrimSpace(model.SafeDereference(cfg.ServiceSettings.SiteURL)); siteURL != "" {
+		if u, err := url.Parse(siteURL); err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" {
+			u.RawQuery = ""
+			u.Fragment = ""
+			base := strings.TrimRight(u.String(), "/")
+			if strings.HasSuffix(base, "/api/v4") {
+				return base
+			}
+			return base + "/api/v4"
 		}
 	}
 	return ""

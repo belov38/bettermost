@@ -22,7 +22,7 @@ import (
 
 const (
 	DefaultTailscaleSocketPath  = "/var/run/tailscale/tailscaled.sock"
-	defaultTailscaleLocalAPIURL = "http://local-tailscale.sock"
+	defaultTailscaleLocalAPIURL = "http://local-tailscaled.sock"
 	defaultTailscaleTimeout     = 5 * time.Second
 	maxTailscaleWhoIsBodyBytes  = 512 * 1024
 )
@@ -50,12 +50,16 @@ type TailscalePeerVerifier interface {
 type LocalAPITailscaleConfig struct {
 	// SocketPath is the Unix domain socket path for tailscaled (defaults to /var/run/tailscale/tailscaled.sock).
 	SocketPath string
-	// EndpointURL overrides the HTTP base URL (primarily for TCP httptest mocks; defaults to http://local-tailscale.sock over Unix socket).
+	// SocketPathFunc optionally returns the socket path dynamically from live Server config.
+	SocketPathFunc func() string
+	// EndpointURL overrides the HTTP base URL (primarily for TCP httptest mocks; defaults to http://local-tailscaled.sock over Unix socket).
 	EndpointURL string
 	// Timeout caps each WhoIs HTTP call (defaults to 5s).
 	Timeout time.Duration
 	// HostnamePrefix returns the configured HarnessSettings.Tailscale.HostnamePrefix dynamically.
 	HostnamePrefix func() string
+	// AllowedTags returns the admin-configured HarnessSettings.Tailscale.AllowedTags dynamically.
+	AllowedTags func() []string
 }
 
 // LocalAPITailscaleVerifier calls the standard tailscaled LocalAPI `/localapi/v0/whois` endpoint
@@ -65,6 +69,7 @@ type LocalAPITailscaleVerifier struct {
 	client         *http.Client
 	timeout        time.Duration
 	hostnamePrefix func() string
+	allowedTags    func() []string
 }
 
 func NewLocalAPITailscaleVerifier(cfg LocalAPITailscaleConfig) *LocalAPITailscaleVerifier {
@@ -81,12 +86,20 @@ func NewLocalAPITailscaleVerifier(cfg LocalAPITailscaleConfig) *LocalAPITailscal
 
 	if endpointURL == "" {
 		endpointURL = defaultTailscaleLocalAPIURL
-		sockPath := strings.TrimSpace(cfg.SocketPath)
-		if sockPath == "" {
-			sockPath = DefaultTailscaleSocketPath
-		}
+		staticSockPath := strings.TrimSpace(cfg.SocketPath)
+		sockPathFn := cfg.SocketPathFunc
 		dialer := &net.Dialer{Timeout: timeout}
 		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			sockPath := ""
+			if sockPathFn != nil {
+				sockPath = strings.TrimSpace(sockPathFn())
+			}
+			if sockPath == "" {
+				sockPath = staticSockPath
+			}
+			if sockPath == "" {
+				sockPath = DefaultTailscaleSocketPath
+			}
 			return dialer.DialContext(ctx, "unix", sockPath)
 		}
 	}
@@ -104,6 +117,7 @@ func NewLocalAPITailscaleVerifier(cfg LocalAPITailscaleConfig) *LocalAPITailscal
 		client:         client,
 		timeout:        timeout,
 		hostnamePrefix: cfg.HostnamePrefix,
+		allowedTags:    cfg.AllowedTags,
 	}
 }
 
@@ -145,8 +159,13 @@ func (v *LocalAPITailscaleVerifier) VerifyPeer(ctx context.Context, remoteAddr s
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusForbidden {
+	if resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: whois status %d", ErrTailscalePeerForbidden, resp.StatusCode)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		// tailscaled returns 403 for LocalAPI client/host/permission errors (e.g. "invalid localapi request"
+		// or "access denied"), NOT for peer identity mismatches (which return 404).
+		return nil, fmt.Errorf("%w: tailscaled localapi rejected request with status 403", ErrTailscaleWhoIsUnavailable)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%w: unexpected whois status %d", ErrTailscaleWhoIsUnavailable, resp.StatusCode)
@@ -200,15 +219,47 @@ func (v *LocalAPITailscaleVerifier) VerifyPeer(ctx context.Context, remoteAddr s
 }
 
 func (v *LocalAPITailscaleVerifier) checkPolicy(identity *TailscalePeerIdentity, env *model.AgentEnvironment) error {
+	var prefix string
 	if v.hostnamePrefix != nil {
-		if prefix := strings.ToLower(strings.TrimSpace(v.hostnamePrefix())); prefix != "" {
-			if !strings.HasPrefix(strings.ToLower(identity.ComputedName), prefix) &&
-				!strings.HasPrefix(strings.ToLower(identity.NodeName), prefix) {
-				return fmt.Errorf("%w: node %q does not match hostname prefix %q", ErrTailscalePeerForbidden, identity.ComputedName, prefix)
+		prefix = strings.ToLower(strings.TrimSpace(v.hostnamePrefix()))
+	}
+	var adminTags []string
+	if v.allowedTags != nil {
+		for _, t := range v.allowedTags() {
+			if trimmed := strings.TrimSpace(t); trimmed != "" {
+				adminTags = append(adminTags, trimmed)
 			}
 		}
 	}
 
+	// Fail closed: require at least one non-empty admin-configured policy constraint
+	// (HostnamePrefix or AllowedTags) so Tailscale verification can never become an open allow-all.
+	if prefix == "" && len(adminTags) == 0 {
+		return fmt.Errorf("%w: no admin tailscale hostname_prefix or allowed_tags configured", ErrTailscalePeerForbidden)
+	}
+
+	if prefix != "" {
+		if !strings.HasPrefix(strings.ToLower(identity.ComputedName), prefix) &&
+			!strings.HasPrefix(strings.ToLower(identity.NodeName), prefix) {
+			return fmt.Errorf("%w: node %q does not match hostname prefix %q", ErrTailscalePeerForbidden, identity.ComputedName, prefix)
+		}
+	}
+
+	if len(adminTags) > 0 {
+		matchedTag := false
+		for _, peerTag := range identity.Tags {
+			if slices.Contains(adminTags, peerTag) {
+				matchedTag = true
+				break
+			}
+		}
+		if !matchedTag {
+			return fmt.Errorf("%w: peer tags do not intersect admin tailscale allowed_tags", ErrTailscalePeerForbidden)
+		}
+	}
+
+	// User-editable env.Metadata can NEVER weaken or bypass the admin policy above.
+	// Optional admin/provisioner-set tailscale_* metadata constraints may only further restrict the peer.
 	if env == nil || len(env.Metadata) == 0 {
 		return nil
 	}

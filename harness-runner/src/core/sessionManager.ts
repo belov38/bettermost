@@ -48,6 +48,7 @@ interface ActiveRunEntry {
   readonly runId: string;
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
+  readonly abortController: AbortController;
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
@@ -84,6 +85,8 @@ export class SessionManager {
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
   private readonly runAttachmentDirs = new Map<string, { readonly threadId: string; readonly dir: string }>();
   private readonly threadAttachmentDirs = new Map<string, Set<string>>();
+  private readonly shutdownAbort = new AbortController();
+  private readonly pendingMaterializations = new Set<Promise<unknown>>();
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
   private readonly log?: SessionManagerOptions["log"];
@@ -207,6 +210,7 @@ export class SessionManager {
           runId: p.run_id,
           threadId: p.thread_id,
           driverKind: p.driver_kind,
+          abortController: new AbortController(),
           phase: "preparing",
           pendingSteers: [],
         };
@@ -260,18 +264,25 @@ export class SessionManager {
           p.scoped_run_token &&
           p.api_base_url
         ) {
+          const combinedSignal = AbortSignal.any([
+            this.shutdownAbort.signal,
+            runEntry.abortController.signal,
+          ]);
+          const matPromise = materializeTurnAttachments({
+            runId: p.run_id,
+            threadId: p.thread_id,
+            attachments: p.attachments,
+            scopedRunToken: p.scoped_run_token,
+            apiBaseUrl: p.api_base_url,
+            workspaceRoot: this.workspaceRoot,
+            ...(this.stateDir ? { stateDir: this.stateDir } : {}),
+            allowInsecureHttp: this.allowInsecureHttp,
+            signal: combinedSignal,
+            ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+          });
+          this.pendingMaterializations.add(matPromise);
           try {
-            const materialized = await materializeTurnAttachments({
-              runId: p.run_id,
-              threadId: p.thread_id,
-              attachments: p.attachments,
-              scopedRunToken: p.scoped_run_token,
-              apiBaseUrl: p.api_base_url,
-              workspaceRoot: this.workspaceRoot,
-              ...(this.stateDir ? { stateDir: this.stateDir } : {}),
-              allowInsecureHttp: this.allowInsecureHttp,
-              ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
-            });
+            const materialized = await matPromise;
             this.trackRunAttachmentDir(p.run_id, p.thread_id, materialized.runDir);
             const block = formatAttachedFilesPromptBlock(materialized.files);
             if (block) {
@@ -285,6 +296,18 @@ export class SessionManager {
               path: f.localPath,
             }));
           } catch (err) {
+            const abortedInterrupt = this.consumePendingInterrupt(runEntry);
+            if (abortedInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(abortedInterrupt.reason ? { reason: abortedInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
             const rawMsg = err instanceof Error ? err.message : String(err);
             this.emitTerminalOnce({
               kind: "run.failed",
@@ -299,6 +322,8 @@ export class SessionManager {
               },
             });
             return;
+          } finally {
+            this.pendingMaterializations.delete(matPromise);
           }
 
           const postAttachInterrupt = this.consumePendingInterrupt(runEntry);
@@ -438,6 +463,7 @@ export class SessionManager {
         }
         if (active.phase === "preparing") {
           active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
+          active.abortController.abort(new Error(p.reason ?? "turn interrupted"));
           return;
         }
         const driver = this.drivers.get(active.driverKind);
@@ -554,6 +580,13 @@ export class SessionManager {
   }
 
   async shutdown(): Promise<void> {
+    this.shutdownAbort.abort(new Error("runner shutdown"));
+    for (const active of this.activeRuns.values()) {
+      active.abortController.abort(new Error("runner shutdown"));
+    }
+    if (this.pendingMaterializations.size > 0) {
+      await Promise.allSettled([...this.pendingMaterializations]);
+    }
     this.coalescer.flushAll();
     this.coalescer.close();
     await Promise.all(

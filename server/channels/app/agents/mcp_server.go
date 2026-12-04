@@ -4,12 +4,14 @@
 package agents
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
@@ -22,6 +24,9 @@ const (
 	mcpDefaultProtocolVer    = "2025-03-26"
 	mcpCompatProtocolVer     = "2024-11-05"
 	mcpMaxRequestBytes       = 1 << 20 // 1 MiB
+	mcpMaxBatchSize          = 20
+	mcpMaxRepliesPerRun      = 20
+	mcpMaxTrackedReplyRuns   = 10000
 	mcpMaxThreadPosts        = 100
 	mcpDefaultThreadPosts    = 50
 	mcpMaxChannelMessages    = 50
@@ -81,8 +86,8 @@ type MCPHost interface {
 	GetChannelMessagesForUser(rctx request.CTX, ownerUserID, channelID string, limit int) ([]MCPPostSummary, error)
 	SearchPostsForUser(rctx request.CTX, ownerUserID, query, teamID string, limit int) ([]MCPPostSummary, error)
 	ListChannelsForUser(rctx request.CTX, ownerUserID, teamID string, limit int) ([]MCPChannelSummary, error)
-	GetUserProfile(rctx request.CTX, userID, username string) (*MCPUserProfile, error)
-	PostThreadReply(rctx request.CTX, botUserID, channelID, rootPostID, message string, fileIDs []string) (*MCPPostSummary, error)
+	GetUserProfile(rctx request.CTX, ownerUserID, userID, username string) (*MCPUserProfile, error)
+	PostThreadReply(rctx request.CTX, ownerUserID, botUserID, channelID, rootPostID, message string, fileIDs []string) (*MCPPostSummary, error)
 }
 
 type MCPServerConfig struct {
@@ -96,10 +101,16 @@ type MCPServerConfig struct {
 // mounted at POST /api/v4/harness/mcp and authenticated strictly via per-run bmrt_ tokens.
 type MCPServer struct {
 	cfg MCPServerConfig
+
+	replyMu        sync.Mutex
+	repliesByRunID map[string]int
 }
 
 func NewMCPServer(cfg MCPServerConfig) *MCPServer {
-	return &MCPServer{cfg: cfg}
+	return &MCPServer{
+		cfg:            cfg,
+		repliesByRunID: make(map[string]int),
+	}
 }
 
 func (s *MCPServer) logger() mlog.LoggerIFace {
@@ -108,6 +119,41 @@ func (s *MCPServer) logger() mlog.LoggerIFace {
 	}
 	l, _ := mlog.NewLogger()
 	return l
+}
+
+func (s *MCPServer) reserveReplySlot(runID string) (release func(), ok bool) {
+	s.replyMu.Lock()
+	defer s.replyMu.Unlock()
+
+	if len(s.repliesByRunID) >= mcpMaxTrackedReplyRuns {
+		// Evict entries arbitrarily only if map exceeds hard cap; active runs are naturally bounded.
+		for k := range s.repliesByRunID {
+			if k != runID {
+				delete(s.repliesByRunID, k)
+				if len(s.repliesByRunID) < mcpMaxTrackedReplyRuns/2 {
+					break
+				}
+			}
+		}
+	}
+
+	if s.repliesByRunID[runID] >= mcpMaxRepliesPerRun {
+		return nil, false
+	}
+	s.repliesByRunID[runID]++
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.replyMu.Lock()
+			defer s.replyMu.Unlock()
+			if s.repliesByRunID[runID] > 1 {
+				s.repliesByRunID[runID]--
+			} else {
+				delete(s.repliesByRunID, runID)
+			}
+		})
+	}, true
 }
 
 type jsonrpcRequest struct {
@@ -145,26 +191,22 @@ type mcpToolCallResult struct {
 	IsError bool             `json:"isError,omitempty"`
 }
 
-func writeJSONRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
+func makeJSONRPCResult(id json.RawMessage, result any) *jsonrpcResponse {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
-	resp := jsonrpcResponse{
+	return &jsonrpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Result:  result,
 	}
-	data, _ := json.Marshal(resp)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
 }
 
-func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+func makeJSONRPCError(id json.RawMessage, code int, message string) *jsonrpcResponse {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
-	resp := jsonrpcResponse{
+	return &jsonrpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Error: &jsonrpcError{
@@ -172,7 +214,10 @@ func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, mess
 			Message: message,
 		},
 	}
-	data, _ := json.Marshal(resp)
+}
+
+func writeJSONPayload(w http.ResponseWriter, v any) {
+	data, _ := json.Marshal(v)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -195,7 +240,7 @@ func mcpToolErrorResult(msg string) mcpToolCallResult {
 	}
 }
 
-// ServeHTTP handles POST /api/v4/harness/mcp JSON-RPC 2.0 requests.
+// ServeHTTP handles POST /api/v4/harness/mcp JSON-RPC 2.0 single and batch requests.
 func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -208,7 +253,7 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken := extractBearerToken(r.Header.Get("Authorization"))
+	rawToken := ExtractBearerToken(r.Header.Get("Authorization"))
 	if rawToken == "" {
 		WriteLocalizedAppError(w, r, "MCPServer.ServeHTTP", "api.agent_harness.scoped_token.missing.app_error", http.StatusUnauthorized)
 		return
@@ -242,25 +287,74 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			WriteLocalizedAppError(w, r, "MCPServer.ServeHTTP", "api.agent_harness.mcp.body_too_large.app_error", http.StatusRequestEntityTooLarge)
 			return
 		}
-		writeJSONRPCError(w, nil, jsonrpcCodeParseError, "failed to read request body")
+		writeJSONPayload(w, makeJSONRPCError(nil, jsonrpcCodeParseError, "failed to read request body"))
 		return
 	}
 
-	var req jsonrpcRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeJSONRPCError(w, nil, jsonrpcCodeParseError, "invalid JSON payload")
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		writeJSONPayload(w, makeJSONRPCError(nil, jsonrpcCodeParseError, "empty request body"))
 		return
+	}
+
+	// JSON-RPC 2.0 batch request support (MCP 2025-03-26).
+	if trimmed[0] == '[' {
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+			writeJSONPayload(w, makeJSONRPCError(nil, jsonrpcCodeParseError, "invalid JSON batch payload"))
+			return
+		}
+		if len(rawItems) == 0 {
+			writeJSONPayload(w, makeJSONRPCError(nil, jsonrpcCodeInvalidRequest, "JSON-RPC batch must not be empty"))
+			return
+		}
+		if len(rawItems) > mcpMaxBatchSize {
+			writeJSONPayload(w, makeJSONRPCError(nil, jsonrpcCodeInvalidRequest, fmt.Sprintf("JSON-RPC batch size exceeds limit of %d", mcpMaxBatchSize)))
+			return
+		}
+
+		responses := make([]*jsonrpcResponse, 0, len(rawItems))
+		for _, item := range rawItems {
+			if resp := s.processSingleRawMessage(rctx, verified, item); resp != nil {
+				responses = append(responses, resp)
+			}
+		}
+		if len(responses) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		writeJSONPayload(w, responses)
+		return
+	}
+
+	resp := s.processSingleRawMessage(rctx, verified, trimmed)
+	if resp == nil {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	writeJSONPayload(w, resp)
+}
+
+func (s *MCPServer) processSingleRawMessage(rctx request.CTX, verified *VerifiedRunToken, raw json.RawMessage) *jsonrpcResponse {
+	var req jsonrpcRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return makeJSONRPCError(nil, jsonrpcCodeParseError, "invalid JSON payload")
 	}
 
 	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {
-		writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
-		return
+		return makeJSONRPCError(req.ID, jsonrpcCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
+	}
+
+	// JSON-RPC 2.0 notifications (omitted "id") NEVER execute request methods with side effects
+	// and NEVER produce a JSON-RPC response object.
+	if len(req.ID) == 0 {
+		return nil
 	}
 
 	switch req.Method {
 	case "notifications/initialized":
-		w.WriteHeader(http.StatusAccepted)
-		return
+		// Even if sent with an id, acknowledge cleanly without side effects.
+		return makeJSONRPCResult(req.ID, map[string]any{})
 
 	case "initialize":
 		protoVer := mcpDefaultProtocolVer
@@ -272,7 +366,7 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				protoVer = mcpCompatProtocolVer
 			}
 		}
-		writeJSONRPCResult(w, req.ID, map[string]any{
+		return makeJSONRPCResult(req.ID, map[string]any{
 			"protocolVersion": protoVer,
 			"capabilities": map[string]any{
 				"tools": map[string]any{},
@@ -282,29 +376,20 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"version": mcpServerVersion,
 			},
 		})
-		return
 
 	case "ping":
-		writeJSONRPCResult(w, req.ID, map[string]any{})
-		return
+		return makeJSONRPCResult(req.ID, map[string]any{})
 
 	case "tools/list":
-		writeJSONRPCResult(w, req.ID, map[string]any{
+		return makeJSONRPCResult(req.ID, map[string]any{
 			"tools": mcpToolDefinitions(),
 		})
-		return
 
 	case "tools/call":
-		s.handleToolsCall(w, rctx, verified, req)
-		return
+		return s.handleToolsCall(rctx, verified, req)
 
 	default:
-		if len(req.ID) == 0 {
-			// Unknown JSON-RPC notification: accept silently per JSON-RPC 2.0 spec.
-			w.WriteHeader(http.StatusAccepted)
-			return
-		}
-		writeJSONRPCError(w, req.ID, jsonrpcCodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
+		return makeJSONRPCError(req.ID, jsonrpcCodeMethodNotFound, fmt.Sprintf("method not found: %s", req.Method))
 	}
 }
 
@@ -441,14 +526,13 @@ func clampLimit(val, defVal, maxVal int) int {
 	return val
 }
 
-func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, verified *VerifiedRunToken, req jsonrpcRequest) {
+func (s *MCPServer) handleToolsCall(rctx request.CTX, verified *VerifiedRunToken, req jsonrpcRequest) *jsonrpcResponse {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
 	if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
-		writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "tools/call requires name and optional arguments object")
-		return
+		return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "tools/call requires name and optional arguments object")
 	}
 	if len(params.Arguments) == 0 || string(params.Arguments) == "null" {
 		params.Arguments = json.RawMessage(`{}`)
@@ -457,16 +541,14 @@ func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, ver
 	switch params.Name {
 	case "bettermost_get_thread":
 		if !verified.Claims.HasScope(ScopeMCPRead) {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
 		}
 		var args struct {
 			RootPostID string `json:"root_post_id"`
 			Limit      int    `json:"limit"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "invalid arguments for bettermost_get_thread")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "invalid arguments for bettermost_get_thread")
 		}
 		rootPostID := strings.TrimSpace(args.RootPostID)
 		if rootPostID == "" {
@@ -475,42 +557,37 @@ func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, ver
 		limit := clampLimit(args.Limit, mcpDefaultThreadPosts, mcpMaxThreadPosts)
 		posts, err := s.cfg.Host.GetThreadPostsForUser(rctx, verified.Claims.OwnerUserID, rootPostID, limit)
 		if err != nil {
-			writeJSONRPCResult(w, req.ID, mapMCPHostError(err))
-			return
+			return makeJSONRPCResult(req.ID, s.mapMCPHostError(params.Name, verified, err))
 		}
-		writeJSONRPCResult(w, req.ID, mcpToolTextResult(map[string]any{
+		return makeJSONRPCResult(req.ID, mcpToolTextResult(map[string]any{
 			"root_post_id": rootPostID,
 			"posts":        posts,
 		}))
 
 	case "bettermost_get_channel_messages":
 		if !verified.Claims.HasScope(ScopeMCPRead) {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
 		}
 		var args struct {
 			ChannelID string `json:"channel_id"`
 			Limit     int    `json:"limit"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.ChannelID) == "" {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "bettermost_get_channel_messages requires channel_id")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "bettermost_get_channel_messages requires channel_id")
 		}
 		limit := clampLimit(args.Limit, mcpDefaultChannelMsgs, mcpMaxChannelMessages)
 		posts, err := s.cfg.Host.GetChannelMessagesForUser(rctx, verified.Claims.OwnerUserID, strings.TrimSpace(args.ChannelID), limit)
 		if err != nil {
-			writeJSONRPCResult(w, req.ID, mapMCPHostError(err))
-			return
+			return makeJSONRPCResult(req.ID, s.mapMCPHostError(params.Name, verified, err))
 		}
-		writeJSONRPCResult(w, req.ID, mcpToolTextResult(map[string]any{
+		return makeJSONRPCResult(req.ID, mcpToolTextResult(map[string]any{
 			"channel_id": strings.TrimSpace(args.ChannelID),
 			"posts":      posts,
 		}))
 
 	case "bettermost_search_posts":
 		if !verified.Claims.HasScope(ScopeMCPRead) {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
 		}
 		var args struct {
 			Query  string `json:"query"`
@@ -518,67 +595,57 @@ func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, ver
 			Limit  int    `json:"limit"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.Query) == "" {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "bettermost_search_posts requires non-empty query")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "bettermost_search_posts requires non-empty query")
 		}
 		limit := clampLimit(args.Limit, mcpDefaultSearchPosts, mcpMaxSearchPosts)
 		posts, err := s.cfg.Host.SearchPostsForUser(rctx, verified.Claims.OwnerUserID, strings.TrimSpace(args.Query), strings.TrimSpace(args.TeamID), limit)
 		if err != nil {
-			writeJSONRPCResult(w, req.ID, mapMCPHostError(err))
-			return
+			return makeJSONRPCResult(req.ID, s.mapMCPHostError(params.Name, verified, err))
 		}
-		writeJSONRPCResult(w, req.ID, mcpToolTextResult(map[string]any{
+		return makeJSONRPCResult(req.ID, mcpToolTextResult(map[string]any{
 			"posts": posts,
 		}))
 
 	case "bettermost_list_channels":
 		if !verified.Claims.HasScope(ScopeMCPRead) {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
 		}
 		var args struct {
 			TeamID string `json:"team_id"`
 			Limit  int    `json:"limit"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "invalid arguments for bettermost_list_channels")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "invalid arguments for bettermost_list_channels")
 		}
 		limit := clampLimit(args.Limit, mcpDefaultListChannels, mcpMaxListChannels)
 		channels, err := s.cfg.Host.ListChannelsForUser(rctx, verified.Claims.OwnerUserID, strings.TrimSpace(args.TeamID), limit)
 		if err != nil {
-			writeJSONRPCResult(w, req.ID, mapMCPHostError(err))
-			return
+			return makeJSONRPCResult(req.ID, s.mapMCPHostError(params.Name, verified, err))
 		}
-		writeJSONRPCResult(w, req.ID, mcpToolTextResult(map[string]any{
+		return makeJSONRPCResult(req.ID, mcpToolTextResult(map[string]any{
 			"channels": channels,
 		}))
 
 	case "bettermost_get_user":
 		if !verified.Claims.HasScope(ScopeMCPRead) {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: token lacks mcp:read scope"))
 		}
 		var args struct {
 			UserID   string `json:"user_id"`
 			Username string `json:"username"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "invalid arguments for bettermost_get_user")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "invalid arguments for bettermost_get_user")
 		}
 		userID := strings.TrimSpace(args.UserID)
 		username := strings.TrimSpace(args.Username)
 		if userID == "" && username == "" {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "bettermost_get_user requires user_id or username")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "bettermost_get_user requires user_id or username")
 		}
-		profile, err := s.cfg.Host.GetUserProfile(rctx, userID, username)
+		profile, err := s.cfg.Host.GetUserProfile(rctx, verified.Claims.OwnerUserID, userID, username)
 		if err != nil {
-			writeJSONRPCResult(w, req.ID, mapMCPHostError(err))
-			return
+			return makeJSONRPCResult(req.ID, s.mapMCPHostError(params.Name, verified, err))
 		}
-		// Copy into a fresh safe struct defensively.
 		safeProfile := MCPUserProfile{
 			ID:        profile.ID,
 			Username:  profile.Username,
@@ -588,12 +655,11 @@ func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, ver
 			Position:  profile.Position,
 			IsBot:     profile.IsBot,
 		}
-		writeJSONRPCResult(w, req.ID, mcpToolTextResult(safeProfile))
+		return makeJSONRPCResult(req.ID, mcpToolTextResult(safeProfile))
 
 	case "bettermost_post_thread_reply":
 		if !verified.Claims.HasScope(ScopeMCPWrite) {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: token lacks mcp:write scope"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: token lacks mcp:write scope"))
 		}
 		var args struct {
 			Message    string   `json:"message"`
@@ -602,19 +668,23 @@ func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, ver
 			RootPostID string   `json:"root_post_id"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.Message) == "" {
-			writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, "bettermost_post_thread_reply requires non-empty message")
-			return
+			return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, "bettermost_post_thread_reply requires non-empty message")
 		}
 		if args.ChannelID != "" && strings.TrimSpace(args.ChannelID) != verified.Claims.ChannelID {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: replies are restricted to the current agent thread channel"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: replies are restricted to the current agent thread channel"))
 		}
 		if args.RootPostID != "" && strings.TrimSpace(args.RootPostID) != verified.Thread.RootPostId {
-			writeJSONRPCResult(w, req.ID, mcpToolErrorResult("forbidden: replies are restricted to the current agent thread"))
-			return
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult("forbidden: replies are restricted to the current agent thread"))
 		}
+
+		releaseSlot, ok := s.reserveReplySlot(verified.Claims.RunID)
+		if !ok {
+			return makeJSONRPCResult(req.ID, mcpToolErrorResult(fmt.Sprintf("rate limit exceeded: at most %d thread replies allowed per run", mcpMaxRepliesPerRun)))
+		}
+
 		post, err := s.cfg.Host.PostThreadReply(
 			rctx,
+			verified.Claims.OwnerUserID,
 			verified.Thread.BotUserId,
 			verified.Claims.ChannelID,
 			verified.Thread.RootPostId,
@@ -622,23 +692,29 @@ func (s *MCPServer) handleToolsCall(w http.ResponseWriter, rctx request.CTX, ver
 			args.FileIDs,
 		)
 		if err != nil {
-			writeJSONRPCResult(w, req.ID, mapMCPHostError(err))
-			return
+			releaseSlot()
+			return makeJSONRPCResult(req.ID, s.mapMCPHostError(params.Name, verified, err))
 		}
-		writeJSONRPCResult(w, req.ID, mcpToolTextResult(post))
+		return makeJSONRPCResult(req.ID, mcpToolTextResult(post))
 
 	default:
-		writeJSONRPCError(w, req.ID, jsonrpcCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))
+		return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))
 	}
 }
 
-func mapMCPHostError(err error) mcpToolCallResult {
+func (s *MCPServer) mapMCPHostError(toolName string, verified *VerifiedRunToken, err error) mcpToolCallResult {
 	switch {
 	case errors.Is(err, ErrMCPForbidden):
 		return mcpToolErrorResult("forbidden: owner user does not have permission for this resource")
 	case errors.Is(err, ErrMCPNotFound):
 		return mcpToolErrorResult("not found")
 	default:
+		s.logger().Warn("MCP tool host execution failed",
+			mlog.String("tool", toolName),
+			mlog.String("run_id", verified.Claims.RunID),
+			mlog.String("thread_id", verified.Claims.ThreadID),
+			mlog.Err(err),
+		)
 		return mcpToolErrorResult("tool execution failed")
 	}
 }

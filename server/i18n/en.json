@@ -340,6 +340,11 @@
     "description": "API error returned when a user attempts to suspend their personal AI agent environment without force while one or more agent runs are still active."
   },
   {
+    "id": "api.agent_harness.attachment.quota_exceeded.app_error",
+    "translation": "Attachment upload quota exceeded for this agent run.",
+    "description": "HTTP 429 error returned when a runner exceeds the per-run attachment file count or total byte upload quota on /api/v4/harness/runs/{run_id}/attachments."
+  },
+  {
     "id": "api.agent_harness.attachment.too_large.app_error",
     "translation": "Uploaded agent attachment exceeds the maximum allowed file size.",
     "description": "HTTP 413 error returned when a runner uploads an attachment to /api/v4/harness/runs/{run_id}/attachments that exceeds the configured maximum file size."
