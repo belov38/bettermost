@@ -277,22 +277,36 @@ export class SessionManager {
 
           const postStartInterrupt = this.consumePendingInterrupt(runEntry);
           if (postStartInterrupt) {
-            await driver.interruptTurn({
-              runId: p.run_id,
-              threadId: p.thread_id,
-              ...(postStartInterrupt.reason ? { reason: postStartInterrupt.reason } : {}),
-            });
+            try {
+              await driver.interruptTurn({
+                runId: p.run_id,
+                threadId: p.thread_id,
+                ...(postStartInterrupt.reason ? { reason: postStartInterrupt.reason } : {}),
+              });
+            } catch (err) {
+              this.log?.("warn", "Deferred interruptTurn failed after startTurn; keeping live run", {
+                runId: p.run_id,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
             return;
           }
 
-          // Drain any queued steering messages that arrived while starting
+          // Drain any queued steering messages in isolation so a rejected steer never fails the live run
           while (runEntry.pendingSteers.length > 0 && !this.settledRunIds.has(p.run_id)) {
             const message = runEntry.pendingSteers.shift()!;
-            await driver.steerTurn({
-              runId: p.run_id,
-              threadId: p.thread_id,
-              message,
-            });
+            try {
+              await driver.steerTurn({
+                runId: p.run_id,
+                threadId: p.thread_id,
+                message,
+              });
+            } catch (err) {
+              this.log?.("warn", "Queued steerTurn failed after startTurn; keeping live run", {
+                runId: p.run_id,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
           }
         } catch (err) {
           // Only emit run.failed if driver did not already emit a terminal event for this run
@@ -422,6 +436,37 @@ export class SessionManager {
         return;
       }
     }
+  }
+
+  async handleBufferOverflow(runId: string): Promise<void> {
+    const active = this.activeRuns.get(runId);
+    if (!active) {
+      return;
+    }
+    const driver = this.drivers.get(active.driverKind);
+    if (driver) {
+      try {
+        await driver.interruptTurn({
+          runId: active.runId,
+          threadId: active.threadId,
+          reason: "buffer_overflow",
+        });
+      } catch (err) {
+        this.log?.("warn", "Failed to interrupt run on replay buffer overflow", {
+          runId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    this.emitTerminalOnce({
+      kind: "run.failed",
+      thread_id: active.threadId,
+      run_id: active.runId,
+      data: {
+        error_code: "buffer_overflow",
+        error_message: "Runner replay buffer overflowed before critical event could be delivered",
+      },
+    });
   }
 
   async shutdown(): Promise<void> {

@@ -585,5 +585,49 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
         prompt: "Continue",
       }),
     ).rejects.toThrow(/Rate limit/);
+
+    // 6. JSON-RPC -32601 Method not found on thread/resume must NOT be treated as missing thread!
+    await expect(
+      driver.startTurn({
+        runId: "run_mnf",
+        threadId: "th_mnf",
+        nativeThreadId: "method_not_found_thread",
+        model: "gpt-5-codex",
+        runtimeMode: "auto",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Continue",
+      }),
+    ).rejects.toThrow(/Method not found/);
+
+    // 7. Rejected deferred turn/interrupt after turn/start resolves must NOT throw from startTurn or fail the live turn
+    const deferredFailStart = driver.startTurn({
+      runId: "run_def_int_fail",
+      threadId: "th_def_int_fail",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:SLOW_TURN_START_DEFERRED_INT_FAIL]",
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    await driver.interruptTurn({ runId: "run_def_int_fail", threadId: "th_def_int_fail" });
+    await expect(deferredFailStart).resolves.toMatchObject({ nativeThreadId: expect.any(String) });
+    await waitForEvent(events, (e) => e.run_id === "run_def_int_fail" && e.kind === "run.completed");
+    expect(events.some((e) => e.run_id === "run_def_int_fail" && e.kind === "run.failed")).toBe(
+      false,
+    );
+
+    // 8. Child closing stdout without exiting must fail active turn with run.failed
+    await driver.startTurn({
+      runId: "run_eof",
+      threadId: "th_eof",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:STDOUT_EOF_HANG]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_eof" && e.kind === "run.failed");
   });
 });

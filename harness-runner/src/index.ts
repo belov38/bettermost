@@ -96,6 +96,18 @@ export async function startRunner(
     getProviders: () => sessionManager.probeProviders(),
     getHeartbeatState: () => sessionManager.getHeartbeatState(),
     onServerFrame: (frame) => sessionManager.handleServerFrame(frame),
+    onBackpressure: (info) => {
+      logJson(info.overflow ? "error" : "warn", "Runner WSS replay buffer backpressure", {
+        runId: info.runId,
+        kind: info.kind,
+        overflow: info.overflow,
+        bufferedBytes: info.bufferedBytes,
+        maxBufferedBytes: info.maxBufferedBytes,
+      });
+      if (info.overflow) {
+        void sessionManager.handleBufferOverflow(info.runId);
+      }
+    },
     log: logJson,
   });
 

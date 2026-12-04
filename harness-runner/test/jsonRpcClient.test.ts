@@ -174,4 +174,38 @@ describe("JsonRpcClient", () => {
     expect(client.isTerminated()).toBe(true);
     expect(exitedError?.message).toMatch(/maxLineBytes/i);
   });
+
+  it("marks client terminated and rejects pending requests when child closes stdout without exiting", async () => {
+    const script = `
+      const fs = require("node:fs");
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", () => {
+        fs.closeSync(1); // Close stdout fd while process stays alive!
+      });
+      setInterval(() => {}, 1000);
+    `;
+
+    const child = spawn(process.execPath, ["-e", script], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    });
+
+    let exitedError: Error | undefined;
+    const client = new JsonRpcClient({
+      child,
+      onExit: (err) => {
+        exitedError = err;
+      },
+    });
+
+    await expect(client.request("eof_without_exit")).rejects.toThrow(/stdout|closed/i);
+    expect(client.isTerminated()).toBe(true);
+    expect(exitedError).toBeDefined();
+  });
 });

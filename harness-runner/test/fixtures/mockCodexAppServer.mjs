@@ -172,6 +172,13 @@ rl.on("line", (line) => {
     }
 
     case "thread/resume": {
+      if (params.threadId === "method_not_found_thread") {
+        send({
+          id,
+          error: { code: -32601, message: "Method not found" },
+        });
+        return;
+      }
       if (params.threadId === "transient_rate_limit_thread") {
         send({
           id,
@@ -241,6 +248,31 @@ rl.on("line", (line) => {
         setTimeout(() => {
           send({ id, result: { turn: { id: turnId } } });
         }, 30);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:SLOW_TURN_START_DEFERRED_INT_FAIL]")) {
+        state.failInterruptRpc = true;
+        activeTurns.set(turnId, state);
+        setTimeout(() => {
+          send({ id, result: { turn: { id: turnId } } });
+          send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        }, 50);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:STDOUT_EOF_HANG]")) {
+        activeTurns.set(turnId, state);
+        send({ id, result: { turn: { id: turnId } } });
+        setImmediate(() => {
+          send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+          setTimeout(() => {
+            // Close stdout fd without exiting process!
+            import("node:fs").then((fs) => {
+              try { fs.closeSync(1); } catch {}
+            });
+          }, 20);
+        });
         return;
       }
 

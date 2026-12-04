@@ -1,3 +1,4 @@
+import * as fsConstants from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
@@ -9,12 +10,44 @@ export class WorkspacePathError extends Error {
 }
 
 const SAFE_THREAD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const OPEN_DIR_NOFOLLOW_FLAGS =
+  fsConstants.constants.O_RDONLY | (fsConstants.constants.O_NOFOLLOW ?? 0);
 
 function isWithinRoot(realRoot: string, candidate: string): boolean {
   const rel = path.relative(realRoot, candidate);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
+function isSymlinkOpenError(code: string | undefined): boolean {
+  // Linux returns ELOOP on O_NOFOLLOW symlink; macOS/BSD can also return ELOOP or EMLINK
+  return code === "ELOOP" || code === "EMLINK";
+}
+
+async function openAndVerifyRealDirectory(dirPath: string, realRoot: string): Promise<string> {
+  const fh = await fs.open(dirPath, OPEN_DIR_NOFOLLOW_FLAGS);
+  try {
+    const stat = await fh.stat();
+    if (!stat.isDirectory()) {
+      throw new WorkspacePathError(`Requested cwd component "${dirPath}" is not a directory`);
+    }
+    const verifiedReal = await fs.realpath(dirPath);
+    if (!isWithinRoot(realRoot, verifiedReal)) {
+      throw new WorkspacePathError(
+        `Resolved cwd "${verifiedReal}" escapes workspace root "${realRoot}"`,
+      );
+    }
+    return verifiedReal;
+  } finally {
+    await fh.close();
+  }
+}
+
+/**
+ * Walks and creates subdirectories one segment at a time, using `O_RDONLY | O_NOFOLLOW`
+ * descriptors to reject symlinks at open time and verifying `realpath` against `realRoot`
+ * on every step. (Note: Node.js does not expose POSIX `mkdirat`/`openat`, so segment-wise
+ * `O_NOFOLLOW` verification narrows the TOCTOU window to the tightest bound available in Node.)
+ */
 async function ensureDirectorySegmentBySegment(
   realRoot: string,
   relativePath: string,
@@ -32,55 +65,53 @@ async function ensureDirectorySegmentBySegment(
 
     const next = path.join(current, segment);
 
-    let lstatResult: Awaited<ReturnType<typeof fs.lstat>> | undefined;
     try {
-      lstatResult = await fs.lstat(next);
+      current = await openAndVerifyRealDirectory(next, realRoot);
+      continue;
     } catch (err) {
+      if (err instanceof WorkspacePathError) {
+        throw err;
+      }
       const code = (err as NodeJS.ErrnoException | undefined)?.code;
+
+      if (isSymlinkOpenError(code)) {
+        // Explicit symlink encountered: resolve target and verify it stays strictly within realRoot
+        const resolvedLink = await fs.realpath(next);
+        if (!isWithinRoot(realRoot, resolvedLink)) {
+          throw new WorkspacePathError(
+            `Resolved cwd "${resolvedLink}" escapes workspace root "${realRoot}" via symlink`,
+          );
+        }
+        current = await openAndVerifyRealDirectory(resolvedLink, realRoot);
+        continue;
+      }
+
       if (code !== "ENOENT") {
         throw err;
       }
     }
 
-    if (!lstatResult) {
-      try {
-        await fs.mkdir(next);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code;
-        if (code !== "EEXIST") {
-          throw err;
-        }
+    // Segment does not exist yet: create single directory (non-recursive), then verify via O_NOFOLLOW
+    try {
+      await fs.mkdir(next);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EEXIST") {
+        throw err;
       }
-      // Re-lstat immediately to ensure no symlink raced into place
-      lstatResult = await fs.lstat(next);
     }
 
-    if (lstatResult.isSymbolicLink()) {
-      const resolvedLink = await fs.realpath(next);
-      if (!isWithinRoot(realRoot, resolvedLink)) {
+    try {
+      current = await openAndVerifyRealDirectory(next, realRoot);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (isSymlinkOpenError(code)) {
         throw new WorkspacePathError(
-          `Resolved cwd "${resolvedLink}" escapes workspace root "${realRoot}" via symlink`,
+          `Symlink raced into place at "${next}" during workspace creation`,
         );
       }
-      const targetStat = await fs.stat(resolvedLink);
-      if (!targetStat.isDirectory()) {
-        throw new WorkspacePathError(`Requested cwd component "${next}" is not a directory`);
-      }
-      current = resolvedLink;
-      continue;
+      throw err;
     }
-
-    if (!lstatResult.isDirectory()) {
-      throw new WorkspacePathError(`Requested cwd component "${next}" is not a directory`);
-    }
-
-    const verifiedReal = await fs.realpath(next);
-    if (!isWithinRoot(realRoot, verifiedReal)) {
-      throw new WorkspacePathError(
-        `Resolved cwd "${verifiedReal}" escapes workspace root "${realRoot}"`,
-      );
-    }
-    current = verifiedReal;
   }
 
   return current;
@@ -126,15 +157,6 @@ export async function resolveWorkspaceCwd(input: {
 
   const resolvedDir = await ensureDirectorySegmentBySegment(realRoot, relativeFromRoot);
 
-  // Final post-walk lstat + realpath verification
-  const finalLstat = await fs.lstat(resolvedDir);
-  if (!finalLstat.isDirectory()) {
-    throw new WorkspacePathError(`Final cwd "${resolvedDir}" is not a directory`);
-  }
-  const finalReal = await fs.realpath(resolvedDir);
-  if (!isWithinRoot(realRoot, finalReal)) {
-    throw new WorkspacePathError(`Final cwd "${finalReal}" escapes workspace root "${realRoot}"`);
-  }
-
-  return finalReal;
+  // Final O_NOFOLLOW descriptor + realpath verification
+  return openAndVerifyRealDirectory(resolvedDir, realRoot);
 }

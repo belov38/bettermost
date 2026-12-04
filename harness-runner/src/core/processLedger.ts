@@ -389,18 +389,39 @@ export class ProcessLedger {
         }
 
         const target = await observeProcess(entry.pid);
-        if (
-          target &&
-          !target.zombie &&
-          target.pgid === entry.pgid &&
-          target.startTime === entry.startTime &&
-          target.command === entry.command
-        ) {
-          await stopGroupGracefully(entry.pgid);
-          reapedCount++;
+        let shouldSignal = false;
+        let removeEntry = true;
+
+        if (target && !target.zombie) {
+          // Recorded PID is live: ONLY signal if full identity matches (prevents recycled PID kill)
+          shouldSignal =
+            target.pgid === entry.pgid &&
+            target.startTime === entry.startTime &&
+            target.command === entry.command;
+        } else if (groupExists(entry.pgid)) {
+          // Recorded leader exited (or is zombie), but PGID still has live descendants.
+          // POSIX never reuses a PGID while any member remains in it; still guard against a new unrelated leader.
+          const members = await observeGroup(entry.pgid);
+          const foreignLeader = members.find(
+            (m) =>
+              m.pid === entry.pgid &&
+              (m.startTime !== entry.startTime || m.command !== entry.command),
+          );
+          if (members.length > 0 && !foreignLeader) {
+            shouldSignal = true;
+          }
         }
 
-        await fs.rm(entryPath, { force: true });
+        if (shouldSignal) {
+          await stopGroupGracefully(entry.pgid);
+          reapedCount++;
+          // Only drop ledger file once the group is actually gone
+          removeEntry = !groupExists(entry.pgid);
+        }
+
+        if (removeEntry) {
+          await fs.rm(entryPath, { force: true });
+        }
       } catch {
         try {
           await fs.rm(entryPath, { force: true });

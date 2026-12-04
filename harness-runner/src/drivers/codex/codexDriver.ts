@@ -149,10 +149,14 @@ function isThreadNotFoundError(err: unknown): boolean {
   if (!(err instanceof JsonRpcError)) {
     return false;
   }
+  // Never treat JSON-RPC -32601 ("Method not found") as a missing thread!
+  if (err.code === -32601) {
+    return false;
+  }
   if (err.code === -32004) {
     return true;
   }
-  return /\bnot found\b|\bno such (?:thread|session)\b|\bunknown (?:thread|session)\b|\bmissing (?:thread|session)\b|\bdoes not exist\b/i.test(
+  return /\b(?:thread|session)\b[^\n]*\bnot found\b|\bno such (?:thread|session)\b|\bunknown (?:thread|session)\b|\bmissing (?:thread|session)\b|\b(?:thread|session)\b[^\n]*\bdoes not exist\b/i.test(
     err.message,
   );
 }
@@ -619,9 +623,17 @@ export class CodexDriver implements HarnessDriver {
         }
       }
 
-      // If an interrupt arrived while turn/start was in-flight, dispatch turn/interrupt now
+      // If an interrupt arrived while turn/start was in-flight, dispatch turn/interrupt in isolation
+      // so a rejected interrupt RPC never throws out of startTurn or tears down the live turn
       if (turnCtx.pendingInterrupt && turnCtx.nativeTurnId && !turnCtx.interruptSent) {
-        await this.dispatchInterruptRpc(turnCtx);
+        try {
+          await this.dispatchInterruptRpc(turnCtx);
+        } catch (err) {
+          this.log?.("warn", "Deferred Codex turn/interrupt RPC failed; leaving live turn intact", {
+            runId: turnCtx.runId,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+        }
       }
 
       return {

@@ -1,3 +1,4 @@
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -48,9 +49,8 @@ function isLoopbackHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return (
     normalized === "localhost" ||
-    normalized === "127.0.0.1" ||
     normalized === "::1" ||
-    normalized.startsWith("127.")
+    (net.isIPv4(normalized) && normalized.startsWith("127."))
   );
 }
 

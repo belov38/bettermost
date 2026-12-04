@@ -114,6 +114,15 @@ describe("loadConfig", () => {
       }),
     ).toThrow(/wss:\/\//);
 
+    // DNS hostname starting with "127." must NOT be treated as loopback IPv4!
+    expect(() =>
+      loadConfig({
+        BETTERMOST_URL: "ws://127.evil.com/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+      }),
+    ).toThrow(/wss:\/\//);
+
     // Explicit opt-in allows plaintext ws:// (e.g. in-cluster K8s service)
     expect(
       loadConfig({

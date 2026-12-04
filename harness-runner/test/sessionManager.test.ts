@@ -453,6 +453,52 @@ describe("SessionManager", () => {
     });
     expect(runEvents.filter((e) => e.run_id === "run_crash" && e.kind === "run.failed")).toHaveLength(1);
 
+    // Verify rejected queued steer after startTurn succeeds does NOT fail the live run
+    let releaseSteerFailStart!: () => void;
+    const steerFailGate = new Promise<void>((r) => {
+      releaseSteerFailStart = r;
+    });
+    driver.startTurn = async (params) => {
+      driver.lastStartTurn = params;
+      await steerFailGate;
+      return { nativeThreadId: "nth_sf", nativeTurnId: "nturn_sf" };
+    };
+    driver.steerTurn = async () => {
+      throw new Error("steer RPC failed");
+    };
+
+    const pSteerFail = sm.handleServerFrame({
+      id: "s6",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_steer_err",
+        thread_id: "th_sf",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Keep running",
+      },
+    });
+    await sm.handleServerFrame({
+      id: "s7",
+      type: "server.steer_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_steer_err", thread_id: "th_sf", message: "Bad steer" },
+    });
+    releaseSteerFailStart();
+    await pSteerFail;
+
+    // Run MUST still be active and MUST NOT have emitted run.failed
+    expect(sm.getHeartbeatState().activeRunIds).toContain("run_steer_err");
+    expect(runEvents.filter((e) => e.run_id === "run_steer_err" && e.kind === "run.failed")).toHaveLength(0);
+
+    // Trigger buffer overflow handler -> interrupts driver and emits run.failed (buffer_overflow)
+    await sm.handleBufferOverflow("run_steer_err");
+    expect(driver.interrupted.some((i) => i.runId === "run_steer_err" && i.reason === "buffer_overflow")).toBe(true);
+    const overflowEv = runEvents.find((e) => e.run_id === "run_steer_err" && e.kind === "run.failed");
+    expect(overflowEv?.data.error_code).toBe("buffer_overflow");
+
     await sm.shutdown();
   });
 });

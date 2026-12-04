@@ -178,13 +178,68 @@ describe("ProcessLedger", () => {
       ),
     ).rejects.toThrow();
 
-    // If the child wrote its PID before being killed, verify it is dead
+    // If the child wrote its PID before being killed, verify it is dead (assert OUTSIDE try/catch!)
+    let spawnedPid: number | undefined;
     try {
-      const pid = Number(await fs.readFile(pidFile, "utf8"));
-      spawnedPids.push(pid);
-      expect(isPidAlive(pid)).toBe(false);
-    } catch {
-      // Killed before writing pidFile — also proves no orphan survived
+      spawnedPid = Number(await fs.readFile(pidFile, "utf8"));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        throw err;
+      }
     }
+    if (spawnedPid !== undefined) {
+      spawnedPids.push(spawnedPid);
+      expect(isPidAlive(spawnedPid)).toBe(false);
+    }
+  });
+
+  it("reapOrphans kills surviving grandchildren in PGID even after the leader process has exited", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+    const pidFile = path.join(tmpDir, "orphan-grandchild.pid");
+    const leaderScript = `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));
+      process.exit(0);
+    `;
+    const handle = await ledger.spawn(process.execPath, ["-e", leaderScript], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const pgid = handle.pgid;
+    spawnedPids.push(pgid);
+
+    await new Promise<void>((resolve) => handle.child.once("exit", () => resolve()));
+    // Wait for pidFile to be written
+    let grandchildPid = 0;
+    for (let i = 0; i < 40; i++) {
+      try {
+        grandchildPid = Number(await fs.readFile(pidFile, "utf8"));
+        if (grandchildPid > 0) break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
+    expect(grandchildPid).toBeGreaterThan(0);
+    spawnedPids.push(grandchildPid);
+    expect(isPidAlive(grandchildPid)).toBe(true);
+
+    // Simulate dead owner runner in ledger file, then run reapOrphans() from a fresh ProcessLedger
+    const entryPath = path.join(tmpDir, "processes", `${pgid}.json`);
+    const entry = JSON.parse(await fs.readFile(entryPath, "utf8")) as ProcessLedgerEntry;
+    await fs.writeFile(
+      entryPath,
+      JSON.stringify({
+        ...entry,
+        owner: { pid: 999_999_999, startTime: "Thu Jan  1 00:00:00 1970" },
+      }),
+      "utf8",
+    );
+
+    const freshLedger = await ProcessLedger.create({ stateDir: tmpDir });
+    const reaped = await freshLedger.reapOrphans();
+    expect(reaped).toBe(1);
+    expect(isPidAlive(grandchildPid)).toBe(false);
+    await expect(fs.access(entryPath)).rejects.toThrow();
   });
 });
