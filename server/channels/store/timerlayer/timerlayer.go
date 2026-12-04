@@ -1155,6 +1155,22 @@ func (s *TimerLayerAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, n
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ClaimIdleEnvironmentForSuspend(rctx, envID, expectedLastActivityAt, nowMillis)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClaimIdleEnvironmentForSuspend", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
 	start := time.Now()
 

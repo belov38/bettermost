@@ -165,12 +165,8 @@ func (p *UnavailableK8sProvisioner) Destroy(_ context.Context, _ *model.AgentEnv
 	return p.err()
 }
 
-func (p *UnavailableK8sProvisioner) RotateRunnerToken(_ context.Context, _ *model.AgentEnvironment, _ string) error {
-	return p.err()
-}
-
-func (p *UnavailableK8sProvisioner) ReconcileWorkspace(_ context.Context, _ *model.AgentEnvironment) error {
-	return p.err()
+func (p *UnavailableK8sProvisioner) RotateRunnerToken(_ context.Context, _ *model.AgentEnvironment, _ string) (bool, error) {
+	return false, p.err()
 }
 
 var _ EnvironmentProvisioner = (*UnavailableK8sProvisioner)(nil)
@@ -330,20 +326,20 @@ func (p *K8sProvisioner) EnsureEnvironment(ctx context.Context, env *model.Agent
 	if err != nil {
 		return err
 	}
-	workspaceRoot, err := ValidateWorkspaceRoot(env.WorkspaceRoot)
-	if err != nil {
+	if _, err := ValidateWorkspaceRoot(env.WorkspaceRoot); err != nil {
 		return err
 	}
 
 	labels := buildResourceLabels(env)
 
-	if err := p.ensureSecret(ctx, names.secret, labels, rawToken); err != nil {
+	secretsHash, err := p.ensureSecret(ctx, names.secret, labels, rawToken)
+	if err != nil {
 		return fmt.Errorf("ensure k8s secret %s: %w", names.secret, err)
 	}
 	if err := p.ensurePVC(ctx, names.pvc, labels); err != nil {
 		return fmt.Errorf("ensure k8s pvc %s: %w", names.pvc, err)
 	}
-	if err := p.ensureStatefulSet(ctx, env, workspaceRoot, names, labels); err != nil {
+	if err := p.ensureStatefulSet(ctx, env, names, labels, secretsHash); err != nil {
 		return fmt.Errorf("ensure k8s statefulset %s: %w", names.statefulSet, err)
 	}
 
@@ -448,13 +444,14 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 
 // RotateRunnerToken updates BETTERMOST_RUNNER_TOKEN inside the environment's Secret while preserving
 // all user secrets, and updates the StatefulSet's secrets-hash annotation without waking a suspended pod.
-func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.AgentEnvironment, rawToken string) error {
+// secretUpdated reports whether the K8s Secret write succeeded (so callers know whether a DB rollback is safe).
+func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.AgentEnvironment, rawToken string) (bool, error) {
 	names, err := resolveEnvResourceNames(env)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if strings.TrimSpace(rawToken) == "" {
-		return store.NewErrInvalidInput("AgentEnvironment", "runner_token", "empty")
+		return false, store.NewErrInvalidInput("AgentEnvironment", "runner_token", "empty")
 	}
 
 	secretPath := p.secretPath(names.secret)
@@ -463,7 +460,7 @@ func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.Agent
 	for attempt := 0; attempt < k8sSecretRetryAttempts; attempt++ {
 		var current k8sSecret
 		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &current); err != nil {
-			return fmt.Errorf("get k8s secret %s: %w", names.secret, err)
+			return false, fmt.Errorf("get k8s secret %s: %w", names.secret, err)
 		}
 		if current.Data == nil {
 			current.Data = make(map[string]string)
@@ -482,43 +479,16 @@ func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.Agent
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("rotate runner token in k8s secret %s: %w", names.secret, err)
+			return false, fmt.Errorf("rotate runner token in k8s secret %s: %w", names.secret, err)
 		}
 		finalData = current.Data
 		break
 	}
 
-	return p.syncSecretsHashAnnotation(ctx, names.statefulSet, computeSecretsHash(finalData))
-}
-
-// ReconcileWorkspace validates env.WorkspaceRoot and patches the StatefulSet pod template
-// (without touching spec.replicas) so the updated BETTERMOST_WORKSPACE_ROOT is applied
-// without waking a suspended pod.
-func (p *K8sProvisioner) ReconcileWorkspace(ctx context.Context, env *model.AgentEnvironment) error {
-	names, err := resolveEnvResourceNames(env)
-	if err != nil {
-		return err
+	if err := p.syncSecretsHashAnnotation(ctx, names.statefulSet, computeSecretsHash(finalData)); err != nil {
+		return true, err
 	}
-	workspaceRoot, err := ValidateWorkspaceRoot(env.WorkspaceRoot)
-	if err != nil {
-		return err
-	}
-
-	labels := buildResourceLabels(env)
-	sts := p.buildStatefulSet(env, workspaceRoot, names, labels)
-	patch := map[string]any{
-		"spec": map[string]any{
-			"template": sts.Spec.Template,
-		},
-	}
-	err = p.client.doJSON(ctx, http.MethodPatch, p.statefulSetPath(names.statefulSet), "application/merge-patch+json", patch, nil)
-	if isK8sNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("reconcile workspace on k8s statefulset %s: %w", names.statefulSet, err)
-	}
-	return nil
+	return true, nil
 }
 
 func (p *K8sProvisioner) Destroy(ctx context.Context, env *model.AgentEnvironment) error {
@@ -660,14 +630,20 @@ func buildResourceLabels(env *model.AgentEnvironment) map[string]string {
 }
 
 // ValidateWorkspaceRoot validates that raw is empty (defaulting to /workspace) or a clean
-// absolute path strictly within the /workspace PVC mount without parent-directory traversal.
+// absolute path strictly within the /workspace PVC mount without parent-directory traversal,
+// shell/K8s variable expansion syntax ('$'), or control characters.
 func ValidateWorkspaceRoot(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return k8sWorkspaceMountPath, nil
 	}
-	if !strings.HasPrefix(trimmed, "/") {
+	if !strings.HasPrefix(trimmed, "/") || strings.Contains(trimmed, "$") {
 		return "", fmt.Errorf("%w: %w", ErrInvalidWorkspaceRoot, store.NewErrInvalidInput("AgentEnvironment", "workspace_root", trimmed))
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", fmt.Errorf("%w: %w", ErrInvalidWorkspaceRoot, store.NewErrInvalidInput("AgentEnvironment", "workspace_root", trimmed))
+		}
 	}
 	for _, seg := range strings.Split(trimmed, "/") {
 		if seg == ".." {
@@ -785,7 +761,7 @@ func resolveAndValidateRunnerWSEndpoint(explicitWS, serverURL string) (string, e
 	return u.String(), nil
 }
 
-func (p *K8sProvisioner) ensureSecret(ctx context.Context, name string, labels map[string]string, rawToken string) error {
+func (p *K8sProvisioner) ensureSecret(ctx context.Context, name string, labels map[string]string, rawToken string) (string, error) {
 	secret := k8sSecret{
 		APIVersion: "v1",
 		Kind:       "Secret",
@@ -796,29 +772,35 @@ func (p *K8sProvisioner) ensureSecret(ctx context.Context, name string, labels m
 		},
 		Type: "Opaque",
 	}
+	initialData := make(map[string]string)
 	if rawToken != "" {
 		secret.StringData = map[string]string{
 			"BETTERMOST_RUNNER_TOKEN": rawToken,
 		}
+		initialData["BETTERMOST_RUNNER_TOKEN"] = base64.StdEncoding.EncodeToString([]byte(rawToken))
 	}
 
 	err := p.client.doJSON(ctx, http.MethodPost, p.secretsCollectionPath(), "application/json", &secret, nil)
 	if err == nil {
-		return nil
+		return computeSecretsHash(initialData), nil
 	}
 	if !isK8sConflict(err) {
-		return err
-	}
-
-	if rawToken == "" {
-		return nil
+		return "", err
 	}
 
 	secretPath := p.secretPath(name)
+	if rawToken == "" {
+		var existing k8sSecret
+		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &existing); err != nil {
+			return "", err
+		}
+		return computeSecretsHash(existing.Data), nil
+	}
+
 	for attempt := 0; attempt < k8sSecretRetryAttempts; attempt++ {
 		var existing k8sSecret
 		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &existing); err != nil {
-			return err
+			return "", err
 		}
 		if existing.Data == nil {
 			existing.Data = make(map[string]string)
@@ -841,9 +823,12 @@ func (p *K8sProvisioner) ensureSecret(ctx context.Context, name string, labels m
 		if isK8sConflict(err) && attempt < k8sSecretRetryAttempts-1 {
 			continue
 		}
-		return err
+		if err != nil {
+			return "", err
+		}
+		return computeSecretsHash(existing.Data), nil
 	}
-	return fmt.Errorf("exhausted conflict retries updating secret %s", name)
+	return "", fmt.Errorf("exhausted conflict retries updating secret %s", name)
 }
 
 func (p *K8sProvisioner) ensurePVC(ctx context.Context, name string, labels map[string]string) error {
@@ -876,8 +861,8 @@ func (p *K8sProvisioner) ensurePVC(ctx context.Context, name string, labels map[
 	return err
 }
 
-func (p *K8sProvisioner) ensureStatefulSet(ctx context.Context, env *model.AgentEnvironment, workspaceRoot string, names k8sEnvResourceNames, labels map[string]string) error {
-	sts := p.buildStatefulSet(env, workspaceRoot, names, labels)
+func (p *K8sProvisioner) ensureStatefulSet(ctx context.Context, env *model.AgentEnvironment, names k8sEnvResourceNames, labels map[string]string, secretsHash string) error {
+	sts := p.buildStatefulSet(env, names, labels, secretsHash)
 
 	err := p.client.doJSON(ctx, http.MethodPost, p.statefulSetsCollectionPath(), "application/json", &sts, nil)
 	if err == nil {
@@ -887,7 +872,7 @@ func (p *K8sProvisioner) ensureStatefulSet(ctx context.Context, env *model.Agent
 		return err
 	}
 
-	// StatefulSet already exists: reconcile labels & pod template ONLY.
+	// StatefulSet already exists: reconcile labels & pod template (including secrets-hash annotation).
 	// Deliberately omit spec.replicas so reconciliation never wakes a suspended pod.
 	patch := map[string]any{
 		"metadata": map[string]any{
@@ -900,8 +885,9 @@ func (p *K8sProvisioner) ensureStatefulSet(ctx context.Context, env *model.Agent
 	return p.client.doJSON(ctx, http.MethodPatch, p.statefulSetPath(names.statefulSet), "application/merge-patch+json", patch, nil)
 }
 
-func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, workspaceRoot string, names k8sEnvResourceNames, labels map[string]string) k8sStatefulSet {
-	// Always anchor runner state & harness config homes directly on the /workspace PVC mount.
+func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8sEnvResourceNames, labels map[string]string, secretsHash string) k8sStatefulSet {
+	// Always anchor workspace root, runner state, and harness homes directly on the /workspace PVC mount.
+	// Per-user env.WorkspaceRoot serves as the default thread CWD inside this sandbox.
 	stateDir := path.Join(k8sWorkspaceMountPath, ".bettermost-runner")
 	codexHome := path.Join(k8sWorkspaceMountPath, ".codex")
 	claudeConfigDir := path.Join(k8sWorkspaceMountPath, ".claude")
@@ -910,7 +896,7 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, workspace
 	envVars := []k8sEnvVar{
 		{Name: "BETTERMOST_WSS_URL", Value: p.wsEndpoint},
 		{Name: "BETTERMOST_ENVIRONMENT_ID", Value: env.Id},
-		{Name: "BETTERMOST_WORKSPACE_ROOT", Value: workspaceRoot},
+		{Name: "BETTERMOST_WORKSPACE_ROOT", Value: k8sWorkspaceMountPath},
 		{Name: "HARNESS_STATE_DIR", Value: stateDir},
 		{Name: "CODEX_HOME", Value: codexHome},
 		{Name: "CLAUDE_CONFIG_DIR", Value: claudeConfigDir},
@@ -1029,6 +1015,13 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, workspace
 		"bettermost.io/environment-id": labels["bettermost.io/environment-id"],
 	}
 
+	var templateAnnotations map[string]string
+	if secretsHash != "" {
+		templateAnnotations = map[string]string{
+			k8sSecretsHashAnnotation: secretsHash,
+		}
+	}
+
 	return k8sStatefulSet{
 		APIVersion: "apps/v1",
 		Kind:       "StatefulSet",
@@ -1045,7 +1038,8 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, workspace
 			},
 			Template: k8sPodTemplateSpec{
 				Metadata: k8sObjectMeta{
-					Labels: labels,
+					Labels:      labels,
+					Annotations: templateAnnotations,
 				},
 				Spec: podSpec,
 			},
@@ -1204,14 +1198,37 @@ type resolvedK8sAuth struct {
 	clientKeyData  []byte
 }
 
+func validateK8sAPIServerURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return "", errors.New("k8s API server URL is empty")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return "", errors.New("invalid k8s API server URL")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return trimmed, nil
+	case "http":
+		if !isLoopbackHostname(u.Hostname()) {
+			return "", fmt.Errorf("refusing plaintext http:// k8s API server URL for non-loopback host %q; use https://", u.Hostname())
+		}
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("unsupported k8s API server URL scheme %q (expected https://)", u.Scheme)
+	}
+}
+
 func loadKubeconfigAuth(kubeconfigPath string) (resolvedK8sAuth, error) {
 	raw, err := os.ReadFile(kubeconfigPath)
 	if err != nil {
 		return resolvedK8sAuth{}, fmt.Errorf("read kubeconfig %q: %w", kubeconfigPath, err)
 	}
 	var kc kubeconfigFile
+	// Deliberately discard raw go-yaml error text because it quotes source lines that may contain tokens/keys.
 	if err := yaml.Unmarshal(raw, &kc); err != nil {
-		return resolvedK8sAuth{}, fmt.Errorf("parse kubeconfig %q: %w", kubeconfigPath, err)
+		return resolvedK8sAuth{}, errors.New("failed to parse kubeconfig: invalid YAML/JSON syntax")
 	}
 	if strings.TrimSpace(kc.CurrentContext) == "" {
 		return resolvedK8sAuth{}, errors.New("kubeconfig current-context is empty")
@@ -1249,15 +1266,15 @@ func loadKubeconfigAuth(kubeconfigPath string) (resolvedK8sAuth, error) {
 		if cl.Cluster.InsecureSkipTLSVerify {
 			return resolvedK8sAuth{}, errors.New("kubeconfig insecure-skip-tls-verify is not supported")
 		}
-		server := strings.TrimRight(strings.TrimSpace(cl.Cluster.Server), "/")
-		if server == "" {
-			return resolvedK8sAuth{}, fmt.Errorf("kubeconfig cluster %q has empty server URL", clusterName)
+		server, err := validateK8sAPIServerURL(cl.Cluster.Server)
+		if err != nil {
+			return resolvedK8sAuth{}, fmt.Errorf("kubeconfig cluster %q: %w", clusterName, err)
 		}
 		auth.baseURL = server
 		if cl.Cluster.CertificateAuthorityData != "" {
 			caBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cl.Cluster.CertificateAuthorityData))
 			if err != nil {
-				return resolvedK8sAuth{}, fmt.Errorf("decode kubeconfig certificate-authority-data: %w", err)
+				return resolvedK8sAuth{}, errors.New("decode kubeconfig certificate-authority-data: invalid base64")
 			}
 			auth.caData = caBytes
 		} else if cl.Cluster.CertificateAuthority != "" {
@@ -1295,7 +1312,7 @@ func loadKubeconfigAuth(kubeconfigPath string) (resolvedK8sAuth, error) {
 		if u.User.ClientCertificateData != "" {
 			b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(u.User.ClientCertificateData))
 			if err != nil {
-				return resolvedK8sAuth{}, fmt.Errorf("decode kubeconfig client-certificate-data: %w", err)
+				return resolvedK8sAuth{}, errors.New("decode kubeconfig client-certificate-data: invalid base64")
 			}
 			auth.clientCertData = b
 		} else if u.User.ClientCertificate != "" {
@@ -1308,7 +1325,7 @@ func loadKubeconfigAuth(kubeconfigPath string) (resolvedK8sAuth, error) {
 		if u.User.ClientKeyData != "" {
 			b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(u.User.ClientKeyData))
 			if err != nil {
-				return resolvedK8sAuth{}, fmt.Errorf("decode kubeconfig client-key-data: %w", err)
+				return resolvedK8sAuth{}, errors.New("decode kubeconfig client-key-data: invalid base64")
 			}
 			auth.clientKeyData = b
 		} else if u.User.ClientKey != "" {
@@ -1374,6 +1391,12 @@ func newK8sRESTClient(cfg K8sProvisionerConfig) (*k8sRESTClient, error) {
 			auth.tokenFilePath = defaultK8sTokenFilePath
 		}
 	}
+
+	validatedURL, err := validateK8sAPIServerURL(auth.baseURL)
+	if err != nil {
+		return nil, err
+	}
+	auth.baseURL = validatedURL
 
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {

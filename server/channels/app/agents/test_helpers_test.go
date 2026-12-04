@@ -99,6 +99,9 @@ func (m *memHarnessStore) UpdateEnvironment(_ request.CTX, env *model.AgentEnvir
 	}
 	cp := env.Clone()
 	cp.PreUpdate()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
 	existing.Name = cp.Name
 	existing.ProvisionerKind = cp.ProvisionerKind
 	existing.K8sStatefulSetName = cp.K8sStatefulSetName
@@ -219,6 +222,46 @@ func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) (
 		}
 	}
 	return out, nil
+}
+
+func (m *memHarnessStore) ClaimIdleEnvironmentForSuspend(_ request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" {
+		return false, nil
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 || env.IdleSuspendMinutes <= 0 {
+		return false, nil
+	}
+	if env.Status != model.AgentEnvStatusReady && env.Status != model.AgentEnvStatusDegraded {
+		return false, nil
+	}
+	if env.LastActivityAt != expectedLastActivityAt {
+		return false, nil
+	}
+	last := env.LastActivityAt
+	if last == 0 {
+		last = env.CreateAt
+	}
+	if last > nowMillis-int64(env.IdleSuspendMinutes)*60000 {
+		return false, nil
+	}
+	for _, run := range m.runs {
+		th := m.threads[run.AgentThreadId]
+		if th != nil && th.EnvironmentId == envID && run.Status.IsActive() {
+			return false, nil
+		}
+	}
+	env.Status = model.AgentEnvStatusSuspended
+	env.ConnectedNodeId = ""
+	if nowMillis > env.UpdateAt {
+		env.UpdateAt = nowMillis
+	}
+	return true, nil
 }
 
 func (m *memHarnessStore) ListEnvironmentsByNode(_ request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {

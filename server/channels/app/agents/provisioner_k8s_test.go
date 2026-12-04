@@ -503,12 +503,18 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 	assert.NotContains(t, envByName, "BETTERMOST_STATE_DIR")
 	assert.Equal(t, "wss://chat.example.com/api/v4/harness/runner/ws", envByName["BETTERMOST_WSS_URL"]["value"])
 	assert.Equal(t, env.Id, envByName["BETTERMOST_ENVIRONMENT_ID"]["value"])
-	assert.Equal(t, "/workspace/project", envByName["BETTERMOST_WORKSPACE_ROOT"]["value"])
+	// Pod BETTERMOST_WORKSPACE_ROOT is always fixed to the /workspace PVC mount root.
+	assert.Equal(t, "/workspace", envByName["BETTERMOST_WORKSPACE_ROOT"]["value"])
 	// State and harness homes remain anchored on the /workspace PVC mount.
 	assert.Equal(t, "/workspace/.bettermost-runner", envByName["HARNESS_STATE_DIR"]["value"])
 	assert.Equal(t, "/workspace/.codex", envByName["CODEX_HOME"]["value"])
 	assert.Equal(t, "/workspace/.claude", envByName["CLAUDE_CONFIG_DIR"]["value"])
 	assert.Equal(t, "/workspace/.opencode", envByName["OPENCODE_HOME"]["value"])
+
+	// Initial StatefulSet creation must stamp bettermost.io/secrets-hash annotation.
+	tplMeta := stsSpec["template"].(map[string]any)["metadata"].(map[string]any)
+	tplAnn, _ := tplMeta["annotations"].(map[string]any)
+	assert.NotEmpty(t, tplAnn["bettermost.io/secrets-hash"])
 
 	podNameRef := envByName["POD_NAME"]["valueFrom"].(map[string]any)["fieldRef"].(map[string]any)["fieldPath"]
 	assert.Equal(t, "metadata.name", podNameRef)
@@ -577,10 +583,12 @@ func TestK8sProvisioner_EnsureEnvironment_409DoesNotWakeSleepingStatefulSetAndPr
 	require.NoError(t, p.Suspend(context.Background(), env))
 
 	mock.mu.Lock()
+	initialAnn := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	initialHash, _ := initialAnn["bettermost.io/secrets-hash"].(string)
 	mock.requests = nil
 	mock.mu.Unlock()
 
-	// Re-run EnsureEnvironment while suspended: must preserve user secret AND NOT send replicas / wake pod!
+	// Re-run EnsureEnvironment while suspended: must preserve user secret, update secrets-hash, AND NOT wake pod!
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "rotated-token"))
 
 	mock.mu.Lock()
@@ -589,7 +597,7 @@ func TestK8sProvisioner_EnsureEnvironment_409DoesNotWakeSleepingStatefulSetAndPr
 	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"],
 		"re-running EnsureEnvironment on 409 must NOT wake a suspended StatefulSet")
 
-	// Verify the StatefulSet PATCH body contained no spec.replicas field.
+	// Verify the StatefulSet PATCH body contained no spec.replicas field and updated secrets-hash.
 	var sawPatch bool
 	for _, req := range mock.requests {
 		if req.Method == http.MethodPatch && strings.HasSuffix(req.Path, "/statefulsets/"+env.K8sStatefulSetName) {
@@ -599,6 +607,10 @@ func TestK8sProvisioner_EnsureEnvironment_409DoesNotWakeSleepingStatefulSetAndPr
 			spec, _ := body["spec"].(map[string]any)
 			_, hasReplicas := spec["replicas"]
 			assert.False(t, hasReplicas, "409 StatefulSet reconciliation patch must NOT include spec.replicas")
+			patchedAnn := spec["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+			patchedHash, _ := patchedAnn["bettermost.io/secrets-hash"].(string)
+			assert.NotEmpty(t, patchedHash)
+			assert.NotEqual(t, initialHash, patchedHash, "409 StatefulSet reconciliation must update secrets-hash for rotated token")
 		}
 	}
 	assert.True(t, sawPatch)
@@ -800,7 +812,9 @@ func TestK8sProvisioner_RotateRunnerToken(t *testing.T) {
 	mock.stsPatchCount = 0
 	mock.mu.Unlock()
 
-	require.NoError(t, p.RotateRunnerToken(context.Background(), env, "token-v2"))
+	secretUpdated, err := p.RotateRunnerToken(context.Background(), env, "token-v2")
+	require.NoError(t, err)
+	assert.True(t, secretUpdated)
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
@@ -1026,7 +1040,85 @@ func TestUnavailableK8sProvisioner_FailsClosedOnAllOperations(t *testing.T) {
 	_, err := p.SyncSecrets(ctx, env, map[string]string{"OPENAI_API_KEY": "sk-1"}, nil)
 	assert.ErrorIs(t, err, ErrK8sProvisionerUnavailable)
 	assert.ErrorIs(t, p.Destroy(ctx, env), ErrK8sProvisionerUnavailable)
-	assert.ErrorIs(t, p.RotateRunnerToken(ctx, env, "tok-2"), ErrK8sProvisionerUnavailable)
+	secretUpdated, err := p.RotateRunnerToken(ctx, env, "tok-2")
+	assert.False(t, secretUpdated)
+	assert.ErrorIs(t, err, ErrK8sProvisionerUnavailable)
+}
+
+func TestK8sProvisioner_KubeconfigParseErrorDoesNotLeakSecrets(t *testing.T) {
+	tmpDir := t.TempDir()
+	kcPath := filepath.Join(tmpDir, "broken-kubeconfig.yaml")
+	secretToken := "super-secret-kubeconfig-token-999"
+	secretKeyData := "SUPER_SECRET_CLIENT_KEY_DATA_888"
+	brokenYAML := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: broken
+users:
+  - name: admin
+    user:
+      token: "%s"
+      client-key-data: "%s"
+    : [unterminated_yaml_syntax
+`, secretToken, secretKeyData)
+	require.NoError(t, os.WriteFile(kcPath, []byte(brokenYAML), 0o600))
+
+	_, err := NewK8sProvisioner(K8sProvisionerConfig{
+		KubeconfigPath:  kcPath,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid YAML/JSON syntax")
+	assert.NotContains(t, err.Error(), secretToken, "kubeconfig parse error must NEVER leak token")
+	assert.NotContains(t, err.Error(), secretKeyData, "kubeconfig parse error must NEVER leak client-key-data")
+}
+
+func TestK8sProvisioner_RejectsPlaintextNonLoopbackAPIServerURL(t *testing.T) {
+	// Explicit non-loopback http:// rejected.
+	_, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    "http://k8s.internal:6443",
+		BearerToken:     "tok",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "plaintext http://")
+
+	// Kubeconfig non-loopback http:// rejected.
+	tmpDir := t.TempDir()
+	kcPath := filepath.Join(tmpDir, "http-kubeconfig.yaml")
+	kc := `apiVersion: v1
+kind: Config
+current-context: insecure
+clusters:
+  - name: insecure
+    cluster:
+      server: http://k8s.internal:6443
+contexts:
+  - name: insecure
+    context:
+      cluster: insecure
+      user: admin
+users:
+  - name: admin
+    user:
+      token: some-tok
+`
+	require.NoError(t, os.WriteFile(kcPath, []byte(kc), 0o600))
+	_, err = NewK8sProvisioner(K8sProvisionerConfig{
+		KubeconfigPath:  kcPath,
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "plaintext http://")
+
+	// Loopback http://127.0.0.1 is allowed.
+	p, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    "http://127.0.0.1:16443",
+		BearerToken:     "tok",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentProvisionerK8s, p.Kind())
 }
 
 func TestK8sProvisioner_ErrorNeverLeaksRawK8sBodyOrSecretValues(t *testing.T) {
@@ -1095,8 +1187,8 @@ func TestK8sProvisioner_EndpointAndWorkspaceRootValidation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "ws://127.0.0.1:8065/api/v4/harness/runner/ws", pLoop.wsEndpoint)
 
-	// Invalid workspace_root outside /workspace or with .. traversal must be rejected.
-	badRoots := []string{"/etc", "/workspace-other", "/workspace/../etc", "relative/path", "/tmp/work"}
+	// Invalid workspace_root outside /workspace, with .. traversal, $, or control chars must be rejected.
+	badRoots := []string{"/etc", "/workspace-other", "/workspace/../etc", "relative/path", "/tmp/work", "/workspace/$(POD_NAME)", "/workspace/$HOME", "/workspace/bad\x00dir", "/workspace/bad\ndir"}
 	for _, root := range badRoots {
 		env := &model.AgentEnvironment{
 			Id:            "envbadroot2345678901234567",
@@ -1313,7 +1405,8 @@ func TestOrchestrator_K8s_StartTurnAutoWakesSuspendedEnvAndDispatchesOnReconnect
 	assert.Equal(t, run.Id, payload.RunID)
 	assert.Equal(t, "auto-wake and execute this prompt", payload.Prompt)
 
-	// Verify transient Wake failure does NOT fail StartTurn (turn remains queued).
+	// Verify transient Wake failure does NOT fail StartTurn, AND background retry re-wakes
+	// once K8s recovers so the queued run is automatically dispatched on reconnect!
 	_, err = orch.SuspendEnvironment(rctx, ownerID, true)
 	require.NoError(t, err)
 	mockK8s.mu.Lock()
@@ -1326,6 +1419,34 @@ func TestOrchestrator_K8s_StartTurnAutoWakesSuspendedEnvAndDispatchesOnReconnect
 	require.NoError(t, err)
 	require.NotNil(t, run2)
 	assert.Equal(t, model.AgentRunStatusQueued, run2.Status)
+
+	// Clear transient K8s 503 -> scheduled wake retry automatically scales replicas 0 -> 1!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = ""
+	mockK8s.mu.Unlock()
+
+	require.Eventually(t, func() bool {
+		mockK8s.mu.Lock()
+		defer mockK8s.mu.Unlock()
+		return mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"] == float64(1)
+	}, 2*time.Second, 20*time.Millisecond, "queued drain retry must re-trigger Wake after transient failure")
+
+	// Runner reconnects -> run2 is dispatched automatically!
+	_, _, cmds2 := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverCodex,
+			InstanceKey: "default",
+			DisplayName: "Codex",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+		},
+	})
+	startCmd2 := waitForCmd(t, cmds2, MsgServerStartTurn)
+	var payload2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(startCmd2.Payload, &payload2))
+	assert.Equal(t, run2.Id, payload2.RunID)
+	assert.Equal(t, "queued despite transient wake error", payload2.Prompt)
 }
 
 func TestOrchestrator_K8s_SuspendEnvironmentByID_GuardsActivityActiveRunsAndEnvID(t *testing.T) {
@@ -1339,13 +1460,17 @@ func TestOrchestrator_K8s_SuspendEnvironmentByID_GuardsActivityActiveRunsAndEnvI
 	past := model.GetMillis() - 40*60_000
 	require.NoError(t, st.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-k8s-1", past))
 	st.mu.Lock()
-	st.envs[env.Id].LastActivityAt = past
+	st.envs[env.Id].LastActivityAt = 0
 	st.envs[env.Id].CreateAt = past
 	st.mu.Unlock()
 
-	// 1. Stale expectedLastActivityAt (newer activity arrived) -> ErrActiveRunsExist, StatefulSet stays at 1.
+	// 1a. expectedLastActivityAt == 0 fails once TouchEnvironmentActivity has run!
 	newer := past + 10_000
 	require.NoError(t, st.TouchEnvironmentActivity(rctx, env.Id, newer))
+	err = orch.SuspendEnvironmentByID(rctx, env.Id, 0, false)
+	assert.ErrorIs(t, err, ErrActiveRunsExist)
+
+	// 1b. Stale non-zero expectedLastActivityAt also rejected.
 	err = orch.SuspendEnvironmentByID(rctx, env.Id, past, false)
 	assert.ErrorIs(t, err, ErrActiveRunsExist)
 	mockK8s.mu.Lock()
@@ -1386,7 +1511,24 @@ func TestOrchestrator_K8s_SuspendEnvironmentByID_GuardsActivityActiveRunsAndEnvI
 	var nf *store.ErrNotFound
 	assert.True(t, errors.As(err, &nf))
 
-	// 5. Matching envID, no active runs, unchanged LastActivityAt -> succeeds and scales to 0.
+	// 5. K8s Suspend failure after atomic DB claim rolls DB status back to degraded for retry!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = "/apis/apps/v1/namespaces/bettermost-runners/statefulsets/bm-agent-" + env.Id + "/scale"
+	mockK8s.customErrorStatus = http.StatusServiceUnavailable
+	mockK8s.customErrorReason = "ServiceUnavailable"
+	mockK8s.mu.Unlock()
+
+	err = orch.SuspendEnvironmentByID(rctx, env.Id, newer, false)
+	require.Error(t, err)
+	rolledBackEnv, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusDegraded, rolledBackEnv.Status)
+
+	// 6. Clear K8s error -> retry succeeds (status=degraded is eligible), scales to 0, sets status=suspended!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = ""
+	mockK8s.mu.Unlock()
+
 	require.NoError(t, orch.SuspendEnvironmentByID(rctx, env.Id, newer, false))
 	mockK8s.mu.Lock()
 	assert.Equal(t, float64(0), mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"])
@@ -1474,7 +1616,7 @@ func TestOrchestrator_K8s_RotateEnvironmentTokenSyncsSecretAndPreservesDBOnFailu
 
 	origHash := HashToken(origToken)
 
-	// Simulate K8s Secret failure during rotation -> DB token hash must NOT be revoked!
+	// Case 1: K8s Secret failure before Secret is written -> DB token hash MUST roll back to origHash!
 	mockK8s.mu.Lock()
 	mockK8s.customErrorPath = "/api/v1/namespaces/bettermost-runners/secrets/bm-agent-secret-" + env.Id
 	mockK8s.customErrorStatus = http.StatusInternalServerError
@@ -1485,9 +1627,28 @@ func TestOrchestrator_K8s_RotateEnvironmentTokenSyncsSecretAndPreservesDBOnFailu
 	require.Error(t, err)
 	dbEnv, err := st.GetEnvironment(rctx, env.Id)
 	require.NoError(t, err)
-	assert.Equal(t, origHash, dbEnv.AuthTokenHash, "DB auth token hash must remain unchanged when K8s secret rotation fails")
+	assert.Equal(t, origHash, dbEnv.AuthTokenHash, "DB auth token hash must roll back when K8s secret was not updated")
 
-	// Clear error -> rotation updates K8s Secret + DB hash WITHOUT waking sleeping pod!
+	// Case 2: K8s Secret write succeeds, StatefulSet rollout PATCH fails -> DB MUST stay on newHash (matching Secret)!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = "/apis/apps/v1/namespaces/bettermost-runners/statefulsets/bm-agent-" + env.Id
+	mockK8s.customErrorStatus = http.StatusServiceUnavailable
+	mockK8s.customErrorReason = "ServiceUnavailable"
+	mockK8s.mu.Unlock()
+
+	_, _, err = orch.RotateEnvironmentToken(rctx, ownerID)
+	require.Error(t, err)
+	dbEnvAfterPartial, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	mockK8s.mu.Lock()
+	secDataPartial := mockK8s.secrets["bm-agent-secret-"+env.Id]["data"].(map[string]any)
+	decodedPartial, err := base64.StdEncoding.DecodeString(secDataPartial["BETTERMOST_RUNNER_TOKEN"].(string))
+	mockK8s.mu.Unlock()
+	require.NoError(t, err)
+	assert.Equal(t, HashToken(string(decodedPartial)), dbEnvAfterPartial.AuthTokenHash,
+		"when K8s Secret already updated and only rollout failed, DB hash must remain aligned with K8s Secret")
+
+	// Case 3: Clear error -> rotation updates K8s Secret + DB hash WITHOUT waking sleeping pod!
 	mockK8s.mu.Lock()
 	mockK8s.customErrorPath = ""
 	mockK8s.mu.Unlock()
@@ -1536,8 +1697,8 @@ func TestOrchestrator_K8s_WakeEnvironmentUpdatesLastActivityAt(t *testing.T) {
 	assert.GreaterOrEqual(t, dbEnv.LastActivityAt, beforeWake, "WakeEnvironment must touch LastActivityAt in DB")
 }
 
-func TestOrchestrator_K8s_UpdateUserEnvironmentValidatesAndReconcilesWorkspaceRoot(t *testing.T) {
-	orch, _, host, mockK8s, _ := newTestK8sOrchestrator(t)
+func TestOrchestrator_K8s_UpdateUserEnvironmentWorkspaceAndValidation(t *testing.T) {
+	orch, st, host, mockK8s, _ := newTestK8sOrchestrator(t)
 	rctx := request.EmptyContext(host.Logger())
 	ownerID := model.NewId()
 
@@ -1546,24 +1707,65 @@ func TestOrchestrator_K8s_UpdateUserEnvironmentValidatesAndReconcilesWorkspaceRo
 	_, err = orch.SuspendEnvironment(rctx, ownerID, false)
 	require.NoError(t, err)
 
-	// Invalid workspace root outside /workspace -> rejected with ErrInvalidWorkspaceRoot + *store.ErrInvalidInput.
-	bad := "/etc/passwd"
-	_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &bad})
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrInvalidWorkspaceRoot)
-	var inv *store.ErrInvalidInput
-	assert.True(t, errors.As(err, &inv))
+	// Existing thread created with default /workspace.
+	oldThread, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		Title:      "Old thread",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace", oldThread.Cwd)
 
-	// Valid workspace root inside /workspace -> updates DB AND reconciles StatefulSet env WITHOUT waking pod!
-	good := "/workspace/monorepo"
-	updated, err := orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &good})
+	mockK8s.mu.Lock()
+	mockK8s.requests = nil
+	mockK8s.mu.Unlock()
+
+	// 1. Invalid workspace root (outside /workspace or containing $(VAR)) -> rejected cleanly.
+	for _, bad := range []string{"/etc/passwd", "/workspace/$(POD_NAME)"} {
+		badCopy := bad
+		_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &badCopy})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrInvalidWorkspaceRoot)
+		var inv *store.ErrInvalidInput
+		assert.True(t, errors.As(err, &inv))
+	}
+
+	// 2. Invalid idle_suspend_minutes (-1) combined with valid workspace_root -> rejected before DB or K8s!
+	badIdle := -1
+	validRoot := "/workspace/monorepo"
+	_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{
+		IdleSuspendMinutes: &badIdle,
+		WorkspaceRoot:      &validRoot,
+	})
+	require.Error(t, err)
+	unchanged, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace", unchanged.WorkspaceRoot)
+	mockK8s.mu.Lock()
+	assert.Empty(t, mockK8s.requests, "rejected UpdateUserEnvironment must never call K8s API")
+	mockK8s.mu.Unlock()
+
+	// 3. Valid workspace_root update -> updates DB default CWD without mutating pod PVC mount root!
+	updated, err := orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &validRoot})
 	require.NoError(t, err)
 	assert.Equal(t, "/workspace/monorepo", updated.WorkspaceRoot)
 
+	// Old thread keeps its /workspace cwd, new thread inherits /workspace/monorepo, pod stays at /workspace!
+	reloadedOld, err := st.GetThread(rctx, oldThread.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace", reloadedOld.Cwd)
+
+	newThread, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		Title:      "New thread",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace/monorepo", newThread.Cwd)
+
 	mockK8s.mu.Lock()
 	defer mockK8s.mu.Unlock()
+	assert.Empty(t, mockK8s.requests, "updating default workspace_root must not trigger StatefulSet rollout")
 	sts := mockK8s.statefulSets["bm-agent-"+env.Id]
-	assert.Equal(t, float64(0), sts["spec"].(map[string]any)["replicas"], "workspace reconciliation must NOT wake sleeping pod")
+	assert.Equal(t, float64(0), sts["spec"].(map[string]any)["replicas"])
 	containers := sts["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
 	envList := containers[0].(map[string]any)["env"].([]any)
 	var gotRoot string
@@ -1573,5 +1775,5 @@ func TestOrchestrator_K8s_UpdateUserEnvironmentValidatesAndReconcilesWorkspaceRo
 			gotRoot, _ = m["value"].(string)
 		}
 	}
-	assert.Equal(t, "/workspace/monorepo", gotRoot)
+	assert.Equal(t, "/workspace", gotRoot)
 }
