@@ -21,6 +21,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
 	"github.com/mattermost/mattermost/server/v8/channels/app/imaging"
 	"github.com/mattermost/mattermost/server/v8/channels/jobs"
 	"github.com/mattermost/mattermost/server/v8/config"
@@ -64,7 +65,9 @@ type Channels struct {
 
 	imageProxy *imageproxy.ImageProxy
 
-	agentsBridge AgentsBridge
+	agentsBridge              AgentsBridge
+	agentHarness              *agents.Orchestrator
+	nativeAgentsPluginHandler http.Handler
 
 	// cached counts that are used during notice condition validation
 	cachedPostCount   int64
@@ -124,6 +127,8 @@ func NewChannels(s *Server) (*Channels, error) {
 		interruptQuitChan: make(chan struct{}),
 	}
 	ch.guardCache.Store(&sync.Map{})
+
+	ch.agentHarness = ch.newAgentHarnessOrchestrator()
 
 	if s.agentsBridgeOverride != nil {
 		ch.agentsBridge = s.agentsBridgeOverride
@@ -266,6 +271,12 @@ func (ch *Channels) Start() error {
 	ctx := request.EmptyContext(ch.srv.Log())
 	ch.initPlugins(ctx, *ch.cfgSvc.Config().PluginSettings.Directory, *ch.cfgSvc.Config().PluginSettings.ClientDirectory)
 
+	if ch.agentHarness != nil {
+		if err := ch.agentHarness.Start(ctx); err != nil {
+			ch.srv.Log().Warn("Failed to run agent harness startup recovery", mlog.Err(err))
+		}
+	}
+
 	interruptChan := make(chan os.Signal, 1)
 	signal.Notify(interruptChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
@@ -328,6 +339,10 @@ func (ch *Channels) Start() error {
 }
 
 func (ch *Channels) Stop() error {
+	if ch.agentHarness != nil {
+		ch.agentHarness.Shutdown()
+	}
+
 	ch.ShutDownPlugins()
 
 	ch.dndTask.stop()

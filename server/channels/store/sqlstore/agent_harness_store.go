@@ -1359,23 +1359,25 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 		completedAt = model.GetMillis()
 	}
 
-	subSQL, subArgs, err := s.getSubQueryBuilder().
-		Select("id").
-		From(agentThreadsTable).
-		Where(sq.Eq{"environmentid": envID}).
-		ToSql()
-	if err != nil {
-		return 0, errors.Wrap(err, "failed to build thread subquery for InterruptAllActiveRuns")
-	}
-
 	query := s.getQueryBuilder().
 		Update(agentRunsTable).
 		Set("status", string(model.AgentRunStatusInterrupted)).
 		Set("errorcode", errorCode).
 		Set("errormessage", errorMessage).
 		Set("completedat", completedAt).
-		Where(sq.Eq{"status": activeAgentRunStatuses}).
-		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+		Where(sq.Eq{"status": activeAgentRunStatuses})
+
+	if envID != "" {
+		subSQL, subArgs, err := s.getSubQueryBuilder().
+			Select("id").
+			From(agentThreadsTable).
+			Where(sq.Eq{"environmentid": envID}).
+			ToSql()
+		if err != nil {
+			return 0, errors.Wrap(err, "failed to build thread subquery for InterruptAllActiveRuns")
+		}
+		query = query.Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+	}
 
 	res, err := s.GetMaster().ExecBuilder(query)
 	if err != nil {
@@ -1747,21 +1749,23 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID 
 		resolvedAt = model.GetMillis()
 	}
 
-	subSQL, subArgs, err := s.getSubQueryBuilder().
-		Select("id").
-		From(agentThreadsTable).
-		Where(sq.Eq{"environmentid": envID}).
-		ToSql()
-	if err != nil {
-		return 0, errors.Wrap(err, "failed to build thread subquery for ExpireAllPendingRequests")
-	}
-
 	query := s.getQueryBuilder().
 		Update(agentRuntimeRequestsTable).
 		Set("status", string(model.AgentRuntimeRequestStatusExpired)).
 		Set("resolvedat", resolvedAt).
-		Where(sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)}).
-		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+		Where(sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)})
+
+	if envID != "" {
+		subSQL, subArgs, err := s.getSubQueryBuilder().
+			Select("id").
+			From(agentThreadsTable).
+			Where(sq.Eq{"environmentid": envID}).
+			ToSql()
+		if err != nil {
+			return 0, errors.Wrap(err, "failed to build thread subquery for ExpireAllPendingRequests")
+		}
+		query = query.Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+	}
 
 	res, err := s.GetMaster().ExecBuilder(query)
 	if err != nil {

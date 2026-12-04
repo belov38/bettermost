@@ -27,6 +27,10 @@ func (ch *Channels) ServePluginRequest(w http.ResponseWriter, r *http.Request) {
 
 	pluginsEnvironment := ch.GetPluginsEnvironment()
 	if pluginsEnvironment == nil {
+		if pluginID == model.PluginIdAI && ch.nativeAgentsPluginHandler != nil && model.SafeDereference(ch.cfgSvc.Config().HarnessSettings.Enable) {
+			ch.nativeAgentsPluginHandler.ServeHTTP(w, r)
+			return
+		}
 		appErr := model.NewAppError("ServePluginRequest", "app.plugin.disabled.app_error", nil, "Enable plugins to serve plugin requests", http.StatusNotImplemented)
 		mlog.Error(appErr.Error())
 		w.WriteHeader(appErr.StatusCode)
@@ -39,6 +43,10 @@ func (ch *Channels) ServePluginRequest(w http.ResponseWriter, r *http.Request) {
 
 	hooks, err := pluginsEnvironment.HooksForPlugin(pluginID)
 	if err != nil {
+		if pluginID == model.PluginIdAI && ch.nativeAgentsPluginHandler != nil && model.SafeDereference(ch.cfgSvc.Config().HarnessSettings.Enable) {
+			ch.nativeAgentsPluginHandler.ServeHTTP(w, r)
+			return
+		}
 		// Log the path only; the query string can carry an access_token.
 		ch.srv.Log().Debug("Access to route for non-existent plugin",
 			mlog.String("missing_plugin_id", pluginID),

@@ -335,6 +335,51 @@
     "description": "Admin API error when the uploaded custom brand image exceeds the size limit."
   },
   {
+    "id": "api.agent_harness.active_runs.app_error",
+    "translation": "Cannot suspend the agent environment while runs are active.",
+    "description": "API error returned when a user attempts to suspend their personal AI agent environment without force while one or more agent runs are still active."
+  },
+  {
+    "id": "api.agent_harness.conflict.app_error",
+    "translation": "Agent resource state conflict.",
+    "description": "API error returned when an AI agent harness operation conflicts with the current state of the thread, run, or runtime request."
+  },
+  {
+    "id": "api.agent_harness.disabled.app_error",
+    "translation": "Native AI agent harness is disabled.",
+    "description": "API error returned when an AI agent harness endpoint is called while HarnessSettings.Enable is disabled."
+  },
+  {
+    "id": "api.agent_harness.internal.app_error",
+    "translation": "An internal error occurred while processing the agent harness request.",
+    "description": "Generic API error returned when an unexpected server error occurs inside the native AI agent harness subsystem."
+  },
+  {
+    "id": "api.agent_harness.invalid_input.app_error",
+    "translation": "Invalid agent request parameters.",
+    "description": "API error returned when the request body or query parameters for a native AI agent harness endpoint are malformed or invalid."
+  },
+  {
+    "id": "api.agent_harness.not_found.app_error",
+    "translation": "Agent resource not found.",
+    "description": "API error returned when the requested AI agent environment, thread, run, or runtime request does not exist."
+  },
+  {
+    "id": "api.agent_harness.permission.app_error",
+    "translation": "You do not have permission to access this agent resource.",
+    "description": "API error returned when a user attempts to access or modify another user's private AI agent thread, run, or runtime request."
+  },
+  {
+    "id": "api.agent_harness.runner_not_connected.app_error",
+    "translation": "Personal agent runner is not connected.",
+    "description": "API error returned when a command requires an active WebSocket connection from the user's personal AI agent runner, but no runner is currently connected."
+  },
+  {
+    "id": "api.agent_harness.steer_not_supported.app_error",
+    "translation": "The active agent provider does not support mid-turn steering.",
+    "description": "API error returned when a user sends a mid-turn steer request to a thread whose active harness provider does not support steering."
+  },
+  {
     "id": "api.ai_bridge_test_helper.disabled.app_error",
     "translation": "Bridge test helper is disabled.",
     "description": "API error returned when a testing-only AI bridge endpoint is called on a server without testing mode enabled; audience is developers/QA."

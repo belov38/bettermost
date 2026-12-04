@@ -10,6 +10,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
 )
 
 const (
@@ -57,11 +58,31 @@ func newLiveAgentsBridge(ch *Channels) AgentsBridge {
 	return &liveAgentsBridge{ch: ch}
 }
 
+func (b *liveAgentsBridge) useNativeHarness() *agents.BridgeAdapter {
+	if b.ch == nil || b.ch.agentHarness == nil {
+		return nil
+	}
+	adapter := agents.NewBridgeAdapter(b.ch.agentHarness)
+	if !adapter.IsEnabled() {
+		return nil
+	}
+	if pluginsEnv := b.ch.GetPluginsEnvironment(); pluginsEnv != nil && pluginsEnv.IsActive(aiPluginID) {
+		return nil
+	}
+	return adapter
+}
+
 func (b *liveAgentsBridge) Status(rctx request.CTX) (bool, string) {
+	if adapter := b.useNativeHarness(); adapter != nil {
+		return adapter.Status(rctx)
+	}
 	return b.getLiveStatus(rctx)
 }
 
 func (b *liveAgentsBridge) GetAgents(sessionUserID, userID string) ([]model.BridgeAgentInfo, error) {
+	if adapter := b.useNativeHarness(); adapter != nil {
+		return adapter.GetAgents(request.EmptyContext(b.ch.srv.Log()), userID)
+	}
 	if available, _ := b.getLiveStatus(request.EmptyContext(b.ch.srv.Log())); !available {
 		return []model.BridgeAgentInfo{}, nil
 	}
@@ -76,6 +97,9 @@ func (b *liveAgentsBridge) GetAgents(sessionUserID, userID string) ([]model.Brid
 }
 
 func (b *liveAgentsBridge) GetServices(sessionUserID, userID string) ([]model.BridgeServiceInfo, error) {
+	if adapter := b.useNativeHarness(); adapter != nil {
+		return adapter.GetServices(request.EmptyContext(b.ch.srv.Log()), userID)
+	}
 	if available, _ := b.getLiveStatus(request.EmptyContext(b.ch.srv.Log())); !available {
 		return []model.BridgeServiceInfo{}, nil
 	}

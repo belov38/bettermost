@@ -532,6 +532,18 @@ func (a *App) CreatePost(rctx request.CTX, post *model.Post, channel *model.Chan
 		})
 	}
 
+	// Native AI agent harness hook: trigger a turn when a user replies inside their own AgentThread DM.
+	if rpost.Type != model.PostTypeBurnOnRead &&
+		rpost.Type != model.PostTypeLLMBot &&
+		rpost.RootId != "" &&
+		a.ch.agentHarness != nil &&
+		model.SafeDereference(a.Config().HarnessSettings.Enable) {
+		postCopy := rpost.Clone()
+		a.Srv().Go(func() {
+			a.ch.agentHarness.HandleUserPost(request.EmptyContext(a.Log()), postCopy)
+		})
+	}
+
 	// Normally, we would let the API layer call PreparePostForClient, but we do it here since it also needs
 	// to be done when we send the post over the websocket in handlePostEvents
 	// PS: we don't want to include PostPriority from the db to avoid the replica lag,
