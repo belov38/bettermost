@@ -916,3 +916,174 @@ func TestWriteLocalizedAppError(t *testing.T) {
 	assert.Equal(t, "api.agent_harness.disabled.app_error", appErr.Id)
 	assert.Equal(t, http.StatusNotFound, appErr.StatusCode)
 }
+
+func TestRunnerGatewaySendCommandSyncAbortedNeverWritesToSocket(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-abort",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{Store: st, Logger: logger, NodeID: "node-1"})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+	// 1. Pre-canceled ctx returns context.Canceled immediately and writes nothing.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = gw.SendCommandSync(canceledCtx, env.Id, MsgServerRespondRequest, ServerRespondRequestPayload{RequestID: "ghost-1"})
+	require.ErrorIs(t, err, context.Canceled)
+
+	// 2. An already-aborted outboundMsg queued in sendCh is skipped by writePump and NEVER written to socket.
+	gw.mu.Lock()
+	rc := gw.conns[env.Id]
+	gw.mu.Unlock()
+	require.NotNil(t, rc)
+
+	abortedState := &atomic.Int32{}
+	abortedState.Store(outboundStateAborted)
+	ghostEnv, _ := NewEnvelope(MsgServerRespondRequest, ServerRespondRequestPayload{RequestID: "ghost-2"})
+	ghostBytes, _ := json.Marshal(ghostEnv)
+	require.NoError(t, rc.enqueue(outboundMsg{data: ghostBytes, done: make(chan error, 1), state: abortedState}))
+
+	// 3. Follow with a real command -> socket must receive ONLY the real command, never ghost-1 or ghost-2!
+	require.NoError(t, gw.SendCommandSync(context.Background(), env.Id, MsgServerRespondRequest, ServerRespondRequestPayload{RequestID: "real-ok"}))
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+	var received Envelope
+	require.NoError(t, conn.ReadJSON(&received))
+	assert.Equal(t, MsgServerRespondRequest, received.Type)
+	var payload ServerRespondRequestPayload
+	require.NoError(t, json.Unmarshal(received.Payload, &payload))
+	assert.Equal(t, "real-ok", payload.RequestID)
+}
+
+func TestRunnerGatewayDisconnectKeepsNodeAndFencesHANode(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-ha-fence",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+	thread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   env.OwnerUserId,
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	var expiredCalled atomic.Int32
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:                 st,
+		Logger:                logger,
+		NodeID:                "node-A",
+		DisconnectGracePeriod: 120 * time.Millisecond,
+		OnDisconnectExpired: func(ctx context.Context, envID string) {
+			expiredCalled.Add(1)
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+	// Drop connection -> during grace window, connectednodeid MUST stay "node-A" (not cleared!).
+	require.NoError(t, conn.Close())
+	require.Eventually(t, func() bool {
+		e, err := st.GetEnvironment(rctx, env.Id)
+		return err == nil && e.Status == model.AgentEnvStatusDegraded && e.ConnectedNodeId == "node-A"
+	}, time.Second, 10*time.Millisecond)
+
+	// Simulate HA failover: node-B claims the environment BEFORE node-A's grace timer expires.
+	require.NoError(t, st.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-B", model.GetMillis()))
+
+	// Wait past node-A's grace window -> node-A's SQL-fenced cleanup MUST NOT interrupt node-B's live run!
+	time.Sleep(180 * time.Millisecond)
+
+	gotRun, err := st.GetRun(rctx, run.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status, "node-A grace expiry must not interrupt run owned by node-B")
+	gotEnv, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "node-B", gotEnv.ConnectedNodeId)
+	assert.Zero(t, expiredCalled.Load(), "node-A must not fire OnDisconnectExpired after node-B took ownership")
+}
+
+func TestRunnerGatewayMalformedWSUpgradeReturnsJSONAppError(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-bad-ws",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{Store: st, Logger: logger, NodeID: "node-1"})
+	defer gw.Shutdown()
+
+	// Valid auth headers, but NOT a valid WebSocket upgrade request -> Upgrader.Error must emit JSON AppError.
+	req := httptest.NewRequest(http.MethodGet, "/api/v4/harness/runner/ws", nil)
+	req.Header.Set("Authorization", "Bearer "+rawToken)
+	req.Header.Set("X-Bettermost-Environment-Id", env.Id)
+	rec := httptest.NewRecorder()
+	gw.ServeRunnerWS(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+	var appErr model.AppError
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &appErr))
+	assert.Equal(t, "api.agent_harness.ws_upgrade.app_error", appErr.Id)
+	assert.Equal(t, http.StatusBadRequest, appErr.StatusCode)
+}

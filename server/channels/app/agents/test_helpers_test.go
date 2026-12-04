@@ -141,6 +141,27 @@ func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, stat
 	return nil
 }
 
+func (m *memHarnessStore) ClearEnvironmentConnectedNodeIfMatches(_ request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" {
+		return false, nil
+	}
+	existing, ok := m.envs[envID]
+	if !ok || existing.DeleteAt != 0 || existing.ConnectedNodeId != expectedNodeID {
+		return false, nil
+	}
+	existing.ConnectedNodeId = ""
+	if nextStatus != "" {
+		existing.Status = nextStatus
+	}
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
+	}
+	existing.UpdateAt = updateAt
+	return true, nil
+}
+
 func (m *memHarnessStore) TouchEnvironmentActivity(_ request.CTX, id string, at int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -458,6 +479,29 @@ func (m *memHarnessStore) ListRunsByThread(_ request.CTX, agentThreadID string, 
 	return out, nil
 }
 
+func (m *memHarnessStore) ListQueuedRunsByEnvironment(_ request.CTX, envID string) ([]*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		if run.Status != model.AgentRunStatusQueued {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.DeleteAt != 0 || th.ArchivedAt != 0 || th.EnvironmentId != envID {
+			continue
+		}
+		out = append(out, run.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
 func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -515,6 +559,37 @@ func (m *memHarnessStore) InterruptAllActiveRuns(_ request.CTX, envID string, er
 			if th == nil || th.EnvironmentId != envID {
 				continue
 			}
+		}
+		run.Status = model.AgentRunStatusInterrupted
+		run.ErrorCode = errorCode
+		run.ErrorMessage = errorMessage
+		run.CompletedAt = completedAt
+		count++
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) InterruptAllActiveRunsForNode(_ request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 || env.ConnectedNodeId != expectedNodeID {
+		return 0, nil
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	var count int64
+	for _, run := range m.runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
 		}
 		run.Status = model.AgentRunStatusInterrupted
 		run.ErrorCode = errorCode
@@ -672,6 +747,35 @@ func (m *memHarnessStore) ExpireAllPendingRequests(_ request.CTX, envID string, 
 			if th == nil || th.EnvironmentId != envID {
 				continue
 			}
+		}
+		req.Status = model.AgentRuntimeRequestStatusExpired
+		req.ResolvedAt = resolvedAt
+		count++
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) ExpireAllPendingRequestsForNode(_ request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 || env.ConnectedNodeId != expectedNodeID {
+		return 0, nil
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	var count int64
+	for _, req := range m.requests {
+		if req.Status != model.AgentRuntimeRequestStatusPending {
+			continue
+		}
+		th := m.threads[req.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
 		}
 		req.Status = model.AgentRuntimeRequestStatusExpired
 		req.ResolvedAt = resolvedAt

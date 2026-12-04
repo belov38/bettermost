@@ -828,6 +828,7 @@ type faultyHarnessStore struct {
 	updateRunStatusErr error
 	upsertTurnItemErr  error
 	resolveRequestErr  error
+	updateThreadErr    error
 }
 
 func (f *faultyHarnessStore) UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
@@ -860,8 +861,18 @@ func (f *faultyHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, 
 	return f.memHarnessStore.ResolveRuntimeRequest(rctx, id, status, response, resolvedAt)
 }
 
+func (f *faultyHarnessStore) UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	f.fmu.Lock()
+	err := f.updateThreadErr
+	f.fmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.memHarnessStore.UpdateThread(rctx, thread)
+}
+
 func TestOrchestratorReviewRound2Regressions(t *testing.T) {
-	t.Run("finalization orders UpdateRunStatus first and retains stream text on post retry", func(t *testing.T) {
+	t.Run("finalization persists post, item, and thread BEFORE UpdateRunStatus commit and recovers idempotently on replay", func(t *testing.T) {
 		st := &faultyHarnessStore{memHarnessStore: newMemHarnessStore()}
 		host := newFakeAppHost()
 		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
@@ -887,53 +898,75 @@ func TestOrchestratorReviewRound2Regressions(t *testing.T) {
 			Kind: EventTextDelta, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{"delta":"Final accumulated answer"}`),
 		}, 2))
 
-		// 1. If UpdateRunStatus fails -> error returned, post NOT finalized, NO WS end emitted!
+		usagePayload := json.RawMessage(`{"usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}`)
+
+		// 1. UpdateResponsePost fails -> error returned, run stays running (NOT terminal!), NO WS end!
 		host.pub.Reset()
-		st.fmu.Lock()
-		st.updateRunStatusErr = errors.New("transient db error")
-		st.fmu.Unlock()
+		host.mu.Lock()
+		host.updatePostErr = errors.New("transient post update failure")
+		host.mu.Unlock()
 		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
-			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: usagePayload,
 		}, 3)
 		require.Error(t, err)
-		assert.False(t, orch.HasPendingFinalPost(run.Id))
+		gotRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status, "run must stay active in Postgres when post write fails")
+		for _, ev := range host.pub.Events() {
+			assert.NotEqual(t, "end", ev.Event.GetData()["control"], "WS end must NOT fire when post write fails")
+		}
+
+		// 2. Post succeeds, but UpdateThread fails -> error returned, run STILL active in Postgres, NO WS end!
+		host.mu.Lock()
+		host.updatePostErr = nil
+		host.mu.Unlock()
+		st.fmu.Lock()
+		st.updateThreadErr = errors.New("transient thread update failure")
+		st.fmu.Unlock()
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: usagePayload,
+		}, 3)
+		require.Error(t, err)
+		gotRun, err = st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status, "run must stay active when thread update fails")
+
+		// 3. Thread update succeeds, UpdateRunStatus fails -> error returned, run STILL active, NO WS end!
+		st.fmu.Lock()
+		st.updateThreadErr = nil
+		st.updateRunStatusErr = errors.New("transient status commit failure")
+		st.fmu.Unlock()
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: usagePayload,
+		}, 3)
+		require.Error(t, err)
+		gotRun, err = st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status)
 		for _, ev := range host.pub.Events() {
 			assert.NotEqual(t, "end", ev.Event.GetData()["control"], "WS end must NOT fire when UpdateRunStatus fails")
 		}
 
-		// 2. UpdateRunStatus now succeeds, but UpdateResponsePost fails -> error returned, pendingFinalPost stays set,
-		// stream-state stays intact, NO WS end emitted!
+		// 4. Replay after DB recovers -> succeeds, post has full accumulated text, TokenUsage NOT double-counted, WS end emitted!
 		st.fmu.Lock()
 		st.updateRunStatusErr = nil
 		st.fmu.Unlock()
-		host.mu.Lock()
-		host.updatePostErr = errors.New("transient post update failure")
-		host.mu.Unlock()
-
 		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
-			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
-		}, 3)
-		require.Error(t, err)
-		assert.True(t, orch.HasPendingFinalPost(run.Id))
-		for _, ev := range host.pub.Events() {
-			assert.NotEqual(t, "end", ev.Event.GetData()["control"], "WS end must NOT fire when UpdateResponsePost fails")
-		}
-
-		// 3. Replay run.completed (WITHOUT final_text in payload!) after DB recovers ->
-		// must preserve full accumulated text (NOT empty!), clear pendingFinalPost, and emit WS end!
-		host.mu.Lock()
-		host.updatePostErr = nil
-		host.mu.Unlock()
-
-		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
-			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: usagePayload,
 		}, 3)
 		require.NoError(t, err)
-		assert.False(t, orch.HasPendingFinalPost(run.Id))
+
+		gotRun, err = st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusCompleted, gotRun.Status)
 
 		respPost, err := host.GetPost(rctx, run.ResponsePostId)
 		require.NoError(t, err)
 		assert.Equal(t, "Final accumulated answer", respPost.Message)
+
+		gotThread, err := st.GetThread(rctx, th.Id)
+		require.NoError(t, err)
+		assert.Equal(t, int64(30), gotThread.TokenUsage.TotalTokens, "replayed finalize must not double-count thread token usage")
 
 		foundEnd := false
 		for _, ev := range host.pub.Events() {
@@ -1219,5 +1252,306 @@ func TestOrchestratorReviewRound2Regressions(t *testing.T) {
 		runs, err = st.ListRunsByThread(rctx, th.Id, 0)
 		require.NoError(t, err)
 		require.Len(t, runs, 1)
+	})
+}
+
+func TestOrchestratorReviewRound3Regressions(t *testing.T) {
+	t.Run("respond runtime request rejects terminal run and serializes with EventRequestExpired", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Approval race",
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+		req, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId: run.Id, AgentThreadId: th.Id, NativeRequestId: "nat_req_term", Kind: model.AgentRuntimeRequestKindApproval,
+		})
+		require.NoError(t, err)
+
+		// Mark run terminal -> RespondRuntimeRequest must return ErrConflict and send NO WS command!
+		require.NoError(t, st.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusCompleted, "", "", "", nil, model.GetMillis()))
+		_, err = orch.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`))
+		var conflict *store.ErrConflict
+		require.ErrorAs(t, err, &conflict)
+
+		// Concurrent RespondRuntimeRequest vs EventRequestExpired on a fresh active run -> strictly one wins!
+		run2, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Concurrent expiry"})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+		req2, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId: run2.Id, AgentThreadId: th.Id, NativeRequestId: "nat_req_race", Kind: model.AgentRuntimeRequestKindApproval,
+		})
+		require.NoError(t, err)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = orch.RespondRuntimeRequest(rctx, req2.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`))
+		}()
+		go func() {
+			defer wg.Done()
+			_ = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+				Kind:     EventRequestExpired,
+				ThreadID: th.Id,
+				RunID:    run2.Id,
+				Data:     json.RawMessage(`{"native_request_id":"nat_req_race"}`),
+			}, 1)
+		}()
+		wg.Wait()
+
+		finalReq, err := st.GetRuntimeRequest(rctx, req2.Id)
+		require.NoError(t, err)
+		assert.Contains(t, []model.AgentRuntimeRequestStatus{
+			model.AgentRuntimeRequestStatusApproved,
+			model.AgentRuntimeRequestStatusExpired,
+		}, finalReq.Status)
+	})
+
+	t.Run("onRunnerReady two-phase drain clears all stale dispatchedRuns and preserves connGen fresh turns", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		// Queue TWO turns on the same thread while offline (distinct CreateAt timestamps for deterministic FIFO).
+		th, r1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "First queued turn",
+		})
+		require.NoError(t, err)
+		time.Sleep(2 * time.Millisecond)
+		r2, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Second queued turn"})
+		require.NoError(t, err)
+
+		// Simulate BOTH having stale dispatchedRuns from an older connection gen=1,
+		// while the gateway's next reconnect will get gen=2.
+		orch.Gateway().mu.Lock()
+		orch.Gateway().nextConnGen = 1
+		orch.Gateway().mu.Unlock()
+		orch.markRunDispatched(r1.Id, 1)
+		orch.markRunDispatched(r2.Id, 1)
+
+		// Connect runner on a newer connection (gen=2, runner.hello.active_runs = empty).
+		// Two-phase onRunnerReady clears BOTH stale flags BEFORE draining, so r1 dispatches immediately!
+		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+		cmd := waitForCmd(t, cmds, MsgServerStartTurn)
+		var p ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(cmd.Payload, &p))
+		assert.Equal(t, r1.Id, p.RunID)
+
+		// Now verify connGen fencing: a fresh run dispatched on currentGen is NOT cleared by onRunnerReady(currentGen, empty)!
+		currentGen := orch.Gateway().CurrentConnGen(env.Id)
+		require.NotZero(t, currentGen)
+		th2, rFresh, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Fresh turn on new conn",
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+		_ = th2
+
+		// Simulate delayed onRunnerReady firing for the SAME currentGen with empty active_runs:
+		// must NOT clear rFresh's dispatchedRuns[rFresh] == currentGen and must NOT double-dispatch!
+		orch.onRunnerReady(context.Background(), env.Id, currentGen, map[string]struct{}{})
+		assert.True(t, orch.isRunDispatched(rFresh.Id))
+		select {
+		case dup := <-cmds:
+			if dup.Type == MsgServerStartTurn {
+				var dp ServerStartTurnPayload
+				_ = json.Unmarshal(dup.Payload, &dp)
+				assert.NotEqual(t, rFresh.Id, dp.RunID, "fresh turn on connGen must not be double-dispatched")
+			}
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+
+	t.Run("persisted queued runs are recovered from DB after full server restart", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+
+		// Server instance 1 creates a queued turn while runner is offline, then shuts down (in-memory maps lost).
+		orch1 := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch1.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		_, queuedRun, err := orch1.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Survive server restart",
+		})
+		require.NoError(t, err)
+		orch1.Shutdown()
+
+		// Brand new Server instance 2 (completely empty in-memory maps!) starts up and runner connects.
+		orch2 := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch2.Shutdown()
+
+		_, _, cmds := connectTestRunner(t, orch2.Gateway(), rawToken, env.Id, nil)
+		cmd := waitForCmd(t, cmds, MsgServerStartTurn)
+		var p ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(cmd.Payload, &p))
+		assert.Equal(t, queuedRun.Id, p.RunID)
+		assert.Equal(t, "Survive server restart", p.Prompt)
+	})
+
+	t.Run("local interrupt keeps run active when post update fails and succeeds on retry", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		_, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		_, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Local cancel failure",
+		})
+		require.NoError(t, err)
+
+		// Inject post update failure -> InterruptByResponsePost must return error, keep run queued, emit NO cancel!
+		host.pub.Reset()
+		host.mu.Lock()
+		host.updatePostErr = errors.New("post write failed")
+		host.mu.Unlock()
+		err = orch.InterruptByResponsePost(rctx, run.ResponsePostId)
+		require.Error(t, err)
+
+		stillQueued, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, stillQueued.Status, "run must stay active when local cancel post update fails")
+		for _, ev := range host.pub.Events() {
+			assert.NotEqual(t, "cancel", ev.Event.GetData()["control"])
+		}
+
+		// Clear post error and retry -> succeeds cleanly!
+		host.mu.Lock()
+		host.updatePostErr = nil
+		host.mu.Unlock()
+		require.NoError(t, orch.InterruptByResponsePost(rctx, run.ResponsePostId))
+
+		canceledRun, err := st.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusInterrupted, canceledRun.Status)
+		respPost, err := host.GetPost(rctx, run.ResponsePostId)
+		require.NoError(t, err)
+		assert.Equal(t, string(model.AgentRunStatusInterrupted), respPost.GetProp("harness_status"))
+	})
+
+	t.Run("finalize preserves user rename from master thread and ref-counted lock maps clean up", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Original fallback title",
+		})
+		require.NoError(t, err)
+		staleThread := th.Clone()
+
+		// User renames thread while run is active.
+		customTitle := "My User Chosen Title"
+		_, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{Title: &customTitle})
+		require.NoError(t, err)
+
+		// Finalize using staleThread snapshot -> user title must be preserved!
+		require.NoError(t, orch.finalizeRun(rctx, env.Id, staleThread, run, RunProjectionMeta{
+			RunID: run.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: run.ResponsePostId,
+		}, model.AgentRunStatusCompleted, "", "", &model.AgentTokenUsage{TotalTokens: 77}, "final answer"))
+
+		reloaded, err := st.GetThread(rctx, th.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "My User Chosen Title", reloaded.Title)
+		assert.Equal(t, model.AgentTitleSourceUser, reloaded.TitleSource)
+		assert.Equal(t, int64(77), reloaded.TokenUsage.TotalTokens)
+
+		// Verify ref-counted lock maps are completely empty after operations complete!
+		orch.mu.Lock()
+		assert.Empty(t, orch.threadLocks, "threadLocks must evict entries when refs == 0")
+		assert.Empty(t, orch.runLocks, "runLocks must evict entries when refs == 0")
+		assert.Empty(t, orch.requestLocks, "requestLocks must evict entries when refs == 0")
+		orch.mu.Unlock()
+	})
+
+	t.Run("concurrent StartTurn calls deduplicate by TriggerPostID under thread lock", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		_, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+
+		triggerPost, err := host.CreatePost(rctx, &model.Post{
+			UserId:    ownerID,
+			ChannelId: th.ChannelId,
+			RootId:    th.RootPostId,
+			Message:   "Concurrent DM retry",
+		})
+		require.NoError(t, err)
+
+		const workers = 5
+		results := make([]*model.AgentRun, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				results[idx], errs[idx] = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+					Prompt:        triggerPost.Message,
+					TriggerPostID: triggerPost.Id,
+				})
+			}(i)
+		}
+		wg.Wait()
+
+		firstID := ""
+		for i := 0; i < workers; i++ {
+			require.NoError(t, errs[i])
+			require.NotNil(t, results[i])
+			if firstID == "" {
+				firstID = results[i].Id
+			} else {
+				assert.Equal(t, firstID, results[i].Id, "concurrent retries with same TriggerPostID must return same run")
+			}
+		}
+
+		runs, err := st.ListRunsByThread(rctx, th.Id, 0)
+		require.NoError(t, err)
+		assert.Len(t, runs, 1, "only one run may be created for concurrent identical TriggerPostID")
 	})
 }

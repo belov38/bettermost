@@ -19,6 +19,34 @@ type AgentHarnessStore struct {
 	mock.Mock
 }
 
+// ClearEnvironmentConnectedNodeIfMatches provides a mock function with given fields: rctx, envID, expectedNodeID, nextStatus, updateAt
+func (_m *AgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, nextStatus, updateAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClearEnvironmentConnectedNodeIfMatches")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) (bool, error)); ok {
+		return rf(rctx, envID, expectedNodeID, nextStatus, updateAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) bool); ok {
+		r0 = rf(rctx, envID, expectedNodeID, nextStatus, updateAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, nextStatus, updateAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // CountActiveRunsByEnv provides a mock function with given fields: rctx, envID
 func (_m *AgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error) {
 	ret := _m.Called(rctx, envID)
@@ -104,6 +132,34 @@ func (_m *AgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID st
 
 	if rf, ok := ret.Get(1).(func(request.CTX, string, int64) error); ok {
 		r1 = rf(rctx, envID, resolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ExpireAllPendingRequestsForNode provides a mock function with given fields: rctx, envID, expectedNodeID, resolvedAt
+func (_m *AgentHarnessStore) ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, resolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ExpireAllPendingRequestsForNode")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) (int64, error)); ok {
+		return rf(rctx, envID, expectedNodeID, resolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) int64); ok {
+		r0 = rf(rctx, envID, expectedNodeID, resolvedAt)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, resolvedAt)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -379,6 +435,34 @@ func (_m *AgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID stri
 	return r0, r1
 }
 
+// InterruptAllActiveRunsForNode provides a mock function with given fields: rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for InterruptAllActiveRunsForNode")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) (int64, error)); ok {
+		return rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) int64); ok {
+		r0 = rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, string, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListEnvironmentsByNode provides a mock function with given fields: rctx, nodeID, staleBeforeMillis
 func (_m *AgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
 	ret := _m.Called(rctx, nodeID, staleBeforeMillis)
@@ -432,6 +516,36 @@ func (_m *AgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis in
 
 	if rf, ok := ret.Get(1).(func(request.CTX, int64) error); ok {
 		r1 = rf(rctx, nowMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListQueuedRunsByEnvironment provides a mock function with given fields: rctx, envID
+func (_m *AgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	ret := _m.Called(rctx, envID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListQueuedRunsByEnvironment")
+	}
+
+	var r0 []*model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string) ([]*model.AgentRun, error)); ok {
+		return rf(rctx, envID)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string) []*model.AgentRun); ok {
+		r0 = rf(rctx, envID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentRun)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
+		r1 = rf(rctx, envID)
 	} else {
 		r1 = ret.Error(1)
 	}

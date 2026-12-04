@@ -557,6 +557,51 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id stri
 	return nil
 }
 
+func (s *SqlAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	nextStatus model.AgentEnvironmentStatus,
+	updateAt int64,
+) (bool, error) {
+	if envID == "" || expectedNodeID == "" {
+		return false, nil
+	}
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
+	}
+
+	fields := map[string]any{
+		"connectednodeid": "",
+		"updateat":        updateAt,
+	}
+	if nextStatus != "" {
+		if !nextStatus.IsValid() {
+			return false, store.NewErrInvalidInput("AgentEnvironment", "Status", string(nextStatus))
+		}
+		fields["status"] = string(nextStatus)
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(fields).
+		Where(sq.Eq{
+			"id":              envID,
+			"deleteat":        0,
+			"connectednodeid": expectedNodeID,
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to clear connectednodeid for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on ClearEnvironmentConnectedNodeIfMatches")
+	}
+	return n > 0, nil
+}
+
 func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
 	if at <= 0 {
 		at = model.GetMillis()
@@ -1288,6 +1333,44 @@ func (s *SqlAgentHarnessStore) ListRunsByThread(rctx request.CTX, agentThreadID 
 	return runs, nil
 }
 
+func (s *SqlAgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	if envID == "" {
+		return []*model.AgentRun{}, nil
+	}
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{
+			"environmentid": envID,
+			"deleteat":      0,
+			"archivedat":    0,
+		}).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build thread subquery for ListQueuedRunsByEnvironment")
+	}
+
+	query := s.runSelectBuilder().
+		Where(sq.Eq{"status": string(model.AgentRunStatusQueued)}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...)).
+		OrderBy("createat ASC", "id ASC")
+
+	var rows []agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list queued AgentRuns for env=%s", envID)
+	}
+
+	runs := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		r, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
 func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	rctx request.CTX,
 	id string,
@@ -1411,6 +1494,57 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to read RowsAffected on InterruptAllActiveRuns")
+	}
+	return n, nil
+}
+
+func (s *SqlAgentHarnessStore) InterruptAllActiveRunsForNode(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (int64, error) {
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return 0, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("t.id").
+		From(agentThreadsTable + " t").
+		Join(agentEnvironmentsTable + " e ON e.id = t.environmentid").
+		Where(sq.Eq{
+			"t.environmentid":   envID,
+			"e.connectednodeid": expectedNodeID,
+		}).
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build fenced thread subquery for InterruptAllActiveRunsForNode")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(model.AgentRunStatusInterrupted)).
+		Set("errorcode", errorCode).
+		Set("errormessage", errorMessage).
+		Set("completedat", completedAt).
+		Where(sq.Eq{"status": activeAgentRunStatuses}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to interrupt active AgentRuns for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read RowsAffected on InterruptAllActiveRunsForNode")
 	}
 	return n, nil
 }
@@ -1797,6 +1931,50 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID 
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to read RowsAffected on ExpireAllPendingRequests")
+	}
+	return n, nil
+}
+
+func (s *SqlAgentHarnessStore) ExpireAllPendingRequestsForNode(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	resolvedAt int64,
+) (int64, error) {
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("t.id").
+		From(agentThreadsTable + " t").
+		Join(agentEnvironmentsTable + " e ON e.id = t.environmentid").
+		Where(sq.Eq{
+			"t.environmentid":   envID,
+			"e.connectednodeid": expectedNodeID,
+		}).
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build fenced thread subquery for ExpireAllPendingRequestsForNode")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+		Set("resolvedat", resolvedAt).
+		Where(sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to expire pending AgentRuntimeRequests for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read RowsAffected on ExpireAllPendingRequestsForNode")
 	}
 	return n, nil
 }

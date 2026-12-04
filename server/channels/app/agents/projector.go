@@ -401,8 +401,7 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 }
 
 // HandleRunTerminal finalizes the assistant post in Postgres, emits end/cancel WS events,
-// and drops in-memory stream state for the run. Any PostUpdater persistence failure is returned
-// so the caller can withhold server.ack and safely retry on replay.
+// and drops in-memory stream state for the run.
 func (p *Projector) HandleRunTerminal(
 	rctx request.CTX,
 	meta RunProjectionMeta,
@@ -410,19 +409,23 @@ func (p *Projector) HandleRunTerminal(
 	finalTextFallback string,
 	safeErrorMessage string,
 ) (string, error) {
-	return p.HandleRunTerminalWithHook(rctx, meta, status, finalTextFallback, safeErrorMessage, nil)
+	fullText, err := p.PersistRunTerminal(rctx, meta, status, finalTextFallback, safeErrorMessage)
+	if err != nil {
+		return "", err
+	}
+	p.PublishRunTerminal(meta, status, fullText)
+	return fullText, nil
 }
 
-// HandleRunTerminalWithHook persists the final assistant post, invokes optional afterPostPersist
-// (e.g., to persist fallback turn items BEFORE publishing WS end/cancel or clearing stream state),
-// and ONLY after all DB writes succeed drops in-memory stream state and publishes WS end/cancel.
-func (p *Projector) HandleRunTerminalWithHook(
+// PersistRunTerminal writes the final assistant post + metadata props to Postgres WITHOUT
+// clearing in-memory stream state or emitting WS end/cancel. Callers MUST invoke PublishRunTerminal
+// only after the atomic UpdateRunStatus commit succeeds in Postgres.
+func (p *Projector) PersistRunTerminal(
 	rctx request.CTX,
 	meta RunProjectionMeta,
 	status model.AgentRunStatus,
 	finalTextFallback string,
 	safeErrorMessage string,
-	afterPostPersist func(finalText string) error,
 ) (string, error) {
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
@@ -468,19 +471,26 @@ func (p *Projector) HandleRunTerminalWithHook(
 		}
 	}
 
-	if afterPostPersist != nil {
-		if err := afterPostPersist(fullText); err != nil {
-			return "", err
-		}
-	}
+	return fullText, nil
+}
 
-	st.finalized = true
-
+// PublishRunTerminal clears in-memory stream state and publishes WS end/cancel + conversation_updated.
+// Call ONLY after UpdateRunStatus has committed the terminal state in Postgres.
+func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.AgentRunStatus, fullText string) {
 	p.mu.Lock()
-	if cur, ok := p.streams[meta.RunID]; ok && cur == st {
-		delete(p.streams, meta.RunID)
-	}
+	st, ok := p.streams[meta.RunID]
 	p.mu.Unlock()
+
+	if ok {
+		st.postMu.Lock()
+		st.finalized = true
+		p.mu.Lock()
+		if cur, exists := p.streams[meta.RunID]; exists && cur == st {
+			delete(p.streams, meta.RunID)
+		}
+		p.mu.Unlock()
+		st.postMu.Unlock()
+	}
 
 	control := "end"
 	if status == model.AgentRunStatusInterrupted {
@@ -497,8 +507,6 @@ func (p *Projector) HandleRunTerminalWithHook(
 		convEvt.Add("conversation_id", meta.ThreadID)
 		p.publisher.Publish(convEvt)
 	}
-
-	return fullText, nil
 }
 
 // CancelStreamsForRuns finalizes any active in-memory streams matching the provided run IDs (e.g., on disconnect).
@@ -911,12 +919,16 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 				allowFreeForm = *q.IsOther
 			}
 			opts := make([]map[string]any, 0, len(q.Options))
+			optionLabels := make(map[string]struct{}, len(q.Options))
 			for _, o := range q.Options {
 				opt := map[string]any{"label": o.Label}
 				if o.Description != "" {
 					opt["description"] = o.Description
 				}
 				opts = append(opts, opt)
+				if o.Label != "" {
+					optionLabels[o.Label] = struct{}{}
+				}
 			}
 			args := map[string]any{
 				"question":        q.Question,
@@ -929,22 +941,46 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 				qDesc = q.Header
 			}
 
+			qStatus := requestStatusToToolCallStatus(req.Status)
 			var resultStr string
 			if req.Status == model.AgentRuntimeRequestStatusAnswered {
-				if qAns, ok := ansResp.Answers[q.ID]; ok {
+				selected := make([]string, 0)
+				custom := ""
+
+				if len(payload.Questions) == 1 && (len(ansResp.Selected) > 0 || strings.TrimSpace(ansResp.Custom) != "") {
+					for _, s := range ansResp.Selected {
+						if trimmed := strings.TrimSpace(s); trimmed != "" {
+							selected = append(selected, trimmed)
+						}
+					}
+					custom = strings.TrimSpace(ansResp.Custom)
+				} else if qAns, ok := ansResp.Answers[q.ID]; ok && len(qAns.Answers) > 0 {
+					var customParts []string
+					for _, rawVal := range qAns.Answers {
+						val := strings.TrimSpace(rawVal)
+						if val == "" {
+							continue
+						}
+						if _, isOpt := optionLabels[val]; isOpt {
+							selected = append(selected, val)
+						} else {
+							customParts = append(customParts, val)
+						}
+					}
+					custom = strings.Join(customParts, ", ")
+				}
+
+				if len(selected) > 0 || custom != "" {
+					qStatus = ToolCallStatusSuccess
 					if raw, err := json.Marshal(map[string]any{
-						"selected": qAns.Answers,
-						"custom":   "",
+						"selected": selected,
+						"custom":   custom,
 					}); err == nil {
 						resultStr = string(raw)
 					}
-				} else if len(payload.Questions) == 1 && (len(ansResp.Selected) > 0 || ansResp.Custom != "") {
-					if raw, err := json.Marshal(map[string]any{
-						"selected": ansResp.Selected,
-						"custom":   ansResp.Custom,
-					}); err == nil {
-						resultStr = string(raw)
-					}
+				} else {
+					// Request was closed without an answer for this specific question -> mark skipped (Rejected).
+					qStatus = ToolCallStatusRejected
 				}
 			}
 
@@ -954,7 +990,7 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 				Description:     qDesc,
 				Arguments:       args,
 				Result:          resultStr,
-				Status:          requestStatusToToolCallStatus(req.Status),
+				Status:          qStatus,
 				UserInteraction: "select",
 			})
 		}

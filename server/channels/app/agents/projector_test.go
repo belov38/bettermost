@@ -479,4 +479,35 @@ func TestProjectorMultiQuestionUserInputPerQuestionMapping(t *testing.T) {
 	assert.NotContains(t, answeredCalls[0].Result, "eu-west")
 	assert.Contains(t, answeredCalls[1].Result, "eu-west")
 	assert.NotContains(t, answeredCalls[1].Result, "prod")
+
+	// Verify free-form text ("frankfurt") is placed in `custom` (NOT `selected`!).
+	var q1Res struct {
+		Selected []string `json:"selected"`
+		Custom   string   `json:"custom"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(answeredCalls[1].Result), &q1Res))
+	assert.Equal(t, []string{"eu-west"}, q1Res.Selected)
+	assert.Equal(t, "frankfurt", q1Res.Custom)
+
+	// Partial answer (q_env answered with free-form ONLY, q_region skipped) ->
+	// q_env gets Success with custom text in `custom` and empty `selected`,
+	// q_region gets ToolCallStatusRejected (skipped) and empty result!
+	skipped := req.Clone()
+	skipped.Status = model.AgentRuntimeRequestStatusAnswered
+	skipped.Response, _ = buildRunnerUserInputResponseFromMap(req.Payload, req.NativeRequestId, req.Id, map[string]ToolAnswerInput{
+		"multi_q_1:q_env": {Custom: "custom-sandbox-env"},
+	})
+	skippedCalls := runtimeRequestToToolCalls(skipped)
+	require.Len(t, skippedCalls, 2)
+	assert.Equal(t, ToolCallStatusSuccess, skippedCalls[0].Status)
+	var q0Res struct {
+		Selected []string `json:"selected"`
+		Custom   string   `json:"custom"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(skippedCalls[0].Result), &q0Res))
+	assert.Empty(t, q0Res.Selected, "free-form answer must not be duplicated into selected")
+	assert.Equal(t, "custom-sandbox-env", q0Res.Custom)
+
+	assert.Equal(t, ToolCallStatusRejected, skippedCalls[1].Status, "skipped question in closed request must have ToolCallStatusRejected")
+	assert.Empty(t, skippedCalls[1].Result)
 }

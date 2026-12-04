@@ -121,6 +121,7 @@ type AgentHarnessStore interface {
 	UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error)
 	RotateEnvironmentTokenHash(rctx request.CTX, envID string, newTokenHash string, updateAt int64) error
 	UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error
+	ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error)
 	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
 	ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error)
@@ -144,9 +145,11 @@ type AgentHarnessStore interface {
 	GetRun(rctx request.CTX, id string) (*model.AgentRun, error)
 	GetRunByResponsePostID(rctx request.CTX, responsePostID string) (*model.AgentRun, error)
 	ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error)
+	ListQueuedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error)
 	UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error
 	CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error)
 	InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
+	InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 
 	// TurnItems
 	UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error)
@@ -159,6 +162,7 @@ type AgentHarnessStore interface {
 	ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error)
 	ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error
 	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
+	ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error)
 }
 
 type HealthFindingStore interface {

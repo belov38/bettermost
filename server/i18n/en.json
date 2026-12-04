@@ -410,6 +410,11 @@
     "description": "Server error returned when the native AI agent harness cannot create its trusted system bot because an untrusted user or bot already occupies HarnessSettings.SystemBotUsername."
   },
   {
+    "id": "api.agent_harness.ws_upgrade.app_error",
+    "translation": "Unable to upgrade runner WebSocket connection.",
+    "description": "API error returned when a runner WebSocket upgrade request to /api/v4/harness/runner/ws is malformed or cannot be upgraded."
+  },
+  {
     "id": "api.ai_bridge_test_helper.disabled.app_error",
     "translation": "Bridge test helper is disabled.",
     "description": "API error returned when a testing-only AI bridge endpoint is called on a server without testing mode enabled; audience is developers/QA."
