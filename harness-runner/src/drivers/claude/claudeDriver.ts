@@ -131,8 +131,9 @@ export function mapClaudePermissionMode(
       };
     case "auto-accept-edits":
       return { permissionMode: "acceptEdits" };
-    case "approval-required":
     case "auto":
+      return { permissionMode: "auto" };
+    case "approval-required":
     default:
       return { permissionMode: "default" };
   }
@@ -233,6 +234,11 @@ interface ActiveClaudeTurn {
   interruptReason?: string;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
+  assistantMessageSeq: number;
+  currentMessageId?: string;
+  readonly pendingUserMessageUuids: string[];
+  accumulatedUsage?: AgentTokenUsage;
+  lastSuccessResult?: { readonly finalText?: string };
   abortController: AbortController;
   inputQueue: AsyncPushQueue<SDKUserMessage>;
   queryHandle?: ClaudeQueryHandle;
@@ -406,9 +412,45 @@ function extractTokenUsage(rawUsage: unknown): AgentTokenUsage | undefined {
   };
 }
 
-function makeUserMessage(text: string, sessionId = ""): SDKUserMessage {
+function mergeTokenUsage(
+  prev: AgentTokenUsage | undefined,
+  next: AgentTokenUsage | undefined,
+): AgentTokenUsage | undefined {
+  if (!next) return prev;
+  if (!prev) return next;
+  const cached =
+    prev.cached_input_tokens !== undefined || next.cached_input_tokens !== undefined
+      ? (prev.cached_input_tokens ?? 0) + (next.cached_input_tokens ?? 0)
+      : undefined;
+  return {
+    input_tokens: prev.input_tokens + next.input_tokens,
+    output_tokens: prev.output_tokens + next.output_tokens,
+    ...(cached !== undefined ? { cached_input_tokens: cached } : {}),
+    total_tokens: (prev.total_tokens ?? 0) + (next.total_tokens ?? 0),
+  };
+}
+
+const SUCCESS_TERMINAL_REASONS = new Set<string>([
+  "completed",
+  "end_turn",
+  "stop_sequence",
+  "tool_use",
+]);
+
+function isAbortedTerminalReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  return /^(?:abort|interrupt)/i.test(reason);
+}
+
+function isFailureTerminalReason(reason: string | undefined): boolean {
+  if (!reason) return false;
+  return !SUCCESS_TERMINAL_REASONS.has(reason) && !isAbortedTerminalReason(reason);
+}
+
+function makeUserMessage(text: string, sessionId = "", uuid: `${string}-${string}-${string}-${string}-${string}` = crypto.randomUUID()): SDKUserMessage {
   return {
     type: "user",
+    uuid,
     message: {
       role: "user",
       content: text,
@@ -544,6 +586,8 @@ export class ClaudeDriver implements HarnessDriver {
       streamedTextInCurrentMessage: false,
       interruptRequested: false,
       recoveredFromLostSession: false,
+      assistantMessageSeq: 0,
+      pendingUserMessageUuids: [],
       abortController: new AbortController(),
       inputQueue: new AsyncPushQueue<SDKUserMessage>(),
       streamingBlocks: new Map(),
@@ -575,10 +619,12 @@ export class ClaudeDriver implements HarnessDriver {
     if (!ctx || ctx.settled || ctx.inputQueue.isClosed()) {
       throw new Error(`Claude turn for run "${params.runId}" is not active or cannot accept input`);
     }
-    const pushed = ctx.inputQueue.push(makeUserMessage(params.message, ctx.nativeThreadId ?? ""));
+    const uuid = crypto.randomUUID();
+    const pushed = ctx.inputQueue.push(makeUserMessage(params.message, ctx.nativeThreadId ?? "", uuid));
     if (!pushed) {
       throw new Error(`Claude input stream for run "${params.runId}" is closed`);
     }
+    ctx.pendingUserMessageUuids.push(uuid);
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -730,9 +776,16 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.abortController = new AbortController();
         ctx.streamingBlocks.clear();
         ctx.nativeThreadId = undefined;
+        ctx.pendingUserMessageUuids.length = 0;
+        ctx.lastSuccessResult = undefined;
+        ctx.accumulatedUsage = undefined;
       }
 
-      ctx.inputQueue.push(makeUserMessage(effectivePrompt, attemptResume ? params.nativeThreadId : ""));
+      const initialUuid = crypto.randomUUID();
+      ctx.pendingUserMessageUuids.push(initialUuid);
+      ctx.inputQueue.push(
+        makeUserMessage(effectivePrompt, attemptResume ? params.nativeThreadId : "", initialUuid),
+      );
 
       const sdkOptions: ClaudeSdkOptions = {
         cwd: params.cwd,
@@ -865,7 +918,10 @@ export class ClaudeDriver implements HarnessDriver {
         continue;
       }
 
-      // If stream ended cleanly without an explicit result message, settle appropriately
+      // If stream ended cleanly without reaching final settlement:
+      // - If interrupted -> run.interrupted
+      // - If at least one non-error result was already received (e.g. steer folded into prior result) -> run.completed
+      // - Otherwise (unexpected EOF without any result message) -> run.failed (#14)
       if (!ctx.settled) {
         if (ctx.interruptRequested || ctx.abortController.signal.aborted) {
           this.finalizeTurn(ctx, {
@@ -875,15 +931,33 @@ export class ClaudeDriver implements HarnessDriver {
             ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
             data: {
               ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
             },
           });
-        } else {
+        } else if (ctx.lastSuccessResult) {
           this.finalizeTurn(ctx, {
             kind: "run.completed",
             thread_id: ctx.threadId,
             run_id: ctx.runId,
             ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
-            data: {},
+            data: {
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+              ...(ctx.lastSuccessResult.finalText !== undefined
+                ? { final_text: ctx.lastSuccessResult.finalText }
+                : {}),
+            },
+          });
+        } else {
+          this.finalizeTurn(ctx, {
+            kind: "run.failed",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+            data: {
+              error_code: "claude_unexpected_eof",
+              error_message: "Claude stream ended unexpectedly before producing a final result",
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+            },
           });
         }
       }
@@ -940,6 +1014,7 @@ export class ClaudeDriver implements HarnessDriver {
 
     if (msgType === "result") {
       const subtype = asString(rawMessage.subtype);
+      const terminalReason = asString(rawMessage.terminal_reason);
       const isError = rawMessage.is_error === true || subtype !== "success";
       const errors = Array.isArray(rawMessage.errors)
         ? rawMessage.errors.filter((e): e is string => typeof e === "string")
@@ -965,44 +1040,84 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       const usage = extractTokenUsage(rawMessage.usage);
-      ctx.inputQueue.close();
+      ctx.accumulatedUsage = mergeTokenUsage(ctx.accumulatedUsage, usage);
+      const totalUsage = ctx.accumulatedUsage;
 
-      if (ctx.interruptRequested) {
+      if (ctx.interruptRequested || isAbortedTerminalReason(terminalReason)) {
+        ctx.inputQueue.close();
         this.finalizeTurn(ctx, {
           kind: "run.interrupted",
           thread_id: ctx.threadId,
           run_id: ctx.runId,
           ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
           data: {
-            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-            ...(usage ? { usage } : {}),
+            ...(ctx.interruptReason || terminalReason
+              ? { reason: ctx.interruptReason ?? terminalReason }
+              : {}),
+            ...(totalUsage ? { usage: totalUsage } : {}),
           },
         });
         return "continue";
       }
 
-      if (isError) {
+      if (isError || isFailureTerminalReason(terminalReason)) {
+        ctx.inputQueue.close();
         this.finalizeTurn(ctx, {
           kind: "run.failed",
           thread_id: ctx.threadId,
           run_id: ctx.runId,
           ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
           data: {
-            error_code: subtype && subtype !== "success" ? subtype : "claude_turn_failed",
-            error_message: redactSecrets(errorMessage),
-            ...(usage ? { usage } : {}),
+            error_code:
+              terminalReason && isFailureTerminalReason(terminalReason)
+                ? terminalReason
+                : subtype && subtype !== "success"
+                  ? subtype
+                  : "claude_turn_failed",
+            error_message: redactSecrets(
+              isError ? errorMessage : `Claude turn stopped with terminal_reason=${terminalReason}`,
+            ),
+            ...(totalUsage ? { usage: totalUsage } : {}),
           },
         });
         return "continue";
       }
 
+      // Consume user message UUIDs answered by this result (#2)
+      const consumedUuids = Array.isArray(rawMessage.user_message_uuids)
+        ? rawMessage.user_message_uuids.filter((u): u is string => typeof u === "string")
+        : [];
+      const singleUuid = asString(rawMessage.user_message_uuid);
+      if (consumedUuids.length > 0) {
+        for (const consumed of consumedUuids) {
+          const idx = ctx.pendingUserMessageUuids.indexOf(consumed);
+          if (idx !== -1) ctx.pendingUserMessageUuids.splice(idx, 1);
+        }
+      } else if (singleUuid) {
+        const idx = ctx.pendingUserMessageUuids.indexOf(singleUuid);
+        if (idx !== -1) ctx.pendingUserMessageUuids.splice(idx, 1);
+      } else if (ctx.pendingUserMessageUuids.length > 0) {
+        ctx.pendingUserMessageUuids.shift();
+      }
+
+      const queuedTurnCount =
+        typeof rawMessage.queued_turn_count === "number" ? rawMessage.queued_turn_count : 0;
+
+      ctx.lastSuccessResult = { ...(resultText !== undefined ? { finalText: resultText } : {}) };
+
+      // Keep the input queue open until all accepted steer turns have produced their result (#2)
+      if (ctx.pendingUserMessageUuids.length > 0 || queuedTurnCount > 0) {
+        return "continue";
+      }
+
+      ctx.inputQueue.close();
       this.finalizeTurn(ctx, {
         kind: "run.completed",
         thread_id: ctx.threadId,
         run_id: ctx.runId,
         ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
         data: {
-          ...(usage ? { usage } : {}),
+          ...(totalUsage ? { usage: totalUsage } : {}),
           ...(resultText !== undefined ? { final_text: resultText } : {}),
         },
       });
@@ -1022,6 +1137,9 @@ export class ClaudeDriver implements HarnessDriver {
     switch (eventType) {
       case "message_start": {
         ctx.streamedTextInCurrentMessage = false;
+        ctx.assistantMessageSeq += 1;
+        const msgObj = isRecord(rawEvent.message) ? rawEvent.message : undefined;
+        ctx.currentMessageId = asString(msgObj?.id);
         return;
       }
 
@@ -1155,13 +1273,14 @@ export class ClaudeDriver implements HarnessDriver {
               ...(blockState.signature ? { signature: blockState.signature } : {}),
             },
           });
+          const msgKey = ctx.currentMessageId || `m${ctx.assistantMessageSeq}`;
           this.emit({
             kind: "item.upsert",
             thread_id: ctx.threadId,
             run_id: ctx.runId,
             ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
             data: {
-              native_item_id: `thinking_${ctx.runId}_${index}`,
+              native_item_id: `thinking_${ctx.runId}_${msgKey}_${index}`,
               kind: "reasoning" satisfies AgentTurnItemKind,
               status: "completed" satisfies AgentTurnItemStatus,
               title: "Reasoning",
@@ -1410,11 +1529,19 @@ export class ClaudeDriver implements HarnessDriver {
               const decision = asString(resp.response.decision);
               const allowAlways =
                 decision === "acceptForSession" || decision === "acceptAlways";
+              // Never widen permissions beyond the active session or when suppressAlwaysAllowRule is set (#8)
+              const sessionScopedPermissions =
+                allowAlways && !options.suppressAlwaysAllowRule && options.suggestions
+                  ? options.suggestions.map((suggestion) => ({
+                      ...suggestion,
+                      destination: "session" as const,
+                    }))
+                  : undefined;
               finish({
                 behavior: "allow",
                 updatedInput: input,
-                ...(allowAlways && options.suggestions
-                  ? { updatedPermissions: options.suggestions }
+                ...(sessionScopedPermissions && sessionScopedPermissions.length > 0
+                  ? { updatedPermissions: sessionScopedPermissions }
                   : {}),
                 ...(options.toolUseID ? { toolUseID: options.toolUseID } : {}),
               });
@@ -1520,6 +1647,7 @@ export class ClaudeDriver implements HarnessDriver {
     if (
       asString(childEnv.ANTHROPIC_API_KEY) ||
       asString(childEnv.ANTHROPIC_AUTH_TOKEN) ||
+      asString(childEnv.CLAUDE_CODE_OAUTH_TOKEN) ||
       childEnv.CLAUDE_CODE_USE_BEDROCK === "1" ||
       childEnv.CLAUDE_CODE_USE_VERTEX === "1" ||
       childEnv.CLAUDE_CODE_USE_FOUNDRY === "1"

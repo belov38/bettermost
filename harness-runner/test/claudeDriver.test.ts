@@ -75,7 +75,7 @@ describe("mapClaudePermissionMode", () => {
       permissionMode: "default",
     });
     expect(mapClaudePermissionMode("default", "auto")).toEqual({
-      permissionMode: "default",
+      permissionMode: "auto",
     });
   });
 });
@@ -152,6 +152,21 @@ describe("ClaudeDriver", () => {
     });
     const authOauth = await oauthDriver.probe();
     expect(authOauth.authStatus).toBe("authenticated");
+
+    // CLAUDE_CODE_OAUTH_TOKEN env var also marks authenticated (#19)
+    const oauthEnvDriver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: path.join(tmpDir, "claude-oauth-env"),
+      workspaceRoot: tmpDir,
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        HOME: "/home/tester",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth-tok-123",
+      },
+      probeCliVersionFn: async () => "2.1.10",
+    });
+    const authOauthEnv = await oauthEnvDriver.probe();
+    expect(authOauthEnv.authStatus).toBe("authenticated");
   });
 
   it("streams text.delta, reasoning.delta/done, redacted tool_call item.upsert, usage, and preserves HOME with CLAUDE_CONFIG_DIR", async () => {
@@ -838,5 +853,320 @@ describe("ClaudeDriver", () => {
       events,
       (e) => e.run_id === "run_unload" && e.kind === "run.interrupted",
     );
+  });
+
+  it("waits for all accepted steerTurn results before emitting run.completed (#2)", async () => {
+    const receivedPrompts: string[] = [];
+    let releaseFirstResult!: () => void;
+    const firstResultGate = new Promise<void>((r) => {
+      releaseFirstResult = r;
+    });
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_steer2" };
+        if (typeof params.prompt !== "string") {
+          const iter = params.prompt[Symbol.asyncIterator]();
+          const first = await iter.next();
+          if (!first.done) {
+            receivedPrompts.push(String(first.value.message.content));
+            yield {
+              type: "stream_event",
+              session_id: "claude_sess_steer2",
+              event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Turn1 " } },
+            };
+            await firstResultGate;
+            // First result arrives BEFORE the steer turn runs (real Claude CLI 0.3.336 behavior)
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              session_id: "claude_sess_steer2",
+              user_message_uuid: first.value.uuid,
+              queued_turn_count: 1,
+              result: "Turn1 ",
+            };
+          }
+          const second = await iter.next();
+          if (!second.done) {
+            receivedPrompts.push(String(second.value.message.content));
+            yield {
+              type: "stream_event",
+              session_id: "claude_sess_steer2",
+              event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Turn2Steered" } },
+            };
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              session_id: "claude_sess_steer2",
+              user_message_uuid: second.value.uuid,
+              queued_turn_count: 0,
+              result: "Turn2Steered",
+            };
+          }
+        }
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_steer_wait",
+      threadId: "th_steer_wait",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "First prompt",
+    });
+
+    await waitForEvent(events, (e) => e.kind === "text.delta" && e.data.delta === "Turn1 ");
+    await driver.steerTurn({
+      runId: "run_steer_wait",
+      threadId: "th_steer_wait",
+      message: "Steer follow-up",
+    });
+    releaseFirstResult();
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(receivedPrompts).toEqual(["First prompt", "Steer follow-up"]);
+    const allText = events
+      .filter((e) => e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(allText).toBe("Turn1 Turn2Steered");
+    expect(events.filter((e) => e.kind === "run.completed")).toHaveLength(1);
+  });
+
+  it("forces destination:'session' on acceptForSession suggestions and honors suppressAlwaysAllowRule (#8)", async () => {
+    const capturedResults: Array<{ toolName: string; result: Record<string, unknown> }> = [];
+    const mockQuery: ClaudeQueryFn = (params) => {
+      const canUseTool = params.options!.canUseTool!;
+      const controller = params.options!.abortController!;
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_perm" };
+        const res1 = await canUseTool(
+          "Bash",
+          { command: "ls" },
+          {
+            signal: controller.signal,
+            toolUseID: "toolu_scope_1",
+            requestId: "req_scope_1",
+            suggestions: [
+              {
+                type: "addRules",
+                rules: [{ toolName: "Bash", ruleContent: "ls" }],
+                behavior: "allow",
+                destination: "userSettings",
+              },
+              {
+                type: "addRules",
+                rules: [{ toolName: "Read" }],
+                behavior: "allow",
+                destination: "projectSettings",
+              },
+            ],
+          },
+        );
+        capturedResults.push({ toolName: "Bash1", result: res1 as Record<string, unknown> });
+
+        const res2 = await canUseTool(
+          "Bash",
+          { command: "rm -rf /tmp/foo" },
+          {
+            signal: controller.signal,
+            toolUseID: "toolu_suppressed_2",
+            requestId: "req_suppressed_2",
+            suppressAlwaysAllowRule: true,
+            suggestions: [
+              {
+                type: "addRules",
+                rules: [{ toolName: "Bash" }],
+                behavior: "allow",
+                destination: "projectSettings",
+              },
+            ],
+          },
+        );
+        capturedResults.push({ toolName: "Bash2", result: res2 as Record<string, unknown> });
+
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_perm",
+          result: "ok",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_scope",
+      threadId: "th_scope",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Check permissions",
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_scope_1",
+    );
+    await driver.respondRequest({
+      requestId: "r_s1",
+      runId: "run_scope",
+      threadId: "th_scope",
+      nativeRequestId: "toolu_scope_1",
+      status: "approved",
+      response: { decision: "acceptForSession" },
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_suppressed_2",
+    );
+    await driver.respondRequest({
+      requestId: "r_s2",
+      runId: "run_scope",
+      threadId: "th_scope",
+      nativeRequestId: "toolu_suppressed_2",
+      status: "approved",
+      response: { decision: "acceptForSession" },
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    const updatedPerms1 = capturedResults[0]!.result.updatedPermissions as Array<{
+      destination: string;
+    }>;
+    expect(updatedPerms1).toHaveLength(2);
+    expect(updatedPerms1.every((p) => p.destination === "session")).toBe(true);
+
+    // When suppressAlwaysAllowRule is true, updatedPermissions MUST be omitted!
+    expect(capturedResults[1]!.result.updatedPermissions).toBeUndefined();
+  });
+
+  it("handles terminal_reason (aborted_streaming), unexpected EOF without result, and distinct reasoning item IDs across messages (#14, #15)", async () => {
+    let call = 0;
+    const mockQuery: ClaudeQueryFn = () => {
+      call += 1;
+      if (call === 1) {
+        // 1. Two assistant messages with thinking at index 0 -> distinct native_item_id; ends with terminal_reason: aborted_streaming
+        async function* s1() {
+          yield { type: "system", subtype: "init", session_id: "claude_tr_1" };
+          yield {
+            type: "stream_event",
+            session_id: "claude_tr_1",
+            event: { type: "message_start", message: { id: "msg_a1" } },
+          };
+          yield {
+            type: "stream_event",
+            session_id: "claude_tr_1",
+            event: { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+          };
+          yield {
+            type: "stream_event",
+            session_id: "claude_tr_1",
+            event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Thought 1" } },
+          };
+          yield { type: "stream_event", session_id: "claude_tr_1", event: { type: "content_block_stop", index: 0 } };
+
+          yield {
+            type: "stream_event",
+            session_id: "claude_tr_1",
+            event: { type: "message_start", message: { id: "msg_a2" } },
+          };
+          yield {
+            type: "stream_event",
+            session_id: "claude_tr_1",
+            event: { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } },
+          };
+          yield {
+            type: "stream_event",
+            session_id: "claude_tr_1",
+            event: { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Thought 2" } },
+          };
+          yield { type: "stream_event", session_id: "claude_tr_1", event: { type: "content_block_stop", index: 0 } };
+
+          yield {
+            type: "result",
+            subtype: "success",
+            is_error: false,
+            terminal_reason: "aborted_streaming",
+            session_id: "claude_tr_1",
+            result: "",
+          };
+        }
+        return makeMockQueryHandle(s1());
+      }
+
+      // 2. Unexpected EOF without result message -> MUST emit run.failed, NOT run.completed!
+      async function* s2() {
+        yield { type: "system", subtype: "init", session_id: "claude_eof_1" };
+        yield {
+          type: "stream_event",
+          session_id: "claude_eof_1",
+          event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Partial..." } },
+        };
+      }
+      return makeMockQueryHandle(s2());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_tr",
+      threadId: "th_tr",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Think twice then abort",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_tr" && e.kind === "run.interrupted");
+    expect(events.some((e) => e.run_id === "run_tr" && e.kind === "run.completed")).toBe(false);
+
+    const reasoningItems = events.filter(
+      (e) => e.run_id === "run_tr" && e.kind === "item.upsert" && e.data.kind === "reasoning",
+    );
+    expect(reasoningItems).toHaveLength(2);
+    expect(reasoningItems[0]!.data.native_item_id).not.toBe(reasoningItems[1]!.data.native_item_id);
+
+    await driver.startTurn({
+      runId: "run_eof",
+      threadId: "th_eof",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Drop mid-stream",
+    });
+    const eofFailed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_eof" && e.kind === "run.failed",
+    );
+    expect(eofFailed.data.error_code).toBe("claude_unexpected_eof");
+    expect(events.some((e) => e.run_id === "run_eof" && e.kind === "run.completed")).toBe(false);
   });
 });

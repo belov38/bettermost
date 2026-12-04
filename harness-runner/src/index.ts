@@ -82,6 +82,7 @@ export async function startRunner(
 
   const opencodeDriver = new OpenCodeDriver({
     binaryPath: config.opencodeBin,
+    opencodeHome: config.opencodeHome,
     ...(config.opencodeServerUrl ? { serverUrl: config.opencodeServerUrl } : {}),
     startTimeoutMs: config.opencodeStartTimeoutMs,
     workspaceRoot: config.workspaceRoot,

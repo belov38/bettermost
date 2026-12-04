@@ -28,6 +28,7 @@ describe("loadConfig", () => {
     expect(config.claudeBin).toBe("claude");
     expect(config.claudeConfigDir).toBe(path.join(os.homedir(), ".bettermost-runner", "claude"));
     expect(config.opencodeBin).toBe("opencode");
+    expect(config.opencodeHome).toBe(path.join(os.homedir(), ".bettermost-runner", "opencode"));
     expect(config.opencodeServerUrl).toBeUndefined();
     expect(config.opencodeStartTimeoutMs).toBe(15_000);
   });
@@ -188,6 +189,7 @@ describe("loadConfig", () => {
       CLAUDE_BIN: "/opt/bin/claude",
       CLAUDE_CONFIG_DIR: "~/custom-claude",
       OPENCODE_BIN: "/opt/bin/opencode",
+      OPENCODE_HOME: "~/custom-opencode",
       OPENCODE_SERVER_URL: "http://127.0.0.1:4096",
       OPENCODE_START_TIMEOUT_MS: "20000",
     });
@@ -195,6 +197,7 @@ describe("loadConfig", () => {
     expect(config.claudeBin).toBe("/opt/bin/claude");
     expect(config.claudeConfigDir).toBe(path.join(os.homedir(), "custom-claude"));
     expect(config.opencodeBin).toBe("/opt/bin/opencode");
+    expect(config.opencodeHome).toBe(path.join(os.homedir(), "custom-opencode"));
     expect(config.opencodeServerUrl).toBe("http://127.0.0.1:4096");
     expect(config.opencodeStartTimeoutMs).toBe(20_000);
 

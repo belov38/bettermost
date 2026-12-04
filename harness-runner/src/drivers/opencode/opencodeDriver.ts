@@ -18,7 +18,6 @@ import { redactObject, redactSecrets } from "../../core/redact.js";
 import type {
   AgentProviderAuthStatus,
   AgentProviderModel,
-  AgentRuntimeMode,
   AgentTokenUsage,
   AgentTurnItemKind,
   AgentTurnItemStatus,
@@ -27,6 +26,7 @@ import type {
 } from "../../protocol/types.js";
 import {
   OpenCodeClient,
+  OpenCodeHttpError,
   OpenCodeSessionNotFoundError,
   type OpenCodePromptBody,
   type OpenCodeSseEvent,
@@ -38,6 +38,8 @@ import { OpenCodeServerOwner } from "./serverOwner.js";
 const execFileAsync = promisify(execFile);
 
 const CLI_VERSION_TIMEOUT_MS = 5_000;
+const SHUTDOWN_CLEANUP_TIMEOUT_MS = 2_000;
+const GLOBAL_SSE_KEY = "__global__";
 
 export const OPENCODE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -74,7 +76,11 @@ interface NormalizedOpenCodeQuestion {
   readonly id: string;
   readonly header: string;
   readonly question: string;
-  readonly options: ReadonlyArray<{ readonly label: string; readonly description: string }>;
+  readonly options: ReadonlyArray<{
+    readonly label: string;
+    readonly description: string;
+    readonly value?: string;
+  }>;
   readonly multiSelect: boolean;
   readonly multi_select: boolean;
 }
@@ -87,7 +93,9 @@ interface PendingOpenCodeRequest {
   readonly sessionId: string;
   readonly cwd: string;
   readonly kind: "approval" | "user_input";
+  readonly source: "v1_question" | "v2_form" | "permission";
   readonly questions?: ReadonlyArray<NormalizedOpenCodeQuestion>;
+  inFlight: boolean;
 }
 
 interface ActiveOpenCodeTurn {
@@ -97,19 +105,27 @@ interface ActiveOpenCodeTurn {
   nativeThreadId?: string;
   settled: boolean;
   startedEmitted: boolean;
+  promptAccepted: boolean;
+  turnActivityObserved: boolean;
+  promptAbortController?: AbortController;
   interruptRequested: boolean;
   interruptReason?: string;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
-  latestUsage?: AgentTokenUsage;
+  stepUsageCounter: number;
+  readonly usageByKey: Map<string, AgentTokenUsage>;
   readonly messageRoles: Map<string, string>;
   readonly partTypes: Map<string, string>;
   readonly emittedPartText: Map<string, string>;
   readonly completedReasoningParts: Set<string>;
+  readonly v2ToolNames: Map<string, string>;
+  readonly v2ToolInputs: Map<string, unknown>;
 }
 
 interface SseChannelState {
-  readonly cwd: string;
+  readonly key: string;
+  readonly cwd?: string;
+  isGlobal: boolean;
   readonly abortController: AbortController;
   readonly subscription: OpenCodeSseSubscription;
 }
@@ -137,28 +153,6 @@ function parseModelSlug(
     providerID: trimmed.slice(0, idx),
     modelID: trimmed.slice(idx + 1),
   };
-}
-
-function buildPermissionRules(runtimeMode: AgentRuntimeMode): Array<Record<string, unknown>> {
-  if (runtimeMode === "full-access") {
-    return [
-      { permission: "*", pattern: "*", action: "allow" },
-      { permission: "external_directory", pattern: "*", action: "allow" },
-    ];
-  }
-  const editAction = runtimeMode === "auto-accept-edits" ? "allow" : "ask";
-  return [
-    { permission: "*", pattern: "*", action: "ask" },
-    { permission: "read", pattern: "*", action: "allow" },
-    { permission: "read", pattern: "*.env", action: "ask" },
-    { permission: "read", pattern: "*.env.*", action: "ask" },
-    { permission: "glob", pattern: "*", action: "allow" },
-    { permission: "grep", pattern: "*", action: "allow" },
-    { permission: "lsp", pattern: "*", action: "allow" },
-    { permission: "bash", pattern: "*", action: "ask" },
-    { permission: "edit", pattern: "*", action: editAction },
-    { permission: "question", pattern: "*", action: "allow" },
-  ];
 }
 
 function formatHandoffPromptPrefix(handoff: ContextHandoff, prompt: string): string {
@@ -261,6 +255,45 @@ function normalizeOpenCodeQuestions(rawQuestions: unknown): NormalizedOpenCodeQu
   return out;
 }
 
+function normalizeV2FormFields(rawFields: unknown): NormalizedOpenCodeQuestion[] {
+  if (!Array.isArray(rawFields)) {
+    return [];
+  }
+  const out: NormalizedOpenCodeQuestion[] = [];
+  for (let i = 0; i < rawFields.length; i++) {
+    const field = rawFields[i];
+    if (!isRecord(field)) continue;
+    const key = asString(field.key) ?? `field_${i}`;
+    const header = asString(field.title)?.trim() ?? `Question ${i + 1}`;
+    const question = asString(field.description)?.trim() ?? header;
+    const multiSelect = field.type === "multiselect";
+
+    const rawOptions = Array.isArray(field.options) ? field.options : [];
+    const options: Array<{ label: string; description: string; value?: string }> = [];
+    for (const opt of rawOptions) {
+      if (!isRecord(opt)) continue;
+      const label = asString(opt.label)?.trim() ?? asString(opt.value)?.trim();
+      if (!label) continue;
+      const val = asString(opt.value);
+      options.push({
+        label,
+        description: typeof opt.description === "string" ? opt.description.trim() : "",
+        ...(val ? { value: val } : {}),
+      });
+    }
+
+    out.push({
+      id: key,
+      header,
+      question,
+      options,
+      multiSelect,
+      multi_select: multiSelect,
+    });
+  }
+  return out;
+}
+
 function normalizeAnswerList(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.map((v) => String(v)).filter((s) => s.length > 0);
@@ -300,9 +333,28 @@ function mapQuestionAnswersToMatrix(
   });
 }
 
-function extractMessageUsage(info: Record<string, unknown>): AgentTokenUsage | undefined {
-  const tokens = isRecord(info.tokens) ? info.tokens : undefined;
-  if (!tokens) return undefined;
+function mapFormAnswersToRecord(
+  response: Record<string, unknown>,
+  questions: ReadonlyArray<NormalizedOpenCodeQuestion>,
+): Record<string, string | ReadonlyArray<string>> {
+  const rawAnswers = isRecord(response.answers) ? response.answers : response;
+  const out: Record<string, string | ReadonlyArray<string>> = {};
+  for (const q of questions) {
+    const val = rawAnswers[q.id] ?? rawAnswers[q.header] ?? rawAnswers[q.question];
+    const list = normalizeAnswerList(val);
+    if (list.length === 0) continue;
+    // Map option labels back to option values if configured
+    const mapped = list.map((item) => {
+      const opt = q.options.find((o) => o.label === item || o.value === item);
+      return opt?.value ?? item;
+    });
+    out[q.id] = q.multiSelect ? mapped : mapped.join(", ");
+  }
+  return out;
+}
+
+function extractTokensObject(tokens: unknown): AgentTokenUsage | undefined {
+  if (!isRecord(tokens)) return undefined;
 
   const input = typeof tokens.input === "number" ? tokens.input : 0;
   const output = typeof tokens.output === "number" ? tokens.output : 0;
@@ -325,6 +377,37 @@ function extractMessageUsage(info: Record<string, unknown>): AgentTokenUsage | u
   };
 }
 
+function sumTurnUsage(usageByKey: ReadonlyMap<string, AgentTokenUsage>): AgentTokenUsage | undefined {
+  if (usageByKey.size === 0) {
+    return undefined;
+  }
+  let input = 0;
+  let output = 0;
+  let cached: number | undefined;
+  let reasoning: number | undefined;
+  let total = 0;
+
+  for (const entry of usageByKey.values()) {
+    input += entry.input_tokens;
+    output += entry.output_tokens;
+    if (entry.cached_input_tokens !== undefined) {
+      cached = (cached ?? 0) + entry.cached_input_tokens;
+    }
+    if (entry.reasoning_tokens !== undefined) {
+      reasoning = (reasoning ?? 0) + entry.reasoning_tokens;
+    }
+    total += entry.total_tokens ?? entry.input_tokens + entry.output_tokens;
+  }
+
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    ...(cached !== undefined ? { cached_input_tokens: cached } : {}),
+    ...(reasoning !== undefined ? { reasoning_tokens: reasoning } : {}),
+    total_tokens: total,
+  };
+}
+
 function computeSuffixDelta(previous: string, nextSnapshot: string): string {
   if (!nextSnapshot) {
     return "";
@@ -338,13 +421,27 @@ function computeSuffixDelta(previous: string, nextSnapshot: string): string {
   if (previous.startsWith(nextSnapshot)) {
     return "";
   }
-  // If snapshot diverged unexpectedly, find common prefix length
   let prefix = 0;
   const maxLen = Math.min(previous.length, nextSnapshot.length);
   while (prefix < maxLen && previous[prefix] === nextSnapshot[prefix]) {
     prefix++;
   }
   return nextSnapshot.slice(prefix);
+}
+
+function extractV2ContentText(content: unknown): unknown {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (Array.isArray(content)) {
+    const texts = content
+      .filter((item): item is Record<string, unknown> => isRecord(item) && typeof item.text === "string")
+      .map((item) => String(item.text));
+    if (texts.length > 0) {
+      return texts.join("\n");
+    }
+  }
+  return content;
 }
 
 export class OpenCodeDriver implements HarnessDriver {
@@ -362,10 +459,11 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly serverOwner: OpenCodeServerOwner;
 
   private listener: DriverEventListener | undefined;
+  private useGlobalSse = false;
   private readonly activeTurnsByRunId = new Map<string, ActiveOpenCodeTurn>();
   private readonly activeTurnsBySessionId = new Map<string, ActiveOpenCodeTurn>();
   private readonly pendingRequests = new Map<string, PendingOpenCodeRequest>();
-  private readonly sseChannelsByCwd = new Map<string, SseChannelState>();
+  private readonly sseChannelsByKey = new Map<string, SseChannelState>();
 
   constructor(options: OpenCodeDriverOptions) {
     this.binaryPath = options.binaryPath?.trim() || "opencode";
@@ -458,9 +556,7 @@ export class OpenCodeDriver implements HarnessDriver {
     if (runningConn) {
       try {
         models = await runningConn.client.listModels(this.workspaceRoot);
-        if (models.length > 0) {
-          authStatus = "authenticated";
-        }
+        authStatus = models.length > 0 ? "authenticated" : "unknown";
       } catch {
         // Non-fatal: keep version and status ready
       }
@@ -483,25 +579,34 @@ export class OpenCodeDriver implements HarnessDriver {
   async startTurn(
     params: StartTurnParams,
   ): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }> {
-    // Register turn synchronously BEFORE any await so concurrent interruptTurn is captured
+    // Register turn synchronously BEFORE any await so concurrent interruptTurn / shutdown is captured
     const ctx: ActiveOpenCodeTurn = {
       runId: params.runId,
       threadId: params.threadId,
       cwd: params.cwd,
       settled: false,
       startedEmitted: false,
+      promptAccepted: false,
+      turnActivityObserved: false,
       interruptRequested: false,
       recoveredFromLostSession: false,
+      stepUsageCounter: 0,
+      usageByKey: new Map(),
       messageRoles: new Map(),
       partTypes: new Map(),
       emittedPartText: new Map(),
       completedReasoningParts: new Set(),
+      v2ToolNames: new Map(),
+      v2ToolInputs: new Map(),
     };
     this.activeTurnsByRunId.set(params.runId, ctx);
 
     try {
       const conn = await this.serverOwner.ensureRunning();
       const client = conn.client;
+      const isV2 = conn.apiVersion === "v2";
+      const parsedModel = parseModelSlug(params.model);
+      const targetAgent = params.interactionMode === "plan" ? "plan" : "build";
 
       if (ctx.interruptRequested) {
         this.finalizeTurn(ctx, {
@@ -521,6 +626,7 @@ export class OpenCodeDriver implements HarnessDriver {
           const existing = await client.getSession(params.nativeThreadId, params.cwd);
           sessionId = existing.id;
         } catch (err) {
+          // Only recreate on confirmed 404 session-not-found; NEVER wipe context on 5xx/network even with handoff (#11)
           if (err instanceof OpenCodeSessionNotFoundError) {
             ctx.recoveredFromLostSession = true;
             ctx.previousNativeThreadId = params.nativeThreadId;
@@ -528,7 +634,7 @@ export class OpenCodeDriver implements HarnessDriver {
               threadId: params.threadId,
               nativeThreadId: params.nativeThreadId,
             });
-          } else if (!params.handoff) {
+          } else {
             throw err;
           }
         }
@@ -547,16 +653,33 @@ export class OpenCodeDriver implements HarnessDriver {
 
       if (!sessionId) {
         const created = await client.createSession(params.cwd, {
-          permission: buildPermissionRules(params.runtimeMode),
+          runtimeMode: params.runtimeMode,
+          interactionMode: params.interactionMode,
+          ...(isV2 ? { agent: targetAgent } : {}),
+          ...(isV2 && parsedModel ? { model: parsedModel } : {}),
         });
         sessionId = created.id;
         createdFreshSession = true;
+      } else {
+        // CRITICAL (#1): Always update permissions on resumed session (fail-closed if server rejects!)
+        await client.updateSessionPermissions(
+          sessionId,
+          params.cwd,
+          params.runtimeMode,
+          params.interactionMode,
+        );
+        if (isV2) {
+          await client.switchAgent(sessionId, targetAgent);
+          if (parsedModel) {
+            await client.switchModel(sessionId, parsedModel);
+          }
+        }
       }
 
       ctx.nativeThreadId = sessionId;
       this.activeTurnsBySessionId.set(sessionId, ctx);
 
-      // Subscribe to SSE BEFORE calling promptAsync so fast events are never missed!
+      // Subscribe to SSE BEFORE sending prompt so fast events are never missed!
       await this.ensureSseChannel(client, params.cwd);
 
       if (ctx.interruptRequested) {
@@ -577,16 +700,41 @@ export class OpenCodeDriver implements HarnessDriver {
           ? formatHandoffPromptPrefix(params.handoff, params.prompt)
           : params.prompt;
 
-      const parsedModel = parseModelSlug(params.model);
       const body: OpenCodePromptBody = {
         parts: [{ type: "text", text: effectivePrompt }],
         ...(parsedModel ? { model: parsedModel } : {}),
         ...(params.interactionMode === "plan" ? { agent: "plan" } : {}),
       };
 
-      await client.promptAsync(sessionId, params.cwd, body);
+      const promptAbortController = new AbortController();
+      ctx.promptAbortController = promptAbortController;
 
-      // Dispatch deferred interrupt if interruptTurn arrived while promptAsync was in flight
+      try {
+        await client.promptAsync(sessionId, params.cwd, body, {
+          signal: promptAbortController.signal,
+        });
+        ctx.promptAccepted = true;
+      } catch (err) {
+        if (ctx.interruptRequested || promptAbortController.signal.aborted) {
+          // Best-effort abort on server in case the POST was already processed before client aborted
+          await client.abortSession(sessionId, params.cwd).catch(() => {});
+          this.finalizeTurn(ctx, {
+            kind: "run.interrupted",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: sessionId,
+            data: { ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}) },
+          });
+          return { nativeThreadId: sessionId };
+        }
+        throw err;
+      } finally {
+        if (ctx.promptAbortController === promptAbortController) {
+          ctx.promptAbortController = undefined;
+        }
+      }
+
+      // Dispatch deferred interrupt if interruptTurn arrived while promptAsync was in flight (#4)
       if (ctx.interruptRequested && !ctx.settled) {
         try {
           await client.abortSession(sessionId, params.cwd);
@@ -617,9 +765,12 @@ export class OpenCodeDriver implements HarnessDriver {
     if (!ctx || ctx.settled || !ctx.nativeThreadId || !conn) {
       throw new Error(`OpenCode turn for run "${params.runId}" is not active`);
     }
-    await conn.client.promptAsync(ctx.nativeThreadId, ctx.cwd, {
-      parts: [{ type: "text", text: params.message }],
-    });
+    await conn.client.promptAsync(
+      ctx.nativeThreadId,
+      ctx.cwd,
+      { parts: [{ type: "text", text: params.message }] },
+      { delivery: "steer" },
+    );
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
@@ -629,6 +780,11 @@ export class OpenCodeDriver implements HarnessDriver {
     }
     ctx.interruptRequested = true;
     ctx.interruptReason = params.reason ?? "user_interrupted";
+
+    // Abort in-flight prompt POST if still submitting (#4)
+    if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
+      ctx.promptAbortController.abort(new Error(ctx.interruptReason));
+    }
 
     const conn = this.serverOwner.getRunningConnection();
     await this.expirePendingRequestsForRun(ctx.runId, ctx.interruptReason, conn?.client);
@@ -660,6 +816,11 @@ export class OpenCodeDriver implements HarnessDriver {
         `Thread mismatch for OpenCode request "${params.nativeRequestId}": expected "${pending.threadId}", got "${params.threadId}"`,
       );
     }
+    if (pending.inFlight) {
+      throw new Error(
+        `OpenCode request "${params.nativeRequestId}" for run "${params.runId}" is already in flight`,
+      );
+    }
     if (
       pending.kind === "approval" &&
       params.status !== "approved" &&
@@ -684,28 +845,46 @@ export class OpenCodeDriver implements HarnessDriver {
       throw new Error("OpenCode server is not running");
     }
 
-    this.pendingRequests.delete(key);
+    // Keep pending entry in map with inFlight=true until HTTP succeeds or fails terminally (404/410) (#6)
+    pending.inFlight = true;
+    try {
+      if (pending.kind === "approval") {
+        const reply = mapApprovalReply(params);
+        const message = asString(params.response.reason) ?? asString(params.response.message);
+        await conn.client.replyPermission(
+          pending.sessionId,
+          pending.nativeRequestId,
+          pending.cwd,
+          reply,
+          message,
+        );
+      } else if (pending.source === "v2_form") {
+        if (params.status === "rejected") {
+          await conn.client.cancelForm(pending.sessionId, pending.nativeRequestId);
+        } else {
+          const answer = mapFormAnswersToRecord(params.response, pending.questions ?? []);
+          await conn.client.replyForm(pending.sessionId, pending.nativeRequestId, answer);
+        }
+      } else {
+        if (params.status === "rejected") {
+          await conn.client.rejectQuestion(pending.nativeRequestId, pending.cwd);
+        } else {
+          const answers = mapQuestionAnswersToMatrix(params.response, pending.questions ?? []);
+          await conn.client.replyQuestion(pending.nativeRequestId, pending.cwd, answers);
+        }
+      }
 
-    if (pending.kind === "approval") {
-      const reply = mapApprovalReply(params);
-      const message = asString(params.response.reason) ?? asString(params.response.message);
-      await conn.client.replyPermission(
-        pending.sessionId,
-        pending.nativeRequestId,
-        pending.cwd,
-        reply,
-        message,
-      );
-      return;
+      this.pendingRequests.delete(key);
+    } catch (err) {
+      const isTerminalHttp =
+        err instanceof OpenCodeHttpError && (err.status === 404 || err.status === 410);
+      if (isTerminalHttp) {
+        this.pendingRequests.delete(key);
+      } else {
+        pending.inFlight = false;
+      }
+      throw err;
     }
-
-    if (params.status === "rejected") {
-      await conn.client.rejectQuestion(pending.nativeRequestId, pending.cwd);
-      return;
-    }
-
-    const answers = mapQuestionAnswersToMatrix(params.response, pending.questions ?? []);
-    await conn.client.replyQuestion(pending.nativeRequestId, pending.cwd, answers);
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
@@ -733,54 +912,220 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   async shutdown(): Promise<void> {
+    // Reject pending requests & abort active sessions on the server (critical for external servers!) BEFORE clearing state (#7)
+    const conn = this.serverOwner.getRunningConnection();
+    const activeTurns = [...this.activeTurnsByRunId.values()];
+
+    if (activeTurns.length > 0) {
+      const cleanupController = new AbortController();
+      const cleanupTimer = setTimeout(() => cleanupController.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+      try {
+        await Promise.allSettled(
+          activeTurns.map(async (ctx) => {
+            ctx.interruptRequested = true;
+            ctx.interruptReason = "driver_shutdown";
+            if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
+              ctx.promptAbortController.abort(new Error("driver_shutdown"));
+            }
+            await this.expirePendingRequestsForRun(
+              ctx.runId,
+              "driver_shutdown",
+              conn?.client,
+              cleanupController.signal,
+            );
+            if (conn && ctx.nativeThreadId) {
+              await conn.client
+                .abortSession(ctx.nativeThreadId, ctx.cwd, cleanupController.signal)
+                .catch(() => {});
+            }
+          }),
+        );
+      } finally {
+        clearTimeout(cleanupTimer);
+      }
+    }
+
     this.closeAllSseChannels();
     this.pendingRequests.clear();
     this.activeTurnsByRunId.clear();
     this.activeTurnsBySessionId.clear();
+    this.useGlobalSse = false;
     await this.serverOwner.dispose();
   }
 
   private async ensureSseChannel(client: OpenCodeClient, cwd: string): Promise<void> {
-    const existing = this.sseChannelsByCwd.get(cwd);
+    const wantGlobal = client.getApiVersion() === "v2" || this.useGlobalSse;
+    const key = wantGlobal ? GLOBAL_SSE_KEY : cwd;
+
+    const existingGlobal = this.sseChannelsByKey.get(GLOBAL_SSE_KEY);
+    if (existingGlobal && !existingGlobal.abortController.signal.aborted) {
+      await existingGlobal.subscription.ready;
+      return;
+    }
+
+    const existing = this.sseChannelsByKey.get(key);
     if (existing && !existing.abortController.signal.aborted) {
       await existing.subscription.ready;
       return;
     }
 
     const abortController = new AbortController();
+    const channel: SseChannelState = {
+      key,
+      ...(wantGlobal ? {} : { cwd }),
+      isGlobal: wantGlobal,
+      abortController,
+      subscription: undefined as unknown as OpenCodeSseSubscription,
+    };
+
     const subscription = client.subscribeEvents(
-      cwd,
+      wantGlobal ? undefined : cwd,
       abortController.signal,
-      (event) => this.handleSseEvent(event),
+      (event) => {
+        // Guard against cross-directory duplicates if a directory channel receives global frames (#10)
+        if (!channel.isGlobal && channel.cwd && event.directory && event.directory !== channel.cwd) {
+          return;
+        }
+        this.handleSseEvent(event);
+      },
       {
         shouldReconnect: () =>
-          Boolean(this.serverOwner.getRunningConnection()) && this.hasActiveTurnsForCwd(cwd),
+          Boolean(this.serverOwner.getRunningConnection()) &&
+          (channel.isGlobal ? this.activeTurnsByRunId.size > 0 : this.hasActiveTurnsForCwd(cwd)),
+        onReconnect: () => {
+          void this.reconcileActiveTurns(client, channel.isGlobal ? undefined : cwd);
+        },
         onError: (err) => {
           this.log?.("debug", "OpenCode SSE stream error", {
-            cwd,
+            cwd: channel.cwd ?? "global",
             error: redactSecrets(err.message),
           });
         },
       },
     );
 
-    const channel: SseChannelState = { cwd, abortController, subscription };
-    this.sseChannelsByCwd.set(cwd, channel);
+    (channel as { subscription: OpenCodeSseSubscription }).subscription = subscription;
+    this.sseChannelsByKey.set(key, channel);
 
     void subscription.done.finally(() => {
-      if (this.sseChannelsByCwd.get(cwd) === channel) {
-        this.sseChannelsByCwd.delete(cwd);
+      if (this.sseChannelsByKey.get(channel.key) === channel) {
+        this.sseChannelsByKey.delete(channel.key);
+      }
+      if (this.sseChannelsByKey.get(GLOBAL_SSE_KEY) === channel) {
+        this.sseChannelsByKey.delete(GLOBAL_SSE_KEY);
       }
     });
 
     try {
-      await subscription.ready;
+      const meta = await subscription.ready;
+      // If v1 `/event` fell back to `/global/event`, deduplicate onto a single global channel (#10)!
+      if (meta.isGlobal && !wantGlobal) {
+        this.useGlobalSse = true;
+        channel.isGlobal = true;
+        this.sseChannelsByKey.delete(key);
+
+        const concurrentGlobal = this.sseChannelsByKey.get(GLOBAL_SSE_KEY);
+        if (concurrentGlobal && concurrentGlobal !== channel && !concurrentGlobal.abortController.signal.aborted) {
+          // Another concurrent call already won the global channel slot -> close this duplicate!
+          abortController.abort();
+          subscription.close();
+          await concurrentGlobal.subscription.ready;
+          return;
+        }
+
+        this.sseChannelsByKey.set(GLOBAL_SSE_KEY, channel);
+        // Close any other directory-scoped channels that would now duplicate global events
+        for (const [otherKey, otherChannel] of [...this.sseChannelsByKey.entries()]) {
+          if (otherKey !== GLOBAL_SSE_KEY && otherChannel !== channel) {
+            otherChannel.abortController.abort();
+            otherChannel.subscription.close();
+            this.sseChannelsByKey.delete(otherKey);
+          }
+        }
+      }
     } catch (err) {
       abortController.abort();
-      if (this.sseChannelsByCwd.get(cwd) === channel) {
-        this.sseChannelsByCwd.delete(cwd);
+      if (this.sseChannelsByKey.get(key) === channel) {
+        this.sseChannelsByKey.delete(key);
+      }
+      // If a concurrent call promoted to the shared global SSE channel and closed this duplicate,
+      // seamlessly join the shared global channel instead of failing the turn!
+      const sharedGlobal = this.sseChannelsByKey.get(GLOBAL_SSE_KEY);
+      if (
+        this.useGlobalSse &&
+        sharedGlobal &&
+        sharedGlobal !== channel &&
+        !sharedGlobal.abortController.signal.aborted
+      ) {
+        await sharedGlobal.subscription.ready;
+        return;
       }
       throw err;
+    }
+  }
+
+  /**
+   * Reconciles active sessions and pending requests after an SSE reconnect so dropped
+   * idle/error/permission events never leave a turn hanging (#5).
+   */
+  private async reconcileActiveTurns(client: OpenCodeClient, scopedCwd?: string): Promise<void> {
+    const candidates = [...this.activeTurnsByRunId.values()].filter(
+      (ctx) => !ctx.settled && ctx.nativeThreadId && (!scopedCwd || ctx.cwd === scopedCwd),
+    );
+    if (candidates.length === 0) {
+      return;
+    }
+
+    let statuses: Map<string, string>;
+    try {
+      statuses = await client.getSessionStatuses(scopedCwd);
+    } catch (err) {
+      this.log?.("debug", "OpenCode reconnect status reconciliation failed", {
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+      return;
+    }
+
+    const isV2 = client.getApiVersion() === "v2";
+
+    for (const ctx of candidates) {
+      if (ctx.settled || !ctx.nativeThreadId) continue;
+      const sessionId = ctx.nativeThreadId;
+
+      // Reconcile any missed pending permissions / questions / forms
+      let hasPendingOnServer = false;
+      try {
+        const [perms, qs] = await Promise.all([
+          client.listPendingPermissions(sessionId, ctx.cwd).catch(() => []),
+          client.listPendingQuestionsOrForms(sessionId, ctx.cwd).catch(() => []),
+        ]);
+        for (const perm of perms) {
+          hasPendingOnServer = true;
+          this.openPermissionRequest(ctx, sessionId, perm);
+        }
+        for (const q of qs) {
+          hasPendingOnServer = true;
+          if (isV2) {
+            this.openV2FormRequest(ctx, sessionId, q);
+          } else {
+            this.openV1QuestionRequest(ctx, sessionId, q);
+          }
+        }
+      } catch {
+        // best effort
+      }
+
+      if (ctx.settled || hasPendingOnServer) continue;
+      if (!ctx.promptAccepted && !ctx.turnActivityObserved) continue;
+
+      const status = statuses.get(sessionId);
+      const isStillRunning = isV2
+        ? status === "running" || status === "busy"
+        : status === "busy" || status === "running";
+
+      if (!isStillRunning) {
+        this.completeOrInterruptSession(ctx, sessionId);
+      }
     }
   }
 
@@ -794,25 +1139,31 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   private pruneUnusedSseChannels(): void {
-    for (const [cwd, channel] of [...this.sseChannelsByCwd.entries()]) {
-      if (!this.hasActiveTurnsForCwd(cwd)) {
+    for (const [key, channel] of [...this.sseChannelsByKey.entries()]) {
+      const stillNeeded = channel.isGlobal
+        ? this.activeTurnsByRunId.size > 0
+        : channel.cwd
+          ? this.hasActiveTurnsForCwd(channel.cwd)
+          : false;
+      if (!stillNeeded) {
         channel.abortController.abort();
         channel.subscription.close();
-        this.sseChannelsByCwd.delete(cwd);
+        this.sseChannelsByKey.delete(key);
       }
     }
   }
 
   private closeAllSseChannels(): void {
-    for (const channel of this.sseChannelsByCwd.values()) {
+    for (const channel of this.sseChannelsByKey.values()) {
       channel.abortController.abort();
       channel.subscription.close();
     }
-    this.sseChannelsByCwd.clear();
+    this.sseChannelsByKey.clear();
   }
 
   private handleServerUnexpectedExit(error: Error): void {
     this.closeAllSseChannels();
+    this.useGlobalSse = false;
 
     const orphaned = [...this.activeTurnsByRunId.values()];
     for (const ctx of orphaned) {
@@ -839,10 +1190,143 @@ export class OpenCodeDriver implements HarnessDriver {
     if (isRecord(props.part)) {
       return asString(props.part.sessionID) ?? asString(props.part.sessionId);
     }
+    if (isRecord(props.form)) {
+      return asString(props.form.sessionID) ?? asString(props.form.sessionId);
+    }
     if (isRecord(props.session)) {
       return asString(props.session.id);
     }
     return undefined;
+  }
+
+  private openPermissionRequest(
+    ctx: ActiveOpenCodeTurn,
+    sessionId: string,
+    props: Record<string, unknown>,
+  ): void {
+    const nativeRequestId = asString(props.id);
+    if (!nativeRequestId) return;
+    const key = pendingRequestKey(ctx.runId, nativeRequestId);
+    if (this.pendingRequests.has(key)) return;
+
+    ctx.turnActivityObserved = true;
+    const permissionName =
+      asString(props.permission) ?? asString(props.action) ?? asString(props.type) ?? "tool";
+    const rawPatterns = Array.isArray(props.patterns)
+      ? props.patterns
+      : Array.isArray(props.resources)
+        ? props.resources
+        : [];
+    const patterns = rawPatterns.map((p) => redactSecrets(String(p)));
+    const metadata = isRecord(props.metadata) ? redactObject(props.metadata) : undefined;
+
+    this.pendingRequests.set(key, {
+      key,
+      runId: ctx.runId,
+      threadId: ctx.threadId,
+      nativeRequestId,
+      sessionId,
+      cwd: ctx.cwd,
+      kind: "approval",
+      source: "permission",
+      inFlight: false,
+    });
+
+    this.emit({
+      kind: "request.opened",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      native_thread_id: sessionId,
+      data: {
+        native_request_id: nativeRequestId,
+        kind: "approval",
+        payload: {
+          approval_type: "tool",
+          tool_name: redactSecrets(permissionName),
+          ...(patterns.length > 0 ? { patterns } : {}),
+          ...(metadata !== undefined ? { arguments: metadata } : {}),
+        },
+      },
+    });
+  }
+
+  private openV1QuestionRequest(
+    ctx: ActiveOpenCodeTurn,
+    sessionId: string,
+    props: Record<string, unknown>,
+  ): void {
+    const nativeRequestId = asString(props.id);
+    if (!nativeRequestId) return;
+    const key = pendingRequestKey(ctx.runId, nativeRequestId);
+    if (this.pendingRequests.has(key)) return;
+
+    ctx.turnActivityObserved = true;
+    const questions = normalizeOpenCodeQuestions(props.questions);
+
+    this.pendingRequests.set(key, {
+      key,
+      runId: ctx.runId,
+      threadId: ctx.threadId,
+      nativeRequestId,
+      sessionId,
+      cwd: ctx.cwd,
+      kind: "user_input",
+      source: "v1_question",
+      questions,
+      inFlight: false,
+    });
+
+    this.emit({
+      kind: "request.opened",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      native_thread_id: sessionId,
+      data: {
+        native_request_id: nativeRequestId,
+        kind: "user_input",
+        payload: { questions },
+      },
+    });
+  }
+
+  private openV2FormRequest(
+    ctx: ActiveOpenCodeTurn,
+    sessionId: string,
+    rawForm: Record<string, unknown>,
+  ): void {
+    const form = isRecord(rawForm.form) ? rawForm.form : rawForm;
+    const nativeRequestId = asString(form.id);
+    if (!nativeRequestId) return;
+    const key = pendingRequestKey(ctx.runId, nativeRequestId);
+    if (this.pendingRequests.has(key)) return;
+
+    ctx.turnActivityObserved = true;
+    const questions = normalizeV2FormFields(form.fields);
+
+    this.pendingRequests.set(key, {
+      key,
+      runId: ctx.runId,
+      threadId: ctx.threadId,
+      nativeRequestId,
+      sessionId,
+      cwd: ctx.cwd,
+      kind: "user_input",
+      source: "v2_form",
+      questions,
+      inFlight: false,
+    });
+
+    this.emit({
+      kind: "request.opened",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      native_thread_id: sessionId,
+      data: {
+        native_request_id: nativeRequestId,
+        kind: "user_input",
+        payload: { questions },
+      },
+    });
   }
 
   private handleSseEvent(event: OpenCodeSseEvent): void {
@@ -858,6 +1342,7 @@ export class OpenCodeDriver implements HarnessDriver {
     const props = event.properties;
 
     switch (event.type) {
+      // --- OpenCode v1 events ---
       case "message.updated": {
         const info = isRecord(props.info) ? props.info : undefined;
         if (!info) return;
@@ -867,9 +1352,12 @@ export class OpenCodeDriver implements HarnessDriver {
           ctx.messageRoles.set(msgId, role);
         }
         if (role === "assistant") {
-          const usage = extractMessageUsage(info);
+          ctx.turnActivityObserved = true;
+          const usage = extractTokensObject(info.tokens);
           if (usage) {
-            ctx.latestUsage = usage;
+            // Track per-message usage so multi-step turns sum cleanly instead of overwriting (#17)
+            const key = msgId ?? `msg_${++ctx.stepUsageCounter}`;
+            ctx.usageByKey.set(key, usage);
           }
         }
         return;
@@ -884,6 +1372,7 @@ export class OpenCodeDriver implements HarnessDriver {
         const delta = typeof props.delta === "string" ? props.delta : "";
         if (!partId || delta.length === 0) return;
 
+        ctx.turnActivityObserved = true;
         const field = asString(props.field) ?? "text";
         const partType = ctx.partTypes.get(partId) ?? (field === "reasoning" ? "reasoning" : "text");
         const prev = ctx.emittedPartText.get(partId) ?? "";
@@ -913,7 +1402,7 @@ export class OpenCodeDriver implements HarnessDriver {
         const part = isRecord(props.part) ? props.part : undefined;
         if (!part) return;
         const msgId = asString(part.messageID);
-        if (msgId && ctx.messageRoles.get(msgId) === "user") {
+        if ((msgId && ctx.messageRoles.get(msgId) === "user") || part.role === "user") {
           return;
         }
 
@@ -921,6 +1410,7 @@ export class OpenCodeDriver implements HarnessDriver {
         const partType = asString(part.type);
         if (!partId || !partType) return;
         ctx.partTypes.set(partId, partType);
+        ctx.turnActivityObserved = true;
 
         if (partType === "text") {
           const snapshotText = typeof part.text === "string" ? part.text : "";
@@ -983,6 +1473,8 @@ export class OpenCodeDriver implements HarnessDriver {
           const inputVal = state.input ?? part.args;
           const outputVal = state.output ?? part.result;
           const errorVal = state.error;
+          // Redact secrets from tool titles as well as arguments/results (#18)
+          const safeTitle = redactSecrets(asString(state.title) ?? toolName);
 
           this.emit({
             kind: "item.upsert",
@@ -993,9 +1485,9 @@ export class OpenCodeDriver implements HarnessDriver {
               native_item_id: callId,
               kind: "tool_call" satisfies AgentTurnItemKind,
               status,
-              title: asString(state.title) ?? toolName,
+              title: safeTitle,
               payload: {
-                tool_name: toolName,
+                tool_name: redactSecrets(toolName),
                 ...(inputVal !== undefined ? { arguments: redactObject(inputVal) } : {}),
                 ...(outputVal !== undefined ? { result: redactObject(outputVal) } : {}),
                 ...(errorVal !== undefined ? { error: redactObject(errorVal) } : {}),
@@ -1009,88 +1501,36 @@ export class OpenCodeDriver implements HarnessDriver {
 
       case "permission.asked":
       case "permission.updated": {
-        const nativeRequestId = asString(props.id);
-        if (!nativeRequestId) return;
-        const key = pendingRequestKey(ctx.runId, nativeRequestId);
-        if (this.pendingRequests.has(key)) return;
-
-        const permissionName = asString(props.permission) ?? asString(props.type) ?? "tool";
-        const patterns = Array.isArray(props.patterns)
-          ? props.patterns.map((p) => redactSecrets(String(p)))
-          : [];
-        const metadata = isRecord(props.metadata) ? redactObject(props.metadata) : undefined;
-
-        this.pendingRequests.set(key, {
-          key,
-          runId: ctx.runId,
-          threadId: ctx.threadId,
-          nativeRequestId,
-          sessionId,
-          cwd: ctx.cwd,
-          kind: "approval",
-        });
-
-        this.emit({
-          kind: "request.opened",
-          thread_id: ctx.threadId,
-          run_id: ctx.runId,
-          native_thread_id: sessionId,
-          data: {
-            native_request_id: nativeRequestId,
-            kind: "approval",
-            payload: {
-              approval_type: "tool",
-              tool_name: permissionName,
-              ...(patterns.length > 0 ? { patterns } : {}),
-              ...(metadata !== undefined ? { arguments: metadata } : {}),
-            },
-          },
-        });
+        this.openPermissionRequest(ctx, sessionId, props);
         return;
       }
 
       case "question.asked": {
-        const nativeRequestId = asString(props.id);
-        if (!nativeRequestId) return;
-        const key = pendingRequestKey(ctx.runId, nativeRequestId);
-        if (this.pendingRequests.has(key)) return;
-
-        const questions = normalizeOpenCodeQuestions(props.questions);
-
-        this.pendingRequests.set(key, {
-          key,
-          runId: ctx.runId,
-          threadId: ctx.threadId,
-          nativeRequestId,
-          sessionId,
-          cwd: ctx.cwd,
-          kind: "user_input",
-          questions,
-        });
-
-        this.emit({
-          kind: "request.opened",
-          thread_id: ctx.threadId,
-          run_id: ctx.runId,
-          native_thread_id: sessionId,
-          data: {
-            native_request_id: nativeRequestId,
-            kind: "user_input",
-            payload: { questions },
-          },
-        });
+        this.openV1QuestionRequest(ctx, sessionId, props);
         return;
       }
 
       case "session.status": {
         const statusObj = isRecord(props.status) ? props.status : undefined;
         const statusType = asString(statusObj?.type) ?? asString(props.status);
+        if (statusType === "busy" || statusType === "running") {
+          ctx.turnActivityObserved = true;
+          return;
+        }
         if (statusType !== "idle") return;
+        // Ignore stale idle emitted before our prompt was accepted or active (#4)
+        if (!ctx.promptAccepted && !ctx.turnActivityObserved) {
+          return;
+        }
         this.completeOrInterruptSession(ctx, sessionId);
         return;
       }
 
       case "session.idle": {
+        // Ignore stale idle emitted before our prompt was accepted or active (#4)
+        if (!ctx.promptAccepted && !ctx.turnActivityObserved) {
+          return;
+        }
         this.completeOrInterruptSession(ctx, sessionId);
         return;
       }
@@ -1101,6 +1541,7 @@ export class OpenCodeDriver implements HarnessDriver {
         const errData = isRecord(errorObj?.data) ? errorObj.data : undefined;
         const errMessage =
           asString(errData?.message) ?? asString(errorObj?.message) ?? "OpenCode session error";
+        const usage = sumTurnUsage(ctx.usageByKey);
 
         if (ctx.interruptRequested || errName === "MessageAbortedError") {
           this.finalizeTurn(ctx, {
@@ -1110,7 +1551,7 @@ export class OpenCodeDriver implements HarnessDriver {
             native_thread_id: sessionId,
             data: {
               ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-              ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+              ...(usage ? { usage } : {}),
             },
           });
           return;
@@ -1124,7 +1565,209 @@ export class OpenCodeDriver implements HarnessDriver {
           data: {
             error_code: errName ?? "opencode_session_error",
             error_message: redactSecrets(errMessage),
-            ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+            ...(usage ? { usage } : {}),
+          },
+        });
+        return;
+      }
+
+      // --- OpenCode v2 events (#3) ---
+      case "session.execution.started": {
+        ctx.turnActivityObserved = true;
+        return;
+      }
+
+      case "session.text.delta":
+      case "session.text.ended": {
+        ctx.turnActivityObserved = true;
+        const partId = asString(props.id) ?? `v2_text_${ctx.runId}`;
+        const prev = ctx.emittedPartText.get(partId) ?? "";
+        let delta = "";
+        if (typeof props.delta === "string") {
+          delta = props.delta;
+          ctx.emittedPartText.set(partId, `${prev}${delta}`);
+        } else if (typeof props.text === "string") {
+          delta = computeSuffixDelta(prev, props.text);
+          if (props.text.length >= prev.length) {
+            ctx.emittedPartText.set(partId, props.text);
+          }
+        }
+        if (delta.length > 0) {
+          this.emit({
+            kind: "text.delta",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: sessionId,
+            data: { delta, native_item_id: partId },
+          });
+        }
+        return;
+      }
+
+      case "session.reasoning.delta":
+      case "session.reasoning.ended": {
+        ctx.turnActivityObserved = true;
+        const partId = asString(props.id) ?? `v2_reason_${ctx.runId}`;
+        const prev = ctx.emittedPartText.get(partId) ?? "";
+        let delta = "";
+        if (typeof props.delta === "string") {
+          delta = props.delta;
+          ctx.emittedPartText.set(partId, `${prev}${delta}`);
+        } else if (typeof props.text === "string") {
+          delta = computeSuffixDelta(prev, props.text);
+          if (props.text.length >= prev.length) {
+            ctx.emittedPartText.set(partId, props.text);
+          }
+        }
+        if (delta.length > 0) {
+          this.emit({
+            kind: "reasoning.delta",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: sessionId,
+            data: { delta, native_item_id: partId },
+          });
+        }
+        if (event.type === "session.reasoning.ended" && !ctx.completedReasoningParts.has(partId)) {
+          ctx.completedReasoningParts.add(partId);
+          this.emit({
+            kind: "reasoning.done",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: sessionId,
+            data: {
+              native_item_id: partId,
+              summary: ctx.emittedPartText.get(partId) ?? "",
+            },
+          });
+        }
+        return;
+      }
+
+      case "session.tool.input.started":
+      case "session.tool.called": {
+        ctx.turnActivityObserved = true;
+        const toolId = asString(props.id);
+        if (!toolId) return;
+        const toolName = asString(props.name) ?? ctx.v2ToolNames.get(toolId) ?? "tool";
+        if (toolName === "question") return;
+        ctx.v2ToolNames.set(toolId, toolName);
+        if (props.input !== undefined) {
+          ctx.v2ToolInputs.set(toolId, props.input);
+        }
+        const args = ctx.v2ToolInputs.get(toolId);
+        this.emit({
+          kind: "item.upsert",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            native_item_id: toolId,
+            kind: "tool_call" satisfies AgentTurnItemKind,
+            status: "running" satisfies AgentTurnItemStatus,
+            title: redactSecrets(toolName),
+            payload: {
+              tool_name: redactSecrets(toolName),
+              ...(args !== undefined ? { arguments: redactObject(args) } : {}),
+            },
+          },
+        });
+        return;
+      }
+
+      case "session.tool.success":
+      case "session.tool.failed": {
+        ctx.turnActivityObserved = true;
+        const toolId = asString(props.id);
+        if (!toolId) return;
+        const toolName = ctx.v2ToolNames.get(toolId) ?? "tool";
+        const args = ctx.v2ToolInputs.get(toolId);
+        const metadata = isRecord(props.metadata) ? props.metadata : undefined;
+        const title = redactSecrets(asString(metadata?.title) ?? toolName);
+        const isFailed = event.type === "session.tool.failed";
+        const errObj = isRecord(props.error) ? props.error : undefined;
+        const output = isFailed
+          ? asString(errObj?.message) ?? "Tool failed"
+          : extractV2ContentText(props.content);
+
+        this.emit({
+          kind: "item.upsert",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            native_item_id: toolId,
+            kind: "tool_call" satisfies AgentTurnItemKind,
+            status: isFailed ? "failed" : "completed",
+            title,
+            payload: {
+              tool_name: redactSecrets(toolName),
+              ...(args !== undefined ? { arguments: redactObject(args) } : {}),
+              ...(isFailed
+                ? { error: redactObject(output) }
+                : output !== undefined
+                  ? { result: redactObject(output) }
+                  : {}),
+            },
+          },
+        });
+        ctx.v2ToolNames.delete(toolId);
+        ctx.v2ToolInputs.delete(toolId);
+        return;
+      }
+
+      case "session.step.ended":
+      case "session.step.failed": {
+        const usage = extractTokensObject(props.tokens);
+        if (usage) {
+          const stepKey = asString(props.id) ?? `step_${++ctx.stepUsageCounter}`;
+          ctx.usageByKey.set(stepKey, usage);
+        }
+        return;
+      }
+
+      case "form.created": {
+        this.openV2FormRequest(ctx, sessionId, props);
+        return;
+      }
+
+      case "session.execution.succeeded": {
+        if (!ctx.promptAccepted && !ctx.turnActivityObserved) {
+          return;
+        }
+        this.completeOrInterruptSession(ctx, sessionId);
+        return;
+      }
+
+      case "session.execution.interrupted": {
+        const usage = sumTurnUsage(ctx.usageByKey);
+        this.finalizeTurn(ctx, {
+          kind: "run.interrupted",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+            ...(usage ? { usage } : {}),
+          },
+        });
+        return;
+      }
+
+      case "session.execution.failed": {
+        const errObj = isRecord(props.error) ? props.error : undefined;
+        const errType = asString(errObj?.type) ?? "opencode_execution_failed";
+        const errMessage = asString(errObj?.message) ?? "OpenCode execution failed";
+        const usage = sumTurnUsage(ctx.usageByKey);
+        this.finalizeTurn(ctx, {
+          kind: "run.failed",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            error_code: errType,
+            error_message: redactSecrets(errMessage),
+            ...(usage ? { usage } : {}),
           },
         });
         return;
@@ -1136,6 +1779,7 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   private completeOrInterruptSession(ctx: ActiveOpenCodeTurn, sessionId: string): void {
+    const usage = sumTurnUsage(ctx.usageByKey);
     if (ctx.interruptRequested) {
       this.finalizeTurn(ctx, {
         kind: "run.interrupted",
@@ -1144,7 +1788,7 @@ export class OpenCodeDriver implements HarnessDriver {
         native_thread_id: sessionId,
         data: {
           ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
-          ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+          ...(usage ? { usage } : {}),
         },
       });
       return;
@@ -1156,7 +1800,7 @@ export class OpenCodeDriver implements HarnessDriver {
       run_id: ctx.runId,
       native_thread_id: sessionId,
       data: {
-        ...(ctx.latestUsage ? { usage: ctx.latestUsage } : {}),
+        ...(usage ? { usage } : {}),
       },
     });
   }
@@ -1165,6 +1809,7 @@ export class OpenCodeDriver implements HarnessDriver {
     runId: string,
     reason: string,
     client?: OpenCodeClient,
+    signal?: AbortSignal,
   ): Promise<void> {
     const expired: PendingOpenCodeRequest[] = [];
     for (const [key, pending] of [...this.pendingRequests.entries()]) {
@@ -1188,10 +1833,23 @@ export class OpenCodeDriver implements HarnessDriver {
       if (client) {
         if (pending.kind === "approval") {
           await client
-            .replyPermission(pending.sessionId, pending.nativeRequestId, pending.cwd, "reject", reason)
+            .replyPermission(
+              pending.sessionId,
+              pending.nativeRequestId,
+              pending.cwd,
+              "reject",
+              reason,
+              signal,
+            )
+            .catch(() => {});
+        } else if (pending.source === "v2_form") {
+          await client
+            .cancelForm(pending.sessionId, pending.nativeRequestId, signal)
             .catch(() => {});
         } else {
-          await client.rejectQuestion(pending.nativeRequestId, pending.cwd).catch(() => {});
+          await client
+            .rejectQuestion(pending.nativeRequestId, pending.cwd, signal)
+            .catch(() => {});
         }
       }
     }

@@ -121,7 +121,7 @@ describe("Claude child env (src/drivers/claude/env.ts)", () => {
 });
 
 describe("OpenCode & Codex child env", () => {
-  it("passes OPENCODE_SERVER_PASSWORD and provider API keys while stripping runner secrets", () => {
+  it("passes both OPENCODE_SERVER_PASSWORD and OPENCODE_PASSWORD, maps OPENCODE_HOME to XDG dirs without mutating HOME, and strips runner secrets (#3, #9)", () => {
     const env = buildOpenCodeChildEnv({
       sourceEnv: {
         PATH: "/usr/bin",
@@ -132,6 +132,7 @@ describe("OpenCode & Codex child env", () => {
         BETTERMOST_RUNNER_TOKEN: "secret",
         BETTERMOST_SERVER_URL: "https://chat.internal",
       },
+      opencodeHome: "/workspace/.bettermost/opencode",
       serverPassword: "random-hex-password",
     });
 
@@ -140,6 +141,12 @@ describe("OpenCode & Codex child env", () => {
     expect(env.ANTHROPIC_API_KEY).toBe("sk-ant");
     expect(env.OPENCODE_CONFIG_CONTENT).toBe('{"model":"openai/gpt-5"}');
     expect(env.OPENCODE_SERVER_PASSWORD).toBe("random-hex-password");
+    expect(env.OPENCODE_PASSWORD).toBe("random-hex-password");
+    expect(env.OPENCODE_HOME).toBe("/workspace/.bettermost/opencode");
+    expect(env.XDG_DATA_HOME).toBe(path.join("/workspace/.bettermost/opencode", "data"));
+    expect(env.XDG_CONFIG_HOME).toBe(path.join("/workspace/.bettermost/opencode", "config"));
+    expect(env.XDG_STATE_HOME).toBe(path.join("/workspace/.bettermost/opencode", "state"));
+    expect(env.XDG_CACHE_HOME).toBe(path.join("/workspace/.bettermost/opencode", "cache"));
     expect(env.BETTERMOST_RUNNER_TOKEN).toBeUndefined();
     expect(env.BETTERMOST_SERVER_URL).toBeUndefined();
   });

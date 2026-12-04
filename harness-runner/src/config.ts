@@ -15,6 +15,7 @@ export interface RunnerConfig {
   readonly claudeBin: string;
   readonly claudeConfigDir: string;
   readonly opencodeBin: string;
+  readonly opencodeHome: string;
   readonly opencodeServerUrl?: string;
   readonly opencodeStartTimeoutMs: number;
   readonly stateDir: string;
@@ -131,6 +132,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     : path.join(stateDir, "claude");
 
   const opencodeBin = readEnv(env, "OPENCODE_BIN", "OPENCODE_BINARY_PATH") || "opencode";
+  const rawOpencodeHome = readEnv(env, "OPENCODE_HOME");
+  const opencodeHome = rawOpencodeHome
+    ? path.resolve(expandHomePath(rawOpencodeHome))
+    : path.join(stateDir, "opencode");
   const rawOpencodeServerUrl = readEnv(env, "OPENCODE_SERVER_URL");
   let opencodeServerUrl: string | undefined;
   if (rawOpencodeServerUrl) {
@@ -166,6 +171,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     claudeBin,
     claudeConfigDir,
     opencodeBin,
+    opencodeHome,
     ...(opencodeServerUrl ? { opencodeServerUrl } : {}),
     opencodeStartTimeoutMs,
     stateDir,

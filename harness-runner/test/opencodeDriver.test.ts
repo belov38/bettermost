@@ -1,15 +1,20 @@
 import * as fs from "node:fs/promises";
+import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ProcessLedger } from "../src/core/processLedger.js";
+import { OpenCodeClient } from "../src/drivers/opencode/client.js";
 import { OpenCodeDriver } from "../src/drivers/opencode/opencodeDriver.js";
 import type { RunnerEventPayload } from "../src/protocol/types.js";
 
 const MOCK_OPENCODE_SCRIPT = fileURLToPath(
   new URL("./fixtures/mockOpenCodeServer.mjs", import.meta.url),
+);
+const MOCK_OPENCODE_V2_SCRIPT = fileURLToPath(
+  new URL("./fixtures/mockOpenCodeV2Server.mjs", import.meta.url),
 );
 
 function waitForEvent(
@@ -92,7 +97,7 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
 
     const beforeBoot = await driver.probe();
     expect(beforeBoot.status).toBe("ready");
-    expect(beforeBoot.version).toBe("1.15.0-mock");
+    expect(beforeBoot.version).toBe("1.19.6-mock");
 
     // Once server is started, probe() also reports live models from /provider
     await driver.ensureSession();
@@ -219,8 +224,12 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
     expect(toolCompleted).toBeDefined();
     expect(JSON.stringify(toolRunning?.data)).not.toContain("oc_secret_token_999");
     expect(JSON.stringify(toolCompleted?.data)).not.toContain("oc_secret_token_999");
+    // Tool state.title must also be redacted (#18)
+    expect(JSON.stringify(toolRunning?.data)).not.toContain("oc_title_secret_777");
+    expect(JSON.stringify(toolCompleted?.data)).not.toContain("oc_title_secret_777");
 
-    // Token usage
+    // Multi-step token usage summed across both assistant messages (#17):
+    // msg1: 50/20/r5/c10 + msg2: 30/10/r7/c5 = 80/30/r12/c15 (total 137)
     expect(completed.data.usage).toEqual({
       input_tokens: 80,
       output_tokens: 30,
@@ -523,7 +532,7 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       try {
         const probeRes = await extDriver.probe();
         expect(probeRes.status).toBe("ready");
-        expect(probeRes.version).toBe("1.15.0-mock");
+        expect(probeRes.version).toBe("1.19.6-mock");
         expect(probeRes.models.map((m) => m.id)).toContain("openai/gpt-5");
 
         const extEvents: RunnerEventPayload[] = [];
@@ -547,6 +556,401 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       }
     } finally {
       await extHandle.stop();
+    }
+  });
+
+  it("updates session permissions on resume and fails closed if permission update fails (#1), and refuses to replace session on HTTP 500 even with handoff (#11)", async () => {
+    driver = new OpenCodeDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_OPENCODE_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // Turn 1: full-access -> PERM_ACTION=allow
+    const first = await driver.startTurn({
+      runId: "run_p1",
+      threadId: "th_p",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "First turn",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_p1" && e.kind === "run.completed");
+    const t1 = events
+      .filter((e) => e.run_id === "run_p1" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(t1).toContain("PERM_ACTION=allow");
+
+    // Turn 2: resume SAME session with approval-required -> MUST update permissions to ask (#1)
+    await driver.startTurn({
+      runId: "run_p2",
+      threadId: "th_p",
+      nativeThreadId: first.nativeThreadId,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Second turn restricted",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_p2" && e.kind === "run.completed");
+    const t2 = events
+      .filter((e) => e.run_id === "run_p2" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(t2).toContain("PERM_ACTION=ask");
+
+    // Turn 3: resume session whose PATCH permission fails -> MUST fail closed (#1)
+    await expect(
+      driver.startTurn({
+        runId: "run_p3_fail",
+        threadId: "th_p_fail",
+        nativeThreadId: "perm_patch_fail_sess",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Must fail closed",
+      }),
+    ).rejects.toThrow(/500|permission/i);
+
+    // Turn 4: HTTP 500 on getSession WITH handoff MUST still fail rather than silently replacing session (#11)
+    await expect(
+      driver.startTurn({
+        runId: "run_500_handoff",
+        threadId: "th_500_handoff",
+        nativeThreadId: "transient_500_sess",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Should not wipe context",
+        handoff: {
+          reason: "session_lost",
+          summary: "Prior context",
+          recent_turns: [],
+        },
+      }),
+    ).rejects.toThrow(/500|transient/i);
+  });
+
+  it("ignores stale session.idle before prompt acceptance (#4), reconciles turn completion after SSE disconnect (#5), retries respondRequest after 503 (#6), and supports Unicode cwd (#13)", async () => {
+    const unicodeCwd = path.join(tmpDir, "проект-тест");
+    await fs.mkdir(unicodeCwd, { recursive: true });
+
+    driver = new OpenCodeDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_OPENCODE_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // 1. Stale idle before prompt accept + Unicode cwd (#4, #13)
+    await driver.startTurn({
+      runId: "run_stale_idle",
+      threadId: "th_stale_idle",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: unicodeCwd,
+      prompt: "[SCENARIO:STALE_IDLE_BEFORE_ACCEPT]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_stale_idle" && e.kind === "run.completed");
+    const staleText = events
+      .filter((e) => e.run_id === "run_stale_idle" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(staleText).toContain("ECHO:[SCENARIO:STALE_IDLE_BEFORE_ACCEPT]");
+    expect(staleText).toContain("проект-тест");
+
+    // 2. SSE drop while turn completes -> reconnect reconciliation finalizes run (#5)
+    await driver.startTurn({
+      runId: "run_sse_drop",
+      threadId: "th_sse_drop",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:SSE_DROP_AND_FINISH]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_sse_drop" && e.kind === "run.completed", 5000);
+
+    // 3. Transient 503 on respondRequest keeps pending request intact for retry (#6)
+    await driver.startTurn({
+      runId: "run_503_retry",
+      threadId: "th_503_retry",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:PERMISSION_503_THEN_OK]",
+    });
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_503_retry" && e.kind === "request.opened" && e.data.native_request_id === "perm_503_1",
+    );
+
+    await expect(
+      driver.respondRequest({
+        requestId: "r_503_1",
+        runId: "run_503_retry",
+        threadId: "th_503_retry",
+        nativeRequestId: "perm_503_1",
+        status: "approved",
+        response: { decision: "accept" },
+      }),
+    ).rejects.toThrow(/503/);
+
+    // Second attempt MUST succeed!
+    await driver.respondRequest({
+      requestId: "r_503_1",
+      runId: "run_503_retry",
+      threadId: "th_503_retry",
+      nativeRequestId: "perm_503_1",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_503_retry" && e.kind === "run.completed");
+  });
+
+  it("aborts active turns and rejects pending requests on external server during shutdown (#7), avoids duplicating output on global SSE across 2 cwds (#10), and respects empty connected:[] (#19)", async () => {
+    const extPass = "ext_shutdown_pw";
+    const extHandle = await ledger.spawn(
+      process.execPath,
+      [MOCK_OPENCODE_SCRIPT, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+      {
+        cwd: tmpDir,
+        env: {
+          ...process.env,
+          OPENCODE_SERVER_PASSWORD: extPass,
+          MOCK_OPENCODE_GLOBAL_SSE_ONLY: "1",
+          MOCK_OPENCODE_EMPTY_CONNECTED: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+
+    try {
+      const extUrl = await new Promise<string>((resolve, reject) => {
+        let out = "";
+        const timer = setTimeout(() => reject(new Error("Timeout waiting for mock server")), 5_000);
+        extHandle.child.stdout?.setEncoding("utf8");
+        extHandle.child.stdout?.on("data", (chunk: string) => {
+          out += chunk;
+          const m = /listening on (http:\/\/[^\s]+)/i.exec(out);
+          if (m?.[1]) {
+            clearTimeout(timer);
+            resolve(m[1]);
+          }
+        });
+      });
+
+      const extDriver = new OpenCodeDriver({
+        workspaceRoot: tmpDir,
+        processLedger: ledger,
+        serverUrl: extUrl,
+        baseEnv: { ...process.env, OPENCODE_SERVER_PASSWORD: extPass },
+      });
+      const events: RunnerEventPayload[] = [];
+      extDriver.setEventListener((ev) => events.push(ev));
+
+      // Empty connected: [] -> models must be [] and authStatus NOT authenticated (#19)
+      const probeRes = await extDriver.probe();
+      expect(probeRes.models).toEqual([]);
+      expect(probeRes.authStatus).not.toBe("authenticated");
+
+      // Two active cwds on global SSE fallback MUST NOT duplicate deltas (#10)
+      const dirA = path.join(tmpDir, "dirA");
+      const dirB = path.join(tmpDir, "dirB");
+      await fs.mkdir(dirA, { recursive: true });
+      await fs.mkdir(dirB, { recursive: true });
+
+      const [sA, sB] = await Promise.all([
+        extDriver.startTurn({
+          runId: "run_gA",
+          threadId: "th_gA",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: dirA,
+          prompt: "Alpha",
+        }),
+        extDriver.startTurn({
+          runId: "run_gB",
+          threadId: "th_gB",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: dirB,
+          prompt: "Beta",
+        }),
+      ]);
+      void sA;
+      void sB;
+      await waitForEvent(events, (e) => e.run_id === "run_gA" && e.kind === "run.completed");
+      await waitForEvent(events, (e) => e.run_id === "run_gB" && e.kind === "run.completed");
+
+      const textA = events
+        .filter((e) => e.run_id === "run_gA" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join("");
+      expect(textA.match(/ECHO:Alpha/g)).toHaveLength(1);
+
+      // Active run with pending permission on external server -> shutdown() MUST reject permission & abort session (#7)
+      const live = await extDriver.startTurn({
+        runId: "run_ext_shut",
+        threadId: "th_ext_shut",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: dirA,
+        prompt: "[SCENARIO:WAIT_FOR_SHUTDOWN]",
+      });
+      await waitForEvent(
+        events,
+        (e) => e.run_id === "run_ext_shut" && e.kind === "request.opened",
+      );
+
+      await extDriver.shutdown();
+
+      const authHeader = `Basic ${Buffer.from(`opencode:${extPass}`).toString("base64")}`;
+      const stateRes = await fetch(`${extUrl}/_test/state`, {
+        headers: { authorization: authHeader },
+      });
+      const stateJson = (await stateRes.json()) as {
+        abortedLog: string[];
+        rejectedPermsLog: string[];
+      };
+      expect(stateJson.abortedLog).toContain(live.nativeThreadId);
+      expect(stateJson.rejectedPermsLog).toContain(`perm_shutdown_${live.nativeThreadId}`);
+    } finally {
+      await extHandle.stop();
+    }
+  });
+
+  it("supports OpenCode 2.x (/api/info, OPENCODE_PASSWORD, /api/event, /api/session, permissions on resume, forms, multi-step usage, redacted tool titles) (#3, #1, #17, #18)", async () => {
+    const ocHome = path.join(tmpDir, "opencode-home");
+    driver = new OpenCodeDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_OPENCODE_V2_SCRIPT],
+      opencodeHome: ocHome,
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.ensureSession();
+    // Verify XDG directories were created under OPENCODE_HOME (#9)
+    await expect(fs.stat(path.join(ocHome, "data"))).resolves.toBeDefined();
+    await expect(fs.stat(path.join(ocHome, "config"))).resolves.toBeDefined();
+
+    const probed = await driver.probe();
+    expect(probed.status).toBe("ready");
+    expect(probed.version).toBe("2.4.3-mock");
+    expect(probed.models.map((m) => m.id)).toEqual(["openai/gpt-5"]);
+
+    // Full v2 turn: reasoning, redacted tool call, permission, form, multi-step usage
+    const started = await driver.startTurn({
+      runId: "run_v2_full",
+      threadId: "th_v2_full",
+      model: "openai/gpt-5",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:V2_FULL]",
+    });
+
+    const permEv = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_v2_full" && e.kind === "request.opened" && e.data.kind === "approval",
+    );
+    expect(permEv.data.native_request_id).toBe("v2_perm_1");
+    await driver.respondRequest({
+      requestId: "r_v2p",
+      runId: "run_v2_full",
+      threadId: "th_v2_full",
+      nativeRequestId: "v2_perm_1",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+
+    const formEv = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_v2_full" && e.kind === "request.opened" && e.data.kind === "user_input",
+    );
+    expect(formEv.data.native_request_id).toBe("v2_form_1");
+    await driver.respondRequest({
+      requestId: "r_v2f",
+      runId: "run_v2_full",
+      threadId: "th_v2_full",
+      nativeRequestId: "v2_form_1",
+      status: "answered",
+      response: { answers: { env: "staging" } },
+    });
+
+    const completed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_v2_full" && e.kind === "run.completed",
+    );
+    expect(events.some((e) => e.run_id === "run_v2_full" && e.kind === "reasoning.done")).toBe(true);
+    const v2ToolItems = events.filter(
+      (e) => e.run_id === "run_v2_full" && e.kind === "item.upsert" && e.data.kind === "tool_call",
+    );
+    expect(v2ToolItems.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(v2ToolItems)).not.toContain("v2_secret_123");
+
+    const v2Text = events
+      .filter((e) => e.run_id === "run_v2_full" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(v2Text).toContain("V2_OK PERM=once");
+    expect(v2Text).toContain('"env":"staging"');
+    expect(v2Text).toContain("EFFECT=allow");
+
+    // Multi-step usage summed across step_1 (40/15/r5/c10) + step_2 (20/10/r3/c5) = 60/25/r8/c15 (total 108)
+    expect(completed.data.usage).toEqual({
+      input_tokens: 60,
+      output_tokens: 25,
+      cached_input_tokens: 15,
+      reasoning_tokens: 8,
+      total_tokens: 108,
+    });
+
+    // Resume v2 session with approval-required -> PATCH /api/session/{id} MUST update permissions to ask (#1)!
+    await driver.startTurn({
+      runId: "run_v2_resume",
+      threadId: "th_v2_full",
+      nativeThreadId: started.nativeThreadId,
+      model: "openai/gpt-5",
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      cwd: tmpDir,
+      prompt: "Restricted v2 turn",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_v2_resume" && e.kind === "run.completed");
+    const resumedText = events
+      .filter((e) => e.run_id === "run_v2_resume" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(resumedText).toContain("AGENT=plan");
+    expect(resumedText).toContain("EFFECT=ask");
+  });
+
+  it("enforces HTTP timeout across response body reads (#12)", async () => {
+    const slowServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"healthy":');
+      // Intentionally stall before completing body
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, "127.0.0.1", resolve));
+    const addr = slowServer.address();
+    if (!addr || typeof addr === "string") throw new Error("Unexpected addr");
+    try {
+      const client = new OpenCodeClient({
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+        requestTimeoutMs: 250,
+      });
+      await expect(client.health()).rejects.toThrow(/timed out|abort/i);
+    } finally {
+      slowServer.closeAllConnections();
+      await new Promise<void>((resolve) => slowServer.close(() => resolve()));
     }
   });
 });

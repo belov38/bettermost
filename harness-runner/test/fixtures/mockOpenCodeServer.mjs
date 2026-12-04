@@ -5,7 +5,7 @@ import * as http from "node:http";
 const args = process.argv.slice(2);
 
 if (args.includes("--version")) {
-  process.stdout.write("1.15.0-mock\n");
+  process.stdout.write("1.19.6-mock\n");
   process.exit(0);
 }
 
@@ -40,6 +40,8 @@ const expectedPassword = process.env.OPENCODE_SERVER_PASSWORD ?? "";
 const expectedAuthHeader = expectedPassword
   ? `Basic ${Buffer.from(`opencode:${expectedPassword}`, "utf8").toString("base64")}`
   : "";
+const globalSseOnly = process.env.MOCK_OPENCODE_GLOBAL_SSE_ONLY === "1";
+const emptyConnected = process.env.MOCK_OPENCODE_EMPTY_CONNECTED === "1";
 
 if (process.env.MOCK_OPENCODE_PID_LOG) {
   fs.appendFileSync(process.env.MOCK_OPENCODE_PID_LOG, `${process.pid}\n`, "utf8");
@@ -48,18 +50,27 @@ if (process.env.MOCK_OPENCODE_PID_LOG) {
 let sessionCounter = 0;
 let msgCounter = 0;
 const sessions = new Map();
-const sseClients = new Set();
+const sessionStatuses = new Map(); // sessionId -> { type: "busy" | "idle" }
+const sseClients = new Set(); // { res, directory, isGlobal }
 const pendingPermissions = new Map();
 const pendingQuestions = new Map();
 const activeScenarios = new Map();
+const permFailOnce = new Set();
+const abortedLog = [];
+const rejectedPermsLog = [];
 
-function broadcast(event) {
-  const frame = `data: ${JSON.stringify(event)}\n\n`;
-  for (const res of sseClients) {
+function broadcast(event, directory) {
+  for (const client of sseClients) {
     try {
-      res.write(frame);
+      const payload = client.isGlobal
+        ? { ...(directory ? { directory } : {}), payload: event }
+        : event;
+      if (!client.isGlobal && directory && client.directory && client.directory !== directory) {
+        continue;
+      }
+      client.res.write(`data: ${JSON.stringify(payload)}\n\n`);
     } catch {
-      sseClients.delete(res);
+      sseClients.delete(client);
     }
   }
 }
@@ -104,42 +115,49 @@ function extractPromptText(body) {
 }
 
 async function runScenario(sessionId, body) {
+  const sess = sessions.get(sessionId);
+  const dir = sess?.directory ?? "";
   const prompt = extractPromptText(body);
   const existing = activeScenarios.get(sessionId);
 
-  // Follow-up steer message while scenario is running
   if (existing && existing.onSteer) {
     existing.onSteer(prompt);
     return;
   }
 
+  sessionStatuses.set(sessionId, { type: "busy" });
   const userMsgId = `msg_${++msgCounter}`;
   const asstMsgId = `msg_${++msgCounter}`;
 
-  broadcast({
-    type: "message.updated",
-    properties: {
-      info: { id: userMsgId, sessionID: sessionId, role: "user" },
+  broadcast(
+    {
+      type: "message.updated",
+      properties: { info: { id: userMsgId, sessionID: sessionId, role: "user" } },
     },
-  });
-  broadcast({
-    type: "message.part.updated",
-    properties: {
-      part: {
-        id: `part_user_${userMsgId}`,
-        sessionID: sessionId,
-        messageID: userMsgId,
-        type: "text",
-        text: prompt,
+    dir,
+  );
+  broadcast(
+    {
+      type: "message.part.updated",
+      properties: {
+        part: {
+          id: `part_user_${userMsgId}`,
+          sessionID: sessionId,
+          messageID: userMsgId,
+          type: "text",
+          text: prompt,
+        },
       },
     },
-  });
-  broadcast({
-    type: "message.updated",
-    properties: {
-      info: { id: asstMsgId, sessionID: sessionId, role: "assistant" },
+    dir,
+  );
+  broadcast(
+    {
+      type: "message.updated",
+      properties: { info: { id: asstMsgId, sessionID: sessionId, role: "assistant" } },
     },
-  });
+    dir,
+  );
 
   if (prompt.includes("[SCENARIO:CRASH_MID_TURN]")) {
     setTimeout(() => {
@@ -148,258 +166,317 @@ async function runScenario(sessionId, body) {
     return;
   }
 
+  if (prompt.includes("[SCENARIO:SSE_DROP_AND_FINISH]")) {
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: `part_text_${asstMsgId}`,
+            sessionID: sessionId,
+            messageID: asstMsgId,
+            type: "text",
+            text: "Before drop",
+          },
+        },
+      },
+      dir,
+    );
+    // Drop all SSE connections, then finish turn while disconnected!
+    setTimeout(() => {
+      for (const client of [...sseClients]) {
+        sseClients.delete(client);
+        try {
+          client.res.end();
+        } catch {
+          // ignore
+        }
+      }
+      sessionStatuses.set(sessionId, { type: "idle" });
+    }, 30);
+    return;
+  }
+
   if (prompt.includes("[SCENARIO:STREAM_DELTA_AND_SNAPSHOT]")) {
     const rPartId = `part_reason_${asstMsgId}`;
     const tPartId = `part_text_${asstMsgId}`;
     const toolPartId = `part_tool_${asstMsgId}`;
+    const asstMsgId2 = `msg_${++msgCounter}`;
 
-    // Reasoning delta + done snapshot
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: rPartId,
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "reasoning",
-          text: "",
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: { id: rPartId, sessionID: sessionId, messageID: asstMsgId, type: "reasoning", text: "" },
         },
       },
-    });
-    broadcast({
-      type: "message.part.delta",
-      properties: {
-        sessionID: sessionId,
-        messageID: asstMsgId,
-        partID: rPartId,
-        field: "text",
-        delta: "Analyzing repository...",
+      dir,
+    );
+    broadcast(
+      {
+        type: "message.part.delta",
+        properties: { sessionID: sessionId, messageID: asstMsgId, partID: rPartId, field: "text", delta: "Analyzing repository..." },
       },
-    });
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: rPartId,
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "reasoning",
-          text: "Analyzing repository...",
-          time: { start: Date.now() - 10, end: Date.now() },
-        },
-      },
-    });
-
-    // Tool call running -> completed with secret to verify redaction
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: toolPartId,
-          callID: "call_bash_1",
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "tool",
-          tool: "bash",
-          state: {
-            status: "running",
-            input: { command: "echo Bearer oc_secret_token_999" },
+      dir,
+    );
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: rPartId,
+            sessionID: sessionId,
+            messageID: asstMsgId,
+            type: "reasoning",
+            text: "Analyzing repository...",
+            time: { start: Date.now() - 10, end: Date.now() },
           },
         },
       },
-    });
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: toolPartId,
-          callID: "call_bash_1",
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "tool",
-          tool: "bash",
-          state: {
-            status: "completed",
-            input: { command: "echo Bearer oc_secret_token_999" },
-            output: "ok Bearer oc_secret_token_999",
+      dir,
+    );
+
+    // Tool call with secret in BOTH title AND input/output (#18)
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: toolPartId,
+            callID: "call_bash_1",
+            sessionID: sessionId,
+            messageID: asstMsgId,
+            type: "tool",
+            tool: "bash",
+            state: {
+              status: "running",
+              title: "Run curl Bearer oc_title_secret_777",
+              input: { command: "echo Bearer oc_secret_token_999" },
+            },
           },
         },
       },
-    });
-
-    // Text via incremental delta followed by full snapshot (must NOT duplicate "Hello "!)
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: tPartId,
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "text",
-          text: "",
-        },
-      },
-    });
-    broadcast({
-      type: "message.part.delta",
-      properties: {
-        sessionID: sessionId,
-        messageID: asstMsgId,
-        partID: tPartId,
-        field: "text",
-        delta: "Hello ",
-      },
-    });
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: tPartId,
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "text",
-          text: "Hello world!",
-        },
-      },
-    });
-
-    // Token usage update
-    broadcast({
-      type: "message.updated",
-      properties: {
-        info: {
-          id: asstMsgId,
-          sessionID: sessionId,
-          role: "assistant",
-          tokens: {
-            input: 80,
-            output: 30,
-            reasoning: 12,
-            cache: { read: 15, write: 0 },
+      dir,
+    );
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: toolPartId,
+            callID: "call_bash_1",
+            sessionID: sessionId,
+            messageID: asstMsgId,
+            type: "tool",
+            tool: "bash",
+            state: {
+              status: "completed",
+              title: "Ran curl Bearer oc_title_secret_777",
+              input: { command: "echo Bearer oc_secret_token_999" },
+              output: "ok Bearer oc_secret_token_999",
+            },
           },
         },
       },
-    });
+      dir,
+    );
 
-    broadcast({
-      type: "session.status",
-      properties: {
-        sessionID: sessionId,
-        status: { type: "idle" },
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: { id: tPartId, sessionID: sessionId, messageID: asstMsgId, type: "text", text: "" },
+        },
       },
-    });
+      dir,
+    );
+    broadcast(
+      {
+        type: "message.part.delta",
+        properties: { sessionID: sessionId, messageID: asstMsgId, partID: tPartId, field: "text", delta: "Hello " },
+      },
+      dir,
+    );
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: { id: tPartId, sessionID: sessionId, messageID: asstMsgId, type: "text", text: "Hello world!" },
+        },
+      },
+      dir,
+    );
+
+    // Multi-step token usage across 2 distinct assistant message IDs (#17)
+    broadcast(
+      {
+        type: "message.updated",
+        properties: {
+          info: {
+            id: asstMsgId,
+            sessionID: sessionId,
+            role: "assistant",
+            tokens: { input: 50, output: 20, reasoning: 5, cache: { read: 10, write: 0 } },
+          },
+        },
+      },
+      dir,
+    );
+    broadcast(
+      {
+        type: "message.updated",
+        properties: {
+          info: {
+            id: asstMsgId2,
+            sessionID: sessionId,
+            role: "assistant",
+            tokens: { input: 30, output: 10, reasoning: 7, cache: { read: 5, write: 0 } },
+          },
+        },
+      },
+      dir,
+    );
+
+    sessionStatuses.set(sessionId, { type: "idle" });
+    broadcast({ type: "session.status", properties: { sessionID: sessionId, status: { type: "idle" } } }, dir);
     return;
   }
 
   if (
     prompt.includes("[SCENARIO:PERMISSION_V2_AND_QUESTION]") ||
-    prompt.includes("[SCENARIO:PERMISSION_V1_FALLBACK]")
+    prompt.includes("[SCENARIO:PERMISSION_V1_FALLBACK]") ||
+    prompt.includes("[SCENARIO:PERMISSION_503_THEN_OK]")
   ) {
     const useV1Only = prompt.includes("[SCENARIO:PERMISSION_V1_FALLBACK]");
-    const permId = useV1Only ? "perm_v1_1" : "perm_v2_1";
+    const failFirst503 = prompt.includes("[SCENARIO:PERMISSION_503_THEN_OK]");
+    const permId = useV1Only ? "perm_v1_1" : failFirst503 ? "perm_503_1" : "perm_v2_1";
+    if (failFirst503) {
+      permFailOnce.add(permId);
+    }
 
     const permReply = await new Promise((resolve) => {
       pendingPermissions.set(permId, { sessionId, useV1Only, resolve });
-      broadcast({
-        type: "permission.asked",
-        properties: {
-          id: permId,
-          sessionID: sessionId,
-          permission: "bash",
-          patterns: ["rm -rf tmp"],
-          metadata: { command: "rm -rf tmp", token: "secret_perm_val" },
+      broadcast(
+        {
+          type: "permission.asked",
+          properties: {
+            id: permId,
+            sessionID: sessionId,
+            permission: "bash",
+            patterns: ["rm -rf tmp"],
+            metadata: { command: "rm -rf tmp", token: "secret_perm_val" },
+          },
         },
-      });
+        dir,
+      );
     });
 
     let answerSummary = "";
-    if (!useV1Only) {
+    if (!useV1Only && !failFirst503) {
       const qId = "q_ask_1";
       const qAnswers = await new Promise((resolve) => {
         pendingQuestions.set(qId, { sessionId, resolve });
-        broadcast({
-          type: "question.asked",
-          properties: {
-            id: qId,
-            sessionID: sessionId,
-            questions: [
-              {
-                header: "Target",
-                question: "Which target should be built?",
-                options: [
-                  { label: "linux", description: "Linux amd64" },
-                  { label: "darwin", description: "macOS arm64" },
-                ],
-                multiple: false,
-              },
-            ],
+        broadcast(
+          {
+            type: "question.asked",
+            properties: {
+              id: qId,
+              sessionID: sessionId,
+              questions: [
+                {
+                  header: "Target",
+                  question: "Which target should be built?",
+                  options: [
+                    { label: "linux", description: "Linux amd64" },
+                    { label: "darwin", description: "macOS arm64" },
+                  ],
+                  multiple: false,
+                },
+              ],
+            },
           },
-        });
+          dir,
+        );
       });
       answerSummary = ` ANSWERS=${JSON.stringify(qAnswers)}`;
     }
 
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: `part_text_${asstMsgId}`,
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "text",
-          text: `PERM=${JSON.stringify(permReply)}${answerSummary}`,
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: `part_text_${asstMsgId}`,
+            sessionID: sessionId,
+            messageID: asstMsgId,
+            type: "text",
+            text: `PERM=${JSON.stringify(permReply)}${answerSummary}`,
+          },
         },
       },
-    });
-    broadcast({
-      type: "session.idle",
-      properties: { sessionID: sessionId },
-    });
+      dir,
+    );
+    sessionStatuses.set(sessionId, { type: "idle" });
+    broadcast({ type: "session.idle", properties: { sessionID: sessionId } }, dir);
     return;
   }
 
-  if (prompt.includes("[SCENARIO:STEER_AND_ABORT]")) {
+  if (prompt.includes("[SCENARIO:STEER_AND_ABORT]") || prompt.includes("[SCENARIO:WAIT_FOR_SHUTDOWN]")) {
     const tPartId = `part_text_${asstMsgId}`;
     let acc = "STARTED";
-    broadcast({
-      type: "message.part.updated",
-      properties: {
-        part: {
-          id: tPartId,
-          sessionID: sessionId,
-          messageID: asstMsgId,
-          type: "text",
-          text: acc,
+    broadcast(
+      {
+        type: "message.part.updated",
+        properties: {
+          part: { id: tPartId, sessionID: sessionId, messageID: asstMsgId, type: "text", text: acc },
         },
       },
-    });
+      dir,
+    );
+
+    if (prompt.includes("[SCENARIO:WAIT_FOR_SHUTDOWN]")) {
+      const permId = `perm_shutdown_${sessionId}`;
+      pendingPermissions.set(permId, {
+        sessionId,
+        useV1Only: false,
+        resolve: () => {},
+      });
+      broadcast(
+        {
+          type: "permission.asked",
+          properties: { id: permId, sessionID: sessionId, permission: "bash", patterns: ["sleep 99"] },
+        },
+        dir,
+      );
+    }
 
     await new Promise((resolve) => {
       activeScenarios.set(sessionId, {
         onSteer: (msg) => {
           acc += `|STEERED:${msg}`;
-          broadcast({
-            type: "message.part.updated",
-            properties: {
-              part: {
-                id: tPartId,
-                sessionID: sessionId,
-                messageID: asstMsgId,
-                type: "text",
-                text: acc,
+          broadcast(
+            {
+              type: "message.part.updated",
+              properties: {
+                part: { id: tPartId, sessionID: sessionId, messageID: asstMsgId, type: "text", text: acc },
               },
             },
-          });
+            dir,
+          );
         },
         onAbort: () => {
           activeScenarios.delete(sessionId);
-          broadcast({
-            type: "session.error",
-            properties: {
-              sessionID: sessionId,
-              error: { name: "MessageAbortedError", data: { message: "Aborted" } },
+          sessionStatuses.set(sessionId, { type: "idle" });
+          broadcast(
+            {
+              type: "session.error",
+              properties: {
+                sessionID: sessionId,
+                error: { name: "MessageAbortedError", data: { message: "Aborted" } },
+              },
             },
-          });
+            dir,
+          );
           resolve();
         },
       });
@@ -407,28 +484,29 @@ async function runScenario(sessionId, body) {
     return;
   }
 
-  // Default echo scenario
+  // Default echo scenario — also echoes current session permission policy & directory!
   const modeNote = body.agent ? ` AGENT=${body.agent}` : "";
   const modelNote = body.model ? ` MODEL=${body.model.providerID}/${body.model.modelID}` : "";
-  broadcast({
-    type: "message.part.updated",
-    properties: {
-      part: {
-        id: `part_text_${asstMsgId}`,
-        sessionID: sessionId,
-        messageID: asstMsgId,
-        type: "text",
-        text: `ECHO:${prompt}${modeNote}${modelNote}`,
+  const permAction = Array.isArray(sess?.permission) ? sess.permission[0]?.action : undefined;
+  const permNote = permAction ? ` PERM_ACTION=${permAction}` : "";
+  const dirNote = dir ? ` DIR=${dir}` : "";
+  broadcast(
+    {
+      type: "message.part.updated",
+      properties: {
+        part: {
+          id: `part_text_${asstMsgId}`,
+          sessionID: sessionId,
+          messageID: asstMsgId,
+          type: "text",
+          text: `ECHO:${prompt}${modeNote}${modelNote}${permNote}${dirNote}`,
+        },
       },
     },
-  });
-  broadcast({
-    type: "session.status",
-    properties: {
-      sessionID: sessionId,
-      status: { type: "idle" },
-    },
-  });
+    dir,
+  );
+  sessionStatuses.set(sessionId, { type: "idle" });
+  broadcast({ type: "session.status", properties: { sessionID: sessionId, status: { type: "idle" } } }, dir);
 }
 
 const server = http.createServer(async (req, res) => {
@@ -442,7 +520,20 @@ const server = http.createServer(async (req, res) => {
   const method = req.method ?? "GET";
 
   if (method === "GET" && pathname === "/global/health") {
-    sendJson(res, 200, { healthy: true, version: "1.15.0-mock" });
+    sendJson(res, 200, { healthy: true, version: "1.19.6-mock" });
+    return;
+  }
+
+  if (method === "GET" && pathname === "/api/info") {
+    // v1 server answers with HTML web UI fallback on unknown /api/info just like real OpenCode 1.x!
+    const html = "<!doctype html><html><body>OpenCode Web UI</body></html>";
+    res.writeHead(200, { "content-type": "text/html", "content-length": Buffer.byteLength(html) });
+    res.end(html);
+    return;
+  }
+
+  if (method === "GET" && pathname === "/_test/state") {
+    sendJson(res, 200, { abortedLog, rejectedPermsLog });
     return;
   }
 
@@ -452,60 +543,106 @@ const server = http.createServer(async (req, res) => {
         {
           id: "openai",
           name: "OpenAI",
-          models: {
-            "gpt-5": { id: "gpt-5", name: "GPT-5", limit: { context: 200000 } },
-          },
+          models: { "gpt-5": { id: "gpt-5", name: "GPT-5", limit: { context: 200000 } } },
         },
         {
           id: "anthropic",
           name: "Anthropic",
           models: {
-            "claude-sonnet-4-5": {
-              id: "claude-sonnet-4-5",
-              name: "Claude Sonnet 4.5",
-              limit: { context: 200000 },
-            },
+            "claude-sonnet-4-5": { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", limit: { context: 200000 } },
           },
         },
       ],
-      connected: ["openai", "anthropic"],
-      default: { openai: "gpt-5" },
+      connected: emptyConnected ? [] : ["openai", "anthropic"],
+      default: emptyConnected ? {} : { openai: "gpt-5" },
     });
     return;
   }
 
-  if (method === "GET" && (pathname === "/event" || pathname === "/global/event")) {
+  if (method === "GET" && pathname === "/event") {
+    if (globalSseOnly) {
+      sendJson(res, 404, { error: "Use /global/event" });
+      return;
+    }
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache",
       connection: "keep-alive",
     });
     res.write(`data: ${JSON.stringify({ type: "server.connected", properties: {} })}\n\n`);
-    sseClients.add(res);
-    req.on("close", () => {
-      sseClients.delete(res);
+    const client = {
+      res,
+      directory: url.searchParams.get("directory") ?? "",
+      isGlobal: false,
+    };
+    sseClients.add(client);
+    req.on("close", () => sseClients.delete(client));
+    return;
+  }
+
+  if (method === "GET" && pathname === "/global/event") {
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache",
+      connection: "keep-alive",
     });
+    res.write(`data: ${JSON.stringify({ payload: { type: "server.connected", properties: {} } })}\n\n`);
+    const client = { res, directory: "", isGlobal: true };
+    sseClients.add(client);
+    req.on("close", () => sseClients.delete(client));
+    return;
+  }
+
+  if (method === "GET" && pathname === "/session/status") {
+    const out = {};
+    for (const [sid, st] of sessionStatuses.entries()) {
+      out[sid] = st;
+    }
+    sendJson(res, 200, out);
+    return;
+  }
+
+  if (method === "GET" && pathname === "/permission") {
+    const list = [];
+    for (const [id, entry] of pendingPermissions.entries()) {
+      list.push({ id, sessionID: entry.sessionId, permission: "bash", patterns: [] });
+    }
+    sendJson(res, 200, list);
+    return;
+  }
+
+  if (method === "GET" && pathname === "/question") {
+    const list = [];
+    for (const [id, entry] of pendingQuestions.entries()) {
+      list.push({ id, sessionID: entry.sessionId, questions: [] });
+    }
+    sendJson(res, 200, list);
     return;
   }
 
   if (method === "POST" && pathname === "/session") {
     const body = await readJsonBody(req);
     const id = `oc_sess_${++sessionCounter}`;
-    const sess = {
-      id,
-      directory: url.searchParams.get("directory") ?? req.headers["x-opencode-directory"] ?? "",
-      permission: body.permission,
-    };
+    const rawHeaderDir = req.headers["x-opencode-directory"];
+    const dir =
+      url.searchParams.get("directory") ??
+      (typeof rawHeaderDir === "string" ? decodeURIComponent(rawHeaderDir) : "");
+    const sess = { id, directory: dir, permission: body.permission };
     sessions.set(id, sess);
+    sessionStatuses.set(id, { type: "idle" });
     sendJson(res, 200, sess);
     return;
   }
 
-  const getSessionMatch = /^\/session\/([^/]+)$/.exec(pathname);
-  if (method === "GET" && getSessionMatch) {
-    const id = decodeURIComponent(getSessionMatch[1]);
+  const sessionMatch = /^\/session\/([^/]+)$/.exec(pathname);
+  if (method === "GET" && sessionMatch) {
+    const id = decodeURIComponent(sessionMatch[1]);
     if (id === "transient_500_sess") {
       sendJson(res, 500, { error: "Internal transient error" });
+      return;
+    }
+    if (id === "perm_patch_fail_sess") {
+      sendJson(res, 200, { id, directory: url.searchParams.get("directory") ?? "" });
       return;
     }
     const sess = sessions.get(id);
@@ -517,14 +654,42 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (method === "PATCH" && sessionMatch) {
+    const id = decodeURIComponent(sessionMatch[1]);
+    if (id === "perm_patch_fail_sess") {
+      sendJson(res, 500, { error: "Failed to update session permissions" });
+      return;
+    }
+    const sess = sessions.get(id);
+    if (!sess) {
+      sendJson(res, 404, { error: `Session ${id} not found` });
+      return;
+    }
+    const body = await readJsonBody(req);
+    if (body.permission !== undefined) {
+      sess.permission = body.permission;
+    }
+    sendJson(res, 200, sess);
+    return;
+  }
+
   const promptMatch = /^\/session\/([^/]+)\/prompt_async$/.exec(pathname);
   if (method === "POST" && promptMatch) {
     const id = decodeURIComponent(promptMatch[1]);
-    if (!sessions.has(id)) {
+    const sess = sessions.get(id);
+    if (!sess) {
       sendJson(res, 404, { error: "Session not found" });
       return;
     }
     const body = await readJsonBody(req);
+    const prompt = extractPromptText(body);
+
+    // Emit a STALE session.idle BEFORE acknowledging prompt_async (#4)!
+    if (prompt.includes("[SCENARIO:STALE_IDLE_BEFORE_ACCEPT]")) {
+      broadcast({ type: "session.idle", properties: { sessionID: id } }, sess.directory);
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
     res.writeHead(204);
     res.end();
     void runScenario(id, body);
@@ -534,14 +699,16 @@ const server = http.createServer(async (req, res) => {
   const abortMatch = /^\/session\/([^/]+)\/abort$/.exec(pathname);
   if (method === "POST" && abortMatch) {
     const id = decodeURIComponent(abortMatch[1]);
+    abortedLog.push(id);
     const active = activeScenarios.get(id);
     if (active && active.onAbort) {
       active.onAbort();
     } else {
-      broadcast({
-        type: "session.status",
-        properties: { sessionID: id, status: { type: "idle" } },
-      });
+      sessionStatuses.set(id, { type: "idle" });
+      broadcast(
+        { type: "session.status", properties: { sessionID: id, status: { type: "idle" } } },
+        sessions.get(id)?.directory,
+      );
     }
     sendJson(res, 200, { ok: true });
     return;
@@ -550,12 +717,20 @@ const server = http.createServer(async (req, res) => {
   const permV2Match = /^\/permission\/([^/]+)\/reply$/.exec(pathname);
   if (method === "POST" && permV2Match) {
     const reqId = decodeURIComponent(permV2Match[1]);
+    if (permFailOnce.has(reqId)) {
+      permFailOnce.delete(reqId);
+      sendJson(res, 503, { error: "Temporary 503 overload" });
+      return;
+    }
     const pending = pendingPermissions.get(reqId);
     if (!pending || pending.useV1Only) {
       sendJson(res, 404, { error: "v2 permission endpoint not available" });
       return;
     }
     const body = await readJsonBody(req);
+    if (body.reply === "reject") {
+      rejectedPermsLog.push(reqId);
+    }
     pendingPermissions.delete(reqId);
     pending.resolve({ api: "v2", reply: body.reply });
     sendJson(res, 200, { ok: true });
@@ -571,6 +746,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const body = await readJsonBody(req);
+    if (body.response === "reject") {
+      rejectedPermsLog.push(reqId);
+    }
     pendingPermissions.delete(reqId);
     pending.resolve({ api: "v1", response: body.response });
     sendJson(res, 200, { ok: true });
@@ -614,9 +792,9 @@ server.listen(port, hostname, () => {
 });
 
 const shutdown = () => {
-  for (const res of sseClients) {
+  for (const client of sseClients) {
     try {
-      res.end();
+      client.res.end();
     } catch {
       // ignore
     }

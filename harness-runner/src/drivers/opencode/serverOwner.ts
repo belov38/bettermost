@@ -4,13 +4,14 @@ import * as net from "node:net";
 
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
 import { redactSecrets, registerKnownSecret } from "../../core/redact.js";
-import { OpenCodeClient } from "./client.js";
-import { buildOpenCodeChildEnv } from "./env.js";
+import { OpenCodeClient, type OpenCodeApiVersion } from "./client.js";
+import { buildOpenCodeChildEnv, resolveOpenCodeXdgDirs } from "./env.js";
 
 export interface OpenCodeServerConnection {
   readonly baseUrl: string;
   readonly password?: string;
   readonly version?: string;
+  readonly apiVersion: OpenCodeApiVersion;
   readonly external: boolean;
   readonly client: OpenCodeClient;
 }
@@ -36,9 +37,15 @@ export interface OpenCodeServerOwnerOptions {
 const DEFAULT_START_TIMEOUT_MS = 15_000;
 const HEALTH_POLL_INTERVAL_MS = 100;
 const MAX_STDERR_CHARS = 4_096;
+const MAX_LOCAL_START_ATTEMPTS = 3;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseListeningUrl(output: string): string | undefined {
+  const match = /listening on\s+(https?:\/\/127\.0\.0\.1:\d+)/i.exec(output);
+  return match?.[1]?.replace(/\/+$/, "");
 }
 
 function allocateLoopbackPort(): Promise<number> {
@@ -146,7 +153,9 @@ export class OpenCodeServerOwner {
 
   private async startInternal(): Promise<OpenCodeServerConnection> {
     if (this.externalServerUrl) {
-      const envPassword = (this.baseEnv ?? process.env).OPENCODE_SERVER_PASSWORD?.trim() || undefined;
+      const env = this.baseEnv ?? process.env;
+      const envPassword =
+        env.OPENCODE_PASSWORD?.trim() || env.OPENCODE_SERVER_PASSWORD?.trim() || undefined;
       if (envPassword) {
         registerKnownSecret(envPassword);
       }
@@ -154,7 +163,7 @@ export class OpenCodeServerOwner {
         baseUrl: this.externalServerUrl,
         ...(envPassword ? { password: envPassword } : {}),
       });
-      const health = await client.health();
+      const health = await client.detectHealth();
       if (!health.healthy) {
         throw new Error(`External OpenCode server at ${this.externalServerUrl} reported unhealthy`);
       }
@@ -162,6 +171,7 @@ export class OpenCodeServerOwner {
         baseUrl: this.externalServerUrl,
         ...(envPassword ? { password: envPassword } : {}),
         ...(health.version ? { version: health.version } : {}),
+        apiVersion: health.apiVersion ?? client.getApiVersion(),
         external: true,
         client,
       };
@@ -171,10 +181,48 @@ export class OpenCodeServerOwner {
 
     await fs.mkdir(this.workspaceRoot, { recursive: true });
     if (this.opencodeHome) {
-      await fs.mkdir(this.opencodeHome, { recursive: true });
+      const xdg = resolveOpenCodeXdgDirs(this.opencodeHome);
+      await Promise.all([
+        fs.mkdir(this.opencodeHome, { recursive: true }),
+        fs.mkdir(xdg.data, { recursive: true }),
+        fs.mkdir(xdg.config, { recursive: true }),
+        fs.mkdir(xdg.state, { recursive: true }),
+        fs.mkdir(xdg.cache, { recursive: true }),
+      ]);
     }
 
-    const port = await allocateLoopbackPort();
+    // Attempt 1 uses `--port 0` (zero port race!) and parses the bound URL from stdout/stderr;
+    // retries allocate a fresh ephemeral port if a server fails on port 0 or hits EADDRINUSE (#20).
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= MAX_LOCAL_START_ATTEMPTS; attempt++) {
+      if (this.disposed) {
+        throw new Error("OpenCodeServerOwner disposed during startup");
+      }
+      const requestedPort = attempt === 1 ? 0 : await allocateLoopbackPort();
+      try {
+        return await this.spawnAndVerifyLocal(requestedPort);
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        const retryable =
+          attempt < MAX_LOCAL_START_ATTEMPTS &&
+          (requestedPort === 0 || /EADDRINUSE|address already in use|exited before becoming ready/i.test(msg));
+        if (!retryable) {
+          throw err;
+        }
+        this.log?.("warn", "Retrying OpenCode local server launch on fresh port", {
+          attempt,
+          error: redactSecrets(msg),
+        });
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Failed to start local OpenCode server");
+  }
+
+  private async spawnAndVerifyLocal(requestedPort: number): Promise<OpenCodeServerConnection> {
     const serverPassword = crypto.randomBytes(32).toString("hex");
     registerKnownSecret(serverPassword);
 
@@ -191,7 +239,7 @@ export class OpenCodeServerOwner {
       "--hostname",
       "127.0.0.1",
       "--port",
-      String(port),
+      String(requestedPort),
     ];
 
     const handle = await this.processLedger.spawn(this.binaryPath, args, {
@@ -200,11 +248,26 @@ export class OpenCodeServerOwner {
       stdio: ["ignore", "pipe", "pipe"],
     });
 
+    let detectedUrl: string | undefined =
+      requestedPort > 0 ? `http://127.0.0.1:${requestedPort}` : undefined;
+    let stdoutTail = "";
     let stderrTail = "";
-    handle.child.stdout?.resume();
+
+    handle.child.stdout?.setEncoding("utf8");
+    handle.child.stdout?.on("data", (chunk: string) => {
+      stdoutTail = `${stdoutTail}${chunk}`.slice(-MAX_STDERR_CHARS);
+      if (!detectedUrl) {
+        const parsed = parseListeningUrl(stdoutTail);
+        if (parsed) detectedUrl = parsed;
+      }
+    });
     handle.child.stderr?.setEncoding("utf8");
     handle.child.stderr?.on("data", (chunk: string) => {
       stderrTail = `${stderrTail}${chunk}`.slice(-MAX_STDERR_CHARS);
+      if (!detectedUrl) {
+        const parsed = parseListeningUrl(stderrTail);
+        if (parsed) detectedUrl = parsed;
+      }
     });
 
     let earlyExitError: Error | undefined;
@@ -220,11 +283,12 @@ export class OpenCodeServerOwner {
     handle.child.once("exit", onEarlyExit);
     handle.child.once("error", onEarlyError);
 
-    const baseUrl = `http://127.0.0.1:${port}`;
-    const client = new OpenCodeClient({ baseUrl, password: serverPassword });
-
     try {
-      const version = await this.waitForHealth(client, () => earlyExitError);
+      const ready = await this.waitForHealth(
+        () => detectedUrl,
+        serverPassword,
+        () => earlyExitError,
+      );
 
       handle.child.removeListener("exit", onEarlyExit);
       handle.child.removeListener("error", onEarlyError);
@@ -235,11 +299,12 @@ export class OpenCodeServerOwner {
       }
 
       const conn: OpenCodeServerConnection = {
-        baseUrl,
+        baseUrl: ready.baseUrl,
         password: serverPassword,
-        ...(version ? { version } : {}),
+        ...(ready.version ? { version: ready.version } : {}),
+        apiVersion: ready.apiVersion,
         external: false,
-        client,
+        client: ready.client,
       };
 
       this.activeHandle = handle;
@@ -250,8 +315,9 @@ export class OpenCodeServerOwner {
       });
 
       this.log?.("info", "OpenCode local server ready", {
-        port,
-        version,
+        url: ready.baseUrl,
+        version: ready.version,
+        apiVersion: ready.apiVersion,
         pgid: handle.pgid,
       });
 
@@ -265,11 +331,19 @@ export class OpenCodeServerOwner {
   }
 
   private async waitForHealth(
-    client: OpenCodeClient,
+    getBaseUrl: () => string | undefined,
+    serverPassword: string,
     getEarlyExitError: () => Error | undefined,
-  ): Promise<string | undefined> {
+  ): Promise<{
+    readonly baseUrl: string;
+    readonly version?: string;
+    readonly apiVersion: OpenCodeApiVersion;
+    readonly client: OpenCodeClient;
+  }> {
     const deadline = Date.now() + this.startTimeoutMs;
     let lastError: unknown;
+    let client: OpenCodeClient | undefined;
+    let clientUrl: string | undefined;
 
     while (Date.now() < deadline) {
       const earlyErr = getEarlyExitError();
@@ -280,20 +354,32 @@ export class OpenCodeServerOwner {
         throw new Error("OpenCodeServerOwner disposed while waiting for health");
       }
 
-      try {
-        const controller = new AbortController();
-        const remainingMs = Math.max(200, Math.min(2_000, deadline - Date.now()));
-        const timer = setTimeout(() => controller.abort(), remainingMs);
-        try {
-          const health = await client.health(controller.signal);
-          if (health.healthy) {
-            return health.version;
-          }
-        } finally {
-          clearTimeout(timer);
+      const baseUrl = getBaseUrl();
+      if (baseUrl) {
+        if (!client || clientUrl !== baseUrl) {
+          clientUrl = baseUrl;
+          client = new OpenCodeClient({ baseUrl, password: serverPassword });
         }
-      } catch (err) {
-        lastError = err;
+        try {
+          const controller = new AbortController();
+          const remainingMs = Math.max(200, Math.min(2_000, deadline - Date.now()));
+          const timer = setTimeout(() => controller.abort(), remainingMs);
+          try {
+            const health = await client.detectHealth(controller.signal);
+            if (health.healthy) {
+              return {
+                baseUrl,
+                ...(health.version ? { version: health.version } : {}),
+                apiVersion: health.apiVersion ?? client.getApiVersion(),
+                client,
+              };
+            }
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch (err) {
+          lastError = err;
+        }
       }
 
       await sleep(HEALTH_POLL_INTERVAL_MS);
