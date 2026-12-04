@@ -28,6 +28,7 @@ import {
   OpenCodeClient,
   OpenCodeHttpError,
   OpenCodeSessionNotFoundError,
+  type OpenCodeApiVersion,
   type OpenCodePromptBody,
   type OpenCodeSseEvent,
   type OpenCodeSseSubscription,
@@ -83,6 +84,7 @@ interface NormalizedOpenCodeQuestion {
   }>;
   readonly multiSelect: boolean;
   readonly multi_select: boolean;
+  readonly fieldType?: string;
 }
 
 interface PendingOpenCodeRequest {
@@ -205,13 +207,20 @@ function mapToolStatus(raw: unknown): AgentTurnItemStatus {
   }
 }
 
-function mapApprovalReply(params: RespondRequestParams): "once" | "always" | "reject" {
+function mapApprovalReply(
+  params: RespondRequestParams,
+  apiVersion: OpenCodeApiVersion,
+): "once" | "always" | "reject" {
   if (params.status !== "approved") {
     return "reject";
   }
   const decision = asString(params.response.decision);
-  if (decision === "acceptForSession" || decision === "acceptAlways") {
+  if (decision === "acceptAlways") {
     return "always";
+  }
+  if (decision === "acceptForSession") {
+    // In OpenCode 2.x, "always" persists project-wide across future sessions — never widen session scope (#2)
+    return apiVersion === "v2" ? "once" : "always";
   }
   return "once";
 }
@@ -266,7 +275,8 @@ function normalizeV2FormFields(rawFields: unknown): NormalizedOpenCodeQuestion[]
     const key = asString(field.key) ?? `field_${i}`;
     const header = asString(field.title)?.trim() ?? `Question ${i + 1}`;
     const question = asString(field.description)?.trim() ?? header;
-    const multiSelect = field.type === "multiselect";
+    const fieldType = asString(field.type);
+    const multiSelect = fieldType === "multiselect" || fieldType === "array";
 
     const rawOptions = Array.isArray(field.options) ? field.options : [];
     const options: Array<{ label: string; description: string; value?: string }> = [];
@@ -289,6 +299,7 @@ function normalizeV2FormFields(rawFields: unknown): NormalizedOpenCodeQuestion[]
       options,
       multiSelect,
       multi_select: multiSelect,
+      ...(fieldType ? { fieldType } : {}),
     });
   }
   return out;
@@ -333,24 +344,78 @@ function mapQuestionAnswersToMatrix(
   });
 }
 
+function coerceV2FormValue(
+  raw: unknown,
+  q: NormalizedOpenCodeQuestion,
+): unknown {
+  if (q.fieldType === "boolean") {
+    if (typeof raw === "boolean") return raw;
+    const str = normalizeAnswerList(raw)[0]?.trim().toLowerCase();
+    if (str === "true" || str === "yes" || str === "1") return true;
+    if (str === "false" || str === "no" || str === "0") return false;
+    return undefined;
+  }
+
+  if (q.fieldType === "integer") {
+    if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+    const str = normalizeAnswerList(raw)[0]?.trim();
+    if (str !== undefined && /^-?\d+$/.test(str)) {
+      const parsed = Number.parseInt(str, 10);
+      if (Number.isSafeInteger(parsed)) return parsed;
+    }
+    return undefined;
+  }
+
+  if (q.fieldType === "number") {
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    const str = normalizeAnswerList(raw)[0]?.trim();
+    if (str !== undefined && str.length > 0) {
+      const parsed = Number(str);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return undefined;
+  }
+
+  const list = normalizeAnswerList(raw);
+  if (list.length === 0) return undefined;
+  const mapped = list.map((item) => {
+    const opt = q.options.find((o) => o.label === item || o.value === item);
+    return opt?.value ?? item;
+  });
+  return q.multiSelect ? mapped : mapped.join(", ");
+}
+
 function mapFormAnswersToRecord(
   response: Record<string, unknown>,
   questions: ReadonlyArray<NormalizedOpenCodeQuestion>,
-): Record<string, string | ReadonlyArray<string>> {
+): Record<string, unknown> {
   const rawAnswers = isRecord(response.answers) ? response.answers : response;
-  const out: Record<string, string | ReadonlyArray<string>> = {};
+  const out: Record<string, unknown> = {};
   for (const q of questions) {
-    const val = rawAnswers[q.id] ?? rawAnswers[q.header] ?? rawAnswers[q.question];
-    const list = normalizeAnswerList(val);
-    if (list.length === 0) continue;
-    // Map option labels back to option values if configured
-    const mapped = list.map((item) => {
-      const opt = q.options.find((o) => o.label === item || o.value === item);
-      return opt?.value ?? item;
-    });
-    out[q.id] = q.multiSelect ? mapped : mapped.join(", ");
+    const raw = rawAnswers[q.id] ?? rawAnswers[q.header] ?? rawAnswers[q.question];
+    if (raw === undefined) continue;
+    const coerced = coerceV2FormValue(raw, q);
+    if (coerced !== undefined) {
+      out[q.id] = coerced;
+    }
   }
   return out;
+}
+
+function resolveV2BlockId(
+  props: Record<string, unknown>,
+  fallbackPrefix: string,
+  runId: string,
+): string {
+  const msgId = asString(props.assistantMessageID) ?? asString(props.messageID);
+  const ordinal =
+    typeof props.ordinal === "number"
+      ? String(props.ordinal)
+      : asString(props.ordinal);
+  if (msgId && ordinal !== undefined) {
+    return `${msgId}:${ordinal}`;
+  }
+  return asString(props.id) ?? (msgId ? `${msgId}:0` : `${fallbackPrefix}_${runId}`);
 }
 
 function extractTokensObject(tokens: unknown): AgentTokenUsage | undefined {
@@ -849,7 +914,7 @@ export class OpenCodeDriver implements HarnessDriver {
     pending.inFlight = true;
     try {
       if (pending.kind === "approval") {
-        const reply = mapApprovalReply(params);
+        const reply = mapApprovalReply(params, conn.apiVersion);
         const message = asString(params.response.reason) ?? asString(params.response.message);
         await conn.client.replyPermission(
           pending.sessionId,
@@ -917,32 +982,49 @@ export class OpenCodeDriver implements HarnessDriver {
     const activeTurns = [...this.activeTurnsByRunId.values()];
 
     if (activeTurns.length > 0) {
-      const cleanupController = new AbortController();
-      const cleanupTimer = setTimeout(() => cleanupController.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
-      try {
-        await Promise.allSettled(
-          activeTurns.map(async (ctx) => {
-            ctx.interruptRequested = true;
-            ctx.interruptReason = "driver_shutdown";
-            if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
-              ctx.promptAbortController.abort(new Error("driver_shutdown"));
+      // Run pending-request expiry and session abort CONCURRENTLY with independent timeouts
+      // so a slow/stalled reject endpoint never starves abortSession (#6)
+      await Promise.allSettled(
+        activeTurns.map(async (ctx) => {
+          ctx.interruptRequested = true;
+          ctx.interruptReason = "driver_shutdown";
+          if (ctx.promptAbortController && !ctx.promptAbortController.signal.aborted) {
+            ctx.promptAbortController.abort(new Error("driver_shutdown"));
+          }
+
+          const expireTask = (async () => {
+            const ac = new AbortController();
+            const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+            try {
+              await this.expirePendingRequestsForRun(
+                ctx.runId,
+                "driver_shutdown",
+                conn?.client,
+                ac.signal,
+              );
+            } finally {
+              clearTimeout(timer);
             }
-            await this.expirePendingRequestsForRun(
-              ctx.runId,
-              "driver_shutdown",
-              conn?.client,
-              cleanupController.signal,
-            );
-            if (conn && ctx.nativeThreadId) {
-              await conn.client
-                .abortSession(ctx.nativeThreadId, ctx.cwd, cleanupController.signal)
-                .catch(() => {});
-            }
-          }),
-        );
-      } finally {
-        clearTimeout(cleanupTimer);
-      }
+          })();
+
+          const abortTask =
+            conn && ctx.nativeThreadId
+              ? (async () => {
+                  const ac = new AbortController();
+                  const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                  try {
+                    await conn.client
+                      .abortSession(ctx.nativeThreadId!, ctx.cwd, ac.signal)
+                      .catch(() => {});
+                  } finally {
+                    clearTimeout(timer);
+                  }
+                })()
+              : Promise.resolve();
+
+          await Promise.allSettled([expireTask, abortTask]);
+        }),
+      );
     }
 
     this.closeAllSseChannels();
@@ -1066,7 +1148,7 @@ export class OpenCodeDriver implements HarnessDriver {
 
   /**
    * Reconciles active sessions and pending requests after an SSE reconnect so dropped
-   * idle/error/permission events never leave a turn hanging (#5).
+   * idle/error/permission events never leave a turn hanging or falsely completed (#5, #4).
    */
   private async reconcileActiveTurns(client: OpenCodeClient, scopedCwd?: string): Promise<void> {
     const candidates = [...this.activeTurnsByRunId.values()].filter(
@@ -1076,17 +1158,36 @@ export class OpenCodeDriver implements HarnessDriver {
       return;
     }
 
-    let statuses: Map<string, string>;
-    try {
-      statuses = await client.getSessionStatuses(scopedCwd);
-    } catch (err) {
-      this.log?.("debug", "OpenCode reconnect status reconciliation failed", {
-        error: redactSecrets(err instanceof Error ? err.message : String(err)),
-      });
-      return;
-    }
-
     const isV2 = client.getApiVersion() === "v2";
+    let v2Statuses: Map<string, string> | undefined;
+    const v1StatusesByCwd = new Map<string, Map<string, string>>();
+
+    if (isV2) {
+      try {
+        v2Statuses = await client.getSessionStatuses();
+      } catch (err) {
+        this.log?.("debug", "OpenCode v2 reconnect status reconciliation failed", {
+          error: redactSecrets(err instanceof Error ? err.message : String(err)),
+        });
+        return;
+      }
+    } else {
+      // On v1, `/session/status` is directory-scoped — ALWAYS query per unique candidate cwd (#4)
+      const uniqueCwds = [...new Set(candidates.map((c) => c.cwd))];
+      await Promise.all(
+        uniqueCwds.map(async (dir) => {
+          try {
+            const map = await client.getSessionStatuses(dir);
+            v1StatusesByCwd.set(dir, map);
+          } catch (err) {
+            this.log?.("debug", "OpenCode v1 reconnect status reconciliation failed", {
+              cwd: dir,
+              error: redactSecrets(err instanceof Error ? err.message : String(err)),
+            });
+          }
+        }),
+      );
+    }
 
     for (const ctx of candidates) {
       if (ctx.settled || !ctx.nativeThreadId) continue;
@@ -1118,15 +1219,242 @@ export class OpenCodeDriver implements HarnessDriver {
       if (ctx.settled || hasPendingOnServer) continue;
       if (!ctx.promptAccepted && !ctx.turnActivityObserved) continue;
 
-      const status = statuses.get(sessionId);
-      const isStillRunning = isV2
-        ? status === "running" || status === "busy"
-        : status === "busy" || status === "running";
+      let status: string | undefined;
+      if (isV2) {
+        status = v2Statuses?.get(sessionId);
+      } else {
+        const dirStatuses = v1StatusesByCwd.get(ctx.cwd);
+        if (!dirStatuses) {
+          // Status fetch failed for this directory — skip rather than guessing idle
+          continue;
+        }
+        status = dirStatuses.get(sessionId);
+      }
+
+      // Treat busy, running, retry, and pending as still active (#4)
+      const isStillRunning =
+        status === "busy" ||
+        status === "running" ||
+        status === "retry" ||
+        status === "pending";
 
       if (!isStillRunning) {
-        this.completeOrInterruptSession(ctx, sessionId);
+        await this.reconcileStoppedTurnFromMessages(ctx, sessionId, client);
       }
     }
+  }
+
+  /**
+   * Confirms whether a session that is no longer active after an SSE reconnect
+   * completed cleanly, errored, or was aborted, rather than blindly emitting run.completed (#4).
+   */
+  private async reconcileStoppedTurnFromMessages(
+    ctx: ActiveOpenCodeTurn,
+    sessionId: string,
+    client: OpenCodeClient,
+  ): Promise<void> {
+    if (ctx.settled) return;
+
+    let messages: ReadonlyArray<Record<string, unknown>>;
+    try {
+      messages = await client.getSessionMessages(sessionId, ctx.cwd);
+    } catch (err) {
+      if (ctx.settled) return;
+      const usage = sumTurnUsage(ctx.usageByKey);
+      if (ctx.interruptRequested) {
+        this.completeOrInterruptSession(ctx, sessionId);
+        return;
+      }
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        native_thread_id: sessionId,
+        data: {
+          error_code: "opencode_reconnect_unconfirmed",
+          error_message: redactSecrets(
+            `OpenCode session stopped during SSE reconnect and message confirmation failed: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          ),
+          ...(usage ? { usage } : {}),
+        },
+      });
+      return;
+    }
+
+    if (ctx.settled) return;
+
+    // Locate the most recent assistant message across v1 ({ info, parts }) and v2 ({ role, ... }) schemas
+    let latestAssistant: Record<string, unknown> | undefined;
+    let latestInfo: Record<string, unknown> | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (!msg) continue;
+      const info = isRecord(msg.info) ? msg.info : undefined;
+      const role = asString(info?.role) ?? asString(msg.role);
+      if (role === "assistant") {
+        latestAssistant = msg;
+        latestInfo = info;
+        break;
+      }
+    }
+
+    if (!latestAssistant) {
+      if (ctx.interruptRequested) {
+        this.completeOrInterruptSession(ctx, sessionId);
+        return;
+      }
+      const usage = sumTurnUsage(ctx.usageByKey);
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        native_thread_id: sessionId,
+        data: {
+          error_code: "opencode_reconnect_unconfirmed",
+          error_message:
+            "OpenCode session became idle after SSE reconnect without a confirmed assistant response",
+          ...(usage ? { usage } : {}),
+        },
+      });
+      return;
+    }
+
+    const msgId = asString(latestInfo?.id) ?? asString(latestAssistant.id) ?? `reconciled_${ctx.runId}`;
+    const rawTokens = latestInfo?.tokens ?? latestAssistant.tokens ?? latestAssistant.usage;
+    const msgUsage = extractTokensObject(rawTokens);
+    if (msgUsage) {
+      ctx.usageByKey.set(`msg:${msgId}`, msgUsage);
+    }
+
+    // Backfill any missed text suffix deltas from the latest assistant message
+    const rawParts = Array.isArray(latestAssistant.parts)
+      ? latestAssistant.parts
+      : Array.isArray(latestAssistant.content)
+        ? latestAssistant.content
+        : [];
+    for (let idx = 0; idx < rawParts.length; idx++) {
+      const part = rawParts[idx];
+      if (!isRecord(part)) continue;
+      if (part.type === "text" && typeof part.text === "string") {
+        const partId = asString(part.id) ?? `${msgId}:${idx}`;
+        const prev = ctx.emittedPartText.get(partId) ?? "";
+        const delta = computeSuffixDelta(prev, part.text);
+        if (part.text.length >= prev.length) {
+          ctx.emittedPartText.set(partId, part.text);
+        }
+        if (delta.length > 0) {
+          this.emit({
+            kind: "text.delta",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            native_thread_id: sessionId,
+            data: { delta, native_item_id: partId },
+          });
+        }
+      }
+    }
+
+    const rawError = latestInfo?.error ?? latestAssistant.error;
+    const errorObj = isRecord(rawError)
+      ? rawError
+      : typeof rawError === "string" && rawError.length > 0
+        ? { message: rawError }
+        : undefined;
+    const msgStatus = asString(latestAssistant.status) ?? asString(latestInfo?.status);
+    const usage = sumTurnUsage(ctx.usageByKey);
+
+    if (errorObj) {
+      const errName = asString(errorObj.name);
+      const errData = isRecord(errorObj.data) ? errorObj.data : undefined;
+      const errMessage =
+        asString(errData?.message) ?? asString(errorObj.message) ?? "OpenCode session error";
+
+      if (ctx.interruptRequested || errName === "MessageAbortedError") {
+        this.finalizeTurn(ctx, {
+          kind: "run.interrupted",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+            ...(usage ? { usage } : {}),
+          },
+        });
+        return;
+      }
+
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        native_thread_id: sessionId,
+        data: {
+          error_code: errName ?? "opencode_session_error",
+          error_message: redactSecrets(errMessage),
+          ...(usage ? { usage } : {}),
+        },
+      });
+      return;
+    }
+
+    if (ctx.interruptRequested || msgStatus === "aborted" || msgStatus === "cancelled") {
+      this.finalizeTurn(ctx, {
+        kind: "run.interrupted",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        native_thread_id: sessionId,
+        data: {
+          ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+          ...(usage ? { usage } : {}),
+        },
+      });
+      return;
+    }
+
+    if (msgStatus === "error" || msgStatus === "failed") {
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        native_thread_id: sessionId,
+        data: {
+          error_code: "opencode_session_error",
+          error_message: `OpenCode session ended with status "${msgStatus}"`,
+          ...(usage ? { usage } : {}),
+        },
+      });
+      return;
+    }
+
+    const infoTime = isRecord(latestInfo?.time) ? latestInfo.time : undefined;
+    const hasCompletedMarker = Boolean(
+      infoTime?.completed !== undefined ||
+        asString(latestInfo?.finish) ||
+        asString(latestAssistant.finishReason) ||
+        msgStatus === "completed" ||
+        msgStatus === "done" ||
+        rawParts.length > 0,
+    );
+
+    if (!hasCompletedMarker) {
+      this.finalizeTurn(ctx, {
+        kind: "run.failed",
+        thread_id: ctx.threadId,
+        run_id: ctx.runId,
+        native_thread_id: sessionId,
+        data: {
+          error_code: "opencode_reconnect_unconfirmed",
+          error_message:
+            "OpenCode session became idle after SSE reconnect without confirmed completion metadata",
+          ...(usage ? { usage } : {}),
+        },
+      });
+      return;
+    }
+
+    this.completeOrInterruptSession(ctx, sessionId);
   }
 
   private hasActiveTurnsForCwd(cwd: string): boolean {
@@ -1513,7 +1841,12 @@ export class OpenCodeDriver implements HarnessDriver {
       case "session.status": {
         const statusObj = isRecord(props.status) ? props.status : undefined;
         const statusType = asString(statusObj?.type) ?? asString(props.status);
-        if (statusType === "busy" || statusType === "running") {
+        if (
+          statusType === "busy" ||
+          statusType === "running" ||
+          statusType === "retry" ||
+          statusType === "pending"
+        ) {
           ctx.turnActivityObserved = true;
           return;
         }
@@ -1580,7 +1913,7 @@ export class OpenCodeDriver implements HarnessDriver {
       case "session.text.delta":
       case "session.text.ended": {
         ctx.turnActivityObserved = true;
-        const partId = asString(props.id) ?? `v2_text_${ctx.runId}`;
+        const partId = resolveV2BlockId(props, "v2_text", ctx.runId);
         const prev = ctx.emittedPartText.get(partId) ?? "";
         let delta = "";
         if (typeof props.delta === "string") {
@@ -1607,7 +1940,7 @@ export class OpenCodeDriver implements HarnessDriver {
       case "session.reasoning.delta":
       case "session.reasoning.ended": {
         ctx.turnActivityObserved = true;
-        const partId = asString(props.id) ?? `v2_reason_${ctx.runId}`;
+        const partId = resolveV2BlockId(props, "v2_reason", ctx.runId);
         const prev = ctx.emittedPartText.get(partId) ?? "";
         let delta = "";
         if (typeof props.delta === "string") {

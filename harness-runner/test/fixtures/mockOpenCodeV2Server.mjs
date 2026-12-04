@@ -93,6 +93,77 @@ async function runV2Scenario(sessionId, body) {
   activeSessions.add(sessionId);
   broadcast({ type: "session.execution.started", data: { sessionID: sessionId } });
 
+  if (text.includes("[SCENARIO:V2_MULTI_BLOCKS_AND_TYPED_FORM]")) {
+    // 2 assistant messages using (assistantMessageID, ordinal) without props.id (#7)
+    broadcast({
+      type: "session.reasoning.delta",
+      data: { sessionID: sessionId, assistantMessageID: "am_1", ordinal: 0, delta: "Reason1" },
+    });
+    broadcast({
+      type: "session.reasoning.ended",
+      data: { sessionID: sessionId, assistantMessageID: "am_1", ordinal: 0, text: "Reason1" },
+    });
+    broadcast({
+      type: "session.text.delta",
+      data: { sessionID: sessionId, assistantMessageID: "am_1", ordinal: 1, delta: "First" },
+    });
+    broadcast({
+      type: "session.text.ended",
+      data: { sessionID: sessionId, assistantMessageID: "am_1", ordinal: 1, text: "First" },
+    });
+
+    const permId = "v2_perm_session_scope";
+    const permDecision = await new Promise((resolve) => {
+      pendingPermissions.set(permId, { sessionId, resolve });
+      broadcast({
+        type: "permission.asked",
+        data: { id: permId, sessionID: sessionId, action: "shell", resources: ["ls"] },
+      });
+    });
+
+    const formId = "v2_typed_form_1";
+    const formAnswer = await new Promise((resolve) => {
+      pendingForms.set(formId, { sessionId, resolve });
+      broadcast({
+        type: "form.created",
+        data: {
+          sessionID: sessionId,
+          form: {
+            id: formId,
+            sessionID: sessionId,
+            fields: [
+              { key: "confirm", type: "boolean", title: "Confirm", description: "Proceed?" },
+              { key: "retries", type: "integer", title: "Retries", description: "Max retries" },
+              { key: "ratio", type: "number", title: "Ratio", description: "Sampling ratio" },
+              { key: "tags", type: "multiselect", title: "Tags", description: "Select tags" },
+            ],
+          },
+        },
+      });
+    });
+
+    broadcast({
+      type: "session.reasoning.delta",
+      data: { sessionID: sessionId, assistantMessageID: "am_2", ordinal: 0, delta: "Reason2" },
+    });
+    broadcast({
+      type: "session.reasoning.ended",
+      data: { sessionID: sessionId, assistantMessageID: "am_2", ordinal: 0, text: "Reason2" },
+    });
+    const secondText = `Second|PERM=${permDecision}|TYPED=${JSON.stringify(formAnswer)}`;
+    broadcast({
+      type: "session.text.delta",
+      data: { sessionID: sessionId, assistantMessageID: "am_2", ordinal: 1, delta: secondText },
+    });
+    broadcast({
+      type: "session.text.ended",
+      data: { sessionID: sessionId, assistantMessageID: "am_2", ordinal: 1, text: secondText },
+    });
+    activeSessions.delete(sessionId);
+    broadcast({ type: "session.execution.succeeded", data: { sessionID: sessionId } });
+    return;
+  }
+
   if (text.includes("[SCENARIO:V2_FULL]")) {
     broadcast({
       type: "session.reasoning.delta",
@@ -235,10 +306,10 @@ const server = http.createServer(async (req, res) => {
       location: { directory: process.cwd() },
       data: [
         {
-          id: "openai/gpt-5",
+          id: "gpt-5-fast",
           modelID: "gpt-5",
           providerID: "openai",
-          name: "GPT-5",
+          name: "GPT-5 Fast",
           enabled: true,
           capabilities: { reasoning: true },
           limit: { context: 200000, output: 16384 },
@@ -386,6 +457,12 @@ const server = http.createServer(async (req, res) => {
     pending.resolve(body.decision);
     res.writeHead(204);
     res.end();
+    return;
+  }
+
+  const msgListMatch = /^\/api\/session\/([^/]+)\/message$/.exec(pathname);
+  if (method === "GET" && msgListMatch) {
+    sendJson(res, 200, { data: [], cursor: { previous: null, next: null } });
     return;
   }
 

@@ -1,3 +1,4 @@
+import { getEventListeners } from "node:events";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import * as os from "node:os";
@@ -6,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ProcessLedger } from "../src/core/processLedger.js";
-import { OpenCodeClient } from "../src/drivers/opencode/client.js";
+import { buildV2PermissionRules, OpenCodeClient } from "../src/drivers/opencode/client.js";
 import { OpenCodeDriver } from "../src/drivers/opencode/opencodeDriver.js";
 import type { RunnerEventPayload } from "../src/protocol/types.js";
 
@@ -844,7 +845,8 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
     const probed = await driver.probe();
     expect(probed.status).toBe("ready");
     expect(probed.version).toBe("2.4.3-mock");
-    expect(probed.models.map((m) => m.id)).toEqual(["openai/gpt-5"]);
+    // Must prefer alias `id` ("gpt-5-fast") over upstream `modelID` ("gpt-5") (#9)
+    expect(probed.models.map((m) => m.id)).toEqual(["openai/gpt-5-fast"]);
 
     // Full v2 turn: reasoning, redacted tool call, permission, form, multi-step usage
     const started = await driver.startTurn({
@@ -951,6 +953,289 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
     } finally {
       slowServer.closeAllConnections();
       await new Promise<void>((resolve) => slowServer.close(() => resolve()));
+    }
+  });
+
+  it("fails closed when v1 PATCH /session/{id} returns HTTP 200 with stale permissions and never calls promptAsync (#1)", async () => {
+    const extPass = "perm_verify_pw";
+    const extHandle = await ledger.spawn(
+      process.execPath,
+      [MOCK_OPENCODE_SCRIPT, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+      {
+        cwd: tmpDir,
+        env: { ...process.env, OPENCODE_SERVER_PASSWORD: extPass },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    try {
+      const extUrl = await new Promise<string>((resolve, reject) => {
+        let out = "";
+        const timer = setTimeout(() => reject(new Error("Timeout")), 5_000);
+        extHandle.child.stdout?.setEncoding("utf8");
+        extHandle.child.stdout?.on("data", (c: string) => {
+          out += c;
+          const m = /listening on (http:\/\/[^\s]+)/i.exec(out);
+          if (m?.[1]) {
+            clearTimeout(timer);
+            resolve(m[1]);
+          }
+        });
+      });
+
+      const extDriver = new OpenCodeDriver({
+        workspaceRoot: tmpDir,
+        processLedger: ledger,
+        serverUrl: extUrl,
+        baseEnv: { ...process.env, OPENCODE_SERVER_PASSWORD: extPass },
+      });
+      try {
+        await expect(
+          extDriver.startTurn({
+            runId: "run_stale_200",
+            threadId: "th_stale_200",
+            nativeThreadId: "perm_patch_ignored_200_sess",
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            cwd: tmpDir,
+            prompt: "Must not run with stale allow *",
+          }),
+        ).rejects.toThrow(/permission|fail-closed/i);
+
+        const authHeader = `Basic ${Buffer.from(`opencode:${extPass}`).toString("base64")}`;
+        const stateRes = await fetch(`${extUrl}/_test/state`, {
+          headers: { authorization: authHeader },
+        });
+        const state = (await stateRes.json()) as { promptCalledSessions: string[] };
+        expect(state.promptCalledSessions).not.toContain("perm_patch_ignored_200_sess");
+      } finally {
+        await extDriver.shutdown();
+      }
+    } finally {
+      await extHandle.stop();
+    }
+  });
+
+  it("includes .env / .env.* ask rules in v2 restricted mode (#3), maps v2 acceptForSession to 'once' (#2), separates v2 blocks by (assistantMessageID, ordinal) (#7), and coerces v2 form scalar types (#8)", async () => {
+    // Verify v2 restricted-mode rules include .env / .env.* / **/.env / **/.env.* AFTER read:* allow (#3)
+    const restricted = buildV2PermissionRules("approval-required", "default");
+    const readWildIdx = restricted.findIndex((r) => r.action === "read" && r.resource === "*" && r.effect === "allow");
+    const envAskIdx = restricted.findIndex((r) => r.action === "read" && r.resource === "*.env" && r.effect === "ask");
+    const envStarAskIdx = restricted.findIndex((r) => r.action === "read" && r.resource === "*.env.*" && r.effect === "ask");
+    const deepEnvAskIdx = restricted.findIndex((r) => r.action === "read" && r.resource === "**/.env" && r.effect === "ask");
+    const deepEnvStarAskIdx = restricted.findIndex((r) => r.action === "read" && r.resource === "**/.env.*" && r.effect === "ask");
+    expect(readWildIdx).toBeGreaterThanOrEqual(0);
+    expect(envAskIdx).toBeGreaterThan(readWildIdx);
+    expect(envStarAskIdx).toBeGreaterThan(readWildIdx);
+    expect(deepEnvAskIdx).toBeGreaterThan(readWildIdx);
+    expect(deepEnvStarAskIdx).toBeGreaterThan(readWildIdx);
+
+    driver = new OpenCodeDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_OPENCODE_V2_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_v2_blocks",
+      threadId: "th_v2_blocks",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:V2_MULTI_BLOCKS_AND_TYPED_FORM]",
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_v2_blocks" && e.kind === "request.opened" && e.data.native_request_id === "v2_perm_session_scope",
+    );
+    // acceptForSession on v2 MUST NOT send project-persisted "always" (#2)
+    await driver.respondRequest({
+      requestId: "r_v2s",
+      runId: "run_v2_blocks",
+      threadId: "th_v2_blocks",
+      nativeRequestId: "v2_perm_session_scope",
+      status: "approved",
+      response: { decision: "acceptForSession" },
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_v2_blocks" && e.kind === "request.opened" && e.data.native_request_id === "v2_typed_form_1",
+    );
+    // Typed scalar coercion: boolean, integer, number, multiselect (#8)
+    await driver.respondRequest({
+      requestId: "r_v2t",
+      runId: "run_v2_blocks",
+      threadId: "th_v2_blocks",
+      nativeRequestId: "v2_typed_form_1",
+      status: "answered",
+      response: {
+        answers: {
+          confirm: "true",
+          retries: "42",
+          ratio: "3.14",
+          tags: ["alpha", "beta"],
+        },
+      },
+    });
+
+    await waitForEvent(events, (e) => e.run_id === "run_v2_blocks" && e.kind === "run.completed");
+
+    // Two distinct reasoning.done events (am_1:0 and am_2:0) (#7)
+    const reasoningDones = events.filter(
+      (e) => e.run_id === "run_v2_blocks" && e.kind === "reasoning.done",
+    );
+    expect(reasoningDones).toHaveLength(2);
+    expect(reasoningDones[0]!.data.native_item_id).toBe("am_1:0");
+    expect(reasoningDones[1]!.data.native_item_id).toBe("am_2:0");
+
+    // Text must NOT duplicate "Second" (#7) and must confirm PERM=once (#2) and native JSON types (#8)
+    const fullText = events
+      .filter((e) => e.run_id === "run_v2_blocks" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(fullText.startsWith("FirstSecond|")).toBe(true);
+    expect(fullText.match(/Second/g)).toHaveLength(1);
+    expect(fullText).toContain("PERM=once");
+    expect(fullText).toContain('"confirm":true');
+    expect(fullText).toContain('"retries":42');
+    expect(fullText).toContain('"ratio":3.14');
+    expect(fullText).toContain('"tags":["alpha","beta"]');
+  });
+
+  it("handles v1 reconnect reconciliation with per-directory status, keeps 'retry' active, detects missed error as run.failed (#4), runs shutdown abort concurrently with slow reject (#6), and cleans SSE abort listeners (#10)", async () => {
+    const extPass = "reconcile_pw";
+    const extHandle = await ledger.spawn(
+      process.execPath,
+      [MOCK_OPENCODE_SCRIPT, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+      {
+        cwd: tmpDir,
+        env: {
+          ...process.env,
+          OPENCODE_SERVER_PASSWORD: extPass,
+          MOCK_OPENCODE_GLOBAL_SSE_ONLY: "1",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    try {
+      const extUrl = await new Promise<string>((resolve, reject) => {
+        let out = "";
+        const timer = setTimeout(() => reject(new Error("Timeout")), 5_000);
+        extHandle.child.stdout?.setEncoding("utf8");
+        extHandle.child.stdout?.on("data", (c: string) => {
+          out += c;
+          const m = /listening on (http:\/\/[^\s]+)/i.exec(out);
+          if (m?.[1]) {
+            clearTimeout(timer);
+            resolve(m[1]);
+          }
+        });
+      });
+
+      const subDir = path.join(tmpDir, "project-dir");
+      await fs.mkdir(subDir, { recursive: true });
+
+      const extDriver = new OpenCodeDriver({
+        workspaceRoot: tmpDir,
+        processLedger: ledger,
+        serverUrl: extUrl,
+        baseEnv: { ...process.env, OPENCODE_SERVER_PASSWORD: extPass },
+      });
+      const events: RunnerEventPayload[] = [];
+      extDriver.setEventListener((ev) => events.push(ev));
+
+      // 1. SSE drop during retry -> MUST NOT complete on retry, then detects missed error via getSessionMessages -> run.failed (#4)
+      await extDriver.startTurn({
+        runId: "run_retry_err",
+        threadId: "th_retry_err",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: subDir,
+        prompt: "[SCENARIO:SSE_DROP_RETRY_THEN_ERROR]",
+      });
+
+      const failed = await waitForEvent(
+        events,
+        (e) => e.run_id === "run_retry_err" && e.kind === "run.failed",
+        5000,
+      );
+      expect(String(failed.data.error_message)).toContain("Upstream 502 error");
+      expect(events.some((e) => e.run_id === "run_retry_err" && e.kind === "run.completed")).toBe(
+        false,
+      );
+
+      // Verify /session/status was queried WITH subDir (per-directory!) even when on global SSE (#4)
+      const authHeader = `Basic ${Buffer.from(`opencode:${extPass}`).toString("base64")}`;
+      const state1 = (await (
+        await fetch(`${extUrl}/_test/state`, { headers: { authorization: authHeader } })
+      ).json()) as { statusQueryDirs: string[] };
+      expect(state1.statusQueryDirs).toContain(subDir);
+
+      // 2. Slow permission reject during shutdown() MUST NOT starve abortSession (#6)
+      const slowShut = await extDriver.startTurn({
+        runId: "run_slow_shut",
+        threadId: "th_slow_shut",
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        cwd: subDir,
+        prompt: "[SCENARIO:SLOW_REJECT_SHUTDOWN]",
+      });
+      await waitForEvent(
+        events,
+        (e) => e.run_id === "run_slow_shut" && e.kind === "request.opened",
+      );
+
+      await extDriver.shutdown();
+
+      const state2 = (await (
+        await fetch(`${extUrl}/_test/state`, { headers: { authorization: authHeader } })
+      ).json()) as { abortedLog: string[] };
+      expect(state2.abortedLog).toContain(slowShut.nativeThreadId);
+    } finally {
+      await extHandle.stop();
+    }
+
+    // 3. SSE reconnect must not leak abort listeners onto caller signal (#10)
+    let sseConnections = 0;
+    const dropServer = http.createServer((_req, res) => {
+      sseConnections += 1;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write('data: {"type":"server.connected","properties":{}}\n\n');
+      if (sseConnections < 4) {
+        setTimeout(() => res.end(), 15);
+      }
+    });
+    await new Promise<void>((resolve) => dropServer.listen(0, "127.0.0.1", resolve));
+    const dropAddr = dropServer.address();
+    if (!dropAddr || typeof dropAddr === "string") throw new Error("Unexpected addr");
+    try {
+      const client = new OpenCodeClient({
+        baseUrl: `http://127.0.0.1:${dropAddr.port}`,
+        reconnectDelayMs: 50,
+      });
+      const callerAc = new AbortController();
+      const sub = client.subscribeEvents(undefined, callerAc.signal, () => {}, {
+        shouldReconnect: () => sseConnections < 4,
+      });
+      await sub.ready;
+      // Wait for 4 connections (3 reconnects)
+      const start = Date.now();
+      while (sseConnections < 4 && Date.now() - start < 3000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(sseConnections).toBeGreaterThanOrEqual(4);
+      // Caller signal should only have 1 listener (not growing with reconnect count)
+      expect(getEventListeners(callerAc.signal, "abort").length).toBeLessThanOrEqual(1);
+      sub.close();
+      await sub.done;
+      expect(getEventListeners(callerAc.signal, "abort").length).toBe(0);
+    } finally {
+      dropServer.closeAllConnections();
+      await new Promise<void>((resolve) => dropServer.close(() => resolve()));
     }
   });
 });

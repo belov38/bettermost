@@ -711,6 +711,7 @@ describe("ClaudeDriver", () => {
 
   it("supports steerTurn via streaming input queue and rejects steer when run is inactive, and cleans up on unloadThread", async () => {
     const receivedMessages: string[] = [];
+    const receivedUuids: string[] = [];
 
     const mockQuery: ClaudeQueryFn = (params) => {
       async function* stream() {
@@ -719,6 +720,7 @@ describe("ClaudeDriver", () => {
           for await (const msg of params.prompt) {
             const text = String(msg.message.content);
             receivedMessages.push(text);
+            if (msg.uuid) receivedUuids.push(msg.uuid);
             yield {
               type: "stream_event",
               session_id: "claude_sess_steer",
@@ -738,6 +740,8 @@ describe("ClaudeDriver", () => {
           subtype: "success",
           is_error: false,
           session_id: "claude_sess_steer",
+          user_message_uuids: receivedUuids,
+          queued_turn_count: 0,
           result: "Done",
         };
       }
@@ -1168,5 +1172,75 @@ describe("ClaudeDriver", () => {
     );
     expect(eofFailed.data.error_code).toBe("claude_unexpected_eof");
     expect(events.some((e) => e.run_id === "run_eof" && e.kind === "run.completed")).toBe(false);
+  });
+
+  it("emits run.failed (claude_steer_incomplete) if stream hits EOF after early result with unanswered accepted steer (#5)", async () => {
+    let releaseEarlyResult!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseEarlyResult = r;
+    });
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_steer_eof" };
+        if (typeof params.prompt !== "string") {
+          const iter = params.prompt[Symbol.asyncIterator]();
+          const first = await iter.next();
+          if (!first.done) {
+            yield {
+              type: "stream_event",
+              session_id: "claude_steer_eof",
+              event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "FirstOnly" } },
+            };
+            await gate;
+            // First turn finishes with queued_turn_count: 1, then stream unexpectedly hits EOF before steer runs!
+            yield {
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              session_id: "claude_steer_eof",
+              user_message_uuid: first.value.uuid,
+              queued_turn_count: 1,
+              result: "FirstOnly",
+            };
+          }
+        }
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_steer_eof",
+      threadId: "th_steer_eof",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Initial",
+    });
+
+    await waitForEvent(events, (e) => e.kind === "text.delta" && e.data.delta === "FirstOnly");
+    await driver.steerTurn({
+      runId: "run_steer_eof",
+      threadId: "th_steer_eof",
+      message: "Unanswered steer",
+    });
+    releaseEarlyResult();
+
+    const failed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_steer_eof" && e.kind === "run.failed",
+    );
+    expect(failed.data.error_code).toBe("claude_steer_incomplete");
+    expect(events.some((e) => e.run_id === "run_steer_eof" && e.kind === "run.completed")).toBe(
+      false,
+    );
   });
 });

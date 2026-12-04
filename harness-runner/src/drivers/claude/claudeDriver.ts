@@ -237,6 +237,7 @@ interface ActiveClaudeTurn {
   assistantMessageSeq: number;
   currentMessageId?: string;
   readonly pendingUserMessageUuids: string[];
+  lastQueuedTurnCount: number;
   accumulatedUsage?: AgentTokenUsage;
   lastSuccessResult?: { readonly finalText?: string };
   abortController: AbortController;
@@ -588,6 +589,7 @@ export class ClaudeDriver implements HarnessDriver {
       recoveredFromLostSession: false,
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
+      lastQueuedTurnCount: 0,
       abortController: new AbortController(),
       inputQueue: new AsyncPushQueue<SDKUserMessage>(),
       streamingBlocks: new Map(),
@@ -777,6 +779,7 @@ export class ClaudeDriver implements HarnessDriver {
         ctx.streamingBlocks.clear();
         ctx.nativeThreadId = undefined;
         ctx.pendingUserMessageUuids.length = 0;
+        ctx.lastQueuedTurnCount = 0;
         ctx.lastSuccessResult = undefined;
         ctx.accumulatedUsage = undefined;
       }
@@ -920,7 +923,8 @@ export class ClaudeDriver implements HarnessDriver {
 
       // If stream ended cleanly without reaching final settlement:
       // - If interrupted -> run.interrupted
-      // - If at least one non-error result was already received (e.g. steer folded into prior result) -> run.completed
+      // - If any accepted steer remained unanswered (pendingUserMessageUuids or queued_turn_count > 0) -> run.failed (#5)
+      // - If a non-error result settled all prompts -> run.completed
       // - Otherwise (unexpected EOF without any result message) -> run.failed (#14)
       if (!ctx.settled) {
         if (ctx.interruptRequested || ctx.abortController.signal.aborted) {
@@ -931,6 +935,22 @@ export class ClaudeDriver implements HarnessDriver {
             ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
             data: {
               ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+              ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
+            },
+          });
+        } else if (
+          ctx.lastSuccessResult &&
+          (ctx.pendingUserMessageUuids.length > 0 || ctx.lastQueuedTurnCount > 0)
+        ) {
+          this.finalizeTurn(ctx, {
+            kind: "run.failed",
+            thread_id: ctx.threadId,
+            run_id: ctx.runId,
+            ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+            data: {
+              error_code: "claude_steer_incomplete",
+              error_message:
+                "Claude stream ended before completing all accepted steering messages",
               ...(ctx.accumulatedUsage ? { usage: ctx.accumulatedUsage } : {}),
             },
           });
@@ -1102,6 +1122,7 @@ export class ClaudeDriver implements HarnessDriver {
 
       const queuedTurnCount =
         typeof rawMessage.queued_turn_count === "number" ? rawMessage.queued_turn_count : 0;
+      ctx.lastQueuedTurnCount = queuedTurnCount;
 
       ctx.lastSuccessResult = { ...(resultText !== undefined ? { finalText: resultText } : {}) };
 

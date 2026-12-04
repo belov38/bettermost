@@ -50,14 +50,17 @@ if (process.env.MOCK_OPENCODE_PID_LOG) {
 let sessionCounter = 0;
 let msgCounter = 0;
 const sessions = new Map();
-const sessionStatuses = new Map(); // sessionId -> { type: "busy" | "idle" }
+const sessionStatuses = new Map(); // sessionId -> { type: "busy" | "idle" | "retry" }
+const sessionMessages = new Map(); // sessionId -> array of { info, parts }
 const sseClients = new Set(); // { res, directory, isGlobal }
 const pendingPermissions = new Map();
 const pendingQuestions = new Map();
 const activeScenarios = new Map();
 const permFailOnce = new Set();
+const promptCalledSessions = [];
 const abortedLog = [];
 const rejectedPermsLog = [];
+const statusQueryDirs = [];
 
 function broadcast(event, directory) {
   for (const client of sseClients) {
@@ -182,7 +185,7 @@ async function runScenario(sessionId, body) {
       },
       dir,
     );
-    // Drop all SSE connections, then finish turn while disconnected!
+    // Drop all SSE connections, then finish turn while disconnected with confirmed completed message!
     setTimeout(() => {
       for (const client of [...sseClients]) {
         sseClients.delete(client);
@@ -192,7 +195,52 @@ async function runScenario(sessionId, body) {
           // ignore
         }
       }
+      sessionMessages.set(sessionId, [
+        {
+          info: { id: asstMsgId, sessionID: sessionId, role: "assistant", time: { completed: Date.now() }, finish: "stop" },
+          parts: [{ id: `part_text_${asstMsgId}`, type: "text", text: "Before drop + after drop" }],
+        },
+      ]);
       sessionStatuses.set(sessionId, { type: "idle" });
+    }, 30);
+    return;
+  }
+
+  if (prompt.includes("[SCENARIO:SSE_DROP_RETRY_THEN_ERROR]")) {
+    // Drop SSE, put session in "retry" first (must NOT complete!), then transition to idle with error message (#4)
+    setTimeout(() => {
+      sessionStatuses.set(sessionId, { type: "retry" });
+      for (const client of [...sseClients]) {
+        sseClients.delete(client);
+        try {
+          client.res.end();
+        } catch {
+          // ignore
+        }
+      }
+      // After reconnect observes "retry", drop again and finish with error!
+      setTimeout(() => {
+        sessionMessages.set(sessionId, [
+          {
+            info: {
+              id: asstMsgId,
+              sessionID: sessionId,
+              role: "assistant",
+              error: { name: "ProviderError", data: { message: "Upstream 502 error" } },
+            },
+            parts: [],
+          },
+        ]);
+        sessionStatuses.set(sessionId, { type: "idle" });
+        for (const client of [...sseClients]) {
+          sseClients.delete(client);
+          try {
+            client.res.end();
+          } catch {
+            // ignore
+          }
+        }
+      }, 400);
     }, 30);
     return;
   }
@@ -421,7 +469,11 @@ async function runScenario(sessionId, body) {
     return;
   }
 
-  if (prompt.includes("[SCENARIO:STEER_AND_ABORT]") || prompt.includes("[SCENARIO:WAIT_FOR_SHUTDOWN]")) {
+  if (
+    prompt.includes("[SCENARIO:STEER_AND_ABORT]") ||
+    prompt.includes("[SCENARIO:WAIT_FOR_SHUTDOWN]") ||
+    prompt.includes("[SCENARIO:SLOW_REJECT_SHUTDOWN]")
+  ) {
     const tPartId = `part_text_${asstMsgId}`;
     let acc = "STARTED";
     broadcast(
@@ -434,11 +486,16 @@ async function runScenario(sessionId, body) {
       dir,
     );
 
-    if (prompt.includes("[SCENARIO:WAIT_FOR_SHUTDOWN]")) {
+    if (
+      prompt.includes("[SCENARIO:WAIT_FOR_SHUTDOWN]") ||
+      prompt.includes("[SCENARIO:SLOW_REJECT_SHUTDOWN]")
+    ) {
+      const slowReject = prompt.includes("[SCENARIO:SLOW_REJECT_SHUTDOWN]");
       const permId = `perm_shutdown_${sessionId}`;
       pendingPermissions.set(permId, {
         sessionId,
         useV1Only: false,
+        slowReject,
         resolve: () => {},
       });
       broadcast(
@@ -533,7 +590,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (method === "GET" && pathname === "/_test/state") {
-    sendJson(res, 200, { abortedLog, rejectedPermsLog });
+    sendJson(res, 200, { abortedLog, rejectedPermsLog, promptCalledSessions, statusQueryDirs });
     return;
   }
 
@@ -594,11 +651,24 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (method === "GET" && pathname === "/session/status") {
+    const queryDir = url.searchParams.get("directory") ?? "";
+    statusQueryDirs.push(queryDir);
     const out = {};
     for (const [sid, st] of sessionStatuses.entries()) {
-      out[sid] = st;
+      const sess = sessions.get(sid);
+      // In real OpenCode 1.x, /session/status is scoped per directory!
+      if (!queryDir || !sess?.directory || sess.directory === queryDir) {
+        out[sid] = st;
+      }
     }
     sendJson(res, 200, out);
+    return;
+  }
+
+  const msgListMatch = /^\/session\/([^/]+)\/message$/.exec(pathname);
+  if (method === "GET" && msgListMatch) {
+    const sid = decodeURIComponent(msgListMatch[1]);
+    sendJson(res, 200, sessionMessages.get(sid) ?? []);
     return;
   }
 
@@ -645,6 +715,14 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, { id, directory: url.searchParams.get("directory") ?? "" });
       return;
     }
+    if (id === "perm_patch_ignored_200_sess") {
+      sendJson(res, 200, {
+        id,
+        directory: url.searchParams.get("directory") ?? "",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      });
+      return;
+    }
     const sess = sessions.get(id);
     if (!sess) {
       sendJson(res, 404, { error: `Session ${id} not found` });
@@ -658,6 +736,15 @@ const server = http.createServer(async (req, res) => {
     const id = decodeURIComponent(sessionMatch[1]);
     if (id === "perm_patch_fail_sess") {
       sendJson(res, 500, { error: "Failed to update session permissions" });
+      return;
+    }
+    if (id === "perm_patch_ignored_200_sess") {
+      // Simulate OpenCode 1.1.48 silently ignoring `permission` on PATCH and returning HTTP 200 with stale `allow *`!
+      sendJson(res, 200, {
+        id,
+        directory: url.searchParams.get("directory") ?? "",
+        permission: [{ permission: "*", pattern: "*", action: "allow" }],
+      });
       return;
     }
     const sess = sessions.get(id);
@@ -676,6 +763,7 @@ const server = http.createServer(async (req, res) => {
   const promptMatch = /^\/session\/([^/]+)\/prompt_async$/.exec(pathname);
   if (method === "POST" && promptMatch) {
     const id = decodeURIComponent(promptMatch[1]);
+    promptCalledSessions.push(id);
     const sess = sessions.get(id);
     if (!sess) {
       sendJson(res, 404, { error: "Session not found" });
@@ -728,6 +816,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     const body = await readJsonBody(req);
+    if (pending.slowReject && body.reply === "reject") {
+      // Intentionally stall for 5s so shutdown()'s reject timer expires while abortSession still gets its own budget (#6)
+      await new Promise((r) => setTimeout(r, 5000));
+    }
     if (body.reply === "reject") {
       rejectedPermsLog.push(reqId);
     }

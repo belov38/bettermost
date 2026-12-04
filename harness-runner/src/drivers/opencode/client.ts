@@ -137,6 +137,13 @@ export function buildV2PermissionRules(
       : [
           { action: "*", resource: "*", effect: "ask" },
           { action: "read", resource: "*", effect: "allow" },
+          // Last-match-wins: protect .env / .env.* files after wildcard read:* (#3)
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "**/.env", effect: "ask" },
+          { action: "read", resource: "**/.env.*", effect: "ask" },
+          { action: "read", resource: "*.env.example", effect: "allow" },
+          { action: "read", resource: "**/.env.example", effect: "allow" },
           { action: "glob", resource: "*", effect: "allow" },
           { action: "grep", resource: "*", effect: "allow" },
           { action: "shell", resource: "*", effect: "ask" },
@@ -147,6 +154,42 @@ export function buildV2PermissionRules(
     rules.push({ action: "edit", resource: "*", effect: "deny" });
   }
   return rules;
+}
+
+function matchesV1PermissionRules(
+  actual: unknown,
+  expected: ReadonlyArray<Record<string, unknown>>,
+): boolean {
+  if (!Array.isArray(actual) || actual.length !== expected.length) {
+    return false;
+  }
+  return expected.every((exp, i) => {
+    const act = actual[i];
+    return (
+      isRecord(act) &&
+      act.permission === exp.permission &&
+      act.pattern === exp.pattern &&
+      act.action === exp.action
+    );
+  });
+}
+
+function matchesV2PermissionRules(
+  actual: unknown,
+  expected: ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: string }>,
+): boolean {
+  if (!Array.isArray(actual) || actual.length !== expected.length) {
+    return false;
+  }
+  return expected.every((exp, i) => {
+    const act = actual[i];
+    return (
+      isRecord(act) &&
+      act.action === exp.action &&
+      act.resource === exp.resource &&
+      act.effect === exp.effect
+    );
+  });
 }
 
 function normalizeSsePayload(raw: unknown): OpenCodeSseEvent | undefined {
@@ -248,12 +291,15 @@ function parseV2Models(raw: unknown): AgentProviderModel[] {
     if (!isRecord(item)) continue;
     if (item.enabled === false) continue;
     const providerId = asString(item.providerID);
-    const modelId = asString(item.modelID);
+    // OpenCode v2 indexes configured model aliases by `id` (which may differ from upstream `modelID`) (#9)
     const rawId = asString(item.id);
-    const fullId =
-      providerId && modelId
-        ? `${providerId}/${modelId}`
-        : rawId;
+    const modelId = asString(item.modelID);
+    const selectableId = rawId ?? modelId;
+    const fullId = selectableId
+      ? selectableId.includes("/") || !providerId
+        ? selectableId
+        : `${providerId}/${selectableId}`
+      : undefined;
     if (!fullId) continue;
     const displayName = asString(item.name) ?? fullId;
     const limit = isRecord(item.limit) ? item.limit : undefined;
@@ -470,7 +516,8 @@ export class OpenCodeClient {
   }
 
   /**
-   * Updates native session permissions on every resumed turn (fail-closed if server rejects) (#1).
+   * Updates native session permissions on every resumed turn and verifies the server actually
+   * applied them (fail-closed if server ignores `permission` on 200 or rejects) (#1).
    */
   async updateSessionPermissions(
     sessionId: string,
@@ -479,30 +526,63 @@ export class OpenCodeClient {
     interactionMode: AgentInteractionMode,
   ): Promise<void> {
     if (this.apiVersion === "v2") {
+      const expectedRules = buildV2PermissionRules(runtimeMode, interactionMode);
       await this.requestText(
         `updateSessionPermissions(${sessionId})`,
         "PATCH",
         `/api/session/${encodeURIComponent(sessionId)}`,
         {
-          body: {
-            permissions: buildV2PermissionRules(runtimeMode, interactionMode),
-          },
+          body: { permissions: expectedRules },
         },
       );
+      const rawSession = await this.requestJson(
+        `verifySessionPermissions(${sessionId})`,
+        "GET",
+        `/api/session/${encodeURIComponent(sessionId)}`,
+        {},
+      );
+      const sessionData =
+        isRecord(rawSession) && isRecord(rawSession.data) ? rawSession.data : rawSession;
+      if (!isRecord(sessionData) || !matchesV2PermissionRules(sessionData.permissions, expectedRules)) {
+        throw new Error(
+          `OpenCode v2 server did not apply requested permissions for session "${sessionId}" (fail-closed)`,
+        );
+      }
       return;
     }
 
-    await this.requestText(
+    const expectedRules = buildV1PermissionRules(runtimeMode);
+    const patchText = await this.requestText(
       `updateSessionPermissions(${sessionId})`,
       "PATCH",
       `/session/${encodeURIComponent(sessionId)}`,
       {
         cwd,
-        body: {
-          permission: buildV1PermissionRules(runtimeMode),
-        },
+        body: { permission: expectedRules },
       },
     );
+
+    let sessionObj: unknown;
+    if (patchText.trim()) {
+      try {
+        sessionObj = JSON.parse(patchText);
+      } catch {
+        sessionObj = undefined;
+      }
+    }
+    if (!isRecord(sessionObj)) {
+      sessionObj = await this.requestJson(
+        `verifySessionPermissions(${sessionId})`,
+        "GET",
+        `/session/${encodeURIComponent(sessionId)}`,
+        { cwd },
+      );
+    }
+    if (!isRecord(sessionObj) || !matchesV1PermissionRules(sessionObj.permission, expectedRules)) {
+      throw new Error(
+        `OpenCode v1 server did not apply requested permissions for session "${sessionId}" (fail-closed)`,
+      );
+    }
   }
 
   async switchAgent(sessionId: string, agent: string): Promise<void> {
@@ -675,7 +755,7 @@ export class OpenCodeClient {
   async replyForm(
     sessionId: string,
     formId: string,
-    answer: Readonly<Record<string, string | ReadonlyArray<string>>>,
+    answer: Readonly<Record<string, unknown>>,
     signal?: AbortSignal,
   ): Promise<void> {
     await this.requestText(
@@ -696,6 +776,33 @@ export class OpenCodeClient {
       `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}`,
       { ...(signal ? { signal } : {}) },
     );
+  }
+
+  async getSessionMessages(
+    sessionId: string,
+    cwd: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    if (this.apiVersion === "v2") {
+      const raw = await this.requestJson(
+        `getSessionMessages(${sessionId})`,
+        "GET",
+        `/api/session/${encodeURIComponent(sessionId)}/message`,
+        { ...(signal ? { signal } : {}) },
+      );
+      const list =
+        isRecord(raw) && Array.isArray(raw.data) ? raw.data : Array.isArray(raw) ? raw : [];
+      return list.filter(isRecord);
+    }
+
+    const raw = await this.requestJson(
+      `getSessionMessages(${sessionId})`,
+      "GET",
+      `/session/${encodeURIComponent(sessionId)}/message`,
+      { cwd, ...(signal ? { signal } : {}) },
+    );
+    const list = Array.isArray(raw) ? raw : [];
+    return list.filter(isRecord);
   }
 
   /**
@@ -888,10 +995,13 @@ export class OpenCodeClient {
     const fetchSseWithHeaderTimeout = async (
       url: string,
       headers: Record<string, string>,
-    ): Promise<Response> => {
+    ): Promise<{ readonly response: Response; readonly cleanup: () => void }> => {
       // Apply timeout ONLY to initial SSE header handshake while keeping caller signal bound to stream lifetime (#12)
       const connectAbort = new AbortController();
       const onInternalAbort = () => connectAbort.abort(internalAbort.signal.reason);
+      const cleanup = () => {
+        internalAbort.signal.removeEventListener("abort", onInternalAbort);
+      };
       if (internalAbort.signal.aborted) {
         connectAbort.abort(internalAbort.signal.reason);
       } else {
@@ -911,10 +1021,10 @@ export class OpenCodeClient {
           signal: connectAbort.signal,
         });
         clearTimeout(timer);
-        return res;
+        return { response: res, cleanup };
       } catch (err) {
         clearTimeout(timer);
-        internalAbort.signal.removeEventListener("abort", onInternalAbort);
+        cleanup();
         if (timedOut) {
           throw new Error(`OpenCode SSE connect timed out after ${this.sseConnectTimeoutMs}ms`);
         }
@@ -922,7 +1032,11 @@ export class OpenCodeClient {
       }
     };
 
-    const connectOnce = async (): Promise<{ readonly response: Response; readonly isGlobal: boolean }> => {
+    const connectOnce = async (): Promise<{
+      readonly response: Response;
+      readonly isGlobal: boolean;
+      readonly cleanup: () => void;
+    }> => {
       const headers: Record<string, string> = {
         accept: "text/event-stream",
       };
@@ -931,12 +1045,16 @@ export class OpenCodeClient {
       }
 
       if (this.apiVersion === "v2") {
-        const res = await fetchSseWithHeaderTimeout(this.buildUrl("/api/event"), headers);
+        const { response: res, cleanup } = await fetchSseWithHeaderTimeout(
+          this.buildUrl("/api/event"),
+          headers,
+        );
         if (!res.ok) {
           const text = await res.text().catch(() => "");
+          cleanup();
           throw new OpenCodeHttpError("subscribeEvents(/api/event)", res.status, text);
         }
-        return { response: res, isGlobal: true };
+        return { response: res, isGlobal: true, cleanup };
       }
 
       if (cwd) {
@@ -944,33 +1062,42 @@ export class OpenCodeClient {
       }
 
       const primaryUrl = cwd ? this.buildUrl("/event", cwd) : this.buildUrl("/global/event");
-      const res = await fetchSseWithHeaderTimeout(primaryUrl, headers);
+      const { response: res, cleanup } = await fetchSseWithHeaderTimeout(primaryUrl, headers);
 
       if (res.status === 404 && cwd) {
         await res.body?.cancel().catch(() => {});
+        cleanup();
         const fallbackUrl = this.buildUrl("/global/event");
-        const fallbackRes = await fetchSseWithHeaderTimeout(fallbackUrl, headers);
-        if (!fallbackRes.ok) {
-          const text = await fallbackRes.text().catch(() => "");
-          throw new OpenCodeHttpError("subscribeEvents(/global/event)", fallbackRes.status, text);
+        const fallback = await fetchSseWithHeaderTimeout(fallbackUrl, headers);
+        if (!fallback.response.ok) {
+          const text = await fallback.response.text().catch(() => "");
+          fallback.cleanup();
+          throw new OpenCodeHttpError(
+            "subscribeEvents(/global/event)",
+            fallback.response.status,
+            text,
+          );
         }
-        return { response: fallbackRes, isGlobal: true };
+        return { response: fallback.response, isGlobal: true, cleanup: fallback.cleanup };
       }
 
       if (!res.ok) {
         const text = await res.text().catch(() => "");
+        cleanup();
         throw new OpenCodeHttpError("subscribeEvents(/event)", res.status, text);
       }
 
-      return { response: res, isGlobal: !cwd };
+      return { response: res, isGlobal: !cwd, cleanup };
     };
 
     const done = (async () => {
       let connectionCount = 0;
       try {
         while (!internalAbort.signal.aborted) {
+          let cleanupConnection: (() => void) | undefined;
           try {
-            const { response, isGlobal } = await connectOnce();
+            const { response, isGlobal, cleanup } = await connectOnce();
+            cleanupConnection = cleanup;
             connectionCount += 1;
             resolveReady({ isGlobal });
             if (connectionCount > 1) {
@@ -987,6 +1114,9 @@ export class OpenCodeClient {
               return;
             }
             options?.onError?.(error);
+          } finally {
+            // Always detach abort listener after each SSE connection finishes (#10)
+            cleanupConnection?.();
           }
 
           if (internalAbort.signal.aborted) {
