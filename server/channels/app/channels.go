@@ -67,6 +67,7 @@ type Channels struct {
 
 	agentsBridge              AgentsBridge
 	agentHarness              *agents.Orchestrator
+	agentIdleReaper           *agents.IdleReaper
 	nativeAgentsPluginHandler http.Handler
 
 	// cached counts that are used during notice condition validation
@@ -129,6 +130,7 @@ func NewChannels(s *Server) (*Channels, error) {
 	ch.guardCache.Store(&sync.Map{})
 
 	ch.agentHarness = ch.newAgentHarnessOrchestrator()
+	ch.agentIdleReaper = ch.newAgentHarnessIdleReaper()
 
 	if s.agentsBridgeOverride != nil {
 		ch.agentsBridge = s.agentsBridgeOverride
@@ -276,6 +278,9 @@ func (ch *Channels) Start() error {
 			ch.srv.Log().Warn("Failed to run agent harness startup recovery", mlog.Err(err))
 		}
 	}
+	if ch.agentIdleReaper != nil {
+		ch.agentIdleReaper.Start()
+	}
 
 	interruptChan := make(chan os.Signal, 1)
 	signal.Notify(interruptChan, syscall.SIGINT, syscall.SIGTERM)
@@ -349,6 +354,9 @@ func (ch *Channels) Start() error {
 }
 
 func (ch *Channels) Stop() error {
+	if ch.agentIdleReaper != nil {
+		ch.agentIdleReaper.Stop()
+	}
 	if ch.agentHarness != nil {
 		ch.agentHarness.Shutdown()
 	}

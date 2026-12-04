@@ -1,0 +1,53 @@
+# Least-privilege RBAC for the Bettermost Control Plane K8sProvisioner.
+# Scoped strictly to the bettermost-agents namespace (never cluster-admin).
+# Runner pods themselves run with automountServiceAccountToken: false and have
+# zero Kubernetes API access.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bettermost-agent-provisioner
+  namespace: bettermost-agents
+  labels:
+    app.kubernetes.io/part-of: bettermost-harness
+    app.kubernetes.io/managed-by: bettermost
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bettermost-agent-provisioner
+  namespace: bettermost-agents
+  labels:
+    app.kubernetes.io/part-of: bettermost-harness
+    app.kubernetes.io/managed-by: bettermost
+rules:
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "statefulsets/scale"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "secrets"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bettermost-agent-provisioner
+  namespace: bettermost-agents
+  labels:
+    app.kubernetes.io/part-of: bettermost-harness
+    app.kubernetes.io/managed-by: bettermost
+subjects:
+  - kind: ServiceAccount
+    name: bettermost-agent-provisioner
+    namespace: bettermost-agents
+  # If the Bettermost Control Plane runs in a separate namespace (e.g. "bettermost"),
+  # bind its existing ServiceAccount here instead of (or in addition to) the SA above:
+  # - kind: ServiceAccount
+  #   name: bettermost-server
+  #   namespace: bettermost
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: bettermost-agent-provisioner

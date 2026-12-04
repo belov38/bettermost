@@ -1,0 +1,69 @@
+# Strict default-deny NetworkPolicy for all Bettermost agent runner pods.
+# - Ingress: deny ALL (runners connect outbound via WSS only).
+# - Egress: allow ONLY cluster DNS, public HTTPS/WSS (blocking RFC1918,
+#   cloud metadata 169.254.0.0/16, and CGNAT 100.64.0.0/10), plus an optional
+#   explicit rule for an in-cluster Bettermost server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bettermost-agent-runner-isolation
+  namespace: bettermost-agents
+  labels:
+    app.kubernetes.io/part-of: bettermost-harness
+    app.kubernetes.io/managed-by: bettermost
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bettermost-agent-runner
+  policyTypes:
+    - Ingress
+    - Egress
+  # Deny all incoming traffic to runner pods.
+  ingress: []
+  egress:
+    # 1. Allow DNS lookups to CoreDNS / kube-dns in kube-system.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. Allow outbound HTTPS/WSS to public internet only (LLM APIs, git, external Bettermost).
+    #    Explicitly blocks private cluster/LAN ranges, link-local / cloud metadata
+    #    (169.254.169.254), and CGNAT / overlay ranges (100.64.0.0/10).
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443
+    # 3. OPTIONAL: Uncomment to permit outbound WSS to an in-cluster Bettermost server.
+    # - to:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: bettermost
+    #       podSelector:
+    #         matchLabels:
+    #           app.kubernetes.io/name: bettermost-server
+    #   ports:
+    #     - protocol: TCP
+    #       port: 443
+    #     - protocol: TCP
+    #       port: 8065
+    #
+    # 4. OPTIONAL: Uncomment if Bettermost is hosted on a specific private CIDR/IP.
+    # - to:
+    #     - ipBlock:
+    #         cidr: 10.0.10.25/32
+    #   ports:
+    #     - protocol: TCP
+    #       port: 443

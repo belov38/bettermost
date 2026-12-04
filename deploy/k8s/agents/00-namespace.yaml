@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bettermost-agents
+  labels:
+    app.kubernetes.io/part-of: bettermost-harness
+    app.kubernetes.io/managed-by: bettermost
+    # Enforce Kubernetes Pod Security Admission "restricted" profile.
+    # All runner StatefulSets created by K8sProvisioner run non-root (UID/GID 1000),
+    # drop ALL Linux capabilities, forbid privilege escalation, and use RuntimeDefault seccomp.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
