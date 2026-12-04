@@ -314,7 +314,8 @@ func (h *harnessAppHost) GetThreadPostsForUser(rctx request.CTX, ownerUserID, ro
 	}
 
 	opts := model.GetPostsOptions{
-		PerPage: limit,
+		PerPage:   limit,
+		Direction: "down",
 	}
 	postList, appErr := a.GetPostThread(rctx, rootPostID, opts, ownerUserID)
 	if appErr != nil {
@@ -541,6 +542,24 @@ func (h *harnessAppHost) PostThreadReply(rctx request.CTX, ownerUserID, botUserI
 		return nil, agents.ErrMCPForbidden
 	}
 
+	owner, ownerErr := a.GetUser(rctx, ownerUserID)
+	if ownerErr != nil || owner == nil || owner.DeleteAt != 0 {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner unavailable or deactivated")
+		return nil, agents.ErrMCPForbidden
+	}
+	if ok, _ := a.HasPermissionToChannel(rctx, ownerUserID, channelID, model.PermissionCreatePost); !ok {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner lacks create_post permission")
+		return nil, agents.ErrMCPForbidden
+	}
+	if !a.EnforceChannelWriteAccess(rctx, ownerUserID, ch) {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner denied channel write access")
+		return nil, agents.ErrMCPForbidden
+	}
+	if ok, _ := a.HasPermissionToChannel(rctx, botUserID, channelID, model.PermissionCreatePost); !ok {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "bot lacks create_post permission")
+		return nil, agents.ErrMCPForbidden
+	}
+
 	validatedFiles := make([]string, 0, len(fileIDs))
 	if len(fileIDs) > 0 {
 		if !model.SafeDereference(a.Config().FileSettings.EnableFileAttachments) {
@@ -549,11 +568,6 @@ func (h *harnessAppHost) PostThreadReply(rctx request.CTX, ownerUserID, botUserI
 		}
 		if ok, _ := a.HasPermissionToChannel(rctx, ownerUserID, channelID, model.PermissionUploadFile); !ok {
 			failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner lacks upload_file permission")
-			return nil, agents.ErrMCPForbidden
-		}
-		owner, ownerErr := a.GetUser(rctx, ownerUserID)
-		if ownerErr != nil || owner == nil || owner.DeleteAt != 0 {
-			failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner unavailable or deactivated")
 			return nil, agents.ErrMCPForbidden
 		}
 		if !a.HasPermissionToChannelAction(rctx, owner.Id, owner.Roles, channelID, model.AccessControlPolicyActionUploadFileAttachment) {
@@ -685,12 +699,14 @@ func (ch *Channels) newAgentHarnessMCPServer() *agents.MCPServer {
 	if ch.agentHarness == nil || ch.srv == nil || ch.srv.Store() == nil {
 		return nil
 	}
-	return agents.NewMCPServer(agents.MCPServerConfig{
+	srv := agents.NewMCPServer(agents.MCPServerConfig{
 		Store:  ch.srv.Store().AgentHarness(),
 		Signer: ch.agentHarness.TokenSigner(),
 		Host:   &harnessAppHost{ch: ch},
 		Logger: ch.srv.Log(),
 	})
+	ch.agentHarness.SetOnRunUntracked(srv.ClearRunCounters)
+	return srv
 }
 
 func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {

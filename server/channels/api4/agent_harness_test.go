@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -848,11 +849,56 @@ func TestAgentHarnessSecurityParityP0AndP1(t *testing.T) {
 	assert.Contains(t, out, `"isError":true`)
 	assert.NotContains(t, out, targetUser.Username)
 
-	// --- [P2] User PUT /harness/environment rejects tailscale_* metadata keys ---
+	// --- [P2] User PUT /harness/environment rejects tailscale_* and Unicode-folded tailſcale_* metadata keys ---
 	resp, raw = doAuthedJSONRequest(t, userMgrClient, http.MethodPut, "/api/v4/harness/environment", map[string]any{
 		"metadata": map[string]any{"tailscale_node_name": "evil-node"},
 	})
 	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, string(raw))
+
+	resp, raw = doAuthedJSONRequest(t, userMgrClient, http.MethodPut, "/api/v4/harness/environment", map[string]any{
+		"metadata": map[string]any{"tail\u017fcale_node_name": ""},
+	})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode, string(raw))
+
+	// --- [P2-2] bettermost_get_thread deterministically returns chronological oldest posts when replies > limit ---
+	chronoRoot, _, appErr := th.App.CreatePost(th.Context, &model.Post{
+		UserId:    userMgr.Id,
+		ChannelId: th.BasicChannel.Id,
+		Message:   "chrono-root-0",
+	}, th.BasicChannel, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+	for i := 1; i <= 5; i++ {
+		time.Sleep(2 * time.Millisecond)
+		reply := &model.Post{
+			UserId:    userMgr.Id,
+			ChannelId: th.BasicChannel.Id,
+			RootId:    chronoRoot.Id,
+			Message:   fmt.Sprintf("chrono-reply-%d", i),
+		}
+		_, _, pErr := th.App.CreatePost(th.Context, reply, th.BasicChannel, model.CreatePostFlags{})
+		require.Nil(t, pErr)
+	}
+	r, out = callMCPTool(mgrTok, "bettermost_get_thread", map[string]any{
+		"root_post_id": chronoRoot.Id,
+		"limit":        3,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode, out)
+	assert.NotContains(t, out, `"isError":true`)
+	assert.Contains(t, out, "chrono-root-0")
+	assert.Contains(t, out, "chrono-reply-1")
+	assert.Contains(t, out, "chrono-reply-2")
+	assert.NotContains(t, out, "chrono-reply-5")
+
+	// --- [P2-5] PostThreadReply enforces owner create_post permission ---
+	th.RemovePermissionFromRole(t, model.PermissionCreatePost.Id, model.ChannelUserRoleId)
+	th.RemovePermissionFromRole(t, model.PermissionCreatePost.Id, model.SystemUserRoleId)
+	r, out = callMCPTool(mgrTok, "bettermost_post_thread_reply", map[string]any{
+		"message": "blocked without create_post",
+	})
+	th.AddPermissionToRole(t, model.PermissionCreatePost.Id, model.ChannelUserRoleId)
+	th.AddPermissionToRole(t, model.PermissionCreatePost.Id, model.SystemUserRoleId)
+	require.Equal(t, http.StatusOK, r.StatusCode, out)
+	assert.Contains(t, out, `"isError":true`)
 
 	// --- [P1] EnableFileAttachments=false blocks upload, download, and MCP reply with file_ids ---
 	allowedFI, appErr := th.App.UploadFileX(th.Context, mgrThread.ChannelId, "note.txt", strings.NewReader("payload"),

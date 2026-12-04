@@ -268,37 +268,53 @@ func (v *LocalAPITailscaleVerifier) checkPolicy(identity *TailscalePeerIdentity,
 		return nil
 	}
 
-	var meta struct {
-		TailscaleNodeName    string   `json:"tailscale_node_name"`
-		TailscaleNodeID      string   `json:"tailscale_node_id"`
-		TailscaleAllowedTags []string `json:"tailscale_allowed_tags"`
-	}
-	if err := json.Unmarshal(env.Metadata, &meta); err != nil {
+	// Use exact-key map lookups (never struct json.Unmarshal) so Unicode case-folding
+	// keys such as "tailſcale_node_name" can NEVER override or bypass admin-set bindings.
+	var rawMeta map[string]json.RawMessage
+	if err := json.Unmarshal(env.Metadata, &rawMeta); err != nil {
 		return fmt.Errorf("%w: invalid environment metadata json", ErrTailscalePeerForbidden)
 	}
 
-	if wantName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(meta.TailscaleNodeName), ".")); wantName != "" {
-		if strings.ToLower(identity.ComputedName) != wantName && strings.ToLower(identity.NodeName) != wantName {
-			return fmt.Errorf("%w: node %q does not match environment tailscale_node_name %q", ErrTailscalePeerForbidden, identity.ComputedName, wantName)
+	if rawName, ok := rawMeta["tailscale_node_name"]; ok && len(rawName) > 0 && string(rawName) != "null" {
+		var nodeName string
+		if err := json.Unmarshal(rawName, &nodeName); err != nil {
+			return fmt.Errorf("%w: invalid environment tailscale_node_name", ErrTailscalePeerForbidden)
 		}
-	}
-
-	if wantID := strings.TrimSpace(meta.TailscaleNodeID); wantID != "" {
-		if identity.NodeID != wantID {
-			return fmt.Errorf("%w: node id %q does not match environment tailscale_node_id %q", ErrTailscalePeerForbidden, identity.NodeID, wantID)
-		}
-	}
-
-	if len(meta.TailscaleAllowedTags) > 0 {
-		matchedTag := false
-		for _, peerTag := range identity.Tags {
-			if slices.Contains(meta.TailscaleAllowedTags, peerTag) {
-				matchedTag = true
-				break
+		if wantName := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(nodeName), ".")); wantName != "" {
+			if strings.ToLower(identity.ComputedName) != wantName && strings.ToLower(identity.NodeName) != wantName {
+				return fmt.Errorf("%w: node %q does not match environment tailscale_node_name %q", ErrTailscalePeerForbidden, identity.ComputedName, wantName)
 			}
 		}
-		if !matchedTag {
-			return fmt.Errorf("%w: peer tags do not intersect environment tailscale_allowed_tags", ErrTailscalePeerForbidden)
+	}
+
+	if rawID, ok := rawMeta["tailscale_node_id"]; ok && len(rawID) > 0 && string(rawID) != "null" {
+		var nodeID string
+		if err := json.Unmarshal(rawID, &nodeID); err != nil {
+			return fmt.Errorf("%w: invalid environment tailscale_node_id", ErrTailscalePeerForbidden)
+		}
+		if wantID := strings.TrimSpace(nodeID); wantID != "" {
+			if identity.NodeID != wantID {
+				return fmt.Errorf("%w: node id %q does not match environment tailscale_node_id %q", ErrTailscalePeerForbidden, identity.NodeID, wantID)
+			}
+		}
+	}
+
+	if rawTags, ok := rawMeta["tailscale_allowed_tags"]; ok && len(rawTags) > 0 && string(rawTags) != "null" {
+		var allowedTags []string
+		if err := json.Unmarshal(rawTags, &allowedTags); err != nil {
+			return fmt.Errorf("%w: invalid environment tailscale_allowed_tags", ErrTailscalePeerForbidden)
+		}
+		if len(allowedTags) > 0 {
+			matchedTag := false
+			for _, peerTag := range identity.Tags {
+				if slices.Contains(allowedTags, peerTag) {
+					matchedTag = true
+					break
+				}
+			}
+			if !matchedTag {
+				return fmt.Errorf("%w: peer tags do not intersect environment tailscale_allowed_tags", ErrTailscalePeerForbidden)
+			}
 		}
 	}
 

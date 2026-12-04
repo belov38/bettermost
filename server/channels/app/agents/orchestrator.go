@@ -199,8 +199,9 @@ type threadResetEntry struct {
 }
 
 type runUploadQuota struct {
-	files int
-	bytes int64
+	files     int
+	bytes     int64
+	updatedAt time.Time
 }
 
 type dispatchedHandoffInfo struct {
@@ -237,7 +238,8 @@ type Orchestrator struct {
 	threadResetGen    map[string]threadResetEntry      // threadID -> latest envReset gen already synchronized on runner
 	dispatchedHandoff map[string]dispatchedHandoffInfo // runID -> handoff state dispatched with server.start_turn
 	drainTimers       map[string]*time.Timer           // threadID -> scheduled queued-run retry drain timer
-	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total
+	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
+	onRunUntracked    func(runID string)               // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
 }
 
 func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
@@ -361,8 +363,17 @@ func (o *Orchestrator) VerifyScopedRunToken(rctx request.CTX, rawToken string, r
 	return o.tokenSigner.VerifyScopedRunToken(rctx, o.store, rawToken, requiredScope)
 }
 
+// SetOnRunUntracked registers a callback invoked whenever a run is untracked on this node
+// (used e.g. to clear per-run MCP reply rate-limit state).
+func (o *Orchestrator) SetOnRunUntracked(fn func(runID string)) {
+	o.mu.Lock()
+	o.onRunUntracked = fn
+	o.mu.Unlock()
+}
+
 // ReserveAttachmentUploadQuota atomically enforces per-run attachment upload limits
 // (MaxAttachmentsPerRun files and MaxAttachmentBytesPerRun total bytes).
+// Note: quotas are enforced in-memory per server node in HA deployments.
 // Callers must invoke the returned release callback if the subsequent upload fails.
 func (o *Orchestrator) ReserveAttachmentUploadQuota(runID string, fileBytes int64) (release func(), ok bool) {
 	if runID == "" || fileBytes < 0 {
@@ -371,9 +382,16 @@ func (o *Orchestrator) ReserveAttachmentUploadQuota(runID string, fileBytes int6
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
+	now := time.Now()
 	if len(o.runUploadQuotas) >= maxTrackedUploadQuotaRuns {
-		for id := range o.runUploadQuotas {
-			if _, active := o.activeRunMeta[id]; !active {
+		// Evict only entries that are both inactive locally and older than the scoped token TTL
+		// so active runs handled on other HA nodes are never reset.
+		cutoff := now.Add(-DefaultScopedRunTokenTTL)
+		for id, entry := range o.runUploadQuotas {
+			if id == runID {
+				continue
+			}
+			if _, active := o.activeRunMeta[id]; !active && entry.updatedAt.Before(cutoff) {
 				delete(o.runUploadQuotas, id)
 			}
 		}
@@ -381,7 +399,7 @@ func (o *Orchestrator) ReserveAttachmentUploadQuota(runID string, fileBytes int6
 
 	q := o.runUploadQuotas[runID]
 	if q == nil {
-		q = &runUploadQuota{}
+		q = &runUploadQuota{updatedAt: now}
 		o.runUploadQuotas[runID] = q
 	}
 	if q.files+1 > MaxAttachmentsPerRun || q.bytes+fileBytes > MaxAttachmentBytesPerRun {
@@ -389,6 +407,7 @@ func (o *Orchestrator) ReserveAttachmentUploadQuota(runID string, fileBytes int6
 	}
 	q.files++
 	q.bytes += fileBytes
+	q.updatedAt = now
 
 	var once sync.Once
 	return func() {
@@ -732,7 +751,7 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 				return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "must be a JSON object")
 			}
 			for k := range metaMap {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(k)), "tailscale_") {
+				if isReservedTailscaleMetadataKey(k) {
 					return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "tailscale_* keys cannot be modified by users")
 				}
 			}
@@ -808,6 +827,22 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 	return updated, nil
 }
 
+// isReservedTailscaleMetadataKey reports whether k targets any reserved tailscale_* key,
+// including Unicode case-folded lookalikes (e.g. "tailſcale_node_name" using U+017F)
+// that encoding/json would match case-insensitively.
+func isReservedTailscaleMetadataKey(k string) bool {
+	trimmed := strings.TrimSpace(k)
+	if strings.HasPrefix(strings.ToLower(trimmed), "tailscale_") {
+		return true
+	}
+	runes := []rune(trimmed)
+	const prefixLen = len("tailscale_")
+	if len(runes) >= prefixLen && strings.EqualFold(string(runes[:prefixLen]), "tailscale_") {
+		return true
+	}
+	return false
+}
+
 func preserveAdminTailscaleMetadata(existing, incoming json.RawMessage) (json.RawMessage, error) {
 	trimmedIn := strings.TrimSpace(string(incoming))
 	inMap := make(map[string]any)
@@ -815,13 +850,18 @@ func preserveAdminTailscaleMetadata(existing, incoming json.RawMessage) (json.Ra
 		if err := json.Unmarshal(incoming, &inMap); err != nil {
 			return nil, err
 		}
+		for k := range inMap {
+			if isReservedTailscaleMetadataKey(k) {
+				delete(inMap, k)
+			}
+		}
 	}
 	trimmedExisting := strings.TrimSpace(string(existing))
 	if trimmedExisting != "" && trimmedExisting != "null" && trimmedExisting != "{}" {
 		var existingMap map[string]any
 		if err := json.Unmarshal(existing, &existingMap); err == nil {
 			for k, v := range existingMap {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(k)), "tailscale_") {
+				if isReservedTailscaleMetadataKey(k) {
 					inMap[k] = v
 				}
 			}
@@ -3678,7 +3718,12 @@ func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread
 	if set := o.activeEnvRuns[envID]; set != nil {
 		delete(set, runID)
 	}
+	onUntracked := o.onRunUntracked
 	o.mu.Unlock()
+
+	if onUntracked != nil && runID != "" {
+		onUntracked(runID)
+	}
 
 	if !ok && thread != nil && run != nil {
 		meta = RunProjectionMeta{
@@ -3695,17 +3740,27 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 	o.mu.Lock()
 	set := o.activeEnvRuns[envID]
 	metas := make([]RunProjectionMeta, 0, len(set))
+	clearedIDs := make([]string, 0, len(set))
 	for id := range set {
 		if meta, ok := o.activeRunMeta[id]; ok {
 			metas = append(metas, meta)
 		}
+		clearedIDs = append(clearedIDs, id)
 		delete(o.activeRunMeta, id)
 		delete(o.dispatchedRuns, id)
 		delete(o.queuedRunPrompt, id)
 		delete(o.dispatchedHandoff, id)
+		delete(o.runUploadQuotas, id)
 	}
 	delete(o.activeEnvRuns, envID)
+	onUntracked := o.onRunUntracked
 	o.mu.Unlock()
+
+	if onUntracked != nil {
+		for _, id := range clearedIDs {
+			onUntracked(id)
+		}
+	}
 
 	o.projector.CancelRuns(rctx, metas, reason)
 }

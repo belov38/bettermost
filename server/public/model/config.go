@@ -3294,6 +3294,9 @@ func (s *HarnessTailscaleSettings) SetDefaults() {
 	if s.LocalAPISocketPath == nil {
 		s.LocalAPISocketPath = new("/var/run/tailscale/tailscaled.sock")
 	}
+	if s.AllowedTags == nil {
+		s.AllowedTags = []string{}
+	}
 }
 
 type SamlSettings struct {

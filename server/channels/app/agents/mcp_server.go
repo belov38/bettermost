@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
@@ -97,20 +98,36 @@ type MCPServerConfig struct {
 	Logger mlog.LoggerIFace
 }
 
+type mcpReplyQuota struct {
+	count     int
+	updatedAt time.Time
+}
+
 // MCPServer implements a pure Go stdlib MCP Streamable HTTP (JSON-RPC 2.0) server
 // mounted at POST /api/v4/harness/mcp and authenticated strictly via per-run bmrt_ tokens.
+// Note: per-run reply rate limiting is enforced in-memory per server node in HA deployments.
 type MCPServer struct {
 	cfg MCPServerConfig
 
 	replyMu        sync.Mutex
-	repliesByRunID map[string]int
+	repliesByRunID map[string]*mcpReplyQuota
 }
 
 func NewMCPServer(cfg MCPServerConfig) *MCPServer {
 	return &MCPServer{
 		cfg:            cfg,
-		repliesByRunID: make(map[string]int),
+		repliesByRunID: make(map[string]*mcpReplyQuota),
 	}
+}
+
+// ClearRunCounters releases per-run MCP reply rate-limit state when a run finishes.
+func (s *MCPServer) ClearRunCounters(runID string) {
+	if s == nil || runID == "" {
+		return
+	}
+	s.replyMu.Lock()
+	delete(s.repliesByRunID, runID)
+	s.replyMu.Unlock()
 }
 
 func (s *MCPServer) logger() mlog.LoggerIFace {
@@ -125,32 +142,39 @@ func (s *MCPServer) reserveReplySlot(runID string) (release func(), ok bool) {
 	s.replyMu.Lock()
 	defer s.replyMu.Unlock()
 
+	now := time.Now()
 	if len(s.repliesByRunID) >= mcpMaxTrackedReplyRuns {
-		// Evict entries arbitrarily only if map exceeds hard cap; active runs are naturally bounded.
-		for k := range s.repliesByRunID {
-			if k != runID {
+		// Evict only entries older than the scoped token TTL so active runs are never reset.
+		cutoff := now.Add(-DefaultScopedRunTokenTTL)
+		for k, entry := range s.repliesByRunID {
+			if k != runID && entry.updatedAt.Before(cutoff) {
 				delete(s.repliesByRunID, k)
-				if len(s.repliesByRunID) < mcpMaxTrackedReplyRuns/2 {
-					break
-				}
 			}
 		}
 	}
 
-	if s.repliesByRunID[runID] >= mcpMaxRepliesPerRun {
+	entry := s.repliesByRunID[runID]
+	if entry == nil {
+		entry = &mcpReplyQuota{updatedAt: now}
+		s.repliesByRunID[runID] = entry
+	}
+	if entry.count >= mcpMaxRepliesPerRun {
 		return nil, false
 	}
-	s.repliesByRunID[runID]++
+	entry.count++
+	entry.updatedAt = now
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			s.replyMu.Lock()
 			defer s.replyMu.Unlock()
-			if s.repliesByRunID[runID] > 1 {
-				s.repliesByRunID[runID]--
-			} else {
-				delete(s.repliesByRunID, runID)
+			if cur := s.repliesByRunID[runID]; cur != nil {
+				if cur.count > 1 {
+					cur.count--
+				} else {
+					delete(s.repliesByRunID, runID)
+				}
 			}
 		})
 	}, true
@@ -336,9 +360,17 @@ func (s *MCPServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *MCPServer) processSingleRawMessage(rctx request.CTX, verified *VerifiedRunToken, raw json.RawMessage) *jsonrpcResponse {
-	var req jsonrpcRequest
-	if err := json.Unmarshal(raw, &req); err != nil {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
 		return makeJSONRPCError(nil, jsonrpcCodeParseError, "invalid JSON payload")
+	}
+	if trimmed[0] != '{' {
+		return makeJSONRPCError(nil, jsonrpcCodeInvalidRequest, "JSON-RPC request must be an object")
+	}
+
+	var req jsonrpcRequest
+	if err := json.Unmarshal(trimmed, &req); err != nil {
+		return makeJSONRPCError(nil, jsonrpcCodeInvalidRequest, "invalid JSON-RPC 2.0 request")
 	}
 
 	if req.JSONRPC != "2.0" || strings.TrimSpace(req.Method) == "" {

@@ -301,3 +301,42 @@ func TestRunnerGatewayTailscaleEnforcement(t *testing.T) {
 		_ = conn.Close()
 	})
 }
+
+func TestTailscaleMetadataUnicodeCaseFoldProtection(t *testing.T) {
+	// P2-1: Unicode case-folded keys like "tail\u017fcale_node_name" (U+017F Latin Small Letter Long S)
+	// MUST be rejected by isReservedTailscaleMetadataKey and MUST NOT bypass checkPolicy exact-key matching.
+	assert.True(t, isReservedTailscaleMetadataKey("tailscale_node_name"))
+	assert.True(t, isReservedTailscaleMetadataKey("TAILSCALE_NODE_ID"))
+	assert.True(t, isReservedTailscaleMetadataKey("tail\u017fcale_node_name"))
+	assert.True(t, isReservedTailscaleMetadataKey("  tail\u017fcale_allowed_tags  "))
+	assert.False(t, isReservedTailscaleMetadataKey("custom_key"))
+
+	// Even if raw JSON already contains both an admin binding and a Unicode-folded lookalike,
+	// checkPolicy uses exact-key lookup so the admin binding still enforces strict node matching.
+	v := NewLocalAPITailscaleVerifier(LocalAPITailscaleConfig{
+		HostnamePrefix: func() string { return "bettermost-runner" },
+	})
+	env := &model.AgentEnvironment{
+		Id:       "env1",
+		Metadata: json.RawMessage(`{"tailscale_node_name":"bettermost-runner-admin","tail\u017fcale_node_name":""}`),
+	}
+	err := v.checkPolicy(&TailscalePeerIdentity{
+		NodeID:       "n1",
+		NodeName:     "bettermost-runner-other.ts.net",
+		ComputedName: "bettermost-runner-other",
+	}, env)
+	require.ErrorIs(t, err, ErrTailscalePeerForbidden)
+
+	// preserveAdminTailscaleMetadata drops Unicode-folded incoming keys while preserving admin keys.
+	merged, mErr := preserveAdminTailscaleMetadata(
+		json.RawMessage(`{"tailscale_node_name":"bettermost-runner-admin"}`),
+		json.RawMessage(`{"tail\u017fcale_node_name":"","user_label":"ok"}`),
+	)
+	require.NoError(t, mErr)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(merged, &m))
+	assert.Equal(t, "bettermost-runner-admin", m["tailscale_node_name"])
+	assert.Equal(t, "ok", m["user_label"])
+	_, hasFolded := m["tail\u017fcale_node_name"]
+	assert.False(t, hasFolded)
+}

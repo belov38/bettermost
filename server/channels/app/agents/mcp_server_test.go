@@ -467,6 +467,11 @@ func TestMCPNotificationsBatchAndReplyRateLimit(t *testing.T) {
 	rr = callMCP(t, srv, tok, `[{"jsonrpc":"2.0","method":"notifications/initialized"}]`)
 	assert.Equal(t, http.StatusAccepted, rr.Code)
 
+	// Valid JSON non-object batch item (e.g. [1]) -> -32600 Invalid Request (per JSON-RPC 2.0 spec)
+	rr = callMCP(t, srv, tok, `[1]`)
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Body.String(), `-32600`)
+
 	// Oversized batch (> 20) -> -32600
 	items := make([]string, 21)
 	for i := range items {
