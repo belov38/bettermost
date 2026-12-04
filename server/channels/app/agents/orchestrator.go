@@ -40,7 +40,17 @@ const (
 	fallbackTitleMaxRunes       = 60
 	titleExcerptMaxRunes        = 500
 	defaultHeartbeatTimeoutSecs = 90
+
+	MaxAttachmentsPerRun       = 20
+	MaxAttachmentBytesPerRun   = 200 * 1024 * 1024 // 200 MiB
+	maxTrackedUploadQuotaRuns  = 10000
 )
+
+// ScopedTokenChannelChecker is optionally implemented by AppHost to enforce live
+// channel read-access checks during VerifyScopedRunToken.
+type ScopedTokenChannelChecker interface {
+	VerifyOwnerChannelReadAccess(rctx request.CTX, ownerUserID, channelID string) error
+}
 
 // AppHost abstracts the Mattermost server capabilities required by the agents package
 // without introducing an import cycle with channels/app.
@@ -62,8 +72,11 @@ type AppHost interface {
 
 type OrchestratorConfig struct {
 	Store                 store.AgentHarnessStore
+	SystemStore           ScopedTokenKeyStore
+	TokenSigner           *ScopedTokenSigner
 	Host                  AppHost
 	Provisioner           EnvironmentProvisioner
+	TailscaleVerifier     TailscalePeerVerifier
 	NodeID                string
 	DisconnectGracePeriod time.Duration
 	PostCheckpointEvery   time.Duration
@@ -185,6 +198,12 @@ type threadResetEntry struct {
 	gen   uint64
 }
 
+type runUploadQuota struct {
+	files     int
+	bytes     int64
+	updatedAt time.Time
+}
+
 type dispatchedHandoffInfo struct {
 	threadSeq   uint64
 	envResetGen uint64
@@ -200,6 +219,7 @@ type Orchestrator struct {
 	provisioner EnvironmentProvisioner
 	gateway     *RunnerGateway
 	projector   *Projector
+	tokenSigner *ScopedTokenSigner
 	nodeID      string
 
 	mu                sync.Mutex
@@ -218,6 +238,8 @@ type Orchestrator struct {
 	threadResetGen    map[string]threadResetEntry      // threadID -> latest envReset gen already synchronized on runner
 	dispatchedHandoff map[string]dispatchedHandoffInfo // runID -> handoff state dispatched with server.start_turn
 	drainTimers       map[string]*time.Timer           // threadID -> scheduled queued-run retry drain timer
+	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
+	onRunUntracked    func(runID string)               // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
 }
 
 func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
@@ -236,11 +258,46 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		CheckpointInterval: cfg.PostCheckpointEvery,
 	})
 
+	tokenSigner := cfg.TokenSigner
+	if tokenSigner == nil {
+		if cfg.SystemStore != nil {
+			tokenSigner = NewScopedTokenSigner(cfg.SystemStore, DefaultScopedRunTokenTTL)
+		} else {
+			tokenSigner = newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
+		}
+	}
+	if cfg.Host != nil {
+		host := cfg.Host
+		tokenSigner.SetOwnerAccessChecker(func(rctx request.CTX, ownerUserID, channelID string) error {
+			owner, err := host.GetUser(rctx, ownerUserID)
+			if err != nil {
+				if isStoreNotFound(err) {
+					return ErrScopedTokenRevoked
+				}
+				var appErr *model.AppError
+				if errors.As(err, &appErr) && appErr.StatusCode == 404 {
+					return ErrScopedTokenRevoked
+				}
+				return fmt.Errorf("verify scoped run token load owner: %w", err)
+			}
+			if owner == nil || owner.DeleteAt != 0 {
+				return ErrScopedTokenRevoked
+			}
+			if chChecker, ok := host.(ScopedTokenChannelChecker); ok {
+				if err := chChecker.VerifyOwnerChannelReadAccess(rctx, ownerUserID, channelID); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+
 	orch := &Orchestrator{
 		store:             cfg.Store,
 		host:              cfg.Host,
 		provisioner:       prov,
 		projector:         proj,
+		tokenSigner:       tokenSigner,
 		nodeID:            nodeID,
 		threadLocks:       make(map[string]*lockEntry),
 		envLocks:          make(map[string]*lockEntry),
@@ -255,6 +312,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		threadResetGen:    make(map[string]threadResetEntry),
 		dispatchedHandoff: make(map[string]dispatchedHandoffInfo),
 		drainTimers:       make(map[string]*time.Timer),
+		runUploadQuotas:   make(map[string]*runUploadQuota),
 	}
 
 	gw := NewRunnerGateway(RunnerGatewayConfig{
@@ -264,6 +322,8 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		NodeID:                nodeID,
 		DisconnectGracePeriod: cfg.DisconnectGracePeriod,
 		IsEnabled:             orch.isEnabled,
+		IsTailscaleEnabled:    orch.isTailscaleEnabled,
+		TailscaleVerifier:     cfg.TailscaleVerifier,
 		OnRunnerReady:         orch.onRunnerReady,
 		OnRunnerDisconnect:    orch.onRunnerDisconnect,
 		OnHeartbeat:           orch.onRunnerHeartbeat,
@@ -275,8 +335,100 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	return orch
 }
 
-func (o *Orchestrator) Gateway() *RunnerGateway { return o.gateway }
-func (o *Orchestrator) Projector() *Projector   { return o.projector }
+func (o *Orchestrator) Gateway() *RunnerGateway       { return o.gateway }
+func (o *Orchestrator) Projector() *Projector         { return o.projector }
+func (o *Orchestrator) TokenSigner() *ScopedTokenSigner { return o.tokenSigner }
+
+// IssueScopedRunToken mints a short-lived HMAC-signed per-run token scoped to thread/run/allowedFileIDs.
+func (o *Orchestrator) IssueScopedRunToken(thread *model.AgentThread, run *model.AgentRun, allowedFileIDs []string, scopes []string) (string, error) {
+	if thread == nil || run == nil {
+		return "", ErrScopedTokenInvalid
+	}
+	if len(scopes) == 0 {
+		scopes = DefaultScopedRunTokenScopes
+	}
+	return o.tokenSigner.Sign(ScopedRunTokenClaims{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		EnvironmentID:  thread.EnvironmentId,
+		OwnerUserID:    thread.OwnerUserId,
+		ChannelID:      thread.ChannelId,
+		AllowedFileIDs: allowedFileIDs,
+		Scopes:         scopes,
+	})
+}
+
+// VerifyScopedRunToken verifies signature, TTL, required scope, and live master-DB run/thread/owner status.
+func (o *Orchestrator) VerifyScopedRunToken(rctx request.CTX, rawToken string, requiredScope string) (*VerifiedRunToken, error) {
+	return o.tokenSigner.VerifyScopedRunToken(rctx, o.store, rawToken, requiredScope)
+}
+
+// SetOnRunUntracked registers a callback invoked whenever a run is untracked on this node
+// (used e.g. to clear per-run MCP reply rate-limit state).
+func (o *Orchestrator) SetOnRunUntracked(fn func(runID string)) {
+	o.mu.Lock()
+	o.onRunUntracked = fn
+	o.mu.Unlock()
+}
+
+// ReserveAttachmentUploadQuota atomically enforces per-run attachment upload limits
+// (MaxAttachmentsPerRun files and MaxAttachmentBytesPerRun total bytes).
+// Note: quotas are enforced in-memory per server node in HA deployments.
+// Callers must invoke the returned release callback if the subsequent upload fails.
+func (o *Orchestrator) ReserveAttachmentUploadQuota(runID string, fileBytes int64) (release func(), ok bool) {
+	if runID == "" || fileBytes < 0 {
+		return nil, false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	now := time.Now()
+	if len(o.runUploadQuotas) >= maxTrackedUploadQuotaRuns {
+		// Evict only entries that are both inactive locally and older than the scoped token TTL
+		// so active runs handled on other HA nodes are never reset.
+		cutoff := now.Add(-DefaultScopedRunTokenTTL)
+		for id, entry := range o.runUploadQuotas {
+			if id == runID {
+				continue
+			}
+			if _, active := o.activeRunMeta[id]; !active && entry.updatedAt.Before(cutoff) {
+				delete(o.runUploadQuotas, id)
+			}
+		}
+	}
+
+	q := o.runUploadQuotas[runID]
+	if q == nil {
+		q = &runUploadQuota{updatedAt: now}
+		o.runUploadQuotas[runID] = q
+	}
+	if q.files+1 > MaxAttachmentsPerRun || q.bytes+fileBytes > MaxAttachmentBytesPerRun {
+		return nil, false
+	}
+	q.files++
+	q.bytes += fileBytes
+	q.updatedAt = now
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			if cur := o.runUploadQuotas[runID]; cur != nil {
+				if cur.files > 0 {
+					cur.files--
+				}
+				cur.bytes -= fileBytes
+				if cur.bytes < 0 {
+					cur.bytes = 0
+				}
+				if cur.files == 0 && cur.bytes == 0 {
+					delete(o.runUploadQuotas, runID)
+				}
+			}
+		})
+	}, true
+}
 
 func (o *Orchestrator) acquireKeyedLock(m map[string]*lockEntry, key string) func() {
 	o.mu.Lock()
@@ -394,6 +546,14 @@ func (o *Orchestrator) isEnabled() bool {
 		return false
 	}
 	return model.SafeDereference(cfg.HarnessSettings.Enable)
+}
+
+func (o *Orchestrator) isTailscaleEnabled() bool {
+	cfg := o.host.Config()
+	if cfg == nil || cfg.HarnessSettings.Tailscale == nil {
+		return false
+	}
+	return model.SafeDereference(cfg.HarnessSettings.Tailscale.Enable)
 }
 
 func (o *Orchestrator) heartbeatTimeoutSeconds() int {
@@ -583,6 +743,20 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 			return nil, store.NewErrInvalidInput("AgentEnvironment", "WorkspaceRoot", trimmed)
 		}
 	}
+	if patch.Metadata != nil {
+		trimmedMeta := strings.TrimSpace(string(*patch.Metadata))
+		if trimmedMeta != "" && trimmedMeta != "null" {
+			var metaMap map[string]any
+			if err := json.Unmarshal(*patch.Metadata, &metaMap); err != nil {
+				return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "must be a JSON object")
+			}
+			for k := range metaMap {
+				if isReservedTailscaleMetadataKey(k) {
+					return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "tailscale_* keys cannot be modified by users")
+				}
+			}
+		}
+	}
 
 	masterCtx := store.RequestContextWithMaster(rctx)
 	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
@@ -620,7 +794,11 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 		env.WorkspaceRoot = trimmed
 	}
 	if patch.Metadata != nil {
-		env.Metadata = append(json.RawMessage(nil), (*patch.Metadata)...)
+		merged, mergeErr := preserveAdminTailscaleMetadata(env.Metadata, *patch.Metadata)
+		if mergeErr != nil {
+			return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "must be a JSON object")
+		}
+		env.Metadata = merged
 	}
 
 	env.PreUpdate()
@@ -647,6 +825,56 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 		}
 	}
 	return updated, nil
+}
+
+// isReservedTailscaleMetadataKey reports whether k targets any reserved tailscale_* key,
+// including Unicode case-folded lookalikes (e.g. "tailſcale_node_name" using U+017F)
+// that encoding/json would match case-insensitively.
+func isReservedTailscaleMetadataKey(k string) bool {
+	trimmed := strings.TrimSpace(k)
+	if strings.HasPrefix(strings.ToLower(trimmed), "tailscale_") {
+		return true
+	}
+	runes := []rune(trimmed)
+	const prefixLen = len("tailscale_")
+	if len(runes) >= prefixLen && strings.EqualFold(string(runes[:prefixLen]), "tailscale_") {
+		return true
+	}
+	return false
+}
+
+func preserveAdminTailscaleMetadata(existing, incoming json.RawMessage) (json.RawMessage, error) {
+	trimmedIn := strings.TrimSpace(string(incoming))
+	inMap := make(map[string]any)
+	if trimmedIn != "" && trimmedIn != "null" {
+		if err := json.Unmarshal(incoming, &inMap); err != nil {
+			return nil, err
+		}
+		for k := range inMap {
+			if isReservedTailscaleMetadataKey(k) {
+				delete(inMap, k)
+			}
+		}
+	}
+	trimmedExisting := strings.TrimSpace(string(existing))
+	if trimmedExisting != "" && trimmedExisting != "null" && trimmedExisting != "{}" {
+		var existingMap map[string]any
+		if err := json.Unmarshal(existing, &existingMap); err == nil {
+			for k, v := range existingMap {
+				if isReservedTailscaleMetadataKey(k) {
+					inMap[k] = v
+				}
+			}
+		}
+	}
+	if len(inMap) == 0 {
+		return append(json.RawMessage(nil), incoming...), nil
+	}
+	raw, err := json.Marshal(inMap)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, string, error) {
@@ -1753,6 +1981,36 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	allowedFileIDs := make([]string, 0, len(attachments))
+	for _, att := range attachments {
+		if att.ID != "" {
+			allowedFileIDs = append(allowedFileIDs, att.ID)
+		}
+	}
+
+	scopedToken, tokErr := o.IssueScopedRunToken(thread, run, allowedFileIDs, DefaultScopedRunTokenScopes)
+	if tokErr != nil {
+		if len(attachments) > 0 {
+			o.host.Logger().Warn("Failed to mint scoped run token for turn with attachments; deferring turn dispatch",
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.Err(tokErr),
+			)
+			return 0, fmt.Errorf("mint scoped run token for turn with attachments: %w", tokErr)
+		}
+		o.host.Logger().Warn("Failed to mint scoped run token; proceeding without scoped token",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("run_id", run.Id),
+			mlog.Err(tokErr),
+		)
+	}
+
+	apiBaseURL := deriveHarnessAPIBaseURL(o.host.Config())
+	mcpURL := ""
+	if apiBaseURL != "" {
+		mcpURL = apiBaseURL + "/harness/mcp"
+	}
+
 	payload := ServerStartTurnPayload{
 		RunID:              run.Id,
 		ThreadID:           thread.Id,
@@ -1766,6 +2024,9 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		Prompt:             prompt,
 		Attachments:        attachments,
 		Handoff:            handoff,
+		ScopedRunToken:     scopedToken,
+		APIBaseURL:         apiBaseURL,
+		MCPURL:             mcpURL,
 	}
 
 	gen, err := o.gateway.SendCommandSyncWithGen(rctx.Context(), thread.EnvironmentId, MsgServerStartTurn, payload)
@@ -3453,10 +3714,16 @@ func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread
 	delete(o.dispatchedRuns, runID)
 	delete(o.queuedRunPrompt, runID)
 	delete(o.dispatchedHandoff, runID)
+	delete(o.runUploadQuotas, runID)
 	if set := o.activeEnvRuns[envID]; set != nil {
 		delete(set, runID)
 	}
+	onUntracked := o.onRunUntracked
 	o.mu.Unlock()
+
+	if onUntracked != nil && runID != "" {
+		onUntracked(runID)
+	}
 
 	if !ok && thread != nil && run != nil {
 		meta = RunProjectionMeta{
@@ -3473,17 +3740,27 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 	o.mu.Lock()
 	set := o.activeEnvRuns[envID]
 	metas := make([]RunProjectionMeta, 0, len(set))
+	clearedIDs := make([]string, 0, len(set))
 	for id := range set {
 		if meta, ok := o.activeRunMeta[id]; ok {
 			metas = append(metas, meta)
 		}
+		clearedIDs = append(clearedIDs, id)
 		delete(o.activeRunMeta, id)
 		delete(o.dispatchedRuns, id)
 		delete(o.queuedRunPrompt, id)
 		delete(o.dispatchedHandoff, id)
+		delete(o.runUploadQuotas, id)
 	}
 	delete(o.activeEnvRuns, envID)
+	onUntracked := o.onRunUntracked
 	o.mu.Unlock()
+
+	if onUntracked != nil {
+		for _, id := range clearedIDs {
+			onUntracked(id)
+		}
+	}
 
 	o.projector.CancelRuns(rctx, metas, reason)
 }

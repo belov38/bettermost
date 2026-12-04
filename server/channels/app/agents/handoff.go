@@ -155,6 +155,10 @@ var handoffSecretRules = []secretRedactionRule{
 		replacement: "[REDACTED]",
 	},
 	{
+		pattern:     regexp.MustCompile(`\b(bmrt_[A-Za-z0-9._-]{16,})\b`),
+		replacement: "[REDACTED]",
+	},
+	{
 		pattern:     regexp.MustCompile(`\b(xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b`),
 		replacement: "[REDACTED]",
 	},

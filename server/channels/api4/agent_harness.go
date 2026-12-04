@@ -4,17 +4,23 @@
 package api4
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gorilla/mux"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/app"
 	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
@@ -22,6 +28,11 @@ import (
 func (api *API) InitAgentHarness() {
 	// Runner WSS endpoint: authenticated via Authorization: Bearer <runner_token>, NOT user session cookies.
 	api.BaseRoutes.Harness.HandleFunc("/runner/ws", api.connectHarnessRunnerWS).Methods(http.MethodGet)
+
+	// Per-run scoped-token endpoints (authenticated via Authorization: Bearer bmrt_..., NOT user session cookies).
+	api.BaseRoutes.Harness.HandleFunc("/runs/{run_id:[A-Za-z0-9]+}/attachments/{file_id:[A-Za-z0-9]+}", api.downloadHarnessRunAttachment).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.HandleFunc("/runs/{run_id:[A-Za-z0-9]+}/attachments", api.uploadHarnessRunAttachment).Methods(http.MethodPost)
+	api.BaseRoutes.Harness.HandleFunc("/mcp", api.handleHarnessMCP).Methods(http.MethodPost)
 
 	// Environment & Providers
 	api.BaseRoutes.Harness.Handle("/environment", api.APISessionRequired(getHarnessEnvironment)).Methods(http.MethodGet)
@@ -94,6 +105,453 @@ func (api *API) connectHarnessRunnerWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	orch.Gateway().ServeRunnerWS(w, r)
+}
+
+const defaultMaxHarnessAttachmentBytes int64 = 50 * 1024 * 1024 // 50 MiB
+
+func sanitizeHarnessAttachmentFilename(raw string) string {
+	normalized := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	base := filepath.Base(normalized)
+	base = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '"' {
+			return -1
+		}
+		return r
+	}, base)
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return "attachment.bin"
+	}
+	return base
+}
+
+func (api *API) authenticateScopedRunRequest(w http.ResponseWriter, r *http.Request, where, requiredScope string) (*agents.VerifiedRunToken, request.CTX, *app.App, *agents.Orchestrator) {
+	if !model.SafeDereference(api.srv.Config().HarnessSettings.Enable) {
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.disabled.app_error", http.StatusNotFound)
+		return nil, nil, nil, nil
+	}
+	orch := api.srv.Channels().AgentHarness()
+	if orch == nil {
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.internal.app_error", http.StatusServiceUnavailable)
+		return nil, nil, nil, nil
+	}
+
+	rawToken := agents.ExtractBearerToken(r.Header.Get("Authorization"))
+	if rawToken == "" {
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.scoped_token.missing.app_error", http.StatusUnauthorized)
+		return nil, nil, nil, nil
+	}
+
+	rctx := request.EmptyContext(api.srv.Log()).WithContext(r.Context())
+	verified, err := orch.VerifyScopedRunToken(rctx, rawToken, requiredScope)
+	if err != nil {
+		switch {
+		case errors.Is(err, agents.ErrScopedTokenInvalid), errors.Is(err, agents.ErrScopedTokenExpired), errors.Is(err, agents.ErrScopedTokenRevoked):
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.scoped_token.invalid.app_error", http.StatusUnauthorized)
+		case errors.Is(err, agents.ErrScopedTokenScope), errors.Is(err, agents.ErrScopedTokenMismatch):
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.scoped_token.forbidden.app_error", http.StatusForbidden)
+		default:
+			api.srv.Log().Error("Failed to verify scoped run token", mlog.Err(err))
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.internal.app_error", http.StatusInternalServerError)
+		}
+		return nil, nil, nil, nil
+	}
+
+	a := app.New(app.ServerConnector(api.srv.Channels()))
+	return verified, rctx, a, orch
+}
+
+func (api *API) downloadHarnessRunAttachment(w http.ResponseWriter, r *http.Request) {
+	const where = "Api4.downloadHarnessRunAttachment"
+	verified, rctx, a, _ := api.authenticateScopedRunRequest(w, r, where, agents.ScopeAttachmentsRead)
+	if verified == nil {
+		return
+	}
+
+	vars := mux.Vars(r)
+	runID := vars["run_id"]
+	fileID := vars["file_id"]
+
+	auditRec := a.MakeAuditRecord(rctx, model.AuditEventGetFile, model.AuditStatusFail)
+	auditRec.Actor.UserId = verified.Claims.OwnerUserID
+	auditRec.Actor.IpAddress = r.RemoteAddr
+	auditRec.Meta[model.AuditKeyAPIPath] = r.URL.Path
+	model.AddEventParameterToAuditRec(auditRec, "channel_id", verified.Claims.ChannelID)
+	model.AddEventParameterToAuditRec(auditRec, "run_id", runID)
+	model.AddEventParameterToAuditRec(auditRec, "thread_id", verified.Claims.ThreadID)
+	model.AddEventParameterToAuditRec(auditRec, "file_id", fileID)
+	model.AddEventParameterToAuditRec(auditRec, "via", "agent_harness_download")
+	var auditErr *model.AppError
+	defer func() {
+		if auditErr != nil {
+			a.LogAuditRec(rctx, auditRec, auditErr)
+		} else {
+			a.LogAuditRec(rctx, auditRec, nil)
+		}
+	}()
+
+	if !model.SafeDereference(a.Config().FileSettings.EnableFileAttachments) {
+		auditErr = model.NewAppError(where, "api.file.attachments.disabled.app_error", nil, "", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.file.attachments.disabled.app_error", http.StatusForbidden)
+		return
+	}
+
+	if verified.Claims.RunID != runID || !verified.Claims.AllowsFileID(fileID) {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "file not allowed for run", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+
+	fi, appErr := a.GetFileInfo(rctx, fileID)
+	if appErr != nil {
+		status := appErr.StatusCode
+		if status == 0 {
+			status = http.StatusInternalServerError
+		}
+		id := "api.agent_harness.internal.app_error"
+		if status == http.StatusNotFound {
+			id = "api.agent_harness.not_found.app_error"
+		}
+		auditErr = appErr
+		agents.WriteLocalizedAppError(w, r, where, id, status)
+		return
+	}
+	if fi == nil || fi.DeleteAt != 0 {
+		auditErr = model.NewAppError(where, "api.agent_harness.not_found.app_error", nil, "", http.StatusNotFound)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.not_found.app_error", http.StatusNotFound)
+		return
+	}
+	model.AddEventParameterAuditableToAuditRec(auditRec, "file", fi)
+
+	// Verify file belongs to the run's channel/post AND owner_user_id has full channel read-content permission.
+	effectiveChannelID := fi.ChannelId
+	if fi.PostId != "" {
+		post, pErr := a.GetSinglePost(rctx, fi.PostId, false)
+		if pErr != nil || post == nil || post.DeleteAt != 0 {
+			auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "post missing or deleted", http.StatusForbidden)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+			return
+		}
+		effectiveChannelID = post.ChannelId
+	}
+	if effectiveChannelID != "" && effectiveChannelID != verified.Claims.ChannelID {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "channel mismatch", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+	if effectiveChannelID == "" {
+		if fi.CreatorId != verified.Claims.OwnerUserID {
+			auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "orphan file creator mismatch", http.StatusForbidden)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+			return
+		}
+		effectiveChannelID = verified.Claims.ChannelID
+	}
+
+	ch, chErr := a.GetChannel(rctx, effectiveChannelID)
+	if chErr != nil || ch == nil || !a.CanOwnerReadChannel(rctx, verified.Claims.OwnerUserID, ch) {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "owner cannot read channel", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+
+	owner, ownerErr := a.GetUser(rctx, verified.Claims.OwnerUserID)
+	if ownerErr != nil || owner == nil || owner.DeleteAt != 0 {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "owner unavailable or deactivated", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+	if !a.HasPermissionToChannelAction(rctx, owner.Id, owner.Roles, effectiveChannelID, model.AccessControlPolicyActionDownloadFileAttachment) {
+		auditErr = model.NewAppError(where, "api.file.get_file.abac_denied.app_error", nil, "", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.file.get_file.abac_denied.app_error", http.StatusForbidden)
+		return
+	}
+	if rejectionReason := a.RunFileWillBeDownloadedHook(rctx, fi, owner.Id, r.Header.Get(model.ConnectionId), model.FileDownloadTypeFile); rejectionReason != "" {
+		w.Header().Set(model.HeaderRejectReason, rejectionReason)
+		auditErr = model.NewAppError(where, "api.file.get_file.rejected_by_plugin", map[string]any{"Reason": rejectionReason}, "", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.file.get_file.rejected_by_plugin", http.StatusForbidden)
+		return
+	}
+
+	reader, appErr := a.FileReader(fi.Path)
+	if appErr != nil {
+		auditErr = appErr
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.internal.app_error", http.StatusInternalServerError)
+		return
+	}
+	defer reader.Close()
+
+	contentType := strings.TrimSpace(fi.MimeType)
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	safeName := sanitizeHarnessAttachmentFilename(fi.Name)
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": safeName})
+	if disposition == "" {
+		disposition = `attachment; filename="attachment.bin"`
+	}
+
+	auditRec.Success()
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", disposition)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if _, copyErr := io.Copy(w, reader); copyErr != nil {
+		api.srv.Log().Warn("Failed while streaming harness run attachment",
+			mlog.String("run_id", runID),
+			mlog.String("file_id", fileID),
+			mlog.Err(copyErr),
+		)
+	}
+}
+
+func (api *API) uploadHarnessRunAttachment(w http.ResponseWriter, r *http.Request) {
+	const where = "Api4.uploadHarnessRunAttachment"
+	verified, rctx, a, orch := api.authenticateScopedRunRequest(w, r, where, agents.ScopeAttachmentsWrite)
+	if verified == nil {
+		return
+	}
+
+	runID := mux.Vars(r)["run_id"]
+	if verified.Claims.RunID != runID {
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+
+	auditRec := a.MakeAuditRecord(rctx, model.AuditEventUploadFileSimple, model.AuditStatusFail)
+	auditRec.Actor.UserId = verified.Claims.OwnerUserID
+	auditRec.Actor.IpAddress = r.RemoteAddr
+	auditRec.Meta[model.AuditKeyAPIPath] = r.URL.Path
+	model.AddEventParameterToAuditRec(auditRec, "channel_id", verified.Claims.ChannelID)
+	model.AddEventParameterToAuditRec(auditRec, "run_id", runID)
+	model.AddEventParameterToAuditRec(auditRec, "thread_id", verified.Claims.ThreadID)
+	model.AddEventParameterToAuditRec(auditRec, "bot_user_id", verified.Thread.BotUserId)
+	var auditErr *model.AppError
+	defer func() {
+		if auditErr != nil {
+			a.LogAuditRec(rctx, auditRec, auditErr)
+		} else {
+			a.LogAuditRec(rctx, auditRec, nil)
+		}
+	}()
+
+	if !model.SafeDereference(a.Config().FileSettings.EnableFileAttachments) {
+		auditErr = model.NewAppError(where, "api.file.attachments.disabled.app_error", nil, "", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.file.attachments.disabled.app_error", http.StatusForbidden)
+		return
+	}
+
+	ch, chErr := a.GetChannel(rctx, verified.Claims.ChannelID)
+	if chErr != nil || ch == nil {
+		status := http.StatusNotFound
+		id := "api.agent_harness.not_found.app_error"
+		if chErr != nil && chErr.StatusCode != http.StatusNotFound {
+			status = chErr.StatusCode
+			id = "api.agent_harness.internal.app_error"
+		}
+		if chErr != nil {
+			auditErr = chErr
+		} else {
+			auditErr = model.NewAppError(where, id, nil, "", status)
+		}
+		agents.WriteLocalizedAppError(w, r, where, id, status)
+		return
+	}
+	if ch.DeleteAt != 0 {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "channel is archived", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+
+	restrictDM, rdmErr := a.CheckIfChannelIsRestrictedDM(rctx, ch)
+	if rdmErr != nil {
+		auditErr = rdmErr
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.internal.app_error", http.StatusInternalServerError)
+		return
+	}
+	if restrictDM {
+		auditErr = model.NewAppError(where, "api.file.upload_file.restricted_dm.error", nil, "", http.StatusBadRequest)
+		agents.WriteLocalizedAppError(w, r, where, "api.file.upload_file.restricted_dm.error", http.StatusBadRequest)
+		return
+	}
+
+	// Enforce owner PermissionUploadFile + ABAC upload_file_attachment policy + bot PermissionUploadFile.
+	if ok, _ := a.HasPermissionToChannel(rctx, verified.Claims.OwnerUserID, ch.Id, model.PermissionUploadFile); !ok {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "owner lacks upload_file permission", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+	owner, ownerErr := a.GetUser(rctx, verified.Claims.OwnerUserID)
+	if ownerErr != nil || owner == nil || owner.DeleteAt != 0 {
+		if ownerErr != nil {
+			auditErr = ownerErr
+		} else {
+			auditErr = model.NewAppError(where, "api.agent_harness.scoped_token.invalid.app_error", nil, "owner unavailable or deactivated", http.StatusUnauthorized)
+		}
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.scoped_token.invalid.app_error", http.StatusUnauthorized)
+		return
+	}
+	if !a.HasPermissionToChannelAction(rctx, owner.Id, owner.Roles, ch.Id, model.AccessControlPolicyActionUploadFileAttachment) {
+		auditErr = model.NewAppError(where, "api.file.upload_file.abac_denied.app_error", nil, "", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.file.upload_file.abac_denied.app_error", http.StatusForbidden)
+		return
+	}
+	if botOK, _ := a.HasPermissionToChannel(rctx, verified.Thread.BotUserId, ch.Id, model.PermissionUploadFile); !botOK {
+		auditErr = model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "bot lacks upload_file permission", http.StatusForbidden)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.permission.app_error", http.StatusForbidden)
+		return
+	}
+
+	maxBytes := defaultMaxHarnessAttachmentBytes
+	if cfg := api.srv.Config(); cfg != nil && cfg.FileSettings.MaxFileSize != nil && *cfg.FileSettings.MaxFileSize > 0 && *cfg.FileSettings.MaxFileSize < maxBytes {
+		maxBytes = *cfg.FileSettings.MaxFileSize
+	}
+
+	var (
+		fileBytes []byte
+		filename  string
+	)
+
+	ct := r.Header.Get("Content-Type")
+	mediaType, _, _ := mime.ParseMediaType(ct)
+	if strings.EqualFold(mediaType, "multipart/form-data") {
+		const multipartOverhead int64 = 1 << 20
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes+multipartOverhead)
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				auditErr = model.NewAppError(where, "api.agent_harness.attachment.too_large.app_error", nil, "", http.StatusRequestEntityTooLarge)
+				agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.too_large.app_error", http.StatusRequestEntityTooLarge)
+				return
+			}
+			auditErr = model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, err.Error(), http.StatusBadRequest)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.invalid_input.app_error", http.StatusBadRequest)
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+
+		mpFile, header, err := r.FormFile("file")
+		if err != nil {
+			auditErr = model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, err.Error(), http.StatusBadRequest)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.invalid_input.app_error", http.StatusBadRequest)
+			return
+		}
+		defer mpFile.Close()
+
+		if header != nil && header.Size > maxBytes {
+			auditErr = model.NewAppError(where, "api.agent_harness.attachment.too_large.app_error", nil, "", http.StatusRequestEntityTooLarge)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.too_large.app_error", http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		limited, readErr := io.ReadAll(io.LimitReader(mpFile, maxBytes+1))
+		if readErr != nil {
+			auditErr = model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, readErr.Error(), http.StatusBadRequest)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.invalid_input.app_error", http.StatusBadRequest)
+			return
+		}
+		if int64(len(limited)) > maxBytes {
+			auditErr = model.NewAppError(where, "api.agent_harness.attachment.too_large.app_error", nil, "", http.StatusRequestEntityTooLarge)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.too_large.app_error", http.StatusRequestEntityTooLarge)
+			return
+		}
+
+		filename = r.FormValue("filename")
+		if strings.TrimSpace(filename) == "" && header != nil {
+			filename = header.Filename
+		}
+		fileBytes = limited
+	} else {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				auditErr = model.NewAppError(where, "api.agent_harness.attachment.too_large.app_error", nil, "", http.StatusRequestEntityTooLarge)
+				agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.too_large.app_error", http.StatusRequestEntityTooLarge)
+				return
+			}
+			auditErr = model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, err.Error(), http.StatusBadRequest)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.invalid_input.app_error", http.StatusBadRequest)
+			return
+		}
+		if int64(len(data)) > maxBytes {
+			auditErr = model.NewAppError(where, "api.agent_harness.attachment.too_large.app_error", nil, "", http.StatusRequestEntityTooLarge)
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.too_large.app_error", http.StatusRequestEntityTooLarge)
+			return
+		}
+		filename = r.Header.Get("X-Bettermost-Filename")
+		fileBytes = data
+	}
+
+	releaseQuota, quotaOK := orch.ReserveAttachmentUploadQuota(runID, int64(len(fileBytes)))
+	if !quotaOK {
+		auditErr = model.NewAppError(where, "api.agent_harness.attachment.quota_exceeded.app_error", nil, "", http.StatusTooManyRequests)
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.quota_exceeded.app_error", http.StatusTooManyRequests)
+		return
+	}
+
+	safeName := sanitizeHarnessAttachmentFilename(filename)
+	fi, appErr := a.UploadFileX(
+		rctx,
+		verified.Claims.ChannelID,
+		safeName,
+		bytes.NewReader(fileBytes),
+		app.UploadFileSetUserId(verified.Thread.BotUserId),
+		app.UploadFileSetTimestamp(time.Now()),
+	)
+	if appErr != nil {
+		releaseQuota()
+		auditErr = appErr
+		status := appErr.StatusCode
+		if status == http.StatusRequestEntityTooLarge {
+			agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.attachment.too_large.app_error", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if status == 0 {
+			status = http.StatusInternalServerError
+		}
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.internal.app_error", status)
+		return
+	}
+
+	model.AddEventParameterToAuditRec(auditRec, "file_id", fi.Id)
+	model.AddEventParameterToAuditRec(auditRec, "size", fi.Size)
+	auditRec.Success()
+
+	respBody, err := json.Marshal(map[string]any{
+		"file_id":   fi.Id,
+		"name":      fi.Name,
+		"mime_type": fi.MimeType,
+		"size":      fi.Size,
+	})
+	if err != nil {
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.internal.app_error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+	_, _ = w.Write(respBody)
+}
+
+func (api *API) handleHarnessMCP(w http.ResponseWriter, r *http.Request) {
+	if !model.SafeDereference(api.srv.Config().HarnessSettings.Enable) {
+		agents.WriteLocalizedAppError(w, r, "handleHarnessMCP", "api.agent_harness.disabled.app_error", http.StatusNotFound)
+		return
+	}
+	mcpSrv := api.srv.Channels().AgentHarnessMCP()
+	if mcpSrv == nil {
+		agents.WriteLocalizedAppError(w, r, "handleHarnessMCP", "api.agent_harness.internal.app_error", http.StatusServiceUnavailable)
+		return
+	}
+	mcpSrv.ServeHTTP(w, r)
 }
 
 func requireHarnessEnabled(c *Context) bool {

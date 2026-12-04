@@ -1,9 +1,16 @@
+import {
+  AttachmentError,
+  cleanupRunAttachments,
+  formatAttachedFilesPromptBlock,
+  materializeTurnAttachments,
+} from "./attachments.js";
 import { DeltaCoalescer } from "./deltaCoalescer.js";
 import {
   toWireProviderInstance,
   type HarnessDriver,
   type ProviderSnapshot,
 } from "./driver.js";
+import { redactSecrets } from "./redact.js";
 import { resolveWorkspaceCwd, WorkspacePathError } from "./workspace.js";
 import {
   TERMINAL_RUN_EVENT_KINDS,
@@ -12,6 +19,7 @@ import {
   type RunnerEventKind,
   type RunnerEventPayload,
   type ServerFrame,
+  type TurnAttachment,
 } from "../protocol/types.js";
 import type { HeartbeatState } from "../transport/wsClient.js";
 
@@ -23,6 +31,9 @@ export interface RunnerEventSink {
 export interface SessionManagerOptions {
   readonly environmentId: string;
   readonly workspaceRoot: string;
+  readonly stateDir?: string;
+  readonly allowInsecureHttp?: boolean;
+  readonly fetchImpl?: typeof fetch;
   readonly deltaFlushMs: number;
   readonly drivers: ReadonlyArray<HarnessDriver>;
   readonly sink: RunnerEventSink;
@@ -37,6 +48,7 @@ interface ActiveRunEntry {
   readonly runId: string;
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
+  readonly abortController: AbortController;
   phase: "preparing" | "starting_driver" | "running";
   pendingInterrupt?: { readonly reason?: string };
   readonly pendingSteers: string[];
@@ -63,11 +75,18 @@ const MAX_SETTLED_RUN_HISTORY = 4_096;
 export class SessionManager {
   private readonly environmentId: string;
   private readonly workspaceRoot: string;
+  private readonly stateDir?: string;
+  private readonly allowInsecureHttp: boolean;
+  private readonly fetchImpl?: typeof fetch;
   private readonly drivers = new Map<AgentDriverKind, HarnessDriver>();
   private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly settledRunIds = new Set<string>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
+  private readonly runAttachmentDirs = new Map<string, { readonly threadId: string; readonly dir: string }>();
+  private readonly threadAttachmentDirs = new Map<string, Set<string>>();
+  private readonly shutdownAbort = new AbortController();
+  private readonly pendingMaterializations = new Set<Promise<unknown>>();
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
   private readonly log?: SessionManagerOptions["log"];
@@ -75,6 +94,9 @@ export class SessionManager {
   constructor(options: SessionManagerOptions) {
     this.environmentId = options.environmentId;
     this.workspaceRoot = options.workspaceRoot;
+    this.stateDir = options.stateDir;
+    this.allowInsecureHttp = options.allowInsecureHttp ?? false;
+    this.fetchImpl = options.fetchImpl;
     this.sink = options.sink;
     this.log = options.log;
 
@@ -188,6 +210,7 @@ export class SessionManager {
           runId: p.run_id,
           threadId: p.thread_id,
           driverKind: p.driver_kind,
+          abortController: new AbortController(),
           phase: "preparing",
           pendingSteers: [],
         };
@@ -232,6 +255,91 @@ export class SessionManager {
           return;
         }
 
+        let effectivePrompt = p.prompt;
+        let effectiveAttachments: ReadonlyArray<TurnAttachment> | undefined = p.attachments;
+
+        if (
+          p.attachments &&
+          p.attachments.length > 0 &&
+          p.scoped_run_token &&
+          p.api_base_url
+        ) {
+          const combinedSignal = AbortSignal.any([
+            this.shutdownAbort.signal,
+            runEntry.abortController.signal,
+          ]);
+          const matPromise = materializeTurnAttachments({
+            runId: p.run_id,
+            threadId: p.thread_id,
+            attachments: p.attachments,
+            scopedRunToken: p.scoped_run_token,
+            apiBaseUrl: p.api_base_url,
+            workspaceRoot: this.workspaceRoot,
+            ...(this.stateDir ? { stateDir: this.stateDir } : {}),
+            allowInsecureHttp: this.allowInsecureHttp,
+            signal: combinedSignal,
+            ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+          });
+          this.pendingMaterializations.add(matPromise);
+          try {
+            const materialized = await matPromise;
+            this.trackRunAttachmentDir(p.run_id, p.thread_id, materialized.runDir);
+            const block = formatAttachedFilesPromptBlock(materialized.files);
+            if (block) {
+              effectivePrompt = `${block}\n\n${p.prompt}`;
+            }
+            effectiveAttachments = materialized.files.map((f) => ({
+              id: f.fileId,
+              name: f.name,
+              mime_type: f.mimeType,
+              size: f.size,
+              path: f.localPath,
+            }));
+          } catch (err) {
+            const abortedInterrupt = this.consumePendingInterrupt(runEntry);
+            if (abortedInterrupt) {
+              this.emitTerminalOnce({
+                kind: "run.interrupted",
+                thread_id: p.thread_id,
+                run_id: p.run_id,
+                data: {
+                  ...(abortedInterrupt.reason ? { reason: abortedInterrupt.reason } : {}),
+                },
+              });
+              return;
+            }
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            this.emitTerminalOnce({
+              kind: "run.failed",
+              thread_id: p.thread_id,
+              run_id: p.run_id,
+              data: {
+                error_code:
+                  err instanceof AttachmentError
+                    ? "attachment_download_failed"
+                    : "attachment_error",
+                error_message: redactSecrets(rawMsg, p.scoped_run_token ? [p.scoped_run_token] : undefined),
+              },
+            });
+            return;
+          } finally {
+            this.pendingMaterializations.delete(matPromise);
+          }
+
+          const postAttachInterrupt = this.consumePendingInterrupt(runEntry);
+          if (postAttachInterrupt) {
+            this.emitTerminalOnce({
+              kind: "run.interrupted",
+              thread_id: p.thread_id,
+              run_id: p.run_id,
+              data: {
+                ...(postAttachInterrupt.reason ? { reason: postAttachInterrupt.reason } : {}),
+              },
+            });
+            return;
+          }
+        }
+
         try {
           await driver.ensureSession();
 
@@ -257,8 +365,8 @@ export class SessionManager {
             runtimeMode: p.runtime_mode,
             interactionMode: p.interaction_mode,
             cwd: resolvedCwd,
-            prompt: p.prompt,
-            ...(p.attachments ? { attachments: p.attachments } : {}),
+            prompt: effectivePrompt,
+            ...(effectiveAttachments ? { attachments: effectiveAttachments } : {}),
             ...(p.handoff ? { handoff: p.handoff } : {}),
           });
 
@@ -355,6 +463,7 @@ export class SessionManager {
         }
         if (active.phase === "preparing") {
           active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
+          active.abortController.abort(new Error(p.reason ?? "turn interrupted"));
           return;
         }
         const driver = this.drivers.get(active.driverKind);
@@ -397,6 +506,7 @@ export class SessionManager {
         const loaded = this.loadedThreads.get(p.thread_id);
         const nativeThreadId = p.native_thread_id ?? loaded?.nativeThreadId;
         this.loadedThreads.delete(p.thread_id);
+        await this.cleanupThreadAttachments(p.thread_id);
         if (driver) {
           await driver.unloadThread({
             threadId: p.thread_id,
@@ -470,6 +580,13 @@ export class SessionManager {
   }
 
   async shutdown(): Promise<void> {
+    this.shutdownAbort.abort(new Error("runner shutdown"));
+    for (const active of this.activeRuns.values()) {
+      active.abortController.abort(new Error("runner shutdown"));
+    }
+    if (this.pendingMaterializations.size > 0) {
+      await Promise.allSettled([...this.pendingMaterializations]);
+    }
     this.coalescer.flushAll();
     this.coalescer.close();
     await Promise.all(
@@ -486,6 +603,85 @@ export class SessionManager {
     );
     this.activeRuns.clear();
     this.loadedThreads.clear();
+    await this.cleanupAllAttachments();
+  }
+
+  private trackRunAttachmentDir(runId: string, threadId: string, dir: string): void {
+    this.runAttachmentDirs.set(runId, { threadId, dir });
+    let dirs = this.threadAttachmentDirs.get(threadId);
+    if (!dirs) {
+      dirs = new Set<string>();
+      this.threadAttachmentDirs.set(threadId, dirs);
+    }
+    dirs.add(dir);
+  }
+
+  private cleanupRunAttachmentsByRunId(runId: string): void {
+    const entry = this.runAttachmentDirs.get(runId);
+    if (!entry) {
+      return;
+    }
+    this.runAttachmentDirs.delete(runId);
+    const threadDirs = this.threadAttachmentDirs.get(entry.threadId);
+    if (threadDirs) {
+      threadDirs.delete(entry.dir);
+      if (threadDirs.size === 0) {
+        this.threadAttachmentDirs.delete(entry.threadId);
+      }
+    }
+    void cleanupRunAttachments(entry.dir).catch((err) => {
+      this.log?.("warn", "Failed to clean up run attachments directory", {
+        runId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+  }
+
+  private async cleanupThreadAttachments(threadId: string): Promise<void> {
+    const dirs = this.threadAttachmentDirs.get(threadId);
+    if (!dirs || dirs.size === 0) {
+      return;
+    }
+    const toRemove = [...dirs];
+    this.threadAttachmentDirs.delete(threadId);
+    for (const [runId, entry] of this.runAttachmentDirs.entries()) {
+      if (entry.threadId === threadId) {
+        this.runAttachmentDirs.delete(runId);
+      }
+    }
+    await Promise.all(
+      toRemove.map((dir) =>
+        cleanupRunAttachments(dir).catch((err) => {
+          this.log?.("warn", "Failed to clean up thread attachments directory", {
+            threadId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      ),
+    );
+  }
+
+  private async cleanupAllAttachments(): Promise<void> {
+    const dirs = new Set<string>();
+    for (const entry of this.runAttachmentDirs.values()) {
+      dirs.add(entry.dir);
+    }
+    for (const set of this.threadAttachmentDirs.values()) {
+      for (const d of set) {
+        dirs.add(d);
+      }
+    }
+    this.runAttachmentDirs.clear();
+    this.threadAttachmentDirs.clear();
+    await Promise.all(
+      [...dirs].map((dir) =>
+        cleanupRunAttachments(dir).catch((err) => {
+          this.log?.("warn", "Failed to clean up attachments directory on shutdown", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      ),
+    );
   }
 
   private consumePendingInterrupt(
@@ -508,6 +704,7 @@ export class SessionManager {
     this.coalescer.flushRun(runId);
     this.markRunSettled(runId);
     this.activeRuns.delete(runId);
+    this.cleanupRunAttachmentsByRunId(runId);
     this.sink.sendRunEvent(event);
   }
 

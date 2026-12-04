@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -240,7 +242,384 @@ func (h *harnessAppHost) GetFileInfo(rctx request.CTX, fileID string) (*model.Fi
 	return fi, nil
 }
 
-var _ agents.AppHost = (*harnessAppHost)(nil)
+// CanOwnerReadChannel checks full channel read-content parity (PermissionReadChannelContent,
+// public-channel team rule, and ABAC HasChannelReadAccess) and additionally requires explicit
+// channel membership for Private/DM/GM channels so an AI agent never inherits system-admin
+// super-read over another user's private channels, DMs, or GMs.
+func (a *App) CanOwnerReadChannel(rctx request.CTX, ownerUserID string, channel *model.Channel) bool {
+	if channel == nil || ownerUserID == "" {
+		return false
+	}
+	hasPerm, isMember := a.HasPermissionToReadChannel(rctx, ownerUserID, channel)
+	if !hasPerm {
+		return false
+	}
+	if channel.Type != model.ChannelTypeOpen && channel.Type != model.ChannelTypeOpenBoard && !isMember {
+		return false
+	}
+	return true
+}
+
+func (h *harnessAppHost) VerifyOwnerChannelReadAccess(rctx request.CTX, ownerUserID, channelID string) error {
+	a := h.app()
+	ch, appErr := a.GetChannel(rctx, channelID)
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return agents.ErrScopedTokenRevoked
+		}
+		return appErr
+	}
+	if !a.CanOwnerReadChannel(rctx, ownerUserID, ch) {
+		return agents.ErrScopedTokenMismatch
+	}
+	return nil
+}
+
+// --- agents.MCPHost implementation (strictly enforces owner_user_id permissions) ---
+
+func mcpSummaryFromPost(p *model.Post) agents.MCPPostSummary {
+	var fileIDs []string
+	if len(p.FileIds) > 0 {
+		fileIDs = append([]string(nil), p.FileIds...)
+	}
+	return agents.MCPPostSummary{
+		ID:        p.Id,
+		ChannelID: p.ChannelId,
+		RootID:    p.RootId,
+		UserID:    p.UserId,
+		Message:   p.Message,
+		CreateAt:  p.CreateAt,
+		FileIDs:   fileIDs,
+	}
+}
+
+func (h *harnessAppHost) GetThreadPostsForUser(rctx request.CTX, ownerUserID, rootPostID string, limit int) ([]agents.MCPPostSummary, error) {
+	a := h.app()
+	rootPost, appErr := a.GetSinglePost(rctx, rootPostID, false)
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+	ch, appErr := a.GetChannel(rctx, rootPost.ChannelId)
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+	if !a.CanOwnerReadChannel(rctx, ownerUserID, ch) {
+		return nil, agents.ErrMCPForbidden
+	}
+
+	opts := model.GetPostsOptions{
+		PerPage:   limit,
+		Direction: "down",
+	}
+	postList, appErr := a.GetPostThread(rctx, rootPostID, opts, ownerUserID)
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+
+	posts := make([]*model.Post, 0, len(postList.Posts))
+	for _, p := range postList.Posts {
+		if p == nil || p.DeleteAt != 0 {
+			continue
+		}
+		posts = append(posts, p)
+	}
+	// Sort chronologically (CreateAt ASC, tie-break Id ASC) BEFORE applying limit so selection is deterministic.
+	sort.Slice(posts, func(i, j int) bool {
+		if posts[i].CreateAt != posts[j].CreateAt {
+			return posts[i].CreateAt < posts[j].CreateAt
+		}
+		return posts[i].Id < posts[j].Id
+	})
+	if limit > 0 && len(posts) > limit {
+		posts = posts[:limit]
+	}
+
+	out := make([]agents.MCPPostSummary, 0, len(posts))
+	for _, p := range posts {
+		out = append(out, mcpSummaryFromPost(p))
+	}
+	return out, nil
+}
+
+func (h *harnessAppHost) GetChannelMessagesForUser(rctx request.CTX, ownerUserID, channelID string, limit int) ([]agents.MCPPostSummary, error) {
+	a := h.app()
+	ch, appErr := a.GetChannel(rctx, channelID)
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+	if !a.CanOwnerReadChannel(rctx, ownerUserID, ch) {
+		return nil, agents.ErrMCPForbidden
+	}
+
+	postList, appErr := a.GetPostsPage(rctx, model.GetPostsOptions{
+		ChannelId: channelID,
+		Page:      0,
+		PerPage:   limit,
+	})
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+	out := make([]agents.MCPPostSummary, 0, len(postList.Order))
+	for _, id := range postList.Order {
+		p := postList.Posts[id]
+		if p == nil || p.DeleteAt != 0 {
+			continue
+		}
+		out = append(out, mcpSummaryFromPost(p))
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (h *harnessAppHost) SearchPostsForUser(rctx request.CTX, ownerUserID, query, teamID string, limit int) ([]agents.MCPPostSummary, error) {
+	a := h.app()
+	if teamID != "" && !a.HasPermissionToTeam(rctx, ownerUserID, teamID, model.PermissionViewTeam) {
+		return nil, agents.ErrMCPForbidden
+	}
+	results, _, appErr := a.SearchPostsForUser(rctx, query, ownerUserID, teamID, false, false, 0, 0, limit)
+	if appErr != nil {
+		return nil, appErr
+	}
+	if results == nil || results.PostList == nil {
+		return []agents.MCPPostSummary{}, nil
+	}
+	out := make([]agents.MCPPostSummary, 0, len(results.Order))
+	for _, id := range results.Order {
+		p := results.Posts[id]
+		if p == nil || p.DeleteAt != 0 {
+			continue
+		}
+		out = append(out, mcpSummaryFromPost(p))
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (h *harnessAppHost) ListChannelsForUser(rctx request.CTX, ownerUserID, teamID string, limit int) ([]agents.MCPChannelSummary, error) {
+	a := h.app()
+	var channels model.ChannelList
+	var appErr *model.AppError
+	if teamID != "" {
+		if !a.HasPermissionToTeam(rctx, ownerUserID, teamID, model.PermissionViewTeam) {
+			return nil, agents.ErrMCPForbidden
+		}
+		channels, appErr = a.GetChannelsForTeamForUser(rctx, teamID, ownerUserID, &model.ChannelSearchOpts{
+			IncludeDeleted: false,
+			Page:           new(0),
+			PerPage:        new(limit),
+		})
+	} else {
+		channels, appErr = a.GetChannelsForUser(rctx, ownerUserID, false, 0, limit, "")
+	}
+	if appErr != nil {
+		return nil, appErr
+	}
+	out := make([]agents.MCPChannelSummary, 0, len(channels))
+	for _, ch := range channels {
+		if ch == nil || ch.DeleteAt != 0 {
+			continue
+		}
+		out = append(out, agents.MCPChannelSummary{
+			ID:          ch.Id,
+			TeamID:      ch.TeamId,
+			Name:        ch.Name,
+			DisplayName: ch.DisplayName,
+			Type:        string(ch.Type),
+			Purpose:     ch.Purpose,
+			Header:      ch.Header,
+		})
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (h *harnessAppHost) GetUserProfile(rctx request.CTX, ownerUserID, userID, username string) (*agents.MCPUserProfile, error) {
+	a := h.app()
+	var user *model.User
+	var appErr *model.AppError
+	if userID != "" {
+		user, appErr = a.GetUser(rctx, userID)
+	} else {
+		user, appErr = a.GetUserByUsername(username)
+	}
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+	if user == nil {
+		return nil, agents.ErrMCPNotFound
+	}
+
+	canSee, appErr := a.UserCanSeeOtherUser(rctx, ownerUserID, user.Id)
+	if appErr != nil {
+		return nil, appErr
+	}
+	if !canSee {
+		return nil, agents.ErrMCPNotFound
+	}
+
+	sanitized := user.DeepCopy()
+	if ownerUserID == sanitized.Id {
+		sanitized.Sanitize(map[string]bool{})
+	} else {
+		a.SanitizeProfile(sanitized, false)
+	}
+
+	return &agents.MCPUserProfile{
+		ID:        sanitized.Id,
+		Username:  sanitized.Username,
+		FirstName: sanitized.FirstName,
+		LastName:  sanitized.LastName,
+		Nickname:  sanitized.Nickname,
+		Position:  sanitized.Position,
+		IsBot:     sanitized.IsBot,
+	}, nil
+}
+
+func (h *harnessAppHost) PostThreadReply(rctx request.CTX, ownerUserID, botUserID, channelID, rootPostID, message string, fileIDs []string) (*agents.MCPPostSummary, error) {
+	a := h.app()
+
+	auditRec := a.MakeAuditRecord(rctx, model.AuditEventCreatePost, model.AuditStatusFail)
+	auditRec.Actor.UserId = ownerUserID
+	model.AddEventParameterToAuditRec(auditRec, "channel_id", channelID)
+	model.AddEventParameterToAuditRec(auditRec, "root_post_id", rootPostID)
+	model.AddEventParameterToAuditRec(auditRec, "bot_user_id", botUserID)
+	model.AddEventParameterToAuditRec(auditRec, "via", "agent_harness_mcp")
+	var auditErr *model.AppError
+	defer func() {
+		if auditErr != nil {
+			a.LogAuditRec(rctx, auditRec, auditErr)
+		} else {
+			a.LogAuditRec(rctx, auditRec, nil)
+		}
+	}()
+	failAudit := func(id string, status int, detail string) {
+		auditErr = model.NewAppError("harnessAppHost.PostThreadReply", id, nil, detail, status)
+	}
+
+	ch, appErr := a.GetChannel(rctx, channelID)
+	if appErr != nil {
+		auditErr = appErr
+		if appErr.StatusCode == http.StatusNotFound {
+			return nil, agents.ErrMCPNotFound
+		}
+		return nil, appErr
+	}
+	if ch.DeleteAt != 0 {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "channel is archived")
+		return nil, agents.ErrMCPForbidden
+	}
+	restrictDM, appErr := a.CheckIfChannelIsRestrictedDM(rctx, ch)
+	if appErr != nil {
+		auditErr = appErr
+		return nil, appErr
+	}
+	if restrictDM {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "restricted dm")
+		return nil, agents.ErrMCPForbidden
+	}
+
+	owner, ownerErr := a.GetUser(rctx, ownerUserID)
+	if ownerErr != nil || owner == nil || owner.DeleteAt != 0 {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner unavailable or deactivated")
+		return nil, agents.ErrMCPForbidden
+	}
+	if ok, _ := a.HasPermissionToChannel(rctx, ownerUserID, channelID, model.PermissionCreatePost); !ok {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner lacks create_post permission")
+		return nil, agents.ErrMCPForbidden
+	}
+	if !a.EnforceChannelWriteAccess(rctx, ownerUserID, ch) {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner denied channel write access")
+		return nil, agents.ErrMCPForbidden
+	}
+	if ok, _ := a.HasPermissionToChannel(rctx, botUserID, channelID, model.PermissionCreatePost); !ok {
+		failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "bot lacks create_post permission")
+		return nil, agents.ErrMCPForbidden
+	}
+
+	validatedFiles := make([]string, 0, len(fileIDs))
+	if len(fileIDs) > 0 {
+		if !model.SafeDereference(a.Config().FileSettings.EnableFileAttachments) {
+			failAudit("api.file.attachments.disabled.app_error", http.StatusForbidden, "file attachments disabled")
+			return nil, agents.ErrMCPForbidden
+		}
+		if ok, _ := a.HasPermissionToChannel(rctx, ownerUserID, channelID, model.PermissionUploadFile); !ok {
+			failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "owner lacks upload_file permission")
+			return nil, agents.ErrMCPForbidden
+		}
+		if !a.HasPermissionToChannelAction(rctx, owner.Id, owner.Roles, channelID, model.AccessControlPolicyActionUploadFileAttachment) {
+			failAudit("api.file.upload_file.abac_denied.app_error", http.StatusForbidden, "abac upload denied")
+			return nil, agents.ErrMCPForbidden
+		}
+
+		for _, rawFID := range fileIDs {
+			fid := strings.TrimSpace(rawFID)
+			if fid == "" {
+				continue
+			}
+			fi, fiErr := a.GetFileInfo(rctx, fid)
+			if fiErr != nil || fi == nil {
+				failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "file not found")
+				return nil, agents.ErrMCPForbidden
+			}
+			if fi.DeleteAt != 0 || fi.ChannelId != channelID || (fi.PostId != "" && fi.PostId != rootPostID) {
+				failAudit("api.agent_harness.permission.app_error", http.StatusForbidden, "file not authorized for channel")
+				return nil, agents.ErrMCPForbidden
+			}
+			validatedFiles = append(validatedFiles, fi.Id)
+		}
+	}
+
+	post, err := h.CreatePost(rctx, &model.Post{
+		UserId:    botUserID,
+		ChannelId: channelID,
+		RootId:    rootPostID,
+		Message:   message,
+		FileIds:   validatedFiles,
+	})
+	if err != nil {
+		var postAppErr *model.AppError
+		if errors.As(err, &postAppErr) {
+			auditErr = postAppErr
+		} else {
+			failAudit("api.agent_harness.internal.app_error", http.StatusInternalServerError, err.Error())
+		}
+		return nil, err
+	}
+	model.AddEventParameterToAuditRec(auditRec, "post_id", post.Id)
+	auditRec.Success()
+	summary := mcpSummaryFromPost(post)
+	return &summary, nil
+}
+
+var (
+	_ agents.AppHost                   = (*harnessAppHost)(nil)
+	_ agents.MCPHost                   = (*harnessAppHost)(nil)
+	_ agents.ScopedTokenChannelChecker = (*harnessAppHost)(nil)
+)
 
 func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 	var cfg *model.Config
@@ -274,12 +653,60 @@ func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
 			nodeID = id
 		}
 	}
-	return agents.NewOrchestrator(agents.OrchestratorConfig{
-		Store:       ch.srv.Store().AgentHarness(),
-		Host:        &harnessAppHost{ch: ch},
-		Provisioner: ch.newAgentHarnessProvisioner(),
-		NodeID:      nodeID,
+	tsVerifier := agents.NewLocalAPITailscaleVerifier(agents.LocalAPITailscaleConfig{
+		SocketPathFunc: func() string {
+			if ch.cfgSvc == nil {
+				return ""
+			}
+			cfg := ch.cfgSvc.Config()
+			if cfg == nil || cfg.HarnessSettings.Tailscale == nil {
+				return ""
+			}
+			return model.SafeDereference(cfg.HarnessSettings.Tailscale.LocalAPISocketPath)
+		},
+		HostnamePrefix: func() string {
+			if ch.cfgSvc == nil {
+				return ""
+			}
+			cfg := ch.cfgSvc.Config()
+			if cfg == nil || cfg.HarnessSettings.Tailscale == nil {
+				return ""
+			}
+			return model.SafeDereference(cfg.HarnessSettings.Tailscale.HostnamePrefix)
+		},
+		AllowedTags: func() []string {
+			if ch.cfgSvc == nil {
+				return nil
+			}
+			cfg := ch.cfgSvc.Config()
+			if cfg == nil || cfg.HarnessSettings.Tailscale == nil {
+				return nil
+			}
+			return cfg.HarnessSettings.Tailscale.AllowedTags
+		},
 	})
+	return agents.NewOrchestrator(agents.OrchestratorConfig{
+		Store:             ch.srv.Store().AgentHarness(),
+		SystemStore:       ch.srv.Store().System(),
+		Host:              &harnessAppHost{ch: ch},
+		Provisioner:       ch.newAgentHarnessProvisioner(),
+		TailscaleVerifier: tsVerifier,
+		NodeID:            nodeID,
+	})
+}
+
+func (ch *Channels) newAgentHarnessMCPServer() *agents.MCPServer {
+	if ch.agentHarness == nil || ch.srv == nil || ch.srv.Store() == nil {
+		return nil
+	}
+	srv := agents.NewMCPServer(agents.MCPServerConfig{
+		Store:  ch.srv.Store().AgentHarness(),
+		Signer: ch.agentHarness.TokenSigner(),
+		Host:   &harnessAppHost{ch: ch},
+		Logger: ch.srv.Log(),
+	})
+	ch.agentHarness.SetOnRunUntracked(srv.ClearRunCounters)
+	return srv
 }
 
 func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
@@ -316,8 +743,16 @@ func (ch *Channels) AgentHarness() *agents.Orchestrator {
 	return ch.agentHarness
 }
 
+func (ch *Channels) AgentHarnessMCP() *agents.MCPServer {
+	return ch.agentHarnessMCP
+}
+
 func (a *App) AgentHarness() *agents.Orchestrator {
 	return a.ch.agentHarness
+}
+
+func (a *App) AgentHarnessMCP() *agents.MCPServer {
+	return a.ch.agentHarnessMCP
 }
 
 // SetNativeAgentsPluginHandler registers the fallback HTTP handler serving /plugins/mattermost-ai/...

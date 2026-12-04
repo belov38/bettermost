@@ -161,6 +161,7 @@ export interface TurnAttachment {
   readonly id?: string;
   readonly name?: string;
   readonly mime_type?: string;
+  readonly size?: number;
   readonly path?: string;
   readonly url?: string;
 }
@@ -191,6 +192,9 @@ export interface ServerStartTurnPayload {
   readonly prompt: string;
   readonly attachments?: ReadonlyArray<TurnAttachment>;
   readonly handoff?: ContextHandoff;
+  readonly scoped_run_token?: string;
+  readonly api_base_url?: string;
+  readonly mcp_url?: string;
 }
 
 export interface ServerSteerTurnPayload {

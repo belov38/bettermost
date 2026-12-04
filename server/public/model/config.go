@@ -3184,10 +3184,12 @@ type HarnessK8sSettings struct {
 
 // HarnessTailscaleSettings configures optional Tailscale (tsnet) connectivity for runners.
 type HarnessTailscaleSettings struct {
-	Enable         *bool   `access:"manage_system_write,cloud_restrictable"`
-	ControlURL     *string `access:"manage_system_write,cloud_restrictable"`
-	HostnamePrefix *string `access:"manage_system_write,cloud_restrictable"`
-	AuthKey        *string `access:"manage_system_write,cloud_restrictable"`
+	Enable             *bool    `access:"manage_system_write,cloud_restrictable"`
+	ControlURL         *string  `access:"manage_system_write,cloud_restrictable"`
+	HostnamePrefix     *string  `access:"manage_system_write,cloud_restrictable"`
+	AuthKey            *string  `access:"manage_system_write,cloud_restrictable"`
+	LocalAPISocketPath *string  `access:"manage_system_write,cloud_restrictable"`
+	AllowedTags        []string `access:"manage_system_write,cloud_restrictable"`
 }
 
 func (s *HarnessSettings) SetDefaults() {
@@ -3288,6 +3290,12 @@ func (s *HarnessTailscaleSettings) SetDefaults() {
 	}
 	if s.AuthKey == nil {
 		s.AuthKey = new("")
+	}
+	if s.LocalAPISocketPath == nil {
+		s.LocalAPISocketPath = new("/var/run/tailscale/tailscaled.sock")
+	}
+	if s.AllowedTags == nil {
+		s.AllowedTags = []string{}
 	}
 }
 

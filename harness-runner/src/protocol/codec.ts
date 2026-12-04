@@ -128,6 +128,9 @@ function parseAttachments(raw: unknown): ReadonlyArray<TurnAttachment> | undefin
       ...(typeof item.id === "string" ? { id: item.id } : {}),
       ...(typeof item.name === "string" ? { name: item.name } : {}),
       ...(typeof item.mime_type === "string" ? { mime_type: item.mime_type } : {}),
+      ...(typeof item.size === "number" && Number.isFinite(item.size) && item.size >= 0
+        ? { size: item.size }
+        : {}),
       ...(typeof item.path === "string" ? { path: item.path } : {}),
       ...(typeof item.url === "string" ? { url: item.url } : {}),
     });
@@ -254,6 +257,15 @@ export function decodeServerFrame(raw: string): ServerFrame {
           ? { attachments: parseAttachments(payload.attachments) }
           : {}),
         ...(parseHandoff(payload.handoff) ? { handoff: parseHandoff(payload.handoff) } : {}),
+        ...(optionalString(payload, "scoped_run_token")
+          ? { scoped_run_token: optionalString(payload, "scoped_run_token") }
+          : {}),
+        ...(optionalString(payload, "api_base_url")
+          ? { api_base_url: optionalString(payload, "api_base_url") }
+          : {}),
+        ...(optionalString(payload, "mcp_url")
+          ? { mcp_url: optionalString(payload, "mcp_url") }
+          : {}),
       };
       return { ...base, type: "server.start_turn", payload: startPayload };
     }

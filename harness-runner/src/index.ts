@@ -95,6 +95,8 @@ export async function startRunner(
   const sessionManager = new SessionManager({
     environmentId: config.envId,
     workspaceRoot: config.workspaceRoot,
+    stateDir: config.stateDir,
+    allowInsecureHttp: config.allowInsecureWs,
     deltaFlushMs: config.deltaFlushMs,
     drivers: [codexDriver, claudeDriver, opencodeDriver, ...extraDrivers],
     sink: {

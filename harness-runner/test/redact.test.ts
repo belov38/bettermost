@@ -50,4 +50,16 @@ describe("structured secret redaction", () => {
     ) as { detail: string };
     expect(obj.detail).toBe("err: [REDACTED]");
   });
+
+  it("redacts per-run scoped tokens with bmrt_ prefix and runner tokens with bmr_ prefix", () => {
+    const scoped = "bmrt_eyJydW5faWQiOiJydW4xIn0.HMAC_sig-1234567890_XYZ";
+    const runner = "bmr_0123456789abcdef0123456789abcdef";
+
+    const out = redactSecrets(`failed using ${scoped} and ${runner}`);
+    expect(out).not.toContain("bmrt_");
+    expect(out).not.toContain("eyJydW5faWQiOiJydW4xIn0");
+    expect(out).not.toContain("HMAC_sig");
+    expect(out).not.toContain("bmr_0123");
+    expect(out).toBe("failed using [REDACTED] and [REDACTED]");
+  });
 });

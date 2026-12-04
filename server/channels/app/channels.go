@@ -67,6 +67,7 @@ type Channels struct {
 
 	agentsBridge              AgentsBridge
 	agentHarness              *agents.Orchestrator
+	agentHarnessMCP           *agents.MCPServer
 	agentIdleReaper           *agents.IdleReaper
 	nativeAgentsPluginHandler http.Handler
 
@@ -130,6 +131,7 @@ func NewChannels(s *Server) (*Channels, error) {
 	ch.guardCache.Store(&sync.Map{})
 
 	ch.agentHarness = ch.newAgentHarnessOrchestrator()
+	ch.agentHarnessMCP = ch.newAgentHarnessMCPServer()
 	ch.agentIdleReaper = ch.newAgentHarnessIdleReaper()
 
 	if s.agentsBridgeOverride != nil {

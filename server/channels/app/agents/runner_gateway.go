@@ -56,6 +56,10 @@ type RunnerGatewayConfig struct {
 	// IsEnabled is checked under g.mu during registerConn so handshakes racing with runtime disable cannot attach.
 	IsEnabled func() bool
 
+	// Optional Tailscale/Headscale WhoIs peer verification for runner WebSocket handshakes.
+	IsTailscaleEnabled func() bool
+	TailscaleVerifier  TailscalePeerVerifier
+
 	OnRunnerReady       func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
 	OnRunnerDisconnect  func(ctx context.Context, envID string, connGen uint64)
 	OnHeartbeat         func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
@@ -384,7 +388,7 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawToken := extractBearerToken(r.Header.Get("Authorization"))
+	rawToken := ExtractBearerToken(r.Header.Get("Authorization"))
 	if rawToken == "" {
 		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_token.app_error", http.StatusUnauthorized)
 		return
@@ -412,6 +416,32 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 	if headerEnvID != env.Id {
 		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.env_mismatch.app_error", http.StatusForbidden)
 		return
+	}
+
+	if g.cfg.IsTailscaleEnabled != nil && g.cfg.IsTailscaleEnabled() {
+		if g.cfg.TailscaleVerifier == nil {
+			g.logger().Error("Tailscale runner transport is enabled but no TailscalePeerVerifier is configured; failing closed")
+			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_unavailable.app_error", http.StatusServiceUnavailable)
+			return
+		}
+		peer, tsErr := g.cfg.TailscaleVerifier.VerifyPeer(r.Context(), r.RemoteAddr, env)
+		if tsErr != nil {
+			g.logger().Warn("Tailscale WhoIs verification rejected runner WebSocket handshake",
+				mlog.String("env_id", env.Id),
+				mlog.String("remote_addr", r.RemoteAddr),
+				mlog.Err(tsErr),
+			)
+			if errors.Is(tsErr, ErrTailscaleWhoIsUnavailable) {
+				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_unavailable.app_error", http.StatusServiceUnavailable)
+				return
+			}
+			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_peer_forbidden.app_error", http.StatusForbidden)
+			return
+		}
+		g.logger().Debug("Tailscale WhoIs verified runner peer",
+			mlog.String("env_id", env.Id),
+			mlog.String("tailscale_node", peer.ComputedName),
+		)
 	}
 
 	ws, err := g.upgrader.Upgrade(w, r, nil)
@@ -1168,7 +1198,8 @@ func (g *RunnerGateway) publishEnvironmentStatus(
 	g.cfg.Publisher.Publish(evt)
 }
 
-func extractBearerToken(header string) string {
+// ExtractBearerToken parses an HTTP Authorization Bearer header.
+func ExtractBearerToken(header string) string {
 	header = strings.TrimSpace(header)
 	if len(header) < len("Bearer ") {
 		return ""
