@@ -35,6 +35,15 @@ var activeAgentRunStatuses = []string{
 	string(model.AgentRunStatusWaitingInput),
 }
 
+// executingAgentRunStatuses excludes queued runs so startup recovery interrupts
+// only turns that were actually executing while preserving queued turns for reconnect.
+var executingAgentRunStatuses = []string{
+	string(model.AgentRunStatusProvisioningEnvironment),
+	string(model.AgentRunStatusRunning),
+	string(model.AgentRunStatusWaitingApproval),
+	string(model.AgentRunStatusWaitingInput),
+}
+
 var terminalAgentRunStatuses = []string{
 	string(model.AgentRunStatusCompleted),
 	string(model.AgentRunStatusInterrupted),
@@ -557,6 +566,93 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id stri
 	return nil
 }
 
+func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	status model.AgentEnvironmentStatus,
+	heartbeatAt int64,
+) (bool, error) {
+	if envID == "" || expectedNodeID == "" {
+		return false, nil
+	}
+	if !status.IsValid() {
+		return false, store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+	}
+
+	fields := map[string]any{
+		"status":   string(status),
+		"updateat": model.GetMillis(),
+	}
+	if heartbeatAt > 0 {
+		fields["lastheartbeatat"] = heartbeatAt
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(fields).
+		Where(sq.Eq{
+			"id":              envID,
+			"deleteat":        0,
+			"connectednodeid": expectedNodeID,
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to update AgentEnvironment status for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on UpdateEnvironmentStatusIfNodeMatches")
+	}
+	return n > 0, nil
+}
+
+func (s *SqlAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	nextStatus model.AgentEnvironmentStatus,
+	updateAt int64,
+) (bool, error) {
+	if envID == "" || expectedNodeID == "" {
+		return false, nil
+	}
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
+	}
+
+	fields := map[string]any{
+		"connectednodeid": "",
+		"updateat":        updateAt,
+	}
+	if nextStatus != "" {
+		if !nextStatus.IsValid() {
+			return false, store.NewErrInvalidInput("AgentEnvironment", "Status", string(nextStatus))
+		}
+		fields["status"] = string(nextStatus)
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(fields).
+		Where(sq.Eq{
+			"id":              envID,
+			"deleteat":        0,
+			"connectednodeid": expectedNodeID,
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to clear connectednodeid for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on ClearEnvironmentConnectedNodeIfMatches")
+	}
+	return n > 0, nil
+}
+
 func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
 	if at <= 0 {
 		at = model.GetMillis()
@@ -608,6 +704,29 @@ func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis 
 	var rows []agentEnvironmentRow
 	if err := s.GetMaster().SelectBuilder(&rows, query); err != nil {
 		return nil, errors.Wrap(err, "failed to list idle AgentEnvironments")
+	}
+
+	envs := make([]*model.AgentEnvironment, 0, len(rows))
+	for i := range rows {
+		envs = append(envs, rows[i].toModel())
+	}
+	return envs, nil
+}
+
+func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {
+	if nodeID == "" {
+		return []*model.AgentEnvironment{}, nil
+	}
+	query := s.envSelectBuilder().
+		Where(sq.Eq{
+			"deleteat":        0,
+			"connectednodeid": nodeID,
+		}).
+		OrderBy("id ASC")
+
+	var rows []agentEnvironmentRow
+	if err := s.GetMaster().SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentEnvironments for node=%s", nodeID)
 	}
 
 	envs := make([]*model.AgentEnvironment, 0, len(rows))
@@ -990,7 +1109,9 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 		return nil, errors.Wrap(err, "failed to marshal thread token usage")
 	}
 
-	query := s.getQueryBuilder().
+	// Do not overwrite archivedat here; archiving is exclusively managed by SetThreadArchived
+	// so concurrent finalization updates cannot clobber an archive transition.
+	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentThreadsTable).
 		SetMap(map[string]any{
 			"title":              thread.Title,
@@ -1003,24 +1124,26 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 			"interactionmode":    string(thread.InteractionMode),
 			"cwd":                thread.Cwd,
 			"tokenusage":         string(usageJSON),
-			"archivedat":         thread.ArchivedAt,
 			"updateat":           thread.UpdateAt,
 		}).
-		Where(sq.Eq{"id": thread.Id, "deleteat": 0})
-
-	res, err := s.GetMaster().ExecBuilder(query)
+		Where(sq.Eq{"id": thread.Id, "deleteat": 0}).
+		Suffix(`RETURNING id, owneruserid, environmentid, channelid, rootpostid, botuserid,
+			title, titlesource, driverkind, providerinstanceid, nativethreadid, model,
+			runtimemode, interactionmode, cwd, tokenusage, archivedat, createat, updateat, deleteat`).
+		ToSql()
 	if err != nil {
+		return nil, errors.Wrap(err, "failed to build UpdateThread sql")
+	}
+
+	var row agentThreadRow
+	if err := s.GetMaster().Get(&row, sqlStr, args...); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentThread", thread.Id)
+		}
 		return nil, errors.Wrapf(err, "failed to update AgentThread id=%s", thread.Id)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to read RowsAffected on AgentThread update")
-	}
-	if n == 0 {
-		return nil, store.NewErrNotFound("AgentThread", thread.Id)
-	}
 
-	return thread, nil
+	return row.toModel()
 }
 
 func (s *SqlAgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error {
@@ -1261,6 +1384,44 @@ func (s *SqlAgentHarnessStore) ListRunsByThread(rctx request.CTX, agentThreadID 
 	return runs, nil
 }
 
+func (s *SqlAgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	if envID == "" {
+		return []*model.AgentRun{}, nil
+	}
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{
+			"environmentid": envID,
+			"deleteat":      0,
+			"archivedat":    0,
+		}).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build thread subquery for ListQueuedRunsByEnvironment")
+	}
+
+	query := s.runSelectBuilder().
+		Where(sq.Eq{"status": string(model.AgentRunStatusQueued)}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...)).
+		OrderBy("createat ASC", "id ASC")
+
+	var rows []agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list queued AgentRuns for env=%s", envID)
+	}
+
+	runs := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		r, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
 func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	rctx request.CTX,
 	id string,
@@ -1384,6 +1545,80 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to read RowsAffected on InterruptAllActiveRuns")
+	}
+	return n, nil
+}
+
+func (s *SqlAgentHarnessStore) InterruptAllActiveRunsForNode(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (int64, error) {
+	return s.interruptRunsForNode(rctx, envID, expectedNodeID, activeAgentRunStatuses, errorCode, errorMessage, completedAt)
+}
+
+func (s *SqlAgentHarnessStore) InterruptExecutingRunsForNode(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (int64, error) {
+	return s.interruptRunsForNode(rctx, envID, expectedNodeID, executingAgentRunStatuses, errorCode, errorMessage, completedAt)
+}
+
+func (s *SqlAgentHarnessStore) interruptRunsForNode(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	statuses []string,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (int64, error) {
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return 0, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("t.id").
+		From(agentThreadsTable + " t").
+		Join(agentEnvironmentsTable + " e ON e.id = t.environmentid").
+		Where(sq.Eq{
+			"t.environmentid":   envID,
+			"e.connectednodeid": expectedNodeID,
+		}).
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build fenced thread subquery for interruptRunsForNode")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(model.AgentRunStatusInterrupted)).
+		Set("errorcode", errorCode).
+		Set("errormessage", errorMessage).
+		Set("completedat", completedAt).
+		Where(sq.Eq{"status": statuses}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to interrupt AgentRuns for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read RowsAffected on interruptRunsForNode")
 	}
 	return n, nil
 }
@@ -1770,6 +2005,50 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID 
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to read RowsAffected on ExpireAllPendingRequests")
+	}
+	return n, nil
+}
+
+func (s *SqlAgentHarnessStore) ExpireAllPendingRequestsForNode(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	resolvedAt int64,
+) (int64, error) {
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("t.id").
+		From(agentThreadsTable + " t").
+		Join(agentEnvironmentsTable + " e ON e.id = t.environmentid").
+		Where(sq.Eq{
+			"t.environmentid":   envID,
+			"e.connectednodeid": expectedNodeID,
+		}).
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build fenced thread subquery for ExpireAllPendingRequestsForNode")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+		Set("resolvedat", resolvedAt).
+		Where(sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to expire pending AgentRuntimeRequests for env=%s node=%s", envID, expectedNodeID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read RowsAffected on ExpireAllPendingRequestsForNode")
 	}
 	return n, nil
 }

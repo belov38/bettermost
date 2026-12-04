@@ -495,6 +495,135 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	require.Len(t, archivedOnly, 1)
 	assert.Equal(t, t2.Id, archivedOnly[0].Id)
 
+	// UpdateThread with a stale snapshot (ArchivedAt == 0) must NEVER clear archivedat in Postgres!
+	t2Stale := t2.Clone()
+	t2Stale.ArchivedAt = 0
+	t2Stale.Title = "Updated While Archived"
+	t2AfterUpdate, err := hs.UpdateThread(rctx, t2Stale)
+	require.NoError(t, err)
+	assert.Equal(t, "Updated While Archived", t2AfterUpdate.Title)
+	assert.NotZero(t, t2AfterUpdate.ArchivedAt, "sqlstore UpdateThread must preserve archivedat")
+
+	// ListEnvironmentsByNode must return ONLY environments connected to nodeID (never connectednodeid == "")
+	unattachedEnv, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "unattached-env",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   "tok-unattached-" + model.NewId(),
+	})
+	require.NoError(t, err)
+	attachedEnv, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "attached-env",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "tok-attached-" + model.NewId(),
+	})
+	require.NoError(t, err)
+	nodeTag := "node-" + model.NewId()[:6]
+	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, attachedEnv.Id, model.AgentEnvStatusReady, nodeTag, model.GetMillis()))
+	byNode, err := hs.ListEnvironmentsByNode(rctx, nodeTag, model.GetMillis())
+	require.NoError(t, err)
+	require.Len(t, byNode, 1)
+	assert.Equal(t, attachedEnv.Id, byNode[0].Id)
+	assert.NotEqual(t, unattachedEnv.Id, byNode[0].Id)
+	emptyNode, err := hs.ListEnvironmentsByNode(rctx, "", model.GetMillis())
+	require.NoError(t, err)
+	assert.Empty(t, emptyNode)
+
+	// ListQueuedRunsByEnvironment, InterruptAllActiveRunsForNode, ExpireAllPendingRequestsForNode,
+	// and ClearEnvironmentConnectedNodeIfMatches SQL fencing against Postgres!
+	fencedThread, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   attachedEnv.OwnerUserId,
+		EnvironmentId: attachedEnv.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		Title:         "Fenced thread",
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	fencedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: fencedThread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusQueued,
+	})
+	require.NoError(t, err)
+	fencedRunningRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: fencedThread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	fencedReq, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:         fencedRun.Id,
+		AgentThreadId: fencedThread.Id,
+		Kind:          model.AgentRuntimeRequestKindApproval,
+	})
+	require.NoError(t, err)
+
+	queuedForEnv, err := hs.ListQueuedRunsByEnvironment(rctx, attachedEnv.Id)
+	require.NoError(t, err)
+	require.Len(t, queuedForEnv, 1)
+	assert.Equal(t, fencedRun.Id, queuedForEnv[0].Id)
+
+	// Wrong expectedNodeID must affect 0 rows across all fenced methods!
+	updWrong, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, "other-node", model.AgentEnvStatusDegraded, 0)
+	require.NoError(t, err)
+	assert.False(t, updWrong)
+	nExecWrong, err := hs.InterruptExecutingRunsForNode(rctx, attachedEnv.Id, "other-node", "server_restarted", "msg", model.GetMillis())
+	require.NoError(t, err)
+	assert.Zero(t, nExecWrong)
+	nWrong, err := hs.InterruptAllActiveRunsForNode(rctx, attachedEnv.Id, "other-node", "server_restarted", "msg", model.GetMillis())
+	require.NoError(t, err)
+	assert.Zero(t, nWrong)
+	mWrong, err := hs.ExpireAllPendingRequestsForNode(rctx, attachedEnv.Id, "other-node", model.GetMillis())
+	require.NoError(t, err)
+	assert.Zero(t, mWrong)
+	clearedWrong, err := hs.ClearEnvironmentConnectedNodeIfMatches(rctx, attachedEnv.Id, "other-node", model.AgentEnvStatusDegraded, model.GetMillis())
+	require.NoError(t, err)
+	assert.False(t, clearedWrong)
+
+	// UpdateEnvironmentStatusIfNodeMatches updates status while preserving connectednodeid.
+	updMatch, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, nodeTag, model.AgentEnvStatusDegraded, 0)
+	require.NoError(t, err)
+	assert.True(t, updMatch)
+	envAfterUpd, err := hs.GetEnvironment(rctx, attachedEnv.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusDegraded, envAfterUpd.Status)
+	assert.Equal(t, nodeTag, envAfterUpd.ConnectedNodeId)
+
+	// InterruptExecutingRunsForNode interrupts ONLY executing runs and preserves queued runs!
+	nExecMatch, err := hs.InterruptExecutingRunsForNode(rctx, attachedEnv.Id, nodeTag, "server_restarted", "msg", model.GetMillis())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), nExecMatch)
+	gotRunningRun, err := hs.GetRun(rctx, fencedRunningRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, gotRunningRun.Status)
+	gotStillQueued, err := hs.GetRun(rctx, fencedRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, gotStillQueued.Status)
+
+	// Matching expectedNodeID interrupts remaining queued run, expires request, and clears connectednodeid!
+	nMatch, err := hs.InterruptAllActiveRunsForNode(rctx, attachedEnv.Id, nodeTag, "runner_disconnected", "msg", model.GetMillis())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), nMatch)
+	mMatch, err := hs.ExpireAllPendingRequestsForNode(rctx, attachedEnv.Id, nodeTag, model.GetMillis())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), mMatch)
+	clearedMatch, err := hs.ClearEnvironmentConnectedNodeIfMatches(rctx, attachedEnv.Id, nodeTag, model.AgentEnvStatusDegraded, model.GetMillis())
+	require.NoError(t, err)
+	assert.True(t, clearedMatch)
+
+	gotFencedReq, err := hs.GetRuntimeRequest(rctx, fencedReq.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotFencedReq.Status)
+	gotFencedEnv, err := hs.GetEnvironment(rctx, attachedEnv.Id)
+	require.NoError(t, err)
+	assert.Empty(t, gotFencedEnv.ConnectedNodeId)
+	assert.Equal(t, model.AgentEnvStatusDegraded, gotFencedEnv.Status)
+
 	// Unarchive t2
 	require.NoError(t, hs.SetThreadArchived(rctx, t2.Id, 0))
 	activeAfterUnarchive, err := hs.ListThreadsByOwner(rctx, ownerID, model.AgentThreadListOptions{Archived: &archivedFalse, Page: 0, PerPage: 10})
