@@ -487,9 +487,10 @@ export class CodexDriver implements HarnessDriver {
             params.model,
           );
         } catch (err) {
-          // Only fall back to a fresh thread on confirmed missing session or explicit handoff.
-          // Transient errors (rate limit, timeout, transport) must fail the turn rather than silently wiping context!
-          if (!isThreadNotFoundError(err) && !params.handoff) {
+          // Only fall back to a fresh thread on confirmed missing session.
+          // Transient errors (rate limit, timeout, transport) MUST fail the turn even when a fallback handoff
+          // is attached, rather than silently wiping a valid native session!
+          if (!isThreadNotFoundError(err)) {
             throw err;
           }
           this.log?.("info", "Codex thread/resume missing session; starting fresh thread", {
