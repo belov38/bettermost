@@ -12,6 +12,11 @@ export interface RunnerConfig {
   readonly codexBinaryPath: string;
   readonly codexHome?: string;
   readonly codexLaunchArgs: string;
+  readonly claudeBin: string;
+  readonly claudeConfigDir: string;
+  readonly opencodeBin: string;
+  readonly opencodeServerUrl?: string;
+  readonly opencodeStartTimeoutMs: number;
   readonly stateDir: string;
   readonly idleTtlMs?: number;
   readonly deltaFlushMs: number;
@@ -119,6 +124,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const rawStateDir = readEnv(env, "HARNESS_STATE_DIR") || "~/.bettermost-runner";
   const stateDir = path.resolve(expandHomePath(rawStateDir));
 
+  const claudeBin = readEnv(env, "CLAUDE_BIN", "CLAUDE_BINARY_PATH") || "claude";
+  const rawClaudeConfigDir = readEnv(env, "CLAUDE_CONFIG_DIR");
+  const claudeConfigDir = rawClaudeConfigDir
+    ? path.resolve(expandHomePath(rawClaudeConfigDir))
+    : path.join(stateDir, "claude");
+
+  const opencodeBin = readEnv(env, "OPENCODE_BIN", "OPENCODE_BINARY_PATH") || "opencode";
+  const rawOpencodeServerUrl = readEnv(env, "OPENCODE_SERVER_URL");
+  let opencodeServerUrl: string | undefined;
+  if (rawOpencodeServerUrl) {
+    let parsedOpenCodeUrl: URL;
+    try {
+      parsedOpenCodeUrl = new URL(rawOpencodeServerUrl);
+    } catch {
+      throw new Error(`OPENCODE_SERVER_URL is not a valid URL: "${rawOpencodeServerUrl}"`);
+    }
+    if (parsedOpenCodeUrl.protocol !== "http:" && parsedOpenCodeUrl.protocol !== "https:") {
+      throw new Error(
+        `OPENCODE_SERVER_URL must use http:// or https:// scheme, got "${parsedOpenCodeUrl.protocol}"`,
+      );
+    }
+    opencodeServerUrl = rawOpencodeServerUrl.replace(/\/+$/, "");
+  }
+  const opencodeStartTimeoutMs = parsePositiveInt(env, "OPENCODE_START_TIMEOUT_MS", 15_000)!;
+
   const idleTtlMs = parsePositiveInt(env, "HARNESS_IDLE_TTL_MS");
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
   const heartbeatMs = parsePositiveInt(env, "HARNESS_HEARTBEAT_MS", 25_000)!;
@@ -133,6 +163,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     codexBinaryPath,
     ...(codexHome ? { codexHome } : {}),
     codexLaunchArgs,
+    claudeBin,
+    claudeConfigDir,
+    opencodeBin,
+    ...(opencodeServerUrl ? { opencodeServerUrl } : {}),
+    opencodeStartTimeoutMs,
     stateDir,
     ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
     deltaFlushMs,

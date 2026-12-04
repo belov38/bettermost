@@ -25,6 +25,11 @@ describe("loadConfig", () => {
     expect(config.idleTtlMs).toBeUndefined();
     expect(config.podName).toBe("");
     expect(config.nodeName).toBe("");
+    expect(config.claudeBin).toBe("claude");
+    expect(config.claudeConfigDir).toBe(path.join(os.homedir(), ".bettermost-runner", "claude"));
+    expect(config.opencodeBin).toBe("opencode");
+    expect(config.opencodeServerUrl).toBeUndefined();
+    expect(config.opencodeStartTimeoutMs).toBe(15_000);
   });
 
   it("supports K8s StatefulSet alias env vars and prioritizes primary env vars", () => {
@@ -172,5 +177,43 @@ describe("loadConfig", () => {
         HARNESS_HEARTBEAT_MS: "not-a-number",
       }),
     ).toThrow(/HARNESS_HEARTBEAT_MS/);
+  });
+
+  it("parses Claude and OpenCode optional config variables and validates OPENCODE_SERVER_URL / OPENCODE_START_TIMEOUT_MS", () => {
+    const config = loadConfig({
+      BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+      BETTERMOST_RUNNER_TOKEN: "tok",
+      BM_ENV_ID: "env_1",
+      HARNESS_STATE_DIR: "/srv/state",
+      CLAUDE_BIN: "/opt/bin/claude",
+      CLAUDE_CONFIG_DIR: "~/custom-claude",
+      OPENCODE_BIN: "/opt/bin/opencode",
+      OPENCODE_SERVER_URL: "http://127.0.0.1:4096",
+      OPENCODE_START_TIMEOUT_MS: "20000",
+    });
+
+    expect(config.claudeBin).toBe("/opt/bin/claude");
+    expect(config.claudeConfigDir).toBe(path.join(os.homedir(), "custom-claude"));
+    expect(config.opencodeBin).toBe("/opt/bin/opencode");
+    expect(config.opencodeServerUrl).toBe("http://127.0.0.1:4096");
+    expect(config.opencodeStartTimeoutMs).toBe(20_000);
+
+    expect(() =>
+      loadConfig({
+        BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+        OPENCODE_SERVER_URL: "ftp://bad-scheme",
+      }),
+    ).toThrow(/OPENCODE_SERVER_URL/);
+
+    expect(() =>
+      loadConfig({
+        BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+        OPENCODE_START_TIMEOUT_MS: "0",
+      }),
+    ).toThrow(/OPENCODE_START_TIMEOUT_MS/);
   });
 });

@@ -1,0 +1,842 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  ClaudeDriver,
+  mapClaudePermissionMode,
+  type ClaudeQueryFn,
+  type ClaudeQueryHandle,
+  type ClaudeQueryInvocation,
+} from "../src/drivers/claude/claudeDriver.js";
+import type { RunnerEventPayload } from "../src/protocol/types.js";
+
+function waitForEvent(
+  events: RunnerEventPayload[],
+  predicate: (ev: RunnerEventPayload) => boolean,
+  timeoutMs = 5000,
+): Promise<RunnerEventPayload> {
+  return new Promise((resolve, reject) => {
+    const existing = events.find(predicate);
+    if (existing) {
+      resolve(existing);
+      return;
+    }
+    const start = Date.now();
+    const interval = setInterval(() => {
+      const found = events.find(predicate);
+      if (found) {
+        clearInterval(interval);
+        resolve(found);
+      } else if (Date.now() - start > timeoutMs) {
+        clearInterval(interval);
+        reject(
+          new Error(
+            `Timed out waiting for event. Seen: ${events.map((e) => e.kind).join(", ")}`,
+          ),
+        );
+      }
+    }, 10);
+  });
+}
+
+function makeMockQueryHandle(
+  generator: AsyncGenerator<Record<string, unknown>, void>,
+  hooks?: {
+    onInterrupt?: () => Promise<void> | void;
+    onClose?: () => void;
+  },
+): ClaudeQueryHandle {
+  const handle = generator as unknown as ClaudeQueryHandle;
+  (handle as unknown as Record<string, unknown>).interrupt = async () => {
+    await hooks?.onInterrupt?.();
+    return undefined;
+  };
+  (handle as unknown as Record<string, unknown>).close = () => {
+    hooks?.onClose?.();
+  };
+  return handle;
+}
+
+describe("mapClaudePermissionMode", () => {
+  it("maps interactionMode and runtimeMode to Claude Agent SDK permission options", () => {
+    expect(mapClaudePermissionMode("plan", "full-access")).toEqual({
+      permissionMode: "plan",
+    });
+    expect(mapClaudePermissionMode("default", "full-access")).toEqual({
+      permissionMode: "bypassPermissions",
+      allowDangerouslySkipPermissions: true,
+    });
+    expect(mapClaudePermissionMode("default", "auto-accept-edits")).toEqual({
+      permissionMode: "acceptEdits",
+    });
+    expect(mapClaudePermissionMode("default", "approval-required")).toEqual({
+      permissionMode: "default",
+    });
+    expect(mapClaudePermissionMode("default", "auto")).toEqual({
+      permissionMode: "default",
+    });
+  });
+});
+
+describe("ClaudeDriver", () => {
+  let tmpDir: string;
+  let driver: ClaudeDriver;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-claude-test-"));
+  });
+
+  afterEach(async () => {
+    if (driver) {
+      await driver.shutdown();
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("probe() returns unavailable without throwing when claude binary is missing, and detects API key or config-dir credentials when installed", async () => {
+    const missingDriver = new ClaudeDriver({
+      binaryPath: "/nonexistent/claude-binary-does-not-exist",
+      claudeConfigDir: path.join(tmpDir, "claude-cfg"),
+      workspaceRoot: tmpDir,
+      baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
+    });
+    const unavailable = await missingDriver.probe();
+    expect(unavailable.driverKind).toBe("claude");
+    expect(unavailable.status).toBe("unavailable");
+    expect(unavailable.models).toEqual([]);
+
+    const unauthDriver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: path.join(tmpDir, "claude-unauth"),
+      workspaceRoot: tmpDir,
+      baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
+      probeCliVersionFn: async () => "2.1.10",
+    });
+    const unauth = await unauthDriver.probe();
+    expect(unauth.status).toBe("ready");
+    expect(unauth.version).toBe("2.1.10");
+    expect(unauth.authStatus).toBe("unauthenticated");
+    expect(unauth.models.length).toBeGreaterThan(0);
+
+    const apiKeyDriver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: path.join(tmpDir, "claude-apikey"),
+      workspaceRoot: tmpDir,
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        HOME: "/home/tester",
+        ANTHROPIC_API_KEY: "sk-ant-test",
+      },
+      probeCliVersionFn: async () => "2.1.10",
+    });
+    const authApi = await apiKeyDriver.probe();
+    expect(authApi.status).toBe("ready");
+    expect(authApi.authStatus).toBe("authenticated");
+
+    // Credentials file inside CLAUDE_CONFIG_DIR also marks authenticated
+    const credDir = path.join(tmpDir, "claude-oauth");
+    await fs.mkdir(credDir, { recursive: true });
+    await fs.writeFile(
+      path.join(credDir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "tok" } }),
+      "utf8",
+    );
+    const oauthDriver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: credDir,
+      workspaceRoot: tmpDir,
+      baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
+      probeCliVersionFn: async () => "2.1.10",
+    });
+    const authOauth = await oauthDriver.probe();
+    expect(authOauth.authStatus).toBe("authenticated");
+  });
+
+  it("streams text.delta, reasoning.delta/done, redacted tool_call item.upsert, usage, and preserves HOME with CLAUDE_CONFIG_DIR", async () => {
+    const invocations: ClaudeQueryInvocation[] = [];
+    const mockQuery: ClaudeQueryFn = (params) => {
+      invocations.push(params);
+      async function* stream() {
+        yield {
+          type: "system",
+          subtype: "init",
+          session_id: "claude_sess_1",
+        };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_1",
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "thinking", thinking: "" },
+          },
+        };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_1",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "thinking_delta", thinking: "Step 1: inspect files." },
+          },
+        };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_1",
+          event: {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "signature_delta", signature: "sig_abc" },
+          },
+        };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_1",
+          event: {
+            type: "content_block_stop",
+            index: 0,
+          },
+        };
+        yield {
+          type: "assistant",
+          session_id: "claude_sess_1",
+          message: {
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_1",
+                name: "Bash",
+                input: {
+                  command: "curl -H 'Authorization: Bearer secret_abc123' https://api.example.com",
+                  api_key: "sk-ant-should-redact",
+                },
+              },
+            ],
+          },
+        };
+        yield {
+          type: "user",
+          session_id: "claude_sess_1",
+          message: {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "toolu_1",
+                content: "Done with token Bearer secret_abc123",
+                is_error: false,
+              },
+            ],
+          },
+        };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_1",
+          event: {
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "text_delta", text: "Hello " },
+          },
+        };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_1",
+          event: {
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "text_delta", text: "world!" },
+          },
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_1",
+          result: "Hello world!",
+          usage: {
+            input_tokens: 100,
+            output_tokens: 40,
+            cache_read_input_tokens: 25,
+            cache_creation_input_tokens: 10,
+          },
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    const configDir = path.join(tmpDir, "isolated-claude");
+    driver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: configDir,
+      workspaceRoot: tmpDir,
+      baseEnv: {
+        PATH: "/usr/bin:/bin",
+        HOME: "/home/original-user",
+        ANTHROPIC_API_KEY: "sk-ant-valid",
+        CLAUDECODE: "1",
+        BETTERMOST_RUNNER_TOKEN: "bm-secret-token",
+        BETTERMOST_SERVER_URL: "https://internal.example",
+      },
+      queryFn: mockQuery,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.ensureSession();
+    await driver.startTurn({
+      runId: "run_1",
+      threadId: "th_1",
+      model: "claude-sonnet-4-5",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Say hello",
+    });
+
+    const completed = await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    // Verify env isolation (CLAUDE_CONFIG_DIR isolated, HOME preserved, secrets + CLAUDECODE stripped)
+    expect(invocations).toHaveLength(1);
+    const sdkOpts = invocations[0]!.options!;
+    expect(sdkOpts.env?.HOME).toBe("/home/original-user");
+    expect(sdkOpts.env?.CLAUDE_CONFIG_DIR).toBe(configDir);
+    expect(sdkOpts.env?.BETTERMOST_RUNNER_TOKEN).toBeUndefined();
+    expect(sdkOpts.env?.BETTERMOST_SERVER_URL).toBeUndefined();
+    expect(sdkOpts.env?.CLAUDECODE).toBeUndefined();
+    expect(sdkOpts.permissionMode).toBe("bypassPermissions");
+    expect(sdkOpts.allowDangerouslySkipPermissions).toBe(true);
+    expect(sdkOpts.includePartialMessages).toBe(true);
+    expect(sdkOpts.model).toBe("claude-sonnet-4-5");
+
+    // Verify streamed events
+    expect(events.some((e) => e.kind === "run.started" && e.native_thread_id === "claude_sess_1")).toBe(true);
+    expect(
+      events
+        .filter((e) => e.kind === "reasoning.delta")
+        .map((e) => e.data.delta)
+        .join(""),
+    ).toBe("Step 1: inspect files.");
+    expect(
+      events.some(
+        (e) =>
+          e.kind === "reasoning.done" &&
+          e.data.summary === "Step 1: inspect files." &&
+          e.data.signature === "sig_abc",
+      ),
+    ).toBe(true);
+    expect(
+      events
+        .filter((e) => e.kind === "text.delta")
+        .map((e) => e.data.delta)
+        .join(""),
+    ).toBe("Hello world!");
+
+    // Verify tool_call item.upsert lifecycle & secret redaction
+    const toolRunning = events.find(
+      (e) => e.kind === "item.upsert" && e.data.native_item_id === "toolu_1" && e.data.status === "running",
+    );
+    expect(toolRunning).toBeDefined();
+    expect(JSON.stringify(toolRunning?.data)).not.toContain("secret_abc123");
+    expect(JSON.stringify(toolRunning?.data)).not.toContain("sk-ant-should-redact");
+
+    const toolDone = events.find(
+      (e) => e.kind === "item.upsert" && e.data.native_item_id === "toolu_1" && e.data.status === "completed",
+    );
+    expect(toolDone).toBeDefined();
+    expect(JSON.stringify(toolDone?.data)).not.toContain("secret_abc123");
+
+    // Verify usage
+    expect(completed.native_thread_id).toBe("claude_sess_1");
+    expect(completed.data.usage).toEqual({
+      input_tokens: 100,
+      output_tokens: 40,
+      cached_input_tokens: 25,
+      total_tokens: 175,
+    });
+  });
+
+  it("handles canUseTool approvals (allow/deny + strict runId/threadId/status checks) and AskUserQuestion round-trip", async () => {
+    const toolResults: Array<{ toolName: string; result: unknown }> = [];
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      const canUseTool = params.options!.canUseTool!;
+      const controller = params.options!.abortController!;
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_req" };
+
+        const bashRes = await canUseTool(
+          "Bash",
+          { command: "npm test", secret_token: "hide_me" },
+          {
+            signal: controller.signal,
+            toolUseID: "toolu_bash_1",
+            requestId: "req_sdk_1",
+            title: "Run tests",
+          },
+        );
+        toolResults.push({ toolName: "Bash", result: bashRes });
+
+        const denyRes = await canUseTool(
+          "Write",
+          { file_path: "/etc/hosts", content: "bad" },
+          {
+            signal: controller.signal,
+            toolUseID: "toolu_write_2",
+            requestId: "req_sdk_2",
+          },
+        );
+        toolResults.push({ toolName: "Write", result: denyRes });
+
+        const askInput = {
+          questions: [
+            {
+              header: "Deploy env",
+              question: "Which environment should we deploy to?",
+              options: [
+                { label: "Staging", description: "Deploy to staging cluster" },
+                { label: "Production", description: "Deploy to production cluster" },
+              ],
+              multiSelect: false,
+            },
+          ],
+        };
+        const askRes = await canUseTool("AskUserQuestion", askInput, {
+          signal: controller.signal,
+          toolUseID: "toolu_ask_3",
+          requestId: "req_sdk_3",
+        });
+        toolResults.push({ toolName: "AskUserQuestion", result: askRes });
+
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_req",
+          result: "All done",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_req",
+      threadId: "th_req",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Run checks and ask env",
+    });
+
+    const bashOpened = await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_bash_1",
+    );
+    expect(bashOpened.data.kind).toBe("approval");
+    expect(JSON.stringify(bashOpened.data.payload)).not.toContain("hide_me");
+
+    // Cross-run and wrong-status rejection must fail without consuming pending request
+    await expect(
+      driver.respondRequest({
+        requestId: "r_bad",
+        runId: "run_other",
+        threadId: "th_req",
+        nativeRequestId: "toolu_bash_1",
+        status: "approved",
+        response: {},
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      driver.respondRequest({
+        requestId: "r_bad_status",
+        runId: "run_req",
+        threadId: "th_req",
+        nativeRequestId: "toolu_bash_1",
+        status: "answered",
+        response: {},
+      }),
+    ).rejects.toThrow();
+
+    // Approve Bash
+    await driver.respondRequest({
+      requestId: "r_1",
+      runId: "run_req",
+      threadId: "th_req",
+      nativeRequestId: "toolu_bash_1",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+
+    // Reject Write
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_write_2",
+    );
+    await driver.respondRequest({
+      requestId: "r_2",
+      runId: "run_req",
+      threadId: "th_req",
+      nativeRequestId: "toolu_write_2",
+      status: "rejected",
+      response: { reason: "Do not touch /etc/hosts" },
+    });
+
+    // Answer AskUserQuestion
+    const askOpened = await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_ask_3",
+    );
+    expect(askOpened.data.kind).toBe("user_input");
+    const askPayload = askOpened.data.payload as {
+      questions: Array<{ id: string; header: string; question: string; options: unknown[]; multiSelect: boolean }>;
+    };
+    expect(askPayload.questions).toHaveLength(1);
+    expect(askPayload.questions[0]!.header).toBe("Deploy env");
+    expect(askPayload.questions[0]!.question).toBe("Which environment should we deploy to?");
+
+    await driver.respondRequest({
+      requestId: "r_3",
+      runId: "run_req",
+      threadId: "th_req",
+      nativeRequestId: "toolu_ask_3",
+      status: "answered",
+      response: {
+        answers: {
+          "Which environment should we deploy to?": { selected: ["Staging"] },
+        },
+      },
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    expect(toolResults[0]).toMatchObject({
+      toolName: "Bash",
+      result: { behavior: "allow" },
+    });
+    expect(toolResults[1]).toMatchObject({
+      toolName: "Write",
+      result: { behavior: "deny", message: "Do not touch /etc/hosts" },
+    });
+    expect(toolResults[2]).toMatchObject({
+      toolName: "AskUserQuestion",
+      result: {
+        behavior: "allow",
+        updatedInput: {
+          answers: {
+            "Which environment should we deploy to?": "Staging",
+          },
+        },
+      },
+    });
+  });
+
+  it("interruptTurn immediately denies pending canUseTool promises, emits request.expired, calls query.interrupt(), and emits run.interrupted", async () => {
+    let interruptCalled = false;
+    let canUseToolResolved: unknown;
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      const canUseTool = params.options!.canUseTool!;
+      const controller = params.options!.abortController!;
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_int" };
+        canUseToolResolved = await canUseTool(
+          "Bash",
+          { command: "sleep 60" },
+          {
+            signal: controller.signal,
+            toolUseID: "toolu_hang",
+            requestId: "req_hang",
+          },
+        );
+        // Simulate SDK terminating with error/abort after tool denial
+        yield {
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          session_id: "claude_sess_int",
+          errors: ["Interrupted by user"],
+        };
+      }
+      return makeMockQueryHandle(stream(), {
+        onInterrupt: () => {
+          interruptCalled = true;
+        },
+      });
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_int",
+      threadId: "th_int",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Run slow command",
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_hang",
+    );
+
+    await driver.interruptTurn({ runId: "run_int", threadId: "th_int", reason: "user_stop" });
+
+    await waitForEvent(events, (e) => e.kind === "request.expired" && e.data.native_request_id === "toolu_hang");
+    await waitForEvent(events, (e) => e.kind === "run.interrupted");
+
+    expect(interruptCalled).toBe(true);
+    expect(canUseToolResolved).toMatchObject({ behavior: "deny" });
+  });
+
+  it("resumes existing nativeThreadId and recovers cleanly with handoff when SDK reports lost session, but fails on transient errors", async () => {
+    const seenResumes: Array<string | undefined> = [];
+    const seenPrompts: string[] = [];
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      seenResumes.push(params.options?.resume);
+      async function* stream() {
+        if (typeof params.prompt !== "string") {
+          const iter = params.prompt[Symbol.asyncIterator]();
+          const first = await iter.next();
+          if (!first.done) {
+            seenPrompts.push(String(first.value.message.content));
+          }
+        }
+        if (params.options?.resume === "stale_session_404") {
+          throw new Error("No conversation found with session ID: stale_session_404");
+        }
+        if (params.options?.resume === "rate_limited_session") {
+          throw new Error("429 Rate limit exceeded");
+        }
+        yield { type: "system", subtype: "init", session_id: "claude_sess_fresh" };
+        yield {
+          type: "stream_event",
+          session_id: "claude_sess_fresh",
+          event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Recovered!" } },
+        };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_fresh",
+          result: "Recovered!",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    // 1. Lost session -> retries without resume, injects handoff, emits session_lost flag in run.started, completes
+    await driver.startTurn({
+      runId: "run_lost",
+      threadId: "th_lost",
+      nativeThreadId: "stale_session_404",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Continue work",
+      handoff: {
+        reason: "session_lost",
+        summary: "Earlier we refactored billing.",
+        recent_turns: [{ role: "user", content: "Refactor billing" }],
+      },
+    });
+
+    await waitForEvent(events, (e) => e.run_id === "run_lost" && e.kind === "run.completed");
+    expect(seenResumes).toEqual(["stale_session_404", undefined]);
+    expect(seenPrompts[1]).toContain("Earlier we refactored billing.");
+    expect(seenPrompts[1]).toContain("Continue work");
+    const startedLost = events.find((e) => e.run_id === "run_lost" && e.kind === "run.started");
+    expect(startedLost?.native_thread_id).toBe("claude_sess_fresh");
+    expect(startedLost?.data.session_lost).toBe(true);
+
+    // 2. Transient rate limit error without handoff -> fails instead of wiping session
+    await driver.startTurn({
+      runId: "run_transient",
+      threadId: "th_transient",
+      nativeThreadId: "rate_limited_session",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Keep going",
+    });
+
+    const failed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_transient" && e.kind === "run.failed",
+    );
+    expect(String(failed.data.error_message)).toContain("Rate limit");
+  });
+
+  it("supports steerTurn via streaming input queue and rejects steer when run is inactive, and cleans up on unloadThread", async () => {
+    const receivedMessages: string[] = [];
+
+    const mockQuery: ClaudeQueryFn = (params) => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_steer" };
+        if (typeof params.prompt !== "string") {
+          for await (const msg of params.prompt) {
+            const text = String(msg.message.content);
+            receivedMessages.push(text);
+            yield {
+              type: "stream_event",
+              session_id: "claude_sess_steer",
+              event: {
+                type: "content_block_delta",
+                index: 0,
+                delta: { type: "text_delta", text: `ACK:${text}|` },
+              },
+            };
+            if (receivedMessages.length >= 2) {
+              break;
+            }
+          }
+        }
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_steer",
+          result: "Done",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_steer",
+      threadId: "th_steer",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Initial prompt",
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.started");
+    await driver.steerTurn({
+      runId: "run_steer",
+      threadId: "th_steer",
+      message: "Also check edge cases",
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(receivedMessages).toEqual(["Initial prompt", "Also check edge cases"]);
+
+    // Steer after completion must reject cleanly
+    await expect(
+      driver.steerTurn({ runId: "run_steer", threadId: "th_steer", message: "Too late" }),
+    ).rejects.toThrow();
+
+    await driver.unloadThread({ threadId: "th_steer", nativeThreadId: "claude_sess_steer" });
+  });
+
+  it("emits run.failed on is_error result and cancels active turn + expires pending approval on unloadThread", async () => {
+    let callCount = 0;
+    const mockQuery: ClaudeQueryFn = (params) => {
+      callCount += 1;
+      const canUseTool = params.options!.canUseTool!;
+      const controller = params.options!.abortController!;
+      if (callCount === 1) {
+        async function* failStream() {
+          yield { type: "system", subtype: "init", session_id: "claude_err_1" };
+          yield {
+            type: "result",
+            subtype: "error_max_turns",
+            is_error: true,
+            session_id: "claude_err_1",
+            errors: ["Max turns reached with Bearer secret_xyz999"],
+          };
+        }
+        return makeMockQueryHandle(failStream());
+      }
+      async function* unloadStream() {
+        yield { type: "system", subtype: "init", session_id: "claude_unload_1" };
+        await canUseTool(
+          "Bash",
+          { command: "echo wait" },
+          { signal: controller.signal, toolUseID: "toolu_unload", requestId: "req_unload" },
+        );
+      }
+      return makeMockQueryHandle(unloadStream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_err",
+      threadId: "th_err",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Fail please",
+    });
+    const failed = await waitForEvent(
+      events,
+      (e) => e.run_id === "run_err" && e.kind === "run.failed",
+    );
+    expect(failed.data.error_code).toBe("error_max_turns");
+    expect(String(failed.data.error_message)).not.toContain("secret_xyz999");
+
+    await driver.startTurn({
+      runId: "run_unload",
+      threadId: "th_unload",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Wait on approval",
+    });
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_unload" && e.kind === "request.opened",
+    );
+    await driver.unloadThread({ threadId: "th_unload" });
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_unload" && e.kind === "request.expired",
+    );
+    await waitForEvent(
+      events,
+      (e) => e.run_id === "run_unload" && e.kind === "run.interrupted",
+    );
+  });
+});

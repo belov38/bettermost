@@ -8,7 +8,9 @@ import type { HarnessDriver } from "./core/driver.js";
 import { ProcessLedger } from "./core/processLedger.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "./core/redact.js";
 import { SessionManager } from "./core/sessionManager.js";
+import { ClaudeDriver } from "./drivers/claude/claudeDriver.js";
 import { CodexDriver } from "./drivers/codex/codexDriver.js";
+import { OpenCodeDriver } from "./drivers/opencode/opencodeDriver.js";
 import { RunnerWsClient } from "./transport/wsClient.js";
 
 const RUNNER_VERSION = "0.1.0";
@@ -70,13 +72,30 @@ export async function startRunner(
     log: logJson,
   });
 
+  const claudeDriver = new ClaudeDriver({
+    binaryPath: config.claudeBin,
+    claudeConfigDir: config.claudeConfigDir,
+    stateDir: config.stateDir,
+    workspaceRoot: config.workspaceRoot,
+    log: logJson,
+  });
+
+  const opencodeDriver = new OpenCodeDriver({
+    binaryPath: config.opencodeBin,
+    ...(config.opencodeServerUrl ? { serverUrl: config.opencodeServerUrl } : {}),
+    startTimeoutMs: config.opencodeStartTimeoutMs,
+    workspaceRoot: config.workspaceRoot,
+    processLedger,
+    log: logJson,
+  });
+
   let wsClient!: RunnerWsClient;
 
   const sessionManager = new SessionManager({
     environmentId: config.envId,
     workspaceRoot: config.workspaceRoot,
     deltaFlushMs: config.deltaFlushMs,
-    drivers: [codexDriver, ...extraDrivers],
+    drivers: [codexDriver, claudeDriver, opencodeDriver, ...extraDrivers],
     sink: {
       sendRunEvent: (payload) => wsClient.sendRunEvent(payload),
       sendRunlessEvent: (payload) => wsClient.sendRunlessEvent(payload),
