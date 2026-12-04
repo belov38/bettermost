@@ -1762,8 +1762,9 @@ func TestOrchestrator_K8s_UpdateUserEnvironmentWorkspaceAndValidation(t *testing
 	assert.Equal(t, "/workspace/monorepo", newThread.Cwd)
 
 	mockK8s.mu.Lock()
-	defer mockK8s.mu.Unlock()
-	assert.Empty(t, mockK8s.requests, "updating default workspace_root must not trigger StatefulSet rollout")
+	for _, req := range mockK8s.requests {
+		assert.Equal(t, http.MethodGet, req.Method, "updating default workspace_root when already /workspace must not trigger StatefulSet rollout")
+	}
 	sts := mockK8s.statefulSets["bm-agent-"+env.Id]
 	assert.Equal(t, float64(0), sts["spec"].(map[string]any)["replicas"])
 	containers := sts["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
@@ -1776,4 +1777,78 @@ func TestOrchestrator_K8s_UpdateUserEnvironmentWorkspaceAndValidation(t *testing
 		}
 	}
 	assert.Equal(t, "/workspace", gotRoot)
+
+	// 4. Simulate a legacy StatefulSet still rooted at /workspace/project-a -> UpdateUserEnvironment normalizes it to /workspace!
+	for _, item := range envList {
+		m := item.(map[string]any)
+		if m["name"] == "BETTERMOST_WORKSPACE_ROOT" {
+			m["value"] = "/workspace/project-a"
+		}
+	}
+	mockK8s.requests = nil
+	mockK8s.mu.Unlock()
+
+	projectB := "/workspace/project-b"
+	_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &projectB})
+	require.NoError(t, err)
+
+	mockK8s.mu.Lock()
+	stsAfter := mockK8s.statefulSets["bm-agent-"+env.Id]
+	assert.Equal(t, float64(0), stsAfter["spec"].(map[string]any)["replicas"], "normalizing legacy root must preserve replicas=0")
+	containersAfter := stsAfter["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+	envListAfter := containersAfter[0].(map[string]any)["env"].([]any)
+	gotRootAfter := ""
+	for _, item := range envListAfter {
+		m := item.(map[string]any)
+		if m["name"] == "BETTERMOST_WORKSPACE_ROOT" {
+			gotRootAfter, _ = m["value"].(string)
+		}
+	}
+	mockK8s.mu.Unlock()
+	assert.Equal(t, "/workspace", gotRootAfter)
+
+	// 5. Invalid patch for a brand-new user with NO environment must fail BEFORE creating DB row or K8s resources!
+	brandNewUser := model.NewId()
+	badNeg := -5
+	mockK8s.mu.Lock()
+	mockK8s.requests = nil
+	mockK8s.mu.Unlock()
+	_, err = orch.UpdateUserEnvironment(rctx, brandNewUser, EnvironmentPatch{IdleSuspendMinutes: &badNeg})
+	require.Error(t, err)
+	_, getErr := st.GetEnvironmentByOwner(rctx, brandNewUser)
+	require.Error(t, getErr, "invalid UpdateUserEnvironment must not create an environment row")
+	mockK8s.mu.Lock()
+	assert.Empty(t, mockK8s.requests, "invalid UpdateUserEnvironment must not call K8s API")
+	mockK8s.mu.Unlock()
+}
+
+func TestK8sProvisioner_RefusesHTTPRedirects(t *testing.T) {
+	redirected := false
+	plaintextTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirected = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plaintextTarget.Close()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plaintextTarget.URL+"/leak", http.StatusFound)
+	}))
+	defer tlsSrv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw})
+	prov, err := NewK8sProvisioner(K8sProvisionerConfig{
+		Namespace:           "bettermost-runners",
+		RunnerImage:         "ghcr.io/bettermost/runner:test",
+		RunnerWSEndpointURL: "wss://bettermost.example.com/api/v4/harness/runner/ws",
+		APIServerURL:        tlsSrv.URL,
+		BearerToken:         "secret-k8s-bearer",
+		CAData:              caPEM,
+	})
+	require.NoError(t, err)
+
+	env := &model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId(), WorkspaceRoot: "/workspace"}
+	err = prov.Wake(context.Background(), env)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "redirect")
+	assert.False(t, redirected, "K8s client must never follow HTTP redirects")
 }

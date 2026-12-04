@@ -721,43 +721,84 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 		nowMillis = model.GetMillis()
 	}
 
-	activeRunSubSQL, activeRunSubArgs, err := s.getSubQueryBuilder().
-		Select("1").
-		From(agentRunsTable + " r").
-		Join(agentThreadsTable + " t ON t.id = r.agentthreadid").
-		Where("t.environmentid = " + agentEnvironmentsTable + ".id").
-		Where(sq.Eq{"r.status": activeAgentRunStatuses}).
-		ToSql()
+	// Execute inside an explicit transaction taking FOR UPDATE on the environment row FIRST so
+	// we wait for any concurrent SaveRun's FOR SHARE lock to commit, and then evaluate the active
+	// runs COUNT with a fresh statement snapshot (avoiding Postgres READ COMMITTED UPDATE snapshot race).
+	tx, err := s.GetMaster().Begin()
 	if err != nil {
-		return false, errors.Wrap(err, "failed to build active run subquery for ClaimIdleEnvironmentForSuspend")
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var envRow struct {
+		Status             string `db:"status"`
+		IdleSuspendMinutes int    `db:"idlesuspendminutes"`
+		LastActivityAt     int64  `db:"lastactivityat"`
+		CreateAt           int64  `db:"createat"`
+	}
+	lockQuery := s.getQueryBuilder().
+		Select("status", "idlesuspendminutes", "lastactivityat", "createat").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("FOR UPDATE")
+	if err = tx.GetBuilder(&envRow, lockQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = nil
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to lock AgentEnvironment for idle suspend id=%s", envID)
 	}
 
-	query := s.getQueryBuilder().
+	isAwake := false
+	for _, st := range awakeAgentEnvStatuses {
+		if envRow.Status == st {
+			isAwake = true
+			break
+		}
+	}
+	if !isAwake || envRow.IdleSuspendMinutes <= 0 || envRow.LastActivityAt != expectedLastActivityAt {
+		return false, nil
+	}
+	refActivity := envRow.LastActivityAt
+	if refActivity == 0 {
+		refActivity = envRow.CreateAt
+	}
+	if refActivity > nowMillis-int64(envRow.IdleSuspendMinutes)*60000 {
+		return false, nil
+	}
+
+	// Fresh statement snapshot AFTER acquiring FOR UPDATE sees every SaveRun committed before or during lock wait.
+	var activeCount int64
+	activeQuery := s.getQueryBuilder().
+		Select("COUNT(*)").
+		From(agentRunsTable + " r").
+		Join(agentThreadsTable + " t ON t.id = r.agentthreadid").
+		Where(sq.Eq{
+			"t.environmentid": envID,
+			"r.status":        activeAgentRunStatuses,
+		})
+	if err = tx.GetBuilder(&activeCount, activeQuery); err != nil {
+		return false, errors.Wrapf(err, "failed to count active runs during idle suspend claim id=%s", envID)
+	}
+	if activeCount > 0 {
+		return false, nil
+	}
+
+	updateQuery := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
 			"status":          string(model.AgentEnvStatusSuspended),
 			"connectednodeid": "",
 			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
 		}).
-		Where(sq.Eq{
-			"id":             envID,
-			"deleteat":       0,
-			"status":         awakeAgentEnvStatuses,
-			"lastactivityat": expectedLastActivityAt,
-		}).
-		Where(sq.Gt{"idlesuspendminutes": 0}).
-		Where(sq.Expr("COALESCE(NULLIF(lastactivityat, 0), createat) <= ? - (idlesuspendminutes::bigint * 60000)", nowMillis)).
-		Where(sq.Expr("NOT EXISTS ("+activeRunSubSQL+")", activeRunSubArgs...))
-
-	res, err := s.GetMaster().ExecBuilder(query)
-	if err != nil {
+		Where(sq.Eq{"id": envID, "deleteat": 0})
+	if _, err = tx.ExecBuilder(updateQuery); err != nil {
 		return false, errors.Wrapf(err, "failed to claim idle AgentEnvironment for suspend id=%s", envID)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on ClaimIdleEnvironmentForSuspend")
+	if err = tx.Commit(); err != nil {
+		return false, errors.Wrap(err, "commit_transaction")
 	}
-	return n > 0, nil
+	return true, nil
 }
 
 func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {

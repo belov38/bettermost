@@ -342,6 +342,17 @@ func (p *K8sProvisioner) EnsureEnvironment(ctx context.Context, env *model.Agent
 	if err := p.ensureStatefulSet(ctx, env, names, labels, secretsHash); err != nil {
 		return fmt.Errorf("ensure k8s statefulset %s: %w", names.statefulSet, err)
 	}
+	// Re-read the Secret's latest contents after creating/reconciling the StatefulSet so any
+	// concurrent SyncSecrets that ran before the StatefulSet existed never leaves a stale hash!
+	var latestSecret k8sSecret
+	if err := p.client.doJSON(ctx, http.MethodGet, p.secretPath(names.secret), "", nil, &latestSecret); err == nil {
+		latestHash := computeSecretsHash(latestSecret.Data)
+		if latestHash != secretsHash {
+			if syncErr := p.syncSecretsHashAnnotation(ctx, names.statefulSet, latestHash); syncErr != nil {
+				return fmt.Errorf("sync latest k8s secrets hash %s: %w", names.statefulSet, syncErr)
+			}
+		}
+	}
 
 	if env.K8sStatefulSetName == "" {
 		env.K8sStatefulSetName = names.statefulSet
@@ -446,6 +457,15 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 // all user secrets, and updates the StatefulSet's secrets-hash annotation without waking a suspended pod.
 // secretUpdated reports whether the K8s Secret write succeeded (so callers know whether a DB rollback is safe).
 func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.AgentEnvironment, rawToken string) (bool, error) {
+	return p.RotateRunnerTokenIfCurrent(ctx, env, rawToken, nil)
+}
+
+func (p *K8sProvisioner) RotateRunnerTokenIfCurrent(
+	ctx context.Context,
+	env *model.AgentEnvironment,
+	rawToken string,
+	stillCurrent func() (bool, error),
+) (bool, error) {
 	names, err := resolveEnvResourceNames(env)
 	if err != nil {
 		return false, err
@@ -455,33 +475,62 @@ func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.Agent
 	}
 
 	secretPath := p.secretPath(names.secret)
+	encodedNewToken := base64.StdEncoding.EncodeToString([]byte(rawToken))
 	var finalData map[string]string
 
 	for attempt := 0; attempt < k8sSecretRetryAttempts; attempt++ {
-		var current k8sSecret
-		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &current); err != nil {
+		if stillCurrent != nil {
+			current, curErr := stillCurrent()
+			if curErr != nil {
+				return false, curErr
+			}
+			if !current {
+				return false, store.NewErrConflict("AgentEnvironment", nil, "concurrent_token_rotation")
+			}
+		}
+
+		var currentSecret k8sSecret
+		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &currentSecret); err != nil {
 			return false, fmt.Errorf("get k8s secret %s: %w", names.secret, err)
 		}
-		if current.Data == nil {
-			current.Data = make(map[string]string)
+		if currentSecret.Data == nil {
+			currentSecret.Data = make(map[string]string)
 		}
-		current.Data["BETTERMOST_RUNNER_TOKEN"] = base64.StdEncoding.EncodeToString([]byte(rawToken))
-		current.APIVersion = "v1"
-		current.Kind = "Secret"
-		if current.Type == "" {
-			current.Type = "Opaque"
+		currentSecret.Data["BETTERMOST_RUNNER_TOKEN"] = encodedNewToken
+		currentSecret.APIVersion = "v1"
+		currentSecret.Kind = "Secret"
+		if currentSecret.Type == "" {
+			currentSecret.Type = "Opaque"
 		}
-		current.StringData = nil
+		currentSecret.StringData = nil
 
 		var saved k8sSecret
-		err := p.client.doJSON(ctx, http.MethodPut, secretPath, "application/json", &current, &saved)
-		if isK8sConflict(err) && attempt < k8sSecretRetryAttempts-1 {
+		putErr := p.client.doJSON(ctx, http.MethodPut, secretPath, "application/json", &currentSecret, &saved)
+		if isK8sConflict(putErr) && attempt < k8sSecretRetryAttempts-1 {
 			continue
 		}
-		if err != nil {
-			return false, fmt.Errorf("rotate runner token in k8s secret %s: %w", names.secret, err)
+		if putErr != nil {
+			// If K8s cleanly rejected the PUT with an HTTP API error, the Secret was NOT modified.
+			var apiErr *k8sAPIError
+			if errors.As(putErr, &apiErr) {
+				return false, fmt.Errorf("rotate runner token in k8s secret %s: %w", names.secret, putErr)
+			}
+			// Ambiguous transport/timeout/read error: read back the Secret to determine whether
+			// Kubernetes actually committed rawToken before concluding whether rollback is safe!
+			var verify k8sSecret
+			if getErr := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &verify); getErr == nil {
+				if verify.Data["BETTERMOST_RUNNER_TOKEN"] == encodedNewToken {
+					// K8s committed the PUT despite the lost response -> proceed to sync hash!
+					finalData = verify.Data
+					break
+				}
+				return false, fmt.Errorf("rotate runner token in k8s secret %s: %w", names.secret, putErr)
+			}
+			// Read-back also failed: outcome is indeterminate, so report secretUpdated=true to
+			// prevent blindly rolling Postgres back to an old hash when K8s may hold rawToken.
+			return true, fmt.Errorf("rotate runner token in k8s secret %s (indeterminate outcome): %w", names.secret, putErr)
 		}
-		finalData = current.Data
+		finalData = currentSecret.Data
 		break
 	}
 
@@ -489,6 +538,42 @@ func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.Agent
 		return true, err
 	}
 	return true, nil
+}
+
+// NormalizeWorkspaceMountRoot upgrades legacy StatefulSets whose BETTERMOST_WORKSPACE_ROOT was set
+// to a narrower path (e.g. /workspace/project-a) to the fixed /workspace PVC mount root without
+// changing spec.replicas. It is a no-op if the StatefulSet already uses /workspace or does not exist.
+func (p *K8sProvisioner) NormalizeWorkspaceMountRoot(ctx context.Context, env *model.AgentEnvironment) error {
+	names, err := resolveEnvResourceNames(env)
+	if err != nil {
+		return err
+	}
+	var current k8sStatefulSet
+	if err := p.client.doJSON(ctx, http.MethodGet, p.statefulSetPath(names.statefulSet), "", nil, &current); err != nil {
+		if isK8sNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	needsUpdate := false
+	for i := range current.Spec.Template.Spec.Containers {
+		c := &current.Spec.Template.Spec.Containers[i]
+		for j := range c.Env {
+			if c.Env[j].Name == "BETTERMOST_WORKSPACE_ROOT" && c.Env[j].Value != k8sWorkspaceMountPath {
+				c.Env[j].Value = k8sWorkspaceMountPath
+				needsUpdate = true
+			}
+		}
+	}
+	if !needsUpdate {
+		return nil
+	}
+	patch := map[string]any{
+		"spec": map[string]any{
+			"template": current.Spec.Template,
+		},
+	}
+	return p.client.doJSON(ctx, http.MethodPatch, p.statefulSetPath(names.statefulSet), "application/merge-patch+json", patch, nil)
 }
 
 func (p *K8sProvisioner) Destroy(ctx context.Context, env *model.AgentEnvironment) error {
@@ -1433,6 +1518,9 @@ func newK8sRESTClient(cfg K8sProvisionerConfig) (*k8sRESTClient, error) {
 		httpClient = &http.Client{
 			Transport: transport,
 			Timeout:   30 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("kubernetes API client does not follow HTTP redirects")
+			},
 		}
 	}
 
