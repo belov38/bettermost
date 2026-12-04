@@ -137,8 +137,9 @@ var handoffSecretRules = []secretRedactionRule{
 		replacement: "${1}[REDACTED]",
 	},
 	{
-		// Strictly match Authorization: Basic <base64> headers so normal prose ("Basic troubleshooting") is untouched.
-		pattern:     regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=]{8,}`),
+		// Strictly match Authorization: Basic <base64> headers (including JSON/Python dict quoted keys/values)
+		// so normal prose ("Basic troubleshooting steps") is untouched.
+		pattern:     regexp.MustCompile(`(?i)(["']?authorization["']?\s*[:=]\s*["']?basic\s+)[A-Za-z0-9+/=]{8,}`),
 		replacement: "${1}[REDACTED]",
 	},
 	{
@@ -158,18 +159,23 @@ var handoffSecretRules = []secretRedactionRule{
 		replacement: "[REDACTED]",
 	},
 	{
-		// JSON string fields (including truncated/unclosed trailing quote on same line): "password": "secret"
-		pattern:     regexp.MustCompile(`(?im)("` + sensitiveKeyPattern + `"\s*:\s*)"(?:\\.|[^"\\\r\n])*(?:"|$)`),
+		// Closed double-quoted JSON / shell / YAML / Python dict assignments (including multiline values).
+		pattern:     regexp.MustCompile(`(?is)(["']?` + sensitiveKeyPattern + `["']?\s*[=:]\s*)"(?:\\.|[^"\\])*"`),
 		replacement: `${1}"[REDACTED]"`,
 	},
 	{
-		// Double-quoted shell / YAML / env assignments (including unclosed trailing quote): PASSWORD="example value"
-		pattern:     regexp.MustCompile(`(?im)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)"(?:\\.|[^"\\\r\n])*(?:"|$)`),
+		// Truncated/unclosed double-quoted assignments (e.g. cut off mid-value at end of line/title).
+		pattern:     regexp.MustCompile(`(?im)(["']?` + sensitiveKeyPattern + `["']?\s*[=:]\s*)"(?:\\.|[^"\\\r\n])*$`),
 		replacement: `${1}"[REDACTED]"`,
 	},
 	{
-		// Single-quoted shell / YAML / env assignments (including unclosed trailing quote): DB_PASSWORD='single quoted pass'
-		pattern:     regexp.MustCompile(`(?im)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)'[^'\r\n]*(?:'|$)`),
+		// Closed single-quoted shell / YAML / Python dict assignments (including multiline values).
+		pattern:     regexp.MustCompile(`(?is)(["']?` + sensitiveKeyPattern + `["']?\s*[=:]\s*)'(?:\\.|[^'\\])*'`),
+		replacement: `${1}'[REDACTED]'`,
+	},
+	{
+		// Truncated/unclosed single-quoted assignments.
+		pattern:     regexp.MustCompile(`(?im)(["']?` + sensitiveKeyPattern + `["']?\s*[=:]\s*)'(?:\\.|[^'\\\r\n])*$`),
 		replacement: `${1}'[REDACTED]'`,
 	},
 	{
@@ -326,14 +332,20 @@ func BuildContextHandoffWithRuns(
 		}
 
 		var assistantMsg string
+		responsePostDeleted := false
 		if r.ResponsePostId != "" && host != nil {
 			p, pErr := host.GetPost(masterCtx, r.ResponsePostId)
 			if pErr != nil {
 				if !isStoreNotFound(pErr) {
 					return nil, fmt.Errorf("handoff get response post %s: %w", r.ResponsePostId, pErr)
 				}
+				responsePostDeleted = true
 			} else if p != nil {
-				assistantMsg = strings.TrimSpace(p.Message)
+				if p.DeleteAt != 0 {
+					responsePostDeleted = true
+				} else {
+					assistantMsg = strings.TrimSpace(p.Message)
+				}
 			}
 		}
 
@@ -342,7 +354,9 @@ func BuildContextHandoffWithRuns(
 			return nil, fmt.Errorf("handoff list turn items for run %s: %w", r.Id, iErr)
 		}
 
-		if assistantMsg == "" && len(items) > 0 {
+		// Fall back to persisted AgentTurnItem text ONLY when the response post was never created
+		// or still exists with empty Message — NEVER resurrect a response post deleted by the user!
+		if assistantMsg == "" && !responsePostDeleted && len(items) > 0 {
 			assistantMsg = extractFallbackAssistantText(items)
 		}
 

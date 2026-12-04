@@ -545,7 +545,7 @@ func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID strin
 			PerPage: pageSize,
 		})
 		if listErr != nil {
-			break
+			return listErr
 		}
 		for _, th := range threads {
 			if th.EnvironmentId == env.Id {

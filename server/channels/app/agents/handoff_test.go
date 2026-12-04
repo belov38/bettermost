@@ -359,7 +359,7 @@ func TestBuildContextHandoffFallbackToTurnItemWhenPostMissingOrEmpty(t *testing.
 	})
 	require.NoError(t, err)
 
-	// Run 2: ResponsePost deleted completely, fallback to completed text item.
+	// Run 2: No ResponsePostId recorded yet -> fallback to completed text item.
 	userPost2, err := host.CreatePost(rctx, &model.Post{
 		UserId:    th.OwnerUserId,
 		ChannelId: th.ChannelId,
@@ -371,7 +371,7 @@ func TestBuildContextHandoffFallbackToTurnItemWhenPostMissingOrEmpty(t *testing.
 	run2, err := st.SaveRun(rctx, &model.AgentRun{
 		AgentThreadId:  th.Id,
 		TriggerPostId:  userPost2.Id,
-		ResponsePostId: model.NewId(), // deleted post
+		ResponsePostId: "",
 		DriverKind:     model.AgentDriverCodex,
 		Status:         model.AgentRunStatusCompleted,
 		CreateAt:       2000,
@@ -389,10 +389,32 @@ func TestBuildContextHandoffFallbackToTurnItemWhenPostMissingOrEmpty(t *testing.
 	})
 	require.NoError(t, err)
 
+	// Run 3: User DELETED the assistant response post (GetPost returns ErrNotFound) even though
+	// finalizeRun persisted a final_text turn item -> MUST NOT resurrect the deleted reply!
+	run3, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th.Id,
+		TriggerPostId:  userPost2.Id,
+		ResponsePostId: model.NewId(), // deleted response post
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusCompleted,
+		CreateAt:       3000,
+		CompletedAt:    3100,
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        run3.Id,
+		Ordinal:      9999,
+		NativeItemId: "final_text_" + run3.Id,
+		Kind:         model.AgentTurnItemKindText,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Payload:      json.RawMessage(`{"text":"DELETED_SECRET_ASSISTANT_REPLY"}`),
+	})
+	require.NoError(t, err)
+
 	h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonSessionLost, DefaultHandoffOptions())
 	require.NoError(t, err)
 	require.NotNil(t, h)
-	require.Len(t, h.RecentTurns, 3)
+	require.Len(t, h.RecentTurns, 4)
 
 	assert.Equal(t, "assistant", h.RecentTurns[0].Role)
 	assert.Equal(t, "Recovered assistant answer from final_text item", h.RecentTurns[0].Content)
@@ -400,6 +422,10 @@ func TestBuildContextHandoffFallbackToTurnItemWhenPostMissingOrEmpty(t *testing.
 	assert.Equal(t, "Follow-up question", h.RecentTurns[1].Content)
 	assert.Equal(t, "assistant", h.RecentTurns[2].Role)
 	assert.Equal(t, "Second recovered answer", h.RecentTurns[2].Content)
+	assert.Equal(t, "user", h.RecentTurns[3].Role)
+	for _, turn := range h.RecentTurns {
+		assert.NotContains(t, turn.Content, "DELETED_SECRET_ASSISTANT_REPLY")
+	}
 }
 
 func TestBuildContextHandoffRedactsSecrets(t *testing.T) {
@@ -572,18 +598,18 @@ func TestRedactSecretsQuotedJSONTruncatedPEMAndProse(t *testing.T) {
 	prose := "I reset my password yesterday after the token expired, and rotated the secret config. Basic troubleshooting steps apply."
 	assert.Equal(t, prose, RedactSecrets(prose))
 
-	// 2b. Unclosed quoted secrets (e.g., from previously truncated titles/messages) must still be redacted.
-	unclosed := strings.Join([]string{
-		`PASSWORD="truncated_secret_without_closing_quote`,
-		`DB_PASSWORD='truncated_single_secret`,
-		`{"token": "truncated_json_secret`,
-		`Normal second line with "safe words"`,
-	}, "\n")
-	redactedUnclosed := RedactSecrets(unclosed)
-	assert.NotContains(t, redactedUnclosed, "truncated_secret_without_closing_quote")
-	assert.NotContains(t, redactedUnclosed, "truncated_single_secret")
-	assert.NotContains(t, redactedUnclosed, "truncated_json_secret")
-	assert.Contains(t, redactedUnclosed, `Normal second line with "safe words"`)
+	// 2b. Unclosed quoted secrets (e.g. truncated fallback titles), multiline quoted secrets,
+	// and Python/JSON Authorization Basic header dicts must all be redacted cleanly.
+	assert.NotContains(t, RedactSecrets(`PASSWORD="truncated_secret_without_closing_quote`), "truncated_secret_without_closing_quote")
+	assert.NotContains(t, RedactSecrets(`DB_PASSWORD='truncated_single_secret`), "truncated_single_secret")
+	assert.NotContains(t, RedactSecrets(`{"token": "truncated_json_secret`), "truncated_json_secret")
+
+	multiline := "PASSWORD=\"line1_secret\nline2_continuation\"\nDB_PASSWORD='single_line1\nsingle_line2'\n{'Authorization': 'Basic dXNlcjpwYXNzd29yZA=='}\nNormal line with \"safe words\""
+	redactedMulti := RedactSecrets(multiline)
+	for _, leak := range []string{"line1_secret", "line2_continuation", "single_line1", "single_line2", "dXNlcjpwYXNzd29yZA=="} {
+		assert.NotContains(t, redactedMulti, leak)
+	}
+	assert.Contains(t, redactedMulti, `Normal line with "safe words"`)
 
 	// 3. Plan markdown containing a long PEM block must be redacted BEFORE truncation.
 	st := newMemHarnessStore()
