@@ -169,9 +169,10 @@ func (r *IdleReaper) RunOnce(ctx context.Context) error {
 			_, suspendErr = r.suspendFn(rctx, env.OwnerUserId, false)
 		}
 
-		if errors.Is(suspendErr, ErrActiveRunsExist) {
+		var nf *store.ErrNotFound
+		if errors.Is(suspendErr, ErrActiveRunsExist) || errors.As(suspendErr, &nf) {
 			if r.logger != nil {
-				r.logger.Debug("Skipping idle suspend because active runs started concurrently",
+				r.logger.Debug("Skipping idle suspend because environment became active or was removed concurrently",
 					mlog.String("env_id", env.Id),
 					mlog.String("owner_user_id", env.OwnerUserId),
 				)

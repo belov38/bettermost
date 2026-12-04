@@ -224,8 +224,10 @@ func TestIdleReaper_IntegrationWithOrchestratorAndK8sProvisioner(t *testing.T) {
 	st.mu.Unlock()
 
 	reaper := NewIdleReaper(IdleReaperConfig{
-		Store:     st,
-		SuspendFn: orch.SuspendEnvironment,
+		Store: st,
+		SuspendEnvFn: func(rctx request.CTX, env *model.AgentEnvironment) error {
+			return orch.SuspendEnvironmentByID(rctx, env.Id, env.LastActivityAt, false)
+		},
 		IsEnabled: func() bool { return true },
 		Logger:    host.Logger(),
 	})

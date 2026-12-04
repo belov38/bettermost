@@ -169,6 +169,10 @@ func (p *UnavailableK8sProvisioner) RotateRunnerToken(_ context.Context, _ *mode
 	return p.err()
 }
 
+func (p *UnavailableK8sProvisioner) ReconcileWorkspace(_ context.Context, _ *model.AgentEnvironment) error {
+	return p.err()
+}
+
 var _ EnvironmentProvisioner = (*UnavailableK8sProvisioner)(nil)
 
 // K8sProvisionerConfig configures the Kubernetes / k3s environment provisioner.
@@ -326,7 +330,7 @@ func (p *K8sProvisioner) EnsureEnvironment(ctx context.Context, env *model.Agent
 	if err != nil {
 		return err
 	}
-	workspaceRoot, err := validateWorkspaceRoot(env.WorkspaceRoot)
+	workspaceRoot, err := ValidateWorkspaceRoot(env.WorkspaceRoot)
 	if err != nil {
 		return err
 	}
@@ -487,6 +491,36 @@ func (p *K8sProvisioner) RotateRunnerToken(ctx context.Context, env *model.Agent
 	return p.syncSecretsHashAnnotation(ctx, names.statefulSet, computeSecretsHash(finalData))
 }
 
+// ReconcileWorkspace validates env.WorkspaceRoot and patches the StatefulSet pod template
+// (without touching spec.replicas) so the updated BETTERMOST_WORKSPACE_ROOT is applied
+// without waking a suspended pod.
+func (p *K8sProvisioner) ReconcileWorkspace(ctx context.Context, env *model.AgentEnvironment) error {
+	names, err := resolveEnvResourceNames(env)
+	if err != nil {
+		return err
+	}
+	workspaceRoot, err := ValidateWorkspaceRoot(env.WorkspaceRoot)
+	if err != nil {
+		return err
+	}
+
+	labels := buildResourceLabels(env)
+	sts := p.buildStatefulSet(env, workspaceRoot, names, labels)
+	patch := map[string]any{
+		"spec": map[string]any{
+			"template": sts.Spec.Template,
+		},
+	}
+	err = p.client.doJSON(ctx, http.MethodPatch, p.statefulSetPath(names.statefulSet), "application/merge-patch+json", patch, nil)
+	if isK8sNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reconcile workspace on k8s statefulset %s: %w", names.statefulSet, err)
+	}
+	return nil
+}
+
 func (p *K8sProvisioner) Destroy(ctx context.Context, env *model.AgentEnvironment) error {
 	names, err := resolveEnvResourceNames(env)
 	if err != nil {
@@ -625,7 +659,9 @@ func buildResourceLabels(env *model.AgentEnvironment) map[string]string {
 	}
 }
 
-func validateWorkspaceRoot(raw string) (string, error) {
+// ValidateWorkspaceRoot validates that raw is empty (defaulting to /workspace) or a clean
+// absolute path strictly within the /workspace PVC mount without parent-directory traversal.
+func ValidateWorkspaceRoot(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return k8sWorkspaceMountPath, nil

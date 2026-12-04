@@ -289,8 +289,7 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 	return agents.NewIdleReaper(agents.IdleReaperConfig{
 		Store: ch.srv.Store().AgentHarness(),
 		SuspendEnvFn: func(rctx request.CTX, env *model.AgentEnvironment) error {
-			_, err := ch.agentHarness.SuspendEnvironment(rctx, env.OwnerUserId, false)
-			return err
+			return ch.agentHarness.SuspendEnvironmentByID(rctx, env.Id, env.LastActivityAt, false)
 		},
 		IsEnabled: func() bool {
 			if ch.cfgSvc == nil {

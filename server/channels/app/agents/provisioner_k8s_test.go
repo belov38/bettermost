@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
@@ -1229,4 +1230,348 @@ func TestK8sProvisioner_InClusterTokenReloadOn401AndNoTokenLeak(t *testing.T) {
 	err = p.Wake(context.Background(), env)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "tok-v2-super-secret")
+}
+
+func newTestK8sOrchestrator(t *testing.T) (*Orchestrator, *memHarnessStore, *fakeAppHost, *mockK8sServer, *K8sProvisioner) {
+	t.Helper()
+	mockK8s, caPEM := newMockK8sServer(t, "k8s-orch-tok")
+	prov, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mockK8s.srv.URL,
+		BearerToken:     "k8s-orch-tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           prov,
+		NodeID:                "node-k8s-1",
+		DisconnectGracePeriod: 100 * time.Millisecond,
+	})
+	t.Cleanup(orch.Shutdown)
+	return orch, st, host, mockK8s, prov
+}
+
+func TestOrchestrator_K8s_StartTurnAutoWakesSuspendedEnvAndDispatchesOnReconnect(t *testing.T) {
+	orch, st, host, mockK8s, _ := newTestK8sOrchestrator(t)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rawToken)
+
+	// Create a thread (without initial prompt), then suspend environment to replicas == 0.
+	thread, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		Title:      "Wake test thread",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	_, err = orch.SuspendEnvironment(rctx, ownerID, false)
+	require.NoError(t, err)
+	mockK8s.mu.Lock()
+	assert.Equal(t, float64(0), mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"])
+	mockK8s.mu.Unlock()
+
+	// StartTurn while suspended -> saves queued run AND automatically wakes StatefulSet 0 -> 1!
+	run, err := orch.StartTurn(rctx, thread.Id, StartTurnRequest{
+		Prompt: "auto-wake and execute this prompt",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, run)
+	assert.Equal(t, model.AgentRunStatusQueued, run.Status)
+
+	mockK8s.mu.Lock()
+	assert.Equal(t, float64(1), mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"],
+		"StartTurn must auto-wake suspended K8s StatefulSet to replicas=1")
+	mockK8s.mu.Unlock()
+
+	updatedEnv, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusWaking, updatedEnv.Status)
+
+	// Runner reconnects -> queued turn is dispatched automatically!
+	_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverCodex,
+			InstanceKey: "default",
+			DisplayName: "Codex",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+		},
+	})
+	startCmd := waitForCmd(t, cmds, MsgServerStartTurn)
+	var payload ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(startCmd.Payload, &payload))
+	assert.Equal(t, run.Id, payload.RunID)
+	assert.Equal(t, "auto-wake and execute this prompt", payload.Prompt)
+
+	// Verify transient Wake failure does NOT fail StartTurn (turn remains queued).
+	_, err = orch.SuspendEnvironment(rctx, ownerID, true)
+	require.NoError(t, err)
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = "/apis/apps/v1/namespaces/bettermost-runners/statefulsets/bm-agent-" + env.Id + "/scale"
+	mockK8s.customErrorStatus = http.StatusServiceUnavailable
+	mockK8s.customErrorReason = "ServiceUnavailable"
+	mockK8s.mu.Unlock()
+
+	run2, err := orch.StartTurn(rctx, thread.Id, StartTurnRequest{Prompt: "queued despite transient wake error"})
+	require.NoError(t, err)
+	require.NotNil(t, run2)
+	assert.Equal(t, model.AgentRunStatusQueued, run2.Status)
+}
+
+func TestOrchestrator_K8s_SuspendEnvironmentByID_GuardsActivityActiveRunsAndEnvID(t *testing.T) {
+	orch, st, host, mockK8s, _ := newTestK8sOrchestrator(t)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	past := model.GetMillis() - 40*60_000
+	require.NoError(t, st.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-k8s-1", past))
+	st.mu.Lock()
+	st.envs[env.Id].LastActivityAt = past
+	st.envs[env.Id].CreateAt = past
+	st.mu.Unlock()
+
+	// 1. Stale expectedLastActivityAt (newer activity arrived) -> ErrActiveRunsExist, StatefulSet stays at 1.
+	newer := past + 10_000
+	require.NoError(t, st.TouchEnvironmentActivity(rctx, env.Id, newer))
+	err = orch.SuspendEnvironmentByID(rctx, env.Id, past, false)
+	assert.ErrorIs(t, err, ErrActiveRunsExist)
+	mockK8s.mu.Lock()
+	assert.Equal(t, float64(1), mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"])
+	mockK8s.mu.Unlock()
+
+	// 2. Active run present -> ErrActiveRunsExist.
+	thread, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		Title:      "Active run guard",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusQueued,
+	})
+	require.NoError(t, err)
+	err = orch.SuspendEnvironmentByID(rctx, env.Id, newer, false)
+	assert.ErrorIs(t, err, ErrActiveRunsExist)
+
+	// Mark run completed so env becomes eligible.
+	require.NoError(t, st.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusCompleted, "", "", "", nil, model.GetMillis()))
+
+	// 3. Provisioner mismatch (BYO orchestrator asked to suspend K8s env) -> ErrProvisionerMismatch.
+	byoOrch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+		NodeID:      "node-byo",
+	})
+	t.Cleanup(byoOrch.Shutdown)
+	err = byoOrch.SuspendEnvironmentByID(rctx, env.Id, newer, false)
+	assert.ErrorIs(t, err, ErrProvisionerMismatch)
+
+	// 4. Unknown / deleted envID -> store.ErrNotFound (never suspends a recreated env by owner).
+	err = orch.SuspendEnvironmentByID(rctx, model.NewId(), newer, false)
+	var nf *store.ErrNotFound
+	assert.True(t, errors.As(err, &nf))
+
+	// 5. Matching envID, no active runs, unchanged LastActivityAt -> succeeds and scales to 0.
+	require.NoError(t, orch.SuspendEnvironmentByID(rctx, env.Id, newer, false))
+	mockK8s.mu.Lock()
+	assert.Equal(t, float64(0), mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"])
+	mockK8s.mu.Unlock()
+	suspendedEnv, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusSuspended, suspendedEnv.Status)
+}
+
+func TestOrchestrator_K8s_EnsureRetryFromErrorAndDeleteRetryAfterDestroyFailure(t *testing.T) {
+	orch, st, host, mockK8s, _ := newTestK8sOrchestrator(t)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	// Fail initial EnsureEnvironment -> DB row ends up in status=error.
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = "/api/v1/namespaces/bettermost-runners/secrets"
+	mockK8s.customErrorStatus = http.StatusServiceUnavailable
+	mockK8s.customErrorReason = "ServiceUnavailable"
+	mockK8s.mu.Unlock()
+
+	_, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.Error(t, err)
+
+	errEnv, err := st.GetEnvironmentByOwner(rctx, ownerID)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusError, errEnv.Status)
+	oldHash := errEnv.AuthTokenHash
+
+	// Clear K8s failure -> retrying EnsureUserEnvironment re-provisions, rotates token, and clears error status!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = ""
+	mockK8s.mu.Unlock()
+
+	recovered, freshToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	require.NotEmpty(t, freshToken)
+	assert.Equal(t, errEnv.Id, recovered.Id)
+	assert.Equal(t, model.AgentEnvStatusProvisioning, recovered.Status)
+	assert.NotEqual(t, oldHash, recovered.AuthTokenHash)
+	assert.Equal(t, HashToken(freshToken), recovered.AuthTokenHash)
+
+	// Verify BYO orchestrator refuses to delete a K8s environment.
+	byoOrch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+		NodeID:      "node-byo",
+	})
+	t.Cleanup(byoOrch.Shutdown)
+	err = byoOrch.DeleteUserEnvironment(rctx, ownerID)
+	assert.ErrorIs(t, err, ErrProvisionerMismatch)
+
+	// Simulate Destroy failure -> DeleteUserEnvironment returns error and keeps DB row for retry!
+	mockK8s.mu.Lock()
+	mockK8s.deleteFailPath = "/api/v1/namespaces/bettermost-runners/persistentvolumeclaims/bm-agent-pvc-" + recovered.Id
+	mockK8s.mu.Unlock()
+
+	err = orch.DeleteUserEnvironment(rctx, ownerID)
+	require.Error(t, err)
+	stillExists, getErr := st.GetEnvironment(rctx, recovered.Id)
+	require.NoError(t, getErr, "DB row must remain intact when K8s Destroy fails so retry can clean up")
+	assert.Equal(t, recovered.Id, stillExists.Id)
+
+	// Clear Destroy failure -> retry succeeds and soft-deletes DB row!
+	mockK8s.mu.Lock()
+	mockK8s.deleteFailPath = ""
+	mockK8s.mu.Unlock()
+
+	require.NoError(t, orch.DeleteUserEnvironment(rctx, ownerID))
+	_, getErr = st.GetEnvironment(rctx, recovered.Id)
+	var nf *store.ErrNotFound
+	assert.True(t, errors.As(getErr, &nf))
+}
+
+func TestOrchestrator_K8s_RotateEnvironmentTokenSyncsSecretAndPreservesDBOnFailure(t *testing.T) {
+	orch, st, host, mockK8s, _ := newTestK8sOrchestrator(t)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	env, origToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	_, err = orch.SuspendEnvironment(rctx, ownerID, false)
+	require.NoError(t, err)
+
+	origHash := HashToken(origToken)
+
+	// Simulate K8s Secret failure during rotation -> DB token hash must NOT be revoked!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = "/api/v1/namespaces/bettermost-runners/secrets/bm-agent-secret-" + env.Id
+	mockK8s.customErrorStatus = http.StatusInternalServerError
+	mockK8s.customErrorReason = "InternalError"
+	mockK8s.mu.Unlock()
+
+	_, _, err = orch.RotateEnvironmentToken(rctx, ownerID)
+	require.Error(t, err)
+	dbEnv, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, origHash, dbEnv.AuthTokenHash, "DB auth token hash must remain unchanged when K8s secret rotation fails")
+
+	// Clear error -> rotation updates K8s Secret + DB hash WITHOUT waking sleeping pod!
+	mockK8s.mu.Lock()
+	mockK8s.customErrorPath = ""
+	mockK8s.mu.Unlock()
+
+	rotatedEnv, newToken, err := orch.RotateEnvironmentToken(rctx, ownerID)
+	require.NoError(t, err)
+	require.NotEmpty(t, newToken)
+	assert.NotEqual(t, origToken, newToken)
+	assert.Equal(t, HashToken(newToken), rotatedEnv.AuthTokenHash)
+
+	mockK8s.mu.Lock()
+	defer mockK8s.mu.Unlock()
+	secData := mockK8s.secrets["bm-agent-secret-"+env.Id]["data"].(map[string]any)
+	decoded, err := base64.StdEncoding.DecodeString(secData["BETTERMOST_RUNNER_TOKEN"].(string))
+	require.NoError(t, err)
+	assert.Equal(t, newToken, string(decoded))
+	assert.Equal(t, float64(0), mockK8s.statefulSets["bm-agent-"+env.Id]["spec"].(map[string]any)["replicas"],
+		"RotateEnvironmentToken must NOT wake a suspended pod")
+}
+
+func TestOrchestrator_K8s_WakeEnvironmentUpdatesLastActivityAt(t *testing.T) {
+	orch, st, host, _, _ := newTestK8sOrchestrator(t)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	stale := model.GetMillis() - 120*60_000
+	st.mu.Lock()
+	st.envs[env.Id].LastActivityAt = stale
+	st.envs[env.Id].CreateAt = stale
+	st.mu.Unlock()
+
+	_, err = orch.SuspendEnvironment(rctx, ownerID, false)
+	require.NoError(t, err)
+
+	beforeWake := model.GetMillis()
+	woken, err := orch.WakeEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusWaking, woken.Status)
+	assert.GreaterOrEqual(t, woken.LastActivityAt, beforeWake)
+
+	dbEnv, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, dbEnv.LastActivityAt, beforeWake, "WakeEnvironment must touch LastActivityAt in DB")
+}
+
+func TestOrchestrator_K8s_UpdateUserEnvironmentValidatesAndReconcilesWorkspaceRoot(t *testing.T) {
+	orch, _, host, mockK8s, _ := newTestK8sOrchestrator(t)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+	_, err = orch.SuspendEnvironment(rctx, ownerID, false)
+	require.NoError(t, err)
+
+	// Invalid workspace root outside /workspace -> rejected with ErrInvalidWorkspaceRoot + *store.ErrInvalidInput.
+	bad := "/etc/passwd"
+	_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &bad})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrInvalidWorkspaceRoot)
+	var inv *store.ErrInvalidInput
+	assert.True(t, errors.As(err, &inv))
+
+	// Valid workspace root inside /workspace -> updates DB AND reconciles StatefulSet env WITHOUT waking pod!
+	good := "/workspace/monorepo"
+	updated, err := orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{WorkspaceRoot: &good})
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace/monorepo", updated.WorkspaceRoot)
+
+	mockK8s.mu.Lock()
+	defer mockK8s.mu.Unlock()
+	sts := mockK8s.statefulSets["bm-agent-"+env.Id]
+	assert.Equal(t, float64(0), sts["spec"].(map[string]any)["replicas"], "workspace reconciliation must NOT wake sleeping pod")
+	containers := sts["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+	envList := containers[0].(map[string]any)["env"].([]any)
+	var gotRoot string
+	for _, item := range envList {
+		m := item.(map[string]any)
+		if m["name"] == "BETTERMOST_WORKSPACE_ROOT" {
+			gotRoot, _ = m["value"].(string)
+		}
+	}
+	assert.Equal(t, "/workspace/monorepo", gotRoot)
 }
