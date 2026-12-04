@@ -123,6 +123,7 @@ type AgentHarnessStore interface {
 	UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error
 	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
+	ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error)
 	DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error
 
 	// ProviderInstances

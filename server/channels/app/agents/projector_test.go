@@ -27,11 +27,17 @@ type recordedPostUpdate struct {
 type fakePostUpdater struct {
 	mu      sync.Mutex
 	updates []recordedPostUpdate
+	nextErr error
 }
 
 func (f *fakePostUpdater) UpdateResponsePost(_ request.CTX, postID string, message string, props model.StringInterface, final bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.nextErr != nil {
+		err := f.nextErr
+		f.nextErr = nil
+		return err
+	}
 	cpProps := model.StringInterface{}
 	for k, v := range props {
 		cpProps[k] = v
@@ -130,8 +136,14 @@ func TestProjectorStreamingCheckpointsAndWSEvents(t *testing.T) {
 	reqResolved.Status = model.AgentRuntimeRequestStatusApproved
 	proj.HandleRequestResolved(meta, reqResolved)
 
-	// 7. run.completed -> final UpdatePost with accumulated text and props, plus end + conversation_updated WS events.
-	proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "", "")
+	// 7. run.completed -> final UpdatePost error must propagate (withholding ACK), then retry succeeds.
+	posts.nextErr = assert.AnError
+	_, termErr := proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "", "")
+	require.Error(t, termErr)
+
+	finalMsg, termErr := proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "", "")
+	require.NoError(t, termErr)
+	assert.Equal(t, "Hello world!", finalMsg)
 
 	updates := posts.Updates()
 	require.Len(t, updates, 2)
@@ -327,4 +339,64 @@ func TestBuildConversationResponse(t *testing.T) {
 	assert.Equal(t, "all: test", round.ToolCalls[0].Result)
 	assert.Equal(t, "bash", round.ToolCalls[1].Name)
 	assert.Equal(t, ToolCallStatusPending, round.ToolCalls[1].Status)
+}
+
+func TestProjectorUserInputQuestionCardTranslation(t *testing.T) {
+	req := &model.AgentRuntimeRequest{
+		Id:              model.NewId(),
+		RunId:           model.NewId(),
+		AgentThreadId:   model.NewId(),
+		NativeRequestId: "q_req_1",
+		Kind:            model.AgentRuntimeRequestKindUserInput,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload: json.RawMessage(`{
+			"questions": [
+				{
+					"id": "env_choice",
+					"header": "Target Environment",
+					"question": "Which environment should I deploy to?",
+					"options": [
+						{"label": "staging", "description": "Staging cluster"},
+						{"label": "production", "description": "Production cluster"}
+					],
+					"isOther": true
+				}
+			]
+		}`),
+	}
+
+	tc := runtimeRequestToToolCall(req)
+	assert.Equal(t, "q_req_1", tc.ID)
+	assert.Equal(t, "AskUserQuestion", tc.Name)
+	assert.Equal(t, "select", tc.UserInteraction)
+
+	args, ok := tc.Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Which environment should I deploy to?", args["question"])
+	assert.Equal(t, true, args["allow_free_form"])
+	opts, ok := args["options"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, opts, 2)
+	assert.Equal(t, "staging", opts[0]["label"])
+
+	// Answered state populates Mobile parseAnswerFromResult JSON.
+	answered := req.Clone()
+	answered.Status = model.AgentRuntimeRequestStatusAnswered
+	answered.Response = buildRunnerUserInputResponse(req.Payload, ToolAnswerInput{
+		Selected: []string{"staging"},
+		Custom:   "with canary",
+	})
+	tcAnswered := runtimeRequestToToolCall(answered)
+	assert.Equal(t, ToolCallStatusSuccess, tcAnswered.Status)
+	assert.Contains(t, tcAnswered.Result, `"staging"`)
+	assert.Contains(t, tcAnswered.Result, `"with canary"`)
+
+	// Verify Codex answers keyed by question.id were produced in response JSON.
+	var decoded struct {
+		Answers map[string]struct {
+			Answers []string `json:"answers"`
+		} `json:"answers"`
+	}
+	require.NoError(t, json.Unmarshal(answered.Response, &decoded))
+	assert.Equal(t, []string{"staging", "with canary"}, decoded.Answers["env_choice"].Answers)
 }

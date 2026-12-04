@@ -28,7 +28,17 @@ type stubStore struct {
 	mu        sync.Mutex
 	env       *model.AgentEnvironment
 	providers []*model.AgentProviderInstance
+	threads   map[string]*model.AgentThread
 	runs      map[string]*model.AgentRun
+}
+
+func (s *stubStore) GetThread(_ request.CTX, id string) (*model.AgentThread, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if th, ok := s.threads[id]; ok {
+		return th.Clone(), nil
+	}
+	return nil, store.NewErrNotFound("AgentThread", id)
 }
 
 func (s *stubStore) GetEnvironmentByTokenHash(_ request.CTX, tokenHash string) (*model.AgentEnvironment, error) {
@@ -87,6 +97,13 @@ func TestMockRunnerTurnApprovalAndReconnectReplay(t *testing.T) {
 			OwnerUserId:   model.NewId(),
 			AuthTokenHash: hash,
 			Status:        model.AgentEnvStatusProvisioning,
+		},
+		threads: map[string]*model.AgentThread{
+			threadID: {
+				Id:            threadID,
+				EnvironmentId: envID,
+				DriverKind:    model.AgentDriverCodex,
+			},
 		},
 		runs: map[string]*model.AgentRun{
 			runID: {

@@ -5,12 +5,13 @@ package agents
 
 import (
 	"context"
-	"sort"
-	"strings"
-	"sync"
+	"errors"
 
 	"github.com/mattermost/mattermost/server/public/model"
 )
+
+// ErrSecretsNotSupported is returned when the active provisioner does not manage secrets server-side.
+var ErrSecretsNotSupported = errors.New("secret sync is not supported by the external BYO provisioner")
 
 // EnvironmentProvisioner manages the underlying execution sandbox lifecycle for an AgentEnvironment.
 type EnvironmentProvisioner interface {
@@ -23,16 +24,11 @@ type EnvironmentProvisioner interface {
 }
 
 // BYOProvisioner implements EnvironmentProvisioner for user-managed / external runners
-// connecting over WSS with a bearer token. Secret values are write-only and never returned.
-type BYOProvisioner struct {
-	mu         sync.RWMutex
-	secretKeys map[string]map[string]struct{} // envID -> set of configured key names
-}
+// connecting over WSS with a bearer token. Secrets are managed directly by the runner host.
+type BYOProvisioner struct{}
 
 func NewBYOProvisioner() *BYOProvisioner {
-	return &BYOProvisioner{
-		secretKeys: make(map[string]map[string]struct{}),
-	}
+	return &BYOProvisioner{}
 }
 
 func (p *BYOProvisioner) Kind() model.AgentProvisionerKind {
@@ -51,38 +47,11 @@ func (p *BYOProvisioner) Suspend(_ context.Context, _ *model.AgentEnvironment) e
 	return nil
 }
 
-func (p *BYOProvisioner) SyncSecrets(_ context.Context, env *model.AgentEnvironment, set map[string]string, del []string) ([]string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	keySet := p.secretKeys[env.Id]
-	if keySet == nil {
-		keySet = make(map[string]struct{})
-		p.secretKeys[env.Id] = keySet
-	}
-
-	for k := range set {
-		trimmed := strings.TrimSpace(k)
-		if trimmed != "" {
-			keySet[trimmed] = struct{}{}
-		}
-	}
-	for _, k := range del {
-		delete(keySet, strings.TrimSpace(k))
-	}
-
-	keys := make([]string, 0, len(keySet))
-	for k := range keySet {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys, nil
+func (p *BYOProvisioner) SyncSecrets(_ context.Context, _ *model.AgentEnvironment, _ map[string]string, _ []string) ([]string, error) {
+	return nil, ErrSecretsNotSupported
 }
 
-func (p *BYOProvisioner) Destroy(_ context.Context, env *model.AgentEnvironment) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	delete(p.secretKeys, env.Id)
+func (p *BYOProvisioner) Destroy(_ context.Context, _ *model.AgentEnvironment) error {
 	return nil
 }
 

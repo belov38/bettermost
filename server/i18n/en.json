@@ -370,14 +370,44 @@
     "description": "API error returned when a user attempts to access or modify another user's private AI agent thread, run, or runtime request."
   },
   {
+    "id": "api.agent_harness.runner_auth.env_mismatch.app_error",
+    "translation": "Runner environment ID does not match the authenticated token.",
+    "description": "HTTP 403 error returned on the runner WebSocket handshake when the X-Bettermost-Environment-Id header does not match the environment bound to the Bearer token."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.invalid_token.app_error",
+    "translation": "Invalid runner authentication token.",
+    "description": "HTTP 401 error returned on the runner WebSocket handshake when the provided Bearer token does not match any active agent environment."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.missing_env_id.app_error",
+    "translation": "Missing runner environment ID header.",
+    "description": "HTTP 401 error returned on the runner WebSocket handshake when the required X-Bettermost-Environment-Id header is absent or empty."
+  },
+  {
+    "id": "api.agent_harness.runner_auth.missing_token.app_error",
+    "translation": "Missing runner authentication token.",
+    "description": "HTTP 401 error returned on the runner WebSocket handshake when the Authorization Bearer header is absent or empty."
+  },
+  {
     "id": "api.agent_harness.runner_not_connected.app_error",
     "translation": "Personal agent runner is not connected.",
     "description": "API error returned when a command requires an active WebSocket connection from the user's personal AI agent runner, but no runner is currently connected."
   },
   {
+    "id": "api.agent_harness.secrets_not_supported.app_error",
+    "translation": "Server-side secret sync is not supported for external BYO runner environments.",
+    "description": "HTTP 501 error returned when a user attempts to sync secrets on an external bring-your-own runner environment whose secrets must be configured directly on the runner host."
+  },
+  {
     "id": "api.agent_harness.steer_not_supported.app_error",
     "translation": "The active agent provider does not support mid-turn steering.",
     "description": "API error returned when a user sends a mid-turn steer request to a thread whose active harness provider does not support steering."
+  },
+  {
+    "id": "api.agent_harness.system_bot_collision.app_error",
+    "translation": "Unable to initialize the system AI agent bot because the configured username is already in use.",
+    "description": "Server error returned when the native AI agent harness cannot create its trusted system bot because an untrusted user or bot already occupies HarnessSettings.SystemBotUsername."
   },
   {
     "id": "api.ai_bridge_test_helper.disabled.app_error",

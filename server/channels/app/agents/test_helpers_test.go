@@ -182,6 +182,21 @@ func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) (
 	return out, nil
 }
 
+func (m *memHarnessStore) ListEnvironmentsByNode(_ request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*model.AgentEnvironment
+	for _, env := range m.envs {
+		if env.DeleteAt != 0 {
+			continue
+		}
+		if env.ConnectedNodeId == nodeID || (env.ConnectedNodeId == "" && env.LastHeartbeatAt <= staleBeforeMillis) {
+			out = append(out, env.Clone())
+		}
+	}
+	return out, nil
+}
+
 func (m *memHarnessStore) DeleteEnvironment(_ request.CTX, id string, deleteAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

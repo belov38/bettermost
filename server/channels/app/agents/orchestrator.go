@@ -26,6 +26,7 @@ var (
 	ErrSteerNotSupported    = errors.New("active provider does not support steering")
 	ErrThreadArchived       = errors.New("agent thread is archived")
 	ErrInvalidRuntimeStatus = errors.New("invalid runtime request resolution status")
+	ErrSystemBotCollision   = errors.New("agent system bot username collision")
 )
 
 const (
@@ -33,6 +34,7 @@ const (
 	defaultSystemBotDisplayName = "Bettermost Agent"
 	fallbackTitleMaxRunes       = 60
 	titleExcerptMaxRunes        = 500
+	defaultHeartbeatTimeoutSecs = 90
 )
 
 // AppHost abstracts the Mattermost server capabilities required by the agents package
@@ -45,6 +47,8 @@ type AppHost interface {
 	Logger() mlog.LoggerIFace
 	EnsureSystemAgentBot(rctx request.CTX, username, displayName string) (*model.Bot, error)
 	GetOrCreateDirectChannel(rctx request.CTX, userID, botUserID string) (*model.Channel, error)
+	GetChannel(rctx request.CTX, channelID string) (*model.Channel, error)
+	GetUser(rctx request.CTX, userID string) (*model.User, error)
 	CreatePost(rctx request.CTX, post *model.Post) (*model.Post, error)
 	GetPost(rctx request.CTX, postID string) (*model.Post, error)
 	GetReplyCount(rctx request.CTX, rootPostID string) (int64, error)
@@ -160,11 +164,14 @@ type Orchestrator struct {
 	provisioner EnvironmentProvisioner
 	gateway     *RunnerGateway
 	projector   *Projector
+	nodeID      string
 
 	mu              sync.Mutex
+	threadLocks     map[string]*sync.Mutex
 	activeRunMeta   map[string]RunProjectionMeta // runID -> projection meta
 	activeEnvRuns   map[string]map[string]struct{}
-	queuedRunPrompt map[string]StartTurnRequest // runID -> original prompt/files for queued dispatch
+	dispatchedRuns  map[string]struct{}         // runID -> dispatched to runner via server.start_turn
+	queuedRunPrompt map[string]StartTurnRequest // runID -> prompt metadata for queued dispatch
 	handoffReason   map[string]string           // threadID -> pending handoff reason
 }
 
@@ -172,6 +179,10 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	prov := cfg.Provisioner
 	if prov == nil {
 		prov = NewBYOProvisioner()
+	}
+	nodeID := cfg.NodeID
+	if nodeID == "" {
+		nodeID = "local"
 	}
 
 	proj := NewProjector(ProjectorConfig{
@@ -185,8 +196,11 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		host:            cfg.Host,
 		provisioner:     prov,
 		projector:       proj,
+		nodeID:          nodeID,
+		threadLocks:     make(map[string]*sync.Mutex),
 		activeRunMeta:   make(map[string]RunProjectionMeta),
 		activeEnvRuns:   make(map[string]map[string]struct{}),
+		dispatchedRuns:  make(map[string]struct{}),
 		queuedRunPrompt: make(map[string]StartTurnRequest),
 		handoffReason:   make(map[string]string),
 	}
@@ -195,7 +209,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		Store:                 cfg.Store,
 		Publisher:             cfg.Host,
 		Logger:                cfg.Host.Logger(),
-		NodeID:                cfg.NodeID,
+		NodeID:                nodeID,
 		DisconnectGracePeriod: cfg.DisconnectGracePeriod,
 		OnRunnerReady:         orch.onRunnerReady,
 		OnHeartbeat:           orch.onRunnerHeartbeat,
@@ -210,27 +224,66 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 func (o *Orchestrator) Gateway() *RunnerGateway { return o.gateway }
 func (o *Orchestrator) Projector() *Projector   { return o.projector }
 
-// Start runs crash recovery for any active runs and pending requests left behind by a prior restart.
+func (o *Orchestrator) threadMu(threadID string) *sync.Mutex {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	mu := o.threadLocks[threadID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		o.threadLocks[threadID] = mu
+	}
+	return mu
+}
+
+// Start runs cluster-safe crash recovery for environments previously attached to this node
+// (or stale unowned environments). It is a no-op when HarnessSettings.Enable is false.
 func (o *Orchestrator) Start(rctx request.CTX) error {
+	if !o.isEnabled() {
+		return nil
+	}
 	now := model.GetMillis()
-	interrupted, err := o.store.InterruptAllActiveRuns(rctx, "", "server_restarted", "Server restarted before turn completed", now)
+	staleBefore := now - int64(o.heartbeatTimeoutSeconds())*1000
+	envs, err := o.store.ListEnvironmentsByNode(rctx, o.nodeID, staleBefore)
 	if err != nil {
-		return fmt.Errorf("crash recovery interrupt runs: %w", err)
+		return fmt.Errorf("crash recovery list node environments: %w", err)
 	}
-	expired, err := o.store.ExpireAllPendingRequests(rctx, "", now)
-	if err != nil {
-		return fmt.Errorf("crash recovery expire requests: %w", err)
+
+	var totalInterrupted, totalExpired int64
+	for _, env := range envs {
+		n, err := o.store.InterruptAllActiveRuns(rctx, env.Id, "server_restarted", sanitizeRunErrorMessage("server_restarted"), now)
+		if err != nil {
+			return fmt.Errorf("crash recovery interrupt runs env=%s: %w", env.Id, err)
+		}
+		totalInterrupted += n
+
+		m, err := o.store.ExpireAllPendingRequests(rctx, env.Id, now)
+		if err != nil {
+			return fmt.Errorf("crash recovery expire requests env=%s: %w", env.Id, err)
+		}
+		totalExpired += m
+
+		if env.ConnectedNodeId == o.nodeID && env.Status == model.AgentEnvStatusReady {
+			_ = o.store.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusDegraded, "", env.LastHeartbeatAt)
+		}
 	}
-	if interrupted > 0 || expired > 0 {
-		o.host.Logger().Info("Agent harness crash recovery finalized stale state",
-			mlog.Int("interrupted_runs", int(interrupted)),
-			mlog.Int("expired_requests", int(expired)),
+
+	if totalInterrupted > 0 || totalExpired > 0 {
+		o.host.Logger().Info("Agent harness crash recovery finalized stale state for node",
+			mlog.String("node_id", o.nodeID),
+			mlog.Int("interrupted_runs", int(totalInterrupted)),
+			mlog.Int("expired_requests", int(totalExpired)),
 		)
 	}
 	return nil
 }
 
-// Shutdown gracefully closes all runner connections and stops timers.
+// DisconnectAllRunners closes all live runner WebSocket connections without shutting down the gateway.
+// Called when HarnessSettings.Enable transitions from true to false at runtime.
+func (o *Orchestrator) DisconnectAllRunners() {
+	o.gateway.DisconnectAll()
+}
+
+// Shutdown permanently closes all runner connections and stops timers.
 func (o *Orchestrator) Shutdown() {
 	o.gateway.Shutdown()
 }
@@ -241,6 +294,13 @@ func (o *Orchestrator) isEnabled() bool {
 		return false
 	}
 	return model.SafeDereference(cfg.HarnessSettings.Enable)
+}
+
+func (o *Orchestrator) heartbeatTimeoutSeconds() int {
+	if cfg := o.host.Config(); cfg != nil && cfg.HarnessSettings.RunnerHeartbeatTimeoutSeconds != nil && *cfg.HarnessSettings.RunnerHeartbeatTimeoutSeconds > 0 {
+		return *cfg.HarnessSettings.RunnerHeartbeatTimeoutSeconds
+	}
+	return defaultHeartbeatTimeoutSecs
 }
 
 func (o *Orchestrator) defaultDriver() model.AgentDriverKind {
@@ -270,7 +330,7 @@ func (o *Orchestrator) defaultIdleSuspendMinutes() int {
 	return model.AgentEnvDefaultIdleSuspendMinutes
 }
 
-// EnsureSystemAgentBot creates or retrieves the system-managed native AI agent bot (IsAgent = true).
+// EnsureSystemAgentBot creates or retrieves the trusted system-managed native AI agent bot (IsAgent = true).
 func (o *Orchestrator) EnsureSystemAgentBot(rctx request.CTX) (*model.Bot, error) {
 	username := defaultSystemBotUsername
 	displayName := defaultSystemBotDisplayName
@@ -316,7 +376,6 @@ func (o *Orchestrator) EnsureUserEnvironment(rctx request.CTX, ownerUserID strin
 
 	saved, err := o.store.SaveEnvironment(rctx, env)
 	if err != nil {
-		// Handle concurrent lazy creation race.
 		var conflict *store.ErrConflict
 		if errors.As(err, &conflict) {
 			if existing, getErr := o.store.GetEnvironmentByOwner(rctx, ownerUserID); getErr == nil {
@@ -384,9 +443,9 @@ func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID strin
 	}
 	now := model.GetMillis()
 	o.gateway.CloseEnvironment(env.Id, true)
-	_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_deleted", "Environment was deleted", now)
+	_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_deleted", sanitizeRunErrorMessage("environment_deleted"), now)
 	_, _ = o.store.ExpireAllPendingRequests(rctx, env.Id, now)
-	o.cancelTrackedEnvStreams(rctx, env.Id, "Environment was deleted")
+	o.cancelTrackedEnvStreams(rctx, env.Id, sanitizeRunErrorMessage("environment_deleted"))
 	if err := o.provisioner.Destroy(rctx.Context(), env); err != nil {
 		o.host.Logger().Warn("Provisioner Destroy failed", mlog.String("env_id", env.Id), mlog.Err(err))
 	}
@@ -434,9 +493,9 @@ func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, 
 	}
 	if activeCount > 0 && force {
 		now := model.GetMillis()
-		_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_suspended", "Environment suspended", now)
+		_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_suspended", sanitizeRunErrorMessage("environment_suspended"), now)
 		_, _ = o.store.ExpireAllPendingRequests(rctx, env.Id, now)
-		o.cancelTrackedEnvStreams(rctx, env.Id, "Environment suspended")
+		o.cancelTrackedEnvStreams(rctx, env.Id, sanitizeRunErrorMessage("environment_suspended"))
 	}
 
 	o.gateway.CloseEnvironment(env.Id, true)
@@ -560,7 +619,7 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 	if strings.TrimSpace(req.InitialPrompt) != "" {
 		firstRun, err = o.StartTurn(rctx, thread.Id, StartTurnRequest{
 			Prompt:        req.InitialPrompt,
-			FileIDs:       req.FileIDs,
+			FileIDs:       rootPost.FileIds,
 			TriggerPostID: rootPost.Id,
 		})
 		if err != nil {
@@ -592,6 +651,10 @@ func (o *Orchestrator) GetThreadDetail(rctx request.CTX, threadID string) (*Thre
 }
 
 func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch UpdateThreadRequest) (*model.AgentThread, error) {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return nil, err
@@ -636,19 +699,24 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 }
 
 func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return nil, err
 	}
 
-	_ = o.InterruptThread(rctx, threadID, "thread_archived")
-
+	// Mark archived FIRST while holding threadMu so concurrent drainQueue/StartTurn cannot dispatch new runs.
 	now := model.GetMillis()
 	if err := o.store.SetThreadArchived(rctx, threadID, now); err != nil {
 		return nil, err
 	}
 	thread.ArchivedAt = now
 	thread.UpdateAt = now
+
+	o.cancelThreadRunsLocked(rctx, thread, "thread_archived", now)
 
 	_ = o.gateway.SendCommand(thread.EnvironmentId, MsgServerUnloadThread, ServerUnloadThreadPayload{
 		ThreadID:       thread.Id,
@@ -661,6 +729,10 @@ func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.
 }
 
 func (o *Orchestrator) UnarchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return nil, err
@@ -675,18 +747,24 @@ func (o *Orchestrator) UnarchiveThread(rctx request.CTX, threadID string) (*mode
 }
 
 func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return err
 	}
-	_ = o.InterruptThread(rctx, threadID, "thread_deleted")
+
+	now := model.GetMillis()
+	o.cancelThreadRunsLocked(rctx, thread, "thread_deleted", now)
+
 	_ = o.gateway.SendCommand(thread.EnvironmentId, MsgServerUnloadThread, ServerUnloadThreadPayload{
 		ThreadID:       thread.Id,
 		DriverKind:     thread.DriverKind,
 		NativeThreadID: thread.NativeThreadId,
 	})
 
-	now := model.GetMillis()
 	if err := o.store.DeleteThread(rctx, threadID, now); err != nil {
 		return err
 	}
@@ -695,16 +773,78 @@ func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
 	return nil
 }
 
+// cancelThreadRunsLocked cancels all queued runs locally (without sending server.interrupt_turn)
+// and interrupts only dispatched/running runs on the runner, expiring pending requests and releasing stream state.
+func (o *Orchestrator) cancelThreadRunsLocked(rctx request.CTX, thread *model.AgentThread, reason string, now int64) {
+	runs, err := o.store.ListRunsByThread(rctx, thread.Id, 0)
+	if err != nil {
+		return
+	}
+
+	safeMsg := sanitizeRunErrorMessage(reason)
+	for _, run := range runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+
+		o.expirePendingRequestsForRun(rctx, run.Id, now)
+
+		dispatched := o.isRunDispatched(run.Id)
+		if !dispatched && run.Status == model.AgentRunStatusQueued {
+			// Local queued run never sent to runner: cancel locally without server.interrupt_turn.
+			_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now)
+			meta := o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
+			o.gateway.MarkRunTerminal(thread.EnvironmentId, run.Id)
+			_, _ = o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
+			continue
+		}
+
+		sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+			RunID:    run.Id,
+			ThreadID: thread.Id,
+			Reason:   reason,
+		})
+		if sendErr != nil {
+			_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now)
+			meta := o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
+			o.gateway.MarkRunTerminal(thread.EnvironmentId, run.Id)
+			_, _ = o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
+		}
+	}
+}
+
+func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID string, now int64) {
+	reqs, err := o.store.ListRequestsByRun(rctx, runID)
+	if err != nil {
+		return
+	}
+	for _, req := range reqs {
+		if req.Status == model.AgentRuntimeRequestStatusPending {
+			_ = o.store.ResolveRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusCancelled, json.RawMessage(`{}`), now)
+		}
+	}
+}
+
 // --- Turns, Runs, Hooks, Approvals ---
 
-// HandleUserPost is invoked asynchronously from App.CreatePost to detect replies in an AgentThread DM.
+// HandleUserPost is invoked asynchronously from App.CreatePost to detect both:
+// 1. First root DM messages sent by a human user directly to the trusted system AI bot (Mobile UX), and
+// 2. Follow-up replies inside an existing AgentThread DM.
 func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	if post == nil || !o.isEnabled() {
 		return
 	}
-	if post.Type == model.PostTypeLLMBot || post.RootId == "" {
+	if post.Type != "" || post.UserId == "" {
 		return
 	}
+
+	// Case 1: Root DM message directly to the trusted system AI bot -> auto-create AgentThread and start turn!
+	if post.RootId == "" {
+		o.handleNewDMRootPost(rctx, post)
+		return
+	}
+
+	// Case 2: Reply in an existing AgentThread.
 	thread, err := o.store.GetThreadByRootPostID(rctx, post.RootId)
 	if err != nil {
 		return
@@ -712,7 +852,8 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	if thread.OwnerUserId != post.UserId || thread.ArchivedAt != 0 {
 		return
 	}
-	// Avoid double-triggering if this post already triggered a run (e.g. REST StartTurn created the post).
+
+	// Belt-and-suspenders dedup by TriggerPostId.
 	runs, err := o.store.ListRunsByThread(rctx, thread.Id, 0)
 	if err == nil {
 		for _, r := range runs {
@@ -735,7 +876,80 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	}
 }
 
+func (o *Orchestrator) handleNewDMRootPost(rctx request.CTX, post *model.Post) {
+	ch, err := o.host.GetChannel(rctx, post.ChannelId)
+	if err != nil || ch == nil || ch.Type != model.ChannelTypeDirect {
+		return
+	}
+	bot, err := o.EnsureSystemAgentBot(rctx)
+	if err != nil || bot == nil || post.UserId == bot.UserId {
+		return
+	}
+	// Verify this DM is strictly between post.UserId and the trusted system agent bot.
+	expectedDMName := model.GetDMNameFromIds(post.UserId, bot.UserId)
+	if ch.Name != expectedDMName {
+		return
+	}
+	// Do not trigger turns from other bots posting in DM.
+	if sender, uErr := o.host.GetUser(rctx, post.UserId); uErr == nil && sender != nil && sender.IsBot {
+		return
+	}
+
+	env, err := o.GetUserEnvironment(rctx, post.UserId)
+	if err != nil {
+		o.host.Logger().Warn("Failed to ensure user environment on DM root post",
+			mlog.String("user_id", post.UserId),
+			mlog.Err(err),
+		)
+		return
+	}
+
+	thread, err := o.store.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:     post.UserId,
+		EnvironmentId:   env.Id,
+		ChannelId:       ch.Id,
+		RootPostId:      post.Id,
+		BotUserId:       bot.UserId,
+		Title:           deriveFallbackTitle(post.Message),
+		TitleSource:     model.AgentTitleSourceFallback,
+		DriverKind:      o.defaultDriver(),
+		RuntimeMode:     o.defaultRuntimeMode(),
+		InteractionMode: model.AgentInteractionModeDefault,
+		Cwd:             env.WorkspaceRoot,
+	})
+	if err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			// Thread was already created concurrently for this root post; avoid duplicate turn.
+			return
+		}
+		o.host.Logger().Warn("Failed to save AgentThread for DM root post",
+			mlog.String("post_id", post.Id),
+			mlog.Err(err),
+		)
+		return
+	}
+
+	o.projector.PublishThreadUpdated(post.UserId, thread, "created")
+
+	if _, err := o.StartTurn(rctx, thread.Id, StartTurnRequest{
+		Prompt:        post.Message,
+		FileIDs:       post.FileIds,
+		TriggerPostID: post.Id,
+	}); err != nil {
+		o.host.Logger().Warn("Failed to start first turn for DM root post",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("post_id", post.Id),
+			mlog.Err(err),
+		)
+	}
+}
+
 func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTurnRequest) (*model.AgentRun, error) {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return nil, err
@@ -772,35 +986,43 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		}
 	}
 
-	// Check existing runs to determine if an active run is already executing.
 	existingRuns, err := o.store.ListRunsByThread(rctx, thread.Id, 0)
 	if err != nil {
 		return nil, err
 	}
 
-	var activeRun *model.AgentRun
+	var anyActiveRun *model.AgentRun
+	var executingRun *model.AgentRun
 	for _, r := range existingRuns {
 		if r.Status.IsActive() {
-			activeRun = r
-			break
+			if anyActiveRun == nil {
+				anyActiveRun = r
+			}
+			// Only an actually executing, runner-dispatched run can be steered (never a queued run).
+			if (r.Status == model.AgentRunStatusRunning ||
+				r.Status == model.AgentRunStatusWaitingApproval ||
+				r.Status == model.AgentRunStatusWaitingInput) && o.isRunDispatched(r.Id) {
+				executingRun = r
+				break
+			}
 		}
 	}
 
-	// If an active run is already executing and the provider supports active steering, steer it!
-	if activeRun != nil && o.providerSupportsSteer(rctx, thread) {
+	// Auto-steer ONLY when a run is actively executing on the runner and the provider supports steering.
+	if executingRun != nil && o.providerSupportsSteer(rctx, thread) {
 		if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
-			RunID:    activeRun.Id,
+			RunID:    executingRun.Id,
 			ThreadID: thread.Id,
 			Message:  req.Prompt,
 		}); err == nil {
 			_ = o.store.TouchEnvironmentActivity(rctx, thread.EnvironmentId, model.GetMillis())
-			return activeRun, nil
+			return executingRun, nil
 		}
 	}
 
-	// Create user trigger post in DM thread if called from REST without an existing post.
-	triggerPostID := req.TriggerPostID
-	if triggerPostID == "" {
+	// Create or load the authorized triggerPost; attachment metadata is ALWAYS sourced from the saved post.
+	var triggerPost *model.Post
+	if req.TriggerPostID == "" {
 		userPost, postErr := o.host.CreatePost(rctx, &model.Post{
 			UserId:    thread.OwnerUserId,
 			ChannelId: thread.ChannelId,
@@ -811,7 +1033,17 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		if postErr != nil {
 			return nil, postErr
 		}
-		triggerPostID = userPost.Id
+		triggerPost = userPost
+	} else {
+		p, pErr := o.host.GetPost(rctx, req.TriggerPostID)
+		if pErr == nil && p != nil {
+			triggerPost = p
+		}
+	}
+
+	triggerPostID := req.TriggerPostID
+	if triggerPost != nil {
+		triggerPostID = triggerPost.Id
 	}
 
 	runID := model.NewId()
@@ -857,25 +1089,25 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 
 	_ = o.store.TouchEnvironmentActivity(rctx, thread.EnvironmentId, model.GetMillis())
 
-	// If another run is already active, keep this run queued until the active run terminates.
-	if activeRun != nil {
+	// If another run is already active (executing OR already dispatched/queued), keep this run queued.
+	if anyActiveRun != nil {
 		o.mu.Lock()
 		o.queuedRunPrompt[run.Id] = StartTurnRequest{
 			Prompt:        req.Prompt,
-			FileIDs:       append([]string(nil), req.FileIDs...),
 			TriggerPostID: triggerPostID,
 		}
 		o.mu.Unlock()
 		return run, nil
 	}
 
-	if err := o.dispatchRunToRunner(rctx, thread, run, req.Prompt, req.FileIDs); err != nil {
-		// If runner is not currently connected, keep run queued so onRunnerReady can dispatch it.
+	// Atomically claim dispatch under threadMu so concurrent runner.hello / StartTurn cannot double-dispatch.
+	o.markRunDispatched(run.Id)
+	if err := o.dispatchRunToRunner(rctx, thread, run, req.Prompt, triggerPost); err != nil {
+		o.clearRunDispatched(run.Id)
 		if errors.Is(err, ErrRunnerNotConnected) {
 			o.mu.Lock()
 			o.queuedRunPrompt[run.Id] = StartTurnRequest{
 				Prompt:        req.Prompt,
-				FileIDs:       append([]string(nil), req.FileIDs...),
 				TriggerPostID: triggerPostID,
 			}
 			o.mu.Unlock()
@@ -887,20 +1119,36 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	return run, nil
 }
 
-func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, fileIDs []string) error {
-	attachments := make([]TurnAttachment, 0, len(fileIDs))
-	for _, fid := range fileIDs {
-		fi, err := o.host.GetFileInfo(rctx, fid)
-		if err != nil || fi == nil {
-			attachments = append(attachments, TurnAttachment{FileID: fid})
-			continue
+func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, triggerPost *model.Post) error {
+	if triggerPost == nil && run.TriggerPostId != "" {
+		if p, err := o.host.GetPost(rctx, run.TriggerPostId); err == nil {
+			triggerPost = p
 		}
-		attachments = append(attachments, TurnAttachment{
-			FileID:   fi.Id,
-			Name:     fi.Name,
-			MimeType: fi.MimeType,
-			Size:     fi.Size,
-		})
+	}
+
+	// Build attachments strictly from the saved, authorized triggerPost.FileIds and verify channel/post ownership.
+	attachments := make([]TurnAttachment, 0)
+	if triggerPost != nil && len(triggerPost.FileIds) > 0 {
+		for _, fid := range triggerPost.FileIds {
+			fi, err := o.host.GetFileInfo(rctx, fid)
+			if err != nil || fi == nil {
+				continue
+			}
+			if !isFileAuthorizedForPost(fi, triggerPost, thread.ChannelId) {
+				o.host.Logger().Warn("Skipped unauthorized file attachment on agent turn",
+					mlog.String("file_id", fid),
+					mlog.String("post_id", triggerPost.Id),
+					mlog.String("channel_id", thread.ChannelId),
+				)
+				continue
+			}
+			attachments = append(attachments, TurnAttachment{
+				ID:       fi.Id,
+				Name:     fi.Name,
+				MimeType: fi.MimeType,
+				Size:     fi.Size,
+			})
+		}
 	}
 
 	var handoff *ContextHandoff
@@ -933,7 +1181,24 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 	return o.gateway.SendCommand(thread.EnvironmentId, MsgServerStartTurn, payload)
 }
 
+func isFileAuthorizedForPost(fi *model.FileInfo, post *model.Post, channelID string) bool {
+	if fi == nil || post == nil {
+		return false
+	}
+	if fi.PostId != "" {
+		return fi.PostId == post.Id
+	}
+	if fi.ChannelId != "" {
+		return fi.ChannelId == channelID
+	}
+	return fi.CreatorId == post.UserId
+}
+
 func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason string) error {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return err
@@ -943,23 +1208,34 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 		return err
 	}
 
+	now := model.GetMillis()
+	safeMsg := sanitizeRunErrorMessage(reason)
 	found := false
 	for _, run := range runs {
 		if !run.Status.IsActive() {
 			continue
 		}
 		found = true
+		o.expirePendingRequestsForRun(rctx, run.Id, now)
+
+		if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
+			_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now)
+			meta := o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
+			o.gateway.MarkRunTerminal(thread.EnvironmentId, run.Id)
+			_, _ = o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
+			continue
+		}
+
 		sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
 			RunID:    run.Id,
 			ThreadID: thread.Id,
 			Reason:   reason,
 		})
 		if sendErr != nil {
-			// Runner not connected: finalize immediately in DB and UI.
-			now := model.GetMillis()
-			_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", "interrupted", reason, nil, now)
+			_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now)
 			meta := o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
-			o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", reason)
+			o.gateway.MarkRunTerminal(thread.EnvironmentId, run.Id)
+			_, _ = o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
 		}
 	}
 	if !found {
@@ -968,12 +1244,56 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 	return nil
 }
 
+// InterruptByResponsePost stops ONLY the specific run associated with responsePostID.
 func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID string) error {
 	run, err := o.store.GetRunByResponsePostID(rctx, responsePostID)
 	if err != nil {
 		return err
 	}
-	return o.InterruptThread(rctx, run.AgentThreadId, "user_stopped")
+
+	tmu := o.threadMu(run.AgentThreadId)
+	tmu.Lock()
+	defer tmu.Unlock()
+
+	// Re-fetch under threadMu to avoid acting on stale status.
+	run, err = o.store.GetRun(rctx, run.Id)
+	if err != nil {
+		return err
+	}
+	if !run.Status.IsActive() {
+		return ErrNoActiveRun
+	}
+	thread, err := o.store.GetThread(rctx, run.AgentThreadId)
+	if err != nil {
+		return err
+	}
+
+	now := model.GetMillis()
+	reason := "user_stopped"
+	safeMsg := sanitizeRunErrorMessage(reason)
+	o.expirePendingRequestsForRun(rctx, run.Id, now)
+
+	// If this specific run was queued and never sent to the runner, cancel locally without interrupting runner.
+	if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
+		_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now)
+		meta := o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
+		o.gateway.MarkRunTerminal(thread.EnvironmentId, run.Id)
+		_, _ = o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
+		return nil
+	}
+
+	sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+		RunID:    run.Id,
+		ThreadID: thread.Id,
+		Reason:   reason,
+	})
+	if sendErr != nil {
+		_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now)
+		meta := o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
+		o.gateway.MarkRunTerminal(thread.EnvironmentId, run.Id)
+		_, _ = o.projector.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
+	}
+	return nil
 }
 
 func (o *Orchestrator) SteerThread(rctx request.CTX, threadID string, message string) error {
@@ -990,7 +1310,9 @@ func (o *Orchestrator) SteerThread(rctx request.CTX, threadID string, message st
 	}
 	var activeRun *model.AgentRun
 	for _, r := range runs {
-		if r.Status == model.AgentRunStatusRunning || r.Status == model.AgentRunStatusWaitingApproval || r.Status == model.AgentRunStatusWaitingInput {
+		if (r.Status == model.AgentRunStatusRunning ||
+			r.Status == model.AgentRunStatusWaitingApproval ||
+			r.Status == model.AgentRunStatusWaitingInput) && o.isRunDispatched(r.Id) {
 			activeRun = r
 			break
 		}
@@ -1011,7 +1333,7 @@ func (o *Orchestrator) RegenerateResponsePost(rctx request.CTX, responsePostID s
 		return nil, err
 	}
 	if run.Status.IsActive() {
-		_ = o.InterruptThread(rctx, run.AgentThreadId, "regenerated")
+		_ = o.InterruptByResponsePost(rctx, responsePostID)
 	}
 
 	prompt := ""
@@ -1079,6 +1401,8 @@ func (o *Orchestrator) GetRunWithThreadByResponsePostID(rctx request.CTX, respon
 	return run, thread, nil
 }
 
+// RespondRuntimeRequest delivers server.respond_request to the live runner BEFORE marking the request
+// resolved in Postgres, so an offline/failing runner returns 503 instead of burning the pending request.
 func (o *Orchestrator) RespondRuntimeRequest(
 	rctx request.CTX,
 	reqID string,
@@ -1095,6 +1419,10 @@ func (o *Orchestrator) RespondRuntimeRequest(
 	if err != nil {
 		return nil, err
 	}
+	if req.Status != model.AgentRuntimeRequestStatusPending {
+		return nil, store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+reqID)
+	}
+
 	thread, err := o.store.GetThread(rctx, req.AgentThreadId)
 	if err != nil {
 		return nil, err
@@ -1104,10 +1432,26 @@ func (o *Orchestrator) RespondRuntimeRequest(
 		return nil, err
 	}
 
-	now := model.GetMillis()
 	if len(response) == 0 {
 		response = json.RawMessage(`{}`)
 	}
+
+	// Verify runner connectivity and deliver command BEFORE resolving in Postgres.
+	if !o.gateway.IsConnected(thread.EnvironmentId) {
+		return nil, ErrRunnerNotConnected
+	}
+	if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerRespondRequest, ServerRespondRequestPayload{
+		RequestID:       req.Id,
+		RunID:           req.RunId,
+		ThreadID:        req.AgentThreadId,
+		NativeRequestID: req.NativeRequestId,
+		Status:          status,
+		Response:        response,
+	}); err != nil {
+		return nil, err
+	}
+
+	now := model.GetMillis()
 	if err := o.store.ResolveRuntimeRequest(rctx, reqID, status, response, now); err != nil {
 		return nil, err
 	}
@@ -1115,7 +1459,6 @@ func (o *Orchestrator) RespondRuntimeRequest(
 	req.Response = response
 	req.ResolvedAt = now
 
-	// Transition run back to running if still waiting.
 	if run.Status == model.AgentRunStatusWaitingApproval || run.Status == model.AgentRunStatusWaitingInput {
 		_ = o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusRunning, "", "", "", nil, 0)
 	}
@@ -1128,24 +1471,11 @@ func (o *Orchestrator) RespondRuntimeRequest(
 	}
 	o.projector.HandleRequestResolved(meta, req)
 
-	if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerRespondRequest, ServerRespondRequestPayload{
-		RequestID:       req.Id,
-		RunID:           req.RunId,
-		ThreadID:        req.AgentThreadId,
-		NativeRequestID: req.NativeRequestId,
-		Status:          status,
-		Response:        response,
-	}); err != nil {
-		o.host.Logger().Warn("Failed to forward server.respond_request to runner",
-			mlog.String("request_id", req.Id),
-			mlog.Err(err),
-		)
-	}
-
 	return req, nil
 }
 
-// RespondToolCallsForPost maps Agents 2.x POST /post/{postId}/tool_call payloads to RespondRuntimeRequest.
+// RespondToolCallsForPost maps Agents 2.x POST /post/{postId}/tool_call payloads (including Mobile QuestionCard
+// tool_answers: { [toolId]: { selected, custom } }) into runner-compatible RespondRuntimeRequest calls.
 func (o *Orchestrator) RespondToolCallsForPost(
 	rctx request.CTX,
 	responsePostID string,
@@ -1170,15 +1500,8 @@ func (o *Orchestrator) RespondToolCallsForPost(
 			matchID = req.Id
 		}
 
-		if ans, ok := toolAnswers[matchID]; ok {
-			raw, _ := json.Marshal(ans)
-			if _, err := o.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusAnswered, raw); err != nil {
-				return err
-			}
-			continue
-		}
-		if ans, ok := toolAnswers[req.Id]; ok {
-			raw, _ := json.Marshal(ans)
+		if ans, ok := findToolAnswer(toolAnswers, matchID, req.Id); ok {
+			raw := buildRunnerUserInputResponse(req.Payload, ans)
 			if _, err := o.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusAnswered, raw); err != nil {
 				return err
 			}
@@ -1196,6 +1519,55 @@ func (o *Orchestrator) RespondToolCallsForPost(
 		}
 	}
 	return nil
+}
+
+func findToolAnswer(toolAnswers map[string]ToolAnswerInput, matchID, reqID string) (ToolAnswerInput, bool) {
+	if len(toolAnswers) == 0 {
+		return ToolAnswerInput{}, false
+	}
+	if ans, ok := toolAnswers[matchID]; ok {
+		return ans, true
+	}
+	if ans, ok := toolAnswers[reqID]; ok {
+		return ans, true
+	}
+	return ToolAnswerInput{}, false
+}
+
+// buildRunnerUserInputResponse translates Mobile QuestionCard {selected, custom} into both
+// Codex/Slice-3 `answers: { [questionId]: { answers: [...] } }` and `selected`/`custom`.
+func buildRunnerUserInputResponse(reqPayload json.RawMessage, ans ToolAnswerInput) json.RawMessage {
+	combined := make([]string, 0, len(ans.Selected)+1)
+	for _, s := range ans.Selected {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			combined = append(combined, trimmed)
+		}
+	}
+	if custom := strings.TrimSpace(ans.Custom); custom != "" {
+		combined = append(combined, custom)
+	}
+
+	var parsed struct {
+		Questions []UserInputQuestion `json:"questions"`
+	}
+	_ = json.Unmarshal(reqPayload, &parsed)
+
+	answersByQuestion := make(map[string]map[string][]string, len(parsed.Questions))
+	for _, q := range parsed.Questions {
+		if q.ID != "" {
+			answersByQuestion[q.ID] = map[string][]string{"answers": combined}
+		}
+	}
+
+	body := map[string]any{
+		"selected": ans.Selected,
+		"custom":   ans.Custom,
+	}
+	if len(answersByQuestion) > 0 {
+		body["answers"] = answersByQuestion
+	}
+	raw, _ := json.Marshal(body)
+	return raw
 }
 
 // --- Agents 2.x Compatibility Queries ---
@@ -1310,16 +1682,22 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string) {
 	}
 	o.mu.Unlock()
 
+	// Deduplicate threadIDs so drain runs at most once per thread.
+	seenThreads := make(map[string]struct{})
 	for _, runID := range runIDs {
 		run, err := o.store.GetRun(rctx, runID)
 		if err != nil || run.Status != model.AgentRunStatusQueued {
 			continue
 		}
-		thread, err := o.store.GetThread(rctx, run.AgentThreadId)
-		if err != nil || thread.EnvironmentId != envID {
+		if _, done := seenThreads[run.AgentThreadId]; done {
 			continue
 		}
-		o.tryDispatchNextQueued(rctx, thread)
+		thread, err := o.store.GetThread(rctx, run.AgentThreadId)
+		if err != nil || thread.EnvironmentId != envID || thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+			continue
+		}
+		seenThreads[thread.Id] = struct{}{}
+		o.tryDispatchNextQueued(rctx, thread.Id)
 	}
 }
 
@@ -1329,7 +1707,7 @@ func (o *Orchestrator) onRunnerHeartbeat(_ context.Context, _ string, _ *RunnerH
 
 func (o *Orchestrator) onDisconnectExpired(_ context.Context, envID string) {
 	rctx := request.EmptyContext(o.host.Logger())
-	o.cancelTrackedEnvStreams(rctx, envID, "Runner disconnected before completing turn")
+	o.cancelTrackedEnvStreams(rctx, envID, sanitizeRunErrorMessage("runner_disconnected"))
 }
 
 func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *RunnerEventPayload, _ int64) error {
@@ -1364,6 +1742,10 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 		if err != nil {
 			return err
 		}
+		// Defensive ownership check.
+		if thread.EnvironmentId != envID {
+			return errors.New("unauthorized thread environment")
+		}
 		// Never overwrite a user-chosen title.
 		if thread.TitleSource != model.AgentTitleSourceFallback {
 			return nil
@@ -1386,12 +1768,22 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 	if err != nil {
 		return err
 	}
+	if evt.ThreadID != "" && run.AgentThreadId != evt.ThreadID {
+		return errors.New("run thread mismatch")
+	}
 	thread, err := o.store.GetThread(rctx, run.AgentThreadId)
 	if err != nil {
 		return err
 	}
+	if thread.EnvironmentId != envID {
+		return errors.New("unauthorized run environment")
+	}
 
-	// Persist native_thread_id as soon as the runner reports it.
+	// Never mutate or project onto an already-terminal run.
+	if run.Status.IsTerminal() {
+		return nil
+	}
+
 	if evt.NativeThreadID != "" && thread.NativeThreadId != evt.NativeThreadID {
 		thread.NativeThreadId = evt.NativeThreadID
 		if updated, updErr := o.store.UpdateThread(rctx, thread); updErr == nil {
@@ -1406,10 +1798,15 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 		ResponsePostID: run.ResponsePostId,
 	}
 	o.trackRun(envID, meta)
+	o.markRunDispatched(run.Id)
 
 	switch evt.Kind {
 	case EventRunStarted:
 		if err := o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusRunning, evt.NativeTurnID, "", "", nil, 0); err != nil {
+			var conflict *store.ErrConflict
+			if errors.As(err, &conflict) {
+				return nil
+			}
 			return err
 		}
 		o.projector.HandleRunStarted(meta)
@@ -1532,14 +1929,31 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 		if len(evt.Data) > 0 {
 			_ = json.Unmarshal(evt.Data, &data)
 		}
-		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusInterrupted, "interrupted", data.Reason, data.Usage, "")
+		if data.Reason != "" {
+			o.host.Logger().Info("Agent run interrupted by runner",
+				mlog.String("run_id", run.Id),
+				mlog.String("raw_reason", data.Reason),
+			)
+		}
+		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusInterrupted, "turn_interrupted", sanitizeRunErrorMessage("turn_interrupted"), data.Usage, "")
 
 	case EventRunFailed:
 		var data RunFailedData
 		if len(evt.Data) > 0 {
 			_ = json.Unmarshal(evt.Data, &data)
 		}
-		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusFailed, data.ErrorCode, data.ErrorMessage, data.Usage, "")
+		code := strings.TrimSpace(data.ErrorCode)
+		if code == "" {
+			code = "driver_error"
+		}
+		// Log raw error message ONLY on the server; never expose internal runner filesystem paths to users.
+		o.host.Logger().Warn("Agent run failed on runner",
+			mlog.String("env_id", envID),
+			mlog.String("run_id", run.Id),
+			mlog.String("error_code", code),
+			mlog.String("raw_error_message", data.ErrorMessage),
+		)
+		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusFailed, code, sanitizeRunErrorMessage(code), data.Usage, "")
 	}
 
 	return nil
@@ -1553,31 +1967,62 @@ func (o *Orchestrator) finalizeRun(
 	meta RunProjectionMeta,
 	status model.AgentRunStatus,
 	errorCode string,
-	errorMessage string,
+	safeErrorMessage string,
 	usage *model.AgentTokenUsage,
 	finalTextFallback string,
 ) error {
-	now := model.GetMillis()
-	if err := o.store.UpdateRunStatus(rctx, run.Id, status, "", errorCode, errorMessage, usage, now); err != nil {
-		var conflict *store.ErrConflict
-		if !errors.As(err, &conflict) {
-			return err
-		}
+	// Re-check run status before mutating post so a late event cannot overwrite an already-terminal post.
+	freshRun, err := o.store.GetRun(rctx, run.Id)
+	if err != nil {
+		return err
+	}
+	if freshRun.Status.IsTerminal() {
+		o.untrackRun(envID, run.Id, thread, freshRun)
+		return nil
 	}
 
-	finalText := o.projector.HandleRunTerminal(rctx, meta, status, finalTextFallback, errorMessage)
+	// Persist final post BEFORE marking the run terminal in Postgres so any persistence failure
+	// withholds server.ack and lets runner replay complete cleanly.
+	finalText, err := o.projector.HandleRunTerminal(rctx, meta, status, finalTextFallback, safeErrorMessage)
+	if err != nil {
+		return fmt.Errorf("finalize response post: %w", err)
+	}
+
+	now := model.GetMillis()
+	if err := o.store.UpdateRunStatus(rctx, run.Id, status, "", errorCode, safeErrorMessage, usage, now); err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			o.untrackRun(envID, run.Id, thread, run)
+			return nil
+		}
+		return err
+	}
+
 	o.untrackRun(envID, run.Id, thread, run)
 
+	// Persist accumulated text as a canonical fallback turn item ONLY if the runner did not already
+	// emit a completed text turn item (prevents duplicate assistant text in GET /conversations/{id}).
 	if finalText != "" {
-		textPayload, _ := json.Marshal(map[string]string{"text": finalText})
-		_, _ = o.store.UpsertTurnItem(rctx, &model.AgentTurnItem{
-			RunId:        run.Id,
-			Ordinal:      9999,
-			NativeItemId: "final_text_" + run.Id,
-			Kind:         model.AgentTurnItemKindText,
-			Status:       model.AgentTurnItemStatusCompleted,
-			Payload:      textPayload,
-		})
+		hasCompletedText := false
+		if existingItems, iErr := o.store.ListTurnItemsByRun(rctx, run.Id); iErr == nil {
+			for _, it := range existingItems {
+				if it.Kind == model.AgentTurnItemKindText && it.Status == model.AgentTurnItemStatusCompleted {
+					hasCompletedText = true
+					break
+				}
+			}
+		}
+		if !hasCompletedText {
+			textPayload, _ := json.Marshal(map[string]string{"text": finalText})
+			_, _ = o.store.UpsertTurnItem(rctx, &model.AgentTurnItem{
+				RunId:        run.Id,
+				Ordinal:      9999,
+				NativeItemId: "final_text_" + run.Id,
+				Kind:         model.AgentTurnItemKindText,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Payload:      textPayload,
+			})
+		}
 	}
 
 	if usage != nil {
@@ -1609,19 +2054,31 @@ func (o *Orchestrator) finalizeRun(
 		})
 	}
 
-	// Dequeue and dispatch the next queued run on this thread if any.
-	o.tryDispatchNextQueued(rctx, thread)
+	// Dequeue and dispatch the next queued run on this thread (serialized under threadMu).
+	o.tryDispatchNextQueued(rctx, thread.Id)
 	return nil
 }
 
-func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, thread *model.AgentThread) {
+func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, threadID string) {
+	tmu := o.threadMu(threadID)
+	tmu.Lock()
+	defer tmu.Unlock()
+
+	thread, err := o.store.GetThread(rctx, threadID)
+	if err != nil || thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+		return
+	}
+
 	runs, err := o.store.ListRunsByThread(rctx, thread.Id, 0)
 	if err != nil {
 		return
 	}
 	for _, r := range runs {
-		if r.Status == model.AgentRunStatusRunning || r.Status == model.AgentRunStatusWaitingApproval || r.Status == model.AgentRunStatusWaitingInput {
-			return // Another run is already executing.
+		if r.Status == model.AgentRunStatusRunning ||
+			r.Status == model.AgentRunStatusWaitingApproval ||
+			r.Status == model.AgentRunStatusWaitingInput ||
+			(r.Status == model.AgentRunStatusQueued && o.isRunDispatched(r.Id)) {
+			return // Another run is already executing or in-flight to the runner.
 		}
 	}
 	for _, r := range runs {
@@ -1635,18 +2092,23 @@ func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, thread *model.Age
 		}
 		o.mu.Unlock()
 
+		var triggerPost *model.Post
 		prompt := queuedReq.Prompt
-		fileIDs := queuedReq.FileIDs
-		if !hasQueued && r.TriggerPostId != "" {
+		if r.TriggerPostId != "" {
 			if p, pErr := o.host.GetPost(rctx, r.TriggerPostId); pErr == nil && p != nil {
-				prompt = p.Message
-				fileIDs = p.FileIds
+				triggerPost = p
+				if !hasQueued {
+					prompt = p.Message
+				}
 			}
 		}
-		if err := o.dispatchRunToRunner(rctx, thread, r, prompt, fileIDs); err != nil {
+
+		o.markRunDispatched(r.Id)
+		if err := o.dispatchRunToRunner(rctx, thread, r, prompt, triggerPost); err != nil {
+			o.clearRunDispatched(r.Id)
 			if errors.Is(err, ErrRunnerNotConnected) {
 				o.mu.Lock()
-				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, FileIDs: fileIDs, TriggerPostID: r.TriggerPostId}
+				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
 				o.mu.Unlock()
 			}
 		}
@@ -1710,6 +2172,25 @@ func (o *Orchestrator) providerSupportsSteer(rctx request.CTX, thread *model.Age
 	return false
 }
 
+func (o *Orchestrator) markRunDispatched(runID string) {
+	o.mu.Lock()
+	o.dispatchedRuns[runID] = struct{}{}
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) clearRunDispatched(runID string) {
+	o.mu.Lock()
+	delete(o.dispatchedRuns, runID)
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) isRunDispatched(runID string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, ok := o.dispatchedRuns[runID]
+	return ok
+}
+
 func (o *Orchestrator) trackRun(envID string, meta RunProjectionMeta) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -1724,6 +2205,7 @@ func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread
 	o.mu.Lock()
 	meta, ok := o.activeRunMeta[runID]
 	delete(o.activeRunMeta, runID)
+	delete(o.dispatchedRuns, runID)
 	delete(o.queuedRunPrompt, runID)
 	if set := o.activeEnvRuns[envID]; set != nil {
 		delete(set, runID)
@@ -1748,12 +2230,40 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 	for id := range set {
 		runIDs = append(runIDs, id)
 		delete(o.activeRunMeta, id)
+		delete(o.dispatchedRuns, id)
 		delete(o.queuedRunPrompt, id)
 	}
 	delete(o.activeEnvRuns, envID)
 	o.mu.Unlock()
 
 	o.projector.CancelStreamsForRuns(rctx, runIDs, reason)
+}
+
+// sanitizeRunErrorMessage maps machine error codes to safe, generic user-facing strings
+// without ever leaking internal runner filesystem paths or host details.
+func sanitizeRunErrorMessage(errorCode string) string {
+	switch errorCode {
+	case "workspace_error":
+		return "A workspace configuration error occurred while running the agent."
+	case "driver_error":
+		return "The agent provider encountered an error while processing the turn."
+	case "runner_disconnected":
+		return "The agent runner disconnected before completing the turn."
+	case "server_restarted":
+		return "The server restarted before the turn completed."
+	case "thread_archived":
+		return "The thread was archived."
+	case "thread_deleted":
+		return "The thread was deleted."
+	case "environment_suspended":
+		return "The agent environment was suspended."
+	case "environment_deleted":
+		return "The agent environment was deleted."
+	case "user_stopped", "user_interrupted", "turn_interrupted", "interrupted":
+		return "The agent turn was interrupted."
+	default:
+		return "The agent turn failed. Check server logs for details."
+	}
 }
 
 func deriveFallbackTitle(prompt string) string {

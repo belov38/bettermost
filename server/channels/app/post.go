@@ -532,10 +532,10 @@ func (a *App) CreatePost(rctx request.CTX, post *model.Post, channel *model.Chan
 		})
 	}
 
-	// Native AI agent harness hook: trigger a turn when a user replies inside their own AgentThread DM.
-	if rpost.Type != model.PostTypeBurnOnRead &&
-		rpost.Type != model.PostTypeLLMBot &&
-		rpost.RootId != "" &&
+	// Native AI agent harness hook: trigger a turn on direct DM root posts to the system agent bot
+	// and on follow-up replies inside an existing AgentThread DM (skipping posts already dispatched via REST).
+	if !shouldSkipHarnessPostHook(rctx) &&
+		rpost.Type == "" &&
 		a.ch.agentHarness != nil &&
 		model.SafeDereference(a.Config().HarnessSettings.Enable) {
 		postCopy := rpost.Clone()

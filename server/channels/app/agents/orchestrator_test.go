@@ -30,6 +30,8 @@ type fakeAppHost struct {
 	bot      *model.Bot
 	channels map[string]*model.Channel
 	posts    map[string]*model.Post
+	users    map[string]*model.User
+	files    map[string]*model.FileInfo
 }
 
 func newFakeAppHost() *fakeAppHost {
@@ -43,6 +45,8 @@ func newFakeAppHost() *fakeAppHost {
 		pub:      &fakeEventPublisher{},
 		channels: make(map[string]*model.Channel),
 		posts:    make(map[string]*model.Post),
+		users:    make(map[string]*model.User),
+		files:    make(map[string]*model.FileInfo),
 	}
 }
 
@@ -67,7 +71,7 @@ func (h *fakeAppHost) EnsureSystemAgentBot(_ request.CTX, username, displayName 
 func (h *fakeAppHost) GetOrCreateDirectChannel(_ request.CTX, userID, botUserID string) (*model.Channel, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	key := userID + "__" + botUserID
+	key := model.GetDMNameFromIds(userID, botUserID)
 	if ch, ok := h.channels[key]; ok {
 		return ch, nil
 	}
@@ -77,7 +81,26 @@ func (h *fakeAppHost) GetOrCreateDirectChannel(_ request.CTX, userID, botUserID 
 		Name: key,
 	}
 	h.channels[key] = ch
+	h.channels[ch.Id] = ch
 	return ch, nil
+}
+
+func (h *fakeAppHost) GetChannel(_ request.CTX, channelID string) (*model.Channel, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ch, ok := h.channels[channelID]; ok {
+		return ch, nil
+	}
+	return nil, store.NewErrNotFound("Channel", channelID)
+}
+
+func (h *fakeAppHost) GetUser(_ request.CTX, userID string) (*model.User, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if u, ok := h.users[userID]; ok {
+		return u, nil
+	}
+	return &model.User{Id: userID, IsBot: false}, nil
 }
 
 func (h *fakeAppHost) CreatePost(_ request.CTX, post *model.Post) (*model.Post, error) {
@@ -133,6 +156,11 @@ func (h *fakeAppHost) GetReplyCount(_ request.CTX, rootPostID string) (int64, er
 }
 
 func (h *fakeAppHost) GetFileInfo(_ request.CTX, fileID string) (*model.FileInfo, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if fi, ok := h.files[fileID]; ok {
+		return fi, nil
+	}
 	return &model.FileInfo{Id: fileID, Name: "file.txt", MimeType: "text/plain", Size: 12}, nil
 }
 
@@ -467,16 +495,37 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 	rctx := request.EmptyContext(host.Logger())
 
 	ownerID := model.NewId()
-	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+	staleEnv, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
 		OwnerUserId:     ownerID,
 		ProvisionerKind: model.AgentProvisionerExternal,
 		Status:          model.AgentEnvStatusReady,
+		ConnectedNodeId: "node-1",
+	})
+	require.NoError(t, err)
+
+	otherOwner := model.NewId()
+	otherNodeEnv, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     otherOwner,
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		ConnectedNodeId: "node-2",
+		LastHeartbeatAt: model.GetMillis(),
 	})
 	require.NoError(t, err)
 
 	thread, err := st.SaveThread(rctx, &model.AgentThread{
 		OwnerUserId:   ownerID,
-		EnvironmentId: env.Id,
+		EnvironmentId: staleEnv.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	otherNodeThread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   otherOwner,
+		EnvironmentId: otherNodeEnv.Id,
 		ChannelId:     model.NewId(),
 		RootPostId:    model.NewId(),
 		BotUserId:     model.NewId(),
@@ -486,6 +535,13 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 
 	staleRun, err := st.SaveRun(rctx, &model.AgentRun{
 		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	otherNodeRun, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: otherNodeThread.Id,
 		DriverKind:    model.AgentDriverCodex,
 		Status:        model.AgentRunStatusRunning,
 	})
@@ -503,15 +559,29 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 		Store:       st,
 		Host:        host,
 		Provisioner: NewBYOProvisioner(),
+		NodeID:      "node-1",
 	})
 	defer orch.Shutdown()
 
+	// Disabled harness must NOT run crash recovery on Start.
+	host.cfg.HarnessSettings.Enable = new(false)
+	require.NoError(t, orch.Start(rctx))
+	stillActiveWhenDisabled, err := st.GetRun(rctx, staleRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, stillActiveWhenDisabled.Status)
+
+	// Enabled harness recovers ONLY node-1's runs and leaves node-2's live run untouched!
+	host.cfg.HarnessSettings.Enable = new(true)
 	require.NoError(t, orch.Start(rctx))
 
 	gotRun, err := st.GetRun(rctx, staleRun.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRunStatusInterrupted, gotRun.Status)
 	assert.Equal(t, "server_restarted", gotRun.ErrorCode)
+
+	gotOtherNodeRun, err := st.GetRun(rctx, otherNodeRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, gotOtherNodeRun.Status, "startup recovery must not interrupt runs on another live cluster node")
 
 	gotReq, err := st.GetRuntimeRequest(rctx, staleReq.Id)
 	require.NoError(t, err)
@@ -540,4 +610,206 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 	require.NotNil(t, handoff)
 	assert.Equal(t, "driver_switch", handoff.Reason)
 	assert.NotEmpty(t, handoff.Summary)
+}
+
+func TestOrchestratorReviewRegressions(t *testing.T) {
+	t.Run("attachments use saved post scope and id JSON field", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		validFileID := model.NewId()
+		foreignFileID := model.NewId()
+		otherChannelID := model.NewId()
+
+		host.files[validFileID] = &model.FileInfo{Id: validFileID, CreatorId: ownerID, Name: "allowed.txt", MimeType: "text/plain", Size: 42}
+		host.files[foreignFileID] = &model.FileInfo{Id: foreignFileID, PostId: model.NewId(), ChannelId: otherChannelID, CreatorId: model.NewId(), Name: "secret-other-user.txt", MimeType: "text/plain", Size: 99}
+
+		_, _, err = orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Inspect attachment",
+			FileIDs:       []string{validFileID, foreignFileID},
+		})
+		require.NoError(t, err)
+
+		startCmd := waitForCmd(t, cmds, MsgServerStartTurn)
+		// Verify wire JSON uses "id" (not "file_id") and excludes foreignFileID.
+		assert.Contains(t, string(startCmd.Payload), `"id":"`+validFileID+`"`)
+		assert.NotContains(t, string(startCmd.Payload), `"file_id"`)
+		assert.NotContains(t, string(startCmd.Payload), foreignFileID)
+		assert.NotContains(t, string(startCmd.Payload), "secret-other-user.txt")
+	})
+
+	t.Run("no steer on queued run, stop targets single run, and archive never interrupts queued runs", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		// Runner NOT connected yet: first turn stays queued (not dispatched).
+		th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Queued prompt 1",
+		})
+		require.NoError(t, err)
+		require.Equal(t, model.AgentRunStatusQueued, run1.Status)
+
+		// Second prompt while run1 is queued must NOT steer run1 -> queues run2.
+		run2, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Queued prompt 2"})
+		require.NoError(t, err)
+		assert.NotEqual(t, run1.Id, run2.Id)
+		assert.Equal(t, model.AgentRunStatusQueued, run2.Status)
+
+		// Stop ONLY run2 by its response_post_id -> run1 MUST remain queued!
+		require.NoError(t, orch.InterruptByResponsePost(rctx, run2.ResponsePostId))
+		gotRun1, err := st.GetRun(rctx, run1.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, gotRun1.Status, "stopping run2 must not interrupt run1")
+		gotRun2, err := st.GetRun(rctx, run2.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusInterrupted, gotRun2.Status)
+
+		// Archive while run1 is queued -> cancels run1 locally; connecting runner afterward must NOT dispatch it!
+		_, err = orch.ArchiveThread(rctx, th.Id)
+		require.NoError(t, err)
+		gotRun1AfterArchive, err := st.GetRun(rctx, run1.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusInterrupted, gotRun1AfterArchive.Status)
+
+		// Connect runner now -> no start_turn or interrupt_turn should be sent for the archived queued run.
+		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+		select {
+		case msg := <-cmds:
+			t.Fatalf("unexpected command sent after archive: %s", msg.Type)
+		case <-time.After(60 * time.Millisecond):
+		}
+	})
+
+	t.Run("approval fails with ErrRunnerNotConnected when runner offline without burning pending request", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, err := st.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId:   ownerID,
+			EnvironmentId: env.Id,
+			ChannelId:     model.NewId(),
+			RootPostId:    model.NewId(),
+			BotUserId:     model.NewId(),
+			DriverKind:    model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		run, err := st.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id,
+			DriverKind:    model.AgentDriverCodex,
+			Status:        model.AgentRunStatusWaitingApproval,
+		})
+		require.NoError(t, err)
+		req, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId:           run.Id,
+			AgentThreadId:   th.Id,
+			NativeRequestId: "offline_req_1",
+			Kind:            model.AgentRuntimeRequestKindApproval,
+		})
+		require.NoError(t, err)
+
+		// Runner is offline -> MUST fail with ErrRunnerNotConnected and keep request pending in DB!
+		_, err = orch.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`))
+		require.ErrorIs(t, err, ErrRunnerNotConnected)
+
+		stillPending, err := st.GetRuntimeRequest(rctx, req.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRuntimeRequestStatusPending, stillPending.Status)
+	})
+
+	t.Run("runner error paths sanitized and completed text turn item is not duplicated in conversation", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		// Part A: completed text item + text.delta + run.completed -> no duplicate text!
+		th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Say hello once",
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+		sendEvt := func(runID string, seq int64, kind RunnerEventKind, data any) {
+			rawData, _ := json.Marshal(data)
+			rawEvt, _ := json.Marshal(RunnerEventPayload{Kind: kind, ThreadID: th.Id, RunID: runID, Data: rawData})
+			require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: seq, Payload: rawEvt}))
+		}
+		sendEvt(run1.Id, 1, EventRunStarted, map[string]any{})
+		sendEvt(run1.Id, 2, EventTextDelta, TextDeltaData{Delta: "Hello once!"})
+		sendEvt(run1.Id, 3, EventItemUpsert, ItemUpsertData{
+			NativeItemID: "txt_1",
+			Ordinal:      1,
+			Kind:         model.AgentTurnItemKindText,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Payload:      json.RawMessage(`{"text":"Hello once!"}`),
+		})
+		sendEvt(run1.Id, 4, EventRunCompleted, RunCompletedData{})
+
+		require.Eventually(t, func() bool {
+			r, err := st.GetRun(rctx, run1.Id)
+			return err == nil && r.Status == model.AgentRunStatusCompleted
+		}, 2*time.Second, 15*time.Millisecond)
+
+		conv, err := orch.GetConversation(rctx, th.Id)
+		require.NoError(t, err)
+		require.Len(t, conv.Rounds, 1)
+		assert.Equal(t, "Hello once!", conv.Rounds[0].Text, "completed text turn item must not be duplicated by finalizeRun")
+
+		// Part B: run.failed with internal filesystem path -> sanitized in DB & post!
+		run2, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Trigger workspace error"})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+		sendEvt(run2.Id, 1, EventRunStarted, map[string]any{})
+		sendEvt(run2.Id, 2, EventRunFailed, RunFailedData{
+			ErrorCode:    "workspace_error",
+			ErrorMessage: "EACCES: open /workspace/private/repo/.git/config failed",
+		})
+
+		require.Eventually(t, func() bool {
+			r, err := st.GetRun(rctx, run2.Id)
+			return err == nil && r.Status == model.AgentRunStatusFailed
+		}, 2*time.Second, 15*time.Millisecond)
+
+		failedRun, err := st.GetRun(rctx, run2.Id)
+		require.NoError(t, err)
+		assert.NotContains(t, failedRun.ErrorMessage, "/workspace")
+		assert.Equal(t, "A workspace configuration error occurred while running the agent.", failedRun.ErrorMessage)
+
+		respPost, err := host.GetPost(rctx, run2.ResponsePostId)
+		require.NoError(t, err)
+		assert.NotContains(t, respPost.Message, "/workspace")
+	})
 }

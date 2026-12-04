@@ -6,6 +6,8 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,22 +57,45 @@ func TestRunnerGatewayAuth(t *testing.T) {
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
 
-	t.Run("rejects missing Authorization header with 401", func(t *testing.T) {
+	readErrID := func(t *testing.T, resp *http.Response) string {
+		t.Helper()
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		var appErr model.AppError
+		require.NoError(t, json.Unmarshal(body, &appErr), "expected localized AppError JSON, got: %s", string(body))
+		return appErr.Id
+	}
+
+	t.Run("rejects missing Authorization header with localized 401 AppError", func(t *testing.T) {
 		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, nil)
 		require.Error(t, dialErr)
 		require.NotNil(t, resp)
 		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, "api.agent_harness.runner_auth.missing_token.app_error", readErrID(t, resp))
 	})
 
-	t.Run("rejects invalid bearer token with 401", func(t *testing.T) {
-		hdr := http.Header{"Authorization": []string{"Bearer invalid-token"}}
+	t.Run("rejects missing X-Bettermost-Environment-Id header with localized 401 AppError", func(t *testing.T) {
+		hdr := http.Header{"Authorization": []string{"Bearer " + rawToken}}
 		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
 		require.Error(t, dialErr)
 		require.NotNil(t, resp)
 		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, "api.agent_harness.runner_auth.missing_env_id.app_error", readErrID(t, resp))
 	})
 
-	t.Run("rejects mismatched X-Bettermost-Environment-Id with 403", func(t *testing.T) {
+	t.Run("rejects invalid bearer token with localized 401 AppError", func(t *testing.T) {
+		hdr := http.Header{
+			"Authorization":              []string{"Bearer invalid-token"},
+			"X-Bettermost-Environment-Id": []string{env.Id},
+		}
+		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
+		require.Error(t, dialErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+		assert.Equal(t, "api.agent_harness.runner_auth.invalid_token.app_error", readErrID(t, resp))
+	})
+
+	t.Run("rejects mismatched X-Bettermost-Environment-Id with localized 403 AppError", func(t *testing.T) {
 		hdr := http.Header{
 			"Authorization":              []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{model.NewId()},
@@ -79,6 +104,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 		require.Error(t, dialErr)
 		require.NotNil(t, resp)
 		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+		assert.Equal(t, "api.agent_harness.runner_auth.env_mismatch.app_error", readErrID(t, resp))
 	})
 
 	t.Run("accepts valid bearer token and matching environment header", func(t *testing.T) {
@@ -95,6 +121,273 @@ func TestRunnerGatewayAuth(t *testing.T) {
 			return gw.IsConnected(env.Id)
 		}, time.Second, 10*time.Millisecond)
 	})
+}
+
+func TestRunnerGatewayCrossEnvironmentIsolation(t *testing.T) {
+	st := newMemHarnessStore()
+	pub := &fakeEventPublisher{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	tok1, hash1, err := GenerateToken()
+	require.NoError(t, err)
+	tok2, hash2, err := GenerateToken()
+	require.NoError(t, err)
+
+	owner1, owner2 := model.NewId(), model.NewId()
+	env1, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     owner1,
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   hash1,
+	})
+	require.NoError(t, err)
+
+	env2, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     owner2,
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   hash2,
+	})
+	require.NoError(t, err)
+
+	th1, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   owner1,
+		EnvironmentId: env1.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		Title:         "Env1 Secret Thread",
+		TitleSource:   model.AgentTitleSourceFallback,
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+
+	run1, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th1.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	var onEventCalls atomic.Int32
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:                 st,
+		Publisher:             pub,
+		Logger:                logger,
+		NodeID:                "node-1",
+		DisconnectGracePeriod: 100 * time.Millisecond,
+		OnEvent: func(_ context.Context, envID string, evt *RunnerEventPayload, _ int64) error {
+			onEventCalls.Add(1)
+			return nil
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	dial := func(tok, envID string) *websocket.Conn {
+		hdr := http.Header{
+			"Authorization":              []string{"Bearer " + tok},
+			"X-Bettermost-Environment-Id": []string{envID},
+		}
+		c, _, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
+		require.NoError(t, dialErr)
+		return c
+	}
+
+	readAck := func(c *websocket.Conn) ServerAckPayload {
+		require.NoError(t, c.SetReadDeadline(time.Now().Add(2*time.Second)))
+		var envMsg Envelope
+		require.NoError(t, c.ReadJSON(&envMsg))
+		require.Equal(t, MsgServerAck, envMsg.Type)
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(envMsg.Payload, &ack))
+		return ack
+	}
+
+	sendEnvelope := func(c *websocket.Conn, typ MessageType, seq int64, payload any) {
+		raw, _ := json.Marshal(payload)
+		require.NoError(t, c.WriteJSON(Envelope{
+			ID:      model.NewId(),
+			Type:    typ,
+			TS:      model.GetMillis(),
+			Seq:     seq,
+			Payload: raw,
+		}))
+	}
+
+	// Legitimately advance run1 cursor from env1 so it's in seqTracker.
+	c1 := dial(tok1, env1.Id)
+	defer c1.Close()
+	sendEnvelope(c1, MsgRunnerEvent, 1, RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: th1.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{"delta":"legit"}`),
+	})
+	ackLegit := readAck(c1)
+	assert.Empty(t, ackLegit.Error)
+	assert.Equal(t, int64(1), ackLegit.AckSeq)
+
+	// Now malicious env2 connects and attempts to probe env1's cursor via runner.hello.active_runs
+	// and mutate env1's thread/run via text.delta, title.generated, and run.completed!
+	c2 := dial(tok2, env2.Id)
+	defer c2.Close()
+
+	sendEnvelope(c2, MsgRunnerHello, 0, RunnerHelloPayload{
+		EnvironmentID:   env2.Id,
+		RunnerVersion:   "0.1.0",
+		ProtocolVersion: 1,
+		ActiveRuns:      []ActiveRunCursor{{RunID: run1.Id, LastSeq: 1}},
+	})
+	helloAck := readAck(c2)
+	assert.Empty(t, helloAck.AckedRuns, "env2 must NEVER receive replay cursors for env1 runs")
+
+	// 1. Cross-env text.delta
+	sendEnvelope(c2, MsgRunnerEvent, 1, RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: th1.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{"delta":"hijacked"}`),
+	})
+	ack1 := readAck(c2)
+	assert.NotEmpty(t, ack1.Error)
+	assert.Zero(t, ack1.AckSeq)
+
+	// 2. Cross-env title.generated
+	sendEnvelope(c2, MsgRunnerEvent, 0, RunnerEventPayload{
+		Kind:     EventTitleGenerated,
+		ThreadID: th1.Id,
+		Data:     json.RawMessage(`{"title":"Hacked Title"}`),
+	})
+	ack2 := readAck(c2)
+	assert.NotEmpty(t, ack2.Error)
+
+	// 3. Cross-env run.completed
+	sendEnvelope(c2, MsgRunnerEvent, 2, RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: th1.Id,
+		RunID:    run1.Id,
+		Data:     json.RawMessage(`{}`),
+	})
+	ack3 := readAck(c2)
+	assert.NotEmpty(t, ack3.Error)
+	assert.Zero(t, ack3.AckSeq)
+
+	// Verify OnEvent was ONLY called once (for env1's legit seq=1) and env1 data is untouched.
+	assert.Equal(t, int32(1), onEventCalls.Load())
+	gotTh1, err := st.GetThread(rctx, th1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "Env1 Secret Thread", gotTh1.Title)
+	gotRun1, err := st.GetRun(rctx, run1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, gotRun1.Status)
+}
+
+func TestRunnerGatewayContiguousSeqNoSkipOnFailure(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, hash, err := GenerateToken()
+	require.NoError(t, err)
+	ownerID := model.NewId()
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     ownerID,
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   hash,
+	})
+	require.NoError(t, err)
+	th, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   ownerID,
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	var failSeq2 atomic.Bool
+	failSeq2.Store(true)
+	var processed []int64
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		OnEvent: func(_ context.Context, _ string, _ *RunnerEventPayload, seq int64) error {
+			if seq == 2 && failSeq2.Load() {
+				return errors.New("transient persistence failure")
+			}
+			processed = append(processed, seq)
+			return nil
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	hdr := http.Header{
+		"Authorization":              []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	}
+	c, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer c.Close()
+
+	sendAndRead := func(seq int64) ServerAckPayload {
+		raw, _ := json.Marshal(RunnerEventPayload{
+			Kind:     EventTextDelta,
+			ThreadID: th.Id,
+			RunID:    run.Id,
+			Data:     json.RawMessage(`{"delta":"x"}`),
+		})
+		require.NoError(t, c.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: seq, Payload: raw}))
+		var envMsg Envelope
+		require.NoError(t, c.SetReadDeadline(time.Now().Add(2*time.Second)))
+		require.NoError(t, c.ReadJSON(&envMsg))
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(envMsg.Payload, &ack))
+		return ack
+	}
+
+	// seq 1 succeeds -> ACK 1.
+	a1 := sendAndRead(1)
+	assert.Empty(t, a1.Error)
+	assert.Equal(t, int64(1), a1.AckSeq)
+
+	// seq 2 fails -> error ACK, cursor stays at 1.
+	a2Fail := sendAndRead(2)
+	assert.NotEmpty(t, a2Fail.Error)
+	assert.Zero(t, a2Fail.AckSeq)
+
+	// seq 3 arrives before seq 2 succeeded -> MUST be rejected (out_of_order_seq), NOT ACK 3!
+	a3Skip := sendAndRead(3)
+	assert.Equal(t, "out_of_order_seq", a3Skip.Error)
+	assert.Zero(t, a3Skip.AckSeq)
+
+	// Now seq 2 succeeds on retry, followed by seq 3.
+	failSeq2.Store(false)
+	a2OK := sendAndRead(2)
+	assert.Empty(t, a2OK.Error)
+	assert.Equal(t, int64(2), a2OK.AckSeq)
+
+	a3OK := sendAndRead(3)
+	assert.Empty(t, a3OK.Error)
+	assert.Equal(t, int64(3), a3OK.AckSeq)
+	assert.Equal(t, []int64{1, 2, 3}, processed)
 }
 
 func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
@@ -133,7 +426,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Pre-existing terminal run in Postgres (simulating eviction from in-memory cache).
 	runEvicted, err := st.SaveRun(rctx, &model.AgentRun{
 		AgentThreadId: thread.Id,
 		DriverKind:    model.AgentDriverCodex,
@@ -203,7 +495,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	c1 := dial()
 	defer c1.Close()
 
-	// 1. Send runner.hello with providers + evicted terminal run in active_runs.
 	sendEnvelope(c1, MsgRunnerHello, 0, RunnerHelloPayload{
 		EnvironmentID:   env.Id,
 		RunnerVersion:   "0.1.0",
@@ -228,7 +519,7 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	helloAck := readAck(c1)
 	require.Len(t, helloAck.AckedRuns, 1)
 	assert.Equal(t, runEvicted.Id, helloAck.AckedRuns[0].RunID)
-	assert.Equal(t, int64(7), helloAck.AckedRuns[0].LastAckedSeq, "terminal run in Postgres must ACK runner's last_seq")
+	assert.Equal(t, int64(7), helloAck.AckedRuns[0].LastAckedSeq)
 
 	gotEnv, err := st.GetEnvironment(rctx, env.Id)
 	require.NoError(t, err)
@@ -240,7 +531,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	require.Len(t, providers, 1)
 	assert.Equal(t, model.AgentDriverCodex, providers[0].DriverKind)
 
-	// 2. Send seq 1 (text.delta), duplicate seq 1, seq 2 (run.completed).
 	sendEnvelope(c1, MsgRunnerEvent, 1, RunnerEventPayload{
 		Kind:     EventTextDelta,
 		ThreadID: thread.Id,
@@ -251,7 +541,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	assert.Equal(t, run1.Id, ack1.RunID)
 	assert.Equal(t, int64(1), ack1.AckSeq)
 
-	// Duplicate seq 1 must be ignored by OnEvent yet still ACKed.
 	sendEnvelope(c1, MsgRunnerEvent, 1, RunnerEventPayload{
 		Kind:     EventTextDelta,
 		ThreadID: thread.Id,
@@ -262,7 +551,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	assert.Equal(t, run1.Id, ackDup.RunID)
 	assert.Equal(t, int64(1), ackDup.AckSeq)
 
-	// Terminal seq 2 (run.completed).
 	sendEnvelope(c1, MsgRunnerEvent, 2, RunnerEventPayload{
 		Kind:     EventRunCompleted,
 		ThreadID: thread.Id,
@@ -273,7 +561,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	assert.Equal(t, run1.Id, ack2.RunID)
 	assert.Equal(t, int64(2), ack2.AckSeq)
 
-	// 3. Reconnect and replay lost ACK for run1 (terminal) & runEvicted (terminal in DB).
 	c1.Close()
 	c2 := dial()
 	defer c2.Close()
@@ -291,7 +578,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	assert.Equal(t, run1.Id, reHelloAck.AckedRuns[0].RunID)
 	assert.Equal(t, int64(2), reHelloAck.AckedRuns[0].LastAckedSeq)
 
-	// Direct replay of run.completed seq=2 must still receive server.ack as no-op.
 	sendEnvelope(c2, MsgRunnerEvent, 2, RunnerEventPayload{
 		Kind:     EventRunCompleted,
 		ThreadID: thread.Id,
@@ -302,7 +588,6 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	assert.Equal(t, run1.Id, ackReplay.RunID)
 	assert.Equal(t, int64(2), ackReplay.AckSeq)
 
-	// Direct replay of evicted terminal run seq=8 must also receive server.ack as no-op via Postgres fallback.
 	sendEnvelope(c2, MsgRunnerEvent, 8, RunnerEventPayload{
 		Kind:     EventRunCompleted,
 		ThreadID: thread.Id,
@@ -314,7 +599,7 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 	assert.Equal(t, int64(8), ackEvictedReplay.AckSeq)
 
 	handledMu.Lock()
-	assert.Equal(t, []int64{1, 2}, handledSeqs, "only non-duplicate non-terminal events should invoke OnEvent")
+	assert.Equal(t, []int64{1, 2}, handledSeqs)
 	handledMu.Unlock()
 }
 
@@ -379,16 +664,29 @@ func TestRunnerGatewayDisconnectGraceCleanup(t *testing.T) {
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
 
-	hdr := http.Header{"Authorization": []string{"Bearer " + rawToken}}
+	hdr := http.Header{
+		"Authorization":              []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	}
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
 	require.NoError(t, err)
 
 	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
 
-	// Drop connection unexpectedly.
+	// Reconnect immediately before grace expires -> generation fencing must prevent old close from breaking active run!
+	conn2, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
 	require.NoError(t, conn.Close())
+	time.Sleep(100 * time.Millisecond)
 
-	// Environment should immediately move to degraded, then after grace period runs interrupted & requests expired.
+	stillRunning, err := st.GetRun(rctx, run.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusWaitingApproval, stillRunning.Status, "superseded socket close must not trigger grace cleanup")
+	assert.Zero(t, expiredCalled.Load())
+
+	// Now drop the active conn2 unexpectedly -> grace expires and cleans up run + pending request.
+	require.NoError(t, conn2.Close())
+
 	require.Eventually(t, func() bool {
 		e, err := st.GetEnvironment(rctx, env.Id)
 		return err == nil && e.Status == model.AgentEnvStatusDegraded
@@ -404,7 +702,6 @@ func TestRunnerGatewayDisconnectGraceCleanup(t *testing.T) {
 	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReq.Status)
 	assert.Equal(t, int32(1), expiredCalled.Load())
 
-	// Status WS events should have been published to ownerUserID.
 	events := pub.Events()
 	foundDegraded := false
 	for _, ev := range events {
@@ -412,7 +709,7 @@ func TestRunnerGatewayDisconnectGraceCleanup(t *testing.T) {
 			foundDegraded = true
 		}
 	}
-	assert.True(t, foundDegraded, "expected agent_environment_status_updated WS event")
+	assert.True(t, foundDegraded)
 }
 
 func TestBYOProvisioner(t *testing.T) {
@@ -426,16 +723,9 @@ func TestBYOProvisioner(t *testing.T) {
 	require.NoError(t, p.Wake(ctx, env))
 	require.NoError(t, p.Suspend(ctx, env))
 
-	keys, err := p.SyncSecrets(ctx, env, map[string]string{"OPENAI_API_KEY": "sk-1", "ANTHROPIC_API_KEY": "sk-2"}, nil)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}, keys)
-
-	keys, err = p.SyncSecrets(ctx, env, nil, []string{"OPENAI_API_KEY"})
-	require.NoError(t, err)
-	assert.Equal(t, []string{"ANTHROPIC_API_KEY"}, keys)
+	keys, err := p.SyncSecrets(ctx, env, map[string]string{"OPENAI_API_KEY": "sk-1"}, nil)
+	assert.ErrorIs(t, err, ErrSecretsNotSupported)
+	assert.Nil(t, keys)
 
 	require.NoError(t, p.Destroy(ctx, env))
-	keys, err = p.SyncSecrets(ctx, env, nil, nil)
-	require.NoError(t, err)
-	assert.Empty(t, keys)
 }

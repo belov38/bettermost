@@ -193,7 +193,7 @@ type ServerAckPayload struct {
 }
 
 type TurnAttachment struct {
-	FileID   string `json:"file_id"`
+	ID       string `json:"id"`
 	Name     string `json:"name,omitempty"`
 	MimeType string `json:"mime_type,omitempty"`
 	Size     int64  `json:"size,omitempty"`

@@ -4,16 +4,40 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"sync"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
+const (
+	agentHarnessSystemBotIDKey = "agent_harness_system_bot_id"
+	agentHarnessSystemBotOwner = "bettermost-agent-harness"
+)
+
+type skipHarnessPostHookKey struct{}
+
+func withSkipHarnessPostHook(rctx request.CTX) request.CTX {
+	return rctx.WithContext(context.WithValue(rctx.Context(), skipHarnessPostHookKey{}, true))
+}
+
+func shouldSkipHarnessPostHook(rctx request.CTX) bool {
+	if rctx == nil || rctx.Context() == nil {
+		return false
+	}
+	v, _ := rctx.Context().Value(skipHarnessPostHookKey{}).(bool)
+	return v
+}
+
 type harnessAppHost struct {
-	ch *Channels
+	ch    *Channels
+	botMu sync.Mutex
 }
 
 func (h *harnessAppHost) app() *App {
@@ -32,21 +56,86 @@ func (h *harnessAppHost) Publish(evt *model.WebSocketEvent) {
 	h.app().Publish(evt)
 }
 
+// EnsureSystemAgentBot resolves the trusted system-owned native AI agent bot ID from the System store,
+// creating a fresh system-owned bot (OwnerId == "", IsAgent == true) on first use.
+// If an untrusted user or user-owned/plugin bot already occupies the configured username, it fails closed.
 func (h *harnessAppHost) EnsureSystemAgentBot(rctx request.CTX, username, displayName string) (*model.Bot, error) {
+	h.botMu.Lock()
+	defer h.botMu.Unlock()
+
 	a := h.app()
-	bot, appErr := a.GetOrCreateSystemOwnedBot(rctx, username, displayName)
-	if appErr != nil {
+
+	// 1. Check trusted System store record first.
+	if sysRow, err := a.Srv().Store().System().GetByName(agentHarnessSystemBotIDKey); err == nil && sysRow != nil && sysRow.Value != "" {
+		bot, appErr := a.GetBot(rctx, sysRow.Value, true)
+		if appErr == nil && bot != nil {
+			if bot.DeleteAt != 0 {
+				if reenabled, actErr := a.UpdateBotActive(rctx, bot.UserId, true); actErr == nil && reenabled != nil {
+					bot = reenabled
+				}
+			}
+			if !bot.IsAgent {
+				bot.IsAgent = true
+				if updated, updErr := a.Srv().Store().Bot().Update(bot); updErr == nil && updated != nil {
+					bot = updated
+				}
+			}
+			return bot, nil
+		}
+	}
+
+	// 2. Fail closed if any pre-existing user or non-system bot already occupies the username.
+	if existingUser, appErr := a.GetUserByUsername(username); appErr == nil && existingUser != nil {
+		h.Logger().Error("Refusing to adopt pre-existing account for agent harness system bot",
+			mlog.String("username", username),
+			mlog.String("existing_user_id", existingUser.Id),
+		)
+		return nil, agents.ErrSystemBotCollision
+	} else if appErr != nil && appErr.StatusCode != http.StatusNotFound {
 		return nil, appErr
 	}
-	if !bot.IsAgent {
-		bot.IsAgent = true
-		updated, err := a.Srv().Store().Bot().Update(bot)
-		if err != nil {
-			return nil, err
-		}
-		bot = updated
+
+	// 3. Create a fresh system-owned agent bot (OwnerId == agentHarnessSystemBotOwner, IsAgent == true).
+	botDef := &model.Bot{
+		Username:    username,
+		DisplayName: displayName,
+		Description: "Bettermost Native AI Agent",
+		OwnerId:     agentHarnessSystemBotOwner,
+		IsAgent:     true,
 	}
-	return bot, nil
+
+	user, nErr := a.Srv().Store().User().Save(rctx, model.UserFromBot(botDef))
+	if nErr != nil {
+		// Handle concurrent creation on another cluster node: re-read trusted System key once.
+		if sysRow, sysErr := a.Srv().Store().System().GetByName(agentHarnessSystemBotIDKey); sysErr == nil && sysRow != nil && sysRow.Value != "" {
+			if bot, appErr := a.GetBot(rctx, sysRow.Value, true); appErr == nil && bot != nil {
+				return bot, nil
+			}
+		}
+		var invErr *store.ErrInvalidInput
+		if errors.As(nErr, &invErr) && invErr.Field == "username" {
+			return nil, agents.ErrSystemBotCollision
+		}
+		return nil, nErr
+	}
+
+	botDef.UserId = user.Id
+	savedBot, nErr := a.Srv().Store().Bot().Save(botDef)
+	if nErr != nil {
+		if delErr := a.Srv().Store().User().PermanentDelete(rctx, user.Id); delErr != nil {
+			h.Logger().Error("Failed to clean up orphan user after agent bot save failure", mlog.Err(delErr))
+		}
+		return nil, nErr
+	}
+
+	if err := a.Srv().Store().System().SaveOrUpdate(&model.System{
+		Name:  agentHarnessSystemBotIDKey,
+		Value: savedBot.UserId,
+	}); err != nil {
+		return nil, err
+	}
+
+	return savedBot, nil
 }
 
 func (h *harnessAppHost) GetOrCreateDirectChannel(rctx request.CTX, userID, botUserID string) (*model.Channel, error) {
@@ -57,13 +146,30 @@ func (h *harnessAppHost) GetOrCreateDirectChannel(rctx request.CTX, userID, botU
 	return ch, nil
 }
 
+func (h *harnessAppHost) GetChannel(rctx request.CTX, channelID string) (*model.Channel, error) {
+	ch, appErr := h.app().GetChannel(rctx, channelID)
+	if appErr != nil {
+		return nil, appErr
+	}
+	return ch, nil
+}
+
+func (h *harnessAppHost) GetUser(rctx request.CTX, userID string) (*model.User, error) {
+	u, appErr := h.app().GetUser(rctx, userID)
+	if appErr != nil {
+		return nil, appErr
+	}
+	return u, nil
+}
+
 func (h *harnessAppHost) CreatePost(rctx request.CTX, post *model.Post) (*model.Post, error) {
 	a := h.app()
 	channel, appErr := a.GetChannel(rctx, post.ChannelId)
 	if appErr != nil {
 		return nil, appErr
 	}
-	saved, _, appErr := a.CreatePost(rctx, post, channel, model.CreatePostFlags{TriggerWebhooks: false})
+	// Mark rctx so App.CreatePost skips the async HandleUserPost hook for posts already managed by Orchestrator.
+	saved, _, appErr := a.CreatePost(withSkipHarnessPostHook(rctx), post, channel, model.CreatePostFlags{TriggerWebhooks: false})
 	if appErr != nil {
 		return nil, appErr
 	}

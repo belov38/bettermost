@@ -54,12 +54,24 @@ func (api *API) InitAgentHarness() {
 	// Agents 2.x native compatibility routes mounted on /api/v4/agents/...
 	api.registerAgentsCompatRoutes(api.BaseRoutes.Agents)
 
-	// Agents 2.x native compatibility alias on /plugins/mattermost-ai/... (invoked by ServePluginRequest
-	// only when the legacy mattermost-ai plugin is not active and HarnessSettings.Enable is true).
+	// Agents 2.x native compatibility alias on /(subpath/)?plugins/mattermost-ai/...
+	// ServePluginRequest rewrites the request path to path.Join(subpath, "/api/v4/agents", subroute)
+	// so web.Handler recognizes IsAPICall (JSON errors) for both root and subpath SiteURLs.
 	pluginCompatRouter := mux.NewRouter()
-	compatSub := pluginCompatRouter.PathPrefix("/plugins/" + model.PluginIdAI).Subrouter()
-	api.registerAgentsCompatRoutes(compatSub)
-	api.srv.Channels().SetNativeAgentsPluginHandler(pluginCompatRouter)
+	api.registerAgentsCompatRoutes(pluginCompatRouter.PathPrefix("/api/v4/agents").Subrouter())
+	api.srv.Channels().SetNativeAgentsPluginHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		matchReq := r.Clone(r.Context())
+		if idx := strings.Index(matchReq.URL.Path, "/api/v4/agents"); idx > 0 {
+			matchReq.URL.Path = matchReq.URL.Path[idx:]
+		}
+		var match mux.RouteMatch
+		if pluginCompatRouter.Match(matchReq, &match) && match.Handler != nil {
+			r = mux.SetURLVars(r, match.Vars)
+			match.Handler.ServeHTTP(w, r)
+			return
+		}
+		http.NotFound(w, r)
+	}))
 }
 
 func (api *API) registerAgentsCompatRoutes(r *mux.Router) {
@@ -141,6 +153,10 @@ func mapHarnessError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.conflict.app_error", nil, "", http.StatusConflict)
 	case errors.Is(err, agents.ErrInvalidRuntimeStatus):
 		return model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
+	case errors.Is(err, agents.ErrSecretsNotSupported):
+		return model.NewAppError(where, "api.agent_harness.secrets_not_supported.app_error", nil, "", http.StatusNotImplemented)
+	case errors.Is(err, agents.ErrSystemBotCollision):
+		return model.NewAppError(where, "api.agent_harness.system_bot_collision.app_error", nil, "", http.StatusInternalServerError)
 	default:
 		return model.NewAppError(where, "api.agent_harness.internal.app_error", nil, "", http.StatusInternalServerError)
 	}

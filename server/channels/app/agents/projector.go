@@ -120,6 +120,24 @@ type ConversationResponse struct {
 	Rounds     []ConversationRound `json:"rounds,omitempty"`
 }
 
+// UserInputQuestionOption describes a selectable choice in a runner user_input request.
+type UserInputQuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// UserInputQuestion represents one question in a Codex/runner user_input request.opened payload.
+type UserInputQuestion struct {
+	ID              string                    `json:"id"`
+	Header          string                    `json:"header,omitempty"`
+	Question        string                    `json:"question"`
+	Options         []UserInputQuestionOption `json:"options,omitempty"`
+	MultiSelect     bool                      `json:"multi_select,omitempty"`
+	MultiSelectAlt  bool                      `json:"multiSelect,omitempty"`
+	IsOther         *bool                     `json:"isOther,omitempty"`
+	AllowFreeForm   *bool                     `json:"allow_free_form,omitempty"`
+}
+
 // PostUpdater persists periodic checkpoints and terminal updates to assistant custom_llmbot posts.
 type PostUpdater interface {
 	UpdateResponsePost(rctx request.CTX, postID string, message string, props model.StringInterface, final bool) error
@@ -149,6 +167,11 @@ type runStreamState struct {
 	toolCallIdx      map[string]int
 	annotations      []AgentsAnnotation
 	lastCheckpointAt time.Time
+
+	// postMu serializes all UpdateResponsePost writes for this run so a periodic checkpoint
+	// can never overwrite a finalized post.
+	postMu    sync.Mutex
+	finalized bool
 }
 
 // Projector translates runner events into Agents 2.x + Harness WebSocket events,
@@ -270,7 +293,11 @@ func (p *Projector) HandleTextDelta(rctx request.CTX, meta RunProjectionMeta, de
 	})
 
 	if shouldCheckpoint && p.postUpdater != nil && meta.ResponsePostID != "" {
-		_ = p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, nil, false)
+		st.postMu.Lock()
+		if !st.finalized {
+			_ = p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, nil, false)
+		}
+		st.postMu.Unlock()
 	}
 }
 
@@ -369,33 +396,34 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 }
 
 // HandleRunTerminal finalizes the assistant post in Postgres, emits end/cancel WS events,
-// and drops in-memory stream state for the run. Returns the final accumulated text.
+// and drops in-memory stream state for the run. Any PostUpdater persistence failure is returned
+// so the caller can withhold server.ack and safely retry on replay.
 func (p *Projector) HandleRunTerminal(
 	rctx request.CTX,
 	meta RunProjectionMeta,
 	status model.AgentRunStatus,
 	finalTextFallback string,
-	errorMessage string,
-) string {
+	safeErrorMessage string,
+) (string, error) {
 	p.mu.Lock()
-	st, existed := p.streams[meta.RunID]
-	delete(p.streams, meta.RunID)
+	st := p.getOrCreateLocked(meta)
 	p.mu.Unlock()
 
-	var fullText, reasoning string
-	var toolCalls []AgentsToolCall
-	var annotations []AgentsAnnotation
-	if existed {
-		fullText = st.text.String()
-		reasoning = st.reasoning.String()
-		toolCalls = st.toolCalls
-		annotations = st.annotations
-	}
+	st.postMu.Lock()
+	defer st.postMu.Unlock()
+
+	p.mu.Lock()
+	fullText := st.text.String()
+	reasoning := st.reasoning.String()
+	toolCalls := append([]AgentsToolCall(nil), st.toolCalls...)
+	annotations := append([]AgentsAnnotation(nil), st.annotations...)
+	p.mu.Unlock()
+
 	if fullText == "" && finalTextFallback != "" {
 		fullText = finalTextFallback
 	}
-	if fullText == "" && status == model.AgentRunStatusFailed && errorMessage != "" {
-		fullText = errorMessage
+	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {
+		fullText = safeErrorMessage
 	}
 
 	props := model.StringInterface{
@@ -416,8 +444,18 @@ func (p *Projector) HandleRunTerminal(
 	}
 
 	if p.postUpdater != nil && meta.ResponsePostID != "" {
-		_ = p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, props, true)
+		if err := p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, props, true); err != nil {
+			return "", err
+		}
 	}
+
+	st.finalized = true
+
+	p.mu.Lock()
+	if cur, ok := p.streams[meta.RunID]; ok && cur == st {
+		delete(p.streams, meta.RunID)
+	}
+	p.mu.Unlock()
 
 	control := "end"
 	if status == model.AgentRunStatusInterrupted {
@@ -435,7 +473,7 @@ func (p *Projector) HandleRunTerminal(
 		p.publisher.Publish(convEvt)
 	}
 
-	return fullText
+	return fullText, nil
 }
 
 // CancelStreamsForRuns finalizes any active in-memory streams matching the provided run IDs (e.g., on disconnect).
@@ -445,7 +483,7 @@ func (p *Projector) CancelStreamsForRuns(rctx request.CTX, runIDs []string, reas
 		st, ok := p.streams[runID]
 		p.mu.Unlock()
 		if ok {
-			p.HandleRunTerminal(rctx, st.meta, model.AgentRunStatusInterrupted, "", reason)
+			_, _ = p.HandleRunTerminal(rctx, st.meta, model.AgentRunStatusInterrupted, "", reason)
 		}
 	}
 }
@@ -648,6 +686,15 @@ func BuildConversationResponse(
 					Status:          toolCallStatusToString(tc.Status),
 					UserInteraction: tc.UserInteraction,
 				})
+				if tc.Result != "" {
+					decidedAt := req.ResolvedAt
+					toolResultBlocks = append(toolResultBlocks, ConversationContentBlock{
+						Type:      "tool_result",
+						ToolUseID: tc.ID,
+						Content:   tc.Result,
+						DecidedAt: &decidedAt,
+					})
+				}
 			}
 		}
 
@@ -774,12 +821,17 @@ func turnItemToAnnotation(item *model.AgentTurnItem) AgentsAnnotation {
 
 func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 	var payload struct {
-		Name        string `json:"name"`
-		Tool        string `json:"tool"`
-		Description string `json:"description"`
-		Prompt      string `json:"prompt"`
-		Arguments   any    `json:"arguments"`
-		Input       any    `json:"input"`
+		Name          string                    `json:"name"`
+		Tool          string                    `json:"tool"`
+		Description   string                    `json:"description"`
+		Prompt        string                    `json:"prompt"`
+		Question      string                    `json:"question"`
+		Options       []UserInputQuestionOption `json:"options"`
+		MultiSelect   bool                      `json:"multi_select"`
+		AllowFreeForm *bool                     `json:"allow_free_form"`
+		Questions     []UserInputQuestion       `json:"questions"`
+		Arguments     any                       `json:"arguments"`
+		Input         any                       `json:"input"`
 	}
 	_ = json.Unmarshal(req.Payload, &payload)
 
@@ -792,7 +844,11 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 		name = payload.Tool
 	}
 	if name == "" {
-		name = string(req.Kind)
+		if req.Kind == model.AgentRuntimeRequestKindUserInput {
+			name = "AskUserQuestion"
+		} else {
+			name = string(req.Kind)
+		}
 	}
 	desc := payload.Description
 	if desc == "" {
@@ -804,8 +860,80 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 	}
 
 	userInteraction := ""
+	var resultStr string
 	if req.Kind == model.AgentRuntimeRequestKindUserInput {
 		userInteraction = "select"
+		// Translate Codex/runner `questions: [{id, header, question, options}]` into Mobile QuestionCard QuestionArgs.
+		if len(payload.Questions) > 0 {
+			q := payload.Questions[0]
+			allowFreeForm := true
+			if q.AllowFreeForm != nil {
+				allowFreeForm = *q.AllowFreeForm
+			} else if q.IsOther != nil {
+				allowFreeForm = *q.IsOther
+			}
+			opts := make([]map[string]any, 0, len(q.Options))
+			for _, o := range q.Options {
+				opt := map[string]any{"label": o.Label}
+				if o.Description != "" {
+					opt["description"] = o.Description
+				}
+				opts = append(opts, opt)
+			}
+			args = map[string]any{
+				"question":        q.Question,
+				"options":         opts,
+				"multi_select":    q.MultiSelect || q.MultiSelectAlt,
+				"allow_free_form": allowFreeForm,
+			}
+			if desc == "" {
+				desc = q.Header
+			}
+		} else if payload.Question != "" && len(payload.Options) > 0 {
+			allowFreeForm := true
+			if payload.AllowFreeForm != nil {
+				allowFreeForm = *payload.AllowFreeForm
+			}
+			opts := make([]map[string]any, 0, len(payload.Options))
+			for _, o := range payload.Options {
+				opt := map[string]any{"label": o.Label}
+				if o.Description != "" {
+					opt["description"] = o.Description
+				}
+				opts = append(opts, opt)
+			}
+			args = map[string]any{
+				"question":        payload.Question,
+				"options":         opts,
+				"multi_select":    payload.MultiSelect,
+				"allow_free_form": allowFreeForm,
+			}
+		}
+
+		// Render resolved answer back in Mobile parseAnswerFromResult shape.
+		if req.Status == model.AgentRuntimeRequestStatusAnswered && len(req.Response) > 0 {
+			var ansResp struct {
+				Selected []string `json:"selected"`
+				Custom   string   `json:"custom"`
+				Answers  map[string]struct {
+					Answers []string `json:"answers"`
+				} `json:"answers"`
+			}
+			if json.Unmarshal(req.Response, &ansResp) == nil {
+				selected := ansResp.Selected
+				if len(selected) == 0 && len(ansResp.Answers) > 0 {
+					for _, a := range ansResp.Answers {
+						selected = append(selected, a.Answers...)
+					}
+				}
+				if raw, err := json.Marshal(map[string]any{
+					"selected": selected,
+					"custom":   ansResp.Custom,
+				}); err == nil {
+					resultStr = string(raw)
+				}
+			}
+		}
 	}
 
 	return AgentsToolCall{
@@ -813,6 +941,7 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 		Name:            name,
 		Description:     desc,
 		Arguments:       args,
+		Result:          resultStr,
 		Status:          requestStatusToToolCallStatus(req.Status),
 		UserInteraction: userInteraction,
 	}

@@ -321,6 +321,16 @@ func (ch *Channels) Start() error {
 
 	ch.AddConfigListener(ch.clearABACRenderCachesOnFlip)
 	ch.AddConfigListener(ch.clearLatestVersionCacheOnFlip)
+	ch.AddConfigListener(func(prevCfg, cfg *model.Config) {
+		if prevCfg == nil || cfg == nil || ch.agentHarness == nil {
+			return
+		}
+		wasEnabled := model.SafeDereference(prevCfg.HarnessSettings.Enable)
+		isEnabled := model.SafeDereference(cfg.HarnessSettings.Enable)
+		if wasEnabled && !isEnabled {
+			ch.agentHarness.DisconnectAllRunners()
+		}
+	})
 
 	// TODO: This should be moved to the platform service.
 	if err := ch.srv.platform.EnsureAsymmetricSigningKey(); err != nil {

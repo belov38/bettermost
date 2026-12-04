@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -109,13 +111,13 @@ func TestAgentHarnessE2EWithMockRunnerAndOwnershipIsolation(t *testing.T) {
 	require.NotEmpty(t, rotateResp.Token)
 	require.Equal(t, userA.Id, rotateResp.Environment.OwnerUserId)
 
-	// Write-only secrets endpoint returns sorted keys without leaking values.
+	// BYO provisioner explicitly rejects server-side secret sync with 501 Not Implemented.
 	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodPut, "/api/v4/harness/environment/secrets", map[string]any{
 		"set": map[string]string{"OPENAI_API_KEY": "sk-secret-test"},
 	})
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	require.Equal(t, http.StatusNotImplemented, resp.StatusCode, string(raw))
 	assert.NotContains(t, string(raw), "sk-secret-test")
-	assert.Contains(t, string(raw), "OPENAI_API_KEY")
+	assert.Contains(t, string(raw), "api.agent_harness.secrets_not_supported.app_error")
 
 	// 3. Connect MockRunner over real WSS to /api/v4/harness/runner/ws.
 	wsURL := "ws" + strings.TrimPrefix(clientA.URL, "http") + "/api/v4/harness/runner/ws"
@@ -291,4 +293,126 @@ func TestAgentHarnessE2EWithMockRunnerAndOwnershipIsolation(t *testing.T) {
 	// 11. Delete thread -> 204 No Content.
 	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodDelete, "/api/v4/harness/threads/"+createdThread.Id, nil)
 	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(raw))
+
+	// 12. Mobile first DM root post (RootId == "") automatically creates AgentThread and starts 1 run!
+	dmRootPost, _, err := clientA.CreatePost(ctx, &model.Post{
+		ChannelId: botsResp.Bots[0].DMChannelID,
+		Message:   "First message straight from Mobile DM",
+	})
+	require.NoError(t, err)
+
+	var dmThread *model.AgentThread
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads", nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var list []*model.AgentThread
+		if err := json.Unmarshal(b, &list); err != nil {
+			return false
+		}
+		for _, item := range list {
+			if item.RootPostId == dmRootPost.Id {
+				dmThread = item
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second, 20*time.Millisecond)
+	require.NotNil(t, dmThread)
+
+	// Verify REST POST /threads/{id}/messages creates exactly ONE additional run (no double dispatch from CreatePost hook).
+	var dmDetail agents.ThreadDetail
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads/"+dmThread.Id, nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		return json.Unmarshal(b, &dmDetail) == nil && len(dmDetail.Runs) == 1 && len(dmDetail.PendingRequests) == 1
+	}, 3*time.Second, 20*time.Millisecond)
+
+	// Approve run 1 so thread is idle, then call REST POST /messages.
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/requests/"+dmDetail.PendingRequests[0].Id+"/respond", map[string]any{
+		"status": "approved",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/runs/"+dmDetail.Runs[0].Id, nil)
+		var rd agents.RunDetail
+		return r.StatusCode == http.StatusOK && json.Unmarshal(b, &rd) == nil && rd.Run.Status == model.AgentRunStatusCompleted
+	}, 3*time.Second, 20*time.Millisecond)
+
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/threads/"+dmThread.Id+"/messages", map[string]any{
+		"prompt": "Single REST turn without hook duplicate",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+
+	// Give async hooks a moment and assert total runs == 2 (not 3!).
+	time.Sleep(150 * time.Millisecond)
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads/"+dmThread.Id, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	require.NoError(t, json.Unmarshal(raw, &dmDetail))
+	assert.Len(t, dmDetail.Runs, 2, "REST /messages must not double-dispatch via CreatePost hook")
+
+	// 13. Runtime disable disconnects live runner WSS connection immediately.
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(false)
+	})
+	require.Eventually(t, func() bool {
+		return !th.App.AgentHarness().Gateway().IsConnected(rotateResp.Environment.Id)
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+func TestAgentHarnessSystemBotCollisionFailClosed(t *testing.T) {
+	th := Setup(t)
+	th.LoginBasic(t)
+
+	squattedUsername := "squatted-ai-" + model.NewId()[:6]
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+		cfg.HarnessSettings.SystemBotUsername = new(squattedUsername)
+	})
+
+	// Pre-create an untrusted user-owned bot occupying the configured SystemBotUsername.
+	squattedBot, appErr := th.App.CreateBot(th.Context, &model.Bot{
+		Username:    squattedUsername,
+		DisplayName: "Untrusted Bot",
+		OwnerId:     th.BasicUser.Id,
+	})
+	require.Nil(t, appErr)
+	require.False(t, squattedBot.IsAgent)
+
+	// Calling /plugins/mattermost-ai/ai_bots must fail closed and NEVER adopt or promote the squatted bot!
+	resp, raw := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/plugins/mattermost-ai/ai_bots", nil)
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(raw))
+	assert.Contains(t, string(raw), "api.agent_harness.system_bot_collision.app_error")
+
+	reloadedBot, appErr := th.App.GetBot(th.Context, squattedBot.UserId, true)
+	require.Nil(t, appErr)
+	assert.False(t, reloadedBot.IsAgent, "pre-existing user bot must never be promoted to IsAgent=true")
+}
+
+func TestAgentHarnessCompatPluginSubpath(t *testing.T) {
+	th := Setup(t)
+	th.LoginBasic(t)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+		cfg.ServiceSettings.SiteURL = new("http://localhost:8065/subpath")
+	})
+
+	// Exercise ServePluginRequest directly with a subpath-prefixed request URL.
+	req, err := http.NewRequest(http.MethodGet, th.Client.URL+"/subpath/plugins/mattermost-ai/ai_bots", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+th.Client.AuthToken)
+
+	// Route through Channels.ServePluginRequest via a test recorder with mux vars populated.
+	rec := httptest.NewRecorder()
+	req = mux.SetURLVars(req, map[string]string{"plugin_id": model.PluginIdAI})
+	th.App.Channels().ServePluginRequest(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var botsResp agents.AIBotsResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &botsResp))
+	require.Len(t, botsResp.Bots, 1)
 }

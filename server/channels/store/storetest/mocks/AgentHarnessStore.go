@@ -379,6 +379,36 @@ func (_m *AgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID stri
 	return r0, r1
 }
 
+// ListEnvironmentsByNode provides a mock function with given fields: rctx, nodeID, staleBeforeMillis
+func (_m *AgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
+	ret := _m.Called(rctx, nodeID, staleBeforeMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListEnvironmentsByNode")
+	}
+
+	var r0 []*model.AgentEnvironment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) ([]*model.AgentEnvironment, error)); ok {
+		return rf(rctx, nodeID, staleBeforeMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) []*model.AgentEnvironment); ok {
+		r0 = rf(rctx, nodeID, staleBeforeMillis)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentEnvironment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64) error); ok {
+		r1 = rf(rctx, nodeID, staleBeforeMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListIdleEnvironments provides a mock function with given fields: rctx, nowMillis
 func (_m *AgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
 	ret := _m.Called(rctx, nowMillis)

@@ -21,14 +21,33 @@ import (
 	"github.com/mattermost/mattermost/server/v8/channels/utils"
 )
 
+func (ch *Channels) serveNativeAgentsPluginFallback(w http.ResponseWriter, r *http.Request, pluginID string) bool {
+	if pluginID != model.PluginIdAI || ch.nativeAgentsPluginHandler == nil || !model.SafeDereference(ch.cfgSvc.Config().HarnessSettings.Enable) {
+		return false
+	}
+	subpath, err := utils.GetSubpathFromConfig(ch.cfgSvc.Config())
+	if err != nil {
+		subpath = "/"
+	}
+	prefix := path.Join(subpath, "plugins", pluginID)
+	clone := r.Clone(r.Context())
+	trimmed := strings.TrimPrefix(clone.URL.Path, prefix)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	// Preserve subpath + /api/v4/agents prefix so web.Handler's IsAPICall always returns JSON AppError.
+	clone.URL.Path = path.Join(subpath, "/api/v4/agents", trimmed)
+	ch.nativeAgentsPluginHandler.ServeHTTP(w, clone)
+	return true
+}
+
 func (ch *Channels) ServePluginRequest(w http.ResponseWriter, r *http.Request) {
 	params := mux.Vars(r)
 	pluginID := params["plugin_id"]
 
 	pluginsEnvironment := ch.GetPluginsEnvironment()
 	if pluginsEnvironment == nil {
-		if pluginID == model.PluginIdAI && ch.nativeAgentsPluginHandler != nil && model.SafeDereference(ch.cfgSvc.Config().HarnessSettings.Enable) {
-			ch.nativeAgentsPluginHandler.ServeHTTP(w, r)
+		if ch.serveNativeAgentsPluginFallback(w, r, pluginID) {
 			return
 		}
 		appErr := model.NewAppError("ServePluginRequest", "app.plugin.disabled.app_error", nil, "Enable plugins to serve plugin requests", http.StatusNotImplemented)
@@ -43,8 +62,7 @@ func (ch *Channels) ServePluginRequest(w http.ResponseWriter, r *http.Request) {
 
 	hooks, err := pluginsEnvironment.HooksForPlugin(pluginID)
 	if err != nil {
-		if pluginID == model.PluginIdAI && ch.nativeAgentsPluginHandler != nil && model.SafeDereference(ch.cfgSvc.Config().HarnessSettings.Enable) {
-			ch.nativeAgentsPluginHandler.ServeHTTP(w, r)
+		if ch.serveNativeAgentsPluginFallback(w, r, pluginID) {
 			return
 		}
 		// Log the path only; the query string can carry an access_token.
