@@ -5,11 +5,19 @@ package agents
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,23 +35,6 @@ import (
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
-type mockK8sSecret struct {
-	APIVersion string            `json:"apiVersion"`
-	Kind       string            `json:"kind"`
-	Metadata   mockK8sMeta       `json:"metadata"`
-	Type       string            `json:"type,omitempty"`
-	Data       map[string]string `json:"data,omitempty"`
-	StringData map[string]string `json:"stringData,omitempty"`
-}
-
-type mockK8sMeta struct {
-	Name            string            `json:"name"`
-	Namespace       string            `json:"namespace,omitempty"`
-	Labels          map[string]string `json:"labels,omitempty"`
-	Annotations     map[string]string `json:"annotations,omitempty"`
-	ResourceVersion string            `json:"resourceVersion,omitempty"`
-}
-
 type mockK8sServer struct {
 	srv *httptest.Server
 
@@ -56,6 +47,10 @@ type mockK8sServer struct {
 	secretPutConflicts int
 	stsPatchCount      int
 	deleteFailPath     string
+	customErrorPath    string
+	customErrorStatus  int
+	customErrorReason  string
+	customErrorMessage string
 }
 
 type mockK8sRequest struct {
@@ -109,6 +104,11 @@ func (m *mockK8sServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m.customErrorPath != "" && r.URL.Path == m.customErrorPath {
+		writeK8sError(w, m.customErrorStatus, m.customErrorReason, m.customErrorMessage)
+		return
+	}
+
 	if m.deleteFailPath != "" && r.Method == http.MethodDelete && r.URL.Path == m.deleteFailPath {
 		writeK8sError(w, http.StatusInternalServerError, "InternalError", "simulated delete failure")
 		return
@@ -131,7 +131,6 @@ func (m *mockK8sServer) handle(w http.ResponseWriter, r *http.Request) {
 
 func (m *mockK8sServer) handleSecrets(w http.ResponseWriter, r *http.Request, body []byte) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	// api/v1/namespaces/{ns}/secrets or api/v1/namespaces/{ns}/secrets/{name}
 	switch r.Method {
 	case http.MethodPost:
 		var obj map[string]any
@@ -241,7 +240,6 @@ func (m *mockK8sServer) handlePVCs(w http.ResponseWriter, r *http.Request, body 
 }
 
 func (m *mockK8sServer) handleStatefulSetScale(w http.ResponseWriter, r *http.Request, body []byte) {
-	// apis/apps/v1/namespaces/{ns}/statefulsets/{name}/scale
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	name := parts[len(parts)-2]
 	sts, ok := m.statefulSets[name]
@@ -347,13 +345,41 @@ func writeK8sError(w http.ResponseWriter, status int, reason, msg string) {
 	})
 }
 
+func generateTestClientCert(t *testing.T) (certPEM, keyPEM []byte, certPool *x509.CertPool) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "bettermost-test-client"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	require.NoError(t, err)
+
+	certPEM = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM = pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	pool := x509.NewCertPool()
+	require.True(t, pool.AppendCertsFromPEM(certPEM))
+	return certPEM, keyPEM, pool
+}
+
 func TestK8sProvisioner_Kind(t *testing.T) {
 	mock, caPEM := newMockK8sServer(t, "test-token")
 	p, err := NewK8sProvisioner(K8sProvisionerConfig{
-		APIServerURL: mock.srv.URL,
-		BearerToken:  "test-token",
-		CAData:       caPEM,
-		Namespace:    "bettermost-agents",
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "test-token",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentProvisionerK8s, p.Kind())
@@ -365,7 +391,7 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 		APIServerURL:     mock.srv.URL,
 		BearerToken:      "k8s-sa-token",
 		CAData:           caPEM,
-		Namespace:        "bettermost-agents",
+		Namespace:        "bettermost-runners",
 		RunnerImage:      "ghcr.io/bettermost/bettermost-runner:v1.2.3",
 		ImagePullPolicy:  "Always",
 		ImagePullSecret:  "ghcr-pull-secret",
@@ -383,13 +409,12 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 	env := &model.AgentEnvironment{
 		Id:            "env1234567890abcdefghijklm",
 		OwnerUserId:   "usr1234567890abcdefghijklm",
-		WorkspaceRoot: "/workspace",
+		WorkspaceRoot: "/workspace/project",
 	}
 
 	err = p.EnsureEnvironment(context.Background(), env, "raw-bearer-token-xyz")
 	require.NoError(t, err)
 
-	// Deterministic RFC 1123 names populated.
 	expectedSts := "bm-agent-" + env.Id
 	expectedSecret := "bm-agent-secret-" + env.Id
 	expectedPVC := "bm-agent-pvc-" + env.Id
@@ -432,7 +457,6 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 	assert.Equal(t, expectedSts, stsSpec["serviceName"])
 
 	tplSpec := stsSpec["template"].(map[string]any)["spec"].(map[string]any)
-	// automountServiceAccountToken MUST be explicitly false!
 	automount, exists := tplSpec["automountServiceAccountToken"]
 	require.True(t, exists, "automountServiceAccountToken must be explicitly present")
 	assert.Equal(t, false, automount)
@@ -467,18 +491,19 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 	require.Len(t, envFrom, 1)
 	assert.Equal(t, expectedSecret, envFrom[0].(map[string]any)["secretRef"].(map[string]any)["name"])
 
-	// env vars + Downward API
+	// Exact runner env contract + Downward API (no dead BETTERMOST_SERVER_URL / BETTERMOST_STATE_DIR)
 	envList := c["env"].([]any)
 	envByName := make(map[string]map[string]any)
 	for _, item := range envList {
 		mItem := item.(map[string]any)
 		envByName[mItem["name"].(string)] = mItem
 	}
-	assert.Equal(t, "https://chat.example.com", envByName["BETTERMOST_SERVER_URL"]["value"])
+	assert.NotContains(t, envByName, "BETTERMOST_SERVER_URL")
+	assert.NotContains(t, envByName, "BETTERMOST_STATE_DIR")
 	assert.Equal(t, "wss://chat.example.com/api/v4/harness/runner/ws", envByName["BETTERMOST_WSS_URL"]["value"])
 	assert.Equal(t, env.Id, envByName["BETTERMOST_ENVIRONMENT_ID"]["value"])
-	assert.Equal(t, "/workspace", envByName["BETTERMOST_WORKSPACE_ROOT"]["value"])
-	assert.Equal(t, "/workspace/.bettermost-runner", envByName["BETTERMOST_STATE_DIR"]["value"])
+	assert.Equal(t, "/workspace/project", envByName["BETTERMOST_WORKSPACE_ROOT"]["value"])
+	// State and harness homes remain anchored on the /workspace PVC mount.
 	assert.Equal(t, "/workspace/.bettermost-runner", envByName["HARNESS_STATE_DIR"]["value"])
 	assert.Equal(t, "/workspace/.codex", envByName["CODEX_HOME"]["value"])
 	assert.Equal(t, "/workspace/.claude", envByName["CLAUDE_CONFIG_DIR"]["value"])
@@ -488,6 +513,10 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 	assert.Equal(t, "metadata.name", podNameRef)
 	podNSRef := envByName["POD_NAMESPACE"]["valueFrom"].(map[string]any)["fieldRef"].(map[string]any)["fieldPath"]
 	assert.Equal(t, "metadata.namespace", podNSRef)
+	podUIDRef := envByName["POD_UID"]["valueFrom"].(map[string]any)["fieldRef"].(map[string]any)["fieldPath"]
+	assert.Equal(t, "metadata.uid", podUIDRef)
+	nodeNameRef := envByName["NODE_NAME"]["valueFrom"].(map[string]any)["fieldRef"].(map[string]any)["fieldPath"]
+	assert.Equal(t, "spec.nodeName", nodeNameRef)
 
 	// Volume mount & PVC volume
 	mounts := c["volumeMounts"].([]any)
@@ -511,7 +540,7 @@ func TestK8sProvisioner_EnsureEnvironment_OmitsRuntimeClassWhenEmpty(t *testing.
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -527,13 +556,13 @@ func TestK8sProvisioner_EnsureEnvironment_OmitsRuntimeClassWhenEmpty(t *testing.
 	assert.False(t, hasRuntimeClass, "runtimeClassName must be omitted when empty (dev runc)")
 }
 
-func TestK8sProvisioner_EnsureEnvironment_IdempotentPreservesUserSecrets(t *testing.T) {
+func TestK8sProvisioner_EnsureEnvironment_409DoesNotWakeSleepingStatefulSetAndPreservesUserSecrets(t *testing.T) {
 	mock, caPEM := newMockK8sServer(t, "tok")
 	p, err := NewK8sProvisioner(K8sProvisionerConfig{
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -541,15 +570,38 @@ func TestK8sProvisioner_EnsureEnvironment_IdempotentPreservesUserSecrets(t *test
 	env := &model.AgentEnvironment{Id: "envidem1234567890123456789", OwnerUserId: "usr12345678901234567890123"}
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "initial-token"))
 
-	// Add a user secret directly.
+	// Add user secret, then suspend StatefulSet to replicas == 0.
 	_, err = p.SyncSecrets(context.Background(), env, map[string]string{"OPENAI_API_KEY": "sk-user-123"}, nil)
 	require.NoError(t, err)
+	require.NoError(t, p.Suspend(context.Background(), env))
 
-	// Re-run EnsureEnvironment with a rotated runner token: must succeed (409 handled) and keep OPENAI_API_KEY!
+	mock.mu.Lock()
+	mock.requests = nil
+	mock.mu.Unlock()
+
+	// Re-run EnsureEnvironment while suspended: must preserve user secret AND NOT send replicas / wake pod!
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "rotated-token"))
 
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
+
+	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"],
+		"re-running EnsureEnvironment on 409 must NOT wake a suspended StatefulSet")
+
+	// Verify the StatefulSet PATCH body contained no spec.replicas field.
+	var sawPatch bool
+	for _, req := range mock.requests {
+		if req.Method == http.MethodPatch && strings.HasSuffix(req.Path, "/statefulsets/"+env.K8sStatefulSetName) {
+			sawPatch = true
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(req.Body, &body))
+			spec, _ := body["spec"].(map[string]any)
+			_, hasReplicas := spec["replicas"]
+			assert.False(t, hasReplicas, "409 StatefulSet reconciliation patch must NOT include spec.replicas")
+		}
+	}
+	assert.True(t, sawPatch)
+
 	sec := mock.secrets[env.K8sSecretName]
 	data := sec["data"].(map[string]any)
 	tokBytes, err := base64.StdEncoding.DecodeString(data["BETTERMOST_RUNNER_TOKEN"].(string))
@@ -567,7 +619,7 @@ func TestK8sProvisioner_WakeAndSuspend(t *testing.T) {
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -575,13 +627,11 @@ func TestK8sProvisioner_WakeAndSuspend(t *testing.T) {
 	env := &model.AgentEnvironment{Id: "envscale234567890123456789", OwnerUserId: "usr12345678901234567890123"}
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "tok-1"))
 
-	// Suspend scales replicas 1 -> 0.
 	require.NoError(t, p.Suspend(context.Background(), env))
 	mock.mu.Lock()
 	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"])
 	mock.mu.Unlock()
 
-	// Wake scales replicas 0 -> 1.
 	require.NoError(t, p.Wake(context.Background(), env))
 	mock.mu.Lock()
 	assert.Equal(t, float64(1), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"])
@@ -598,7 +648,7 @@ func TestK8sProvisioner_SyncSecrets_RejectsInvalidAndReservedKeys(t *testing.T) 
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -616,38 +666,59 @@ func TestK8sProvisioner_SyncSecrets_RejectsInvalidAndReservedKeys(t *testing.T) 
 
 	reservedKeys := []string{
 		"BETTERMOST_RUNNER_TOKEN",
-		"BETTERMOST_SERVER_URL",
+		"BETTERMOST_ALLOW_INSECURE_WS",
 		"BETTERMOST_WSS_URL",
 		"BETTERMOST_ENVIRONMENT_ID",
 		"BETTERMOST_WORKSPACE_ROOT",
-		"BETTERMOST_STATE_DIR",
 		"HARNESS_STATE_DIR",
+		"HARNESS_HEARTBEAT_MS",
+		"BM_ENV_ID",
+		"CODEX_BINARY_PATH",
+		"CODEX_LAUNCH_ARGS",
+		"CODEX_HOME",
+		"CLAUDE_BIN",
+		"CLAUDE_CONFIG_DIR",
+		"OPENCODE_BIN",
+		"OPENCODE_SERVER_URL",
+		"OPENCODE_START_TIMEOUT_MS",
+		"OPENCODE_HOME",
+		"NODE_OPTIONS",
+		"LD_PRELOAD",
+		"XDG_CONFIG_HOME",
+		"KUBERNETES_SERVICE_HOST",
 		"POD_NAME",
 		"POD_NAMESPACE",
+		"POD_UID",
+		"PATH",
+		"HOME",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"SSL_CERT_FILE",
 	}
 	for _, k := range reservedKeys {
 		_, err := p.SyncSecrets(context.Background(), env, map[string]string{k: "evil"}, nil)
 		require.Error(t, err, "expected reserved key %q in set to fail", k)
 		assert.ErrorIs(t, err, ErrReservedSecretKey)
+		var inv *store.ErrInvalidInput
+		assert.True(t, errors.As(err, &inv), "expected *store.ErrInvalidInput for reserved key %q", k)
 
 		_, err = p.SyncSecrets(context.Background(), env, nil, []string{k})
 		require.Error(t, err, "expected reserved key %q in del to fail", k)
 		assert.ErrorIs(t, err, ErrReservedSecretKey)
 	}
 
-	// Ensure no HTTP calls were made for rejected inputs.
 	mock.mu.Lock()
 	assert.Empty(t, mock.requests)
 	mock.mu.Unlock()
 }
 
-func TestK8sProvisioner_SyncSecrets_RetryConflictAndRolloutOnlyWhenAwake(t *testing.T) {
+func TestK8sProvisioner_SyncSecrets_RetryConflictAndAlwaysUpdatesAnnotationWithoutWakingPod(t *testing.T) {
 	mock, caPEM := newMockK8sServer(t, "tok")
 	p, err := NewK8sProvisioner(K8sProvisionerConfig{
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -655,12 +726,10 @@ func TestK8sProvisioner_SyncSecrets_RetryConflictAndRolloutOnlyWhenAwake(t *test
 	env := &model.AgentEnvironment{Id: "envsync1234567890123456789", OwnerUserId: "usr12345678901234567890123"}
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "keep-me-token"))
 
-	// Seed OLD_KEY first.
 	keys, err := p.SyncSecrets(context.Background(), env, map[string]string{"OLD_KEY": "old"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"OLD_KEY"}, keys)
 
-	// Trigger a 409 Conflict on the first PUT to verify optimistic retry.
 	mock.mu.Lock()
 	mock.secretPutConflicts = 1
 	mock.stsPatchCount = 0
@@ -671,17 +740,14 @@ func TestK8sProvisioner_SyncSecrets_RetryConflictAndRolloutOnlyWhenAwake(t *test
 		"ANTHROPIC_API_KEY": "sk-anthropic-value",
 	}, []string{"OLD_KEY"})
 	require.NoError(t, err)
-	// Sorted user keys only, never values and never BETTERMOST_RUNNER_TOKEN.
 	assert.Equal(t, []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}, keys)
 
 	mock.mu.Lock()
-	// Because replicas == 1, rollout annotation must be patched.
 	assert.Equal(t, 1, mock.stsPatchCount)
 	sts := mock.statefulSets[env.K8sStatefulSetName]
 	ann := sts["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 	hash1, _ := ann["bettermost.io/secrets-hash"].(string)
 	assert.NotEmpty(t, hash1)
-	// Runner token must remain untouched.
 	secData := mock.secrets[env.K8sSecretName]["data"].(map[string]any)
 	rawTok, _ := base64.StdEncoding.DecodeString(secData["BETTERMOST_RUNNER_TOKEN"].(string))
 	assert.Equal(t, "keep-me-token", string(rawTok))
@@ -689,7 +755,9 @@ func TestK8sProvisioner_SyncSecrets_RetryConflictAndRolloutOnlyWhenAwake(t *test
 	assert.False(t, oldExists)
 	mock.mu.Unlock()
 
-	// Now suspend the StatefulSet (replicas == 0) and sync secrets again: must NOT patch StatefulSet or wake pod!
+	// Suspend StatefulSet (replicas == 0) and sync secrets again:
+	// MUST update secrets-hash annotation (so hash stays current across A->B->A rotations)
+	// WITHOUT waking the sleeping pod (replicas MUST stay 0!).
 	require.NoError(t, p.Suspend(context.Background(), env))
 	mock.mu.Lock()
 	mock.stsPatchCount = 0
@@ -700,9 +768,48 @@ func TestK8sProvisioner_SyncSecrets_RetryConflictAndRolloutOnlyWhenAwake(t *test
 	assert.Equal(t, []string{"ANTHROPIC_API_KEY", "GITHUB_TOKEN", "OPENAI_API_KEY"}, keys)
 
 	mock.mu.Lock()
-	assert.Equal(t, 0, mock.stsPatchCount, "must NOT patch StatefulSet when replicas == 0")
+	assert.Equal(t, 1, mock.stsPatchCount, "must patch secrets-hash annotation even when replicas == 0")
 	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"], "must NOT wake sleeping pod")
+	ann2 := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	hash2, _ := ann2["bettermost.io/secrets-hash"].(string)
+	assert.NotEmpty(t, hash2)
+	assert.NotEqual(t, hash1, hash2)
 	mock.mu.Unlock()
+}
+
+func TestK8sProvisioner_RotateRunnerToken(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	p, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+
+	env := &model.AgentEnvironment{Id: "envrot12345678901234567890", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "token-v1"))
+	_, err = p.SyncSecrets(context.Background(), env, map[string]string{"OPENAI_API_KEY": "sk-keep"}, nil)
+	require.NoError(t, err)
+	require.NoError(t, p.Suspend(context.Background(), env))
+
+	mock.mu.Lock()
+	mock.secretPutConflicts = 1
+	mock.stsPatchCount = 0
+	mock.mu.Unlock()
+
+	require.NoError(t, p.RotateRunnerToken(context.Background(), env, "token-v2"))
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	secData := mock.secrets[env.K8sSecretName]["data"].(map[string]any)
+	gotTok, _ := base64.StdEncoding.DecodeString(secData["BETTERMOST_RUNNER_TOKEN"].(string))
+	assert.Equal(t, "token-v2", string(gotTok))
+	gotKey, _ := base64.StdEncoding.DecodeString(secData["OPENAI_API_KEY"].(string))
+	assert.Equal(t, "sk-keep", string(gotKey))
+	assert.Equal(t, 1, mock.stsPatchCount)
+	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"], "RotateRunnerToken must not wake sleeping pod")
 }
 
 func TestK8sProvisioner_Destroy_DeletesAllAndIgnores404(t *testing.T) {
@@ -711,7 +818,7 @@ func TestK8sProvisioner_Destroy_DeletesAllAndIgnores404(t *testing.T) {
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -726,20 +833,18 @@ func TestK8sProvisioner_Destroy_DeletesAllAndIgnores404(t *testing.T) {
 	assert.Empty(t, mock.pvcs)
 	mock.mu.Unlock()
 
-	// Second Destroy (all 404) must succeed idempotently.
 	require.NoError(t, p.Destroy(context.Background(), env))
 
-	// Real server error on one resource still deletes others and returns error.
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "tok-2"))
 	mock.mu.Lock()
-	mock.deleteFailPath = "/api/v1/namespaces/bettermost-agents/secrets/" + env.K8sSecretName
+	mock.deleteFailPath = "/api/v1/namespaces/bettermost-runners/secrets/" + env.K8sSecretName
 	mock.mu.Unlock()
 
 	err = p.Destroy(context.Background(), env)
 	require.Error(t, err)
 	mock.mu.Lock()
-	assert.Empty(t, mock.statefulSets, "StatefulSet should still be deleted despite Secret delete error")
-	assert.Empty(t, mock.pvcs, "PVC should still be deleted despite Secret delete error")
+	assert.Empty(t, mock.statefulSets)
+	assert.Empty(t, mock.pvcs)
 	mock.mu.Unlock()
 }
 
@@ -760,7 +865,7 @@ func TestK8sProvisioner_InClusterConfigAndTokenRotation(t *testing.T) {
 	require.NoError(t, os.WriteFile(tokPath, []byte("rotated-token-v1\n"), 0o600))
 
 	p, err := NewK8sProvisioner(K8sProvisionerConfig{
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		TokenFilePath:   tokPath,
 		CAFilePath:      caPath,
 		TokenCacheTTL:   20 * time.Millisecond,
@@ -771,12 +876,238 @@ func TestK8sProvisioner_InClusterConfigAndTokenRotation(t *testing.T) {
 	env := &model.AgentEnvironment{Id: "envincluster12345678901234", OwnerUserId: "usr12345678901234567890123"}
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "runner-tok"))
 
-	// Rotate SA token on disk and wait for cache TTL to expire.
 	mock.setExpectedToken("rotated-token-v2")
 	require.NoError(t, os.WriteFile(tokPath, []byte("rotated-token-v2\n"), 0o600))
 	time.Sleep(35 * time.Millisecond)
 
 	require.NoError(t, p.Suspend(context.Background(), env))
+}
+
+func TestK8sProvisioner_KubeconfigPath_TokenAndClientCert(t *testing.T) {
+	t.Run("bearer token and certificate-authority-data", func(t *testing.T) {
+		mock, caPEM := newMockK8sServer(t, "kubeconfig-bearer-tok")
+		tmpDir := t.TempDir()
+		kcPath := filepath.Join(tmpDir, "kubeconfig.yaml")
+		kc := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: k3s-local
+clusters:
+  - name: k3s
+    cluster:
+      server: %s
+      certificate-authority-data: %s
+contexts:
+  - name: k3s-local
+    context:
+      cluster: k3s
+      user: provisioner
+users:
+  - name: provisioner
+    user:
+      token: kubeconfig-bearer-tok
+`, mock.srv.URL, base64.StdEncoding.EncodeToString(caPEM))
+		require.NoError(t, os.WriteFile(kcPath, []byte(kc), 0o600))
+
+		p, err := NewK8sProvisioner(K8sProvisionerConfig{
+			KubeconfigPath:  kcPath,
+			Namespace:       "bettermost-runners",
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.NoError(t, err)
+
+		env := &model.AgentEnvironment{Id: "envkctok123456789012345678", OwnerUserId: "usr12345678901234567890123"}
+		require.NoError(t, p.EnsureEnvironment(context.Background(), env, "runner-tok"))
+	})
+
+	t.Run("client certificate and key data (mTLS)", func(t *testing.T) {
+		clientCertPEM, clientKeyPEM, clientPool := generateTestClientCert(t)
+		var sawClientCert bool
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.TLS != nil && len(r.TLS.PeerCertificates) > 0 {
+				sawClientCert = true
+			}
+			writeK8sJSON(w, http.StatusOK, map[string]any{"spec": map[string]any{"replicas": 1}})
+		}))
+		srv.TLS = &tls.Config{
+			ClientAuth: tls.RequireAndVerifyClientCert,
+			ClientCAs:  clientPool,
+			MinVersion: tls.VersionTLS12,
+		}
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+
+		caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+		tmpDir := t.TempDir()
+		caFile := filepath.Join(tmpDir, "ca.crt")
+		require.NoError(t, os.WriteFile(caFile, caPEM, 0o600))
+
+		kcPath := filepath.Join(tmpDir, "kubeconfig-mtls.yaml")
+		kc := fmt.Sprintf(`apiVersion: v1
+kind: Config
+current-context: mtls-ctx
+clusters:
+  - name: mtls
+    cluster:
+      server: %s
+      certificate-authority: ca.crt
+contexts:
+  - name: mtls-ctx
+    context:
+      cluster: mtls
+      user: mtls-user
+users:
+  - name: mtls-user
+    user:
+      client-certificate-data: %s
+      client-key-data: %s
+`, srv.URL,
+			base64.StdEncoding.EncodeToString(clientCertPEM),
+			base64.StdEncoding.EncodeToString(clientKeyPEM),
+		)
+		require.NoError(t, os.WriteFile(kcPath, []byte(kc), 0o600))
+
+		p, err := NewK8sProvisioner(K8sProvisionerConfig{
+			KubeconfigPath:  kcPath,
+			Namespace:       "bettermost-runners",
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.NoError(t, err)
+
+		env := &model.AgentEnvironment{Id: "envkcmtls23456789012345678", OwnerUserId: "usr12345678901234567890123"}
+		require.NoError(t, p.Wake(context.Background(), env))
+		assert.True(t, sawClientCert)
+	})
+
+	t.Run("rejects unsupported exec auth plugin with clear error", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		kcPath := filepath.Join(tmpDir, "kubeconfig-exec.yaml")
+		kc := `apiVersion: v1
+kind: Config
+current-context: eks
+clusters:
+  - name: eks
+    cluster:
+      server: https://127.0.0.1:6443
+contexts:
+  - name: eks
+    context:
+      cluster: eks
+      user: aws
+users:
+  - name: aws
+    user:
+      exec:
+        apiVersion: client.authentication.k8s.io/v1beta1
+        command: aws
+`
+		require.NoError(t, os.WriteFile(kcPath, []byte(kc), 0o600))
+
+		_, err := NewK8sProvisioner(K8sProvisionerConfig{
+			KubeconfigPath:  kcPath,
+			Namespace:       "bettermost-runners",
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unsupported kubeconfig auth")
+	})
+}
+
+func TestUnavailableK8sProvisioner_FailsClosedOnAllOperations(t *testing.T) {
+	p := NewUnavailableK8sProvisioner(errors.New("cluster unreachable"))
+	assert.Equal(t, model.AgentProvisionerK8s, p.Kind())
+
+	env := &model.AgentEnvironment{Id: "envunavail2345678901234567", OwnerUserId: "usr12345678901234567890123"}
+	ctx := context.Background()
+
+	assert.ErrorIs(t, p.EnsureEnvironment(ctx, env, "tok"), ErrK8sProvisionerUnavailable)
+	assert.ErrorIs(t, p.Wake(ctx, env), ErrK8sProvisionerUnavailable)
+	assert.ErrorIs(t, p.Suspend(ctx, env), ErrK8sProvisionerUnavailable)
+	_, err := p.SyncSecrets(ctx, env, map[string]string{"OPENAI_API_KEY": "sk-1"}, nil)
+	assert.ErrorIs(t, err, ErrK8sProvisionerUnavailable)
+	assert.ErrorIs(t, p.Destroy(ctx, env), ErrK8sProvisionerUnavailable)
+	assert.ErrorIs(t, p.RotateRunnerToken(ctx, env, "tok-2"), ErrK8sProvisionerUnavailable)
+}
+
+func TestK8sProvisioner_ErrorNeverLeaksRawK8sBodyOrSecretValues(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "k8s-tok")
+	p, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "k8s-tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+
+	env := &model.AgentEnvironment{Id: "envleak1234567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	leakedSecret := "sk-live-ULTRA-SENSITIVE-SECRET-99999"
+	mock.mu.Lock()
+	mock.customErrorPath = "/api/v1/namespaces/bettermost-runners/secrets"
+	mock.customErrorStatus = http.StatusUnprocessableEntity
+	mock.customErrorReason = "Invalid"
+	mock.customErrorMessage = "admission webhook rejected secret value: " + leakedSecret
+	mock.mu.Unlock()
+
+	err = p.EnsureEnvironment(context.Background(), env, "runner-tok")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "422")
+	assert.Contains(t, err.Error(), "Invalid")
+	assert.NotContains(t, err.Error(), leakedSecret, "raw K8s Status.message must NEVER leak into returned error")
+	assert.NotContains(t, err.Error(), "admission webhook")
+}
+
+func TestK8sProvisioner_EndpointAndWorkspaceRootValidation(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+
+	// Empty server/ws URL must fail initialization.
+	_, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL: mock.srv.URL,
+		BearerToken:  "tok",
+		CAData:       caPEM,
+	})
+	require.Error(t, err)
+
+	// Plaintext non-loopback ws:// or http:// must fail initialization.
+	_, err = NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		RunnerServerURL: "http://chat.example.com",
+	})
+	require.Error(t, err)
+
+	_, err = NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:        mock.srv.URL,
+		BearerToken:         "tok",
+		CAData:              caPEM,
+		RunnerWSEndpointURL: "ws://10.0.0.5:8065/api/v4/harness/runner/ws",
+	})
+	require.Error(t, err)
+
+	// Loopback http://localhost is allowed and converts to ws://localhost/...
+	pLoop, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		RunnerServerURL: "http://127.0.0.1:8065",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "ws://127.0.0.1:8065/api/v4/harness/runner/ws", pLoop.wsEndpoint)
+
+	// Invalid workspace_root outside /workspace or with .. traversal must be rejected.
+	badRoots := []string{"/etc", "/workspace-other", "/workspace/../etc", "relative/path", "/tmp/work"}
+	for _, root := range badRoots {
+		env := &model.AgentEnvironment{
+			Id:            "envbadroot2345678901234567",
+			OwnerUserId:   "usr12345678901234567890123",
+			WorkspaceRoot: root,
+		}
+		err := pLoop.EnsureEnvironment(context.Background(), env, "tok")
+		require.Error(t, err, "expected workspace_root %q to be rejected", root)
+		assert.ErrorIs(t, err, ErrInvalidWorkspaceRoot)
+		var inv *store.ErrInvalidInput
+		assert.True(t, errors.As(err, &inv))
+	}
 }
 
 func TestK8sProvisioner_ResourceNamingValidation(t *testing.T) {
@@ -785,12 +1116,11 @@ func TestK8sProvisioner_ResourceNamingValidation(t *testing.T) {
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
 
-	// Long/mixed-case env ID still produces valid <= 63-char RFC 1123 names.
 	longID := "UPPER_CASE_" + strings.Repeat("a", 80)
 	env := &model.AgentEnvironment{Id: longID, OwnerUserId: "usr12345678901234567890123"}
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "tok"))
@@ -801,7 +1131,6 @@ func TestK8sProvisioner_ResourceNamingValidation(t *testing.T) {
 	assert.True(t, isValidRFC1123Label(env.K8sSecretName))
 	assert.True(t, isValidRFC1123Label(env.K8sPVCName))
 
-	// Invalid explicit K8s resource name is rejected before hitting API.
 	badEnv := &model.AgentEnvironment{
 		Id:                 "envbad12345678901234567890",
 		OwnerUserId:        "usr12345678901234567890123",
@@ -814,20 +1143,26 @@ func TestK8sProvisioner_ResourceNamingValidation(t *testing.T) {
 func TestK8sProvisionerConfigFromModel(t *testing.T) {
 	hs := model.HarnessSettings{}
 	hs.SetDefaults()
-	hs.K8s.Namespace = new("bettermost-agents")
+	hs.K8s.Namespace = new("bettermost-runners")
 	hs.K8s.RuntimeClassName = new("gvisor")
 	hs.K8s.WorkspaceSizeGi = new(40)
+	hs.K8s.KubeconfigPath = new("/etc/rancher/k3s/k3s.yaml")
 
 	cfg := K8sProvisionerConfigFromModel(hs, "https://chat.bettermost.io/subpath/", nil)
-	assert.Equal(t, "bettermost-agents", cfg.Namespace)
+	assert.Equal(t, "bettermost-runners", cfg.Namespace)
 	assert.Equal(t, "gvisor", cfg.RuntimeClassName)
 	assert.Equal(t, 40, cfg.WorkspaceSizeGi)
+	assert.Equal(t, "/etc/rancher/k3s/k3s.yaml", cfg.KubeconfigPath)
 	assert.Equal(t, "https://chat.bettermost.io/subpath/", cfg.RunnerServerURL)
-	assert.Equal(t, "wss://chat.bettermost.io/subpath/api/v4/harness/runner/ws", resolveRunnerWSEndpoint(cfg.RunnerWSEndpointURL, cfg.RunnerServerURL))
+	wsURL, err := resolveAndValidateRunnerWSEndpoint(cfg.RunnerWSEndpointURL, cfg.RunnerServerURL)
+	require.NoError(t, err)
+	assert.Equal(t, "wss://chat.bettermost.io/subpath/api/v4/harness/runner/ws", wsURL)
 
 	hs.RunnerWSEndpointURL = new("wss://ws.internal.example/api/v4/harness/runner/ws")
 	cfg2 := K8sProvisionerConfigFromModel(hs, "https://chat.bettermost.io", nil)
-	assert.Equal(t, "wss://ws.internal.example/api/v4/harness/runner/ws", resolveRunnerWSEndpoint(cfg2.RunnerWSEndpointURL, cfg2.RunnerServerURL))
+	wsURL2, err := resolveAndValidateRunnerWSEndpoint(cfg2.RunnerWSEndpointURL, cfg2.RunnerServerURL)
+	require.NoError(t, err)
+	assert.Equal(t, "wss://ws.internal.example/api/v4/harness/runner/ws", wsURL2)
 }
 
 func TestK8sProvisioner_SyncSecrets_SkipsRolloutWhenHashUnchanged(t *testing.T) {
@@ -836,7 +1171,7 @@ func TestK8sProvisioner_SyncSecrets_SkipsRolloutWhenHashUnchanged(t *testing.T) 
 		APIServerURL:    mock.srv.URL,
 		BearerToken:     "tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -851,7 +1186,6 @@ func TestK8sProvisioner_SyncSecrets_SkipsRolloutWhenHashUnchanged(t *testing.T) 
 	mock.stsPatchCount = 0
 	mock.mu.Unlock()
 
-	// Re-sync identical value: hash did not change, so StatefulSet must NOT be patched again.
 	keys, err := p.SyncSecrets(context.Background(), env, map[string]string{"OPENAI_API_KEY": "sk-same"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"OPENAI_API_KEY"}, keys)
@@ -876,10 +1210,10 @@ func TestK8sProvisioner_InClusterTokenReloadOn401AndNoTokenLeak(t *testing.T) {
 	require.NoError(t, os.WriteFile(tokPath, []byte("tok-v1"), 0o600))
 
 	p, err := NewK8sProvisioner(K8sProvisionerConfig{
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		TokenFilePath:   tokPath,
 		CAFilePath:      caPath,
-		TokenCacheTTL:   10 * time.Minute, // long TTL to prove 401 forces immediate reload
+		TokenCacheTTL:   10 * time.Minute,
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -887,15 +1221,12 @@ func TestK8sProvisioner_InClusterTokenReloadOn401AndNoTokenLeak(t *testing.T) {
 	env := &model.AgentEnvironment{Id: "env401retry123456789012345", OwnerUserId: "usr12345678901234567890123"}
 	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "runner-tok"))
 
-	// Server rotates expected token AND disk file updates before TTL expires -> 401 must trigger immediate reload & succeed.
 	mock.setExpectedToken("tok-v2-super-secret")
 	require.NoError(t, os.WriteFile(tokPath, []byte("tok-v2-super-secret"), 0o600))
 	require.NoError(t, p.Wake(context.Background(), env))
 
-	// When token is genuinely rejected, error must NOT leak the bearer token.
 	mock.setExpectedToken("different-token")
 	err = p.Wake(context.Background(), env)
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "tok-v2-super-secret")
 }
-

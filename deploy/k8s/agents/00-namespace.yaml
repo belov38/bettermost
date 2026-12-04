@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: bettermost-agents
+  name: bettermost-runners
   labels:
     app.kubernetes.io/part-of: bettermost-harness
     app.kubernetes.io/managed-by: bettermost

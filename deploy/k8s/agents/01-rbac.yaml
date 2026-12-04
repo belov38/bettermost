@@ -1,12 +1,14 @@
 # Least-privilege RBAC for the Bettermost Control Plane K8sProvisioner.
-# Scoped strictly to the bettermost-agents namespace (never cluster-admin).
+# Scoped strictly to the bettermost-runners namespace (never cluster-admin)
+# and limited strictly to the exact verbs invoked by K8sProvisioner (notably
+# NO list/watch on secrets).
 # Runner pods themselves run with automountServiceAccountToken: false and have
 # zero Kubernetes API access.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: bettermost-agent-provisioner
-  namespace: bettermost-agents
+  namespace: bettermost-runners
   labels:
     app.kubernetes.io/part-of: bettermost-harness
     app.kubernetes.io/managed-by: bettermost
@@ -15,33 +17,36 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: bettermost-agent-provisioner
-  namespace: bettermost-agents
+  namespace: bettermost-runners
   labels:
     app.kubernetes.io/part-of: bettermost-harness
     app.kubernetes.io/managed-by: bettermost
 rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create", "delete"]
   - apiGroups: ["apps"]
-    resources: ["statefulsets", "statefulsets/scale"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["persistentvolumeclaims", "secrets"]
-    verbs: ["get", "list", "create", "update", "patch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["get", "list", "watch"]
+    resources: ["statefulsets"]
+    verbs: ["get", "create", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: bettermost-agent-provisioner
-  namespace: bettermost-agents
+  namespace: bettermost-runners
   labels:
     app.kubernetes.io/part-of: bettermost-harness
     app.kubernetes.io/managed-by: bettermost
 subjects:
   - kind: ServiceAccount
     name: bettermost-agent-provisioner
-    namespace: bettermost-agents
+    namespace: bettermost-runners
   # If the Bettermost Control Plane runs in a separate namespace (e.g. "bettermost"),
   # bind its existing ServiceAccount here instead of (or in addition to) the SA above:
   # - kind: ServiceAccount

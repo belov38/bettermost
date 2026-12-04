@@ -5,7 +5,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: bm-agent-secret-exampleenv0000000000000001
-  namespace: bettermost-agents
+  namespace: bettermost-runners
   labels:
     app.kubernetes.io/name: bettermost-agent-runner
     app.kubernetes.io/managed-by: bettermost
@@ -22,7 +22,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: bm-agent-pvc-exampleenv0000000000000001
-  namespace: bettermost-agents
+  namespace: bettermost-runners
   labels:
     app.kubernetes.io/name: bettermost-agent-runner
     app.kubernetes.io/managed-by: bettermost
@@ -40,7 +40,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: bm-agent-exampleenv0000000000000001
-  namespace: bettermost-agents
+  namespace: bettermost-runners
   labels:
     app.kubernetes.io/name: bettermost-agent-runner
     app.kubernetes.io/managed-by: bettermost
@@ -94,16 +94,12 @@ spec:
             - secretRef:
                 name: bm-agent-secret-exampleenv0000000000000001
           env:
-            - name: BETTERMOST_SERVER_URL
-              value: "https://chat.example.com"
             - name: BETTERMOST_WSS_URL
               value: "wss://chat.example.com/api/v4/harness/runner/ws"
             - name: BETTERMOST_ENVIRONMENT_ID
               value: "exampleenv0000000000000001"
             - name: BETTERMOST_WORKSPACE_ROOT
               value: "/workspace"
-            - name: BETTERMOST_STATE_DIR
-              value: "/workspace/.bettermost-runner"
             - name: HARNESS_STATE_DIR
               value: "/workspace/.bettermost-runner"
             - name: CODEX_HOME
@@ -121,6 +117,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             - name: NODE_NAME
               valueFrom:
                 fieldRef:

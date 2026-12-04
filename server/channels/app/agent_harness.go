@@ -252,17 +252,17 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 		k8sCfg := agents.K8sProvisionerConfigFromModel(cfg.HarnessSettings, siteURL, ch.srv.Log())
 		prov, err := agents.NewK8sProvisioner(k8sCfg)
 		if err != nil {
-			ch.srv.Log().Error("Failed to initialize Kubernetes agent harness provisioner; falling back to external BYO provisioner",
+			ch.srv.Log().Error("Failed to initialize Kubernetes agent harness provisioner; failing closed",
 				mlog.String("namespace", k8sCfg.Namespace),
 				mlog.Err(err),
 			)
-		} else {
-			ch.srv.Log().Info("Initialized Kubernetes agent harness provisioner",
-				mlog.String("namespace", k8sCfg.Namespace),
-				mlog.String("runtime_class", k8sCfg.RuntimeClassName),
-			)
-			return prov
+			return agents.NewUnavailableK8sProvisioner(err)
 		}
+		ch.srv.Log().Info("Initialized Kubernetes agent harness provisioner",
+			mlog.String("namespace", k8sCfg.Namespace),
+			mlog.String("runtime_class", k8sCfg.RuntimeClassName),
+		)
+		return prov
 	}
 	return agents.NewBYOProvisioner()
 }
@@ -287,14 +287,20 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 		return nil
 	}
 	return agents.NewIdleReaper(agents.IdleReaperConfig{
-		Store:     ch.srv.Store().AgentHarness(),
-		SuspendFn: ch.agentHarness.SuspendEnvironment,
+		Store: ch.srv.Store().AgentHarness(),
+		SuspendEnvFn: func(rctx request.CTX, env *model.AgentEnvironment) error {
+			_, err := ch.agentHarness.SuspendEnvironment(rctx, env.OwnerUserId, false)
+			return err
+		},
 		IsEnabled: func() bool {
 			if ch.cfgSvc == nil {
 				return false
 			}
 			cfg := ch.cfgSvc.Config()
 			if cfg == nil || !model.SafeDereference(cfg.HarnessSettings.Enable) {
+				return false
+			}
+			if cfg.HarnessSettings.K8s == nil || !model.SafeDereference(cfg.HarnessSettings.K8s.Enable) {
 				return false
 			}
 			if ch.srv != nil && ch.srv.Platform() != nil && !ch.srv.Platform().IsLeader() {

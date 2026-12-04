@@ -17,6 +17,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 func seedTestEnv(t *testing.T, st *memHarnessStore, ownerID string, kind model.AgentProvisionerKind, status model.AgentEnvironmentStatus, idleMin int, lastActivity int64) *model.AgentEnvironment {
@@ -194,7 +195,7 @@ func TestIdleReaper_IntegrationWithOrchestratorAndK8sProvisioner(t *testing.T) {
 		APIServerURL:    mockK8s.srv.URL,
 		BearerToken:     "k8s-tok",
 		CAData:          caPEM,
-		Namespace:       "bettermost-agents",
+		Namespace:       "bettermost-runners",
 		RunnerServerURL: "https://chat.example.com",
 	})
 	require.NoError(t, err)
@@ -241,4 +242,47 @@ func TestIdleReaper_IntegrationWithOrchestratorAndK8sProvisioner(t *testing.T) {
 	sts := mockK8s.statefulSets["bm-agent-"+env.Id]
 	require.NotNil(t, sts)
 	assert.Equal(t, float64(0), sts["spec"].(map[string]any)["replicas"])
+}
+
+func TestIdleReaper_RunOnce_StopsMidBatchOnLeadershipLossAndUsesMasterContext(t *testing.T) {
+	st := newMemHarnessStore()
+	now := int64(1_700_000_000_000)
+
+	seedTestEnv(t, st, model.NewId(), model.AgentProvisionerK8s, model.AgentEnvStatusReady, 10, now-30*60_000)
+	seedTestEnv(t, st, model.NewId(), model.AgentProvisionerK8s, model.AgentEnvStatusReady, 10, now-25*60_000)
+	seedTestEnv(t, st, model.NewId(), model.AgentProvisionerK8s, model.AgentEnvStatusReady, 10, now-20*60_000)
+
+	var enabled atomic.Bool
+	enabled.Store(true)
+
+	var calls atomic.Int32
+	var sawMaster atomic.Bool
+	var suspendedEnvIDs []string
+	var mu sync.Mutex
+
+	reaper := NewIdleReaper(IdleReaperConfig{
+		Store: st,
+		SuspendEnvFn: func(rctx request.CTX, env *model.AgentEnvironment) error {
+			if store.HasMaster(rctx.Context()) {
+				sawMaster.Store(true)
+			}
+			mu.Lock()
+			suspendedEnvIDs = append(suspendedEnvIDs, env.Id)
+			mu.Unlock()
+			calls.Add(1)
+			// Simulate losing leadership after processing the first environment in the batch.
+			enabled.Store(false)
+			return nil
+		},
+		IsEnabled: enabled.Load,
+		Logger:    mlog.CreateConsoleTestLogger(t),
+		Now:       func() int64 { return now },
+	})
+
+	require.NoError(t, reaper.RunOnce(context.Background()))
+	assert.Equal(t, int32(1), calls.Load(), "reaper must re-check isEnabled() before each env in batch and stop on leadership loss")
+	assert.True(t, sawMaster.Load(), "reaper must pass master DB context into suspend callback")
+	mu.Lock()
+	assert.Len(t, suspendedEnvIDs, 1)
+	mu.Unlock()
 }

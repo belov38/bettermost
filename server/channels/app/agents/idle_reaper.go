@@ -19,7 +19,10 @@ const DefaultIdleReaperInterval = time.Minute
 
 // IdleReaperConfig configures the background auto-suspend worker for idle runner environments.
 type IdleReaperConfig struct {
-	Store           store.AgentHarnessStore
+	Store store.AgentHarnessStore
+	// SuspendEnvFn suspends an exact AgentEnvironment row (preferred for ID-targeted suspension).
+	SuspendEnvFn func(rctx request.CTX, env *model.AgentEnvironment) error
+	// SuspendFn is a legacy fallback accepting (ownerUserID, force) when SuspendEnvFn is nil.
 	SuspendFn       func(rctx request.CTX, ownerUserID string, force bool) (*model.AgentEnvironment, error)
 	IsEnabled       func() bool
 	Logger          mlog.LoggerIFace
@@ -32,6 +35,7 @@ type IdleReaperConfig struct {
 // when no active runs are executing.
 type IdleReaper struct {
 	store           store.AgentHarnessStore
+	suspendEnvFn    func(rctx request.CTX, env *model.AgentEnvironment) error
 	suspendFn       func(rctx request.CTX, ownerUserID string, force bool) (*model.AgentEnvironment, error)
 	isEnabled       func() bool
 	logger          mlog.LoggerIFace
@@ -60,6 +64,7 @@ func NewIdleReaper(cfg IdleReaperConfig) *IdleReaper {
 	}
 	return &IdleReaper{
 		store:           cfg.Store,
+		suspendEnvFn:    cfg.SuspendEnvFn,
 		suspendFn:       cfg.SuspendFn,
 		isEnabled:       isEnabled,
 		logger:          cfg.Logger,
@@ -131,11 +136,11 @@ func (r *IdleReaper) RunOnce(ctx context.Context) error {
 	if r.isEnabled != nil && !r.isEnabled() {
 		return nil
 	}
-	if r.store == nil || r.suspendFn == nil {
+	if r.store == nil || (r.suspendEnvFn == nil && r.suspendFn == nil) {
 		return nil
 	}
 
-	rctx := request.EmptyContext(r.logger).WithContext(ctx)
+	rctx := store.RequestContextWithMaster(request.EmptyContext(r.logger).WithContext(ctx))
 	idleEnvs, err := r.store.ListIdleEnvironments(rctx, r.now())
 	if err != nil {
 		return err
@@ -145,6 +150,11 @@ func (r *IdleReaper) RunOnce(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// Re-check enabled/leadership state before every environment so losing leadership
+		// or disabling Harness/K8s stops the sweep mid-batch.
+		if r.isEnabled != nil && !r.isEnabled() {
+			return nil
+		}
 		if env == nil {
 			continue
 		}
@@ -152,8 +162,14 @@ func (r *IdleReaper) RunOnce(ctx context.Context) error {
 			continue
 		}
 
-		_, err := r.suspendFn(rctx, env.OwnerUserId, false)
-		if errors.Is(err, ErrActiveRunsExist) {
+		var suspendErr error
+		if r.suspendEnvFn != nil {
+			suspendErr = r.suspendEnvFn(rctx, env)
+		} else {
+			_, suspendErr = r.suspendFn(rctx, env.OwnerUserId, false)
+		}
+
+		if errors.Is(suspendErr, ErrActiveRunsExist) {
 			if r.logger != nil {
 				r.logger.Debug("Skipping idle suspend because active runs started concurrently",
 					mlog.String("env_id", env.Id),
@@ -162,12 +178,12 @@ func (r *IdleReaper) RunOnce(ctx context.Context) error {
 			}
 			continue
 		}
-		if err != nil {
+		if suspendErr != nil {
 			if r.logger != nil {
 				r.logger.Warn("Failed to auto-suspend idle agent environment",
 					mlog.String("env_id", env.Id),
 					mlog.String("owner_user_id", env.OwnerUserId),
-					mlog.Err(err),
+					mlog.Err(suspendErr),
 				)
 			}
 			continue
