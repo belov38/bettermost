@@ -15,6 +15,7 @@ export interface RunnerConfig {
   readonly idleTtlMs?: number;
   readonly deltaFlushMs: number;
   readonly heartbeatMs: number;
+  readonly allowInsecureWs: boolean;
 }
 
 export function expandHomePath(rawPath: string): string {
@@ -36,6 +37,21 @@ function readEnv(env: NodeJS.ProcessEnv, ...keys: ReadonlyArray<string>): string
     }
   }
   return "";
+}
+
+function parseBool(env: NodeJS.ProcessEnv, key: string): boolean {
+  const raw = env[key]?.trim().toLowerCase();
+  return raw === "true" || raw === "1" || raw === "yes";
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized.startsWith("127.")
+  );
 }
 
 function parsePositiveInt(
@@ -71,12 +87,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     );
   }
 
+  const allowInsecureWs = parseBool(env, "BETTERMOST_ALLOW_INSECURE_WS");
+  if (parsedUrl.protocol === "ws:" && !isLoopbackHost(parsedUrl.hostname) && !allowInsecureWs) {
+    throw new Error(
+      `Refusing plaintext ws:// connection to non-loopback host "${parsedUrl.hostname}"; use wss:// or set BETTERMOST_ALLOW_INSECURE_WS=true explicitly`,
+    );
+  }
+
   const runnerToken = readEnv(env, "BETTERMOST_RUNNER_TOKEN");
   if (!runnerToken) {
     throw new Error("BETTERMOST_RUNNER_TOKEN is required");
   }
 
   const envId = readEnv(env, "BM_ENV_ID", "BETTERMOST_ENVIRONMENT_ID");
+  if (!envId) {
+    throw new Error("BM_ENV_ID (or BETTERMOST_ENVIRONMENT_ID) is required");
+  }
+
   const podName = readEnv(env, "BM_POD_NAME", "POD_NAME");
   const nodeName = readEnv(env, "BM_NODE_NAME", "NODE_NAME");
 
@@ -110,5 +137,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
     deltaFlushMs,
     heartbeatMs,
+    allowInsecureWs,
   };
 }

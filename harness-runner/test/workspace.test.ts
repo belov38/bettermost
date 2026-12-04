@@ -112,4 +112,25 @@ describe("resolveWorkspaceCwd", () => {
     });
     expect(resolved).toBe(await fs.realpath(targetDir));
   });
+
+  it("creates nested subdirectories segment-by-segment and rejects non-directory intermediate files", async () => {
+    const nested = await resolveWorkspaceCwd({
+      workspaceRoot,
+      threadId: "t1",
+      requestedCwd: "a/b/c",
+    });
+    const realRoot = await fs.realpath(workspaceRoot);
+    expect(nested).toBe(path.join(realRoot, "a", "b", "c"));
+    expect((await fs.lstat(nested)).isDirectory()).toBe(true);
+
+    const filePath = path.join(workspaceRoot, "not-a-dir");
+    await fs.writeFile(filePath, "hello", "utf8");
+    await expect(
+      resolveWorkspaceCwd({
+        workspaceRoot,
+        threadId: "t1",
+        requestedCwd: "not-a-dir/child",
+      }),
+    ).rejects.toThrow(WorkspacePathError);
+  });
 });

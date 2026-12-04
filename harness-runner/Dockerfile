@@ -29,6 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git \
       openssh-client \
       ripgrep \
+      tini \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Wave 1 native agent CLIs globally when enabled
@@ -60,4 +61,4 @@ ENV NODE_ENV=production \
 USER 1000:1000
 WORKDIR /workspace
 
-ENTRYPOINT ["bettermost-runner"]
+ENTRYPOINT ["/usr/bin/tini", "--", "node", "/opt/bettermost-runner/dist/index.js"]

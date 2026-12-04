@@ -9,10 +9,12 @@ describe("loadConfig", () => {
     const config = loadConfig({
       BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
       BETTERMOST_RUNNER_TOKEN: "secret-runner-token",
+      BM_ENV_ID: "env_default_1",
     });
 
     expect(config.bettermostUrl).toBe("wss://chat.example.com/api/v4/harness/runner/ws");
     expect(config.runnerToken).toBe("secret-runner-token");
+    expect(config.envId).toBe("env_default_1");
     expect(config.workspaceRoot).toBe("/workspace");
     expect(config.codexBinaryPath).toBe("codex");
     expect(config.codexHome).toBeUndefined();
@@ -21,7 +23,6 @@ describe("loadConfig", () => {
     expect(config.deltaFlushMs).toBe(60);
     expect(config.heartbeatMs).toBe(25_000);
     expect(config.idleTtlMs).toBeUndefined();
-    expect(config.envId).toBe("");
     expect(config.podName).toBe("");
     expect(config.nodeName).toBe("");
   });
@@ -65,6 +66,7 @@ describe("loadConfig", () => {
     const config = loadConfig({
       BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
       BETTERMOST_RUNNER_TOKEN: "tok",
+      BM_ENV_ID: "env_1",
       CODEX_HOME: "~/.codex-custom",
       HARNESS_STATE_DIR: "~/runner-state",
       BETTERMOST_WORKSPACE_ROOT: "~/ws",
@@ -85,21 +87,71 @@ describe("loadConfig", () => {
     expect(config.heartbeatMs).toBe(20_000);
   });
 
-  it("rejects missing BETTERMOST_URL, missing BETTERMOST_RUNNER_TOKEN, non-ws URLs, and invalid durations", () => {
-    expect(() => loadConfig({ BETTERMOST_RUNNER_TOKEN: "tok" })).toThrow(/BETTERMOST_URL/);
+  it("enforces wss:// for non-loopback hosts unless BETTERMOST_ALLOW_INSECURE_WS=true, and requires BM_ENV_ID", () => {
+    // Plaintext ws:// to loopback is allowed
+    expect(
+      loadConfig({
+        BETTERMOST_URL: "ws://127.0.0.1:8065/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+      }).bettermostUrl,
+    ).toBe("ws://127.0.0.1:8065/api/v4/harness/runner/ws");
+
+    expect(
+      loadConfig({
+        BETTERMOST_URL: "ws://[::1]:8065/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+      }).bettermostUrl,
+    ).toBe("ws://[::1]:8065/api/v4/harness/runner/ws");
+
+    // Plaintext ws:// to remote host is rejected by default
     expect(() =>
-      loadConfig({ BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws" }),
+      loadConfig({
+        BETTERMOST_URL: "ws://bettermost.internal:8065/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+      }),
+    ).toThrow(/wss:\/\//);
+
+    // Explicit opt-in allows plaintext ws:// (e.g. in-cluster K8s service)
+    expect(
+      loadConfig({
+        BETTERMOST_URL: "ws://bettermost.internal:8065/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "env_1",
+        BETTERMOST_ALLOW_INSECURE_WS: "true",
+      }).bettermostUrl,
+    ).toBe("ws://bettermost.internal:8065/api/v4/harness/runner/ws");
+
+    // Missing BM_ENV_ID / BETTERMOST_ENVIRONMENT_ID is rejected
+    expect(() =>
+      loadConfig({
+        BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "tok",
+      }),
+    ).toThrow(/BM_ENV_ID/);
+  });
+
+  it("rejects missing BETTERMOST_URL, missing BETTERMOST_RUNNER_TOKEN, non-ws URLs, and invalid durations", () => {
+    expect(() => loadConfig({ BETTERMOST_RUNNER_TOKEN: "tok", BM_ENV_ID: "e1" })).toThrow(
+      /BETTERMOST_URL/,
+    );
+    expect(() =>
+      loadConfig({ BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws", BM_ENV_ID: "e1" }),
     ).toThrow(/BETTERMOST_RUNNER_TOKEN/);
     expect(() =>
       loadConfig({
         BETTERMOST_URL: "https://chat.example.com/api/v4/harness/runner/ws",
         BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "e1",
       }),
     ).toThrow(/ws:\/\/ or wss:\/\//);
     expect(() =>
       loadConfig({
         BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
         BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "e1",
         HARNESS_DELTA_FLUSH_MS: "0",
       }),
     ).toThrow(/HARNESS_DELTA_FLUSH_MS/);
@@ -107,6 +159,7 @@ describe("loadConfig", () => {
       loadConfig({
         BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
         BETTERMOST_RUNNER_TOKEN: "tok",
+        BM_ENV_ID: "e1",
         HARNESS_HEARTBEAT_MS: "not-a-number",
       }),
     ).toThrow(/HARNESS_HEARTBEAT_MS/);

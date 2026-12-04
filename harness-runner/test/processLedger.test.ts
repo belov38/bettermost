@@ -124,4 +124,67 @@ describe("ProcessLedger", () => {
 
     await handle.stop();
   });
+
+  it("keeps ledger entry while grandchildren in PGID outlive leader, stops them cleanly, and makes stop() idempotent", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+    const pidFile = path.join(tmpDir, "grandchild.pid");
+    // Leader spawns a grandchild in the SAME process group, writes its PID, then leader exits immediately
+    const leaderScript = `
+      const { spawn } = require("node:child_process");
+      const fs = require("node:fs");
+      const gc = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+      fs.writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid));
+      process.exit(0);
+    `;
+    const handle = await ledger.spawn(process.execPath, ["-e", leaderScript], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const pgid = handle.pgid;
+    spawnedPids.push(pgid);
+
+    // Wait for leader to exit and grandchild PID file to appear
+    await new Promise<void>((resolve) => handle.child.once("exit", () => resolve()));
+    await new Promise((r) => setTimeout(r, 80));
+
+    const grandchildPid = Number(await fs.readFile(pidFile, "utf8"));
+    spawnedPids.push(grandchildPid);
+    expect(isPidAlive(grandchildPid)).toBe(true);
+
+    // Ledger entry MUST still exist because the process group is NOT empty!
+    const entryPath = path.join(tmpDir, "processes", `${pgid}.json`);
+    await expect(fs.access(entryPath)).resolves.toBeUndefined();
+
+    await handle.stop();
+    await handle.stop(); // idempotent second call
+
+    expect(isPidAlive(grandchildPid)).toBe(false);
+    await expect(fs.access(entryPath)).rejects.toThrow();
+  });
+
+  it("kills the newly spawned process group if writing the ledger entry fails", async () => {
+    // Block <stateDir>/processes with a regular file so mkdir/write fails
+    await fs.writeFile(path.join(tmpDir, "processes"), "not-a-directory", "utf8");
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+
+    const pidFile = path.join(tmpDir, "spawned.pid");
+    await expect(
+      ledger.spawn(
+        process.execPath,
+        [
+          "-e",
+          `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`,
+        ],
+        { stdio: ["ignore", "ignore", "ignore"] },
+      ),
+    ).rejects.toThrow();
+
+    // If the child wrote its PID before being killed, verify it is dead
+    try {
+      const pid = Number(await fs.readFile(pidFile, "utf8"));
+      spawnedPids.push(pid);
+      expect(isPidAlive(pid)).toBe(false);
+    } catch {
+      // Killed before writing pidFile — also proves no orphan survived
+    }
+  });
 });

@@ -392,4 +392,198 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     });
     expect(fallbackTitle).toBe("Investigate flaky CI build");
   });
+
+  it("rejects cross-run, cross-thread, and kind-mismatched respondRequest without unlocking another run's approval", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.ensureSession();
+    await driver.startTurn({
+      runId: "run_owner",
+      threadId: "th_owner",
+      model: "gpt-5-codex",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:APPROVAL_AND_INPUT]",
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "call_exec_1",
+    );
+
+    // Wrong run_id must fail
+    await expect(
+      driver.respondRequest({
+        requestId: "r_wrong_run",
+        runId: "run_other",
+        threadId: "th_owner",
+        nativeRequestId: "call_exec_1",
+        status: "approved",
+        response: { decision: "accept" },
+      }),
+    ).rejects.toThrow();
+
+    // Wrong thread_id must fail
+    await expect(
+      driver.respondRequest({
+        requestId: "r_wrong_thread",
+        runId: "run_owner",
+        threadId: "th_other",
+        nativeRequestId: "call_exec_1",
+        status: "approved",
+        response: { decision: "accept" },
+      }),
+    ).rejects.toThrow();
+
+    // Incompatible status ("answered" on an "approval") must fail
+    await expect(
+      driver.respondRequest({
+        requestId: "r_wrong_status",
+        runId: "run_owner",
+        threadId: "th_owner",
+        nativeRequestId: "call_exec_1",
+        status: "answered",
+        response: {},
+      }),
+    ).rejects.toThrow();
+
+    // Original approval is still intact and unlocks cleanly with matching runId/threadId/status
+    await driver.respondRequest({
+      requestId: "r_ok_1",
+      runId: "run_owner",
+      threadId: "th_owner",
+      nativeRequestId: "call_exec_1",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "call_patch_1",
+    );
+    await driver.respondRequest({
+      requestId: "r_ok_2",
+      runId: "run_owner",
+      threadId: "th_owner",
+      nativeRequestId: "call_patch_1",
+      status: "approved",
+      response: { decision: "accept" },
+    });
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "ask_1",
+    );
+    await driver.respondRequest({
+      requestId: "r_ok_3",
+      runId: "run_owner",
+      threadId: "th_owner",
+      nativeRequestId: "ask_1",
+      status: "answered",
+      response: { answers: { env: "prod" } },
+    });
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+  });
+
+  it("handles fast turn/completed before turn/start resolves, deferred interrupt before nativeTurnId, failed interrupt RPC, plan default model, and transient thread/resume error", async () => {
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.ensureSession();
+
+    // 1. Fast completion BEFORE turn/start RPC returns must NOT leave the turn resurrected as active
+    await driver.startTurn({
+      runId: "run_fast",
+      threadId: "th_fast",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:FAST_COMPLETE_BEFORE_RPC_RETURN]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_fast" && e.kind === "run.completed");
+    // Attempting to steer the already-completed turn must reject (proving it was not resurrected)
+    await expect(
+      driver.steerTurn({ runId: "run_fast", threadId: "th_fast", message: "too late" }),
+    ).rejects.toThrow();
+
+    // 2. Immediate interrupt arriving while turn/start is in-flight (no nativeTurnId yet)
+    const slowStart = driver.startTurn({
+      runId: "run_slow_int",
+      threadId: "th_slow_int",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:SLOW_TURN_START]",
+    });
+    // Wait briefly so thread/start finishes and turn/start is in-flight, then interrupt before nativeTurnId arrives
+    await new Promise((r) => setTimeout(r, 20));
+    await driver.interruptTurn({ runId: "run_slow_int", threadId: "th_slow_int" });
+    await slowStart;
+    await waitForEvent(events, (e) => e.run_id === "run_slow_int" && e.kind === "run.interrupted");
+
+    // 3. Failed turn/interrupt RPC must NOT falsely mark a completed turn as interrupted
+    await driver.startTurn({
+      runId: "run_int_fail",
+      threadId: "th_int_fail",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:INTERRUPT_RPC_FAIL]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_int_fail" && e.kind === "run.started");
+    await expect(
+      driver.interruptTurn({ runId: "run_int_fail", threadId: "th_int_fail" }),
+    ).rejects.toThrow(/Interrupt rejected/);
+    await waitForEvent(events, (e) => e.run_id === "run_int_fail" && e.kind === "run.completed");
+    expect(events.some((e) => e.run_id === "run_int_fail" && e.kind === "run.interrupted")).toBe(
+      false,
+    );
+
+    // 4. Plan mode without explicit model resolves default model from model/list
+    await driver.startTurn({
+      runId: "run_plan_default",
+      threadId: "th_plan_default",
+      runtimeMode: "auto",
+      interactionMode: "plan",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:PLAN_DEFAULT_MODEL]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_plan_default" && e.kind === "run.completed");
+    const planText = events
+      .filter((e) => e.run_id === "run_plan_default" && e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(planText).toBe("PLAN_MODEL:gpt-5-codex");
+
+    // 5. Transient thread/resume error (rate limit) without handoff must fail rather than reset context
+    await expect(
+      driver.startTurn({
+        runId: "run_transient",
+        threadId: "th_transient",
+        nativeThreadId: "transient_rate_limit_thread",
+        model: "gpt-5-codex",
+        runtimeMode: "auto",
+        interactionMode: "default",
+        cwd: tmpDir,
+        prompt: "Continue",
+      }),
+    ).rejects.toThrow(/Rate limit/);
+  });
 });

@@ -37,6 +37,9 @@ interface ActiveRunEntry {
   readonly runId: string;
   readonly threadId: string;
   readonly driverKind: AgentDriverKind;
+  phase: "preparing" | "starting_driver" | "running";
+  pendingInterrupt?: { readonly reason?: string };
+  readonly pendingSteers: string[];
 }
 
 interface LoadedThreadEntry {
@@ -55,12 +58,15 @@ const BARRIER_EVENT_KINDS: ReadonlySet<RunnerEventKind> = new Set([
   "run.failed",
 ]);
 
+const MAX_SETTLED_RUN_HISTORY = 4_096;
+
 export class SessionManager {
   private readonly environmentId: string;
   private readonly workspaceRoot: string;
   private readonly drivers = new Map<AgentDriverKind, HarnessDriver>();
   private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
+  private readonly settledRunIds = new Set<string>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
@@ -75,6 +81,9 @@ export class SessionManager {
     this.coalescer = new DeltaCoalescer({
       flushIntervalMs: options.deltaFlushMs,
       onFlush: (entry) => {
+        if (this.settledRunIds.has(entry.runId)) {
+          return;
+        }
         this.sink.sendRunEvent({
           kind: entry.kind,
           thread_id: entry.threadId,
@@ -141,7 +150,6 @@ export class SessionManager {
       }),
     );
 
-    // Ensure every registered driver has an entry in the complete inventory
     const inventory: AgentProviderInstance[] = [];
     for (const driver of this.drivers.values()) {
       let snapshot = this.cachedSnapshots.get(driver.driverKind);
@@ -163,7 +171,7 @@ export class SessionManager {
         const p = frame.payload;
         const driver = this.drivers.get(p.driver_kind);
         if (!driver) {
-          this.sink.sendRunEvent({
+          this.emitTerminalOnce({
             kind: "run.failed",
             thread_id: p.thread_id,
             run_id: p.run_id,
@@ -175,6 +183,21 @@ export class SessionManager {
           return;
         }
 
+        // Register run synchronously BEFORE any await so concurrent interrupt/steer commands are captured
+        const runEntry: ActiveRunEntry = {
+          runId: p.run_id,
+          threadId: p.thread_id,
+          driverKind: p.driver_kind,
+          phase: "preparing",
+          pendingSteers: [],
+        };
+        this.activeRuns.set(p.run_id, runEntry);
+        this.loadedThreads.set(p.thread_id, {
+          threadId: p.thread_id,
+          driverKind: p.driver_kind,
+          ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
+        });
+
         let resolvedCwd: string;
         try {
           resolvedCwd = await resolveWorkspaceCwd({
@@ -183,7 +206,7 @@ export class SessionManager {
             requestedCwd: p.cwd,
           });
         } catch (err) {
-          this.sink.sendRunEvent({
+          this.emitTerminalOnce({
             kind: "run.failed",
             thread_id: p.thread_id,
             run_id: p.run_id,
@@ -196,19 +219,36 @@ export class SessionManager {
           return;
         }
 
-        this.activeRuns.set(p.run_id, {
-          runId: p.run_id,
-          threadId: p.thread_id,
-          driverKind: p.driver_kind,
-        });
-        this.loadedThreads.set(p.thread_id, {
-          threadId: p.thread_id,
-          driverKind: p.driver_kind,
-          ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
-        });
+        const earlyInterrupt = this.consumePendingInterrupt(runEntry);
+        if (earlyInterrupt) {
+          this.emitTerminalOnce({
+            kind: "run.interrupted",
+            thread_id: p.thread_id,
+            run_id: p.run_id,
+            data: {
+              ...(earlyInterrupt.reason ? { reason: earlyInterrupt.reason } : {}),
+            },
+          });
+          return;
+        }
 
         try {
           await driver.ensureSession();
+
+          const ensureInterrupt = this.consumePendingInterrupt(runEntry);
+          if (ensureInterrupt) {
+            this.emitTerminalOnce({
+              kind: "run.interrupted",
+              thread_id: p.thread_id,
+              run_id: p.run_id,
+              data: {
+                ...(ensureInterrupt.reason ? { reason: ensureInterrupt.reason } : {}),
+              },
+            });
+            return;
+          }
+
+          runEntry.phase = "starting_driver";
           const started = await driver.startTurn({
             runId: p.run_id,
             threadId: p.thread_id,
@@ -221,16 +261,42 @@ export class SessionManager {
             ...(p.attachments ? { attachments: p.attachments } : {}),
             ...(p.handoff ? { handoff: p.handoff } : {}),
           });
+
           if (started.nativeThreadId) {
             const loaded = this.loadedThreads.get(p.thread_id);
             if (loaded) {
               loaded.nativeThreadId = started.nativeThreadId;
             }
           }
+
+          if (this.settledRunIds.has(p.run_id)) {
+            return;
+          }
+
+          runEntry.phase = "running";
+
+          const postStartInterrupt = this.consumePendingInterrupt(runEntry);
+          if (postStartInterrupt) {
+            await driver.interruptTurn({
+              runId: p.run_id,
+              threadId: p.thread_id,
+              ...(postStartInterrupt.reason ? { reason: postStartInterrupt.reason } : {}),
+            });
+            return;
+          }
+
+          // Drain any queued steering messages that arrived while starting
+          while (runEntry.pendingSteers.length > 0 && !this.settledRunIds.has(p.run_id)) {
+            const message = runEntry.pendingSteers.shift()!;
+            await driver.steerTurn({
+              runId: p.run_id,
+              threadId: p.thread_id,
+              message,
+            });
+          }
         } catch (err) {
-          this.coalescer.flushRun(p.run_id);
-          this.activeRuns.delete(p.run_id);
-          this.sink.sendRunEvent({
+          // Only emit run.failed if driver did not already emit a terminal event for this run
+          this.emitTerminalOnce({
             kind: "run.failed",
             thread_id: p.thread_id,
             run_id: p.run_id,
@@ -246,9 +312,16 @@ export class SessionManager {
       case "server.steer_turn": {
         const p = frame.payload;
         const active = this.activeRuns.get(p.run_id);
-        const driver = active ? this.drivers.get(active.driverKind) : undefined;
-        if (!driver) {
+        if (!active) {
           this.log?.("warn", "Cannot steer unknown or inactive run", { runId: p.run_id });
+          return;
+        }
+        if (active.phase !== "running") {
+          active.pendingSteers.push(p.message);
+          return;
+        }
+        const driver = this.drivers.get(active.driverKind);
+        if (!driver) {
           return;
         }
         await driver.steerTurn({
@@ -262,9 +335,16 @@ export class SessionManager {
       case "server.interrupt_turn": {
         const p = frame.payload;
         const active = this.activeRuns.get(p.run_id);
-        const driver = active ? this.drivers.get(active.driverKind) : undefined;
-        if (!driver) {
+        if (!active) {
           this.log?.("warn", "Cannot interrupt unknown or inactive run", { runId: p.run_id });
+          return;
+        }
+        if (active.phase === "preparing") {
+          active.pendingInterrupt = { ...(p.reason ? { reason: p.reason } : {}) };
+          return;
+        }
+        const driver = this.drivers.get(active.driverKind);
+        if (!driver) {
           return;
         }
         await driver.interruptTurn({
@@ -363,8 +443,45 @@ export class SessionManager {
     this.loadedThreads.clear();
   }
 
+  private consumePendingInterrupt(
+    entry: ActiveRunEntry,
+  ): { readonly reason?: string } | undefined {
+    const pending = entry.pendingInterrupt;
+    entry.pendingInterrupt = undefined;
+    return pending;
+  }
+
+  private emitTerminalOnce(event: RunnerEventPayload): void {
+    const runId = event.run_id;
+    if (!runId) {
+      this.sink.sendRunlessEvent(event);
+      return;
+    }
+    if (this.settledRunIds.has(runId)) {
+      return;
+    }
+    this.coalescer.flushRun(runId);
+    this.markRunSettled(runId);
+    this.activeRuns.delete(runId);
+    this.sink.sendRunEvent(event);
+  }
+
+  private markRunSettled(runId: string): void {
+    this.settledRunIds.add(runId);
+    if (this.settledRunIds.size > MAX_SETTLED_RUN_HISTORY) {
+      const oldest = this.settledRunIds.values().next().value;
+      if (oldest !== undefined) {
+        this.settledRunIds.delete(oldest);
+      }
+    }
+  }
+
   private handleDriverEvent(event: RunnerEventPayload): void {
     const runId = event.run_id;
+
+    if (runId && this.settledRunIds.has(runId)) {
+      return;
+    }
 
     if ((event.kind === "text.delta" || event.kind === "reasoning.delta") && runId) {
       const delta = typeof event.data.delta === "string" ? event.data.delta : "";
@@ -382,12 +499,13 @@ export class SessionManager {
       return;
     }
 
-    if (runId && BARRIER_EVENT_KINDS.has(event.kind)) {
-      this.coalescer.flushRun(runId);
+    if (runId && TERMINAL_RUN_EVENT_KINDS.has(event.kind)) {
+      this.emitTerminalOnce(event);
+      return;
     }
 
-    if (runId && TERMINAL_RUN_EVENT_KINDS.has(event.kind)) {
-      this.activeRuns.delete(runId);
+    if (runId && BARRIER_EVENT_KINDS.has(event.kind)) {
+      this.coalescer.flushRun(runId);
     }
 
     if (event.native_thread_id && event.thread_id) {

@@ -141,4 +141,37 @@ describe("JsonRpcClient", () => {
     expect(safe).not.toContain("sk-1234567890abcdefghij");
     expect(safe).not.toContain("my_token_val");
   });
+
+  it("terminates transport and rejects pending requests when an NDJSON line exceeds maxLineBytes", async () => {
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", () => {
+        process.stdout.write("x".repeat(4096) + "\\n");
+      });
+    `;
+
+    const child = spawn(process.execPath, ["-e", script], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    });
+
+    let exitedError: Error | undefined;
+    const client = new JsonRpcClient({
+      child,
+      maxLineBytes: 512,
+      onExit: (err) => {
+        exitedError = err;
+      },
+    });
+
+    await expect(client.request("flood")).rejects.toThrow(/maxLineBytes/i);
+    expect(client.isTerminated()).toBe(true);
+    expect(exitedError?.message).toMatch(/maxLineBytes/i);
+  });
 });

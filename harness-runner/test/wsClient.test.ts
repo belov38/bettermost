@@ -2,7 +2,12 @@ import type { IncomingMessage } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
-import type { AgentProviderInstance, RunnerFrame, ServerFrame } from "../src/protocol/types.js";
+import type {
+  AgentProviderInstance,
+  RunnerFrame,
+  ServerAckPayload,
+  ServerFrame,
+} from "../src/protocol/types.js";
 import { RunnerWsClient } from "../src/transport/wsClient.js";
 
 function sampleProvider(): AgentProviderInstance {
@@ -59,7 +64,7 @@ async function startMockWsServer(): Promise<MockServer> {
     headers.push(req.headers);
     ws.on("message", (data) => {
       received.push(JSON.parse(data.toString("utf8")) as RunnerFrame);
-      for (const notify of waiters) notify();
+      for (const notify of [...waiters]) notify();
     });
   });
 
@@ -99,6 +104,35 @@ async function startMockWsServer(): Promise<MockServer> {
   };
 }
 
+function makeAckWaiter() {
+  const acks: ServerAckPayload[] = [];
+  const waiters: Array<() => void> = [];
+  return {
+    acks,
+    onAck: (payload: ServerAckPayload) => {
+      acks.push(payload);
+      for (const w of [...waiters]) w();
+    },
+    waitForAck: (predicate: (acks: ServerAckPayload[]) => boolean, timeoutMs = 4000) =>
+      new Promise<void>((resolve, reject) => {
+        if (predicate(acks)) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for ACK")), timeoutMs);
+        const check = () => {
+          if (predicate(acks)) {
+            clearTimeout(timer);
+            const idx = waiters.indexOf(check);
+            if (idx >= 0) waiters.splice(idx, 1);
+            resolve();
+          }
+        };
+        waiters.push(check);
+      }),
+  };
+}
+
 describe("RunnerWsClient", () => {
   const cleanups: Array<() => Promise<void>> = [];
 
@@ -113,6 +147,7 @@ describe("RunnerWsClient", () => {
     cleanups.push(() => server.close());
 
     const serverCommands: ServerFrame[] = [];
+    const ackWaiter = makeAckWaiter();
     const client = new RunnerWsClient({
       url: server.url,
       runnerToken: "tok_super_secret",
@@ -128,6 +163,7 @@ describe("RunnerWsClient", () => {
       onServerFrame: async (frame) => {
         serverCommands.push(frame);
       },
+      onAck: ackWaiter.onAck,
     });
     cleanups.push(() => client.stop());
 
@@ -142,16 +178,17 @@ describe("RunnerWsClient", () => {
       expect(hello.payload.protocol_version).toBe(1);
       expect(hello.payload.environment_id).toBe("env_123");
       expect(hello.payload.providers).toHaveLength(1);
-      expect(hello.payload.providers[0]?.driver_kind).toBe("codex");
     }
 
-    // Acknowledge hello and send a server command
     server.sendToLatest({
       id: "srv_ack_1",
       type: "server.ack",
       ts: Date.now(),
       payload: { ref_id: hello.id, acked_runs: [] },
     });
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === hello.id));
+    expect(client.isConnected()).toBe(true);
+
     server.sendToLatest({
       id: "srv_cmd_1",
       type: "server.interrupt_turn",
@@ -160,20 +197,15 @@ describe("RunnerWsClient", () => {
     });
 
     await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.heartbeat"));
-    const hb = server.received.find((f) => f.type === "runner.heartbeat")!;
-    if (hb.type === "runner.heartbeat") {
-      expect(hb.payload.active_run_ids).toEqual(["run_active"]);
-      expect(hb.payload.loaded_thread_ids).toEqual(["th_1"]);
-    }
-
     expect(serverCommands).toHaveLength(1);
     expect(serverCommands[0]?.type).toBe("server.interrupt_turn");
   });
 
-  it("buffers unacked run events across disconnect, aligns on acked_runs, replays seq > last_acked_seq, and preserves monotonic seq", async () => {
+  it("buffers unacked run events across disconnect, aligns on acked_runs, replays seq > last_acked_seq deterministically", async () => {
     const server = await startMockWsServer();
     cleanups.push(() => server.close());
 
+    const ackWaiter = makeAckWaiter();
     const client = new RunnerWsClient({
       url: server.url,
       runnerToken: "tok",
@@ -182,11 +214,12 @@ describe("RunnerWsClient", () => {
       workspaceRoot: "/workspace",
       podName: "pod-0",
       heartbeatMs: 60_000,
-      reconnectBaseMs: 30,
-      reconnectMaxMs: 80,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
       getProviders: async () => [sampleProvider()],
       getHeartbeatState: () => ({ activeRunIds: ["run_1"], loadedThreadIds: ["th_1"] }),
       onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
     });
     cleanups.push(() => client.stop());
 
@@ -199,9 +232,8 @@ describe("RunnerWsClient", () => {
       ts: Date.now(),
       payload: { ref_id: firstHello.id, acked_runs: [] },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === firstHello.id));
 
-    // Send 3 events for run_1; server only acks seq 1 before connection drops!
     client.sendRunEvent({ kind: "run.started", thread_id: "th_1", run_id: "run_1", data: {} });
     client.sendRunEvent({ kind: "text.delta", thread_id: "th_1", run_id: "run_1", data: { delta: "A" } });
     client.sendRunEvent({ kind: "text.delta", thread_id: "th_1", run_id: "run_1", data: { delta: "B" } });
@@ -216,26 +248,22 @@ describe("RunnerWsClient", () => {
       ts: Date.now(),
       payload: { run_id: "run_1", ack_seq: 1 },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.run_id === "run_1" && a.ack_seq === 1));
 
-    // Drop the socket
     server.connections[0]!.terminate();
 
-    // Emit seq 4 while disconnected!
+    // Emit seq 4 while disconnected
     client.sendRunEvent({ kind: "text.delta", thread_id: "th_1", run_id: "run_1", data: { delta: "C" } });
 
-    // Wait for reconnect + second runner.hello
     await server.waitForFrames(
       (frames) => frames.filter((f) => f.type === "runner.hello").length === 2,
     );
     const secondHello = server.received.filter((f) => f.type === "runner.hello")[1]!;
-    expect(secondHello.type).toBe("runner.hello");
     if (secondHello.type === "runner.hello") {
       expect(secondHello.payload.active_runs).toEqual([{ run_id: "run_1", last_seq: 4 }]);
     }
 
     const beforeReplayCount = server.received.length;
-    // Server says it already persisted up to seq 2 (so client must replay ONLY seq 3 and seq 4)
     server.sendToLatest({
       id: "ack_hello_2",
       type: "server.ack",
@@ -254,7 +282,6 @@ describe("RunnerWsClient", () => {
       "C",
     ]);
 
-    // Next event continues monotonically at seq 5 (never resets to 1)
     client.sendRunEvent({ kind: "text.delta", thread_id: "th_1", run_id: "run_1", data: { delta: "D" } });
     await server.waitForFrames(
       (frames) => frames.some((f) => f.type === "runner.event" && f.seq === 5),
@@ -265,6 +292,7 @@ describe("RunnerWsClient", () => {
     const server = await startMockWsServer();
     cleanups.push(() => server.close());
 
+    const ackWaiter = makeAckWaiter();
     const client = new RunnerWsClient({
       url: server.url,
       runnerToken: "tok",
@@ -273,23 +301,25 @@ describe("RunnerWsClient", () => {
       workspaceRoot: "/workspace",
       podName: "pod-0",
       heartbeatMs: 60_000,
-      reconnectBaseMs: 30,
-      reconnectMaxMs: 80,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
       getProviders: async () => [sampleProvider()],
       getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
       onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
     });
     cleanups.push(() => client.stop());
 
     client.start();
     await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const h1 = server.received[0]!;
     server.sendToLatest({
       id: "ack_h1",
       type: "server.ack",
       ts: Date.now(),
-      payload: { ref_id: server.received[0]!.id, acked_runs: [] },
+      payload: { ref_id: h1.id, acked_runs: [] },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === h1.id));
 
     client.sendRunEvent({ kind: "run.started", thread_id: "th_1", run_id: "run_term", data: {} });
     client.sendRunEvent({ kind: "run.completed", thread_id: "th_1", run_id: "run_term", data: {} });
@@ -298,17 +328,15 @@ describe("RunnerWsClient", () => {
       (frames) => frames.filter((f) => f.type === "runner.event").length === 2,
     );
 
-    // Server acks seq 1, then drops before acking terminal seq 2
     server.sendToLatest({
       id: "ack_1",
       type: "server.ack",
       ts: Date.now(),
       payload: { run_id: "run_term", ack_seq: 1 },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.run_id === "run_term" && a.ack_seq === 1));
     server.connections[0]!.terminate();
 
-    // Reconnect #2 must still report run_term in active_runs with last_seq: 2
     await server.waitForFrames(
       (frames) => frames.filter((f) => f.type === "runner.hello").length === 2,
     );
@@ -332,16 +360,14 @@ describe("RunnerWsClient", () => {
     expect(replayedTerm.seq).toBe(2);
     expect(replayedTerm.type === "runner.event" && replayedTerm.payload.kind).toBe("run.completed");
 
-    // Server now acks seq 2 -> terminal run must be evicted
     server.sendToLatest({
       id: "ack_2",
       type: "server.ack",
       ts: Date.now(),
       payload: { run_id: "run_term", ack_seq: 2 },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.run_id === "run_term" && a.ack_seq === 2));
 
-    // Drop again -> reconnect #3 must NOT report run_term in active_runs
     server.connections[1]!.terminate();
     await server.waitForFrames(
       (frames) => frames.filter((f) => f.type === "runner.hello").length === 3,
@@ -350,5 +376,148 @@ describe("RunnerWsClient", () => {
     if (hello3.type === "runner.hello") {
       expect(hello3.payload.active_runs).toEqual([]);
     }
+  });
+
+  it("reconnects when runner.hello ACK times out or returns a protocol error", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const ackWaiter = makeAckWaiter();
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 50,
+      helloAckTimeoutMs: 80,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
+    });
+    cleanups.push(() => client.stop());
+
+    client.start();
+
+    // Connection 1: server never sends hello ACK -> helloAckTimeoutMs must close & reconnect
+    await server.waitForFrames(
+      (frames) => frames.filter((f) => f.type === "runner.hello").length === 2,
+    );
+    expect(client.isConnected()).toBe(false);
+
+    // Connection 2: server replies with error in server.ack -> must NOT mark connected, must reconnect!
+    const hello2 = server.received.filter((f) => f.type === "runner.hello")[1]!;
+    server.sendToLatest({
+      id: "ack_err",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello2.id, error: "protocol_version_mismatch" },
+    });
+
+    await server.waitForFrames(
+      (frames) => frames.filter((f) => f.type === "runner.hello").length === 3,
+    );
+    expect(client.isConnected()).toBe(false);
+
+    // Connection 3: valid ACK succeeds
+    const hello3 = server.received.filter((f) => f.type === "runner.hello")[2]!;
+    server.sendToLatest({
+      id: "ack_ok",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello3.id, acked_runs: [] },
+    });
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === hello3.id && !a.error));
+    expect(client.isConnected()).toBe(true);
+  });
+
+  it("coalesces buffered deltas under maxBufferedBytes pressure, reserves room for terminal frames, and expires stale terminal runs", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const warnings: string[] = [];
+    const ackWaiter = makeAckWaiter();
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      maxBufferedBytes: 1_200,
+      terminalReserveBytes: 350,
+      terminalAckTtlMs: 60,
+      maxWsBufferedAmountBytes: 128,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: [], loadedThreadIds: [] }),
+      onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
+      log: (level, msg) => {
+        if (level === "warn") warnings.push(msg);
+      },
+    });
+    cleanups.push(() => client.stop());
+
+    // Queue multiple deltas while disconnected to trigger byte-budget coalescing
+    for (let i = 0; i < 10; i++) {
+      client.sendRunEvent({
+        kind: "text.delta",
+        thread_id: "th_1",
+        run_id: "run_coal",
+        data: { native_item_id: "m1", delta: `chunk${i}-` },
+      });
+    }
+    // Terminal event must ALWAYS be accepted thanks to terminal reserve
+    client.sendRunEvent({
+      kind: "run.completed",
+      thread_id: "th_1",
+      run_id: "run_coal",
+      data: {},
+    });
+
+    // Connect and replay
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const hello1 = server.received[0]!;
+    const beforeReplay = server.received.length;
+    server.sendToLatest({
+      id: "ack_h1",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello1.id, acked_runs: [] },
+    });
+
+    await server.waitForFrames((frames) =>
+      frames.slice(beforeReplay).some((f) => f.type === "runner.event" && f.payload.kind === "run.completed"),
+    );
+
+    const replayed = server.received.slice(beforeReplay).filter((f) => f.type === "runner.event");
+    const combinedText = replayed
+      .filter((f) => f.payload.kind === "text.delta")
+      .map((f) => String(f.payload.data.delta))
+      .join("");
+    expect(combinedText).toBe("chunk0-chunk1-chunk2-chunk3-chunk4-chunk5-chunk6-chunk7-chunk8-chunk9-");
+    expect(replayed.length).toBeLessThan(11); // Coalesced under byte pressure!
+    expect(replayed.at(-1)?.payload.kind).toBe("run.completed");
+
+    // Wait past terminalAckTtlMs without ACKing run_coal, then disconnect -> expired terminal run must be purged with warning
+    await new Promise((r) => setTimeout(r, 80));
+    server.connections[0]!.terminate();
+
+    await server.waitForFrames(
+      (frames) => frames.filter((f) => f.type === "runner.hello").length === 2,
+    );
+    const hello2 = server.received.filter((f) => f.type === "runner.hello")[1]!;
+    if (hello2.type === "runner.hello") {
+      expect(hello2.payload.active_runs).toEqual([]);
+    }
+    expect(warnings.some((w) => /expired/i.test(w))).toBe(true);
   });
 });

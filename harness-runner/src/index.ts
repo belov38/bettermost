@@ -1,13 +1,14 @@
 #!/usr/bin/env node
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadConfig, type RunnerConfig } from "./config.js";
 import type { HarnessDriver } from "./core/driver.js";
 import { ProcessLedger } from "./core/processLedger.js";
+import { redactObject, redactSecrets, registerKnownSecret } from "./core/redact.js";
 import { SessionManager } from "./core/sessionManager.js";
 import { CodexDriver } from "./drivers/codex/codexDriver.js";
-import { redactSecrets } from "./drivers/codex/jsonRpcClient.js";
 import { RunnerWsClient } from "./transport/wsClient.js";
 
 const RUNNER_VERSION = "0.1.0";
@@ -16,6 +17,21 @@ export interface RunnerHandle {
   readonly wsClient: RunnerWsClient;
   readonly sessionManager: SessionManager;
   readonly shutdown: () => Promise<void>;
+}
+
+function safeRealpath(filePath: string): string {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+export function isDirectExecution(argv1: string | undefined, metaUrl: string): boolean {
+  if (!argv1) {
+    return false;
+  }
+  return safeRealpath(argv1) === safeRealpath(fileURLToPath(metaUrl));
 }
 
 function logJson(
@@ -27,11 +43,7 @@ function logJson(
     ts: new Date().toISOString(),
     level,
     msg: redactSecrets(message),
-    ...(meta
-      ? {
-          meta: JSON.parse(redactSecrets(JSON.stringify(meta))) as Record<string, unknown>,
-        }
-      : {}),
+    ...(meta !== undefined ? { meta: redactObject(meta) } : {}),
   };
   process.stderr.write(`${JSON.stringify(entry)}\n`);
 }
@@ -40,6 +52,8 @@ export async function startRunner(
   config: RunnerConfig,
   extraDrivers: ReadonlyArray<HarnessDriver> = [],
 ): Promise<RunnerHandle> {
+  registerKnownSecret(config.runnerToken);
+
   const processLedger = await ProcessLedger.create({ stateDir: config.stateDir });
   const reaped = await processLedger.reapOrphans();
   if (reaped > 0) {
@@ -99,7 +113,7 @@ export async function startRunner(
   wsClient.start();
   logJson("info", "bettermost-runner started", {
     url: config.bettermostUrl,
-    envId: config.envId || undefined,
+    envId: config.envId,
     podName: config.podName || undefined,
     workspaceRoot: config.workspaceRoot,
   });
@@ -108,6 +122,7 @@ export async function startRunner(
 }
 
 async function main(): Promise<void> {
+  registerKnownSecret(process.env.BETTERMOST_RUNNER_TOKEN);
   const config = loadConfig(process.env);
   const handle = await startRunner(config);
 
@@ -128,11 +143,7 @@ async function main(): Promise<void> {
   process.once("SIGTERM", onSignal);
 }
 
-const isDirectEntry =
-  process.argv[1] !== undefined &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-
-if (isDirectEntry) {
+if (isDirectExecution(process.argv[1], import.meta.url)) {
   main().catch((err) => {
     logJson("error", "Fatal bettermost-runner startup error", {
       error: err instanceof Error ? err.message : String(err),

@@ -1,5 +1,9 @@
 import type { ChildProcess } from "node:child_process";
 
+import { redactSecrets } from "../../core/redact.js";
+
+export { redactSecrets };
+
 export type JsonRpcId = string | number;
 
 export class JsonRpcError extends Error {
@@ -35,6 +39,7 @@ export interface JsonRpcClientOptions {
   ) => Promise<unknown> | unknown;
   readonly onExit?: (error: Error) => void;
   readonly maxStderrBytes?: number;
+  readonly maxLineBytes?: number;
   readonly log?: (
     level: "debug" | "warn" | "error",
     message: string,
@@ -49,23 +54,7 @@ interface PendingRequest {
   readonly timer?: NodeJS.Timeout;
 }
 
-const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\b(Bearer\s+)[^\s"',;]+/gi, "$1[REDACTED]"],
-  [/\b(sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]"],
-  [/\b(ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, "[REDACTED]"],
-  [
-    /\b((?:OPENAI_API_KEY|ANTHROPIC_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)\s*[=:]\s*)[^\s"',;]+/gi,
-    "$1[REDACTED]",
-  ],
-];
-
-export function redactSecrets(text: string): string {
-  let out = text;
-  for (const [pattern, replacement] of SECRET_PATTERNS) {
-    out = out.replace(pattern, replacement);
-  }
-  return out;
-}
+const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -79,10 +68,12 @@ export class JsonRpcClient {
   private readonly child: ChildProcess;
   private readonly options: JsonRpcClientOptions;
   private readonly maxStderrBytes: number;
+  private readonly maxLineBytes: number;
   private readonly pending = new Map<string, PendingRequest>();
 
   private nextId = 1;
   private stdoutRemainder = "";
+  private stdoutRemainderBytes = 0;
   private stderrBuffer = "";
   private terminatedError: Error | undefined;
 
@@ -90,6 +81,7 @@ export class JsonRpcClient {
     this.child = options.child;
     this.options = options;
     this.maxStderrBytes = options.maxStderrBytes ?? 8_192;
+    this.maxLineBytes = Math.max(128, options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES);
 
     const stdout = this.child.stdout;
     const stderr = this.child.stderr;
@@ -107,12 +99,19 @@ export class JsonRpcClient {
 
     stdout.setEncoding("utf8");
     stdout.on("data", (chunk: string) => {
+      if (this.terminatedError) return;
       this.handleStdoutChunk(chunk);
     });
     stdout.on("end", () => {
+      if (this.terminatedError) return;
       if (this.stdoutRemainder.trim().length > 0) {
+        if (this.stdoutRemainderBytes > this.maxLineBytes) {
+          this.abortOversizedLine();
+          return;
+        }
         this.handleLine(this.stdoutRemainder.trim());
         this.stdoutRemainder = "";
+        this.stdoutRemainderBytes = 0;
       }
     });
 
@@ -228,18 +227,59 @@ export class JsonRpcClient {
   private handleStdoutChunk(chunk: string): void {
     let start = 0;
     while (true) {
-      const nl = chunk.indexOf("\n", start);
-      if (nl === -1) {
-        this.stdoutRemainder += chunk.slice(start);
+      if (this.terminatedError) {
         return;
       }
-      const line = (this.stdoutRemainder + chunk.slice(start, nl)).replace(/\r$/, "");
+      const nl = chunk.indexOf("\n", start);
+      if (nl === -1) {
+        const tail = chunk.slice(start);
+        const tailBytes = Buffer.byteLength(tail, "utf8");
+        if (this.stdoutRemainderBytes + tailBytes > this.maxLineBytes) {
+          this.abortOversizedLine();
+          return;
+        }
+        this.stdoutRemainder += tail;
+        this.stdoutRemainderBytes += tailBytes;
+        return;
+      }
+
+      const part = chunk.slice(start, nl);
+      const partBytes = Buffer.byteLength(part, "utf8");
+      if (this.stdoutRemainderBytes + partBytes > this.maxLineBytes) {
+        this.abortOversizedLine();
+        return;
+      }
+
+      const line = (this.stdoutRemainder + part).replace(/\r$/, "");
       this.stdoutRemainder = "";
+      this.stdoutRemainderBytes = 0;
       start = nl + 1;
+
       if (line.trim().length > 0) {
         this.handleLine(line);
       }
     }
+  }
+
+  private abortOversizedLine(): void {
+    this.stdoutRemainder = "";
+    this.stdoutRemainderBytes = 0;
+    try {
+      this.child.stdout?.destroy();
+    } catch {
+      // ignore
+    }
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+      // ignore
+    }
+    this.handleTermination(
+      new JsonRpcTransportError(
+        `JSON-RPC NDJSON line exceeded maxLineBytes (${this.maxLineBytes})`,
+        this.getRedactedStderrTail(),
+      ),
+    );
   }
 
   private handleLine(line: string): void {
@@ -260,13 +300,11 @@ export class JsonRpcClient {
     const hasMethod = typeof parsed.method === "string";
     const hasId = isRpcId(parsed.id);
 
-    // 1. Incoming Server -> Client request (has both id and method)
     if (hasMethod && hasId) {
       this.handleIncomingRequest(parsed.id as JsonRpcId, parsed.method as string, parsed.params);
       return;
     }
 
-    // 2. Incoming Server -> Client notification (has method, no id)
     if (hasMethod && !("id" in parsed)) {
       try {
         this.options.onNotification?.(parsed.method as string, parsed.params);
@@ -279,7 +317,6 @@ export class JsonRpcClient {
       return;
     }
 
-    // 3. Incoming Response to our Client -> Server request (has id, no method)
     if (hasId) {
       const key = String(parsed.id);
       const pending = this.pending.get(key);

@@ -81,7 +81,10 @@ function parseDarwinPs(output: string): ObservedProcess[] {
   return results;
 }
 
-async function observeLinux(pid: number, expectedGroup?: number): Promise<ObservedProcess | undefined> {
+async function observeLinux(
+  pid: number,
+  expectedGroup?: number,
+): Promise<ObservedProcess | undefined> {
   try {
     const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8");
     const closeIdx = stat.lastIndexOf(")");
@@ -130,7 +133,43 @@ async function observeProcess(pid: number): Promise<ObservedProcess | undefined>
   return undefined;
 }
 
-async function stopGroupGracefully(pgid: number, timeoutMs = DEFAULT_STOP_TIMEOUT_MS): Promise<void> {
+async function observeGroup(pgid: number): Promise<ObservedProcess[]> {
+  if (process.platform === "linux") {
+    try {
+      const names = await fs.readdir("/proc");
+      const found: ObservedProcess[] = [];
+      for (const name of names) {
+        if (!/^\d+$/.test(name)) continue;
+        const obs = await observeLinux(Number(name), pgid);
+        if (obs && !obs.zombie) found.push(obs);
+      }
+      return found;
+    } catch {
+      return [];
+    }
+  }
+  if (process.platform === "darwin") {
+    try {
+      const { stdout } = await execFileAsync(
+        "/bin/ps",
+        ["-ww", "-o", "pid=,pgid=,stat=,lstart=,args=", "-A"],
+        {
+          env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+          timeout: 5_000,
+        },
+      );
+      return parseDarwinPs(stdout).filter((p) => p.pgid === pgid && !p.zombie);
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+async function stopGroupGracefully(
+  pgid: number,
+  timeoutMs = DEFAULT_STOP_TIMEOUT_MS,
+): Promise<void> {
   try {
     signalProcessGroup(pgid, "SIGTERM");
   } catch {
@@ -233,7 +272,6 @@ export class ProcessLedger {
     });
 
     if (!child.pid) {
-      // Wait briefly for 'error' event to surface if spawn failed immediately
       await new Promise<void>((_, reject) => {
         child.once("error", reject);
       });
@@ -241,20 +279,34 @@ export class ProcessLedger {
 
     const pgid = child.pid!;
     const entryPath = path.join(this.directory, `${pgid}.json`);
+    let recordedEntry: ProcessLedgerEntry | undefined;
 
     if (this.recordable && this.owner) {
-      const observed = await observeProcess(pgid);
-      if (observed && !observed.zombie) {
-        const entry: ProcessLedgerEntry = {
-          version: 1,
-          pgid,
-          pid: observed.pid,
-          startTime: observed.startTime,
-          command: observed.command,
-          stateDir: this.stateDir,
-          owner: this.owner,
-        };
-        await writeFileAtomically(entryPath, JSON.stringify(entry));
+      try {
+        const leader = await observeProcess(pgid);
+        let member: ObservedProcess | undefined =
+          leader && !leader.zombie && leader.pgid === pgid ? leader : undefined;
+        if (!member) {
+          const members = await observeGroup(pgid);
+          member = members[0];
+        }
+        if (member) {
+          const entry: ProcessLedgerEntry = {
+            version: 1,
+            pgid,
+            pid: member.pid,
+            startTime: member.startTime,
+            command: member.command,
+            stateDir: this.stateDir,
+            owner: this.owner,
+          };
+          await writeFileAtomically(entryPath, JSON.stringify(entry));
+          recordedEntry = entry;
+        }
+      } catch (err) {
+        // Never leave an untracked detached process group behind if recording fails
+        await stopGroupGracefully(pgid, 500);
+        throw err;
       }
     }
 
@@ -266,21 +318,38 @@ export class ProcessLedger {
       }
     };
 
+    // Only untrack on leader exit if the entire process group is actually empty.
+    // If grandchildren remain alive in PGID, keep the ledger entry so crash recovery or stop() reaps them.
     child.once("exit", () => {
-      void untrack();
+      if (!this.recordable || !groupExists(pgid)) {
+        void untrack();
+      }
     });
 
+    let stopPromise: Promise<void> | undefined;
     const stop = async (timeoutMs = DEFAULT_STOP_TIMEOUT_MS): Promise<void> => {
-      if (this.recordable) {
-        await stopGroupGracefully(pgid, timeoutMs);
-      } else {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
+      if (stopPromise) {
+        return stopPromise;
       }
-      await untrack();
+      stopPromise = (async () => {
+        if (this.recordable) {
+          const safeToSignal = await this.verifyGroupStillOwned(pgid, recordedEntry);
+          if (safeToSignal) {
+            await stopGroupGracefully(pgid, timeoutMs);
+          }
+          if (!groupExists(pgid) || !safeToSignal) {
+            await untrack();
+          }
+        } else {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // ignore
+          }
+          await untrack();
+        }
+      })();
+      return stopPromise;
     };
 
     return { child, pgid, stop, untrack };
@@ -316,7 +385,6 @@ export class ProcessLedger {
           !ownerObserved.zombie &&
           ownerObserved.startTime === entry.owner.startTime
         ) {
-          // Owner runner is still alive; never touch its children
           continue;
         }
 
@@ -343,5 +411,35 @@ export class ProcessLedger {
     }
 
     return reapedCount;
+  }
+
+  private async verifyGroupStillOwned(
+    pgid: number,
+    entry: ProcessLedgerEntry | undefined,
+  ): Promise<boolean> {
+    if (!groupExists(pgid)) {
+      return false;
+    }
+    if (!entry) {
+      return true;
+    }
+    const observed = await observeProcess(entry.pid);
+    if (observed) {
+      if (observed.zombie) {
+        // Leader is zombie while grandchildren may still inhabit PGID; check group members
+        const members = await observeGroup(pgid);
+        return members.length > 0;
+      }
+      // If PID exists and is NOT zombie, it must match our recorded identity (prevents PID recycling kill)
+      return (
+        observed.pgid === entry.pgid &&
+        observed.startTime === entry.startTime &&
+        observed.command === entry.command
+      );
+    }
+    // Leader exited & was reaped, but PGID still exists -> only happens while descendants remain in PGID
+    // (POSIX never reuses a PGID while any process still belongs to it)
+    const members = await observeGroup(pgid);
+    return members.length > 0;
   }
 }

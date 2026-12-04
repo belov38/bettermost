@@ -15,6 +15,7 @@ import type {
   UnloadThreadParams,
 } from "../../core/driver.js";
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
+import { redactSecrets } from "../../core/redact.js";
 import type {
   AgentProviderModel,
   AgentRuntimeMode,
@@ -25,9 +26,14 @@ import type {
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "./env.js";
-import { JsonRpcClient, JsonRpcError, redactSecrets } from "./jsonRpcClient.js";
+import { JsonRpcClient, JsonRpcError, type JsonRpcId } from "./jsonRpcClient.js";
 
 const execFileAsync = promisify(execFile);
+
+const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+const CONTROL_RPC_TIMEOUT_MS = 15_000;
+const TITLE_EXEC_TIMEOUT_MS = 10_000;
+const MAX_TITLE_STDOUT_BYTES = 64 * 1024;
 
 export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -45,13 +51,14 @@ export const CODEX_DRIVER_CAPABILITIES: DriverCapabilities = {
 
 export interface CodexDriverOptions {
   readonly binaryPath?: string;
-  /** Optional prefix args before `app-server` / `exec` / `--version` (useful for tests). */
   readonly launchArgsPrefix?: ReadonlyArray<string>;
   readonly launchArgs?: string;
   readonly codexHome?: string;
   readonly workspaceRoot: string;
   readonly processLedger: ProcessLedger;
   readonly runnerVersion?: string;
+  readonly defaultModel?: string;
+  readonly rpcTimeoutMs?: number;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly extraAllowedEnv?: ReadonlyArray<string>;
   readonly log?: (
@@ -64,10 +71,13 @@ export interface CodexDriverOptions {
 interface ActiveTurnContext {
   readonly runId: string;
   readonly threadId: string;
-  readonly nativeThreadId: string;
+  nativeThreadId: string;
   nativeTurnId?: string;
   startedEmitted: boolean;
-  interruptRequested: boolean;
+  settled: boolean;
+  pendingInterrupt: boolean;
+  interruptSent: boolean;
+  interruptConfirmed: boolean;
   latestUsage?: AgentTokenUsage;
   readonly planMarkdownByItem: Map<string, string>;
 }
@@ -75,8 +85,11 @@ interface ActiveTurnContext {
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 interface PendingServerRequest {
+  readonly key: string;
   readonly runId: string;
+  readonly threadId: string;
   readonly nativeRequestId: string;
+  readonly rpcRequestId: JsonRpcId;
   readonly kind: "approval" | "user_input";
   readonly resolve: (params: RespondRequestParams) => void;
   readonly reject: (err: Error) => void;
@@ -126,6 +139,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function asString(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function pendingRequestKey(runId: string, nativeRequestId: string): string {
+  return `${runId}\u0000${nativeRequestId}`;
+}
+
+function isThreadNotFoundError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcError)) {
+    return false;
+  }
+  if (err.code === -32004) {
+    return true;
+  }
+  return /\bnot found\b|\bno such (?:thread|session)\b|\bunknown (?:thread|session)\b|\bmissing (?:thread|session)\b|\bdoes not exist\b/i.test(
+    err.message,
+  );
 }
 
 function mapCodexItemStatus(raw: unknown): AgentTurnItemStatus {
@@ -179,9 +208,7 @@ function buildHandoffItems(handoff: ContextHandoff): Array<Record<string, unknow
 }
 
 function formatHandoffPromptPrefix(handoff: ContextHandoff, prompt: string): string {
-  const lines: string[] = [
-    `<context_handoff reason="${handoff.reason}">`,
-  ];
+  const lines: string[] = [`<context_handoff reason="${handoff.reason}">`];
   if (handoff.summary.trim()) {
     lines.push("Summary of prior conversation:");
     lines.push(handoff.summary.trim());
@@ -238,9 +265,9 @@ function normalizeAnswerValues(value: unknown): string[] {
     return [String(value)];
   }
   if (isRecord(value)) {
-    // Support Agents 2.x `{ selected: string[], custom?: string }`
     const selected = Array.isArray(value.selected) ? value.selected.map((v) => String(v)) : [];
-    const custom = typeof value.custom === "string" && value.custom.trim() ? [value.custom.trim()] : [];
+    const custom =
+      typeof value.custom === "string" && value.custom.trim() ? [value.custom.trim()] : [];
     if (selected.length > 0 || custom.length > 0) {
       return [...selected, ...custom];
     }
@@ -288,6 +315,7 @@ export class CodexDriver implements HarnessDriver {
   private readonly workspaceRoot: string;
   private readonly processLedger: ProcessLedger;
   private readonly runnerVersion: string;
+  private readonly rpcTimeoutMs: number;
   private readonly baseEnv?: NodeJS.ProcessEnv;
   private readonly extraAllowedEnv?: ReadonlyArray<string>;
   private readonly log?: CodexDriverOptions["log"];
@@ -297,11 +325,13 @@ export class CodexDriver implements HarnessDriver {
   private rpc: JsonRpcClient | undefined;
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
+  private cachedDefaultModel: string | undefined;
 
   private readonly activeTurnsByRunId = new Map<string, ActiveTurnContext>();
   private readonly activeTurnsByNativeTurnId = new Map<string, ActiveTurnContext>();
   private readonly pendingTurnByNativeThread = new Map<string, ActiveTurnContext>();
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
+  private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
 
   constructor(options: CodexDriverOptions) {
     this.binaryPath = options.binaryPath || "codex";
@@ -311,6 +341,8 @@ export class CodexDriver implements HarnessDriver {
     this.workspaceRoot = options.workspaceRoot;
     this.processLedger = options.processLedger;
     this.runnerVersion = options.runnerVersion ?? "0.1.0";
+    this.cachedDefaultModel = options.defaultModel?.trim() || undefined;
+    this.rpcTimeoutMs = Math.max(1_000, options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS);
     this.baseEnv = options.baseEnv;
     this.extraAllowedEnv = options.extraAllowedEnv;
     this.log = options.log;
@@ -362,7 +394,11 @@ export class CodexDriver implements HarnessDriver {
     }
 
     try {
-      const accountRes = (await rpc.request("account/read", {}, 10_000)) as Record<string, unknown>;
+      const accountRes = (await rpc.request(
+        "account/read",
+        {},
+        CONTROL_RPC_TIMEOUT_MS,
+      )) as Record<string, unknown>;
       const account = accountRes?.account;
       const requiresAuth = Boolean(accountRes?.requiresOpenaiAuth);
 
@@ -382,6 +418,7 @@ export class CodexDriver implements HarnessDriver {
       }
 
       const models = await this.listAllModels(rpc);
+      this.rememberDefaultModel(models);
       return {
         driverKind: "codex",
         instanceKey: "default",
@@ -419,94 +456,187 @@ export class CodexDriver implements HarnessDriver {
     await this.ensureSession();
     const rpc = this.rpc!;
 
-    let nativeThreadId: string | undefined;
-    let createdFreshThread = false;
-
-    if (params.nativeThreadId) {
-      try {
-        nativeThreadId = await this.resumeThread(rpc, params.nativeThreadId, params.cwd, params.model);
-      } catch (err) {
-        this.log?.("info", "Codex thread/resume failed; starting fresh thread", {
-          threadId: params.threadId,
-          nativeThreadId: params.nativeThreadId,
-          error: redactSecrets(err instanceof Error ? err.message : String(err)),
-        });
-      }
-    }
-
-    if (!nativeThreadId) {
-      const startRes = (await rpc.request("thread/start", {
-        cwd: params.cwd,
-        ...(params.model ? { model: params.model } : {}),
-      })) as { thread?: { id?: string } };
-      nativeThreadId = startRes?.thread?.id;
-      if (!nativeThreadId) {
-        throw new Error("Codex thread/start response did not include thread.id");
-      }
-      createdFreshThread = true;
-    }
-
-    let effectivePrompt = params.prompt;
-    if (createdFreshThread && params.handoff) {
-      const injected = await this.tryInjectHandoff(rpc, nativeThreadId, params.handoff);
-      if (!injected) {
-        effectivePrompt = formatHandoffPromptPrefix(params.handoff, params.prompt);
-      }
-    }
-
-    const policy = mapRuntimeMode(params.runtimeMode);
-    const turnParams: Record<string, unknown> = {
-      threadId: nativeThreadId,
-      input: [{ type: "text", text: effectivePrompt }],
-      cwd: params.cwd,
-      ...(params.model ? { model: params.model } : {}),
-      summary: "detailed",
-      approvalPolicy: policy.approvalPolicy,
-      approvalsReviewer: policy.approvalsReviewer,
-      sandboxPolicy: policy.sandboxPolicy,
-    };
-
-    if (params.interactionMode === "plan") {
-      turnParams.collaborationMode = {
-        mode: "plan",
-        settings: {
-          ...(params.model ? { model: params.model } : {}),
-          reasoning_effort: "medium",
-        },
-      };
-    }
-
+    // Register run context immediately so concurrent interruptTurn is captured even during thread/start
     const turnCtx: ActiveTurnContext = {
       runId: params.runId,
       threadId: params.threadId,
-      nativeThreadId,
+      nativeThreadId: "",
       startedEmitted: false,
-      interruptRequested: false,
+      settled: false,
+      pendingInterrupt: false,
+      interruptSent: false,
+      interruptConfirmed: false,
       planMarkdownByItem: new Map(),
     };
     this.activeTurnsByRunId.set(params.runId, turnCtx);
-    this.pendingTurnByNativeThread.set(nativeThreadId, turnCtx);
 
     try {
-      const turnRes = (await rpc.request("turn/start", turnParams)) as {
+      let nativeThreadId: string | undefined;
+      let createdFreshThread = false;
+
+      if (params.nativeThreadId) {
+        try {
+          nativeThreadId = await this.resumeThread(
+            rpc,
+            params.nativeThreadId,
+            params.cwd,
+            params.model,
+          );
+        } catch (err) {
+          // Only fall back to a fresh thread on confirmed missing session or explicit handoff.
+          // Transient errors (rate limit, timeout, transport) must fail the turn rather than silently wiping context!
+          if (!isThreadNotFoundError(err) && !params.handoff) {
+            throw err;
+          }
+          this.log?.("info", "Codex thread/resume missing session; starting fresh thread", {
+            threadId: params.threadId,
+            nativeThreadId: params.nativeThreadId,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          });
+        }
+      }
+
+      if (turnCtx.pendingInterrupt) {
+        this.finalizeTurn(turnCtx, {
+          kind: "run.interrupted",
+          thread_id: turnCtx.threadId,
+          run_id: turnCtx.runId,
+          ...(nativeThreadId ? { native_thread_id: nativeThreadId } : {}),
+          data: {},
+        });
+        return { ...(nativeThreadId ? { nativeThreadId } : {}) };
+      }
+
+      if (!nativeThreadId) {
+        const startRes = (await rpc.request(
+          "thread/start",
+          {
+            cwd: params.cwd,
+            ...(params.model ? { model: params.model } : {}),
+          },
+          this.rpcTimeoutMs,
+        )) as { thread?: { id?: string } };
+        nativeThreadId = startRes?.thread?.id;
+        if (!nativeThreadId) {
+          throw new Error("Codex thread/start response did not include thread.id");
+        }
+        createdFreshThread = true;
+      }
+
+      turnCtx.nativeThreadId = nativeThreadId;
+
+      if (turnCtx.pendingInterrupt) {
+        this.finalizeTurn(turnCtx, {
+          kind: "run.interrupted",
+          thread_id: turnCtx.threadId,
+          run_id: turnCtx.runId,
+          native_thread_id: nativeThreadId,
+          data: {},
+        });
+        return { nativeThreadId };
+      }
+
+      let effectivePrompt = params.prompt;
+      if (createdFreshThread && params.handoff) {
+        const injected = await this.tryInjectHandoff(rpc, nativeThreadId, params.handoff);
+        if (!injected) {
+          effectivePrompt = formatHandoffPromptPrefix(params.handoff, params.prompt);
+        }
+      }
+
+      let effectiveModel = params.model?.trim() || undefined;
+      if (params.interactionMode === "plan" && !effectiveModel) {
+        effectiveModel = await this.resolveDefaultModel(rpc);
+      }
+
+      const policy = mapRuntimeMode(params.runtimeMode);
+      const turnParams: Record<string, unknown> = {
+        threadId: nativeThreadId,
+        input: [{ type: "text", text: effectivePrompt }],
+        cwd: params.cwd,
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        summary: "detailed",
+        approvalPolicy: policy.approvalPolicy,
+        approvalsReviewer: policy.approvalsReviewer,
+        sandboxPolicy: policy.sandboxPolicy,
+      };
+
+      if (params.interactionMode === "plan") {
+        if (!effectiveModel) {
+          throw new Error("Codex plan mode requires a resolved model ID");
+        }
+        turnParams.collaborationMode = {
+          mode: "plan",
+          settings: {
+            model: effectiveModel,
+            reasoning_effort: "medium",
+          },
+        };
+      }
+
+      if (turnCtx.pendingInterrupt) {
+        this.finalizeTurn(turnCtx, {
+          kind: "run.interrupted",
+          thread_id: turnCtx.threadId,
+          run_id: turnCtx.runId,
+          native_thread_id: nativeThreadId,
+          data: {},
+        });
+        return { nativeThreadId };
+      }
+
+      this.pendingTurnByNativeThread.set(nativeThreadId, turnCtx);
+
+      const turnRes = (await rpc.request("turn/start", turnParams, this.rpcTimeoutMs)) as {
         turn?: { id?: string };
       };
       const nativeTurnId = turnRes?.turn?.id;
-      if (nativeTurnId) {
-        turnCtx.nativeTurnId = nativeTurnId;
-        this.activeTurnsByNativeTurnId.set(nativeTurnId, turnCtx);
-      }
-      if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx && nativeTurnId) {
-        this.pendingTurnByNativeThread.delete(nativeThreadId);
-      }
-      return {
-        nativeThreadId,
-        ...(nativeTurnId ? { nativeTurnId } : {}),
-      };
-    } catch (err) {
-      this.activeTurnsByRunId.delete(params.runId);
+
       if (this.pendingTurnByNativeThread.get(nativeThreadId) === turnCtx) {
         this.pendingTurnByNativeThread.delete(nativeThreadId);
+      }
+
+      // Guard against resurrecting a turn that already completed before turn/start resolved
+      if (turnCtx.settled) {
+        return {
+          nativeThreadId,
+          ...(turnCtx.nativeTurnId || nativeTurnId
+            ? { nativeTurnId: turnCtx.nativeTurnId ?? nativeTurnId }
+            : {}),
+        };
+      }
+
+      if (nativeTurnId) {
+        if (turnCtx.nativeTurnId && turnCtx.nativeTurnId !== nativeTurnId) {
+          this.log?.("warn", "Codex turn/start returned mismatched turnId", {
+            runId: turnCtx.runId,
+            expected: turnCtx.nativeTurnId,
+            received: nativeTurnId,
+          });
+        } else {
+          turnCtx.nativeTurnId = nativeTurnId;
+          this.activeTurnsByNativeTurnId.set(nativeTurnId, turnCtx);
+        }
+      }
+
+      // If an interrupt arrived while turn/start was in-flight, dispatch turn/interrupt now
+      if (turnCtx.pendingInterrupt && turnCtx.nativeTurnId && !turnCtx.interruptSent) {
+        await this.dispatchInterruptRpc(turnCtx);
+      }
+
+      return {
+        nativeThreadId,
+        ...(turnCtx.nativeTurnId ? { nativeTurnId: turnCtx.nativeTurnId } : {}),
+      };
+    } catch (err) {
+      if (turnCtx.nativeThreadId && this.pendingTurnByNativeThread.get(turnCtx.nativeThreadId) === turnCtx) {
+        this.pendingTurnByNativeThread.delete(turnCtx.nativeThreadId);
+      }
+      if (!turnCtx.settled) {
+        this.activeTurnsByRunId.delete(params.runId);
+        if (turnCtx.nativeTurnId) {
+          this.activeTurnsByNativeTurnId.delete(turnCtx.nativeTurnId);
+        }
       }
       throw err;
     }
@@ -515,39 +645,69 @@ export class CodexDriver implements HarnessDriver {
   async steerTurn(params: SteerTurnParams): Promise<void> {
     const rpc = this.rpc;
     const ctx = this.activeTurnsByRunId.get(params.runId);
-    if (!rpc || rpc.isTerminated() || !ctx || !ctx.nativeTurnId) {
+    if (!rpc || rpc.isTerminated() || !ctx || ctx.settled || !ctx.nativeTurnId) {
       throw new Error(`Codex turn for run "${params.runId}" is not active`);
     }
-    await rpc.request("turn/steer", {
-      threadId: ctx.nativeThreadId,
-      expectedTurnId: ctx.nativeTurnId,
-      input: [{ type: "text", text: params.message }],
-    });
+    await rpc.request(
+      "turn/steer",
+      {
+        threadId: ctx.nativeThreadId,
+        expectedTurnId: ctx.nativeTurnId,
+        input: [{ type: "text", text: params.message }],
+      },
+      CONTROL_RPC_TIMEOUT_MS,
+    );
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
-    const rpc = this.rpc;
     const ctx = this.activeTurnsByRunId.get(params.runId);
-    if (!rpc || rpc.isTerminated() || !ctx) {
+    if (!ctx || ctx.settled) {
       return;
     }
-    ctx.interruptRequested = true;
-    await rpc.request("turn/interrupt", {
-      threadId: ctx.nativeThreadId,
-      ...(ctx.nativeTurnId ? { turnId: ctx.nativeTurnId } : {}),
-    });
+    ctx.pendingInterrupt = true;
+
+    // If nativeTurnId is not known yet, startTurn / turn/started will dispatch turn/interrupt immediately once known
+    if (!ctx.nativeTurnId || !ctx.nativeThreadId) {
+      return;
+    }
+
+    await this.dispatchInterruptRpc(ctx);
   }
 
   async respondRequest(params: RespondRequestParams): Promise<void> {
-    const pending = this.pendingRequests.get(params.nativeRequestId);
+    const key = pendingRequestKey(params.runId, params.nativeRequestId);
+    const pending = this.pendingRequests.get(key);
     if (!pending) {
-      this.log?.("warn", "No pending Codex server request found for respondRequest", {
-        nativeRequestId: params.nativeRequestId,
-        runId: params.runId,
-      });
-      return;
+      throw new Error(
+        `No pending Codex request "${params.nativeRequestId}" for run "${params.runId}"`,
+      );
     }
-    this.pendingRequests.delete(params.nativeRequestId);
+    if (pending.threadId !== params.threadId) {
+      throw new Error(
+        `Thread mismatch for Codex request "${params.nativeRequestId}": expected "${pending.threadId}", got "${params.threadId}"`,
+      );
+    }
+
+    if (
+      pending.kind === "approval" &&
+      params.status !== "approved" &&
+      params.status !== "rejected"
+    ) {
+      throw new Error(
+        `Invalid resolution status "${params.status}" for approval request "${params.nativeRequestId}"`,
+      );
+    }
+    if (
+      pending.kind === "user_input" &&
+      params.status !== "answered" &&
+      params.status !== "rejected"
+    ) {
+      throw new Error(
+        `Invalid resolution status "${params.status}" for user_input request "${params.nativeRequestId}"`,
+      );
+    }
+
+    this.pendingRequests.delete(key);
     pending.resolve(params);
   }
 
@@ -556,9 +716,12 @@ export class CodexDriver implements HarnessDriver {
       return;
     }
     try {
-      await this.rpc.request("thread/unsubscribe", { threadId: params.nativeThreadId });
+      await this.rpc.request(
+        "thread/unsubscribe",
+        { threadId: params.nativeThreadId },
+        CONTROL_RPC_TIMEOUT_MS,
+      );
     } catch (err) {
-      // notLoaded / notSubscribed are harmless
       this.log?.("debug", "Codex thread/unsubscribe ignored error", {
         nativeThreadId: params.nativeThreadId,
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
@@ -583,43 +746,91 @@ export class CodexDriver implements HarnessDriver {
       extraAllowedEnv: this.extraAllowedEnv,
     });
 
+    // Pass prompt ONLY via stdin (never argv) so dialogue excerpts never leak into ps or error logs
     const args = [
       ...this.launchArgsPrefix,
       "exec",
       "--skip-git-repo-check",
       ...(params.model ? ["--model", params.model] : []),
-      promptText,
     ];
 
+    let handle: TrackedProcessHandle | undefined;
     try {
-      const { stdout } = await execFileAsync(this.binaryPath, args, {
+      handle = await this.processLedger.spawn(this.binaryPath, args, {
         cwd: this.workspaceRoot,
         env: childEnv,
-        timeout: 10_000,
-        maxBuffer: 64 * 1024,
+        stdio: ["pipe", "pipe", "pipe"],
       });
-      const candidate = stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-        .at(-1);
-      if (candidate) {
-        const cleaned = candidate.replace(/^["'`]+|["'`]+$/g, "").trim();
-        if (cleaned.length > 0) {
-          return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
+      this.activeTitleHandles.add(handle);
+
+      const child = handle.child;
+      let stdout = "";
+      let timedOut = false;
+
+      child.stdout?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => {
+        if (stdout.length < MAX_TITLE_STDOUT_BYTES) {
+          stdout += chunk.slice(0, MAX_TITLE_STDOUT_BYTES - stdout.length);
         }
-      }
-    } catch (err) {
-      this.log?.("debug", "Codex exec title generation fell back to deterministic title", {
-        error: redactSecrets(err instanceof Error ? err.message : String(err)),
       });
+      // Drain stderr without logging user excerpts
+      child.stderr?.resume();
+
+      child.stdin?.on("error", () => {
+        // ignore EPIPE if child exits early
+      });
+      child.stdin?.end(promptText, "utf8");
+
+      const exitResult = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (resolve, reject) => {
+          const timer = setTimeout(() => {
+            timedOut = true;
+            void handle!.stop(500).finally(() => resolve({ code: null, signal: "SIGTERM" }));
+          }, TITLE_EXEC_TIMEOUT_MS);
+
+          child.once("error", (err) => {
+            clearTimeout(timer);
+            reject(err);
+          });
+          child.once("close", (code, signal) => {
+            clearTimeout(timer);
+            resolve({ code, signal });
+          });
+        },
+      );
+
+      if (!timedOut && exitResult.code === 0) {
+        const candidate = stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0)
+          .at(-1);
+        if (candidate) {
+          const cleaned = candidate.replace(/^["'`]+|["'`]+$/g, "").trim();
+          if (cleaned.length > 0) {
+            return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
+          }
+        }
+      } else {
+        this.log?.("debug", "Codex exec title generation fell back to deterministic title", {
+          exitCode: exitResult.code,
+          signal: exitResult.signal,
+          timedOut,
+        });
+      }
+    } catch {
+      this.log?.("debug", "Codex exec title generation spawn failed; using fallback title");
+    } finally {
+      if (handle) {
+        this.activeTitleHandles.delete(handle);
+        await handle.stop(500).catch(() => {});
+      }
     }
 
     return fallbackTitleFromPrompt(params.promptExcerpt);
   }
 
   async shutdown(): Promise<void> {
-    // Reject any awaiting server-request handlers cleanly
     for (const pending of this.pendingRequests.values()) {
       pending.reject(new Error("Codex driver shutting down"));
     }
@@ -628,6 +839,10 @@ export class CodexDriver implements HarnessDriver {
     this.activeTurnsByNativeTurnId.clear();
     this.pendingTurnByNativeThread.clear();
 
+    const titleHandles = [...this.activeTitleHandles];
+    this.activeTitleHandles.clear();
+    await Promise.all(titleHandles.map((h) => h.stop(500).catch(() => {})));
+
     const handle = this.processHandle;
     this.processHandle = undefined;
     this.rpc = undefined;
@@ -635,6 +850,29 @@ export class CodexDriver implements HarnessDriver {
 
     if (handle) {
       await handle.stop();
+    }
+  }
+
+  private async dispatchInterruptRpc(ctx: ActiveTurnContext): Promise<void> {
+    const rpc = this.rpc;
+    if (!rpc || rpc.isTerminated() || ctx.settled || !ctx.nativeTurnId || ctx.interruptSent) {
+      return;
+    }
+    ctx.interruptSent = true;
+    try {
+      await rpc.request(
+        "turn/interrupt",
+        {
+          threadId: ctx.nativeThreadId,
+          turnId: ctx.nativeTurnId,
+        },
+        CONTROL_RPC_TIMEOUT_MS,
+      );
+      ctx.interruptConfirmed = true;
+    } catch (err) {
+      ctx.interruptSent = false;
+      ctx.pendingInterrupt = false;
+      throw err;
     }
   }
 
@@ -661,8 +899,8 @@ export class CodexDriver implements HarnessDriver {
     const rpc = new JsonRpcClient({
       child: handle.child,
       onNotification: (method, params) => this.handleNotification(method, params),
-      onRequest: (method, params) => this.handleServerRequest(method, params),
-      onExit: (err) => this.handleAppServerExit(rpc, err),
+      onRequest: (method, params, id) => this.handleServerRequest(method, params, id),
+      onExit: (err) => this.handleAppServerExit(rpc, handle, err),
       log: this.log,
     });
 
@@ -680,7 +918,7 @@ export class CodexDriver implements HarnessDriver {
             optOutNotificationMethods: ["turn/diff/updated"],
           },
         },
-        15_000,
+        CONTROL_RPC_TIMEOUT_MS,
       )) as Record<string, unknown>;
       rpc.notify("initialized");
 
@@ -693,13 +931,18 @@ export class CodexDriver implements HarnessDriver {
     }
   }
 
-  private handleAppServerExit(exitedRpc: JsonRpcClient, error: Error): void {
+  private handleAppServerExit(
+    exitedRpc: JsonRpcClient,
+    exitedHandle: TrackedProcessHandle,
+    error: Error,
+  ): void {
     if (this.rpc !== exitedRpc) {
       return;
     }
     this.rpc = undefined;
     this.processHandle = undefined;
     this.initializeResult = undefined;
+    void exitedHandle.stop(500).catch(() => {});
 
     for (const pending of this.pendingRequests.values()) {
       pending.reject(error);
@@ -707,16 +950,12 @@ export class CodexDriver implements HarnessDriver {
     this.pendingRequests.clear();
 
     const orphanedTurns = [...this.activeTurnsByRunId.values()];
-    this.activeTurnsByRunId.clear();
-    this.activeTurnsByNativeTurnId.clear();
-    this.pendingTurnByNativeThread.clear();
-
     for (const ctx of orphanedTurns) {
-      this.emit({
+      this.finalizeTurn(ctx, {
         kind: "run.failed",
         thread_id: ctx.threadId,
         run_id: ctx.runId,
-        native_thread_id: ctx.nativeThreadId,
+        ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
         ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
         data: {
           error_code: "harness_process_exited",
@@ -752,13 +991,38 @@ export class CodexDriver implements HarnessDriver {
     }
   }
 
+  private rememberDefaultModel(models: ReadonlyArray<AgentProviderModel>): void {
+    const explicitDefault = models.find((m) => m.is_default)?.id;
+    const first = models[0]?.id;
+    if (explicitDefault ?? first) {
+      this.cachedDefaultModel = explicitDefault ?? first;
+    }
+  }
+
+  private async resolveDefaultModel(rpc: JsonRpcClient): Promise<string | undefined> {
+    if (this.cachedDefaultModel) {
+      return this.cachedDefaultModel;
+    }
+    try {
+      const models = await this.listAllModels(rpc);
+      this.rememberDefaultModel(models);
+      return this.cachedDefaultModel;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async listAllModels(rpc: JsonRpcClient): Promise<AgentProviderModel[]> {
     const models: AgentProviderModel[] = [];
     let cursor: string | null | undefined;
     const seenCursors = new Set<string>();
 
     do {
-      const res = (await rpc.request("model/list", cursor ? { cursor } : {}, 10_000)) as {
+      const res = (await rpc.request(
+        "model/list",
+        cursor ? { cursor } : {},
+        CONTROL_RPC_TIMEOUT_MS,
+      )) as {
         data?: Array<Record<string, unknown>>;
         nextCursor?: string | null;
       };
@@ -804,7 +1068,7 @@ export class CodexDriver implements HarnessDriver {
       ...(model ? { model } : {}),
     };
     try {
-      const res = (await rpc.request("thread/resume", resumeParams)) as {
+      const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {
         thread?: { id?: string };
       };
       return res?.thread?.id ?? nativeThreadId;
@@ -813,8 +1077,8 @@ export class CodexDriver implements HarnessDriver {
         err instanceof JsonRpcError &&
         /\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(err.message)
       ) {
-        await rpc.request("thread/unarchive", { threadId: nativeThreadId });
-        const res = (await rpc.request("thread/resume", resumeParams)) as {
+        await rpc.request("thread/unarchive", { threadId: nativeThreadId }, CONTROL_RPC_TIMEOUT_MS);
+        const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {
           thread?: { id?: string };
         };
         return res?.thread?.id ?? nativeThreadId;
@@ -829,10 +1093,14 @@ export class CodexDriver implements HarnessDriver {
     handoff: ContextHandoff,
   ): Promise<boolean> {
     try {
-      await rpc.request("thread/inject_items", {
-        threadId: nativeThreadId,
-        items: buildHandoffItems(handoff),
-      });
+      await rpc.request(
+        "thread/inject_items",
+        {
+          threadId: nativeThreadId,
+          items: buildHandoffItems(handoff),
+        },
+        CONTROL_RPC_TIMEOUT_MS,
+      );
       return true;
     } catch (err) {
       if (err instanceof JsonRpcError && err.code === -32601) {
@@ -851,11 +1119,11 @@ export class CodexDriver implements HarnessDriver {
   ): ActiveTurnContext | undefined {
     if (nativeTurnId) {
       const direct = this.activeTurnsByNativeTurnId.get(nativeTurnId);
-      if (direct) return direct;
+      if (direct && !direct.settled) return direct;
     }
     if (nativeThreadId) {
       const pending = this.pendingTurnByNativeThread.get(nativeThreadId);
-      if (pending) {
+      if (pending && !pending.settled) {
         if (nativeTurnId && !pending.nativeTurnId) {
           pending.nativeTurnId = nativeTurnId;
           this.activeTurnsByNativeTurnId.set(nativeTurnId, pending);
@@ -864,7 +1132,7 @@ export class CodexDriver implements HarnessDriver {
         return pending;
       }
       for (const ctx of this.activeTurnsByRunId.values()) {
-        if (ctx.nativeThreadId === nativeThreadId) {
+        if (!ctx.settled && ctx.nativeThreadId === nativeThreadId) {
           return ctx;
         }
       }
@@ -881,8 +1149,8 @@ export class CodexDriver implements HarnessDriver {
         const nativeTurnId = asString(turnObj.id) ?? asString(params.turnId);
         const nativeThreadId = asString(params.threadId);
         const ctx = this.resolveTurnContext(nativeTurnId, nativeThreadId);
-        if (!ctx) return;
-        if (nativeTurnId) {
+        if (!ctx || ctx.settled) return;
+        if (nativeTurnId && !ctx.nativeTurnId) {
           ctx.nativeTurnId = nativeTurnId;
           this.activeTurnsByNativeTurnId.set(nativeTurnId, ctx);
         }
@@ -897,13 +1165,16 @@ export class CodexDriver implements HarnessDriver {
             data: {},
           });
         }
+        if (ctx.pendingInterrupt && ctx.nativeTurnId && !ctx.interruptSent) {
+          void this.dispatchInterruptRpc(ctx).catch(() => {});
+        }
         return;
       }
 
       case "item/agentMessage/delta": {
         const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
         const delta = typeof params.delta === "string" ? params.delta : "";
-        if (!ctx || delta.length === 0) return;
+        if (!ctx || ctx.settled || delta.length === 0) return;
         this.emit({
           kind: "text.delta",
           thread_id: ctx.threadId,
@@ -922,7 +1193,7 @@ export class CodexDriver implements HarnessDriver {
       case "item/reasoning/textDelta": {
         const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
         const delta = typeof params.delta === "string" ? params.delta : "";
-        if (!ctx || delta.length === 0) return;
+        if (!ctx || ctx.settled || delta.length === 0) return;
         this.emit({
           kind: "reasoning.delta",
           thread_id: ctx.threadId,
@@ -941,7 +1212,7 @@ export class CodexDriver implements HarnessDriver {
         const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
         const itemId = asString(params.itemId);
         const delta = typeof params.delta === "string" ? params.delta : "";
-        if (!ctx || !itemId) return;
+        if (!ctx || ctx.settled || !itemId) return;
         const markdown = `${ctx.planMarkdownByItem.get(itemId) ?? ""}${delta}`;
         ctx.planMarkdownByItem.set(itemId, markdown);
         this.emit({
@@ -963,7 +1234,7 @@ export class CodexDriver implements HarnessDriver {
 
       case "turn/plan/updated": {
         const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
-        if (!ctx) return;
+        if (!ctx || ctx.settled) return;
         const stepsRaw = Array.isArray(params.plan) ? params.plan : [];
         const steps = stepsRaw.map((step, index) => {
           const s = isRecord(step) ? step : {};
@@ -985,7 +1256,9 @@ export class CodexDriver implements HarnessDriver {
             status: "running" satisfies AgentTurnItemStatus,
             title: asString(params.explanation) ?? "Plan",
             payload: {
-              ...(asString(params.explanation) ? { explanation: asString(params.explanation) } : {}),
+              ...(asString(params.explanation)
+                ? { explanation: asString(params.explanation) }
+                : {}),
               steps,
             },
           },
@@ -997,7 +1270,7 @@ export class CodexDriver implements HarnessDriver {
       case "item/completed": {
         const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
         const item = isRecord(params.item) ? params.item : undefined;
-        if (!ctx || !item) return;
+        if (!ctx || ctx.settled || !item) return;
         this.handleCodexItemEvent(ctx, item, method === "item/completed");
         return;
       }
@@ -1006,7 +1279,7 @@ export class CodexDriver implements HarnessDriver {
         const ctx = this.resolveTurnContext(asString(params.turnId), asString(params.threadId));
         const tokenUsage = isRecord(params.tokenUsage) ? params.tokenUsage : undefined;
         const last = tokenUsage && isRecord(tokenUsage.last) ? tokenUsage.last : tokenUsage;
-        if (!ctx || !last) return;
+        if (!ctx || ctx.settled || !last) return;
         const inputTokens = typeof last.inputTokens === "number" ? last.inputTokens : 0;
         const outputTokens = typeof last.outputTokens === "number" ? last.outputTokens : 0;
         const cachedInputTokens =
@@ -1014,15 +1287,17 @@ export class CodexDriver implements HarnessDriver {
         const reasoningTokens =
           typeof last.reasoningOutputTokens === "number" ? last.reasoningOutputTokens : undefined;
         const totalTokens =
-          typeof last.totalTokens === "number"
-            ? last.totalTokens
-            : inputTokens + outputTokens;
+          typeof last.totalTokens === "number" ? last.totalTokens : inputTokens + outputTokens;
 
         ctx.latestUsage = {
           input_tokens: Math.max(0, inputTokens),
           output_tokens: Math.max(0, outputTokens),
-          ...(cachedInputTokens !== undefined ? { cached_input_tokens: Math.max(0, cachedInputTokens) } : {}),
-          ...(reasoningTokens !== undefined ? { reasoning_tokens: Math.max(0, reasoningTokens) } : {}),
+          ...(cachedInputTokens !== undefined
+            ? { cached_input_tokens: Math.max(0, cachedInputTokens) }
+            : {}),
+          ...(reasoningTokens !== undefined
+            ? { reasoning_tokens: Math.max(0, reasoningTokens) }
+            : {}),
           total_tokens: Math.max(0, totalTokens),
         };
         return;
@@ -1033,13 +1308,12 @@ export class CodexDriver implements HarnessDriver {
         const nativeTurnId = asString(turnObj.id) ?? asString(params.turnId);
         const nativeThreadId = asString(params.threadId);
         const ctx = this.resolveTurnContext(nativeTurnId, nativeThreadId);
-        if (!ctx) return;
-
-        this.cleanupTurn(ctx);
+        if (!ctx || ctx.settled) return;
 
         const rawStatus = asString(turnObj.status) ?? "completed";
+        // Only treat a "completed" notification as interrupted if turn/interrupt RPC actually succeeded!
         const effectiveStatus =
-          rawStatus === "completed" && ctx.interruptRequested ? "interrupted" : rawStatus;
+          rawStatus === "completed" && ctx.interruptConfirmed ? "interrupted" : rawStatus;
 
         const base = {
           thread_id: ctx.threadId,
@@ -1049,7 +1323,7 @@ export class CodexDriver implements HarnessDriver {
         };
 
         if (effectiveStatus === "interrupted") {
-          this.emit({
+          this.finalizeTurn(ctx, {
             ...base,
             kind: "run.interrupted",
             data: {
@@ -1061,7 +1335,7 @@ export class CodexDriver implements HarnessDriver {
 
         if (effectiveStatus === "failed") {
           const errObj = isRecord(turnObj.error) ? turnObj.error : {};
-          this.emit({
+          this.finalizeTurn(ctx, {
             ...base,
             kind: "run.failed",
             data: {
@@ -1073,7 +1347,7 @@ export class CodexDriver implements HarnessDriver {
           return;
         }
 
-        this.emit({
+        this.finalizeTurn(ctx, {
           ...base,
           kind: "run.completed",
           data: {
@@ -1251,7 +1525,11 @@ export class CodexDriver implements HarnessDriver {
     }
   }
 
-  private async handleServerRequest(method: string, rawParams: unknown): Promise<unknown> {
+  private async handleServerRequest(
+    method: string,
+    rawParams: unknown,
+    rpcRequestId: JsonRpcId,
+  ): Promise<unknown> {
     const params = isRecord(rawParams) ? rawParams : {};
 
     switch (method) {
@@ -1259,14 +1537,18 @@ export class CodexDriver implements HarnessDriver {
         const conversationId = asString(params.conversationId);
         const ctx = this.resolveTurnContext(undefined, conversationId);
         if (!ctx) {
-          throw new Error(`No active Codex turn for execCommandApproval (${conversationId ?? "unknown"})`);
+          throw new Error(
+            `No active Codex turn for execCommandApproval (${conversationId ?? "unknown"})`,
+          );
         }
-        const nativeRequestId = asString(params.approvalId) ?? asString(params.callId) ?? `exec_${Date.now()}`;
+        const nativeRequestId =
+          asString(params.approvalId) ?? asString(params.callId) ?? `exec_${String(rpcRequestId)}`;
         const commandArr = Array.isArray(params.command)
           ? params.command.map((c) => String(c))
           : [];
         const response = await this.openRuntimeRequest(ctx, {
           nativeRequestId,
+          rpcRequestId,
           kind: "approval",
           payload: {
             approval_type: "command",
@@ -1283,11 +1565,14 @@ export class CodexDriver implements HarnessDriver {
         const conversationId = asString(params.conversationId);
         const ctx = this.resolveTurnContext(undefined, conversationId);
         if (!ctx) {
-          throw new Error(`No active Codex turn for applyPatchApproval (${conversationId ?? "unknown"})`);
+          throw new Error(
+            `No active Codex turn for applyPatchApproval (${conversationId ?? "unknown"})`,
+          );
         }
-        const nativeRequestId = asString(params.callId) ?? `patch_${Date.now()}`;
+        const nativeRequestId = asString(params.callId) ?? `patch_${String(rpcRequestId)}`;
         const response = await this.openRuntimeRequest(ctx, {
           nativeRequestId,
+          rpcRequestId,
           kind: "approval",
           payload: {
             approval_type: "file_change",
@@ -1305,9 +1590,12 @@ export class CodexDriver implements HarnessDriver {
           throw new Error(`No active Codex turn for commandExecution approval`);
         }
         const nativeRequestId =
-          asString(params.approvalId) ?? asString(params.itemId) ?? `cmd_approval_${Date.now()}`;
+          asString(params.approvalId) ??
+          asString(params.itemId) ??
+          `cmd_approval_${String(rpcRequestId)}`;
         const response = await this.openRuntimeRequest(ctx, {
           nativeRequestId,
+          rpcRequestId,
           kind: "approval",
           payload: {
             approval_type: "command",
@@ -1324,9 +1612,10 @@ export class CodexDriver implements HarnessDriver {
         if (!ctx) {
           throw new Error(`No active Codex turn for fileChange approval`);
         }
-        const nativeRequestId = asString(params.itemId) ?? `file_approval_${Date.now()}`;
+        const nativeRequestId = asString(params.itemId) ?? `file_approval_${String(rpcRequestId)}`;
         const response = await this.openRuntimeRequest(ctx, {
           nativeRequestId,
+          rpcRequestId,
           kind: "approval",
           payload: {
             approval_type: "file_change",
@@ -1342,10 +1631,11 @@ export class CodexDriver implements HarnessDriver {
         if (!ctx) {
           throw new Error(`No active Codex turn for permissions approval`);
         }
-        const nativeRequestId = asString(params.itemId) ?? `perm_approval_${Date.now()}`;
+        const nativeRequestId = asString(params.itemId) ?? `perm_approval_${String(rpcRequestId)}`;
         const requestedPermissions = isRecord(params.permissions) ? params.permissions : {};
         const response = await this.openRuntimeRequest(ctx, {
           nativeRequestId,
+          rpcRequestId,
           kind: "approval",
           payload: {
             approval_type: "permissions",
@@ -1368,7 +1658,7 @@ export class CodexDriver implements HarnessDriver {
         if (!ctx) {
           throw new Error(`No active Codex turn for requestUserInput`);
         }
-        const nativeRequestId = asString(params.itemId) ?? `input_${Date.now()}`;
+        const nativeRequestId = asString(params.itemId) ?? `input_${String(rpcRequestId)}`;
         const questions = Array.isArray(params.questions) ? params.questions : [];
         const questionIds = questions
           .map((q) => (isRecord(q) ? asString(q.id) : undefined))
@@ -1376,6 +1666,7 @@ export class CodexDriver implements HarnessDriver {
 
         const response = await this.openRuntimeRequest(ctx, {
           nativeRequestId,
+          rpcRequestId,
           kind: "user_input",
           payload: { questions },
         });
@@ -1393,14 +1684,25 @@ export class CodexDriver implements HarnessDriver {
     ctx: ActiveTurnContext,
     input: {
       readonly nativeRequestId: string;
+      readonly rpcRequestId: JsonRpcId;
       readonly kind: "approval" | "user_input";
       readonly payload: Record<string, unknown>;
     },
   ): Promise<RespondRequestParams> {
+    let effectiveRequestId = input.nativeRequestId;
+    let key = pendingRequestKey(ctx.runId, effectiveRequestId);
+    if (this.pendingRequests.has(key)) {
+      effectiveRequestId = `${input.nativeRequestId}:${String(input.rpcRequestId)}`;
+      key = pendingRequestKey(ctx.runId, effectiveRequestId);
+    }
+
     return new Promise<RespondRequestParams>((resolve, reject) => {
-      this.pendingRequests.set(input.nativeRequestId, {
+      this.pendingRequests.set(key, {
+        key,
         runId: ctx.runId,
-        nativeRequestId: input.nativeRequestId,
+        threadId: ctx.threadId,
+        nativeRequestId: effectiveRequestId,
+        rpcRequestId: input.rpcRequestId,
         kind: input.kind,
         resolve,
         reject,
@@ -1413,7 +1715,7 @@ export class CodexDriver implements HarnessDriver {
         native_thread_id: ctx.nativeThreadId,
         ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
         data: {
-          native_request_id: input.nativeRequestId,
+          native_request_id: effectiveRequestId,
           kind: input.kind,
           payload: input.payload,
         },
@@ -1421,20 +1723,29 @@ export class CodexDriver implements HarnessDriver {
     });
   }
 
-  private cleanupTurn(ctx: ActiveTurnContext): void {
+  private finalizeTurn(ctx: ActiveTurnContext, terminalEvent: RunnerEventPayload): void {
+    if (ctx.settled) {
+      return;
+    }
+    ctx.settled = true;
+
     this.activeTurnsByRunId.delete(ctx.runId);
     if (ctx.nativeTurnId) {
       this.activeTurnsByNativeTurnId.delete(ctx.nativeTurnId);
     }
-    if (this.pendingTurnByNativeThread.get(ctx.nativeThreadId) === ctx) {
+    if (ctx.nativeThreadId && this.pendingTurnByNativeThread.get(ctx.nativeThreadId) === ctx) {
       this.pendingTurnByNativeThread.delete(ctx.nativeThreadId);
     }
-    for (const [reqId, pending] of this.pendingRequests) {
+    for (const [key, pending] of [...this.pendingRequests.entries()]) {
       if (pending.runId === ctx.runId) {
-        this.pendingRequests.delete(reqId);
-        pending.reject(new Error(`Turn ${ctx.runId} ended before request ${reqId} was resolved`));
+        this.pendingRequests.delete(key);
+        pending.reject(
+          new Error(`Turn ${ctx.runId} ended before request ${pending.nativeRequestId} was resolved`),
+        );
       }
     }
+
+    this.emit(terminalEvent);
   }
 
   private emit(event: RunnerEventPayload): void {

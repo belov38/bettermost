@@ -335,4 +335,124 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("queues interrupt and steer arriving while startTurn is still in flight and never emits duplicate terminal run.failed", async () => {
+    let releaseEnsure!: () => void;
+    const ensureGate = new Promise<void>((r) => {
+      releaseEnsure = r;
+    });
+
+    const driver = new FakeDriver("codex");
+    driver.ensureSession = async () => {
+      driver.ensureSessionCalls++;
+      await ensureGate;
+    };
+
+    const runEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 60,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // Start turn (will pause inside ensureSession), then IMMEDIATELY send interrupt_turn before startTurn finishes
+    const startPromise = sm.handleServerFrame({
+      id: "s1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_early_int",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Long job",
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "s2",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_early_int", thread_id: "th_1", reason: "user_cancel" },
+    });
+
+    releaseEnsure();
+    await startPromise;
+
+    // Driver.startTurn should never even have been invoked; single run.interrupted emitted!
+    expect(driver.lastStartTurn).toBeUndefined();
+    expect(runEvents.filter((e) => e.run_id === "run_early_int").map((e) => e.kind)).toEqual([
+      "run.interrupted",
+    ]);
+
+    // Now verify steer queued during starting is delivered after startTurn resolves
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>((r) => {
+      releaseStart = r;
+    });
+    driver.ensureSession = async () => {};
+    driver.startTurn = async (params) => {
+      driver.lastStartTurn = params;
+      await startGate;
+      return { nativeThreadId: "nth_2", nativeTurnId: "nturn_2" };
+    };
+
+    const p2 = sm.handleServerFrame({
+      id: "s3",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_steer_q",
+        thread_id: "th_2",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Work",
+      },
+    });
+    await sm.handleServerFrame({
+      id: "s4",
+      type: "server.steer_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_steer_q", thread_id: "th_2", message: "Queued guidance" },
+    });
+    expect(driver.steered).toHaveLength(0);
+    releaseStart();
+    await p2;
+    expect(driver.steered).toHaveLength(1);
+    expect(driver.steered[0]?.message).toBe("Queued guidance");
+
+    // Verify no duplicate run.failed when driver already emitted run.failed before startTurn rejected
+    driver.startTurn = async (params) => {
+      driver.emit({
+        kind: "run.failed",
+        thread_id: params.threadId,
+        run_id: params.runId,
+        data: { error_code: "harness_process_exited", error_message: "crashed" },
+      });
+      throw new Error("crashed");
+    };
+    await sm.handleServerFrame({
+      id: "s5",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_crash",
+        thread_id: "th_3",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Boom",
+      },
+    });
+    expect(runEvents.filter((e) => e.run_id === "run_crash" && e.kind === "run.failed")).toHaveLength(1);
+
+    await sm.shutdown();
+  });
 });

@@ -14,18 +14,33 @@ if (args.includes("--version")) {
 }
 
 if (args[0] === "exec") {
-  if (process.env.MOCK_CODEX_EXEC_FAIL === "1") {
-    process.stderr.write("exec failed\n");
-    process.exit(1);
-  }
-  process.stdout.write("Fix OAuth Redirect Bug\n");
-  process.exit(0);
-}
-
-if (args[0] !== "app-server") {
+  // Real `codex exec` reads prompt from stdin until EOF.
+  let stdinData = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    stdinData += chunk;
+  });
+  process.stdin.on("end", () => {
+    if (process.env.MOCK_CODEX_EXEC_FAIL === "1") {
+      process.stderr.write("exec failed\n");
+      process.exit(1);
+    }
+    if (stdinData.trim().length === 0) {
+      process.stderr.write("missing prompt on stdin\n");
+      process.exit(2);
+    }
+    process.stdout.write("Fix OAuth Redirect Bug\n");
+    process.exit(0);
+  });
+  process.stdin.resume();
+} else if (args[0] !== "app-server") {
   process.stderr.write(`Unexpected codex args: ${args.join(" ")}\n`);
   process.exit(2);
+} else {
+runAppServer();
 }
+
+function runAppServer() {
 
 const rl = readline.createInterface({ input: process.stdin });
 let initialized = false;
@@ -157,6 +172,13 @@ rl.on("line", (line) => {
     }
 
     case "thread/resume": {
+      if (params.threadId === "transient_rate_limit_thread") {
+        send({
+          id,
+          error: { code: -32029, message: "Rate limit exceeded, retry later" },
+        });
+        return;
+      }
       if (!knownThreads.has(params.threadId)) {
         send({
           id,
@@ -202,14 +224,60 @@ rl.on("line", (line) => {
         threadId,
         interrupted: false,
         steers: [],
+        failInterruptRpc: promptText.includes("[SCENARIO:INTERRUPT_RPC_FAIL]"),
       };
-      activeTurns.set(turnId, state);
 
+      if (promptText.includes("[SCENARIO:FAST_COMPLETE_BEFORE_RPC_RETURN]")) {
+        // Emit turn/started AND turn/completed BEFORE sending turn/start JSON-RPC response!
+        send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        send({
+          method: "item/agentMessage/delta",
+          params: { threadId, turnId, itemId: "msg_fast", delta: "fast-done" },
+        });
+        send({
+          method: "turn/completed",
+          params: { threadId, turn: { id: turnId, status: "completed" } },
+        });
+        setTimeout(() => {
+          send({ id, result: { turn: { id: turnId } } });
+        }, 30);
+        return;
+      }
+
+      if (promptText.includes("[SCENARIO:SLOW_TURN_START]")) {
+        activeTurns.set(turnId, state);
+        setTimeout(() => {
+          send({ id, result: { turn: { id: turnId } } });
+          send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+        }, 60);
+        return;
+      }
+
+      activeTurns.set(turnId, state);
       send({ id, result: { turn: { id: turnId } } });
 
       // Emit turn/started + scenario based on prompt tag
       setImmediate(async () => {
         send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+
+        if (promptText.includes("[SCENARIO:PLAN_DEFAULT_MODEL]")) {
+          const planModel = params.collaborationMode?.settings?.model || "MISSING";
+          send({
+            method: "item/agentMessage/delta",
+            params: { threadId, turnId, itemId: "msg_plan", delta: `PLAN_MODEL:${planModel}` },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
+
+        if (promptText.includes("[SCENARIO:INTERRUPT_RPC_FAIL]")) {
+          // Stay active briefly until turn/interrupt arrives and fails, then complete normally
+          return;
+        }
 
         if (promptText.includes("[SCENARIO:STREAM_AND_TOOLS]")) {
           send({
@@ -389,6 +457,15 @@ rl.on("line", (line) => {
 
     case "turn/interrupt": {
       const state = activeTurns.get(params.turnId);
+      if (state?.failInterruptRpc) {
+        send({ id, error: { code: -32000, message: "Interrupt rejected by server" } });
+        activeTurns.delete(params.turnId);
+        send({
+          method: "turn/completed",
+          params: { threadId: state.threadId, turn: { id: state.turnId, status: "completed" } },
+        });
+        return;
+      }
       send({ id, result: { ok: true } });
       if (state) {
         state.interrupted = true;
@@ -406,3 +483,4 @@ rl.on("line", (line) => {
     }
   }
 });
+}

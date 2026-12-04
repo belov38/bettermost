@@ -27,18 +27,60 @@ export interface RunnerWsClientOptions {
   readonly heartbeatMs?: number;
   readonly reconnectBaseMs?: number;
   readonly reconnectMaxMs?: number;
-  readonly maxBufferedFramesPerRun?: number;
+  readonly helloAckTimeoutMs?: number;
+  readonly maxBufferedBytes?: number;
+  readonly terminalReserveBytes?: number;
+  readonly terminalAckTtlMs?: number;
+  readonly maxWsBufferedAmountBytes?: number;
   readonly getProviders: () => Promise<ReadonlyArray<AgentProviderInstance>>;
   readonly getHeartbeatState: () => HeartbeatState;
   readonly onServerFrame: (frame: ServerFrame) => Promise<void> | void;
-  readonly log?: (level: "info" | "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
+  readonly onAck?: (payload: ServerAckPayload) => void;
+  readonly onBackpressure?: (info: {
+    readonly runId: string;
+    readonly bufferedBytes: number;
+    readonly maxBufferedBytes: number;
+  }) => void;
+  readonly log?: (
+    level: "info" | "warn" | "error",
+    message: string,
+    meta?: Record<string, unknown>,
+  ) => void;
+}
+
+interface BufferedFrameEntry {
+  frame: WireEnvelope<"runner.event", RunnerEventPayload>;
+  encoded: string;
+  bytes: number;
 }
 
 interface RunRingBuffer {
   nextSeq: number;
   lastAckedSeq: number;
   terminal: boolean;
-  frames: Array<WireEnvelope<"runner.event", RunnerEventPayload>>;
+  terminalAtMs?: number;
+  entries: BufferedFrameEntry[];
+}
+
+const DEFAULT_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+const DEFAULT_TERMINAL_RESERVE_BYTES = 64 * 1024;
+const DEFAULT_TERMINAL_ACK_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_MAX_WS_BUFFERED_AMOUNT_BYTES = 1024 * 1024;
+const DEFAULT_HELLO_ACK_TIMEOUT_MS = 15_000;
+
+function isCoalescableDelta(
+  entry: BufferedFrameEntry,
+): entry is BufferedFrameEntry & {
+  frame: WireEnvelope<
+    "runner.event",
+    RunnerEventPayload & { kind: "text.delta" | "reasoning.delta" }
+  >;
+} {
+  const kind = entry.frame.payload.kind;
+  return (
+    (kind === "text.delta" || kind === "reasoning.delta") &&
+    typeof entry.frame.payload.data.delta === "string"
+  );
 }
 
 export class RunnerWsClient {
@@ -46,24 +88,45 @@ export class RunnerWsClient {
   private readonly heartbeatMs: number;
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
-  private readonly maxBufferedFramesPerRun: number;
+  private readonly helloAckTimeoutMs: number;
+  private readonly maxBufferedBytes: number;
+  private readonly terminalReserveBytes: number;
+  private readonly terminalAckTtlMs: number;
+  private readonly maxWsBufferedAmountBytes: number;
   private readonly startedAtMs = Date.now();
   private readonly runBuffers = new Map<string, RunRingBuffer>();
 
+  private totalBufferedBytes = 0;
   private ws: WebSocket | undefined;
   private heartbeatTimer: NodeJS.Timeout | undefined;
   private reconnectTimer: NodeJS.Timeout | undefined;
+  private helloAckTimer: NodeJS.Timeout | undefined;
   private reconnectAttempt = 0;
   private helloAcked = false;
   private pendingHelloId: string | undefined;
+  private replaying = false;
+  private sentSeqByRunOnCurrentConn = new Map<string, number>();
   private stopped = false;
 
   constructor(options: RunnerWsClientOptions) {
+    if (!options.environmentId || options.environmentId.trim().length === 0) {
+      throw new Error("RunnerWsClient requires a non-empty environmentId");
+    }
     this.options = options;
     this.heartbeatMs = Math.max(20, options.heartbeatMs ?? 25_000);
     this.reconnectBaseMs = Math.max(10, options.reconnectBaseMs ?? 500);
     this.reconnectMaxMs = Math.max(this.reconnectBaseMs, options.reconnectMaxMs ?? 30_000);
-    this.maxBufferedFramesPerRun = Math.max(16, options.maxBufferedFramesPerRun ?? 2_000);
+    this.helloAckTimeoutMs = Math.max(20, options.helloAckTimeoutMs ?? DEFAULT_HELLO_ACK_TIMEOUT_MS);
+    this.maxBufferedBytes = Math.max(512, options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES);
+    this.terminalReserveBytes = Math.min(
+      Math.floor(this.maxBufferedBytes / 2),
+      Math.max(128, options.terminalReserveBytes ?? DEFAULT_TERMINAL_RESERVE_BYTES),
+    );
+    this.terminalAckTtlMs = Math.max(20, options.terminalAckTtlMs ?? DEFAULT_TERMINAL_ACK_TTL_MS);
+    this.maxWsBufferedAmountBytes = Math.max(
+      64,
+      options.maxWsBufferedAmountBytes ?? DEFAULT_MAX_WS_BUFFERED_AMOUNT_BYTES,
+    );
   }
 
   start(): void {
@@ -75,6 +138,7 @@ export class RunnerWsClient {
     this.stopped = true;
     this.helloAcked = false;
     this.pendingHelloId = undefined;
+    this.replaying = false;
     this.clearTimers();
 
     const socket = this.ws;
@@ -117,32 +181,91 @@ export class RunnerWsClient {
       throw new Error("sendRunEvent requires payload.run_id");
     }
 
+    this.purgeExpiredTerminalRuns();
+
     let buffer = this.runBuffers.get(runId);
     if (!buffer) {
       buffer = {
         nextSeq: 1,
         lastAckedSeq: 0,
         terminal: false,
-        frames: [],
+        entries: [],
       };
       this.runBuffers.set(runId, buffer);
     }
 
+    const isTerminal = TERMINAL_RUN_EVENT_KINDS.has(payload.kind);
     const seq = buffer.nextSeq++;
-    if (TERMINAL_RUN_EVENT_KINDS.has(payload.kind)) {
+    if (isTerminal) {
       buffer.terminal = true;
+      buffer.terminalAtMs = Date.now();
     }
 
     const frame = makeFrame("runner.event", payload, { seq });
-    buffer.frames.push(frame);
-    if (buffer.frames.length > this.maxBufferedFramesPerRun) {
-      buffer.frames.shift();
+    const encoded = encodeFrame(frame);
+    const entry: BufferedFrameEntry = {
+      frame,
+      encoded,
+      bytes: Buffer.byteLength(encoded, "utf8"),
+    };
+
+    const budgetLimit = isTerminal
+      ? this.maxBufferedBytes
+      : Math.max(0, this.maxBufferedBytes - this.terminalReserveBytes);
+
+    if (this.totalBufferedBytes + entry.bytes > budgetLimit) {
+      this.coalesceAllBufferedDeltas();
     }
 
-    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.helloAcked) {
-      this.sendRaw(this.ws, frame);
+    if (this.totalBufferedBytes + entry.bytes > budgetLimit) {
+      if (isTerminal) {
+        // Reserve space for terminal frame by shedding oldest non-terminal frames if needed
+        this.shedOldestNonTerminalForTerminal(entry.bytes);
+      } else {
+        // Try coalescing incoming delta directly into the tail of this run's buffer first
+        const mergedIntoTail = this.tryMergeIntoRunTail(buffer, entry);
+        if (mergedIntoTail) {
+          this.maybeSendOrReplay(runId);
+          return seq;
+        }
+        this.options.log?.("warn", "Replay buffer byte budget reached; applying backpressure", {
+          runId,
+          bufferedBytes: this.totalBufferedBytes,
+          maxBufferedBytes: this.maxBufferedBytes,
+          kind: payload.kind,
+        });
+        this.options.onBackpressure?.({
+          runId,
+          bufferedBytes: this.totalBufferedBytes,
+          maxBufferedBytes: this.maxBufferedBytes,
+        });
+        // Still allow sending live if connected and not replaying, without overflowing memory budget
+        if (
+          this.ws &&
+          this.ws.readyState === WebSocket.OPEN &&
+          this.helloAcked &&
+          !this.replaying &&
+          this.ws.bufferedAmount < this.maxWsBufferedAmountBytes
+        ) {
+          this.sendEncoded(this.ws, entry.encoded, "runner.event");
+          this.sentSeqByRunOnCurrentConn.set(runId, seq);
+        }
+        return seq;
+      }
     }
 
+    buffer.entries.push(entry);
+    this.totalBufferedBytes += entry.bytes;
+
+    // Also opportunistically coalesce if this run's tail already has a pending unsent delta
+    if (
+      !this.helloAcked &&
+      this.totalBufferedBytes > Math.floor((this.maxBufferedBytes - this.terminalReserveBytes) * 0.75)
+    ) {
+      this.coalesceRunDeltas(buffer);
+    }
+
+    this.maybeSendOrReplay(runId);
     return seq;
   }
 
@@ -150,6 +273,35 @@ export class RunnerWsClient {
     const frame = makeFrame("runner.event", payload);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.sendRaw(this.ws, frame);
+    }
+  }
+
+  private maybeSendOrReplay(runId: string): void {
+    const socket = this.ws;
+    if (!socket || socket.readyState !== WebSocket.OPEN || !this.helloAcked) {
+      return;
+    }
+    if (this.replaying) {
+      return;
+    }
+    const buffer = this.runBuffers.get(runId);
+    if (!buffer || buffer.entries.length === 0) {
+      return;
+    }
+    if (socket.bufferedAmount >= this.maxWsBufferedAmountBytes) {
+      void this.flushPendingFrames(socket);
+      return;
+    }
+    const lastSent = this.sentSeqByRunOnCurrentConn.get(runId) ?? buffer.lastAckedSeq;
+    for (const entry of buffer.entries) {
+      const seq = entry.frame.seq ?? 0;
+      if (seq <= lastSent) continue;
+      if (socket.bufferedAmount >= this.maxWsBufferedAmountBytes) {
+        void this.flushPendingFrames(socket);
+        return;
+      }
+      this.sendEncoded(socket, entry.encoded, "runner.event");
+      this.sentSeqByRunOnCurrentConn.set(runId, seq);
     }
   }
 
@@ -161,13 +313,13 @@ export class RunnerWsClient {
     this.clearTimers();
     this.helloAcked = false;
     this.pendingHelloId = undefined;
+    this.replaying = false;
+    this.sentSeqByRunOnCurrentConn.clear();
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.options.runnerToken}`,
+      "X-Bettermost-Environment-Id": this.options.environmentId,
     };
-    if (this.options.environmentId) {
-      headers["X-Bettermost-Environment-Id"] = this.options.environmentId;
-    }
 
     const socket = new WebSocket(this.options.url, { headers });
     this.ws = socket;
@@ -200,7 +352,9 @@ export class RunnerWsClient {
       this.ws = undefined;
       this.helloAcked = false;
       this.pendingHelloId = undefined;
+      this.replaying = false;
       this.clearHeartbeatTimer();
+      this.clearHelloAckTimer();
       this.options.log?.("info", "Runner WebSocket closed", {
         code,
         reason: reason.toString("utf8"),
@@ -212,6 +366,8 @@ export class RunnerWsClient {
   }
 
   private async onOpen(socket: WebSocket): Promise<void> {
+    this.purgeExpiredTerminalRuns();
+
     let providers: ReadonlyArray<AgentProviderInstance> = [];
     try {
       providers = await this.options.getProviders();
@@ -227,7 +383,7 @@ export class RunnerWsClient {
 
     const activeRuns: ActiveRunRef[] = [];
     for (const [runId, buffer] of this.runBuffers) {
-      if (buffer.frames.length > 0) {
+      if (buffer.entries.length > 0) {
         activeRuns.push({
           run_id: runId,
           last_seq: buffer.nextSeq - 1,
@@ -247,6 +403,7 @@ export class RunnerWsClient {
     });
     this.pendingHelloId = helloFrame.id;
     this.sendRaw(socket, helloFrame);
+    this.startHelloAckTimeout(socket);
     this.startHeartbeat(socket);
   }
 
@@ -275,60 +432,296 @@ export class RunnerWsClient {
   }
 
   private handleAck(payload: ServerAckPayload): void {
+    const isHelloAck =
+      this.pendingHelloId !== undefined &&
+      (payload.ref_id === this.pendingHelloId || payload.acked_runs !== undefined);
+
     if (payload.error) {
       this.options.log?.("warn", "Server returned protocol error in server.ack", {
         refId: payload.ref_id,
         error: payload.error,
       });
+      if (isHelloAck || !this.helloAcked) {
+        this.clearHelloAckTimer();
+        this.pendingHelloId = undefined;
+        this.helloAcked = false;
+        this.options.onAck?.(payload);
+        try {
+          this.ws?.close(1008, "hello ack rejected");
+        } catch {
+          this.ws?.terminate();
+        }
+        return;
+      }
     }
 
-    // Hello ACK & replay alignment
-    if (
-      payload.acked_runs !== undefined ||
-      (this.pendingHelloId !== undefined && payload.ref_id === this.pendingHelloId)
-    ) {
+    if (isHelloAck) {
+      this.clearHelloAckTimer();
       const ackedByRun = new Map<string, number>();
       for (const entry of payload.acked_runs ?? []) {
         ackedByRun.set(entry.run_id, entry.last_acked_seq);
       }
 
-      const toReplay: Array<WireEnvelope<"runner.event", RunnerEventPayload>> = [];
       for (const [runId, buffer] of [...this.runBuffers.entries()]) {
         const serverAcked = ackedByRun.get(runId);
         if (serverAcked !== undefined) {
-          buffer.lastAckedSeq = Math.max(buffer.lastAckedSeq, serverAcked);
+          this.pruneRunEntries(runId, buffer, serverAcked);
         }
-        buffer.frames = buffer.frames.filter((f) => (f.seq ?? 0) > buffer.lastAckedSeq);
-        if (buffer.terminal && buffer.frames.length === 0) {
-          this.runBuffers.delete(runId);
-          continue;
-        }
-        for (const frame of buffer.frames) {
-          toReplay.push(frame);
-        }
+        this.sentSeqByRunOnCurrentConn.set(runId, buffer.lastAckedSeq);
       }
 
       this.pendingHelloId = undefined;
       this.helloAcked = true;
+      this.options.onAck?.(payload);
 
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        for (const frame of toReplay) {
-          this.sendRaw(this.ws, frame);
-        }
+        void this.flushPendingFrames(this.ws);
       }
+      return;
     }
 
-    // Per-run incremental ACK
     if (payload.run_id && payload.ack_seq !== undefined) {
       const buffer = this.runBuffers.get(payload.run_id);
       if (buffer) {
-        buffer.lastAckedSeq = Math.max(buffer.lastAckedSeq, payload.ack_seq);
-        buffer.frames = buffer.frames.filter((f) => (f.seq ?? 0) > buffer.lastAckedSeq);
-        if (buffer.terminal && buffer.frames.length === 0) {
-          this.runBuffers.delete(payload.run_id);
-        }
+        this.pruneRunEntries(payload.run_id, buffer, payload.ack_seq);
       }
     }
+
+    this.options.onAck?.(payload);
+  }
+
+  private async flushPendingFrames(socket: WebSocket): Promise<void> {
+    if (this.replaying) {
+      return;
+    }
+    this.replaying = true;
+    try {
+      while (
+        !this.stopped &&
+        this.ws === socket &&
+        socket.readyState === WebSocket.OPEN &&
+        this.helloAcked
+      ) {
+        let sentAny = false;
+        for (const [runId, buffer] of [...this.runBuffers.entries()]) {
+          const lastSent = this.sentSeqByRunOnCurrentConn.get(runId) ?? buffer.lastAckedSeq;
+          const pending = buffer.entries.filter((e) => (e.frame.seq ?? 0) > lastSent);
+          for (const entry of pending) {
+            if (
+              this.stopped ||
+              this.ws !== socket ||
+              socket.readyState !== WebSocket.OPEN ||
+              !this.helloAcked
+            ) {
+              return;
+            }
+            if (socket.bufferedAmount >= this.maxWsBufferedAmountBytes) {
+              await this.waitForDrain(socket);
+              if (
+                this.stopped ||
+                this.ws !== socket ||
+                socket.readyState !== WebSocket.OPEN ||
+                !this.helloAcked
+              ) {
+                return;
+              }
+            }
+            this.sendEncoded(socket, entry.encoded, "runner.event");
+            this.sentSeqByRunOnCurrentConn.set(runId, entry.frame.seq ?? lastSent);
+            sentAny = true;
+          }
+        }
+        if (!sentAny) {
+          break;
+        }
+      }
+    } finally {
+      this.replaying = false;
+    }
+  }
+
+  private waitForDrain(socket: WebSocket): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const check = () => {
+        if (
+          this.stopped ||
+          this.ws !== socket ||
+          socket.readyState !== WebSocket.OPEN ||
+          socket.bufferedAmount < this.maxWsBufferedAmountBytes
+        ) {
+          resolve();
+          return;
+        }
+        setTimeout(check, 5);
+      };
+      setTimeout(check, 5);
+    });
+  }
+
+  private pruneRunEntries(runId: string, buffer: RunRingBuffer, ackSeq: number): void {
+    buffer.lastAckedSeq = Math.max(buffer.lastAckedSeq, ackSeq);
+    const kept: BufferedFrameEntry[] = [];
+    for (const entry of buffer.entries) {
+      if ((entry.frame.seq ?? 0) <= buffer.lastAckedSeq) {
+        this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes - entry.bytes);
+      } else {
+        kept.push(entry);
+      }
+    }
+    buffer.entries = kept;
+    if (buffer.terminal && buffer.entries.length === 0) {
+      this.runBuffers.delete(runId);
+      this.sentSeqByRunOnCurrentConn.delete(runId);
+    }
+  }
+
+  private purgeExpiredTerminalRuns(): void {
+    const now = Date.now();
+    for (const [runId, buffer] of [...this.runBuffers.entries()]) {
+      if (
+        buffer.terminal &&
+        buffer.terminalAtMs !== undefined &&
+        now - buffer.terminalAtMs >= this.terminalAckTtlMs
+      ) {
+        for (const entry of buffer.entries) {
+          this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes - entry.bytes);
+        }
+        this.runBuffers.delete(runId);
+        this.sentSeqByRunOnCurrentConn.delete(runId);
+        this.options.log?.("warn", "Expired unacknowledged terminal run from replay buffer", {
+          runId,
+          unackedFrames: buffer.entries.length,
+        });
+      }
+    }
+  }
+
+  private coalesceAllBufferedDeltas(): void {
+    for (const buffer of this.runBuffers.values()) {
+      this.coalesceRunDeltas(buffer);
+    }
+  }
+
+  private coalesceRunDeltas(buffer: RunRingBuffer): void {
+    if (buffer.entries.length < 2) {
+      return;
+    }
+    const merged: BufferedFrameEntry[] = [];
+    let deltaBytesChange = 0;
+
+    for (const entry of buffer.entries) {
+      const prev = merged.at(-1);
+      if (
+        prev &&
+        isCoalescableDelta(prev) &&
+        isCoalescableDelta(entry) &&
+        prev.frame.payload.kind === entry.frame.payload.kind &&
+        prev.frame.payload.data.native_item_id === entry.frame.payload.data.native_item_id
+      ) {
+        const combinedDelta =
+          String(prev.frame.payload.data.delta) + String(entry.frame.payload.data.delta);
+        const combinedFrame: WireEnvelope<"runner.event", RunnerEventPayload> = {
+          ...entry.frame,
+          payload: {
+            ...entry.frame.payload,
+            data: {
+              ...entry.frame.payload.data,
+              delta: combinedDelta,
+            },
+          },
+        };
+        const encoded = encodeFrame(combinedFrame);
+        const newBytes = Buffer.byteLength(encoded, "utf8");
+        deltaBytesChange += newBytes - (prev.bytes + entry.bytes);
+        merged[merged.length - 1] = {
+          frame: combinedFrame,
+          encoded,
+          bytes: newBytes,
+        };
+      } else {
+        merged.push(entry);
+      }
+    }
+
+    buffer.entries = merged;
+    this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes + deltaBytesChange);
+  }
+
+  private tryMergeIntoRunTail(buffer: RunRingBuffer, incoming: BufferedFrameEntry): boolean {
+    const prev = buffer.entries.at(-1);
+    if (
+      !prev ||
+      !isCoalescableDelta(prev) ||
+      !isCoalescableDelta(incoming) ||
+      prev.frame.payload.kind !== incoming.frame.payload.kind ||
+      prev.frame.payload.data.native_item_id !== incoming.frame.payload.data.native_item_id
+    ) {
+      return false;
+    }
+    const combinedDelta =
+      String(prev.frame.payload.data.delta) + String(incoming.frame.payload.data.delta);
+    const combinedFrame: WireEnvelope<"runner.event", RunnerEventPayload> = {
+      ...incoming.frame,
+      payload: {
+        ...incoming.frame.payload,
+        data: {
+          ...incoming.frame.payload.data,
+          delta: combinedDelta,
+        },
+      },
+    };
+    const encoded = encodeFrame(combinedFrame);
+    const newBytes = Buffer.byteLength(encoded, "utf8");
+    const budgetLimit = Math.max(0, this.maxBufferedBytes - this.terminalReserveBytes);
+    if (this.totalBufferedBytes - prev.bytes + newBytes > budgetLimit) {
+      return false;
+    }
+    this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes - prev.bytes + newBytes);
+    buffer.entries[buffer.entries.length - 1] = {
+      frame: combinedFrame,
+      encoded,
+      bytes: newBytes,
+    };
+    return true;
+  }
+
+  private shedOldestNonTerminalForTerminal(neededBytes: number): void {
+    for (const buffer of this.runBuffers.values()) {
+      while (
+        this.totalBufferedBytes + neededBytes > this.maxBufferedBytes &&
+        buffer.entries.length > 0
+      ) {
+        const idx = buffer.entries.findIndex(
+          (e) => !TERMINAL_RUN_EVENT_KINDS.has(e.frame.payload.kind),
+        );
+        if (idx === -1) break;
+        const [removed] = buffer.entries.splice(idx, 1);
+        if (removed) {
+          this.totalBufferedBytes = Math.max(0, this.totalBufferedBytes - removed.bytes);
+        }
+      }
+      if (this.totalBufferedBytes + neededBytes <= this.maxBufferedBytes) {
+        return;
+      }
+    }
+  }
+
+  private startHelloAckTimeout(socket: WebSocket): void {
+    this.clearHelloAckTimer();
+    this.helloAckTimer = setTimeout(() => {
+      this.helloAckTimer = undefined;
+      if (this.ws !== socket || this.helloAcked || this.stopped) {
+        return;
+      }
+      this.options.log?.("warn", "Timed out waiting for server.ack on runner.hello; reconnecting", {
+        timeoutMs: this.helloAckTimeoutMs,
+      });
+      try {
+        socket.terminate();
+      } catch {
+        // ignore
+      }
+    }, this.helloAckTimeoutMs);
   }
 
   private startHeartbeat(socket: WebSocket): void {
@@ -337,6 +730,7 @@ export class RunnerWsClient {
       if (this.ws !== socket || socket.readyState !== WebSocket.OPEN || this.stopped) {
         return;
       }
+      this.purgeExpiredTerminalRuns();
       const state = this.options.getHeartbeatState();
       const hb = makeFrame("runner.heartbeat", {
         environment_id: this.options.environmentId,
@@ -346,7 +740,6 @@ export class RunnerWsClient {
       });
       this.sendRaw(socket, hb);
     }, this.heartbeatMs);
-    this.heartbeatTimer.unref?.();
   }
 
   private scheduleReconnect(): void {
@@ -359,21 +752,32 @@ export class RunnerWsClient {
     const delayMs = Math.max(10, Math.round(baseDelay * jitterFactor));
     this.reconnectAttempt++;
 
+    // Intentionally keep reconnectTimer ref'd while runner is active so Node never exits during reconnect
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
       this.connect();
     }, delayMs);
-    this.reconnectTimer.unref?.();
   }
 
   private sendRaw(socket: WebSocket, frame: WireEnvelope<string, unknown>): void {
+    this.sendEncoded(socket, encodeFrame(frame), frame.type);
+  }
+
+  private sendEncoded(socket: WebSocket, encoded: string, frameType: string): void {
     try {
-      socket.send(encodeFrame(frame));
+      socket.send(encoded);
     } catch (err) {
       this.options.log?.("warn", "Failed to send WebSocket frame", {
-        type: frame.type,
+        type: frameType,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  }
+
+  private clearHelloAckTimer(): void {
+    if (this.helloAckTimer) {
+      clearTimeout(this.helloAckTimer);
+      this.helloAckTimer = undefined;
     }
   }
 
@@ -385,6 +789,7 @@ export class RunnerWsClient {
   }
 
   private clearTimers(): void {
+    this.clearHelloAckTimer();
     this.clearHeartbeatTimer();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
