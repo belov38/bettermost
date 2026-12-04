@@ -1,0 +1,697 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"encoding/json"
+	"sort"
+	"sync"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
+)
+
+// memHarnessStore is a thread-safe in-memory implementation of store.AgentHarnessStore for unit tests.
+type memHarnessStore struct {
+	mu        sync.RWMutex
+	envs      map[string]*model.AgentEnvironment
+	providers map[string][]*model.AgentProviderInstance
+	threads   map[string]*model.AgentThread
+	runs      map[string]*model.AgentRun
+	items     map[string][]*model.AgentTurnItem
+	requests  map[string]*model.AgentRuntimeRequest
+}
+
+func newMemHarnessStore() *memHarnessStore {
+	return &memHarnessStore{
+		envs:      make(map[string]*model.AgentEnvironment),
+		providers: make(map[string][]*model.AgentProviderInstance),
+		threads:   make(map[string]*model.AgentThread),
+		runs:      make(map[string]*model.AgentRun),
+		items:     make(map[string][]*model.AgentTurnItem),
+		requests:  make(map[string]*model.AgentRuntimeRequest),
+	}
+}
+
+func (m *memHarnessStore) SaveEnvironment(_ request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := env.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	for _, existing := range m.envs {
+		if existing.DeleteAt == 0 && existing.OwnerUserId == cp.OwnerUserId {
+			return nil, store.NewErrConflict("AgentEnvironment", nil, "owner_user_id="+cp.OwnerUserId)
+		}
+		if existing.DeleteAt == 0 && cp.AuthTokenHash != "" && existing.AuthTokenHash == cp.AuthTokenHash {
+			return nil, store.NewErrConflict("AgentEnvironment", nil, "authtokenhash")
+		}
+	}
+	m.envs[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetEnvironment(_ request.CTX, id string) (*model.AgentEnvironment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	env, ok := m.envs[id]
+	if !ok || env.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentEnvironment", id)
+	}
+	return env.Clone(), nil
+}
+
+func (m *memHarnessStore) GetEnvironmentByOwner(_ request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, env := range m.envs {
+		if env.DeleteAt == 0 && env.OwnerUserId == ownerUserID {
+			return env.Clone(), nil
+		}
+	}
+	return nil, store.NewErrNotFound("AgentEnvironment", "owner_user_id="+ownerUserID)
+}
+
+func (m *memHarnessStore) GetEnvironmentByTokenHash(_ request.CTX, tokenHash string) (*model.AgentEnvironment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if tokenHash == "" {
+		return nil, store.NewErrNotFound("AgentEnvironment", "authtokenhash=")
+	}
+	for _, env := range m.envs {
+		if env.DeleteAt == 0 && env.AuthTokenHash == tokenHash {
+			return env.Clone(), nil
+		}
+	}
+	return nil, store.NewErrNotFound("AgentEnvironment", "authtokenhash")
+}
+
+func (m *memHarnessStore) UpdateEnvironment(_ request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[env.Id]
+	if !ok || existing.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentEnvironment", env.Id)
+	}
+	cp := env.Clone()
+	cp.PreUpdate()
+	existing.Name = cp.Name
+	existing.ProvisionerKind = cp.ProvisionerKind
+	existing.K8sStatefulSetName = cp.K8sStatefulSetName
+	existing.K8sSecretName = cp.K8sSecretName
+	existing.K8sPVCName = cp.K8sPVCName
+	existing.WorkspaceRoot = cp.WorkspaceRoot
+	existing.IdleSuspendMinutes = cp.IdleSuspendMinutes
+	existing.Metadata = append(json.RawMessage(nil), cp.Metadata...)
+	existing.UpdateAt = cp.UpdateAt
+	return existing.Clone(), nil
+}
+
+func (m *memHarnessStore) RotateEnvironmentTokenHash(_ request.CTX, envID string, newTokenHash string, updateAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[envID]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentEnvironment", envID)
+	}
+	existing.AuthTokenHash = newTokenHash
+	if updateAt > existing.UpdateAt {
+		existing.UpdateAt = updateAt
+	}
+	return nil
+}
+
+func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	existing.Status = status
+	existing.ConnectedNodeId = connectedNodeID
+	if heartbeatAt > 0 {
+		existing.LastHeartbeatAt = heartbeatAt
+	}
+	existing.UpdateAt = model.GetMillis()
+	return nil
+}
+
+func (m *memHarnessStore) TouchEnvironmentActivity(_ request.CTX, id string, at int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	if at <= 0 {
+		at = model.GetMillis()
+	}
+	if at > existing.LastActivityAt {
+		existing.LastActivityAt = at
+	}
+	if at > existing.UpdateAt {
+		existing.UpdateAt = at
+	}
+	return nil
+}
+
+func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []*model.AgentEnvironment
+	for _, env := range m.envs {
+		if env.DeleteAt != 0 || env.IdleSuspendMinutes <= 0 {
+			continue
+		}
+		if env.Status != model.AgentEnvStatusReady && env.Status != model.AgentEnvStatusDegraded {
+			continue
+		}
+		last := env.LastActivityAt
+		if last == 0 {
+			last = env.CreateAt
+		}
+		if last <= nowMillis-int64(env.IdleSuspendMinutes)*60000 {
+			out = append(out, env.Clone())
+		}
+	}
+	return out, nil
+}
+
+func (m *memHarnessStore) DeleteEnvironment(_ request.CTX, id string, deleteAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+	existing.DeleteAt = deleteAt
+	existing.UpdateAt = deleteAt
+	return nil
+}
+
+func (m *memHarnessStore) UpsertProviderInstancesForEnv(_ request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentEnvironment", envID)
+	}
+	existingByKey := map[string]string{}
+	for _, prev := range m.providers[envID] {
+		existingByKey[string(prev.DriverKind)+"|"+prev.InstanceKey] = prev.Id
+	}
+	next := make([]*model.AgentProviderInstance, 0, len(instances))
+	for _, raw := range instances {
+		cp := raw.Clone()
+		cp.EnvironmentId = envID
+		key := string(cp.DriverKind) + "|" + cp.InstanceKey
+		if prevID, ok := existingByKey[key]; ok {
+			cp.Id = prevID
+		}
+		cp.PreSave()
+		if err := cp.IsValid(); err != nil {
+			return err
+		}
+		next = append(next, cp)
+	}
+	m.providers[envID] = next
+	return nil
+}
+
+func (m *memHarnessStore) ListProviderInstancesByEnv(_ request.CTX, envID string) ([]*model.AgentProviderInstance, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	src := m.providers[envID]
+	out := make([]*model.AgentProviderInstance, 0, len(src))
+	for _, inst := range src {
+		out = append(out, inst.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].DriverKind != out[j].DriverKind {
+			return out[i].DriverKind < out[j].DriverKind
+		}
+		return out[i].InstanceKey < out[j].InstanceKey
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) SaveThread(_ request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := thread.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	for _, existing := range m.threads {
+		if existing.DeleteAt == 0 && existing.RootPostId == cp.RootPostId {
+			return nil, store.NewErrConflict("AgentThread", nil, "root_post_id="+cp.RootPostId)
+		}
+	}
+	m.threads[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetThread(_ request.CTX, id string) (*model.AgentThread, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	th, ok := m.threads[id]
+	if !ok || th.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", id)
+	}
+	return th.Clone(), nil
+}
+
+func (m *memHarnessStore) GetThreadByRootPostID(_ request.CTX, rootPostID string) (*model.AgentThread, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, th := range m.threads {
+		if th.DeleteAt == 0 && th.RootPostId == rootPostID {
+			return th.Clone(), nil
+		}
+	}
+	return nil, store.NewErrNotFound("AgentThread", "root_post_id="+rootPostID)
+}
+
+func (m *memHarnessStore) ListThreadsByOwner(_ request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentThread, 0)
+	for _, th := range m.threads {
+		if th.DeleteAt != 0 || th.OwnerUserId != ownerUserID {
+			continue
+		}
+		if opts.Archived != nil {
+			if *opts.Archived && th.ArchivedAt == 0 {
+				continue
+			}
+			if !*opts.Archived && th.ArchivedAt != 0 {
+				continue
+			}
+		}
+		out = append(out, th.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].UpdateAt != out[j].UpdateAt {
+			return out[i].UpdateAt > out[j].UpdateAt
+		}
+		return out[i].Id > out[j].Id
+	})
+	perPage := opts.PerPage
+	if perPage <= 0 {
+		perPage = 60
+	}
+	start := opts.Page * perPage
+	if start >= len(out) {
+		return []*model.AgentThread{}, nil
+	}
+	end := min(start+perPage, len(out))
+	return out[start:end], nil
+}
+
+func (m *memHarnessStore) UpdateThread(_ request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.threads[thread.Id]
+	if !ok || existing.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", thread.Id)
+	}
+	cp := thread.Clone()
+	cp.PreUpdate()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	m.threads[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) SetThreadArchived(_ request.CTX, id string, archivedAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.threads[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentThread", id)
+	}
+	existing.ArchivedAt = archivedAt
+	existing.UpdateAt = model.GetMillis()
+	return nil
+}
+
+func (m *memHarnessStore) DeleteThread(_ request.CTX, id string, deleteAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.threads[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentThread", id)
+	}
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+	existing.DeleteAt = deleteAt
+	existing.UpdateAt = deleteAt
+	for _, run := range m.runs {
+		if run.AgentThreadId == id && run.Status.IsActive() {
+			run.Status = model.AgentRunStatusInterrupted
+			run.ErrorCode = "thread_deleted"
+			run.ErrorMessage = "Thread was deleted"
+			run.CompletedAt = deleteAt
+		}
+	}
+	for _, req := range m.requests {
+		if req.AgentThreadId == id && req.Status == model.AgentRuntimeRequestStatusPending {
+			req.Status = model.AgentRuntimeRequestStatusCancelled
+			req.ResolvedAt = deleteAt
+		}
+	}
+	return nil
+}
+
+func (m *memHarnessStore) SaveRun(_ request.CTX, run *model.AgentRun) (*model.AgentRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	th, ok := m.threads[run.AgentThreadId]
+	if !ok || th.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", run.AgentThreadId)
+	}
+	cp := run.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	m.runs[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetRun(_ request.CTX, id string) (*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	run, ok := m.runs[id]
+	if !ok {
+		return nil, store.NewErrNotFound("AgentRun", id)
+	}
+	return run.Clone(), nil
+}
+
+func (m *memHarnessStore) GetRunByResponsePostID(_ request.CTX, responsePostID string) (*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var best *model.AgentRun
+	for _, run := range m.runs {
+		if run.ResponsePostId == responsePostID {
+			if best == nil || run.CreateAt > best.CreateAt {
+				best = run
+			}
+		}
+	}
+	if best == nil {
+		return nil, store.NewErrNotFound("AgentRun", "response_post_id="+responsePostID)
+	}
+	return best.Clone(), nil
+}
+
+func (m *memHarnessStore) ListRunsByThread(_ request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		if run.AgentThreadId == agentThreadID {
+			out = append(out, run.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[id]
+	if !ok {
+		return store.NewErrNotFound("AgentRun", id)
+	}
+	if run.Status.IsTerminal() {
+		return store.NewErrConflict("AgentRun", nil, "terminal")
+	}
+	run.Status = status
+	run.ErrorCode = errorCode
+	run.ErrorMessage = errorMessage
+	if nativeTurnID != "" {
+		run.NativeTurnId = nativeTurnID
+	}
+	if status == model.AgentRunStatusRunning && run.StartedAt == 0 {
+		run.StartedAt = model.GetMillis()
+	}
+	if usage != nil {
+		run.Usage = *usage
+	}
+	if completedAt > 0 {
+		run.CompletedAt = completedAt
+	}
+	return nil
+}
+
+func (m *memHarnessStore) CountActiveRunsByEnv(_ request.CTX, envID string) (int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var count int64
+	for _, run := range m.runs {
+		th := m.threads[run.AgentThreadId]
+		if th != nil && th.EnvironmentId == envID && run.Status.IsActive() {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) InterruptAllActiveRuns(_ request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	var count int64
+	for _, run := range m.runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+		if envID != "" {
+			th := m.threads[run.AgentThreadId]
+			if th == nil || th.EnvironmentId != envID {
+				continue
+			}
+		}
+		run.Status = model.AgentRunStatusInterrupted
+		run.ErrorCode = errorCode
+		run.ErrorMessage = errorMessage
+		run.CompletedAt = completedAt
+		count++
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) UpsertTurnItem(_ request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := item.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	list := m.items[cp.RunId]
+	for idx, existing := range list {
+		if (cp.NativeItemId != "" && existing.NativeItemId == cp.NativeItemId) || existing.Id == cp.Id {
+			cp.Id = existing.Id
+			cp.CreateAt = existing.CreateAt
+			list[idx] = cp
+			return cp.Clone(), nil
+		}
+	}
+	m.items[cp.RunId] = append(list, cp)
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) ListTurnItemsByRun(_ request.CTX, runID string) ([]*model.AgentTurnItem, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	src := m.items[runID]
+	out := make([]*model.AgentTurnItem, 0, len(src))
+	for _, item := range src {
+		out = append(out, item.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Ordinal != out[j].Ordinal {
+			return out[i].Ordinal < out[j].Ordinal
+		}
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) SaveRuntimeRequest(_ request.CTX, req *model.AgentRuntimeRequest) (*model.AgentRuntimeRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	th, ok := m.threads[req.AgentThreadId]
+	if !ok || th.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", req.AgentThreadId)
+	}
+	cp := req.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	if cp.NativeRequestId != "" {
+		for _, existing := range m.requests {
+			if existing.RunId == cp.RunId && existing.NativeRequestId == cp.NativeRequestId {
+				return existing.Clone(), nil
+			}
+		}
+	}
+	m.requests[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetRuntimeRequest(_ request.CTX, id string) (*model.AgentRuntimeRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	req, ok := m.requests[id]
+	if !ok {
+		return nil, store.NewErrNotFound("AgentRuntimeRequest", id)
+	}
+	return req.Clone(), nil
+}
+
+func (m *memHarnessStore) ListPendingRequestsByThread(_ request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentRuntimeRequest, 0)
+	for _, req := range m.requests {
+		if req.AgentThreadId == agentThreadID && req.Status == model.AgentRuntimeRequestStatusPending {
+			out = append(out, req.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) ListRequestsByRun(_ request.CTX, runID string) ([]*model.AgentRuntimeRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentRuntimeRequest, 0)
+	for _, req := range m.requests {
+		if req.RunId == runID {
+			out = append(out, req.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) ResolveRuntimeRequest(_ request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	req, ok := m.requests[id]
+	if !ok {
+		return store.NewErrNotFound("AgentRuntimeRequest", id)
+	}
+	if req.Status != model.AgentRuntimeRequestStatusPending {
+		return store.NewErrConflict("AgentRuntimeRequest", nil, "already resolved")
+	}
+	req.Status = status
+	if len(response) > 0 {
+		req.Response = append(json.RawMessage(nil), response...)
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	req.ResolvedAt = resolvedAt
+	return nil
+}
+
+func (m *memHarnessStore) ExpireAllPendingRequests(_ request.CTX, envID string, resolvedAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	var count int64
+	for _, req := range m.requests {
+		if req.Status != model.AgentRuntimeRequestStatusPending {
+			continue
+		}
+		if envID != "" {
+			th := m.threads[req.AgentThreadId]
+			if th == nil || th.EnvironmentId != envID {
+				continue
+			}
+		}
+		req.Status = model.AgentRuntimeRequestStatusExpired
+		req.ResolvedAt = resolvedAt
+		count++
+	}
+	return count, nil
+}
+
+var _ store.AgentHarnessStore = (*memHarnessStore)(nil)
+
+type recordedWSEvent struct {
+	Event  *model.WebSocketEvent
+	UserID string
+}
+
+type fakeEventPublisher struct {
+	mu     sync.Mutex
+	events []recordedWSEvent
+}
+
+func (f *fakeEventPublisher) Publish(evt *model.WebSocketEvent) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	userID := ""
+	if evt.GetBroadcast() != nil {
+		userID = evt.GetBroadcast().UserId
+	}
+	f.events = append(f.events, recordedWSEvent{Event: evt, UserID: userID})
+}
+
+func (f *fakeEventPublisher) Events() []recordedWSEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedWSEvent, len(f.events))
+	copy(out, f.events)
+	return out
+}
+
+func (f *fakeEventPublisher) Reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = nil
+}

@@ -1,0 +1,283 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+
+	"github.com/mattermost/mattermost/server/public/model"
+)
+
+const ProtocolVersion = 1
+
+// MessageType identifies a Bettermost <-> bettermost-runner WSS protocol frame.
+type MessageType string
+
+const (
+	// Runner -> Server
+	MsgRunnerHello     MessageType = "runner.hello"
+	MsgRunnerHeartbeat MessageType = "runner.heartbeat"
+	MsgRunnerEvent     MessageType = "runner.event"
+
+	// Server -> Runner
+	MsgServerAck            MessageType = "server.ack"
+	MsgServerStartTurn      MessageType = "server.start_turn"
+	MsgServerSteerTurn      MessageType = "server.steer_turn"
+	MsgServerInterruptTurn  MessageType = "server.interrupt_turn"
+	MsgServerRespondRequest MessageType = "server.respond_request"
+	MsgServerUnloadThread   MessageType = "server.unload_thread"
+	MsgServerGenerateTitle  MessageType = "server.generate_title"
+	MsgServerProbeProviders MessageType = "server.probe_providers"
+)
+
+// RunnerEventKind enumerates runner.event kinds per docs/agents-architecture.md section 4.2.
+type RunnerEventKind string
+
+const (
+	EventRunStarted      RunnerEventKind = "run.started"
+	EventTextDelta       RunnerEventKind = "text.delta"
+	EventReasoningDelta  RunnerEventKind = "reasoning.delta"
+	EventReasoningDone   RunnerEventKind = "reasoning.done"
+	EventItemUpsert      RunnerEventKind = "item.upsert"
+	EventRequestOpened   RunnerEventKind = "request.opened"
+	EventRequestExpired  RunnerEventKind = "request.expired"
+	EventRunCompleted    RunnerEventKind = "run.completed"
+	EventRunInterrupted  RunnerEventKind = "run.interrupted"
+	EventRunFailed       RunnerEventKind = "run.failed"
+	EventTitleGenerated  RunnerEventKind = "title.generated"
+	EventProvidersProbed RunnerEventKind = "providers.probed"
+)
+
+func (k RunnerEventKind) IsTerminal() bool {
+	switch k {
+	case EventRunCompleted, EventRunInterrupted, EventRunFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Envelope is the top-level JSON wire frame exchanged over /api/v4/harness/runner/ws.
+type Envelope struct {
+	ID      string          `json:"id"`
+	Type    MessageType     `json:"type"`
+	TS      int64           `json:"ts"`
+	Seq     int64           `json:"seq,omitempty"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+func NewEnvelope(msgType MessageType, payload any) (*Envelope, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal envelope payload for %s: %w", msgType, err)
+	}
+	return &Envelope{
+		ID:      "msg_" + model.NewId(),
+		Type:    msgType,
+		TS:      model.GetMillis(),
+		Payload: raw,
+	}, nil
+}
+
+// --- Runner -> Server Payloads ---
+
+type ActiveRunCursor struct {
+	RunID   string `json:"run_id"`
+	LastSeq int64  `json:"last_seq"`
+}
+
+type RunnerHelloPayload struct {
+	EnvironmentID   string                         `json:"environment_id"`
+	RunnerVersion   string                         `json:"runner_version"`
+	ProtocolVersion int                            `json:"protocol_version"`
+	WorkspaceRoot   string                         `json:"workspace_root,omitempty"`
+	PodName         string                         `json:"pod_name,omitempty"`
+	Providers       []*model.AgentProviderInstance `json:"providers"`
+	ActiveRuns      []ActiveRunCursor              `json:"active_runs,omitempty"`
+}
+
+type RunnerHeartbeatPayload struct {
+	EnvironmentID   string   `json:"environment_id"`
+	ActiveRunIDs    []string `json:"active_run_ids"`
+	LoadedThreadIDs []string `json:"loaded_thread_ids"`
+	UptimeSeconds   int64    `json:"uptime_seconds"`
+}
+
+type RunnerEventPayload struct {
+	Kind           RunnerEventKind `json:"kind"`
+	ThreadID       string          `json:"thread_id,omitempty"`
+	RunID          string          `json:"run_id,omitempty"`
+	NativeThreadID string          `json:"native_thread_id,omitempty"`
+	NativeTurnID   string          `json:"native_turn_id,omitempty"`
+	Data           json.RawMessage `json:"data"`
+}
+
+// Event data payloads inside RunnerEventPayload.Data.
+
+type TextDeltaData struct {
+	Delta string `json:"delta"`
+}
+
+type ReasoningDeltaData struct {
+	Delta string `json:"delta"`
+}
+
+type ReasoningDoneData struct {
+	Summary   string `json:"summary"`
+	Signature string `json:"signature,omitempty"`
+}
+
+type ItemUpsertData struct {
+	NativeItemID string                    `json:"native_item_id,omitempty"`
+	Ordinal      int                       `json:"ordinal"`
+	Kind         model.AgentTurnItemKind   `json:"kind"`
+	Status       model.AgentTurnItemStatus `json:"status,omitempty"`
+	Title        string                    `json:"title,omitempty"`
+	Payload      json.RawMessage           `json:"payload"`
+}
+
+type RequestOpenedData struct {
+	NativeRequestID string                        `json:"native_request_id"`
+	Kind            model.AgentRuntimeRequestKind `json:"kind"`
+	Payload         json.RawMessage               `json:"payload"`
+}
+
+type RequestExpiredData struct {
+	RequestID       string `json:"request_id,omitempty"`
+	NativeRequestID string `json:"native_request_id,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+type RunCompletedData struct {
+	Usage     *model.AgentTokenUsage `json:"usage,omitempty"`
+	FinalText string                 `json:"final_text,omitempty"`
+}
+
+type RunInterruptedData struct {
+	Reason string                 `json:"reason,omitempty"`
+	Usage  *model.AgentTokenUsage `json:"usage,omitempty"`
+}
+
+type RunFailedData struct {
+	ErrorCode    string                 `json:"error_code,omitempty"`
+	ErrorMessage string                 `json:"error_message,omitempty"`
+	Usage        *model.AgentTokenUsage `json:"usage,omitempty"`
+}
+
+type TitleGeneratedData struct {
+	Title string `json:"title"`
+}
+
+type ProvidersProbedData struct {
+	Providers []*model.AgentProviderInstance `json:"providers"`
+}
+
+// --- Server -> Runner Payloads ---
+
+type AckedRunCursor struct {
+	RunID        string `json:"run_id"`
+	LastAckedSeq int64  `json:"last_acked_seq"`
+}
+
+type ServerAckPayload struct {
+	RunID     string           `json:"run_id,omitempty"`
+	AckSeq    int64            `json:"ack_seq,omitempty"`
+	AckedRuns []AckedRunCursor `json:"acked_runs,omitempty"`
+	RefID     string           `json:"ref_id,omitempty"`
+	Error     string           `json:"error,omitempty"`
+}
+
+type TurnAttachment struct {
+	FileID   string `json:"file_id"`
+	Name     string `json:"name,omitempty"`
+	MimeType string `json:"mime_type,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+}
+
+type HandoffTurn struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type ContextHandoff struct {
+	Reason      string        `json:"reason"` // "driver_switch" | "session_lost"
+	Summary     string        `json:"summary"`
+	RecentTurns []HandoffTurn `json:"recent_turns,omitempty"`
+}
+
+type ServerStartTurnPayload struct {
+	RunID              string                     `json:"run_id"`
+	ThreadID           string                     `json:"thread_id"`
+	DriverKind         model.AgentDriverKind      `json:"driver_kind"`
+	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
+	NativeThreadID     string                     `json:"native_thread_id,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	RuntimeMode        model.AgentRuntimeMode     `json:"runtime_mode"`
+	InteractionMode    model.AgentInteractionMode `json:"interaction_mode"`
+	Cwd                string                     `json:"cwd,omitempty"`
+	Prompt             string                     `json:"prompt"`
+	Attachments        []TurnAttachment           `json:"attachments,omitempty"`
+	Handoff            *ContextHandoff            `json:"handoff,omitempty"`
+}
+
+type ServerSteerTurnPayload struct {
+	RunID    string `json:"run_id"`
+	ThreadID string `json:"thread_id"`
+	Message  string `json:"message"`
+}
+
+type ServerInterruptTurnPayload struct {
+	RunID    string `json:"run_id"`
+	ThreadID string `json:"thread_id"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+type ServerRespondRequestPayload struct {
+	RequestID       string                          `json:"request_id"`
+	RunID           string                          `json:"run_id"`
+	ThreadID        string                          `json:"thread_id"`
+	NativeRequestID string                          `json:"native_request_id"`
+	Status          model.AgentRuntimeRequestStatus `json:"status"`
+	Response        json.RawMessage                 `json:"response"`
+}
+
+type ServerUnloadThreadPayload struct {
+	ThreadID       string                `json:"thread_id"`
+	DriverKind     model.AgentDriverKind `json:"driver_kind"`
+	NativeThreadID string                `json:"native_thread_id,omitempty"`
+}
+
+type ServerGenerateTitlePayload struct {
+	ThreadID        string                `json:"thread_id"`
+	DriverKind      model.AgentDriverKind `json:"driver_kind"`
+	Model           string                `json:"model,omitempty"`
+	PromptExcerpt   string                `json:"prompt_excerpt"`
+	ResponseExcerpt string                `json:"response_excerpt"`
+}
+
+type ServerProbeProvidersPayload struct {
+	Drivers []string `json:"drivers,omitempty"`
+}
+
+// --- Token helpers ---
+
+// HashToken returns the hex-encoded SHA-256 digest of a raw runner bearer token.
+func HashToken(rawToken string) string {
+	sum := sha256.Sum256([]byte(rawToken))
+	return hex.EncodeToString(sum[:])
+}
+
+// GenerateToken creates a cryptographically random runner bearer token and its SHA-256 hash.
+func GenerateToken() (raw string, hash string, err error) {
+	buf := make([]byte, 32)
+	if _, err = rand.Read(buf); err != nil {
+		return "", "", fmt.Errorf("generate runner token: %w", err)
+	}
+	raw = "bmr_" + hex.EncodeToString(buf)
+	return raw, HashToken(raw), nil
+}

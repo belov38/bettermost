@@ -1,0 +1,330 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+)
+
+type recordedPostUpdate struct {
+	PostID  string
+	Message string
+	Props   model.StringInterface
+	Final   bool
+}
+
+type fakePostUpdater struct {
+	mu      sync.Mutex
+	updates []recordedPostUpdate
+}
+
+func (f *fakePostUpdater) UpdateResponsePost(_ request.CTX, postID string, message string, props model.StringInterface, final bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cpProps := model.StringInterface{}
+	for k, v := range props {
+		cpProps[k] = v
+	}
+	f.updates = append(f.updates, recordedPostUpdate{
+		PostID:  postID,
+		Message: message,
+		Props:   cpProps,
+		Final:   final,
+	})
+	return nil
+}
+
+func (f *fakePostUpdater) Updates() []recordedPostUpdate {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]recordedPostUpdate, len(f.updates))
+	copy(out, f.updates)
+	return out
+}
+
+func TestProjectorStreamingCheckpointsAndWSEvents(t *testing.T) {
+	pub := &fakeEventPublisher{}
+	posts := &fakePostUpdater{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	now := time.Unix(1700000000, 0)
+	proj := NewProjector(ProjectorConfig{
+		Publisher:          pub,
+		PostUpdater:        posts,
+		CheckpointInterval: 2 * time.Second,
+		Now:                func() time.Time { return now },
+	})
+
+	ownerID := model.NewId()
+	threadID := model.NewId()
+	runID := model.NewId()
+	postID := model.NewId()
+
+	meta := RunProjectionMeta{
+		RunID:          runID,
+		ThreadID:       threadID,
+		OwnerUserID:    ownerID,
+		ResponsePostID: postID,
+	}
+
+	// 1. run.started -> control: start, zero DB post updates.
+	proj.HandleRunStarted(meta)
+	assert.Empty(t, posts.Updates())
+
+	// 2. reasoning.delta & reasoning.done.
+	proj.HandleReasoningDelta(meta, "Thinking about ")
+	proj.HandleReasoningDelta(meta, "the answer.")
+	proj.HandleReasoningDone(meta, "Thinking about the answer.", "sig-1")
+
+	// 3. Multiple rapid text.delta chunks within checkpointInterval -> NO UpdatePost yet!
+	proj.HandleTextDelta(rctx, meta, "Hello ")
+	proj.HandleTextDelta(rctx, meta, "world")
+	assert.Empty(t, posts.Updates(), "must not UPDATE Posts on every text chunk")
+
+	// 4. Advance clock past checkpointInterval -> next text.delta triggers ONE checkpoint UpdatePost.
+	now = now.Add(3 * time.Second)
+	proj.HandleTextDelta(rctx, meta, "!")
+	require.Len(t, posts.Updates(), 1)
+	assert.Equal(t, postID, posts.Updates()[0].PostID)
+	assert.Equal(t, "Hello world!", posts.Updates()[0].Message)
+	assert.False(t, posts.Updates()[0].Final)
+
+	// 5. item.upsert (tool_call) -> emits custom_mattermost-ai_tool_call_status_updated with PostUpdateWebsocketMessage shape.
+	toolItem := &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        runID,
+		Ordinal:      1,
+		NativeItemId: "call_1",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "read_file",
+		Payload:      json.RawMessage(`{"name":"read_file","arguments":{"path":"README.md"},"result":"ok"}`),
+	}
+	proj.HandleItemUpsert(meta, toolItem)
+
+	// 6. request.opened & resolved.
+	req := &model.AgentRuntimeRequest{
+		Id:              model.NewId(),
+		RunId:           runID,
+		AgentThreadId:   threadID,
+		NativeRequestId: "req_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload:         json.RawMessage(`{"name":"bash","arguments":{"cmd":"go test"}}`),
+	}
+	proj.HandleRequestOpened(meta, req)
+
+	reqResolved := req.Clone()
+	reqResolved.Status = model.AgentRuntimeRequestStatusApproved
+	proj.HandleRequestResolved(meta, reqResolved)
+
+	// 7. run.completed -> final UpdatePost with accumulated text and props, plus end + conversation_updated WS events.
+	proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "", "")
+
+	updates := posts.Updates()
+	require.Len(t, updates, 2)
+	finalUpd := updates[1]
+	assert.True(t, finalUpd.Final)
+	assert.Equal(t, "Hello world!", finalUpd.Message)
+	assert.Equal(t, string(model.AgentRunStatusCompleted), finalUpd.Props["harness_status"])
+	assert.Equal(t, "Thinking about the answer.", finalUpd.Props["reasoning_summary"])
+	assert.NotEmpty(t, finalUpd.Props["tool_calls"])
+
+	// Inspect published WS events.
+	events := pub.Events()
+	var controls []string
+	var sawToolStatusWireShape bool
+	var sawReqOpened, sawReqResolved, sawConvUpdated bool
+
+	for _, ev := range events {
+		assert.Equal(t, ownerID, ev.UserID, "all agent WS events must be scoped to owner_user_id")
+		switch ev.Event.EventType() {
+		case model.WebsocketEventAgentsPostUpdate:
+			ctrl, _ := ev.Event.GetData()["control"].(string)
+			if ctrl != "" {
+				controls = append(controls, ctrl)
+			}
+		case model.WebsocketEventAgentsToolCallStatusUpdated:
+			data := ev.Event.GetData()
+			if data["post_id"] == postID && data["control"] == "tool_call" {
+				if tcStr, ok := data["tool_call"].(string); ok && stringsContains(tcStr, "read_file") {
+					sawToolStatusWireShape = true
+				}
+			}
+		case model.WebsocketEventAgentRuntimeRequestOpened:
+			sawReqOpened = true
+		case model.WebsocketEventAgentRuntimeRequestResolved:
+			sawReqResolved = true
+		case model.WebsocketEventAgentsConversationUpdated:
+			assert.Equal(t, threadID, ev.Event.GetData()["conversation_id"])
+			sawConvUpdated = true
+		}
+	}
+
+	assert.Contains(t, controls, "start")
+	assert.Contains(t, controls, "reasoning_summary")
+	assert.Contains(t, controls, "reasoning_summary_done")
+	assert.Contains(t, controls, "tool_call")
+	assert.Contains(t, controls, "continue")
+	assert.Contains(t, controls, "end")
+	assert.True(t, sawToolStatusWireShape, "custom_mattermost-ai_tool_call_status_updated must use PostUpdateWebsocketMessage wire shape")
+	assert.True(t, sawReqOpened)
+	assert.True(t, sawReqResolved)
+	assert.True(t, sawConvUpdated)
+}
+
+func stringsContains(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexOf(s, sub) >= 0)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i <= len(s)-len(sub); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestBuildConversationResponse(t *testing.T) {
+	ownerID := model.NewId()
+	botID := model.NewId()
+	channelID := model.NewId()
+	rootPostID := model.NewId()
+	triggerPostID := model.NewId()
+	respPostID := model.NewId()
+	threadID := model.NewId()
+	runID := model.NewId()
+
+	thread := &model.AgentThread{
+		Id:          threadID,
+		OwnerUserId: ownerID,
+		ChannelId:   channelID,
+		RootPostId:  rootPostID,
+		BotUserId:   botID,
+		Title:       "Investigate build failure",
+		DriverKind:  model.AgentDriverCodex,
+	}
+
+	runs := []*model.AgentRun{
+		{
+			Id:             runID,
+			AgentThreadId:  threadID,
+			TriggerPostId:  triggerPostID,
+			ResponsePostId: respPostID,
+			DriverKind:     model.AgentDriverCodex,
+			Status:         model.AgentRunStatusWaitingApproval,
+			Usage:          model.AgentTokenUsage{InputTokens: 120, OutputTokens: 45},
+			CreateAt:       1000,
+		},
+	}
+
+	itemsByRun := map[string][]*model.AgentTurnItem{
+		runID: {
+			{
+				Id:           model.NewId(),
+				RunId:        runID,
+				Ordinal:      1,
+				NativeItemId: "reason_1",
+				Kind:         model.AgentTurnItemKindReasoning,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Payload:      json.RawMessage(`{"text":"Checking test logs","signature":"sig-abc"}`),
+			},
+			{
+				Id:           model.NewId(),
+				RunId:        runID,
+				Ordinal:      2,
+				NativeItemId: "tool_1",
+				Kind:         model.AgentTurnItemKindToolCall,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Title:        "read_file",
+				Payload:      json.RawMessage(`{"name":"read_file","arguments":{"path":"Makefile"},"result":"all: test"}`),
+			},
+			{
+				Id:           model.NewId(),
+				RunId:        runID,
+				Ordinal:      3,
+				NativeItemId: "ann_1",
+				Kind:         model.AgentTurnItemKindAnnotation,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Payload:      json.RawMessage(`{"type":"url_citation","url":"https://example.com/docs","title":"Docs","start_index":0,"end_index":4}`),
+			},
+			{
+				Id:           model.NewId(),
+				RunId:        runID,
+				Ordinal:      4,
+				NativeItemId: "text_1",
+				Kind:         model.AgentTurnItemKindText,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Payload:      json.RawMessage(`{"text":"Here is what I found."}`),
+			},
+		},
+	}
+
+	requestsByRun := map[string][]*model.AgentRuntimeRequest{
+		runID: {
+			{
+				Id:              model.NewId(),
+				RunId:           runID,
+				AgentThreadId:   threadID,
+				NativeRequestId: "req_bash",
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Status:          model.AgentRuntimeRequestStatusPending,
+				Payload:         json.RawMessage(`{"name":"bash","arguments":{"cmd":"rm -rf tmp"}}`),
+			},
+		},
+	}
+
+	postMessages := map[string]string{
+		triggerPostID: "Why did CI fail?",
+		respPostID:    "Here is what I found.",
+	}
+
+	resp := BuildConversationResponse(thread, runs, itemsByRun, requestsByRun, postMessages)
+	require.NotNil(t, resp)
+	assert.Equal(t, threadID, resp.ID)
+	assert.Equal(t, ownerID, resp.UserID)
+	assert.Equal(t, botID, resp.BotID)
+	assert.Equal(t, channelID, resp.ChannelID)
+	assert.Equal(t, rootPostID, resp.RootPostID)
+	assert.Equal(t, "Investigate build failure", resp.Title)
+
+	// Turns: user + assistant + tool_result
+	require.Len(t, resp.Turns, 3)
+	assert.Equal(t, "user", resp.Turns[0].Role)
+	assert.Equal(t, triggerPostID, resp.Turns[0].PostID)
+
+	assistantTurn := resp.Turns[1]
+	assert.Equal(t, "assistant", assistantTurn.Role)
+	assert.Equal(t, respPostID, assistantTurn.PostID)
+	assert.Equal(t, "call", assistantTurn.ApprovalState, "pending approval request must set approval_state=call")
+	assert.Equal(t, int64(120), assistantTurn.TokensIn)
+	assert.Equal(t, int64(45), assistantTurn.TokensOut)
+
+	// Rounds projection
+	require.Len(t, resp.Rounds, 1)
+	round := resp.Rounds[0]
+	assert.Equal(t, "Here is what I found.", round.Text)
+	assert.Equal(t, "Checking test logs", round.Reasoning.Summary)
+	assert.Equal(t, "sig-abc", round.Reasoning.Signature)
+	require.Len(t, round.Annotations, 1)
+	assert.Equal(t, "https://example.com/docs", round.Annotations[0].URL)
+	require.Len(t, round.ToolCalls, 2)
+	assert.Equal(t, "read_file", round.ToolCalls[0].Name)
+	assert.Equal(t, ToolCallStatusSuccess, round.ToolCalls[0].Status)
+	assert.Equal(t, "all: test", round.ToolCalls[0].Result)
+	assert.Equal(t, "bash", round.ToolCalls[1].Name)
+	assert.Equal(t, ToolCallStatusPending, round.ToolCalls[1].Status)
+}
