@@ -85,15 +85,12 @@ func (api *API) registerAgentsCompatRoutes(r *mux.Router) {
 
 func (api *API) connectHarnessRunnerWS(w http.ResponseWriter, r *http.Request) {
 	if !model.SafeDereference(api.srv.Config().HarnessSettings.Enable) {
-		appErr := model.NewAppError("connectHarnessRunnerWS", "api.agent_harness.disabled.app_error", nil, "", http.StatusNotFound)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(appErr.StatusCode)
-		_, _ = w.Write([]byte(appErr.ToJSON()))
+		agents.WriteLocalizedAppError(w, r, "connectHarnessRunnerWS", "api.agent_harness.disabled.app_error", http.StatusNotFound)
 		return
 	}
 	orch := api.srv.Channels().AgentHarness()
 	if orch == nil {
-		http.Error(w, "agent harness not initialized", http.StatusServiceUnavailable)
+		agents.WriteLocalizedAppError(w, r, "connectHarnessRunnerWS", "api.agent_harness.internal.app_error", http.StatusServiceUnavailable)
 		return
 	}
 	orch.Gateway().ServeRunnerWS(w, r)

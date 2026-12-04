@@ -182,15 +182,18 @@ func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) (
 	return out, nil
 }
 
-func (m *memHarnessStore) ListEnvironmentsByNode(_ request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
+func (m *memHarnessStore) ListEnvironmentsByNode(_ request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if nodeID == "" {
+		return []*model.AgentEnvironment{}, nil
+	}
 	var out []*model.AgentEnvironment
 	for _, env := range m.envs {
 		if env.DeleteAt != 0 {
 			continue
 		}
-		if env.ConnectedNodeId == nodeID || (env.ConnectedNodeId == "" && env.LastHeartbeatAt <= staleBeforeMillis) {
+		if env.ConnectedNodeId == nodeID {
 			out = append(out, env.Clone())
 		}
 	}
@@ -340,6 +343,8 @@ func (m *memHarnessStore) UpdateThread(_ request.CTX, thread *model.AgentThread)
 		return nil, store.NewErrNotFound("AgentThread", thread.Id)
 	}
 	cp := thread.Clone()
+	// Mirror sqlstore.UpdateThread: never overwrite archived_at (managed exclusively by SetThreadArchived).
+	cp.ArchivedAt = existing.ArchivedAt
 	cp.PreUpdate()
 	if err := cp.IsValid(); err != nil {
 		return nil, err

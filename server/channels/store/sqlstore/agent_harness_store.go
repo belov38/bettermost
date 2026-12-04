@@ -617,15 +617,14 @@ func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis 
 	return envs, nil
 }
 
-func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
+func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {
+	if nodeID == "" {
+		return []*model.AgentEnvironment{}, nil
+	}
 	query := s.envSelectBuilder().
-		Where(sq.Eq{"deleteat": 0}).
-		Where(sq.Or{
-			sq.Eq{"connectednodeid": nodeID},
-			sq.And{
-				sq.Eq{"connectednodeid": ""},
-				sq.LtOrEq{"lastheartbeatat": staleBeforeMillis},
-			},
+		Where(sq.Eq{
+			"deleteat":        0,
+			"connectednodeid": nodeID,
 		}).
 		OrderBy("id ASC")
 
@@ -1014,7 +1013,9 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 		return nil, errors.Wrap(err, "failed to marshal thread token usage")
 	}
 
-	query := s.getQueryBuilder().
+	// Do not overwrite archivedat here; archiving is exclusively managed by SetThreadArchived
+	// so concurrent finalization updates cannot clobber an archive transition.
+	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentThreadsTable).
 		SetMap(map[string]any{
 			"title":              thread.Title,
@@ -1027,24 +1028,26 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 			"interactionmode":    string(thread.InteractionMode),
 			"cwd":                thread.Cwd,
 			"tokenusage":         string(usageJSON),
-			"archivedat":         thread.ArchivedAt,
 			"updateat":           thread.UpdateAt,
 		}).
-		Where(sq.Eq{"id": thread.Id, "deleteat": 0})
-
-	res, err := s.GetMaster().ExecBuilder(query)
+		Where(sq.Eq{"id": thread.Id, "deleteat": 0}).
+		Suffix(`RETURNING id, owneruserid, environmentid, channelid, rootpostid, botuserid,
+			title, titlesource, driverkind, providerinstanceid, nativethreadid, model,
+			runtimemode, interactionmode, cwd, tokenusage, archivedat, createat, updateat, deleteat`).
+		ToSql()
 	if err != nil {
+		return nil, errors.Wrap(err, "failed to build UpdateThread sql")
+	}
+
+	var row agentThreadRow
+	if err := s.GetMaster().Get(&row, sqlStr, args...); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentThread", thread.Id)
+		}
 		return nil, errors.Wrapf(err, "failed to update AgentThread id=%s", thread.Id)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to read RowsAffected on AgentThread update")
-	}
-	if n == 0 {
-		return nil, store.NewErrNotFound("AgentThread", thread.Id)
-	}
 
-	return thread, nil
+	return row.toModel()
 }
 
 func (s *SqlAgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error {

@@ -4,7 +4,9 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,15 +25,16 @@ import (
 )
 
 type fakeAppHost struct {
-	mu       sync.Mutex
-	cfg      *model.Config
-	logger   mlog.LoggerIFace
-	pub      *fakeEventPublisher
-	bot      *model.Bot
-	channels map[string]*model.Channel
-	posts    map[string]*model.Post
-	users    map[string]*model.User
-	files    map[string]*model.FileInfo
+	mu            sync.Mutex
+	cfg           *model.Config
+	logger        mlog.LoggerIFace
+	pub           *fakeEventPublisher
+	bot           *model.Bot
+	channels      map[string]*model.Channel
+	posts         map[string]*model.Post
+	users         map[string]*model.User
+	files         map[string]*model.FileInfo
+	updatePostErr error
 }
 
 func newFakeAppHost() *fakeAppHost {
@@ -131,11 +134,16 @@ func (h *fakeAppHost) GetPost(_ request.CTX, postID string) (*model.Post, error)
 func (h *fakeAppHost) UpdateResponsePost(_ request.CTX, postID string, message string, props model.StringInterface, _ bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.updatePostErr != nil {
+		return h.updatePostErr
+	}
 	p, ok := h.posts[postID]
 	if !ok {
 		return store.NewErrNotFound("Post", postID)
 	}
-	p.Message = message
+	if message != "" || p.Message == "" {
+		p.Message = message
+	}
 	for k, v := range props {
 		p.AddProp(k, v)
 	}
@@ -811,5 +819,405 @@ func TestOrchestratorReviewRegressions(t *testing.T) {
 		respPost, err := host.GetPost(rctx, run2.ResponsePostId)
 		require.NoError(t, err)
 		assert.NotContains(t, respPost.Message, "/workspace")
+	})
+}
+
+type faultyHarnessStore struct {
+	*memHarnessStore
+	fmu                sync.Mutex
+	updateRunStatusErr error
+	upsertTurnItemErr  error
+	resolveRequestErr  error
+}
+
+func (f *faultyHarnessStore) UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
+	f.fmu.Lock()
+	err := f.updateRunStatusErr
+	f.fmu.Unlock()
+	if err != nil {
+		return err
+	}
+	return f.memHarnessStore.UpdateRunStatus(rctx, id, status, nativeTurnID, errorCode, errorMessage, usage, completedAt)
+}
+
+func (f *faultyHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
+	f.fmu.Lock()
+	err := f.upsertTurnItemErr
+	f.fmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.memHarnessStore.UpsertTurnItem(rctx, item)
+}
+
+func (f *faultyHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error {
+	f.fmu.Lock()
+	err := f.resolveRequestErr
+	f.fmu.Unlock()
+	if err != nil {
+		return err
+	}
+	return f.memHarnessStore.ResolveRuntimeRequest(rctx, id, status, response, resolvedAt)
+}
+
+func TestOrchestratorReviewRound2Regressions(t *testing.T) {
+	t.Run("finalization orders UpdateRunStatus first and retains stream text on post retry", func(t *testing.T) {
+		st := &faultyHarnessStore{memHarnessStore: newMemHarnessStore()}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Explain finalization",
+		})
+		require.NoError(t, err)
+		_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 1))
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventTextDelta, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{"delta":"Final accumulated answer"}`),
+		}, 2))
+
+		// 1. If UpdateRunStatus fails -> error returned, post NOT finalized, NO WS end emitted!
+		host.pub.Reset()
+		st.fmu.Lock()
+		st.updateRunStatusErr = errors.New("transient db error")
+		st.fmu.Unlock()
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 3)
+		require.Error(t, err)
+		assert.False(t, orch.HasPendingFinalPost(run.Id))
+		for _, ev := range host.pub.Events() {
+			assert.NotEqual(t, "end", ev.Event.GetData()["control"], "WS end must NOT fire when UpdateRunStatus fails")
+		}
+
+		// 2. UpdateRunStatus now succeeds, but UpdateResponsePost fails -> error returned, pendingFinalPost stays set,
+		// stream-state stays intact, NO WS end emitted!
+		st.fmu.Lock()
+		st.updateRunStatusErr = nil
+		st.fmu.Unlock()
+		host.mu.Lock()
+		host.updatePostErr = errors.New("transient post update failure")
+		host.mu.Unlock()
+
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 3)
+		require.Error(t, err)
+		assert.True(t, orch.HasPendingFinalPost(run.Id))
+		for _, ev := range host.pub.Events() {
+			assert.NotEqual(t, "end", ev.Event.GetData()["control"], "WS end must NOT fire when UpdateResponsePost fails")
+		}
+
+		// 3. Replay run.completed (WITHOUT final_text in payload!) after DB recovers ->
+		// must preserve full accumulated text (NOT empty!), clear pendingFinalPost, and emit WS end!
+		host.mu.Lock()
+		host.updatePostErr = nil
+		host.mu.Unlock()
+
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunCompleted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 3)
+		require.NoError(t, err)
+		assert.False(t, orch.HasPendingFinalPost(run.Id))
+
+		respPost, err := host.GetPost(rctx, run.ResponsePostId)
+		require.NoError(t, err)
+		assert.Equal(t, "Final accumulated answer", respPost.Message)
+
+		foundEnd := false
+		for _, ev := range host.pub.Events() {
+			if ev.Event.EventType() == model.WebsocketEventAgentsPostUpdate && ev.Event.GetData()["control"] == "end" {
+				foundEnd = true
+			}
+		}
+		assert.True(t, foundEnd)
+	})
+
+	t.Run("concurrent interrupt winning UpdateRunStatus blocks late run.completed from overwriting post or emitting end", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Cancel race",
+		})
+		require.NoError(t, err)
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 1))
+
+		// Interrupt wins UpdateRunStatus while runner is offline.
+		require.NoError(t, orch.InterruptByResponsePost(rctx, run.ResponsePostId))
+		host.pub.Reset()
+
+		// Late run.completed must see ErrConflict without pendingFinalPost and MUST NOT touch post or emit end.
+		require.NoError(t, orch.finalizeRun(rctx, env.Id, th, run, RunProjectionMeta{
+			RunID: run.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: run.ResponsePostId,
+		}, model.AgentRunStatusCompleted, "", "", nil, "SHOULD NOT OVERWRITE"))
+
+		respPost, err := host.GetPost(rctx, run.ResponsePostId)
+		require.NoError(t, err)
+		assert.NotEqual(t, "SHOULD NOT OVERWRITE", respPost.Message)
+		assert.Equal(t, string(model.AgentRunStatusInterrupted), respPost.GetProp("harness_status"))
+		for _, ev := range host.pub.Events() {
+			assert.NotEqual(t, "end", ev.Event.GetData()["control"])
+		}
+	})
+
+	t.Run("reasoning.done and request.expired propagate DB errors to withhold ACK", func(t *testing.T) {
+		st := &faultyHarnessStore{memHarnessStore: newMemHarnessStore()}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "DB errors",
+		})
+		require.NoError(t, err)
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 1))
+
+		// reasoning.done DB error propagates
+		st.fmu.Lock()
+		st.upsertTurnItemErr = errors.New("upsert failed")
+		st.fmu.Unlock()
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventReasoningDone, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"summary":"thinking","signature":"sig1"}`),
+		}, 2)
+		require.Error(t, err)
+		st.fmu.Lock()
+		st.upsertTurnItemErr = nil
+		st.fmu.Unlock()
+
+		// request.expired DB error propagates
+		req, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId: run.Id, AgentThreadId: th.Id, NativeRequestId: "exp_req_1", Kind: model.AgentRuntimeRequestKindApproval,
+		})
+		require.NoError(t, err)
+
+		st.fmu.Lock()
+		st.resolveRequestErr = errors.New("resolve failed")
+		st.fmu.Unlock()
+		err = orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRequestExpired, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"exp_req_1"}`),
+		}, 3)
+		require.Error(t, err)
+
+		// Once DB recovers, request.expired succeeds and replay is idempotent.
+		st.fmu.Lock()
+		st.resolveRequestErr = nil
+		st.fmu.Unlock()
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRequestExpired, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"exp_req_1"}`),
+		}, 3))
+		gotReq, err := st.GetRuntimeRequest(rctx, req.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReq.Status)
+	})
+
+	t.Run("finalization does not clobber archived_at and archive propagates cancel DB errors", func(t *testing.T) {
+		st := &faultyHarnessStore{memHarnessStore: newMemHarnessStore()}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Archive race",
+		})
+		require.NoError(t, err)
+		staleThreadSnapshot := th.Clone()
+
+		// Archive thread first via SetThreadArchived.
+		require.NoError(t, st.SetThreadArchived(rctx, th.Id, model.GetMillis()))
+
+		// Finalize run using staleThreadSnapshot (which has ArchivedAt == 0).
+		require.NoError(t, orch.finalizeRun(rctx, env.Id, staleThreadSnapshot, run, RunProjectionMeta{
+			RunID: run.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: run.ResponsePostId,
+		}, model.AgentRunStatusCompleted, "", "", &model.AgentTokenUsage{TotalTokens: 42}, "done"))
+
+		reloaded, err := st.GetThread(rctx, th.Id)
+		require.NoError(t, err)
+		assert.NotZero(t, reloaded.ArchivedAt, "finalizeRun must never reset archived_at back to 0")
+		assert.Equal(t, int64(42), reloaded.TokenUsage.TotalTokens)
+
+		// ArchiveThread propagates DB errors from UpdateRunStatus on queued runs.
+		th2, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Archive DB error",
+		})
+		require.NoError(t, err)
+		st.fmu.Lock()
+		st.updateRunStatusErr = errors.New("status db error")
+		st.fmu.Unlock()
+		_, err = orch.ArchiveThread(rctx, th2.Id)
+		require.Error(t, err)
+	})
+
+	t.Run("startup recovery ignores unattached environments and only interrupts own node", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store:       st,
+			Host:        host,
+			Provisioner: NewBYOProvisioner(),
+			NodeID:      "node-A",
+		})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+
+		// Unattached env (ConnectedNodeId == "") with a queued run waiting for first connect.
+		envUnattached, _, err := orch.EnsureUserEnvironment(rctx, model.NewId())
+		require.NoError(t, err)
+		_, runUnattached, err := orch.CreateThread(rctx, envUnattached.OwnerUserId, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Wait for first connect",
+		})
+		require.NoError(t, err)
+
+		// Env previously attached to node-A (crash recovery target).
+		envOwned, _, err := orch.EnsureUserEnvironment(rctx, model.NewId())
+		require.NoError(t, err)
+		require.NoError(t, st.UpdateEnvironmentStatus(rctx, envOwned.Id, model.AgentEnvStatusReady, "node-A", model.GetMillis()))
+		_, runOwned, err := orch.CreateThread(rctx, envOwned.OwnerUserId, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Was running before crash",
+		})
+		require.NoError(t, err)
+
+		require.NoError(t, orch.Start(rctx))
+
+		gotUnattached, err := st.GetRun(rctx, runUnattached.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, gotUnattached.Status, "startup recovery must NOT interrupt unattached environments")
+
+		gotOwned, err := st.GetRun(rctx, runOwned.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusInterrupted, gotOwned.Status)
+		assert.Equal(t, "server_restarted", gotOwned.ErrorCode)
+	})
+
+	t.Run("reconnect re-dispatches queued run missing from runner.hello.active_runs", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store:                 st,
+			Host:                  host,
+			Provisioner:           NewBYOProvisioner(),
+			DisconnectGracePeriod: 5 * time.Second,
+		})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		conn1, _, cmds1 := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		_, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			InitialPrompt: "Do not get stuck",
+		})
+		require.NoError(t, err)
+		firstCmd := waitForCmd(t, cmds1, MsgServerStartTurn)
+		var p1 ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(firstCmd.Payload, &p1))
+		assert.Equal(t, run.Id, p1.RunID)
+
+		// Simulate lost server.start_turn: runner disconnects before sending run.started,
+		// then reconnects with active_runs: [] -> server must clear dispatchedRuns and re-dispatch!
+		require.NoError(t, conn1.Close())
+		require.Eventually(t, func() bool { return !orch.Gateway().IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+		_, _, cmds2 := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+		reDispatched := waitForCmd(t, cmds2, MsgServerStartTurn)
+		var p2 ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(reDispatched.Payload, &p2))
+		assert.Equal(t, run.Id, p2.RunID)
+		assert.Equal(t, "Do not get stuck", p2.Prompt)
+	})
+
+	t.Run("DM root post retry recovers when thread exists with 0 runs and is idempotent afterward", func(t *testing.T) {
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		bot, err := orch.EnsureSystemAgentBot(rctx)
+		require.NoError(t, err)
+		dm, err := host.GetOrCreateDirectChannel(rctx, ownerID, bot.UserId)
+		require.NoError(t, err)
+
+		rootPost, err := host.CreatePost(rctx, &model.Post{
+			UserId:    ownerID,
+			ChannelId: dm.Id,
+			Message:   "Recover my first turn",
+		})
+		require.NoError(t, err)
+
+		// Simulate partial failure: thread was saved, but 0 runs exist.
+		th, err := st.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId:   ownerID,
+			EnvironmentId: env.Id,
+			ChannelId:     dm.Id,
+			RootPostId:    rootPost.Id,
+			BotUserId:     bot.UserId,
+			Title:         "Recover my first turn",
+			TitleSource:   model.AgentTitleSourceFallback,
+			DriverKind:    model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+
+		// Retry HandleUserPost -> must recover and create the first run!
+		orch.HandleUserPost(rctx, rootPost)
+		runs, err := st.ListRunsByThread(rctx, th.Id, 0)
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
+		assert.Equal(t, rootPost.Id, runs[0].TriggerPostId)
+
+		// Second retry -> idempotent, must NOT create a duplicate run!
+		orch.HandleUserPost(rctx, rootPost)
+		runs, err = st.ListRunsByThread(rctx, th.Id, 0)
+		require.NoError(t, err)
+		require.Len(t, runs, 1)
 	})
 }

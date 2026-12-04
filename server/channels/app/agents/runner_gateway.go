@@ -16,6 +16,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/i18n"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
@@ -51,7 +52,13 @@ type RunnerGatewayConfig struct {
 	TerminalSeqTTL        time.Duration
 	TerminalSeqMaxEntries int
 
-	OnRunnerReady       func(ctx context.Context, envID string)
+	// IsEnabled is checked under g.mu during registerConn so handshakes racing with runtime disable cannot attach.
+	IsEnabled func() bool
+	// HasPendingFinalization returns true if a terminal run still needs post finalization on replay.
+	HasPendingFinalization func(runID string) bool
+
+	OnRunnerReady       func(ctx context.Context, envID string, activeRunIDs map[string]struct{})
+	OnRunnerDisconnect  func(ctx context.Context, envID string)
 	OnHeartbeat         func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
 	OnEvent             func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
 	OnDisconnectExpired func(ctx context.Context, envID string)
@@ -192,12 +199,17 @@ func (t *seqTracker) evictLocked(now time.Time) {
 	}
 }
 
+type outboundMsg struct {
+	data []byte
+	done chan error // nil for fire-and-forget; buffered(1) for SendCommandSync
+}
+
 type runnerConn struct {
 	gen         uint64
 	envID       string
 	ownerUserID string
 	ws          *websocket.Conn
-	sendCh      chan []byte
+	sendCh      chan outboundMsg
 	doneCh      chan struct{}
 	closeOnce   sync.Once
 }
@@ -209,14 +221,14 @@ func (c *runnerConn) close() {
 	})
 }
 
-func (c *runnerConn) enqueue(data []byte) error {
+func (c *runnerConn) enqueue(msg outboundMsg) error {
 	select {
 	case <-c.doneCh:
 		return ErrRunnerNotConnected
 	default:
 	}
 	select {
-	case c.sendCh <- data:
+	case c.sendCh <- msg:
 		return nil
 	case <-c.doneCh:
 		return ErrRunnerNotConnected
@@ -228,6 +240,12 @@ func (c *runnerConn) enqueue(data []byte) error {
 type graceEntry struct {
 	gen   uint64
 	timer *time.Timer
+}
+
+// runLockEntry is a reference-counted per-(envID, runID) mutex evicted when refs reaches 0.
+type runLockEntry struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // RunnerGateway accepts authenticated runner WSS connections, enforces per-environment isolation,
@@ -242,7 +260,8 @@ type RunnerGateway struct {
 	conns          map[string]*runnerConn
 	graceTimers    map[string]graceEntry
 	suspendingEnvs map[string]struct{}
-	runLocks       map[envRunKey]*sync.Mutex
+	envLocks       map[string]*sync.Mutex
+	runLocks       map[envRunKey]*runLockEntry
 	closed         bool
 }
 
@@ -264,20 +283,61 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 		conns:          make(map[string]*runnerConn),
 		graceTimers:    make(map[string]graceEntry),
 		suspendingEnvs: make(map[string]struct{}),
-		runLocks:       make(map[envRunKey]*sync.Mutex),
+		envLocks:       make(map[string]*sync.Mutex),
+		runLocks:       make(map[envRunKey]*runLockEntry),
 	}
 }
 
-func (g *RunnerGateway) runMutex(envID, runID string) *sync.Mutex {
+func (g *RunnerGateway) envMutex(envID string) *sync.Mutex {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	key := envRunKey{envID: envID, runID: runID}
-	mu := g.runLocks[key]
+	mu := g.envLocks[envID]
 	if mu == nil {
 		mu = &sync.Mutex{}
-		g.runLocks[key] = mu
+		g.envLocks[envID] = mu
 	}
 	return mu
+}
+
+// acquireRunLock acquires a reference-counted mutex for an already-authorized (envID, runID)
+// and deletes the map entry automatically when the last waiter unlocks.
+func (g *RunnerGateway) acquireRunLock(envID, runID string) func() {
+	key := envRunKey{envID: envID, runID: runID}
+	g.mu.Lock()
+	entry := g.runLocks[key]
+	if entry == nil {
+		entry = &runLockEntry{}
+		g.runLocks[key] = entry
+	}
+	entry.refs++
+	g.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		g.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && g.runLocks[key] == entry {
+			delete(g.runLocks, key)
+		}
+		g.mu.Unlock()
+	}
+}
+
+// WithDisconnectedEnv runs fn under the per-environment lifecycle lock ONLY if envID is not currently connected.
+// Prevents startup crash recovery from racing with a runner connecting concurrently.
+func (g *RunnerGateway) WithDisconnectedEnv(envID string, fn func() error) error {
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	_, connected := g.conns[envID]
+	g.mu.Unlock()
+	if connected {
+		return nil
+	}
+	return fn()
 }
 
 // MarkRunTerminal moves a server-terminated run's cursor into the terminal replay window.
@@ -293,8 +353,15 @@ func (g *RunnerGateway) logger() mlog.LoggerIFace {
 	return l
 }
 
-func writeGatewayAppError(w http.ResponseWriter, where, id string, statusCode int) {
+// WriteLocalizedAppError writes a standard localized JSON model.AppError using the request locale.
+func WriteLocalizedAppError(w http.ResponseWriter, r *http.Request, where, id string, statusCode int) {
 	appErr := model.NewAppError(where, id, nil, "", statusCode)
+	if r != nil {
+		T, _ := i18n.GetTranslationsAndLocaleFromRequest(r)
+		if T != nil {
+			appErr.Translate(T)
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	_, _ = w.Write([]byte(appErr.ToJSON()))
@@ -303,15 +370,20 @@ func writeGatewayAppError(w http.ResponseWriter, where, id string, statusCode in
 // ServeRunnerWS authenticates both Authorization: Bearer <token> and X-Bettermost-Environment-Id
 // before upgrading the connection to WebSocket.
 func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
+	if g.cfg.IsEnabled != nil && !g.cfg.IsEnabled() {
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.disabled.app_error", http.StatusNotFound)
+		return
+	}
+
 	rawToken := extractBearerToken(r.Header.Get("Authorization"))
 	if rawToken == "" {
-		writeGatewayAppError(w, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_token.app_error", http.StatusUnauthorized)
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_token.app_error", http.StatusUnauthorized)
 		return
 	}
 
 	headerEnvID := strings.TrimSpace(r.Header.Get("X-Bettermost-Environment-Id"))
 	if headerEnvID == "" {
-		writeGatewayAppError(w, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_env_id.app_error", http.StatusUnauthorized)
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_env_id.app_error", http.StatusUnauthorized)
 		return
 	}
 
@@ -320,16 +392,16 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var nf *store.ErrNotFound
 		if errors.As(err, &nf) {
-			writeGatewayAppError(w, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.invalid_token.app_error", http.StatusUnauthorized)
+			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.invalid_token.app_error", http.StatusUnauthorized)
 			return
 		}
 		g.logger().Error("Failed to authenticate runner token", mlog.Err(err))
-		writeGatewayAppError(w, "RunnerGateway.ServeRunnerWS", "api.agent_harness.internal.app_error", http.StatusInternalServerError)
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.internal.app_error", http.StatusInternalServerError)
 		return
 	}
 
 	if headerEnvID != env.Id {
-		writeGatewayAppError(w, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.env_mismatch.app_error", http.StatusForbidden)
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.env_mismatch.app_error", http.StatusForbidden)
 		return
 	}
 
@@ -343,7 +415,7 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 		envID:       env.Id,
 		ownerUserID: env.OwnerUserId,
 		ws:          ws,
-		sendCh:      make(chan []byte, runnerSendQueueSize),
+		sendCh:      make(chan outboundMsg, runnerSendQueueSize),
 		doneCh:      make(chan struct{}),
 	}
 
@@ -357,8 +429,13 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *RunnerGateway) registerConn(conn *runnerConn) bool {
+	// Serialize against onGraceExpired / startup recovery for the same environment.
+	emu := g.envMutex(conn.envID)
+	emu.Lock()
+	defer emu.Unlock()
+
 	g.mu.Lock()
-	if g.closed {
+	if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
 		g.mu.Unlock()
 		return false
 	}
@@ -397,7 +474,7 @@ func (g *RunnerGateway) IsConnected(envID string) bool {
 	return ok
 }
 
-// SendCommand encodes and sends a Server -> Runner protocol message to the connected runner.
+// SendCommand encodes and enqueues a Server -> Runner protocol message asynchronously.
 func (g *RunnerGateway) SendCommand(envID string, msgType MessageType, payload any) error {
 	envMsg, err := NewEnvelope(msgType, payload)
 	if err != nil {
@@ -415,11 +492,60 @@ func (g *RunnerGateway) SendCommand(envID string, msgType MessageType, payload a
 	if conn == nil {
 		return ErrRunnerNotConnected
 	}
-	return conn.enqueue(data)
+	return conn.enqueue(outboundMsg{data: data})
+}
+
+// SendCommandSync encodes a Server -> Runner protocol message and waits for the underlying
+// WebSocket WriteMessage result so callers (e.g. approvals and start_turn) know if delivery failed.
+func (g *RunnerGateway) SendCommandSync(ctx context.Context, envID string, msgType MessageType, payload any) error {
+	envMsg, err := NewEnvelope(msgType, payload)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(envMsg)
+	if err != nil {
+		return fmt.Errorf("marshal envelope: %w", err)
+	}
+
+	g.mu.Lock()
+	conn := g.conns[envID]
+	g.mu.Unlock()
+
+	if conn == nil {
+		return ErrRunnerNotConnected
+	}
+
+	done := make(chan error, 1)
+	if err := conn.enqueue(outboundMsg{data: data, done: done}); err != nil {
+		return err
+	}
+
+	timer := time.NewTimer(runnerWriteWait)
+	defer timer.Stop()
+
+	select {
+	case writeErr := <-done:
+		if writeErr != nil {
+			return fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
+		}
+		return nil
+	case <-conn.doneCh:
+		select {
+		case writeErr := <-done:
+			if writeErr == nil {
+				return nil
+			}
+		default:
+		}
+		return ErrRunnerNotConnected
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return ErrRunnerNotConnected
+	}
 }
 
 // CloseEnvironment closes any active runner connection for envID.
-// When intentionalSuspend is true, the disconnect grace timer and degraded transition are skipped.
 func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) {
 	g.mu.Lock()
 	if intentionalSuspend {
@@ -439,7 +565,6 @@ func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) 
 }
 
 // DisconnectAll closes all currently connected runners without permanently shutting down the gateway.
-// Used when HarnessSettings.Enable is toggled off at runtime.
 func (g *RunnerGateway) DisconnectAll() {
 	g.mu.Lock()
 	for id, entry := range g.graceTimers {
@@ -484,13 +609,28 @@ func (g *RunnerGateway) writePump(conn *runnerConn) {
 	defer func() {
 		ticker.Stop()
 		conn.close()
+		// Fail any remaining synchronous waiters still sitting in sendCh.
+		for {
+			select {
+			case msg := <-conn.sendCh:
+				if msg.done != nil {
+					msg.done <- ErrRunnerNotConnected
+				}
+			default:
+				return
+			}
+		}
 	}()
 
 	for {
 		select {
 		case msg := <-conn.sendCh:
 			_ = conn.ws.SetWriteDeadline(time.Now().Add(runnerWriteWait))
-			if err := conn.ws.WriteMessage(websocket.TextMessage, msg); err != nil {
+			err := conn.ws.WriteMessage(websocket.TextMessage, msg.data)
+			if msg.done != nil {
+				msg.done <- err
+			}
+			if err != nil {
 				return
 			}
 		case <-ticker.C:
@@ -545,7 +685,7 @@ func (g *RunnerGateway) sendAck(conn *runnerConn, ack ServerAckPayload) {
 	if err != nil {
 		return
 	}
-	_ = conn.enqueue(data)
+	_ = conn.enqueue(outboundMsg{data: data})
 }
 
 func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool) {
@@ -603,6 +743,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
 	nowTime := time.Now()
 	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
+	activeRunSet := make(map[string]struct{}, len(hello.ActiveRuns))
 	for _, ar := range hello.ActiveRuns {
 		if ar.RunID == "" {
 			continue
@@ -615,11 +756,12 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			)
 			continue
 		}
+		activeRunSet[ar.RunID] = struct{}{}
 		if lastAcked, ok, _ := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
 			continue
 		}
-		if run.Status.IsTerminal() {
+		if run.Status.IsTerminal() && (g.cfg.HasPendingFinalization == nil || !g.cfg.HasPendingFinalization(ar.RunID)) {
 			g.seqs.record(conn.envID, ar.RunID, ar.LastSeq, true, nowTime)
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
 			continue
@@ -643,7 +785,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	onReady := g.cfg.OnRunnerReady
 	g.mu.Unlock()
 	if onReady != nil && g.isCurrentConn(conn) {
-		onReady(context.Background(), conn.envID)
+		onReady(context.Background(), conn.envID, activeRunSet)
 	}
 }
 
@@ -698,18 +840,28 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			return
 		}
 
-		// Serialize per-(envID, runID) event processing and enforce ownership BEFORE touching cursors.
-		runMu := g.runMutex(conn.envID, evt.RunID)
-		runMu.Lock()
-		defer runMu.Unlock()
-
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
-		if !owned {
+		// Verify run/thread ownership BEFORE allocating any per-run lock entry!
+		if _, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); !owned {
 			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),
 				mlog.String("thread_id", evt.ThreadID),
 			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
+			return
+		}
+
+		unlockRun := g.acquireRunLock(conn.envID, evt.RunID)
+		defer unlockRun()
+
+		// Re-check connection generation AFTER acquiring run lock so superseded sockets cannot project or ACK!
+		if !g.isCurrentConn(conn) {
+			return
+		}
+
+		// Re-read fresh run under run lock.
+		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if !owned {
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
 			return
 		}
@@ -723,8 +875,9 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			}
 		}
 
-		// Fallback to Postgres for evicted or server-terminated runs.
-		if run.Status.IsTerminal() {
+		// Fallback to Postgres for evicted or server-terminated runs (unless post finalization retry is pending).
+		pendingFinal := g.cfg.HasPendingFinalization != nil && g.cfg.HasPendingFinalization(evt.RunID)
+		if run.Status.IsTerminal() && !pendingFinal {
 			g.seqs.record(conn.envID, evt.RunID, envMsg.Seq, true, nowTime)
 			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, AckSeq: envMsg.Seq, RefID: envMsg.ID})
 			return
@@ -742,7 +895,6 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			return
 		}
 	} else if evt.ThreadID != "" {
-		// Thread-scoped runless events (e.g., title.generated) must belong to conn.envID.
 		thread, err := g.cfg.Store.GetThread(rctx, evt.ThreadID)
 		if err != nil || thread.EnvironmentId != conn.envID {
 			g.logger().Warn("Rejected unauthorized thread-scoped runner.event",
@@ -787,7 +939,6 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		g.mu.Unlock()
 		return
 	}
-	// Generation fencing: if superseded by a newer connection, do nothing.
 	if cur := g.conns[conn.envID]; cur != conn || cur.gen != conn.gen {
 		g.mu.Unlock()
 		return
@@ -804,13 +955,22 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	ownerUserID := conn.ownerUserID
 	expectedGen := conn.gen
 	grace := g.cfg.DisconnectGracePeriod
+	onDisconnect := g.cfg.OnRunnerDisconnect
 	timer := time.AfterFunc(grace, func() {
 		g.onGraceExpired(envID, ownerUserID, expectedGen)
 	})
 	g.graceTimers[envID] = graceEntry{gen: expectedGen, timer: timer}
 	g.mu.Unlock()
 
-	// Verify no newer connection arrived before updating status to degraded.
+	if onDisconnect != nil {
+		onDisconnect(context.Background(), envID)
+	}
+
+	// Verify under env lifecycle lock that no newer connection arrived before marking degraded.
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
 	g.mu.Lock()
 	_, reconnected := g.conns[envID]
 	g.mu.Unlock()
@@ -826,6 +986,12 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 }
 
 func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen uint64) {
+	// Hold per-environment lifecycle lock across DB cleanup so registerConn cannot race
+	// and start new runs while old grace cleanup runs InterruptAllActiveRuns!
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
@@ -847,7 +1013,7 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	now := model.GetMillis()
 	rctx := request.EmptyContext(g.logger())
 
-	if _, err := g.cfg.Store.InterruptAllActiveRuns(rctx, envID, "runner_disconnected", "The agent runner disconnected before completing the turn.", now); err != nil {
+	if _, err := g.cfg.Store.InterruptAllActiveRuns(rctx, envID, "runner_disconnected", sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
 		g.logger().Warn("Failed to interrupt active runs on disconnect timeout", mlog.String("env_id", envID), mlog.Err(err))
 	}
 	if _, err := g.cfg.Store.ExpireAllPendingRequests(rctx, envID, now); err != nil {
@@ -859,13 +1025,7 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 		onExpired(context.Background(), envID)
 	}
 
-	// Re-check before publishing degraded status in case runner reconnected during DB cleanup.
-	g.mu.Lock()
-	_, reconnected := g.conns[envID]
-	g.mu.Unlock()
-	if !reconnected {
-		g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
-	}
+	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
 }
 
 func (g *RunnerGateway) publishEnvironmentStatus(

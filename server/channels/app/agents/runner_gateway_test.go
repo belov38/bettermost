@@ -729,3 +729,190 @@ func TestBYOProvisioner(t *testing.T) {
 
 	require.NoError(t, p.Destroy(ctx, env))
 }
+
+func TestRunnerGatewayRegisterRejectedWhenDisabled(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-disabled",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	var enabled atomic.Bool
+	enabled.Store(false)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:     st,
+		Logger:    logger,
+		NodeID:    "node-1",
+		IsEnabled: func() bool { return enabled.Load() },
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	hdr := http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	}
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err == nil {
+		defer conn.Close()
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+		_, _, readErr := conn.ReadMessage()
+		assert.Error(t, readErr, "disabled gateway must close socket immediately")
+	} else {
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	}
+	assert.False(t, gw.IsConnected(env.Id))
+}
+
+func TestRunnerGatewayRunLocksBoundedAndSendCommandSync(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-locks",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+	thread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   env.OwnerUserId,
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-1",
+		OnEvent: func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error {
+			return nil
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	hdr := http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer conn.Close()
+
+	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+	// 1. Unauthorized events with bogus run IDs must NEVER allocate runLocks entries.
+	for i := 0; i < 5; i++ {
+		rawEvt, _ := json.Marshal(RunnerEventPayload{
+			Kind:  EventTextDelta,
+			RunID: "nonexistent-" + model.NewId(),
+			Data:  json.RawMessage(`{"delta":"x"}`),
+		})
+		require.NoError(t, conn.WriteJSON(Envelope{
+			ID:      model.NewId(),
+			Type:    MsgRunnerEvent,
+			TS:      model.GetMillis(),
+			Seq:     1,
+			Payload: rawEvt,
+		}))
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+		var ackEnv Envelope
+		require.NoError(t, conn.ReadJSON(&ackEnv))
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(ackEnv.Payload, &ack))
+		assert.Equal(t, "unauthorized run", ack.Error)
+	}
+	gw.mu.Lock()
+	assert.Empty(t, gw.runLocks, "unauthorized events must not allocate runLocks")
+	gw.mu.Unlock()
+
+	// 2. Authorized event acquires and releases its ref-counted lock, leaving runLocks empty afterward.
+	rawValid, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: thread.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"delta":"hi"}`),
+	})
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Seq:     1,
+		Payload: rawValid,
+	}))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+	var validAckEnv Envelope
+	require.NoError(t, conn.ReadJSON(&validAckEnv))
+	var validAck ServerAckPayload
+	require.NoError(t, json.Unmarshal(validAckEnv.Payload, &validAck))
+	assert.Empty(t, validAck.Error)
+	assert.Equal(t, int64(1), validAck.AckSeq)
+
+	require.Eventually(t, func() bool {
+		gw.mu.Lock()
+		defer gw.mu.Unlock()
+		return len(gw.runLocks) == 0
+	}, time.Second, 10*time.Millisecond, "ref-counted runLocks must be cleaned up once no goroutine holds the lock")
+
+	// 3. SendCommandSync succeeds while connected and returns ErrRunnerNotConnected after disconnect.
+	require.NoError(t, gw.SendCommandSync(context.Background(), env.Id, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+		RunID:    run.Id,
+		ThreadID: thread.Id,
+		Reason:   "test",
+	}))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
+	var cmdEnv Envelope
+	require.NoError(t, conn.ReadJSON(&cmdEnv))
+	assert.Equal(t, MsgServerInterruptTurn, cmdEnv.Type)
+
+	require.NoError(t, conn.Close())
+	require.Eventually(t, func() bool { return !gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+	err = gw.SendCommandSync(context.Background(), env.Id, MsgServerInterruptTurn, ServerInterruptTurnPayload{RunID: run.Id})
+	assert.ErrorIs(t, err, ErrRunnerNotConnected)
+}
+
+func TestWriteLocalizedAppError(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v4/harness/runner/ws", nil)
+	req.Header.Set("Accept-Language", "en")
+	rec := httptest.NewRecorder()
+	WriteLocalizedAppError(rec, req, "connectHarnessRunnerWS", "api.agent_harness.disabled.app_error", http.StatusNotFound)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+	var appErr model.AppError
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &appErr))
+	assert.Equal(t, "api.agent_harness.disabled.app_error", appErr.Id)
+	assert.Equal(t, http.StatusNotFound, appErr.StatusCode)
+}

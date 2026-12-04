@@ -416,3 +416,49 @@ func TestAgentHarnessCompatPluginSubpath(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &botsResp))
 	require.Len(t, botsResp.Bots, 1)
 }
+
+func TestAgentHarnessSystemBotSelfHealAndDisabledWSJSONError(t *testing.T) {
+	th := Setup(t)
+	th.LoginBasic(t)
+
+	botUsername := "selfheal-ai-" + model.NewId()[:6]
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+		cfg.HarnessSettings.SystemBotUsername = new(botUsername)
+	})
+
+	// 1. Create trusted system bot normally via /plugins/mattermost-ai/ai_bots.
+	resp, raw := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/plugins/mattermost-ai/ai_bots", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var firstBots agents.AIBotsResponse
+	require.NoError(t, json.Unmarshal(raw, &firstBots))
+	require.Len(t, firstBots.Bots, 1)
+	botID := firstBots.Bots[0].ID
+
+	// 2. Simulate partial failure where System store pointer was lost/not persisted.
+	_, err := th.App.Srv().Store().System().PermanentDeleteByName("agent_harness_system_bot_id")
+	require.NoError(t, err)
+
+	// 3. Re-calling /plugins/mattermost-ai/ai_bots must self-heal our own trusted system bot and re-persist System store key.
+	resp, raw = doAuthedJSONRequest(t, th.Client, http.MethodGet, "/plugins/mattermost-ai/ai_bots", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var healedBots agents.AIBotsResponse
+	require.NoError(t, json.Unmarshal(raw, &healedBots))
+	require.Len(t, healedBots.Bots, 1)
+	assert.Equal(t, botID, healedBots.Bots[0].ID)
+
+	sysRow, err := th.App.Srv().Store().System().GetByName("agent_harness_system_bot_id")
+	require.NoError(t, err)
+	assert.Equal(t, botID, sysRow.Value)
+
+	// 4. When harness is disabled, pre-upgrade /api/v4/harness/runner/ws returns localized JSON model.AppError (not text/plain).
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(false)
+	})
+	resp, raw = doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/runner/ws", nil)
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode, string(raw))
+	assert.Contains(t, resp.Header.Get("Content-Type"), "application/json")
+	var appErr model.AppError
+	require.NoError(t, json.Unmarshal(raw, &appErr))
+	assert.Equal(t, "api.agent_harness.disabled.app_error", appErr.Id)
+}

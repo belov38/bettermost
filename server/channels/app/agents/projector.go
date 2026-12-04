@@ -5,6 +5,7 @@ package agents
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -351,10 +352,12 @@ func (p *Projector) HandleRequestOpened(meta RunProjectionMeta, req *model.Agent
 		p.publisher.Publish(evt)
 	}
 
-	tc := runtimeRequestToToolCall(req)
+	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
-	upsertToolCallLocked(st, tc)
+	for _, tc := range tcs {
+		upsertToolCallLocked(st, tc)
+	}
 	toolCallsJSON, _ := json.Marshal(st.toolCalls)
 	p.mu.Unlock()
 
@@ -376,10 +379,12 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 		p.publisher.Publish(evt)
 	}
 
-	tc := runtimeRequestToToolCall(req)
+	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
-	upsertToolCallLocked(st, tc)
+	for _, tc := range tcs {
+		upsertToolCallLocked(st, tc)
+	}
 	toolCallsJSON, _ := json.Marshal(st.toolCalls)
 	p.mu.Unlock()
 
@@ -404,6 +409,20 @@ func (p *Projector) HandleRunTerminal(
 	status model.AgentRunStatus,
 	finalTextFallback string,
 	safeErrorMessage string,
+) (string, error) {
+	return p.HandleRunTerminalWithHook(rctx, meta, status, finalTextFallback, safeErrorMessage, nil)
+}
+
+// HandleRunTerminalWithHook persists the final assistant post, invokes optional afterPostPersist
+// (e.g., to persist fallback turn items BEFORE publishing WS end/cancel or clearing stream state),
+// and ONLY after all DB writes succeed drops in-memory stream state and publishes WS end/cancel.
+func (p *Projector) HandleRunTerminalWithHook(
+	rctx request.CTX,
+	meta RunProjectionMeta,
+	status model.AgentRunStatus,
+	finalTextFallback string,
+	safeErrorMessage string,
+	afterPostPersist func(finalText string) error,
 ) (string, error) {
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
@@ -445,6 +464,12 @@ func (p *Projector) HandleRunTerminal(
 
 	if p.postUpdater != nil && meta.ResponsePostID != "" {
 		if err := p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, props, true); err != nil {
+			return "", err
+		}
+	}
+
+	if afterPostPersist != nil {
+		if err := afterPostPersist(fullText); err != nil {
 			return "", err
 		}
 	}
@@ -667,33 +692,34 @@ func BuildConversationResponse(
 			if req.Status == model.AgentRuntimeRequestStatusPending {
 				hasPendingApproval = true
 			}
-			tc := runtimeRequestToToolCall(req)
-			if idx, exists := seenToolIDs[tc.ID]; exists {
-				roundToolCalls[idx] = tc
-			} else {
-				seenToolIDs[tc.ID] = len(roundToolCalls)
-				roundToolCalls = append(roundToolCalls, tc)
+			for _, tc := range runtimeRequestToToolCalls(req) {
+				if idx, exists := seenToolIDs[tc.ID]; exists {
+					roundToolCalls[idx] = tc
+				} else {
+					seenToolIDs[tc.ID] = len(roundToolCalls)
+					roundToolCalls = append(roundToolCalls, tc)
 
-				var inputMap map[string]any
-				if m, ok := tc.Arguments.(map[string]any); ok {
-					inputMap = m
-				}
-				blocks = append(blocks, ConversationContentBlock{
-					Type:            "tool_use",
-					ID:              tc.ID,
-					Name:            tc.Name,
-					Input:           inputMap,
-					Status:          toolCallStatusToString(tc.Status),
-					UserInteraction: tc.UserInteraction,
-				})
-				if tc.Result != "" {
-					decidedAt := req.ResolvedAt
-					toolResultBlocks = append(toolResultBlocks, ConversationContentBlock{
-						Type:      "tool_result",
-						ToolUseID: tc.ID,
-						Content:   tc.Result,
-						DecidedAt: &decidedAt,
+					var inputMap map[string]any
+					if m, ok := tc.Arguments.(map[string]any); ok {
+						inputMap = m
+					}
+					blocks = append(blocks, ConversationContentBlock{
+						Type:            "tool_use",
+						ID:              tc.ID,
+						Name:            tc.Name,
+						Input:           inputMap,
+						Status:          toolCallStatusToString(tc.Status),
+						UserInteraction: tc.UserInteraction,
 					})
+					if tc.Result != "" {
+						decidedAt := req.ResolvedAt
+						toolResultBlocks = append(toolResultBlocks, ConversationContentBlock{
+							Type:      "tool_result",
+							ToolUseID: tc.ID,
+							Content:   tc.Result,
+							DecidedAt: &decidedAt,
+						})
+					}
 				}
 			}
 		}
@@ -819,7 +845,7 @@ func turnItemToAnnotation(item *model.AgentTurnItem) AgentsAnnotation {
 	return ann
 }
 
-func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
+func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall {
 	var payload struct {
 		Name          string                    `json:"name"`
 		Tool          string                    `json:"tool"`
@@ -835,9 +861,9 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 	}
 	_ = json.Unmarshal(req.Payload, &payload)
 
-	id := req.NativeRequestId
-	if id == "" {
-		id = req.Id
+	baseID := req.NativeRequestId
+	if baseID == "" {
+		baseID = req.Id
 	}
 	name := payload.Name
 	if name == "" {
@@ -854,18 +880,30 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 	if desc == "" {
 		desc = payload.Prompt
 	}
-	args := payload.Arguments
-	if args == nil {
-		args = payload.Input
-	}
 
-	userInteraction := ""
-	var resultStr string
-	if req.Kind == model.AgentRuntimeRequestKindUserInput {
-		userInteraction = "select"
-		// Translate Codex/runner `questions: [{id, header, question, options}]` into Mobile QuestionCard QuestionArgs.
-		if len(payload.Questions) > 0 {
-			q := payload.Questions[0]
+	if req.Kind == model.AgentRuntimeRequestKindUserInput && len(payload.Questions) > 0 {
+		var ansResp struct {
+			Selected []string `json:"selected"`
+			Custom   string   `json:"custom"`
+			Answers  map[string]struct {
+				Answers []string `json:"answers"`
+			} `json:"answers"`
+		}
+		if req.Status == model.AgentRuntimeRequestStatusAnswered && len(req.Response) > 0 {
+			_ = json.Unmarshal(req.Response, &ansResp)
+		}
+
+		out := make([]AgentsToolCall, 0, len(payload.Questions))
+		for idx, q := range payload.Questions {
+			tcID := baseID
+			if len(payload.Questions) > 1 {
+				qKey := q.ID
+				if qKey == "" {
+					qKey = fmt.Sprintf("q%d", idx)
+				}
+				tcID = baseID + ":" + qKey
+			}
+
 			allowFreeForm := true
 			if q.AllowFreeForm != nil {
 				allowFreeForm = *q.AllowFreeForm
@@ -880,16 +918,59 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 				}
 				opts = append(opts, opt)
 			}
-			args = map[string]any{
+			args := map[string]any{
 				"question":        q.Question,
 				"options":         opts,
 				"multi_select":    q.MultiSelect || q.MultiSelectAlt,
 				"allow_free_form": allowFreeForm,
 			}
-			if desc == "" {
-				desc = q.Header
+			qDesc := desc
+			if q.Header != "" {
+				qDesc = q.Header
 			}
-		} else if payload.Question != "" && len(payload.Options) > 0 {
+
+			var resultStr string
+			if req.Status == model.AgentRuntimeRequestStatusAnswered {
+				if qAns, ok := ansResp.Answers[q.ID]; ok {
+					if raw, err := json.Marshal(map[string]any{
+						"selected": qAns.Answers,
+						"custom":   "",
+					}); err == nil {
+						resultStr = string(raw)
+					}
+				} else if len(payload.Questions) == 1 && (len(ansResp.Selected) > 0 || ansResp.Custom != "") {
+					if raw, err := json.Marshal(map[string]any{
+						"selected": ansResp.Selected,
+						"custom":   ansResp.Custom,
+					}); err == nil {
+						resultStr = string(raw)
+					}
+				}
+			}
+
+			out = append(out, AgentsToolCall{
+				ID:              tcID,
+				Name:            name,
+				Description:     qDesc,
+				Arguments:       args,
+				Result:          resultStr,
+				Status:          requestStatusToToolCallStatus(req.Status),
+				UserInteraction: "select",
+			})
+		}
+		return out
+	}
+
+	args := payload.Arguments
+	if args == nil {
+		args = payload.Input
+	}
+
+	userInteraction := ""
+	var resultStr string
+	if req.Kind == model.AgentRuntimeRequestKindUserInput {
+		userInteraction = "select"
+		if payload.Question != "" && len(payload.Options) > 0 {
 			allowFreeForm := true
 			if payload.AllowFreeForm != nil {
 				allowFreeForm = *payload.AllowFreeForm
@@ -910,24 +991,14 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 			}
 		}
 
-		// Render resolved answer back in Mobile parseAnswerFromResult shape.
 		if req.Status == model.AgentRuntimeRequestStatusAnswered && len(req.Response) > 0 {
 			var ansResp struct {
 				Selected []string `json:"selected"`
 				Custom   string   `json:"custom"`
-				Answers  map[string]struct {
-					Answers []string `json:"answers"`
-				} `json:"answers"`
 			}
 			if json.Unmarshal(req.Response, &ansResp) == nil {
-				selected := ansResp.Selected
-				if len(selected) == 0 && len(ansResp.Answers) > 0 {
-					for _, a := range ansResp.Answers {
-						selected = append(selected, a.Answers...)
-					}
-				}
 				if raw, err := json.Marshal(map[string]any{
-					"selected": selected,
+					"selected": ansResp.Selected,
 					"custom":   ansResp.Custom,
 				}); err == nil {
 					resultStr = string(raw)
@@ -936,15 +1007,23 @@ func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
 		}
 	}
 
-	return AgentsToolCall{
-		ID:              id,
+	return []AgentsToolCall{{
+		ID:              baseID,
 		Name:            name,
 		Description:     desc,
 		Arguments:       args,
 		Result:          resultStr,
 		Status:          requestStatusToToolCallStatus(req.Status),
 		UserInteraction: userInteraction,
+	}}
+}
+
+func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
+	tcs := runtimeRequestToToolCalls(req)
+	if len(tcs) == 0 {
+		return AgentsToolCall{}
 	}
+	return tcs[0]
 }
 
 func itemStatusToToolCallStatus(status model.AgentTurnItemStatus) AgentsToolCallStatus {

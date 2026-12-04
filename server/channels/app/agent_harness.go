@@ -84,8 +84,27 @@ func (h *harnessAppHost) EnsureSystemAgentBot(rctx request.CTX, username, displa
 		}
 	}
 
-	// 2. Fail closed if any pre-existing user or non-system bot already occupies the username.
+	// 2. If a user already occupies the configured username, ONLY self-heal if it is our own
+	// trusted system-owned agent bot whose System-store pointer failed to save on an earlier attempt;
+	// otherwise fail closed and never adopt untrusted users/bots.
 	if existingUser, appErr := a.GetUserByUsername(username); appErr == nil && existingUser != nil {
+		if existingUser.IsBot {
+			if existingBot, botErr := a.GetBot(rctx, existingUser.Id, true); botErr == nil && existingBot != nil &&
+				existingBot.IsAgent && existingBot.OwnerId == agentHarnessSystemBotOwner {
+				if existingBot.DeleteAt != 0 {
+					if reenabled, actErr := a.UpdateBotActive(rctx, existingBot.UserId, true); actErr == nil && reenabled != nil {
+						existingBot = reenabled
+					}
+				}
+				if err := a.Srv().Store().System().SaveOrUpdate(&model.System{
+					Name:  agentHarnessSystemBotIDKey,
+					Value: existingBot.UserId,
+				}); err != nil {
+					return nil, err
+				}
+				return existingBot, nil
+			}
+		}
 		h.Logger().Error("Refusing to adopt pre-existing account for agent harness system bot",
 			mlog.String("username", username),
 			mlog.String("existing_user_id", existingUser.Id),
@@ -191,7 +210,10 @@ func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, mes
 		return appErr
 	}
 	updated := existing.Clone()
-	updated.Message = message
+	// Never overwrite a non-empty persisted response with an empty string (e.g. on replay after stream eviction).
+	if message != "" || existing.Message == "" {
+		updated.Message = message
+	}
 	for k, v := range props {
 		updated.AddProp(k, v)
 	}

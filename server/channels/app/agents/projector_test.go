@@ -400,3 +400,83 @@ func TestProjectorUserInputQuestionCardTranslation(t *testing.T) {
 	require.NoError(t, json.Unmarshal(answered.Response, &decoded))
 	assert.Equal(t, []string{"staging", "with canary"}, decoded.Answers["env_choice"].Answers)
 }
+
+func TestProjectorMultiQuestionUserInputPerQuestionMapping(t *testing.T) {
+	req := &model.AgentRuntimeRequest{
+		Id:              model.NewId(),
+		RunId:           model.NewId(),
+		AgentThreadId:   model.NewId(),
+		NativeRequestId: "multi_q_1",
+		Kind:            model.AgentRuntimeRequestKindUserInput,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload: json.RawMessage(`{
+			"questions": [
+				{
+					"id": "q_env",
+					"question": "Target environment?",
+					"options": [{"label": "staging"}, {"label": "prod"}]
+				},
+				{
+					"id": "q_region",
+					"question": "Target region?",
+					"options": [{"label": "us-east"}, {"label": "eu-west"}]
+				}
+			]
+		}`),
+	}
+
+	calls := runtimeRequestToToolCalls(req)
+	require.Len(t, calls, 2, "multi-question user_input must project one Mobile ToolCall per question")
+	assert.Equal(t, "multi_q_1:q_env", calls[0].ID)
+	assert.Equal(t, "multi_q_1:q_region", calls[1].ID)
+	assert.Equal(t, "select", calls[0].UserInteraction)
+	assert.Equal(t, "select", calls[1].UserInteraction)
+
+	args0, ok := calls[0].Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Target environment?", args0["question"])
+	args1, ok := calls[1].Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Target region?", args1["question"])
+
+	// Answering ONLY q_env must populate ONLY answers["q_env"] and NEVER duplicate onto q_region!
+	partialRaw, matched := buildRunnerUserInputResponseFromMap(req.Payload, req.NativeRequestId, req.Id, map[string]ToolAnswerInput{
+		"multi_q_1:q_env": {Selected: []string{"staging"}},
+	})
+	require.True(t, matched)
+	var decodedPartial struct {
+		Answers map[string]struct {
+			Answers []string `json:"answers"`
+		} `json:"answers"`
+	}
+	require.NoError(t, json.Unmarshal(partialRaw, &decodedPartial))
+	require.Contains(t, decodedPartial.Answers, "q_env")
+	assert.Equal(t, []string{"staging"}, decodedPartial.Answers["q_env"].Answers)
+	assert.NotContains(t, decodedPartial.Answers, "q_region", "unanswered q_region must NEVER copy q_env answer")
+
+	// Answering BOTH questions maps each strictly to its own question.id.
+	bothRaw, matched := buildRunnerUserInputResponseFromMap(req.Payload, req.NativeRequestId, req.Id, map[string]ToolAnswerInput{
+		"multi_q_1:q_env":    {Selected: []string{"prod"}},
+		"multi_q_1:q_region": {Selected: []string{"eu-west"}, Custom: "frankfurt"},
+	})
+	require.True(t, matched)
+	var decodedBoth struct {
+		Answers map[string]struct {
+			Answers []string `json:"answers"`
+		} `json:"answers"`
+	}
+	require.NoError(t, json.Unmarshal(bothRaw, &decodedBoth))
+	assert.Equal(t, []string{"prod"}, decodedBoth.Answers["q_env"].Answers)
+	assert.Equal(t, []string{"eu-west", "frankfurt"}, decodedBoth.Answers["q_region"].Answers)
+
+	// Answered projection reflects each question's own Result independently.
+	answered := req.Clone()
+	answered.Status = model.AgentRuntimeRequestStatusAnswered
+	answered.Response = bothRaw
+	answeredCalls := runtimeRequestToToolCalls(answered)
+	require.Len(t, answeredCalls, 2)
+	assert.Contains(t, answeredCalls[0].Result, "prod")
+	assert.NotContains(t, answeredCalls[0].Result, "eu-west")
+	assert.Contains(t, answeredCalls[1].Result, "eu-west")
+	assert.NotContains(t, answeredCalls[1].Result, "prod")
+}
