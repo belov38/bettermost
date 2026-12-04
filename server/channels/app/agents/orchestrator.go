@@ -175,6 +175,7 @@ type Orchestrator struct {
 	nodeID      string
 
 	mu              sync.Mutex
+	closed          bool
 	threadLocks     map[string]*lockEntry
 	runLocks        map[string]*lockEntry
 	requestLocks    map[string]*lockEntry
@@ -183,6 +184,7 @@ type Orchestrator struct {
 	dispatchedRuns  map[string]uint64           // runID -> connection generation on which server.start_turn was sent
 	queuedRunPrompt map[string]StartTurnRequest // runID -> prompt metadata for queued dispatch
 	handoffReason   map[string]string           // threadID -> pending handoff reason
+	drainTimers     map[string]*time.Timer      // threadID -> scheduled queued-run retry drain timer
 }
 
 func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
@@ -215,6 +217,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		dispatchedRuns:  make(map[string]uint64),
 		queuedRunPrompt: make(map[string]StartTurnRequest),
 		handoffReason:   make(map[string]string),
+		drainTimers:     make(map[string]*time.Timer),
 	}
 
 	gw := NewRunnerGateway(RunnerGatewayConfig{
@@ -292,7 +295,9 @@ func (o *Orchestrator) Start(rctx request.CTX) error {
 		if err := o.gateway.WithDisconnectedEnv(envCopy.Id, func() error {
 			// SQL-fenced by connectednodeid == o.nodeID so if another HA node already claimed
 			// this environment, zero live runs or pending requests on that node are touched.
-			n, err := o.store.InterruptAllActiveRunsForNode(masterCtx, envCopy.Id, o.nodeID, "server_restarted", sanitizeRunErrorMessage("server_restarted"), now)
+			// Interrupt ONLY executing runs (running/waiting_approval/waiting_input/provisioning) so
+			// persisted queued turns remain intact and are dispatched automatically on reconnect!
+			n, err := o.store.InterruptExecutingRunsForNode(masterCtx, envCopy.Id, o.nodeID, "server_restarted", sanitizeRunErrorMessage("server_restarted"), now)
 			if err != nil {
 				return fmt.Errorf("crash recovery interrupt runs env=%s: %w", envCopy.Id, err)
 			}
@@ -331,6 +336,13 @@ func (o *Orchestrator) DisconnectAllRunners() {
 
 // Shutdown permanently closes all runner connections and stops timers.
 func (o *Orchestrator) Shutdown() {
+	o.mu.Lock()
+	o.closed = true
+	for threadID, t := range o.drainTimers {
+		t.Stop()
+		delete(o.drainTimers, threadID)
+	}
+	o.mu.Unlock()
 	o.gateway.Shutdown()
 }
 
@@ -1118,12 +1130,11 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 
 	// Apply per-turn overrides if supplied.
 	threadDirty := false
+	driverSwitched := false
 	if req.DriverKind != "" && req.DriverKind != thread.DriverKind {
 		thread.DriverKind = req.DriverKind
 		thread.NativeThreadId = ""
-		o.mu.Lock()
-		o.handoffReason[thread.Id] = "driver_switch"
-		o.mu.Unlock()
+		driverSwitched = true
 		threadDirty = true
 	}
 	if req.Model != "" && req.Model != thread.Model {
@@ -1139,8 +1150,15 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		threadDirty = true
 	}
 	if threadDirty {
-		if updated, updErr := o.store.UpdateThread(masterCtx, thread); updErr == nil {
-			thread = updated
+		updated, updErr := o.store.UpdateThread(masterCtx, thread)
+		if updErr != nil {
+			return nil, updErr
+		}
+		thread = updated
+		if driverSwitched {
+			o.mu.Lock()
+			o.handoffReason[thread.Id] = "driver_switch"
+			o.mu.Unlock()
 		}
 	}
 
@@ -1154,7 +1172,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 			// Only an actually executing, runner-dispatched run can be steered (never a queued run).
 			if (r.Status == model.AgentRunStatusRunning ||
 				r.Status == model.AgentRunStatusWaitingApproval ||
-				r.Status == model.AgentRunStatusWaitingInput) && o.isRunDispatched(r.Id) {
+				r.Status == model.AgentRunStatusWaitingInput) && o.isRunDispatchedOnConn(thread.EnvironmentId, r.Id) {
 				executingRun = r
 				break
 			}
@@ -1257,15 +1275,15 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 
 	// Dispatch synchronously under thread lock so concurrent runner.hello / StartTurn cannot double-dispatch.
 	// If dispatch fails (disconnected, queue full, etc.), NEVER untrack an already-saved queued run:
-	// leave it queued without a dispatchedRuns entry so reconnect or next drain dispatches it cleanly!
+	// leave it queued without a dispatchedRuns entry so reconnect or a scheduled retry drains it cleanly!
 	gen, err := o.dispatchRunToRunner(masterCtx, thread, run, req.Prompt, triggerPost)
 	if err != nil {
-		if errors.Is(err, ErrRunnerNotConnected) || errors.Is(err, ErrRunnerQueueFull) {
-			return run, nil
+		if errors.Is(err, ErrRunnerQueueFull) || (!errors.Is(err, ErrRunnerNotConnected) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0) {
+			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
 		}
 		return run, nil
 	}
-	o.markRunDispatched(run.Id, gen)
+	o.markRunDispatchedForEnv(thread.EnvironmentId, run.Id, gen)
 
 	return run, nil
 }
@@ -1275,6 +1293,9 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		if p, err := o.host.GetPost(rctx, run.TriggerPostId); err == nil {
 			triggerPost = p
 		}
+	}
+	if prompt == "" && triggerPost != nil && triggerPost.Message != "" {
+		prompt = triggerPost.Message
 	}
 
 	// Build attachments strictly from the saved, authorized triggerPost.FileIds and verify channel/post ownership.
@@ -2087,11 +2108,19 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 
 	if evt.NativeThreadID != "" && thread.NativeThreadId != evt.NativeThreadID {
 		unlockThread := o.lockThread(thread.Id)
-		if freshThread, fErr := o.store.GetThread(rctx, thread.Id); fErr == nil && freshThread.NativeThreadId != evt.NativeThreadID {
+		freshThread, fErr := o.store.GetThread(rctx, thread.Id)
+		if fErr != nil {
+			unlockThread()
+			return fErr
+		}
+		if freshThread.NativeThreadId != evt.NativeThreadID {
 			freshThread.NativeThreadId = evt.NativeThreadID
-			if updated, updErr := o.store.UpdateThread(rctx, freshThread); updErr == nil {
-				thread = updated
+			updated, updErr := o.store.UpdateThread(rctx, freshThread)
+			if updErr != nil {
+				unlockThread()
+				return updErr
 			}
+			thread = updated
 		}
 		unlockThread()
 	}
@@ -2457,6 +2486,10 @@ func (o *Orchestrator) finalizeRun(
 }
 
 func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, threadID string) {
+	o.tryDispatchNextQueuedWithDelay(rctx, threadID, 50*time.Millisecond)
+}
+
+func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID string, retryDelay time.Duration) {
 	unlockThread := o.lockThread(threadID)
 	defer unlockThread()
 
@@ -2474,8 +2507,8 @@ func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, threadID string) 
 		if r.Status == model.AgentRunStatusRunning ||
 			r.Status == model.AgentRunStatusWaitingApproval ||
 			r.Status == model.AgentRunStatusWaitingInput ||
-			(r.Status == model.AgentRunStatusQueued && o.isRunDispatched(r.Id)) {
-			return // Another run is already executing or in-flight to the runner.
+			(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(thread.EnvironmentId, r.Id)) {
+			return // Another run is already executing or in-flight to the current runner connection.
 		}
 	}
 	for _, r := range runs {
@@ -2489,7 +2522,22 @@ func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, threadID string) 
 		var triggerPost *model.Post
 		prompt := queuedReq.Prompt
 		if r.TriggerPostId != "" {
-			if p, pErr := o.host.GetPost(masterCtx, r.TriggerPostId); pErr == nil && p != nil {
+			p, pErr := o.host.GetPost(masterCtx, r.TriggerPostId)
+			if pErr != nil || p == nil {
+				if !hasQueued {
+					// Never dispatch an empty prompt after restart when trigger post lookup failed.
+					o.host.Logger().Warn("Failed to recover trigger post for queued agent run",
+						mlog.String("run_id", r.Id),
+						mlog.String("trigger_post_id", r.TriggerPostId),
+						mlog.Err(pErr),
+					)
+					var notFound *store.ErrNotFound
+					if pErr != nil && !errors.As(pErr, &notFound) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
+						o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+					}
+					return
+				}
+			} else {
 				triggerPost = p
 				if !hasQueued {
 					prompt = p.Message
@@ -2499,14 +2547,58 @@ func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, threadID string) 
 
 		gen, err := o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost)
 		if err != nil {
-			o.mu.Lock()
-			o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
-			o.mu.Unlock()
+			if hasQueued || prompt != "" {
+				o.mu.Lock()
+				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
+				o.mu.Unlock()
+			}
+			if errors.Is(err, ErrRunnerQueueFull) || (!errors.Is(err, ErrRunnerNotConnected) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0) {
+				o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+			}
 			return
 		}
-		o.markRunDispatched(r.Id, gen)
+		o.markRunDispatchedForEnv(thread.EnvironmentId, r.Id, gen)
 		return
 	}
+}
+
+func nextDrainDelay(cur time.Duration) time.Duration {
+	next := cur * 2
+	if next < 50*time.Millisecond {
+		return 50 * time.Millisecond
+	}
+	if next > 500*time.Millisecond {
+		return 500 * time.Millisecond
+	}
+	return next
+}
+
+func (o *Orchestrator) scheduleQueuedDrain(threadID string, delay time.Duration) {
+	if threadID == "" {
+		return
+	}
+	if delay <= 0 {
+		delay = 50 * time.Millisecond
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return
+	}
+	if _, exists := o.drainTimers[threadID]; exists {
+		return
+	}
+	o.drainTimers[threadID] = time.AfterFunc(delay, func() {
+		o.mu.Lock()
+		delete(o.drainTimers, threadID)
+		closed := o.closed
+		o.mu.Unlock()
+		if closed {
+			return
+		}
+		rctx := request.EmptyContext(o.host.Logger())
+		o.tryDispatchNextQueuedWithDelay(rctx, threadID, delay)
+	})
 }
 
 func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.AgentThread, reason string) *ContextHandoff {
@@ -2573,6 +2665,18 @@ func (o *Orchestrator) markRunDispatched(runID string, connGen uint64) {
 	o.mu.Unlock()
 }
 
+// markRunDispatchedForEnv records a dispatch generation only if the environment has not already
+// moved to a newer runner connection generation, preventing a late write on an old socket from
+// blocking reconnect drain on the new socket.
+func (o *Orchestrator) markRunDispatchedForEnv(envID, runID string, connGen uint64) {
+	if envID != "" && o.gateway != nil {
+		if curGen := o.gateway.CurrentConnGen(envID); curGen > connGen {
+			return
+		}
+	}
+	o.markRunDispatched(runID, connGen)
+}
+
 func (o *Orchestrator) clearRunDispatched(runID string) {
 	o.mu.Lock()
 	delete(o.dispatchedRuns, runID)
@@ -2584,6 +2688,23 @@ func (o *Orchestrator) isRunDispatched(runID string) bool {
 	defer o.mu.Unlock()
 	_, ok := o.dispatchedRuns[runID]
 	return ok
+}
+
+// isRunDispatchedOnConn returns true only if runID was dispatched and its recorded connection
+// generation is not older than the environment's current active runner connection generation.
+func (o *Orchestrator) isRunDispatchedOnConn(envID, runID string) bool {
+	o.mu.Lock()
+	dispatchedGen, ok := o.dispatchedRuns[runID]
+	o.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if envID != "" && o.gateway != nil {
+		if curGen := o.gateway.CurrentConnGen(envID); curGen > 0 && dispatchedGen < curGen {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Orchestrator) projectionMetaForRun(thread *model.AgentThread, run *model.AgentRun) RunProjectionMeta {
@@ -2636,9 +2757,11 @@ func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread
 func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, reason string) {
 	o.mu.Lock()
 	set := o.activeEnvRuns[envID]
-	runIDs := make([]string, 0, len(set))
+	metas := make([]RunProjectionMeta, 0, len(set))
 	for id := range set {
-		runIDs = append(runIDs, id)
+		if meta, ok := o.activeRunMeta[id]; ok {
+			metas = append(metas, meta)
+		}
 		delete(o.activeRunMeta, id)
 		delete(o.dispatchedRuns, id)
 		delete(o.queuedRunPrompt, id)
@@ -2646,7 +2769,7 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 	delete(o.activeEnvRuns, envID)
 	o.mu.Unlock()
 
-	o.projector.CancelStreamsForRuns(rctx, runIDs, reason)
+	o.projector.CancelRuns(rctx, metas, reason)
 }
 
 // sanitizeRunErrorMessage maps machine error codes to safe, generic user-facing strings

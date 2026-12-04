@@ -428,7 +428,7 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 		doneCh:      make(chan struct{}),
 	}
 
-	if !g.registerConn(conn) {
+	if !g.registerConn(conn, env.Status) {
 		conn.close()
 		return
 	}
@@ -437,7 +437,7 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 	g.readPump(conn)
 }
 
-func (g *RunnerGateway) registerConn(conn *runnerConn) bool {
+func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.AgentEnvironmentStatus) bool {
 	// Serialize against onGraceExpired / startup recovery for the same environment.
 	emu := g.envMutex(conn.envID)
 	emu.Lock()
@@ -462,6 +462,17 @@ func (g *RunnerGateway) registerConn(conn *runnerConn) bool {
 
 	if prev != nil {
 		prev.close()
+	}
+
+	// Claim node ownership immediately on WebSocket registration so a stale disconnect or grace
+	// timer on another HA node is fenced right away (before runner.hello even arrives).
+	nextStatus := currentStatus
+	if !nextStatus.IsValid() || nextStatus == model.AgentEnvStatusDegraded || nextStatus == model.AgentEnvStatusSuspended {
+		nextStatus = model.AgentEnvStatusWaking
+	}
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, nextStatus, g.cfg.NodeID, 0); err != nil {
+		g.logger().Warn("Failed to claim environment node ownership on runner connect", mlog.String("env_id", conn.envID), mlog.Err(err))
 	}
 	return true
 }
@@ -1031,11 +1042,49 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		return
 	}
 
-	rctx := request.EmptyContext(g.logger())
-	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, envID, model.AgentEnvStatusDegraded, g.cfg.NodeID, 0); err != nil {
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+	// SQL-fenced by connectednodeid == g.cfg.NodeID so a stale disconnect on node A can NEVER
+	// overwrite node B's ownership after node B already accepted the runner!
+	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, 0)
+	if err != nil {
 		g.logger().Warn("Failed to transition disconnected environment to degraded", mlog.String("env_id", envID), mlog.Err(err))
+	} else if !updated {
+		// Another HA node already owns this environment: cancel our grace timer and do not emit stale degraded status.
+		g.mu.Lock()
+		if entry, ok := g.graceTimers[envID]; ok && entry.gen == expectedGen {
+			entry.timer.Stop()
+			delete(g.graceTimers, envID)
+		}
+		g.mu.Unlock()
+		return
 	}
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+}
+
+func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expectedGen uint64) {
+	retryDelay := g.cfg.DisconnectGracePeriod
+	if retryDelay <= 0 || retryDelay > 5*time.Second {
+		retryDelay = 5 * time.Second
+	}
+	if retryDelay < 25*time.Millisecond {
+		retryDelay = 25 * time.Millisecond
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return
+	}
+	if _, reconnected := g.conns[envID]; reconnected {
+		return
+	}
+	if _, exists := g.graceTimers[envID]; exists {
+		return
+	}
+	timer := time.AfterFunc(retryDelay, func() {
+		g.onGraceExpired(envID, ownerUserID, expectedGen)
+	})
+	g.graceTimers[envID] = graceEntry{gen: expectedGen, timer: timer}
 }
 
 func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen uint64) {
@@ -1068,17 +1117,21 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 
 	// SQL-fenced by connectednodeid == g.cfg.NodeID so if another HA node already accepted the runner,
 	// zero live runs or pending requests on the new node are touched.
+	// On transient DB errors, reschedule a bounded retry so cleanup is never abandoned!
 	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, "runner_disconnected", sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
-		g.logger().Warn("Failed to interrupt active runs on disconnect timeout", mlog.String("env_id", envID), mlog.Err(err))
+		g.logger().Warn("Failed to interrupt active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
 		return
 	}
 	if _, err := g.cfg.Store.ExpireAllPendingRequestsForNode(rctx, envID, g.cfg.NodeID, now); err != nil {
-		g.logger().Warn("Failed to expire pending requests on disconnect timeout", mlog.String("env_id", envID), mlog.Err(err))
+		g.logger().Warn("Failed to expire pending requests on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
 		return
 	}
 	cleared, err := g.cfg.Store.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, now)
 	if err != nil {
-		g.logger().Warn("Failed to clear connected node on disconnect timeout", mlog.String("env_id", envID), mlog.Err(err))
+		g.logger().Warn("Failed to clear connected node on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
 		return
 	}
 	if !cleared {

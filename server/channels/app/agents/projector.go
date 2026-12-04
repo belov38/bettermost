@@ -521,6 +521,17 @@ func (p *Projector) CancelStreamsForRuns(rctx request.CTX, runIDs []string, reas
 	}
 }
 
+// CancelRuns finalizes response posts and publishes WS cancel events for all provided runs,
+// including queued runs that never started and therefore have no in-memory stream entry.
+func (p *Projector) CancelRuns(rctx request.CTX, metas []RunProjectionMeta, reason string) {
+	for _, meta := range metas {
+		if meta.RunID == "" {
+			continue
+		}
+		_, _ = p.HandleRunTerminal(rctx, meta, model.AgentRunStatusInterrupted, "", reason)
+	}
+}
+
 // PublishThreadUpdated emits the Harness extension agent_thread_updated event scoped to ownerUserID.
 func (p *Projector) PublishThreadUpdated(ownerUserID string, thread *model.AgentThread, action string) {
 	if p.publisher == nil || ownerUserID == "" || thread == nil {

@@ -550,6 +550,12 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 		Status:        model.AgentRunStatusQueued,
 	})
 	require.NoError(t, err)
+	fencedRunningRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: fencedThread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
 	fencedReq, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
 		RunId:         fencedRun.Id,
 		AgentThreadId: fencedThread.Id,
@@ -562,7 +568,13 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	require.Len(t, queuedForEnv, 1)
 	assert.Equal(t, fencedRun.Id, queuedForEnv[0].Id)
 
-	// Wrong expectedNodeID must affect 0 rows!
+	// Wrong expectedNodeID must affect 0 rows across all fenced methods!
+	updWrong, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, "other-node", model.AgentEnvStatusDegraded, 0)
+	require.NoError(t, err)
+	assert.False(t, updWrong)
+	nExecWrong, err := hs.InterruptExecutingRunsForNode(rctx, attachedEnv.Id, "other-node", "server_restarted", "msg", model.GetMillis())
+	require.NoError(t, err)
+	assert.Zero(t, nExecWrong)
 	nWrong, err := hs.InterruptAllActiveRunsForNode(rctx, attachedEnv.Id, "other-node", "server_restarted", "msg", model.GetMillis())
 	require.NoError(t, err)
 	assert.Zero(t, nWrong)
@@ -573,8 +585,28 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	require.NoError(t, err)
 	assert.False(t, clearedWrong)
 
-	// Matching expectedNodeID interrupts run, expires request, and clears connectednodeid!
-	nMatch, err := hs.InterruptAllActiveRunsForNode(rctx, attachedEnv.Id, nodeTag, "server_restarted", "msg", model.GetMillis())
+	// UpdateEnvironmentStatusIfNodeMatches updates status while preserving connectednodeid.
+	updMatch, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, nodeTag, model.AgentEnvStatusDegraded, 0)
+	require.NoError(t, err)
+	assert.True(t, updMatch)
+	envAfterUpd, err := hs.GetEnvironment(rctx, attachedEnv.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusDegraded, envAfterUpd.Status)
+	assert.Equal(t, nodeTag, envAfterUpd.ConnectedNodeId)
+
+	// InterruptExecutingRunsForNode interrupts ONLY executing runs and preserves queued runs!
+	nExecMatch, err := hs.InterruptExecutingRunsForNode(rctx, attachedEnv.Id, nodeTag, "server_restarted", "msg", model.GetMillis())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), nExecMatch)
+	gotRunningRun, err := hs.GetRun(rctx, fencedRunningRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, gotRunningRun.Status)
+	gotStillQueued, err := hs.GetRun(rctx, fencedRun.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, gotStillQueued.Status)
+
+	// Matching expectedNodeID interrupts remaining queued run, expires request, and clears connectednodeid!
+	nMatch, err := hs.InterruptAllActiveRunsForNode(rctx, attachedEnv.Id, nodeTag, "runner_disconnected", "msg", model.GetMillis())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), nMatch)
 	mMatch, err := hs.ExpireAllPendingRequestsForNode(rctx, attachedEnv.Id, nodeTag, model.GetMillis())

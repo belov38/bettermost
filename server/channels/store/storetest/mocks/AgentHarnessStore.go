@@ -19,6 +19,34 @@ type AgentHarnessStore struct {
 	mock.Mock
 }
 
+// UpdateEnvironmentStatusIfNodeMatches provides a mock function with given fields: rctx, envID, expectedNodeID, status, heartbeatAt
+func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, status, heartbeatAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateEnvironmentStatusIfNodeMatches")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) (bool, error)); ok {
+		return rf(rctx, envID, expectedNodeID, status, heartbeatAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) bool); ok {
+		r0 = rf(rctx, envID, expectedNodeID, status, heartbeatAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, status, heartbeatAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ClearEnvironmentConnectedNodeIfMatches provides a mock function with given fields: rctx, envID, expectedNodeID, nextStatus, updateAt
 func (_m *AgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, nextStatus, updateAt)
@@ -441,6 +469,34 @@ func (_m *AgentHarnessStore) InterruptAllActiveRunsForNode(rctx request.CTX, env
 
 	if len(ret) == 0 {
 		panic("no return value specified for InterruptAllActiveRunsForNode")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) (int64, error)); ok {
+		return rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) int64); ok {
+		r0 = rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, string, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// InterruptExecutingRunsForNode provides a mock function with given fields: rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) InterruptExecutingRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for InterruptExecutingRunsForNode")
 	}
 
 	var r0 int64

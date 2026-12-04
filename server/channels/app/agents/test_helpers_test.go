@@ -141,6 +141,24 @@ func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, stat
 	return nil
 }
 
+func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" {
+		return false, nil
+	}
+	existing, ok := m.envs[envID]
+	if !ok || existing.DeleteAt != 0 || existing.ConnectedNodeId != expectedNodeID {
+		return false, nil
+	}
+	existing.Status = status
+	if heartbeatAt > 0 {
+		existing.LastHeartbeatAt = heartbeatAt
+	}
+	existing.UpdateAt = model.GetMillis()
+	return true, nil
+}
+
 func (m *memHarnessStore) ClearEnvironmentConnectedNodeIfMatches(_ request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -585,6 +603,37 @@ func (m *memHarnessStore) InterruptAllActiveRunsForNode(_ request.CTX, envID str
 	var count int64
 	for _, run := range m.runs {
 		if !run.Status.IsActive() {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		run.Status = model.AgentRunStatusInterrupted
+		run.ErrorCode = errorCode
+		run.ErrorMessage = errorMessage
+		run.CompletedAt = completedAt
+		count++
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) InterruptExecutingRunsForNode(_ request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" {
+		return 0, nil
+	}
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 || env.ConnectedNodeId != expectedNodeID {
+		return 0, nil
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	var count int64
+	for _, run := range m.runs {
+		if !run.Status.IsActive() || run.Status == model.AgentRunStatusQueued {
 			continue
 		}
 		th := m.threads[run.AgentThreadId]

@@ -867,6 +867,22 @@ func (s *TimerLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rct
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error) {
 	start := time.Now()
 
@@ -1103,6 +1119,22 @@ func (s *TimerLayerAgentHarnessStore) InterruptAllActiveRunsForNode(rctx request
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptAllActiveRunsForNode", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) InterruptExecutingRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.InterruptExecutingRunsForNode(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptExecutingRunsForNode", success, elapsed)
 	}
 	return result, err
 }
