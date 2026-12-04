@@ -725,6 +725,20 @@
         "EnforcePostsPerDay": null,
         "EnforceCooldown": null
     },
+    "HarnessSettings": {
+        "Enable": null,
+        "DefaultDriver": null,
+        "DefaultRuntimeMode": null,
+        "DefaultIdleSuspendMinutes": null,
+        "RunnerWSEndpointURL": null,
+        "RunnerHeartbeatTimeoutSeconds": null,
+        "WakeTimeoutSeconds": null,
+        "MaxActiveRunsPerUser": null,
+        "SystemBotUsername": null,
+        "SystemBotDisplayName": null,
+        "K8s": null,
+        "Tailscale": null
+    },
     "FeatureFlags": {
         "TestFeature": "true",
         "TestBoolFeature": false,
