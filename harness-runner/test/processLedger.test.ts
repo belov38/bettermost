@@ -1,0 +1,127 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { ProcessLedger, type ProcessLedgerEntry } from "../src/core/processLedger.js";
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+describe("ProcessLedger", () => {
+  let tmpDir: string;
+  const spawnedPids: number[] = [];
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-ledger-test-"));
+  });
+
+  afterEach(async () => {
+    for (const pid of spawnedPids.splice(0)) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it("spawns a detached process group, writes a ledger entry, and removes it on graceful stop", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+    const handle = await ledger.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const pid = handle.child.pid!;
+    spawnedPids.push(pid);
+
+    const entryPath = path.join(tmpDir, "processes", `${pid}.json`);
+    const raw = await fs.readFile(entryPath, "utf8");
+    const parsed = JSON.parse(raw) as ProcessLedgerEntry;
+    expect(parsed.pgid).toBe(pid);
+    expect(parsed.pid).toBe(pid);
+    expect(parsed.startTime.length).toBeGreaterThan(0);
+    expect(parsed.command).toContain("setInterval");
+    expect(parsed.owner.pid).toBe(process.pid);
+
+    await handle.stop();
+
+    expect(isPidAlive(pid)).toBe(false);
+    await expect(fs.access(entryPath)).rejects.toThrow();
+  });
+
+  it("reaps an orphan process group whose owner died and removes its ledger file", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+    const handle = await ledger.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const pid = handle.child.pid!;
+    spawnedPids.push(pid);
+
+    // Simulate the runner that owned this process having died (impossible PID + bogus startTime)
+    const entryPath = path.join(tmpDir, "processes", `${pid}.json`);
+    const entry = JSON.parse(await fs.readFile(entryPath, "utf8")) as ProcessLedgerEntry;
+    const deadOwnerEntry: ProcessLedgerEntry = {
+      ...entry,
+      owner: { pid: 999_999_999, startTime: "Thu Jan  1 00:00:00 1970" },
+    };
+    await fs.writeFile(entryPath, JSON.stringify(deadOwnerEntry), "utf8");
+
+    const reaped = await ledger.reapOrphans();
+    expect(reaped).toBe(1);
+    expect(isPidAlive(pid)).toBe(false);
+    await expect(fs.access(entryPath)).rejects.toThrow();
+  });
+
+  it("does not touch a process group owned by a live runner", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+    const handle = await ledger.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const pid = handle.child.pid!;
+    spawnedPids.push(pid);
+
+    const reaped = await ledger.reapOrphans();
+    expect(reaped).toBe(0);
+    expect(isPidAlive(pid)).toBe(true);
+
+    await handle.stop();
+  });
+
+  it("refuses to kill a recycled PID when startTime or command does not match", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: tmpDir });
+    const handle = await ledger.spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    const pid = handle.child.pid!;
+    spawnedPids.push(pid);
+
+    const entryPath = path.join(tmpDir, "processes", `${pid}.json`);
+    const entry = JSON.parse(await fs.readFile(entryPath, "utf8")) as ProcessLedgerEntry;
+    const mismatchedEntry: ProcessLedgerEntry = {
+      ...entry,
+      startTime: "MISMATCHED_START_TIME",
+      owner: { pid: 999_999_999, startTime: "Thu Jan  1 00:00:00 1970" },
+    };
+    await fs.writeFile(entryPath, JSON.stringify(mismatchedEntry), "utf8");
+
+    const reaped = await ledger.reapOrphans();
+    expect(reaped).toBe(0);
+    expect(isPidAlive(pid)).toBe(true);
+    // Stale file should still be cleaned up
+    await expect(fs.access(entryPath)).rejects.toThrow();
+
+    await handle.stop();
+  });
+});

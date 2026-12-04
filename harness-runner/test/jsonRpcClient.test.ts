@@ -1,0 +1,144 @@
+import { spawn } from "node:child_process";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  JsonRpcClient,
+  JsonRpcError,
+  redactSecrets,
+} from "../src/drivers/codex/jsonRpcClient.js";
+
+describe("JsonRpcClient", () => {
+  const cleanups: Array<() => void> = [];
+
+  afterEach(() => {
+    for (const fn of cleanups.splice(0).reverse()) {
+      fn();
+    }
+  });
+
+  it("correlates concurrent client requests, handles errors, notifications, and bidirectional server requests", async () => {
+    // Real Node child process speaking NDJSON JSON-RPC over stdio
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      let serverReqResolve;
+      rl.on("line", (line) => {
+        if (!line.trim()) return;
+        const msg = JSON.parse(line);
+        if (msg.method === "slow") {
+          setTimeout(() => {
+            process.stdout.write(JSON.stringify({ id: msg.id, result: { echoed: msg.params.val } }) + "\\n");
+          }, 40);
+        } else if (msg.method === "fast") {
+          // Split output into two chunks to test line reassembly
+          const raw = JSON.stringify({ id: msg.id, result: { ok: true } }) + "\\n";
+          process.stdout.write(raw.slice(0, 10));
+          setTimeout(() => process.stdout.write(raw.slice(10)), 5);
+        } else if (msg.method === "fail") {
+          process.stdout.write(JSON.stringify({ id: msg.id, error: { code: -32601, message: "Method not found" } }) + "\\n");
+        } else if (msg.method === "trigger_bidirectional") {
+          process.stdout.write(JSON.stringify({ method: "server/notify", params: { step: 1 } }) + "\\n");
+          process.stdout.write(JSON.stringify({ id: "srv_req_1", method: "ask/client", params: { q: "allow?" } }) + "\\n");
+          serverReqResolve = (res) => {
+            process.stdout.write(JSON.stringify({ id: msg.id, result: { clientAnswered: res } }) + "\\n");
+          };
+        } else if (msg.id === "srv_req_1" && serverReqResolve) {
+          serverReqResolve(msg.result);
+        }
+      });
+    `;
+
+    const child = spawn(process.execPath, ["-e", script], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    });
+
+    const notifications: Array<{ method: string; params: unknown }> = [];
+    const client = new JsonRpcClient({
+      child,
+      onNotification: (method, params) => {
+        notifications.push({ method, params });
+      },
+      onRequest: async (method, params) => {
+        if (method === "ask/client") {
+          return { decision: "approved", received: params };
+        }
+        throw new Error(`Unexpected method ${method}`);
+      },
+    });
+
+    // Fire slow and fast concurrently; fast resolves before slow
+    const [slowRes, fastRes] = await Promise.all([
+      client.request<{ echoed: string }>("slow", { val: "hello" }),
+      client.request<{ ok: boolean }>("fast", {}),
+    ]);
+    expect(slowRes).toEqual({ echoed: "hello" });
+    expect(fastRes).toEqual({ ok: true });
+
+    // JSON-RPC error response
+    await expect(client.request("fail")).rejects.toThrow(JsonRpcError);
+    try {
+      await client.request("fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(JsonRpcError);
+      expect((err as JsonRpcError).code).toBe(-32601);
+    }
+
+    // Bidirectional server request + notification
+    const biRes = await client.request<{ clientAnswered: { decision: string } }>(
+      "trigger_bidirectional",
+    );
+    expect(biRes.clientAnswered.decision).toBe("approved");
+    expect(notifications).toEqual([{ method: "server/notify", params: { step: 1 } }]);
+  });
+
+  it("rejects in-flight requests with redacted stderr when child crashes", async () => {
+    const script = `
+      const rl = require("node:readline").createInterface({ input: process.stdin });
+      rl.on("line", () => {
+        process.stderr.write("fatal: auth failed with Bearer top_secret_token_123 and sk-proj-abc1234567890xyz\\n");
+        process.exit(2);
+      });
+    `;
+
+    const child = spawn(process.execPath, ["-e", script], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    cleanups.push(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    });
+
+    const client = new JsonRpcClient({ child });
+    let caught: Error | undefined;
+    try {
+      await client.request("hang_then_crash");
+    } catch (err) {
+      caught = err as Error;
+    }
+
+    expect(caught).toBeDefined();
+    expect(caught?.message).toContain("exited");
+    expect(caught?.message).toContain("Bearer [REDACTED]");
+    expect(caught?.message).toContain("[REDACTED]");
+    expect(caught?.message).not.toContain("top_secret_token_123");
+    expect(caught?.message).not.toContain("sk-proj-abc1234567890xyz");
+  });
+
+  it("redacts secrets in arbitrary log strings", () => {
+    const raw =
+      "Authorization: Bearer abc.def.ghi OPENAI_API_KEY=sk-1234567890abcdefghij BETTERMOST_RUNNER_TOKEN=my_token_val";
+    const safe = redactSecrets(raw);
+    expect(safe).not.toContain("abc.def.ghi");
+    expect(safe).not.toContain("sk-1234567890abcdefghij");
+    expect(safe).not.toContain("my_token_val");
+  });
+});

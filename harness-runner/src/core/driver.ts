@@ -1,0 +1,138 @@
+import type {
+  AgentDriverKind,
+  AgentInteractionMode,
+  AgentProviderAuthStatus,
+  AgentProviderInstance,
+  AgentProviderModel,
+  AgentProviderStatus,
+  AgentRuntimeMode,
+  AgentRuntimeRequestResolutionStatus,
+  ContextHandoff,
+  ProviderCapabilities,
+  RunnerEventPayload,
+  TurnAttachment,
+} from "../protocol/types.js";
+
+export interface DriverCapabilities {
+  readonly supportsMultipleProviderThreadsPerSession: boolean;
+  readonly supportsSteer: boolean;
+  readonly supportsInterrupt: boolean;
+  readonly supportsPlanMode: boolean;
+  readonly supportsApprovals: boolean;
+  readonly supportsUserInput: boolean;
+  readonly supportsReasoning: boolean;
+  readonly supportsResume: boolean;
+  readonly supportsAttachments: boolean;
+  readonly runtimeModes: ReadonlyArray<AgentRuntimeMode>;
+  readonly interactionModes: ReadonlyArray<AgentInteractionMode>;
+}
+
+export interface ProviderSnapshot {
+  readonly driverKind: AgentDriverKind;
+  readonly instanceKey: string;
+  readonly displayName: string;
+  readonly enabled: boolean;
+  readonly status: AgentProviderStatus;
+  readonly version?: string;
+  readonly authStatus: AgentProviderAuthStatus;
+  readonly capabilities: DriverCapabilities;
+  readonly models: ReadonlyArray<AgentProviderModel>;
+  readonly updatedAt: number;
+}
+
+export interface StartTurnParams {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly nativeThreadId?: string;
+  readonly model?: string;
+  readonly runtimeMode: AgentRuntimeMode;
+  readonly interactionMode: AgentInteractionMode;
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly attachments?: ReadonlyArray<TurnAttachment>;
+  readonly handoff?: ContextHandoff;
+}
+
+export interface SteerTurnParams {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly message: string;
+}
+
+export interface InterruptTurnParams {
+  readonly runId: string;
+  readonly threadId: string;
+  readonly reason?: string;
+}
+
+export interface RespondRequestParams {
+  readonly requestId: string;
+  readonly runId: string;
+  readonly threadId: string;
+  readonly nativeRequestId: string;
+  readonly status: AgentRuntimeRequestResolutionStatus;
+  readonly response: Record<string, unknown>;
+}
+
+export interface UnloadThreadParams {
+  readonly threadId: string;
+  readonly nativeThreadId?: string;
+}
+
+export interface GenerateTitleParams {
+  readonly threadId: string;
+  readonly model?: string;
+  readonly promptExcerpt: string;
+  readonly responseExcerpt: string;
+}
+
+export type DriverEventListener = (event: RunnerEventPayload) => void;
+
+export interface HarnessDriver {
+  readonly driverKind: AgentDriverKind;
+  readonly capabilities: DriverCapabilities;
+  setEventListener(listener: DriverEventListener): void;
+  probe(): Promise<ProviderSnapshot>;
+  ensureSession(): Promise<void>;
+  startTurn(params: StartTurnParams): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }>;
+  steerTurn(params: SteerTurnParams): Promise<void>;
+  interruptTurn(params: InterruptTurnParams): Promise<void>;
+  respondRequest(params: RespondRequestParams): Promise<void>;
+  unloadThread(params: UnloadThreadParams): Promise<void>;
+  generateTitle(params: GenerateTitleParams): Promise<string>;
+  shutdown(): Promise<void>;
+}
+
+export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilities {
+  return {
+    supports_steer: cap.supportsSteer,
+    supports_interrupt: cap.supportsInterrupt,
+    supports_plan_mode: cap.supportsPlanMode,
+    supports_approvals: cap.supportsApprovals,
+    supports_user_input: cap.supportsUserInput,
+    supports_reasoning: cap.supportsReasoning,
+    supports_resume: cap.supportsResume,
+    supports_attachments: cap.supportsAttachments,
+    runtime_modes: [...cap.runtimeModes],
+    interaction_modes: [...cap.interactionModes],
+  };
+}
+
+export function toWireProviderInstance(
+  snapshot: ProviderSnapshot,
+  environmentId?: string,
+): AgentProviderInstance {
+  return {
+    ...(environmentId ? { environment_id: environmentId } : {}),
+    driver_kind: snapshot.driverKind,
+    instance_key: snapshot.instanceKey,
+    display_name: snapshot.displayName,
+    enabled: snapshot.enabled,
+    status: snapshot.status,
+    ...(snapshot.version ? { version: snapshot.version } : {}),
+    auth_status: snapshot.authStatus,
+    capabilities: toWireCapabilities(snapshot.capabilities),
+    models: snapshot.models,
+    update_at: snapshot.updatedAt,
+  };
+}

@@ -1,0 +1,338 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type {
+  DriverCapabilities,
+  DriverEventListener,
+  GenerateTitleParams,
+  HarnessDriver,
+  InterruptTurnParams,
+  ProviderSnapshot,
+  RespondRequestParams,
+  StartTurnParams,
+  SteerTurnParams,
+  UnloadThreadParams,
+} from "../src/core/driver.js";
+import { SessionManager } from "../src/core/sessionManager.js";
+import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.js";
+
+class FakeDriver implements HarnessDriver {
+  readonly driverKind: AgentDriverKind;
+  readonly capabilities: DriverCapabilities = {
+    supportsMultipleProviderThreadsPerSession: true,
+    supportsSteer: true,
+    supportsInterrupt: true,
+    supportsPlanMode: true,
+    supportsApprovals: true,
+    supportsUserInput: true,
+    supportsReasoning: true,
+    supportsResume: true,
+    supportsAttachments: false,
+    runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+    interactionModes: ["default", "plan"],
+  };
+
+  private listener: DriverEventListener | undefined;
+  public ensureSessionCalls = 0;
+  public probeCalls = 0;
+  public shutdownCalls = 0;
+  public lastStartTurn: StartTurnParams | undefined;
+  public steered: SteerTurnParams[] = [];
+  public interrupted: InterruptTurnParams[] = [];
+  public responded: RespondRequestParams[] = [];
+  public unloaded: UnloadThreadParams[] = [];
+
+  constructor(kind: AgentDriverKind = "codex") {
+    this.driverKind = kind;
+  }
+
+  setEventListener(listener: DriverEventListener): void {
+    this.listener = listener;
+  }
+
+  emit(event: RunnerEventPayload): void {
+    this.listener?.(event);
+  }
+
+  async probe(): Promise<ProviderSnapshot> {
+    this.probeCalls++;
+    return {
+      driverKind: this.driverKind,
+      instanceKey: "default",
+      displayName: this.driverKind === "codex" ? "Codex" : "Claude",
+      enabled: true,
+      status: "ready",
+      version: "1.0.0",
+      authStatus: "authenticated",
+      capabilities: this.capabilities,
+      models: [{ id: "test-model", display_name: "Test Model", is_default: true }],
+      updatedAt: 1733270000000,
+    };
+  }
+
+  async ensureSession(): Promise<void> {
+    this.ensureSessionCalls++;
+  }
+
+  async startTurn(params: StartTurnParams) {
+    this.lastStartTurn = params;
+    return { nativeThreadId: "nth_1", nativeTurnId: "nturn_1" };
+  }
+
+  async steerTurn(params: SteerTurnParams): Promise<void> {
+    this.steered.push(params);
+  }
+
+  async interruptTurn(params: InterruptTurnParams): Promise<void> {
+    this.interrupted.push(params);
+  }
+
+  async respondRequest(params: RespondRequestParams): Promise<void> {
+    this.responded.push(params);
+  }
+
+  async unloadThread(params: UnloadThreadParams): Promise<void> {
+    this.unloaded.push(params);
+  }
+
+  async generateTitle(params: GenerateTitleParams): Promise<string> {
+    return `Title: ${params.promptExcerpt.slice(0, 20)}`;
+  }
+
+  async shutdown(): Promise<void> {
+    this.shutdownCalls++;
+  }
+}
+
+describe("SessionManager", () => {
+  let tmpWorkspace: string;
+
+  beforeEach(async () => {
+    tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), "bm-sm-test-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpWorkspace, { recursive: true, force: true });
+  });
+
+  it("lazily opens session, resolves workspace cwd, coalesces deltas and flushes before barrier events", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const runlessEvents: RunnerEventPayload[] = [];
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 500,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: (ev) => runlessEvents.push(ev),
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "f1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_1",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        model: "gpt-5-codex",
+        runtime_mode: "auto-accept-edits",
+        interaction_mode: "default",
+        prompt: "Hello",
+      },
+    });
+
+    expect(driver.ensureSessionCalls).toBe(1);
+    expect(driver.lastStartTurn?.cwd).toBe(
+      path.join(await fs.realpath(tmpWorkspace), "threads", "th_1"),
+    );
+    expect(sm.getHeartbeatState()).toEqual({
+      activeRunIds: ["run_1"],
+      loadedThreadIds: ["th_1"],
+    });
+
+    // Emit two text deltas then an item.upsert barrier before the 500ms flush timer fires
+    driver.emit({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: { delta: "Hel", native_item_id: "m1" },
+    });
+    driver.emit({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: { delta: "lo", native_item_id: "m1" },
+    });
+    expect(runEvents).toHaveLength(0);
+
+    driver.emit({
+      kind: "item.upsert",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: { native_item_id: "cmd_1", kind: "command", status: "running" },
+    });
+
+    expect(runEvents.map((e) => e.kind)).toEqual(["text.delta", "item.upsert"]);
+    expect(runEvents[0]?.data.delta).toBe("Hello");
+
+    // Emit terminal run.completed -> removes run from activeRunIds
+    driver.emit({
+      kind: "run.completed",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: {},
+    });
+    expect(sm.getHeartbeatState().activeRunIds).toEqual([]);
+
+    await sm.shutdown();
+    expect(driver.shutdownCalls).toBe(1);
+  });
+
+  it("emits run.failed when requested cwd escapes workspaceRoot without calling driver", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 60,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "f2",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_bad",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        cwd: "../../etc",
+        prompt: "hi",
+      },
+    });
+
+    expect(driver.lastStartTurn).toBeUndefined();
+    expect(runEvents).toHaveLength(1);
+    expect(runEvents[0]?.kind).toBe("run.failed");
+    expect(runEvents[0]?.data.error_code).toBe("invalid_workspace_cwd");
+
+    await sm.shutdown();
+  });
+
+  it("routes steer, interrupt, respond_request, unload_thread, generate_title, and probe_providers (full inventory)", async () => {
+    const codex = new FakeDriver("codex");
+    const claude = new FakeDriver("claude");
+    const runlessEvents: RunnerEventPayload[] = [];
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 60,
+      drivers: [codex, claude],
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: (ev) => runlessEvents.push(ev),
+      },
+    });
+
+    // Initial full probe
+    const initialProviders = await sm.probeProviders();
+    expect(initialProviders.map((p) => p.driver_kind)).toEqual(["codex", "claude"]);
+
+    await sm.handleServerFrame({
+      id: "c1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_1",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "approval-required",
+        interaction_mode: "default",
+        prompt: "Run tests",
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "c2",
+      type: "server.steer_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_1", thread_id: "th_1", message: "Skip slow tests" },
+    });
+    expect(codex.steered).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "c3",
+      type: "server.respond_request",
+      ts: Date.now(),
+      payload: {
+        request_id: "req_1",
+        run_id: "run_1",
+        thread_id: "th_1",
+        native_request_id: "call_1",
+        status: "approved",
+        response: { decision: "accept" },
+      },
+    });
+    expect(codex.responded).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "c4",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_1", thread_id: "th_1", reason: "user_stop" },
+    });
+    expect(codex.interrupted).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "c5",
+      type: "server.unload_thread",
+      ts: Date.now(),
+      payload: { thread_id: "th_1", driver_kind: "codex", native_thread_id: "nth_1" },
+    });
+    expect(codex.unloaded).toHaveLength(1);
+    expect(sm.getHeartbeatState().loadedThreadIds).toEqual([]);
+
+    await sm.handleServerFrame({
+      id: "c6",
+      type: "server.generate_title",
+      ts: Date.now(),
+      payload: {
+        thread_id: "th_1",
+        driver_kind: "codex",
+        prompt_excerpt: "Fix login bug",
+        response_excerpt: "Fixed token check",
+      },
+    });
+    const titleEv = runlessEvents.find((e) => e.kind === "title.generated");
+    expect(titleEv?.data.title).toBe("Title: Fix login bug");
+
+    // Partial probe request must still emit COMPLETE environment provider inventory!
+    await sm.handleServerFrame({
+      id: "c7",
+      type: "server.probe_providers",
+      ts: Date.now(),
+      payload: { drivers: ["codex"] },
+    });
+    expect(codex.probeCalls).toBe(2);
+    expect(claude.probeCalls).toBe(1);
+    const probeEv = runlessEvents.find((e) => e.kind === "providers.probed");
+    const probedList = probeEv?.data.providers as Array<{ driver_kind: string }>;
+    expect(probedList.map((p) => p.driver_kind)).toEqual(["codex", "claude"]);
+
+    await sm.shutdown();
+  });
+});
