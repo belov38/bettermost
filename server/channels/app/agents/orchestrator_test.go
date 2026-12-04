@@ -1596,6 +1596,32 @@ type failingAgentStoreWrapper struct {
 	mu                    sync.Mutex
 	interruptFailCount    int
 	updateThreadFailError error
+	getThreadFailCount    int
+	listRunsFailCount     int
+	listRunsCalls         int
+}
+
+func (w *failingAgentStoreWrapper) GetThread(rctx request.CTX, id string) (*model.AgentThread, error) {
+	w.mu.Lock()
+	if w.getThreadFailCount > 0 {
+		w.getThreadFailCount--
+		w.mu.Unlock()
+		return nil, errors.New("transient get thread db error")
+	}
+	w.mu.Unlock()
+	return w.memHarnessStore.GetThread(rctx, id)
+}
+
+func (w *failingAgentStoreWrapper) ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error) {
+	w.mu.Lock()
+	w.listRunsCalls++
+	if w.listRunsFailCount > 0 {
+		w.listRunsFailCount--
+		w.mu.Unlock()
+		return nil, errors.New("transient list runs db error")
+	}
+	w.mu.Unlock()
+	return w.memHarnessStore.ListRunsByThread(rctx, agentThreadID, limit)
 }
 
 func (w *failingAgentStoreWrapper) InterruptAllActiveRunsForNode(rctx request.CTX, envID, expectedNodeID, errorCode, errorMessage string, completedAt int64) (int64, error) {
@@ -2470,7 +2496,7 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		orch.mu.Unlock()
 	})
 
-	t.Run("DeleteThread and DeleteUserEnvironment purge handoff maps and cache avoids retry rebuilds and empty NativeThreadId preserves pod_recreated", func(t *testing.T) {
+	t.Run("offline post edits/deletes are never leaked via stale cache, empty NativeThreadId preserves pod_recreated, and Delete purges maps", func(t *testing.T) {
 		st := newMemHarnessStore()
 		host := newFakeAppHost()
 		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
@@ -2483,21 +2509,23 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 
 		th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{DriverKind: model.AgentDriverCodex})
 		require.NoError(t, err)
-		seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000, "Cached prompt", "Cached reply")
+		run1 := seedHandoffRunWithPosts(t, st, host, rctx, th, model.AgentRunStatusCompleted, 1000, "Original prompt text", "Secret draft to delete")
 
 		// Mark pod_recreated while thread has empty NativeThreadId -> must preserve pod_recreated in Summary!
 		orch.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
 
-		// First attempt while offline populates handoffCache; retry on reconnect must hit cache without extra GetPost calls!
+		// First attempt while offline fails dispatch.
 		runQueued, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Queued across retries"})
 		require.NoError(t, err)
 		require.Equal(t, model.AgentRunStatusQueued, runQueued.Status)
 
+		// While runner is offline, user edits trigger post and deletes response post!
 		host.mu.Lock()
-		callsAfterFirstAttempt := host.getPostCalls
+		host.posts[run1.TriggerPostId].Message = "Edited safe prompt text"
+		delete(host.posts, run1.ResponsePostId)
 		host.mu.Unlock()
 
-		// Reconnect runner -> dispatches runQueued using cached handoff (only 1 GetPost for triggerPost, NOT rebuilding handoff history!).
+		// Reconnect runner -> dispatches runQueued with FRESH post state (edited text present, deleted text absent)!
 		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
 		cmd := waitForCmd(t, cmds, MsgServerStartTurn)
 		var p ServerStartTurnPayload
@@ -2505,11 +2533,10 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		require.NotNil(t, p.Handoff)
 		assert.Equal(t, HandoffReasonSessionLost, p.Handoff.Reason)
 		assert.Contains(t, p.Handoff.Summary, HandoffTriggerPodRecreated, "empty NativeThreadId must preserve active pod_recreated cause before generic session_lost")
-
-		host.mu.Lock()
-		deltaCalls := host.getPostCalls - callsAfterFirstAttempt
-		host.mu.Unlock()
-		assert.LessOrEqual(t, deltaCalls, 1, "retry dispatch must reuse cached handoff without re-reading prior history posts")
+		rawHandoff, _ := json.Marshal(p.Handoff)
+		assert.Contains(t, string(rawHandoff), "Edited safe prompt text")
+		assert.NotContains(t, string(rawHandoff), "Original prompt text", "stale pre-edit post content must not be sent")
+		assert.NotContains(t, string(rawHandoff), "Secret draft to delete", "deleted post content must not leak after retry")
 
 		// DeleteThread must clean up per-thread maps!
 		orch.MarkThreadHandoff(th.Id, HandoffTriggerDriverSwitch)
@@ -2517,17 +2544,147 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		orch.mu.Lock()
 		_, hasReason := orch.handoffReason[th.Id]
 		_, hasResetGen := orch.threadResetGen[th.Id]
-		_, hasCache := orch.handoffCache[th.Id]
 		orch.mu.Unlock()
 		assert.False(t, hasReason, "DeleteThread must purge handoffReason")
 		assert.False(t, hasResetGen, "DeleteThread must purge threadResetGen")
-		assert.False(t, hasCache, "DeleteThread must purge handoffCache")
 
-		// DeleteUserEnvironment must clean up envReset!
+		// Create a second thread, call MarkThreadHandoff (empty envID), then DeleteUserEnvironment WITHOUT DeleteThread!
+		th2, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{DriverKind: model.AgentDriverCodex})
+		require.NoError(t, err)
+		orch.MarkThreadHandoff(th2.Id, HandoffTriggerSessionLost)
+
 		require.NoError(t, orch.DeleteUserEnvironment(rctx, ownerID))
 		orch.mu.Lock()
 		_, hasEnvReset := orch.envReset[env.Id]
+		_, hasTh2Reason := orch.handoffReason[th2.Id]
 		orch.mu.Unlock()
 		assert.False(t, hasEnvReset, "DeleteUserEnvironment must purge envReset")
+		assert.False(t, hasTh2Reason, "DeleteUserEnvironment must also purge MarkThreadHandoff entries for environment threads")
+	})
+
+	t.Run("deriveFallbackTitle redacts quoted secrets before truncating", func(t *testing.T) {
+		prompt := `Configure PASSWORD="super_long_secret_password_value_that_exceeds_sixty_runes_limit_123456"`
+		title := deriveFallbackTitle(prompt)
+		assert.NotContains(t, title, "super_long_secret_password")
+		assert.Contains(t, title, "[REDACTED]")
+	})
+
+	t.Run("tryDispatchNextQueuedWithDelay reschedules on transient GetThread and ListRunsByThread DB errors", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		st := &failingAgentStoreWrapper{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		// Connect runner first, then create a queued run directly and trigger tryDispatchNextQueued
+		// with transient GetThread AND ListRunsByThread failures to prove both reschedule the drain timer!
+		_, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{DriverKind: model.AgentDriverCodex})
+		require.NoError(t, err)
+		trig, err := host.CreatePost(rctx, &model.Post{UserId: ownerID, ChannelId: th.ChannelId, RootId: th.RootPostId, Message: "Must not stick on DB blip"})
+		require.NoError(t, err)
+		resp, err := host.CreatePost(rctx, &model.Post{Type: model.PostTypeLLMBot, UserId: th.BotUserId, ChannelId: th.ChannelId, RootId: th.RootPostId})
+		require.NoError(t, err)
+		runQueued, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId:  th.Id,
+			TriggerPostId:  trig.Id,
+			ResponsePostId: resp.Id,
+			DriverKind:     model.AgentDriverCodex,
+			Status:         model.AgentRunStatusQueued,
+		})
+		require.NoError(t, err)
+
+		// Inject 1 transient GetThread failure + 1 transient ListRunsByThread failure into tryDispatchNextQueued!
+		st.mu.Lock()
+		st.getThreadFailCount = 1
+		st.listRunsFailCount = 1
+		st.mu.Unlock()
+
+		orch.tryDispatchNextQueued(rctx, th.Id)
+		cmd := waitForCmd(t, cmds, MsgServerStartTurn)
+		var p ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(cmd.Payload, &p))
+		assert.Equal(t, runQueued.Id, p.RunID)
+		assert.Equal(t, "Must not stick on DB blip", p.Prompt)
+
+		// Confirm both injected transient errors were actually exercised and recovered.
+		st.mu.Lock()
+		assert.Equal(t, 0, st.getThreadFailCount)
+		assert.Equal(t, 0, st.listRunsFailCount)
+		st.mu.Unlock()
+	})
+
+	t.Run("old-driver run.started after driver switch does not consume threadResetGen, single ListRunsByThread per dispatch, and envReset beats stale session_lost", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		st := &failingAgentStoreWrapper{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{Store: st, Host: host, Provisioner: NewBYOProvisioner()})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, nil)
+
+		th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{DriverKind: model.AgentDriverCodex})
+		require.NoError(t, err)
+		seedHandoffRunWithPosts(t, baseStore, host, rctx, th, model.AgentRunStatusCompleted, 1000, "Prior prompt", "Prior reply")
+
+		// 1. Stale pending session_lost + newer pod_recreated -> pod_recreated MUST win (not be masked by session_lost)!
+		orch.MarkThreadHandoff(th.Id, HandoffTriggerSessionLost)
+		orch.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
+
+		// Reset ListRunsByThread counter right before StartTurn to verify exactly 1 ListRunsByThread call!
+		st.mu.Lock()
+		st.listRunsCalls = 0
+		st.mu.Unlock()
+
+		run1, err := orch.StartTurn(rctx, th.Id, StartTurnRequest{Prompt: "Check reset priority and single query"})
+		require.NoError(t, err)
+
+		st.mu.Lock()
+		listCalls := st.listRunsCalls
+		st.mu.Unlock()
+		assert.Equal(t, 1, listCalls, "StartTurn + dispatchRunToRunner must call ListRunsByThread exactly once")
+
+		cmd1 := waitForCmd(t, cmds, MsgServerStartTurn)
+		var p1 ServerStartTurnPayload
+		require.NoError(t, json.Unmarshal(cmd1.Payload, &p1))
+		require.NotNil(t, p1.Handoff)
+		assert.Contains(t, p1.Handoff.Summary, HandoffTriggerPodRecreated, "newer pod_recreated must take precedence over stale session_lost")
+
+		// 2. Switch thread driver codex -> claude BEFORE run1's EventRunStarted arrives!
+		claudeDriver := model.AgentDriverClaude
+		_, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{DriverKind: &claudeDriver})
+		require.NoError(t, err)
+
+		// Now run1 (codex) emits EventRunStarted -> MUST NOT consume claude's threadResetGen or driver_switch!
+		startData, _ := json.Marshal(RunStartedData{})
+		startEvt, _ := json.Marshal(RunnerEventPayload{
+			Kind:           EventRunStarted,
+			ThreadID:       th.Id,
+			RunID:          run1.Id,
+			NativeThreadID: "codex-late-after-switch",
+			Data:           startData,
+		})
+		require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 1, Payload: startEvt}))
+		require.Eventually(t, func() bool {
+			r, rErr := baseStore.GetRun(rctx, run1.Id)
+			return rErr == nil && r.Status == model.AgentRunStatusRunning
+		}, 2*time.Second, 15*time.Millisecond)
+
+		orch.mu.Lock()
+		syncedGen := orch.threadResetGen[th.Id].gen
+		pendingReason := orch.handoffReason[th.Id].reason
+		orch.mu.Unlock()
+		assert.Equal(t, uint64(0), syncedGen, "old codex run.started after driver switch must not advance threadResetGen")
+		assert.Equal(t, HandoffTriggerDriverSwitch, pendingReason, "old codex run.started must not consume claude driver_switch")
 	})
 }

@@ -568,9 +568,22 @@ func TestRedactSecretsQuotedJSONTruncatedPEMAndProse(t *testing.T) {
 	assert.Contains(t, redacted, "[REDACTED]")
 	assert.Contains(t, redacted, "[REDACTED PRIVATE KEY]")
 
-	// 2. Normal prose mentioning sensitive nouns without assignment must NOT be mangled.
-	prose := "I reset my password yesterday after the token expired, and rotated the secret config."
+	// 2. Normal prose mentioning sensitive nouns or "Basic ..." without auth header must NOT be mangled.
+	prose := "I reset my password yesterday after the token expired, and rotated the secret config. Basic troubleshooting steps apply."
 	assert.Equal(t, prose, RedactSecrets(prose))
+
+	// 2b. Unclosed quoted secrets (e.g., from previously truncated titles/messages) must still be redacted.
+	unclosed := strings.Join([]string{
+		`PASSWORD="truncated_secret_without_closing_quote`,
+		`DB_PASSWORD='truncated_single_secret`,
+		`{"token": "truncated_json_secret`,
+		`Normal second line with "safe words"`,
+	}, "\n")
+	redactedUnclosed := RedactSecrets(unclosed)
+	assert.NotContains(t, redactedUnclosed, "truncated_secret_without_closing_quote")
+	assert.NotContains(t, redactedUnclosed, "truncated_single_secret")
+	assert.NotContains(t, redactedUnclosed, "truncated_json_secret")
+	assert.Contains(t, redactedUnclosed, `Normal second line with "safe words"`)
 
 	// 3. Plan markdown containing a long PEM block must be redacted BEFORE truncation.
 	st := newMemHarnessStore()
@@ -684,8 +697,9 @@ func TestBuildContextHandoffAccountsForRunnerFormattingOverheadAndTinyBudget(t *
 		assert.LessOrEqual(t, utf8.RuneCountInString(rendered), budget, "rendered handoff prompt must fit in MaxRuneBudget=%d", budget)
 	}
 
-	// 2. Tiny budget smaller than fixed runner wrapper overhead must not panic or return negative/invalid UTF-8.
-	for _, tinyBudget := range []int{10, 60, 100} {
+	// 2. Tiny budget <= fixed runner wrapper overhead returns (nil, nil) so the rendered handoff
+	// invariant `renderedRuneCount(handoff) <= MaxRuneBudget` holds strictly even for tiny budgets like 10.
+	for _, tinyBudget := range []int{10, 60, 100, handoffHeaderOverheadRunes} {
 		h, err := BuildContextHandoff(rctx, st, host, th, HandoffReasonSessionLost, HandoffOptions{
 			MaxRuneBudget:        tinyBudget,
 			MaxRecentTurns:       12,
@@ -693,13 +707,7 @@ func TestBuildContextHandoffAccountsForRunnerFormattingOverheadAndTinyBudget(t *
 			IncludeToolSummaries: true,
 		})
 		require.NoError(t, err)
-		require.NotNil(t, h)
-		assert.True(t, h.Truncated)
-		assert.NotNil(t, h.RecentTurns, "recent_turns must remain a non-nil slice")
-		assert.Empty(t, h.RecentTurns)
-		assert.Greater(t, h.OmittedTurns, 0)
-		assert.True(t, utf8.ValidString(h.Summary))
-		assert.LessOrEqual(t, utf8.RuneCountInString(h.Summary), tinyBudget)
+		assert.Nil(t, h, "budget=%d <= header overhead must return nil so rendered prompt never exceeds MaxRuneBudget", tinyBudget)
 	}
 }
 

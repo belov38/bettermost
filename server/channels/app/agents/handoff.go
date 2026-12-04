@@ -119,19 +119,6 @@ func normalizeHandoffWireReason(reason string) string {
 	}
 }
 
-func cloneContextHandoff(h *ContextHandoff) *ContextHandoff {
-	if h == nil {
-		return nil
-	}
-	cp := *h
-	if h.RecentTurns != nil {
-		cp.RecentTurns = append([]HandoffTurn(nil), h.RecentTurns...)
-	} else {
-		cp.RecentTurns = make([]HandoffTurn, 0)
-	}
-	return &cp
-}
-
 type secretRedactionRule struct {
 	pattern     *regexp.Regexp
 	replacement string
@@ -150,7 +137,8 @@ var handoffSecretRules = []secretRedactionRule{
 		replacement: "${1}[REDACTED]",
 	},
 	{
-		pattern:     regexp.MustCompile(`(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}`),
+		// Strictly match Authorization: Basic <base64> headers so normal prose ("Basic troubleshooting") is untouched.
+		pattern:     regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=]{8,}`),
 		replacement: "${1}[REDACTED]",
 	},
 	{
@@ -170,18 +158,18 @@ var handoffSecretRules = []secretRedactionRule{
 		replacement: "[REDACTED]",
 	},
 	{
-		// JSON string fields: "password": "secret value", "token": "..."
-		pattern:     regexp.MustCompile(`(?i)("` + sensitiveKeyPattern + `"\s*:\s*)"(?:\\.|[^"\\])*"`),
+		// JSON string fields (including truncated/unclosed trailing quote on same line): "password": "secret"
+		pattern:     regexp.MustCompile(`(?im)("` + sensitiveKeyPattern + `"\s*:\s*)"(?:\\.|[^"\\\r\n])*(?:"|$)`),
 		replacement: `${1}"[REDACTED]"`,
 	},
 	{
-		// Double-quoted shell / YAML / env assignments: PASSWORD="example value", api_key: "secret123"
-		pattern:     regexp.MustCompile(`(?i)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)"(?:\\.|[^"\\])*"`),
+		// Double-quoted shell / YAML / env assignments (including unclosed trailing quote): PASSWORD="example value"
+		pattern:     regexp.MustCompile(`(?im)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)"(?:\\.|[^"\\\r\n])*(?:"|$)`),
 		replacement: `${1}"[REDACTED]"`,
 	},
 	{
-		// Single-quoted shell / YAML / env assignments: DB_PASSWORD='single quoted pass', secret: '...'
-		pattern:     regexp.MustCompile(`(?i)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)'[^']*'`),
+		// Single-quoted shell / YAML / env assignments (including unclosed trailing quote): DB_PASSWORD='single quoted pass'
+		pattern:     regexp.MustCompile(`(?im)\b(` + sensitiveKeyPattern + `\s*[=:]\s*)'[^'\r\n]*(?:'|$)`),
 		replacement: `${1}'[REDACTED]'`,
 	},
 	{
@@ -248,7 +236,8 @@ type extractedHandoffTurn struct {
 // and structured turn items) when switching harness drivers, recovering a lost native session,
 // or handling pod recreation / environment resets.
 //
-// Returns (nil, nil) if the thread has no completed/terminal turns with recoverable content.
+// Returns (nil, nil) if the thread has no completed/terminal turns with recoverable content
+// or if MaxRuneBudget cannot even accommodate the runner framing overhead.
 // Propagates operational database/post-store errors (ignoring store.ErrNotFound for deleted posts).
 func BuildContextHandoff(
 	rctx request.CTX,
@@ -261,16 +250,38 @@ func BuildContextHandoff(
 	if thread == nil || st == nil {
 		return nil, nil
 	}
-	opts = normalizeHandoffOptions(opts)
-
 	masterCtx := store.RequestContextWithMaster(rctx)
 	runs, err := st.ListRunsByThread(masterCtx, thread.Id, 0)
 	if err != nil {
 		return nil, err
 	}
-	if len(runs) == 0 {
+	return BuildContextHandoffWithRuns(masterCtx, st, host, thread, runs, reason, opts)
+}
+
+// BuildContextHandoffWithRuns builds portable context handoff using an already-fetched slice of
+// thread runs, avoiding duplicate ListRunsByThread queries under lockThread.
+func BuildContextHandoffWithRuns(
+	rctx request.CTX,
+	st store.AgentHarnessStore,
+	host HandoffPostReader,
+	thread *model.AgentThread,
+	runs []*model.AgentRun,
+	reason string,
+	opts HandoffOptions,
+) (*ContextHandoff, error) {
+	if thread == nil || st == nil || len(runs) == 0 {
 		return nil, nil
 	}
+	opts = normalizeHandoffOptions(opts)
+
+	// If MaxRuneBudget cannot even fit the runner prompt framing overhead, return (nil, nil)
+	// so the rendered prompt invariant `renderedRuneCount(handoff) <= MaxRuneBudget` holds strictly.
+	contentBudget := opts.MaxRuneBudget - handoffHeaderOverheadRunes
+	if contentBudget <= 0 {
+		return nil, nil
+	}
+
+	masterCtx := store.RequestContextWithMaster(rctx)
 
 	// Copy and sort deterministically in chronological order (CreateAt ASC, Id ASC).
 	orderedRuns := make([]*model.AgentRun, 0, len(runs))
@@ -393,22 +404,6 @@ func BuildContextHandoff(
 	safeTitle := RedactSecrets(strings.TrimSpace(thread.Title))
 	skippedOldMessages := skippedOldRuns * 2
 	totalMessages := len(extracted) + skippedOldMessages
-
-	// Account for runner prompt framing overhead (<context_handoff>, section titles, role prefixes).
-	contentBudget := opts.MaxRuneBudget - handoffHeaderOverheadRunes
-	if contentBudget <= 0 {
-		// Tiny budget smaller than fixed runner wrapper: emit summary-only handoff cleanly bounded
-		// to MaxRuneBudget without panicking or underflowing.
-		summary := buildHandoffSummary(safeTitle, wireReason, triggerLabel, totalMessages, extracted, skippedOldRuns)
-		summary, _ = truncateHandoffRunes(summary, opts.MaxRuneBudget)
-		return &ContextHandoff{
-			Reason:       wireReason,
-			Summary:      summary,
-			RecentTurns:  make([]HandoffTurn, 0),
-			OmittedTurns: totalMessages,
-			Truncated:    true,
-		}, nil
-	}
 
 	// Pass 1: Candidate window of up to MaxRecentTurns newest entries.
 	startIdx := 0
