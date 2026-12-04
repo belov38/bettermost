@@ -115,6 +115,8 @@ interface ActiveOpenCodeTurn {
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
   stepUsageCounter: number;
+  baselineMessageCount?: number;
+  baselineMessageIds?: Set<string>;
   readonly usageByKey: Map<string, AgentTokenUsage>;
   readonly messageRoles: Map<string, string>;
   readonly partTypes: Map<string, string>;
@@ -393,11 +395,20 @@ function mapFormAnswersToRecord(
   const out: Record<string, unknown> = {};
   for (const q of questions) {
     const raw = rawAnswers[q.id] ?? rawAnswers[q.header] ?? rawAnswers[q.question];
-    if (raw === undefined) continue;
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw === "string" && raw.trim().length === 0) continue;
+    if (Array.isArray(raw) && raw.length === 0) continue;
+
     const coerced = coerceV2FormValue(raw, q);
-    if (coerced !== undefined) {
-      out[q.id] = coerced;
+    if (coerced === undefined) {
+      if (q.fieldType === "boolean" || q.fieldType === "integer" || q.fieldType === "number") {
+        throw new Error(
+          `Invalid ${q.fieldType} value for form field "${q.id}": ${JSON.stringify(raw)}`,
+        );
+      }
+      continue;
     }
+    out[q.id] = coerced;
   }
   return out;
 }
@@ -770,6 +781,24 @@ export class OpenCodeDriver implements HarnessDriver {
         ...(parsedModel ? { model: parsedModel } : {}),
         ...(params.interactionMode === "plan" ? { agent: "plan" } : {}),
       };
+
+      // Snapshot prior message IDs on resumed sessions before submitting the new prompt so
+      // SSE reconnect reconciliation never replays an earlier turn's assistant message.
+      if (!createdFreshSession) {
+        try {
+          const priorMessages = await client.getSessionMessages(sessionId, params.cwd);
+          ctx.baselineMessageCount = priorMessages.length;
+          const ids = new Set<string>();
+          for (const msg of priorMessages) {
+            const info = isRecord(msg.info) ? msg.info : undefined;
+            const id = asString(info?.id) ?? asString(msg.id);
+            if (id) ids.add(id);
+          }
+          ctx.baselineMessageIds = ids;
+        } catch {
+          // Best-effort snapshot; reconciliation also scopes after the latest user message.
+        }
+      }
 
       const promptAbortController = new AbortController();
       ctx.promptAbortController = promptAbortController;
@@ -1285,27 +1314,169 @@ export class OpenCodeDriver implements HarnessDriver {
 
     if (ctx.settled) return;
 
-    // Locate the most recent assistant message across v1 ({ info, parts }) and v2 ({ role, ... }) schemas
-    let latestAssistant: Record<string, unknown> | undefined;
-    let latestInfo: Record<string, unknown> | undefined;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (!msg) continue;
+    const getMsgId = (msg: Record<string, unknown>): string | undefined => {
+      const info = isRecord(msg.info) ? msg.info : undefined;
+      return asString(info?.id) ?? asString(msg.id);
+    };
+    const isUserMsg = (msg: Record<string, unknown>): boolean => {
       const info = isRecord(msg.info) ? msg.info : undefined;
       const role = asString(info?.role) ?? asString(msg.role);
-      if (role === "assistant") {
-        latestAssistant = msg;
-        latestInfo = info;
+      const msgType = asString(msg.type);
+      return role === "user" || msgType === "user";
+    };
+    const isAssistantMsg = (msg: Record<string, unknown>): boolean => {
+      const info = isRecord(msg.info) ? msg.info : undefined;
+      const role = asString(info?.role) ?? asString(msg.role);
+      const msgType = asString(msg.type);
+      return role === "assistant" || msgType === "assistant";
+    };
+
+    // Restrict reconciliation strictly to messages produced during THIS turn:
+    // 1. Exclude pre-turn baseline messages captured on resumed sessions.
+    // 2. Scope strictly after the latest user message so an unanswered follow-up prompt
+    //    can never replay an earlier turn's assistant response.
+    let turnStartIdx = 0;
+    if (ctx.baselineMessageCount !== undefined && ctx.baselineMessageCount > 0) {
+      if (ctx.baselineMessageIds && ctx.baselineMessageIds.size > 0) {
+        let lastBaselineIdx = -1;
+        for (let i = 0; i < messages.length; i++) {
+          const id = messages[i] ? getMsgId(messages[i]!) : undefined;
+          if (id && ctx.baselineMessageIds.has(id)) {
+            lastBaselineIdx = i;
+          }
+        }
+        turnStartIdx = lastBaselineIdx >= 0 ? lastBaselineIdx + 1 : Math.min(ctx.baselineMessageCount, messages.length);
+      } else {
+        turnStartIdx = Math.min(ctx.baselineMessageCount, messages.length);
+      }
+    }
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= turnStartIdx; i--) {
+      if (messages[i] && isUserMsg(messages[i]!)) {
+        lastUserIdx = i;
         break;
       }
     }
+    if (lastUserIdx >= 0) {
+      turnStartIdx = lastUserIdx + 1;
+    }
 
-    if (!latestAssistant) {
+    const turnMessages = messages.slice(turnStartIdx);
+    const assistantMessages: Array<{
+      readonly msg: Record<string, unknown>;
+      readonly info: Record<string, unknown> | undefined;
+    }> = [];
+    let latestIdle: Record<string, unknown> | undefined;
+
+    for (const msg of turnMessages) {
+      if (!msg) continue;
+      if (asString(msg.type) === "idle") {
+        latestIdle = msg;
+        continue;
+      }
+      if (isAssistantMsg(msg)) {
+        const info = isRecord(msg.info) ? msg.info : undefined;
+        assistantMessages.push({ msg, info });
+      }
+    }
+
+    // Backfill usage and missed text deltas across ALL assistant messages in the current turn
+    for (let aIdx = 0; aIdx < assistantMessages.length; aIdx++) {
+      const { msg, info } = assistantMessages[aIdx]!;
+      const msgId = asString(info?.id) ?? asString(msg.id) ?? `reconciled_${ctx.runId}_${aIdx}`;
+      const rawTokens = info?.tokens ?? msg.tokens ?? msg.usage;
+      const msgUsage = extractTokensObject(rawTokens);
+      if (msgUsage) {
+        // Use the exact same bare msgId key as live v1 streaming to prevent double counting
+        ctx.usageByKey.set(msgId, msgUsage);
+      }
+
+      const rawParts = Array.isArray(msg.parts)
+        ? msg.parts
+        : Array.isArray(msg.content)
+          ? msg.content
+          : Array.isArray(msg.blocks)
+            ? msg.blocks
+            : [];
+      for (let idx = 0; idx < rawParts.length; idx++) {
+        const part = rawParts[idx];
+        if (!isRecord(part)) continue;
+        const partType = asString(part.type);
+        const textVal =
+          typeof part.text === "string"
+            ? part.text
+            : partType === "text" && typeof part.content === "string"
+              ? part.content
+              : undefined;
+        if ((partType === "text" || partType === undefined) && textVal !== undefined) {
+          const ordinal = typeof part.ordinal === "number" ? String(part.ordinal) : String(idx);
+          const partId = asString(part.id) ?? `${msgId}:${ordinal}`;
+          const prev = ctx.emittedPartText.get(partId) ?? "";
+          const delta = computeSuffixDelta(prev, textVal);
+          if (textVal.length >= prev.length) {
+            ctx.emittedPartText.set(partId, textVal);
+          }
+          if (delta.length > 0) {
+            this.emit({
+              kind: "text.delta",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              native_thread_id: sessionId,
+              data: { delta, native_item_id: partId },
+            });
+          }
+        }
+      }
+    }
+
+    const usage = sumTurnUsage(ctx.usageByKey);
+
+    // Check OpenCode v2 terminal idle message outcome first when present
+    let v2IdleSucceeded = false;
+    if (latestIdle) {
+      const outcome = asString(latestIdle.outcome)?.toLowerCase();
+      if (outcome === "interrupted" || outcome === "aborted" || outcome === "cancelled") {
+        this.finalizeTurn(ctx, {
+          kind: "run.interrupted",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+            ...(usage ? { usage } : {}),
+          },
+        });
+        return;
+      }
+      if (outcome === "failed" || outcome === "error") {
+        const rawIdleErr = latestIdle.error;
+        const idleErrMsg = isRecord(rawIdleErr)
+          ? asString(rawIdleErr.message) ?? "OpenCode session failed"
+          : asString(rawIdleErr) ?? asString(latestIdle.reason) ?? "OpenCode session failed";
+        this.finalizeTurn(ctx, {
+          kind: "run.failed",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          native_thread_id: sessionId,
+          data: {
+            error_code: "opencode_session_error",
+            error_message: redactSecrets(idleErrMsg),
+            ...(usage ? { usage } : {}),
+          },
+        });
+        return;
+      }
+      if (outcome === "succeeded" || outcome === "completed" || outcome === "success") {
+        v2IdleSucceeded = true;
+      }
+    }
+
+    const latestEntry = assistantMessages[assistantMessages.length - 1];
+    if (!latestEntry && !v2IdleSucceeded) {
       if (ctx.interruptRequested) {
         this.completeOrInterruptSession(ctx, sessionId);
         return;
       }
-      const usage = sumTurnUsage(ctx.usageByKey);
       this.finalizeTurn(ctx, {
         kind: "run.failed",
         thread_id: ctx.threadId,
@@ -1321,49 +1492,15 @@ export class OpenCodeDriver implements HarnessDriver {
       return;
     }
 
-    const msgId = asString(latestInfo?.id) ?? asString(latestAssistant.id) ?? `reconciled_${ctx.runId}`;
-    const rawTokens = latestInfo?.tokens ?? latestAssistant.tokens ?? latestAssistant.usage;
-    const msgUsage = extractTokensObject(rawTokens);
-    if (msgUsage) {
-      ctx.usageByKey.set(`msg:${msgId}`, msgUsage);
-    }
-
-    // Backfill any missed text suffix deltas from the latest assistant message
-    const rawParts = Array.isArray(latestAssistant.parts)
-      ? latestAssistant.parts
-      : Array.isArray(latestAssistant.content)
-        ? latestAssistant.content
-        : [];
-    for (let idx = 0; idx < rawParts.length; idx++) {
-      const part = rawParts[idx];
-      if (!isRecord(part)) continue;
-      if (part.type === "text" && typeof part.text === "string") {
-        const partId = asString(part.id) ?? `${msgId}:${idx}`;
-        const prev = ctx.emittedPartText.get(partId) ?? "";
-        const delta = computeSuffixDelta(prev, part.text);
-        if (part.text.length >= prev.length) {
-          ctx.emittedPartText.set(partId, part.text);
-        }
-        if (delta.length > 0) {
-          this.emit({
-            kind: "text.delta",
-            thread_id: ctx.threadId,
-            run_id: ctx.runId,
-            native_thread_id: sessionId,
-            data: { delta, native_item_id: partId },
-          });
-        }
-      }
-    }
-
-    const rawError = latestInfo?.error ?? latestAssistant.error;
+    const latestAssistant = latestEntry?.msg;
+    const latestInfo = latestEntry?.info;
+    const rawError = latestInfo?.error ?? latestAssistant?.error;
     const errorObj = isRecord(rawError)
       ? rawError
       : typeof rawError === "string" && rawError.length > 0
         ? { message: rawError }
         : undefined;
-    const msgStatus = asString(latestAssistant.status) ?? asString(latestInfo?.status);
-    const usage = sumTurnUsage(ctx.usageByKey);
+    const msgStatus = asString(latestAssistant?.status) ?? asString(latestInfo?.status);
 
     if (errorObj) {
       const errName = asString(errorObj.name);
@@ -1429,13 +1566,14 @@ export class OpenCodeDriver implements HarnessDriver {
     }
 
     const infoTime = isRecord(latestInfo?.time) ? latestInfo.time : undefined;
+    // Require explicit completion proof (never treat raw partial parts alone as completion!)
     const hasCompletedMarker = Boolean(
-      infoTime?.completed !== undefined ||
+      v2IdleSucceeded ||
+        infoTime?.completed !== undefined ||
         asString(latestInfo?.finish) ||
-        asString(latestAssistant.finishReason) ||
+        asString(latestAssistant?.finishReason) ||
         msgStatus === "completed" ||
-        msgStatus === "done" ||
-        rawParts.length > 0,
+        msgStatus === "done",
     );
 
     if (!hasCompletedMarker) {

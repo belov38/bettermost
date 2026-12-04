@@ -61,6 +61,7 @@ export interface OpenCodeSseSubscription {
   readonly ready: Promise<{ readonly isGlobal: boolean }>;
   readonly done: Promise<void>;
   readonly close: () => void;
+  readonly internalSignal?: AbortSignal;
 }
 
 export interface OpenCodeClientOptions {
@@ -296,9 +297,9 @@ function parseV2Models(raw: unknown): AgentProviderModel[] {
     const modelId = asString(item.modelID);
     const selectableId = rawId ?? modelId;
     const fullId = selectableId
-      ? selectableId.includes("/") || !providerId
-        ? selectableId
-        : `${providerId}/${selectableId}`
+      ? providerId && !selectableId.startsWith(`${providerId}/`)
+        ? `${providerId}/${selectableId}`
+        : selectableId
       : undefined;
     if (!fullId) continue;
     const displayName = asString(item.name) ?? fullId;
@@ -1150,6 +1151,7 @@ export class OpenCodeClient {
     return {
       ready,
       done,
+      internalSignal: internalAbort.signal,
       close: () => {
         internalAbort.abort();
       },
