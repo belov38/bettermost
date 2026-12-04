@@ -993,3 +993,139 @@ func TestAgentHarnessSecurityParityP0AndP1(t *testing.T) {
 		mgrTokWithFile, "", nil, nil)
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(raw))
 }
+
+func TestAgentHarnessDMPostAutoTrigger(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+	})
+
+	// Provision user's environment and connect a live mockrunner over WSS.
+	resp, raw := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/environment", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var env model.AgentEnvironment
+	require.NoError(t, json.Unmarshal(raw, &env))
+
+	resp, raw = doAuthedJSONRequest(t, th.Client, http.MethodPost, "/api/v4/harness/environment/token/rotate", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var rot struct {
+		Token string `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &rot))
+
+	wsURL := "ws" + strings.TrimPrefix(th.Client.URL, "http") + "/api/v4/harness/runner/ws"
+	mr := mockrunner.New(mockrunner.Config{
+		WSSURL:         wsURL,
+		EnvironmentID:  env.Id,
+		Token:          rot.Token,
+		ChunkDelay:     5 * time.Millisecond,
+		ResponseChunks: []string{"DM auto-trigger reply."},
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, mr.Connect(ctx))
+	defer mr.Close()
+
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/environment", nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var cur model.AgentEnvironment
+		_ = json.Unmarshal(b, &cur)
+		return cur.Status == model.AgentEnvStatusReady
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// Discover the system agent bot & DM channel via Agents 2.x compat endpoint.
+	resp, raw = doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/agents/ai_bots", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var botsResp struct {
+		Bots []struct {
+			ID          string `json:"id"`
+			DMChannelID string `json:"dmChannelID"`
+		} `json:"bots"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &botsResp))
+	require.NotEmpty(t, botsResp.Bots)
+	dmChannelID := botsResp.Bots[0].DMChannelID
+	require.NotEmpty(t, dmChannelID)
+
+	// 1. User types a regular DM message via standard POST /api/v4/posts (no /harness/threads call).
+	rootPost, _, err := th.Client.CreatePost(context.Background(), &model.Post{
+		ChannelId: dmChannelID,
+		Message:   "Hello directly from DM composer!",
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, rootPost.Id)
+
+	// An AgentThread must be auto-created for rootPost.Id and its first run must complete!
+	var autoThread model.AgentThread
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/threads", nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var threads []model.AgentThread
+		if json.Unmarshal(b, &threads) != nil {
+			return false
+		}
+		for _, tr := range threads {
+			if tr.RootPostId == rootPost.Id {
+				autoThread = tr
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 50*time.Millisecond)
+
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/threads/"+autoThread.Id, nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var detail agents.ThreadDetail
+		if json.Unmarshal(b, &detail) != nil || len(detail.Runs) != 1 {
+			return false
+		}
+		return detail.Runs[0].Status == model.AgentRunStatusCompleted
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// 2. Follow-up reply via standard POST /api/v4/posts (with RootId) must auto-trigger a 2nd run!
+	_, _, err = th.Client.CreatePost(context.Background(), &model.Post{
+		ChannelId: dmChannelID,
+		RootId:    rootPost.Id,
+		Message:   "Follow-up directly from thread reply box!",
+	})
+	require.NoError(t, err)
+
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/threads/"+autoThread.Id, nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var detail agents.ThreadDetail
+		if json.Unmarshal(b, &detail) != nil || len(detail.Runs) != 2 {
+			return false
+		}
+		return detail.Runs[0].Status == model.AgentRunStatusCompleted && detail.Runs[1].Status == model.AgentRunStatusCompleted
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// 3. Archive the thread -> a subsequent reply via POST /api/v4/posts MUST NOT start a 3rd run.
+	resp, raw = doAuthedJSONRequest(t, th.Client, http.MethodPost, "/api/v4/harness/threads/"+autoThread.Id+"/archive", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+
+	_, _, err = th.Client.CreatePost(context.Background(), &model.Post{
+		ChannelId: dmChannelID,
+		RootId:    rootPost.Id,
+		Message:   "Should not trigger after archive",
+	})
+	require.NoError(t, err)
+	time.Sleep(300 * time.Millisecond)
+
+	resp, raw = doAuthedJSONRequest(t, th.Client, http.MethodGet, "/api/v4/harness/threads/"+autoThread.Id, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var finalDetail agents.ThreadDetail
+	require.NoError(t, json.Unmarshal(raw, &finalDetail))
+	assert.Len(t, finalDetail.Runs, 2, "archived thread must not spawn a new run on DM post")
+}

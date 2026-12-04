@@ -1591,6 +1591,9 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	if post.Type != "" || post.UserId == "" {
 		return
 	}
+	if strings.TrimSpace(post.Message) == "" && len(post.FileIds) == 0 {
+		return
+	}
 
 	// Case 1: Root DM message directly to the trusted system AI bot -> auto-create AgentThread and start turn!
 	if post.RootId == "" {
@@ -1603,7 +1606,7 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	if err != nil {
 		return
 	}
-	if thread.OwnerUserId != post.UserId || thread.ArchivedAt != 0 {
+	if thread.OwnerUserId != post.UserId || thread.ChannelId != post.ChannelId || thread.ArchivedAt != 0 {
 		return
 	}
 
@@ -1644,8 +1647,9 @@ func (o *Orchestrator) handleNewDMRootPost(rctx request.CTX, post *model.Post) {
 	if ch.Name != expectedDMName {
 		return
 	}
-	// Do not trigger turns from other bots posting in DM.
-	if sender, uErr := o.host.GetUser(rctx, post.UserId); uErr == nil && sender != nil && sender.IsBot {
+	// Do not trigger turns from bots, deactivated users, or on sender lookup error (fail closed).
+	sender, uErr := o.host.GetUser(rctx, post.UserId)
+	if uErr != nil || sender == nil || sender.IsBot || sender.DeleteAt != 0 {
 		return
 	}
 
