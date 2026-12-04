@@ -96,7 +96,9 @@ describe("entrypoint symlink execution & graceful SIGTERM shutdown", () => {
         HARNESS_STATE_DIR: path.join(tmpDir, "state"),
         CODEX_BINARY_PATH: process.execPath,
         CODEX_LAUNCH_ARGS: "",
-        // Override codex binary to nonexistent so probe returns unavailable quickly without spawning real codex
+        CLAUDE_BIN: "/nonexistent/claude-bin",
+        OPENCODE_BIN: "/nonexistent/opencode-bin",
+        // Override binaries so probe returns unavailable quickly without spawning real CLIs
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -122,6 +124,11 @@ describe("entrypoint symlink execution & graceful SIGTERM shutdown", () => {
     expect(hello.auth).toBe(`Bearer ${secretToken}`);
     expect(hello.envHeader).toBe("env_symlink_test");
     expect(hello.frame.type).toBe("runner.hello");
+    const helloPayload = hello.frame.payload as {
+      providers?: Array<{ driver_kind: string; status: string }>;
+    };
+    const driverKinds = (helloPayload.providers ?? []).map((p) => p.driver_kind).sort();
+    expect(driverKinds).toEqual(["claude", "codex", "opencode"]);
 
     const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => {

@@ -119,6 +119,12 @@ type RunnerEventPayload struct {
 
 // Event data payloads inside RunnerEventPayload.Data.
 
+type RunStartedData struct {
+	SessionLost   bool   `json:"session_lost,omitempty"`
+	HandoffUsed   bool   `json:"handoff_used,omitempty"`
+	HandoffReason string `json:"handoff_reason,omitempty"`
+}
+
 type TextDeltaData struct {
 	Delta string `json:"delta"`
 }
@@ -199,15 +205,24 @@ type TurnAttachment struct {
 	Size     int64  `json:"size,omitempty"`
 }
 
+const (
+	HandoffReasonDriverSwitch = "driver_switch"
+	HandoffReasonSessionLost  = "session_lost"
+)
+
 type HandoffTurn struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
+	RunID   string `json:"run_id,omitempty"`
+	Status  string `json:"status,omitempty"`
 }
 
 type ContextHandoff struct {
-	Reason      string        `json:"reason"` // "driver_switch" | "session_lost"
-	Summary     string        `json:"summary"`
-	RecentTurns []HandoffTurn `json:"recent_turns,omitempty"`
+	Reason       string        `json:"reason"` // "driver_switch" | "session_lost"
+	Summary      string        `json:"summary"`
+	RecentTurns  []HandoffTurn `json:"recent_turns"`
+	OmittedTurns int           `json:"omitted_turns,omitempty"`
+	Truncated    bool          `json:"truncated,omitempty"`
 }
 
 type ServerStartTurnPayload struct {

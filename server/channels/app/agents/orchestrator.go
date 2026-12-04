@@ -163,6 +163,29 @@ type lockEntry struct {
 	refs int
 }
 
+type pendingHandoff struct {
+	envID        string
+	reason       string
+	targetDriver model.AgentDriverKind
+	seq          uint64
+}
+
+type envResetState struct {
+	gen    uint64
+	reason string
+}
+
+type threadResetEntry struct {
+	envID string
+	gen   uint64
+}
+
+type dispatchedHandoffInfo struct {
+	threadSeq   uint64
+	envResetGen uint64
+	driverKind  model.AgentDriverKind
+}
+
 // Orchestrator coordinates the native AI agent control plane: environments, threads, runs,
 // turn queuing/steering, approvals, auto-titling, crash recovery, and Agents 2.x projections.
 // Strict lock ordering: lockThread -> lockRun -> lockRequest -> o.mu.
@@ -174,17 +197,21 @@ type Orchestrator struct {
 	projector   *Projector
 	nodeID      string
 
-	mu              sync.Mutex
-	closed          bool
-	threadLocks     map[string]*lockEntry
-	runLocks        map[string]*lockEntry
-	requestLocks    map[string]*lockEntry
-	activeRunMeta   map[string]RunProjectionMeta // runID -> projection meta
-	activeEnvRuns   map[string]map[string]struct{}
-	dispatchedRuns  map[string]uint64           // runID -> connection generation on which server.start_turn was sent
-	queuedRunPrompt map[string]StartTurnRequest // runID -> prompt metadata for queued dispatch
-	handoffReason   map[string]string           // threadID -> pending handoff reason
-	drainTimers     map[string]*time.Timer      // threadID -> scheduled queued-run retry drain timer
+	mu                sync.Mutex
+	closed            bool
+	threadLocks       map[string]*lockEntry
+	runLocks          map[string]*lockEntry
+	requestLocks      map[string]*lockEntry
+	activeRunMeta     map[string]RunProjectionMeta // runID -> projection meta
+	activeEnvRuns     map[string]map[string]struct{}
+	dispatchedRuns    map[string]uint64                // runID -> connection generation on which server.start_turn was sent
+	queuedRunPrompt   map[string]StartTurnRequest      // runID -> prompt metadata for queued dispatch
+	handoffSeq        uint64                           // monotonic sequence for thread/env handoff triggers
+	handoffReason     map[string]pendingHandoff        // threadID -> pending handoff reason + target driver + seq
+	envReset          map[string]envResetState         // envID -> latest pod_recreated / environment_reset generation
+	threadResetGen    map[string]threadResetEntry      // threadID -> latest envReset gen already synchronized on runner
+	dispatchedHandoff map[string]dispatchedHandoffInfo // runID -> handoff state dispatched with server.start_turn
+	drainTimers       map[string]*time.Timer           // threadID -> scheduled queued-run retry drain timer
 }
 
 func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
@@ -204,20 +231,23 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	})
 
 	orch := &Orchestrator{
-		store:           cfg.Store,
-		host:            cfg.Host,
-		provisioner:     prov,
-		projector:       proj,
-		nodeID:          nodeID,
-		threadLocks:     make(map[string]*lockEntry),
-		runLocks:        make(map[string]*lockEntry),
-		requestLocks:    make(map[string]*lockEntry),
-		activeRunMeta:   make(map[string]RunProjectionMeta),
-		activeEnvRuns:   make(map[string]map[string]struct{}),
-		dispatchedRuns:  make(map[string]uint64),
-		queuedRunPrompt: make(map[string]StartTurnRequest),
-		handoffReason:   make(map[string]string),
-		drainTimers:     make(map[string]*time.Timer),
+		store:             cfg.Store,
+		host:              cfg.Host,
+		provisioner:       prov,
+		projector:         proj,
+		nodeID:            nodeID,
+		threadLocks:       make(map[string]*lockEntry),
+		runLocks:          make(map[string]*lockEntry),
+		requestLocks:      make(map[string]*lockEntry),
+		activeRunMeta:     make(map[string]RunProjectionMeta),
+		activeEnvRuns:     make(map[string]map[string]struct{}),
+		dispatchedRuns:    make(map[string]uint64),
+		queuedRunPrompt:   make(map[string]StartTurnRequest),
+		handoffReason:     make(map[string]pendingHandoff),
+		envReset:          make(map[string]envResetState),
+		threadResetGen:    make(map[string]threadResetEntry),
+		dispatchedHandoff: make(map[string]dispatchedHandoffInfo),
+		drainTimers:       make(map[string]*time.Timer),
 	}
 
 	gw := NewRunnerGateway(RunnerGatewayConfig{
@@ -312,6 +342,7 @@ func (o *Orchestrator) Start(rctx request.CTX) error {
 			if _, err := o.store.ClearEnvironmentConnectedNodeIfMatches(masterCtx, envCopy.Id, o.nodeID, model.AgentEnvStatusDegraded, now); err != nil {
 				return fmt.Errorf("crash recovery clear node env=%s: %w", envCopy.Id, err)
 			}
+			o.MarkEnvironmentReset(envCopy.Id, HandoffTriggerEnvironmentReset)
 			return nil
 		}); err != nil {
 			return err
@@ -504,10 +535,36 @@ func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID strin
 	_, _ = o.store.InterruptAllActiveRuns(rctx, env.Id, "environment_deleted", sanitizeRunErrorMessage("environment_deleted"), now)
 	_, _ = o.store.ExpireAllPendingRequests(rctx, env.Id, now)
 	o.cancelTrackedEnvStreams(rctx, env.Id, sanitizeRunErrorMessage("environment_deleted"))
+	// Collect thread IDs owned by this environment before deletion so in-memory handoff maps
+	// (including entries added via MarkThreadHandoff without envID) are fully purged.
+	var envThreadIDs []string
+	const pageSize = 200
+	for page := 0; ; page++ {
+		threads, listErr := o.store.ListThreadsByOwner(rctx, ownerUserID, model.AgentThreadListOptions{
+			Page:    page,
+			PerPage: pageSize,
+		})
+		if listErr != nil {
+			return listErr
+		}
+		for _, th := range threads {
+			if th.EnvironmentId == env.Id {
+				envThreadIDs = append(envThreadIDs, th.Id)
+			}
+		}
+		if len(threads) < pageSize {
+			break
+		}
+	}
+
 	if err := o.provisioner.Destroy(rctx.Context(), env); err != nil {
 		o.host.Logger().Warn("Provisioner Destroy failed", mlog.String("env_id", env.Id), mlog.Err(err))
 	}
-	return o.store.DeleteEnvironment(rctx, env.Id, now)
+	if err := o.store.DeleteEnvironment(rctx, env.Id, now); err != nil {
+		return err
+	}
+	o.purgeEnvironmentHandoffState(env.Id, envThreadIDs)
+	return nil
 }
 
 func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID string, set map[string]string, del []string) ([]string, error) {
@@ -533,6 +590,7 @@ func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*m
 		return nil, err
 	}
 	env.Status = model.AgentEnvStatusWaking
+	o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
 	o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
 	return env, nil
 }
@@ -565,6 +623,7 @@ func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, 
 	}
 	env.Status = model.AgentEnvStatusSuspended
 	env.ConnectedNodeId = ""
+	o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
 	o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
 	return env, nil
 }
@@ -725,12 +784,11 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 			thread.TitleSource = model.AgentTitleSourceUser
 		}
 	}
+	driverSwitched := false
 	if patch.DriverKind != nil && *patch.DriverKind != "" && *patch.DriverKind != thread.DriverKind {
 		thread.DriverKind = *patch.DriverKind
 		thread.NativeThreadId = ""
-		o.mu.Lock()
-		o.handoffReason[thread.Id] = "driver_switch"
-		o.mu.Unlock()
+		driverSwitched = true
 	}
 	if patch.ProviderInstanceID != nil {
 		thread.ProviderInstanceId = *patch.ProviderInstanceID
@@ -751,6 +809,9 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 	updated, err := o.store.UpdateThread(masterCtx, thread)
 	if err != nil {
 		return nil, err
+	}
+	if driverSwitched {
+		o.setThreadHandoff(updated.Id, updated.EnvironmentId, HandoffTriggerDriverSwitch, updated.DriverKind)
 	}
 	o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
 	return updated, nil
@@ -830,6 +891,7 @@ func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
 	if err := o.store.DeleteThread(masterCtx, threadID, now); err != nil {
 		return err
 	}
+	o.purgeThreadHandoffState(threadID)
 	thread.DeleteAt = now
 	o.projector.PublishThreadUpdated(thread.OwnerUserId, thread, "deleted")
 	return nil
@@ -1156,9 +1218,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		}
 		thread = updated
 		if driverSwitched {
-			o.mu.Lock()
-			o.handoffReason[thread.Id] = "driver_switch"
-			o.mu.Unlock()
+			o.setThreadHandoff(thread.Id, thread.EnvironmentId, HandoffTriggerDriverSwitch, thread.DriverKind)
 		}
 	}
 
@@ -1276,7 +1336,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Dispatch synchronously under thread lock so concurrent runner.hello / StartTurn cannot double-dispatch.
 	// If dispatch fails (disconnected, queue full, etc.), NEVER untrack an already-saved queued run:
 	// leave it queued without a dispatchedRuns entry so reconnect or a scheduled retry drains it cleanly!
-	gen, err := o.dispatchRunToRunner(masterCtx, thread, run, req.Prompt, triggerPost)
+	gen, err := o.dispatchRunToRunner(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns)
 	if err != nil {
 		if errors.Is(err, ErrRunnerQueueFull) || (!errors.Is(err, ErrRunnerNotConnected) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0) {
 			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
@@ -1288,7 +1348,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	return run, nil
 }
 
-func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, triggerPost *model.Post) (uint64, error) {
+func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, triggerPost *model.Post, threadRuns []*model.AgentRun) (uint64, error) {
 	if triggerPost == nil && run.TriggerPostId != "" {
 		if p, err := o.host.GetPost(rctx, run.TriggerPostId); err == nil {
 			triggerPost = p
@@ -1323,16 +1383,33 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	sameDriver := run.DriverKind == thread.DriverKind
+	nativeThreadID := ""
+	if sameDriver {
+		nativeThreadID = thread.NativeThreadId
+	}
+
+	plan := o.resolveHandoffForDispatch(thread, run, threadRuns)
+
 	var handoff *ContextHandoff
-	if thread.NativeThreadId == "" {
-		o.mu.Lock()
-		reason := o.handoffReason[thread.Id]
-		delete(o.handoffReason, thread.Id)
-		o.mu.Unlock()
-		if reason == "" {
-			reason = "session_lost"
+	if plan.triggerReason != "" {
+		opts := DefaultHandoffOptions()
+		if plan.compact {
+			opts = CompactFallbackHandoffOptions()
 		}
-		handoff = o.buildContextHandoff(rctx, thread, reason)
+		opts.ExcludeRunID = run.Id
+
+		var err error
+		handoff, err = BuildContextHandoffWithRuns(rctx, o.store, o.host, thread, threadRuns, plan.triggerReason, opts)
+		if err != nil {
+			o.host.Logger().Warn("Failed to build portable context handoff; deferring turn dispatch",
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.String("reason", plan.triggerReason),
+				mlog.Err(err),
+			)
+			return 0, err
+		}
 	}
 
 	payload := ServerStartTurnPayload{
@@ -1340,7 +1417,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		ThreadID:           thread.Id,
 		DriverKind:         run.DriverKind,
 		ProviderInstanceID: thread.ProviderInstanceId,
-		NativeThreadID:     thread.NativeThreadId,
+		NativeThreadID:     nativeThreadID,
 		Model:              run.Model,
 		RuntimeMode:        thread.RuntimeMode,
 		InteractionMode:    thread.InteractionMode,
@@ -1350,7 +1427,16 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		Handoff:            handoff,
 	}
 
-	return o.gateway.SendCommandSyncWithGen(rctx.Context(), thread.EnvironmentId, MsgServerStartTurn, payload)
+	gen, err := o.gateway.SendCommandSyncWithGen(rctx.Context(), thread.EnvironmentId, MsgServerStartTurn, payload)
+	if err != nil {
+		return 0, err
+	}
+	// Only record handoff dispatch AFTER SendCommandSyncWithGen succeeds so offline/queue-full
+	// retries never lose pending handoffReason or environment reset state.
+	if plan.dispatchInfo.threadSeq > 0 || plan.dispatchInfo.envResetGen > 0 {
+		o.markHandoffDispatched(run.Id, plan.dispatchInfo)
+	}
+	return gen, nil
 }
 
 func isFileAuthorizedForPost(fi *model.FileInfo, post *model.Post, channelID string) bool {
@@ -1961,7 +2047,13 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen ui
 			continue
 		}
 		thread, thErr := o.store.GetThread(masterCtx, run.AgentThreadId)
-		if thErr != nil || thread.EnvironmentId != envID || thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+		if thErr != nil {
+			if !isStoreNotFound(thErr) {
+				o.scheduleQueuedDrain(run.AgentThreadId, 50*time.Millisecond)
+			}
+			continue
+		}
+		if thread.EnvironmentId != envID || thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
 			continue
 		}
 
@@ -2025,6 +2117,7 @@ func (o *Orchestrator) onRunnerHeartbeat(_ context.Context, _ string, _ *RunnerH
 
 func (o *Orchestrator) onDisconnectExpired(_ context.Context, envID string) {
 	rctx := request.EmptyContext(o.host.Logger())
+	o.MarkEnvironmentReset(envID, HandoffTriggerEnvironmentReset)
 	o.cancelTrackedEnvStreams(rctx, envID, sanitizeRunErrorMessage("runner_disconnected"))
 }
 
@@ -2113,7 +2206,8 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 			unlockThread()
 			return fErr
 		}
-		if freshThread.NativeThreadId != evt.NativeThreadID {
+		// Never let an older driver's run overwrite NativeThreadId after a thread switched drivers.
+		if freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != evt.NativeThreadID {
 			freshThread.NativeThreadId = evt.NativeThreadID
 			updated, updErr := o.store.UpdateThread(rctx, freshThread)
 			if updErr != nil {
@@ -2140,7 +2234,37 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 
 	switch evt.Kind {
 	case EventRunStarted:
+		var startData RunStartedData
+		if len(evt.Data) > 0 {
+			_ = json.Unmarshal(evt.Data, &startData)
+		}
+		if startData.SessionLost {
+			o.host.Logger().Info("Agent runner reported session_lost on run.started",
+				mlog.String("env_id", envID),
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.String("native_thread_id", evt.NativeThreadID),
+			)
+		}
+		unlockThread := o.lockThread(thread.Id)
+		freshThread, fErr := o.store.GetThread(rctx, thread.Id)
+		if fErr != nil {
+			unlockThread()
+			return fErr
+		}
+		if startData.SessionLost && evt.NativeThreadID == "" && freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != "" {
+			freshThread.NativeThreadId = ""
+			updated, updErr := o.store.UpdateThread(rctx, freshThread)
+			if updErr != nil {
+				unlockThread()
+				return updErr
+			}
+			freshThread = updated
+		}
+		currentThreadDriver := freshThread.DriverKind
+		thread = freshThread
 		if err := o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusRunning, evt.NativeTurnID, "", "", nil, 0); err != nil {
+			unlockThread()
 			var conflict *store.ErrConflict
 			if errors.As(err, &conflict) {
 				return nil
@@ -2150,6 +2274,8 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 		o.mu.Lock()
 		delete(o.queuedRunPrompt, run.Id)
 		o.mu.Unlock()
+		o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind, currentThreadDriver)
+		unlockThread()
 		o.projector.HandleRunStarted(meta)
 		return nil
 
@@ -2319,6 +2445,31 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 			mlog.String("error_code", code),
 			mlog.String("raw_error_message", data.ErrorMessage),
 		)
+		if code == "session_lost" || code == "thread_not_found" {
+			unlockThread := o.lockThread(thread.Id)
+			freshThread, fErr := o.store.GetThread(rctx, thread.Id)
+			if fErr != nil {
+				unlockThread()
+				return fErr
+			}
+			sameDriver := freshThread.DriverKind == run.DriverKind
+			if sameDriver && freshThread.NativeThreadId != "" {
+				freshThread.NativeThreadId = ""
+				updated, updErr := o.store.UpdateThread(rctx, freshThread)
+				if updErr != nil {
+					unlockThread()
+					return updErr
+				}
+				freshThread = updated
+				thread = updated
+			}
+			// Set session_lost handoff INSIDE lockThread (strict lock order: lockThread -> o.mu)
+			// so a concurrent driver_switch cannot interleave and be overwritten.
+			if sameDriver {
+				o.setThreadHandoff(freshThread.Id, freshThread.EnvironmentId, HandoffTriggerSessionLost, run.DriverKind)
+			}
+			unlockThread()
+		}
 		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusFailed, code, sanitizeRunErrorMessage(code), data.Usage, "")
 	}
 
@@ -2456,6 +2607,11 @@ func (o *Orchestrator) finalizeRun(
 	}
 
 	// Step 5: Only after UpdateRunStatus committed: clear stream-state, publish WS end/cancel, untrack run.
+	// Consume pending handoff/reset ONLY on completed runs (never on failed/interrupted runs that may have
+	// terminated before the harness driver ever started the session).
+	if status == model.AgentRunStatusCompleted {
+		o.consumeDispatchedHandoff(freshThread.Id, freshThread.EnvironmentId, run.Id, freshRun.DriverKind, freshThread.DriverKind)
+	}
 	o.projector.PublishRunTerminal(meta, status, finalText)
 	o.untrackRun(envID, run.Id, freshThread, freshRun)
 	unlockRun()
@@ -2495,12 +2651,22 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 
 	masterCtx := store.RequestContextWithMaster(rctx)
 	thread, err := o.store.GetThread(masterCtx, threadID)
-	if err != nil || thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+	if err != nil {
+		var notFound *store.ErrNotFound
+		if !errors.As(err, &notFound) {
+			o.scheduleQueuedDrain(threadID, nextDrainDelay(retryDelay))
+		}
+		return
+	}
+	if thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
 		return
 	}
 
 	runs, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
 	if err != nil {
+		if o.gateway == nil || o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
+			o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+		}
 		return
 	}
 	for _, r := range runs {
@@ -2545,7 +2711,7 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 			}
 		}
 
-		gen, err := o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost)
+		gen, err := o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
 		if err != nil {
 			if hasQueued || prompt != "" {
 				o.mu.Lock()
@@ -2601,42 +2767,232 @@ func (o *Orchestrator) scheduleQueuedDrain(threadID string, delay time.Duration)
 	})
 }
 
-func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.AgentThread, reason string) *ContextHandoff {
-	runs, err := o.store.ListRunsByThread(rctx, thread.Id, 0)
-	if err != nil || len(runs) == 0 {
-		return nil
+// MarkEnvironmentReset records that an environment's pod or runtime session state was reset
+// (e.g. pod_recreated on wake/suspend or environment_reset after prolonged disconnect/restart)
+// so each thread's next turn attaches a fallback portable context handoff.
+func (o *Orchestrator) MarkEnvironmentReset(envID string, reason string) {
+	if envID == "" {
+		return
 	}
+	if strings.TrimSpace(reason) == "" {
+		reason = HandoffTriggerEnvironmentReset
+	}
+	o.mu.Lock()
+	o.handoffSeq++
+	o.envReset[envID] = envResetState{
+		gen:    o.handoffSeq,
+		reason: reason,
+	}
+	o.mu.Unlock()
+}
 
-	recentTurns := make([]HandoffTurn, 0)
-	completedCount := 0
+// MarkThreadHandoff schedules a portable context handoff for the thread's next turn.
+func (o *Orchestrator) MarkThreadHandoff(threadID string, reason string) {
+	o.setThreadHandoff(threadID, "", reason, "")
+}
+
+func (o *Orchestrator) setThreadHandoff(threadID string, envID string, reason string, targetDriver model.AgentDriverKind) {
+	if threadID == "" {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = HandoffTriggerSessionLost
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// Never downgrade an already-pending driver_switch for the same driver to a generic session_lost.
+	if reason == HandoffTriggerSessionLost {
+		if existing, ok := o.handoffReason[threadID]; ok && existing.reason == HandoffTriggerDriverSwitch {
+			if targetDriver == "" || existing.targetDriver == "" || existing.targetDriver == targetDriver {
+				return
+			}
+		}
+	}
+	o.handoffSeq++
+	o.handoffReason[threadID] = pendingHandoff{
+		envID:        envID,
+		reason:       reason,
+		targetDriver: targetDriver,
+		seq:          o.handoffSeq,
+	}
+}
+
+func (o *Orchestrator) purgeThreadHandoffState(threadID string) {
+	if threadID == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.handoffReason, threadID)
+	delete(o.threadResetGen, threadID)
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) purgeEnvironmentHandoffState(envID string, threadIDs []string) {
+	if envID == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.envReset, envID)
+	for _, tid := range threadIDs {
+		delete(o.handoffReason, tid)
+		delete(o.threadResetGen, tid)
+	}
+	for tid, entry := range o.handoffReason {
+		if entry.envID == envID {
+			delete(o.handoffReason, tid)
+		}
+	}
+	for tid, entry := range o.threadResetGen {
+		if entry.envID == envID {
+			delete(o.threadResetGen, tid)
+		}
+	}
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) markHandoffDispatched(runID string, info dispatchedHandoffInfo) {
+	if runID == "" {
+		return
+	}
+	o.mu.Lock()
+	o.dispatchedHandoff[runID] = info
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) consumeDispatchedHandoff(threadID, envID, runID string, runDriver, currentThreadDriver model.AgentDriverKind) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	info, ok := o.dispatchedHandoff[runID]
+	if !ok {
+		return
+	}
+	delete(o.dispatchedHandoff, runID)
+	// If the thread switched to a different driver between dispatch and run.started/completed,
+	// this older run MUST NOT consume the new driver's pending handoff or advance threadResetGen.
+	if currentThreadDriver != "" {
+		if (info.driverKind != "" && info.driverKind != currentThreadDriver) ||
+			(runDriver != "" && runDriver != currentThreadDriver) {
+			return
+		}
+	}
+	if info.threadSeq > 0 {
+		if cur, exists := o.handoffReason[threadID]; exists && cur.seq <= info.threadSeq {
+			if cur.targetDriver == "" || runDriver == "" || cur.targetDriver == runDriver {
+				delete(o.handoffReason, threadID)
+			}
+		}
+	}
+	if info.envResetGen > 0 {
+		cur := o.threadResetGen[threadID]
+		if info.envResetGen > cur.gen {
+			o.threadResetGen[threadID] = threadResetEntry{
+				envID: envID,
+				gen:   info.envResetGen,
+			}
+		}
+	}
+}
+
+type dispatchHandoffPlan struct {
+	triggerReason string
+	compact       bool
+	dispatchInfo  dispatchedHandoffInfo
+}
+
+func (o *Orchestrator) resolveHandoffForDispatch(thread *model.AgentThread, run *model.AgentRun, runs []*model.AgentRun) dispatchHandoffPlan {
+	var lastTerminal *model.AgentRun
 	for _, r := range runs {
-		if !r.Status.IsTerminal() {
+		if r == nil || !r.Status.IsTerminal() || r.Id == run.Id {
 			continue
 		}
-		completedCount++
-		if r.TriggerPostId != "" {
-			if p, pErr := o.host.GetPost(rctx, r.TriggerPostId); pErr == nil && p != nil && p.Message != "" {
-				recentTurns = append(recentTurns, HandoffTurn{Role: "user", Content: truncateRunes(p.Message, 1000)})
-			}
-		}
-		if r.ResponsePostId != "" {
-			if p, pErr := o.host.GetPost(rctx, r.ResponsePostId); pErr == nil && p != nil && p.Message != "" {
-				recentTurns = append(recentTurns, HandoffTurn{Role: "assistant", Content: truncateRunes(p.Message, 1000)})
-			}
+		if lastTerminal == nil || r.CreateAt > lastTerminal.CreateAt || (r.CreateAt == lastTerminal.CreateAt && r.Id > lastTerminal.Id) {
+			lastTerminal = r
 		}
 	}
-	if completedCount == 0 {
+
+	o.mu.Lock()
+	pending, hasPending := o.handoffReason[thread.Id]
+	resetState, hasReset := o.envReset[thread.EnvironmentId]
+	syncedGen := o.threadResetGen[thread.Id].gen
+	o.mu.Unlock()
+
+	sameDriver := run.DriverKind == thread.DriverKind
+	pendingMatchesRun := sameDriver && hasPending && (pending.targetDriver == "" || pending.targetDriver == run.DriverKind)
+	resetPending := hasReset && resetState.gen > syncedGen
+
+	var info dispatchedHandoffInfo
+	if sameDriver {
+		info.driverKind = run.DriverKind
+		if resetPending {
+			info.envResetGen = resetState.gen
+		}
+		if pendingMatchesRun {
+			info.threadSeq = pending.seq
+		}
+	}
+
+	// Brand-new thread with no terminal history: nothing to hand off, though we still pass
+	// dispatchInfo so any pre-first-turn pending driver_switch/reset is cleanly synced once started.
+	if lastTerminal == nil {
+		return dispatchHandoffPlan{
+			dispatchInfo: info,
+		}
+	}
+
+	plan := dispatchHandoffPlan{
+		dispatchInfo: info,
+	}
+
+	driverChangedFromLast := lastTerminal.DriverKind != "" && run.DriverKind != "" && lastTerminal.DriverKind != run.DriverKind
+
+	// Case 1: Old-driver queued run dispatched after thread already switched to a different driver.
+	// Never consume the new driver's pending switch/reset; still attach portable context for this run.
+	if !sameDriver {
+		switch {
+		case driverChangedFromLast:
+			plan.triggerReason = HandoffTriggerDriverSwitch
+		case resetPending:
+			plan.triggerReason = resetState.reason
+		default:
+			plan.triggerReason = HandoffTriggerSessionLost
+		}
+		return plan
+	}
+
+	// Case 2: Active driver matches thread driver.
+	// Strict priority: driver_switch > explicit non-session_lost pending > active envReset (pod_recreated / environment_reset) > session_lost > compact fallback.
+	switch {
+	case pendingMatchesRun && pending.reason == HandoffTriggerDriverSwitch:
+		plan.triggerReason = HandoffTriggerDriverSwitch
+	case thread.NativeThreadId == "" && driverChangedFromLast:
+		plan.triggerReason = HandoffTriggerDriverSwitch
+	case pendingMatchesRun && pending.reason != HandoffTriggerSessionLost:
+		plan.triggerReason = pending.reason
+	case resetPending:
+		plan.triggerReason = resetState.reason
+	case pendingMatchesRun || thread.NativeThreadId == "":
+		plan.triggerReason = HandoffTriggerSessionLost
+	default:
+		// Resumed turn (NativeThreadId != "") with terminal history: attach a compact fallback handoff
+		// so unexpected resume misses (e.g., pod restart inside grace window or cleared session files)
+		// recover immediately in the same startTurn without losing context.
+		plan.triggerReason = HandoffTriggerSessionLost
+		plan.compact = true
+	}
+	return plan
+}
+
+func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.AgentThread, reason string) *ContextHandoff {
+	handoff, err := BuildContextHandoff(rctx, o.store, o.host, thread, reason, DefaultHandoffOptions())
+	if err != nil {
+		o.host.Logger().Warn("Failed to build portable context handoff",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("reason", reason),
+			mlog.Err(err),
+		)
 		return nil
 	}
-	if len(recentTurns) > 10 {
-		recentTurns = recentTurns[len(recentTurns)-10:]
-	}
-	summary := fmt.Sprintf("Continuing thread %q with %d prior turn(s) after %s.", thread.Title, completedCount, reason)
-	return &ContextHandoff{
-		Reason:      reason,
-		Summary:     summary,
-		RecentTurns: recentTurns,
-	}
+	return handoff
 }
 
 func (o *Orchestrator) providerSupportsSteer(rctx request.CTX, thread *model.AgentThread) bool {
@@ -2738,6 +3094,7 @@ func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread
 	delete(o.activeRunMeta, runID)
 	delete(o.dispatchedRuns, runID)
 	delete(o.queuedRunPrompt, runID)
+	delete(o.dispatchedHandoff, runID)
 	if set := o.activeEnvRuns[envID]; set != nil {
 		delete(set, runID)
 	}
@@ -2765,6 +3122,7 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 		delete(o.activeRunMeta, id)
 		delete(o.dispatchedRuns, id)
 		delete(o.queuedRunPrompt, id)
+		delete(o.dispatchedHandoff, id)
 	}
 	delete(o.activeEnvRuns, envID)
 	o.mu.Unlock()
@@ -2800,7 +3158,9 @@ func sanitizeRunErrorMessage(errorCode string) string {
 }
 
 func deriveFallbackTitle(prompt string) string {
-	cleaned := strings.Join(strings.Fields(strings.TrimSpace(prompt)), " ")
+	// Redact secrets BEFORE truncating to fallbackTitleMaxRunes so quoted secrets can never
+	// be cut mid-token and leaked in thread titles.
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(RedactSecrets(prompt))), " ")
 	if cleaned == "" {
 		return "New thread"
 	}
