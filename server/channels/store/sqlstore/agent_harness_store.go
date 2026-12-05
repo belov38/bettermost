@@ -23,6 +23,7 @@ const (
 	agentRunsTable            = "agentruns"
 	agentTurnItemsTable       = "agentturnitems"
 	agentRuntimeRequestsTable = "agentruntimerequests"
+	agentSchedulesTable       = "agentschedules"
 	agentThreadDefaultPerPage = 60
 	agentThreadMaxPerPage     = 200
 )
@@ -2157,4 +2158,301 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequestsForNode(
 		return 0, errors.Wrap(err, "failed to read RowsAffected on ExpireAllPendingRequestsForNode")
 	}
 	return n, nil
+}
+
+// --- Schedules ---
+
+type agentScheduleRow struct {
+	Id              string `db:"id"`
+	UserId          string `db:"userid"`
+	BotUserId       string `db:"botuserid"`
+	ChannelId       string `db:"channelid"`
+	Title           string `db:"title"`
+	Prompt          string `db:"prompt"`
+	CronExpr        string `db:"cronexpr"`
+	IntervalSeconds int    `db:"intervalseconds"`
+	NextRunAt       int64  `db:"nextrunat"`
+	LastRunAt       int64  `db:"lastrunat"`
+	LastRunId       string `db:"lastrunid"`
+	LastError       string `db:"lasterror"`
+	Driver          string `db:"driver"`
+	Model           string `db:"model"`
+	Cwd             string `db:"cwd"`
+	RuntimeMode     string `db:"runtimemode"`
+	Enabled         bool   `db:"enabled"`
+	CreateAt        int64  `db:"createat"`
+	UpdateAt        int64  `db:"updateat"`
+	DeleteAt        int64  `db:"deleteat"`
+}
+
+func (r *agentScheduleRow) toModel() *model.AgentSchedule {
+	return &model.AgentSchedule{
+		Id:              r.Id,
+		UserId:          r.UserId,
+		BotUserId:       r.BotUserId,
+		ChannelId:       r.ChannelId,
+		Title:           r.Title,
+		Prompt:          r.Prompt,
+		CronExpr:        r.CronExpr,
+		IntervalSeconds: r.IntervalSeconds,
+		NextRunAt:       r.NextRunAt,
+		LastRunAt:       r.LastRunAt,
+		LastRunId:       r.LastRunId,
+		LastError:       r.LastError,
+		Driver:          model.AgentDriverKind(r.Driver),
+		Model:           r.Model,
+		Cwd:             r.Cwd,
+		RuntimeMode:     model.AgentRuntimeMode(r.RuntimeMode),
+		Enabled:         r.Enabled,
+		CreateAt:        r.CreateAt,
+		UpdateAt:        r.UpdateAt,
+		DeleteAt:        r.DeleteAt,
+	}
+}
+
+func (s *SqlAgentHarnessStore) scheduleSelectQuery() sq.SelectBuilder {
+	return s.getQueryBuilder().
+		Select(
+			"id",
+			"userid",
+			"botuserid",
+			"channelid",
+			"title",
+			"prompt",
+			"cronexpr",
+			"intervalseconds",
+			"nextrunat",
+			"lastrunat",
+			"lastrunid",
+			"lasterror",
+			"driver",
+			"model",
+			"cwd",
+			"runtimemode",
+			"enabled",
+			"createat",
+			"updateat",
+			"deleteat",
+		).
+		From(agentSchedulesTable)
+}
+
+func (s *SqlAgentHarnessStore) SaveSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
+	if schedule == nil {
+		return nil, store.NewErrInvalidInput("AgentSchedule", "schedule", nil)
+	}
+	cp := schedule.Clone()
+	cp.PreSave()
+	if appErr := cp.IsValid(); appErr != nil {
+		return nil, appErr
+	}
+
+	query := s.getQueryBuilder().
+		Insert(agentSchedulesTable).
+		Columns(
+			"id", "userid", "botuserid", "channelid", "title", "prompt",
+			"cronexpr", "intervalseconds", "nextrunat", "lastrunat", "lastrunid", "lasterror",
+			"driver", "model", "cwd", "runtimemode", "enabled",
+			"createat", "updateat", "deleteat",
+		).
+		Values(
+			cp.Id, cp.UserId, cp.BotUserId, cp.ChannelId, cp.Title, cp.Prompt,
+			cp.CronExpr, cp.IntervalSeconds, cp.NextRunAt, cp.LastRunAt, cp.LastRunId, cp.LastError,
+			string(cp.Driver), cp.Model, cp.Cwd, string(cp.RuntimeMode), cp.Enabled,
+			cp.CreateAt, cp.UpdateAt, cp.DeleteAt,
+		)
+
+	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+		if IsUniqueConstraintError(err, []string{"agentschedules_pkey"}) {
+			return nil, store.NewErrConflict("AgentSchedule", err, cp.Id)
+		}
+		return nil, errors.Wrap(err, "failed to save AgentSchedule")
+	}
+	return cp, nil
+}
+
+func (s *SqlAgentHarnessStore) GetSchedule(rctx request.CTX, id string) (*model.AgentSchedule, error) {
+	var row agentScheduleRow
+	query := s.scheduleSelectQuery().Where(sq.Eq{"id": id, "deleteat": 0})
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentSchedule", id)
+		}
+		return nil, errors.Wrapf(err, "failed to get AgentSchedule id=%s", id)
+	}
+	return row.toModel(), nil
+}
+
+func (s *SqlAgentHarnessStore) ListSchedulesByUser(rctx request.CTX, userID string) ([]*model.AgentSchedule, error) {
+	var rows []agentScheduleRow
+	query := s.scheduleSelectQuery().
+		Where(sq.Eq{"userid": userID, "deleteat": 0}).
+		OrderBy("createat DESC", "id DESC")
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list AgentSchedules for user=%s", userID)
+	}
+	out := make([]*model.AgentSchedule, 0, len(rows))
+	for i := range rows {
+		out = append(out, rows[i].toModel())
+	}
+	return out, nil
+}
+
+func (s *SqlAgentHarnessStore) CountSchedulesByUser(rctx request.CTX, userID string) (int64, error) {
+	var count int64
+	query := s.getQueryBuilder().
+		Select("COUNT(*)").
+		From(agentSchedulesTable).
+		Where(sq.Eq{"userid": userID, "deleteat": 0})
+	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&count, query); err != nil {
+		return 0, errors.Wrapf(err, "failed to count AgentSchedules for user=%s", userID)
+	}
+	return count, nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
+	if schedule == nil {
+		return nil, store.NewErrInvalidInput("AgentSchedule", "schedule", nil)
+	}
+	cp := schedule.Clone()
+	cp.PreUpdate()
+	if appErr := cp.IsValid(); appErr != nil {
+		return nil, appErr
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentSchedulesTable).
+		Set("channelid", cp.ChannelId).
+		Set("title", cp.Title).
+		Set("prompt", cp.Prompt).
+		Set("cronexpr", cp.CronExpr).
+		Set("intervalseconds", cp.IntervalSeconds).
+		Set("nextrunat", cp.NextRunAt).
+		Set("driver", string(cp.Driver)).
+		Set("model", cp.Model).
+		Set("cwd", cp.Cwd).
+		Set("runtimemode", string(cp.RuntimeMode)).
+		Set("enabled", cp.Enabled).
+		Set("updateat", cp.UpdateAt).
+		Where(sq.Eq{"id": cp.Id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to update AgentSchedule id=%s", cp.Id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to read RowsAffected on UpdateSchedule")
+	}
+	if n == 0 {
+		return nil, store.NewErrNotFound("AgentSchedule", cp.Id)
+	}
+	return cp, nil
+}
+
+func (s *SqlAgentHarnessStore) DeleteSchedule(rctx request.CTX, id string, deleteAt int64) error {
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+	query := s.getQueryBuilder().
+		Update(agentSchedulesTable).
+		Set("deleteat", deleteAt).
+		Set("updateat", deleteAt).
+		Set("enabled", false).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to delete AgentSchedule id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on DeleteSchedule")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentSchedule", id)
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) ListDueSchedules(rctx request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error) {
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var rows []agentScheduleRow
+	query := s.scheduleSelectQuery().
+		Where(sq.Eq{"deleteat": 0, "enabled": true}).
+		Where(sq.Gt{"nextrunat": 0}).
+		Where(sq.LtOrEq{"nextrunat": nowMillis}).
+		OrderBy("nextrunat ASC", "id ASC").
+		Limit(uint64(limit))
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrap(err, "failed to list due AgentSchedules")
+	}
+	out := make([]*model.AgentSchedule, 0, len(rows))
+	for i := range rows {
+		out = append(out, rows[i].toModel())
+	}
+	return out, nil
+}
+
+// ClaimDueSchedule atomically advances nextrunat from expectedNextRunAt to newNextRunAt.
+// Returns true iff this node won the compare-and-swap claim (preventing HA double-fires).
+func (s *SqlAgentHarnessStore) ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error) {
+	if lastRunAt <= 0 {
+		lastRunAt = model.GetMillis()
+	}
+	query := s.getQueryBuilder().
+		Update(agentSchedulesTable).
+		Set("nextrunat", newNextRunAt).
+		Set("lastrunat", lastRunAt).
+		Set("updateat", lastRunAt).
+		Where(sq.Eq{
+			"id":        id,
+			"deleteat":  0,
+			"enabled":   true,
+			"nextrunat": expectedNextRunAt,
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to claim due AgentSchedule id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on ClaimDueSchedule")
+	}
+	return n == 1, nil
+}
+
+func (s *SqlAgentHarnessStore) RecordScheduleRunResult(rctx request.CTX, id string, lastRunAt int64, lastRunID string, lastError string) error {
+	if lastRunAt <= 0 {
+		lastRunAt = model.GetMillis()
+	}
+	if utf8.RuneCountInString(lastError) > model.AgentScheduleLastErrorMaxRunes {
+		lastError = string([]rune(lastError)[:model.AgentScheduleLastErrorMaxRunes])
+	}
+	query := s.getQueryBuilder().
+		Update(agentSchedulesTable).
+		Set("lastrunat", lastRunAt).
+		Set("lastrunid", lastRunID).
+		Set("lasterror", lastError).
+		Set("updateat", lastRunAt).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to record run result for AgentSchedule id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on RecordScheduleRunResult")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentSchedule", id)
+	}
+	return nil
 }

@@ -5522,6 +5522,13 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	c.SetDefaults()
 
 	require.False(t, *c.HarnessSettings.Enable)
+	require.False(t, *c.HarnessSettings.EnableChannelMentions)
+	require.Equal(t, "", *c.HarnessSettings.ProvisionerMode)
+	require.Equal(t, "ghcr.io/bettermost/bettermost-runner:latest", *c.HarnessSettings.RunnerImage)
+	require.Equal(t, "/var/run/docker.sock", *c.HarnessSettings.DockerSocketPath)
+	require.Equal(t, "", *c.HarnessSettings.DockerNetwork)
+	require.Equal(t, "2000m", *c.HarnessSettings.DockerCPULimit)
+	require.Equal(t, "4Gi", *c.HarnessSettings.DockerMemoryLimit)
 	require.Equal(t, string(AgentDriverCodex), *c.HarnessSettings.DefaultDriver)
 	require.Equal(t, string(AgentRuntimeModeApprovalRequired), *c.HarnessSettings.DefaultRuntimeMode)
 	require.Equal(t, AgentEnvDefaultIdleSuspendMinutes, *c.HarnessSettings.DefaultIdleSuspendMinutes)
@@ -5631,6 +5638,44 @@ func TestHarnessSettingsIsValid(t *testing.T) {
 			},
 			expectError: true,
 			errorId:     "model.config.is_valid.harness.k8s.workspace_size_gi.app_error",
+		},
+		{
+			name: "invalid provisioner mode",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.ProvisionerMode = new("nomad")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.provisioner_mode.app_error",
+		},
+		{
+			name: "docker mode valid defaults",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.ProvisionerMode = new(string(AgentProvisionerDocker))
+			},
+			expectError: false,
+		},
+		{
+			name: "docker mode without socket path",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.ProvisionerMode = new(string(AgentProvisionerDocker))
+				s.DockerSocketPath = new("")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.docker.socket_path.app_error",
+		},
+		{
+			name: "docker mode without runner image",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.ProvisionerMode = new(string(AgentProvisionerDocker))
+				s.RunnerImage = new("")
+				s.K8s.RunnerImage = new("")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.docker.runner_image.app_error",
 		},
 		{
 			name: "tailscale enabled with invalid control url",

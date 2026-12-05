@@ -581,3 +581,75 @@ roleRef:
   kind: Role
   name: bettermost-harness-provisioner
 ```
+
+---
+
+## 6. Stage 4B Additions — Shared Channels, Docker Provisioner & Scheduled Runs
+
+All Stage 4B capabilities stay disabled/no-op when `HarnessSettings.Enable` is `false` (default) and preserve strict per-user tenant isolation: every run executes exclusively inside the triggering or owning user's personal `AgentEnvironment`.
+
+### 6.1 Shared Channel `@mention` Agent Triggers
+
+- Gated behind explicit `HarnessSettings.EnableChannelMentions` (default `false`; requires `HarnessSettings.Enable = true`).
+- When an active, non-bot user posts in a public channel, private channel, or GM mentioning `@<SystemBotUsername>` (outside inline/fenced code spans):
+  - Control plane verifies explicit channel membership, read-content permission (including ABAC), and write permission (`PermissionCreatePost` + ABAC) for the sender.
+  - The `@<bot_username>` token is stripped cleanly and an `AgentThread` is created/bound to `(owner_user_id = sender.Id, channel_id = post.ChannelId, root_post_id = rootOrPostId)`.
+  - Execution is dispatched strictly into **the sender's own** personal `AgentEnvironment`.
+- **Cross-user isolation & bot-loop protection (fail-closed)**:
+  - Only the owning user (`thread.OwnerUserId == post.UserId`) may trigger follow-up turns in an existing channel `AgentThread`; replies by other users (even with `@mention`) never hijack another user's thread or environment.
+  - Posts from any bot account (`sender.IsBot`), system/custom posts (`post.Type != ""`), deactivated users (`sender.DeleteAt != 0`), or failed user lookups are rejected fail-closed.
+
+### 6.2 Docker Provisioner (`ProvisionerMode: "docker"`)
+
+- Configured via `HarnessSettings.ProvisionerMode = "docker"` alongside `DockerSocketPath` (default `/var/run/docker.sock`), `DockerNetwork`, `RunnerImage`, `DockerCPULimit` (default `2000m`), and `DockerMemoryLimit` (default `4Gi`).
+- Implemented in `server/channels/app/agents/provisioner_docker.go` using Go stdlib `net/http` over Unix domain socket (zero external dependencies).
+- Resource naming & security hardening matching the K8s provisioner:
+  - Deterministic per-user container & persistent workspace volume: `bettermost-agent-<userID>` mounted at `/workspace`.
+  - Non-root user (`1000:1000`), `CapDrop: ["ALL"]`, `SecurityOpt: ["no-new-privileges:true"]`, `Memory`, `NanoCpus`, and `PidsLimit` (`512`).
+  - `0 ↔ 1` stop/start lifecycle (`Suspend` / `Wake` / `EnsureRunning`) preserving persistent volume data, integrated with `IdleReaper`.
+  - Write-only user secret sync (`SyncSecrets`) and `BETTERMOST_RUNNER_TOKEN` rotation recreate the container while preserving the volume and current running/suspended state.
+  - `Destroy` removes both container and persistent volume.
+
+### 6.3 Scheduled / Background Agent Runs (Migration `000247`)
+
+Migration `000247_create_agent_schedules.{up,down}.sql` adds the `agentschedules` table:
+
+| Column | Type | Constraints / Default | Purpose |
+| --- | --- | --- | --- |
+| `id` | `VARCHAR(26)` | `PRIMARY KEY` | Schedule ID |
+| `userid` | `VARCHAR(26)` | `NOT NULL` | Owning `Users.Id` (strict tenant isolation) |
+| `botuserid` | `VARCHAR(26)` | `NOT NULL` | System agent `Bots.UserId` |
+| `channelid` | `VARCHAR(26)` | `NOT NULL DEFAULT ''` | Target channel ID (empty = personal DM with agent bot) |
+| `title` | `VARCHAR(256)` | `NOT NULL DEFAULT ''` | Display label |
+| `prompt` | `TEXT` | `NOT NULL` | Prompt executed on each firing |
+| `cronexpr` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | 5-field UTC cron (`min hour dom month dow`) or `@hourly`/`@daily`/`@weekly`/`@monthly`/`@every <dur>` |
+| `intervalseconds` | `INTEGER` | `NOT NULL DEFAULT 0` | Fixed interval in seconds (`>= 300`, mutually exclusive with `cronexpr`) |
+| `nextrunat` | `BIGINT` | `NOT NULL DEFAULT 0` | Next scheduled fire epoch ms (`0` when disabled) |
+| `lastrunat` | `BIGINT` | `NOT NULL DEFAULT 0` | Last fire epoch ms |
+| `lastrunid` | `VARCHAR(26)` | `NOT NULL DEFAULT ''` | Most recent `AgentRun.Id` |
+| `lasterror` | `TEXT` | `NOT NULL DEFAULT ''` | Sanitized error from most recent failure |
+| `driver` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | Optional driver override (`codex` \| `claude` \| `opencode`) |
+| `model` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | Optional model override |
+| `cwd` | `VARCHAR(1024)` | `NOT NULL DEFAULT ''` | Optional working directory inside `/workspace` |
+| `runtimemode` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | Optional approval runtime mode |
+| `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Pause/resume toggle |
+| `createat` / `updateat` / `deleteat` | `BIGINT` | `NOT NULL` / `DEFAULT 0` | Timestamps & soft-delete |
+
+#### Scheduler Loop & Guardrails
+
+- Background loop (`server/channels/app/agents/scheduler.go`) starts only when `HarnessSettings.Enable` is `true`, reacts to runtime config toggles, and stops cleanly on server shutdown.
+- **Cluster safety**: due rows are claimed atomically via compare-and-swap on `nextrunat` (`ClaimDueSchedule`) so multi-node deployments never double-fire.
+- **Abuse guardrails**: minimum 5-minute interval (`300s`) enforced for both cron expressions and fixed intervals; per-user limit of `50` active schedules; channel permissions re-verified at fire time.
+
+#### REST API Endpoints (`/api/v4/harness/schedules`)
+
+All endpoints require an authenticated user session and enforce `schedule.UserId == session.UserId` (`403 Forbidden` on cross-user access, `404 Not Found` when missing or harness disabled):
+
+| Method & Path | Description |
+| --- | --- |
+| `GET /api/v4/harness/schedules` | List caller's active schedules |
+| `POST /api/v4/harness/schedules` | Create a schedule (validates bot, channel access, timing guardrail, per-user cap) |
+| `PATCH /api/v4/harness/schedules/{id}` | Update caller's own schedule and recompute `next_run_at` |
+| `DELETE /api/v4/harness/schedules/{id}` | Soft-delete caller's own schedule |
+| `POST /api/v4/harness/schedules/{id}/run` | Trigger an immediate manual run inside caller's own personal environment |
+

@@ -895,11 +895,11 @@ func (s *RetryLayerAccessControlPolicyStore) SetMembershipAutoAdd(rctx request.C
 
 }
 
-func (s *RetryLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
+func (s *RetryLayerAgentHarnessStore) ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, expectedNodeID, nextStatus, updateAt)
+		result, err := s.AgentHarnessStore.ClaimDueSchedule(rctx, id, expectedNextRunAt, newNextRunAt, lastRunAt)
 		if err == nil {
 			return result, nil
 		}
@@ -916,11 +916,32 @@ func (s *RetryLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rct
 
 }
 
-func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (s *RetryLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
+		result, err := s.AgentHarnessStore.ClaimIdleEnvironmentForSuspend(rctx, envID, expectedLastActivityAt, nowMillis)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, expectedNodeID, nextStatus, updateAt)
 		if err == nil {
 			return result, nil
 		}
@@ -958,11 +979,53 @@ func (s *RetryLayerAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, env
 
 }
 
+func (s *RetryLayerAgentHarnessStore) CountSchedulesByUser(rctx request.CTX, userID string) (int64, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.CountSchedulesByUser(rctx, userID)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error {
 
 	tries := 0
 	for {
 		err := s.AgentHarnessStore.DeleteEnvironment(rctx, id, deleteAt)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) DeleteSchedule(rctx request.CTX, id string, deleteAt int64) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.DeleteSchedule(rctx, id, deleteAt)
 		if err == nil {
 			return nil
 		}
@@ -1168,6 +1231,27 @@ func (s *RetryLayerAgentHarnessStore) GetRuntimeRequest(rctx request.CTX, id str
 
 }
 
+func (s *RetryLayerAgentHarnessStore) GetSchedule(rctx request.CTX, id string) (*model.AgentSchedule, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.GetSchedule(rctx, id)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) GetThread(rctx request.CTX, id string) (*model.AgentThread, error) {
 
 	tries := 0
@@ -1273,11 +1357,11 @@ func (s *RetryLayerAgentHarnessStore) InterruptExecutingRunsForNode(rctx request
 
 }
 
-func (s *RetryLayerAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
+func (s *RetryLayerAgentHarnessStore) ListDueSchedules(rctx request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.ListEnvironmentsByNode(rctx, nodeID, staleBeforeMillis)
+		result, err := s.AgentHarnessStore.ListDueSchedules(rctx, nowMillis, limit)
 		if err == nil {
 			return result, nil
 		}
@@ -1294,11 +1378,11 @@ func (s *RetryLayerAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, n
 
 }
 
-func (s *RetryLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+func (s *RetryLayerAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.ClaimIdleEnvironmentForSuspend(rctx, envID, expectedLastActivityAt, nowMillis)
+		result, err := s.AgentHarnessStore.ListEnvironmentsByNode(rctx, nodeID, staleBeforeMillis)
 		if err == nil {
 			return result, nil
 		}
@@ -1441,6 +1525,27 @@ func (s *RetryLayerAgentHarnessStore) ListRunsByThread(rctx request.CTX, agentTh
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ListSchedulesByUser(rctx request.CTX, userID string) ([]*model.AgentSchedule, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ListSchedulesByUser(rctx, userID)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
 
 	tries := 0
@@ -1477,6 +1582,27 @@ func (s *RetryLayerAgentHarnessStore) ListTurnItemsByRun(rctx request.CTX, runID
 		if tries >= 3 {
 			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
 			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) RecordScheduleRunResult(rctx request.CTX, id string, lastRunAt int64, lastRunID string, lastError string) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.RecordScheduleRunResult(rctx, id, lastRunAt, lastRunID, lastError)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
 		}
 		timepkg.Sleep(100 * timepkg.Millisecond)
 	}
@@ -1572,6 +1698,27 @@ func (s *RetryLayerAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *
 	tries := 0
 	for {
 		result, err := s.AgentHarnessStore.SaveRuntimeRequest(rctx, req)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) SaveSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.SaveSchedule(rctx, schedule)
 		if err == nil {
 			return result, nil
 		}
@@ -1693,6 +1840,27 @@ func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, 
 
 }
 
+func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
 
 	tries := 0
@@ -1708,6 +1876,27 @@ func (s *RetryLayerAgentHarnessStore) UpdateRunStatus(rctx request.CTX, id strin
 		if tries >= 3 {
 			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
 			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) UpdateSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpdateSchedule(rctx, schedule)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
 		}
 		timepkg.Sleep(100 * timepkg.Millisecond)
 	}

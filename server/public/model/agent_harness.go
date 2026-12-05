@@ -6,6 +6,7 @@ package model
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -28,6 +29,12 @@ const (
 	AgentModelNameMaxRunes            = 128
 	AgentRunErrorCodeMaxRunes         = 128
 	AgentTurnItemTitleMaxRunes        = 512
+	AgentScheduleTitleMaxRunes        = 256
+	AgentSchedulePromptMaxRunes       = 16384
+	AgentScheduleCronExprMaxRunes     = 128
+	AgentScheduleLastErrorMaxRunes    = 2048
+	AgentScheduleMinIntervalSeconds   = 300
+	AgentScheduleMaxPerUser           = 50
 )
 
 // AgentDriverKind identifies the underlying native agent harness.
@@ -53,12 +60,13 @@ type AgentProvisionerKind string
 
 const (
 	AgentProvisionerK8s      AgentProvisionerKind = "k8s"
+	AgentProvisionerDocker   AgentProvisionerKind = "docker"
 	AgentProvisionerExternal AgentProvisionerKind = "external"
 )
 
 func (p AgentProvisionerKind) IsValid() bool {
 	switch p {
-	case AgentProvisionerK8s, AgentProvisionerExternal:
+	case AgentProvisionerK8s, AgentProvisionerDocker, AgentProvisionerExternal:
 		return true
 	default:
 		return false
@@ -872,5 +880,119 @@ func (r *AgentRuntimeRequest) Clone() *AgentRuntimeRequest {
 	if r.Response != nil {
 		cp.Response = append(json.RawMessage(nil), r.Response...)
 	}
+	return &cp
+}
+
+// AgentSchedule represents a recurring background agent run owned by a specific user.
+type AgentSchedule struct {
+	Id              string           `json:"id"`
+	UserId          string           `json:"user_id"`
+	BotUserId       string           `json:"bot_user_id"`
+	ChannelId       string           `json:"channel_id,omitempty"`
+	Title           string           `json:"title"`
+	Prompt          string           `json:"prompt"`
+	CronExpr        string           `json:"cron_expr,omitempty"`
+	IntervalSeconds int              `json:"interval_seconds,omitempty"`
+	NextRunAt       int64            `json:"next_run_at"`
+	LastRunAt       int64            `json:"last_run_at"`
+	LastRunId       string           `json:"last_run_id,omitempty"`
+	LastError       string           `json:"last_error,omitempty"`
+	Driver          AgentDriverKind  `json:"driver,omitempty"`
+	Model           string           `json:"model,omitempty"`
+	Cwd             string           `json:"cwd,omitempty"`
+	RuntimeMode     AgentRuntimeMode `json:"runtime_mode,omitempty"`
+	Enabled         bool             `json:"enabled"`
+	CreateAt        int64            `json:"create_at"`
+	UpdateAt        int64            `json:"update_at"`
+	DeleteAt        int64            `json:"delete_at"`
+}
+
+func (s *AgentSchedule) PreSave() {
+	if s.Id == "" {
+		s.Id = NewId()
+	}
+	s.Title = strings.TrimSpace(s.Title)
+	s.Prompt = strings.TrimSpace(s.Prompt)
+	s.CronExpr = strings.TrimSpace(s.CronExpr)
+	s.Model = strings.TrimSpace(s.Model)
+	s.Cwd = strings.TrimSpace(s.Cwd)
+	now := GetMillis()
+	if s.CreateAt == 0 {
+		s.CreateAt = now
+	}
+	s.UpdateAt = s.CreateAt
+	s.DeleteAt = 0
+}
+
+func (s *AgentSchedule) PreUpdate() {
+	s.Title = strings.TrimSpace(s.Title)
+	s.Prompt = strings.TrimSpace(s.Prompt)
+	s.CronExpr = strings.TrimSpace(s.CronExpr)
+	s.Model = strings.TrimSpace(s.Model)
+	s.Cwd = strings.TrimSpace(s.Cwd)
+	s.UpdateAt = GetMillis()
+}
+
+func (s *AgentSchedule) IsValid() *AppError {
+	if !IsValidId(s.Id) {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(s.UserId) {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.user_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidId(s.BotUserId) {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.bot_user_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.ChannelId != "" && !IsValidId(s.ChannelId) {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.channel_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(s.Title) > AgentScheduleTitleMaxRunes {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.title.app_error", nil, "", http.StatusBadRequest)
+	}
+	trimmedPrompt := strings.TrimSpace(s.Prompt)
+	if trimmedPrompt == "" || utf8.RuneCountInString(trimmedPrompt) > AgentSchedulePromptMaxRunes {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.prompt.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(s.CronExpr) > AgentScheduleCronExprMaxRunes {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.cron_expr.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.IntervalSeconds < 0 {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.interval_seconds.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.CronExpr == "" && s.IntervalSeconds == 0 {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.schedule.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.IntervalSeconds > 0 && s.IntervalSeconds < AgentScheduleMinIntervalSeconds {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.interval_seconds.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.LastRunId != "" && !IsValidId(s.LastRunId) {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.last_run_id.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.Driver != "" && !s.Driver.IsValid() {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.driver.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(s.Model) > AgentModelNameMaxRunes {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.model.app_error", nil, "", http.StatusBadRequest)
+	}
+	if utf8.RuneCountInString(s.Cwd) > AgentThreadCwdMaxRunes {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.cwd.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.RuntimeMode != "" && !s.RuntimeMode.IsValid() {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.runtime_mode.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.CreateAt == 0 {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.create_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	if s.UpdateAt == 0 {
+		return NewAppError("AgentSchedule.IsValid", "model.agent_schedule.is_valid.update_at.app_error", nil, "", http.StatusBadRequest)
+	}
+	return nil
+}
+
+func (s *AgentSchedule) Clone() *AgentSchedule {
+	if s == nil {
+		return nil
+	}
+	cp := *s
 	return &cp
 }

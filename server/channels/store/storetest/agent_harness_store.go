@@ -24,6 +24,7 @@ func TestAgentHarnessStore(t *testing.T, rctx request.CTX, ss store.Store) {
 	t.Run("Runs", func(t *testing.T) { testAgentHarnessRuns(t, rctx, ss) })
 	t.Run("TurnItems", func(t *testing.T) { testAgentHarnessTurnItems(t, rctx, ss) })
 	t.Run("RuntimeRequests", func(t *testing.T) { testAgentHarnessRuntimeRequests(t, rctx, ss) })
+	t.Run("Schedules", func(t *testing.T) { testAgentHarnessSchedules(t, rctx, ss) })
 }
 
 func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -1115,4 +1116,103 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 		Payload:         json.RawMessage(`{"tool":"bash"}`),
 	})
 	require.ErrorAs(t, err, &nfErr)
+}
+
+func testAgentHarnessSchedules(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	userA := model.NewId()
+	userB := model.NewId()
+	botID := model.NewId()
+	now := model.GetMillis()
+
+	// Save due schedule for userA.
+	schedA, err := hs.SaveSchedule(rctx, &model.AgentSchedule{
+		UserId:      userA,
+		BotUserId:   botID,
+		Title:       "Morning digest",
+		Prompt:      "Summarize overnight alerts",
+		CronExpr:    "0 9 * * *",
+		NextRunAt:   now - 1000,
+		Driver:      model.AgentDriverCodex,
+		RuntimeMode: model.AgentRuntimeModeAuto,
+		Enabled:     true,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, schedA.Id)
+
+	// Save future schedule for userB.
+	schedB, err := hs.SaveSchedule(rctx, &model.AgentSchedule{
+		UserId:          userB,
+		BotUserId:       botID,
+		Title:           "Hourly check",
+		Prompt:          "Check CI status",
+		IntervalSeconds: 3600,
+		NextRunAt:       now + 3600_000,
+		Enabled:         true,
+	})
+	require.NoError(t, err)
+
+	gotA, err := hs.GetSchedule(rctx, schedA.Id)
+	require.NoError(t, err)
+	assert.Equal(t, schedA.Prompt, gotA.Prompt)
+
+	listA, err := hs.ListSchedulesByUser(rctx, userA)
+	require.NoError(t, err)
+	require.Len(t, listA, 1)
+	assert.Equal(t, schedA.Id, listA[0].Id)
+
+	cntA, err := hs.CountSchedulesByUser(rctx, userA)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), cntA)
+
+	// ListDueSchedules returns only due enabled schedules (schedA, not schedB).
+	due, err := hs.ListDueSchedules(rctx, now, 50)
+	require.NoError(t, err)
+	foundA, foundB := false, false
+	for _, s := range due {
+		if s.Id == schedA.Id {
+			foundA = true
+		}
+		if s.Id == schedB.Id {
+			foundB = true
+		}
+	}
+	assert.True(t, foundA)
+	assert.False(t, foundB)
+
+	// Atomic ClaimDueSchedule: first node wins, second node gets claimed=false!
+	nextFire := now + 86400_000
+	claimed1, err := hs.ClaimDueSchedule(rctx, schedA.Id, schedA.NextRunAt, nextFire, now)
+	require.NoError(t, err)
+	assert.True(t, claimed1)
+
+	claimed2, err := hs.ClaimDueSchedule(rctx, schedA.Id, schedA.NextRunAt, nextFire, now)
+	require.NoError(t, err)
+	assert.False(t, claimed2, "second concurrent claim with stale expectedNextRunAt must fail")
+
+	// Record run result.
+	runID := model.NewId()
+	require.NoError(t, hs.RecordScheduleRunResult(rctx, schedA.Id, now+50, runID, ""))
+	afterRec, err := hs.GetSchedule(rctx, schedA.Id)
+	require.NoError(t, err)
+	assert.Equal(t, runID, afterRec.LastRunId)
+	assert.Equal(t, nextFire, afterRec.NextRunAt)
+
+	// Update schedule.
+	afterRec.Title = "Updated digest"
+	afterRec.Enabled = false
+	updated, err := hs.UpdateSchedule(rctx, afterRec)
+	require.NoError(t, err)
+	assert.Equal(t, "Updated digest", updated.Title)
+	assert.False(t, updated.Enabled)
+
+	// Soft-delete schedule -> GetSchedule returns ErrNotFound and count drops to 0.
+	require.NoError(t, hs.DeleteSchedule(rctx, schedA.Id, now+100))
+	_, err = hs.GetSchedule(rctx, schedA.Id)
+	var nf *store.ErrNotFound
+	assert.ErrorAs(t, err, &nf)
+
+	cntAfterDel, err := hs.CountSchedulesByUser(rctx, userA)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), cntAfterDel)
 }

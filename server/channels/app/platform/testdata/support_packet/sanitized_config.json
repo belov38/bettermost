@@ -727,6 +727,13 @@
     },
     "HarnessSettings": {
         "Enable": null,
+        "EnableChannelMentions": null,
+        "ProvisionerMode": null,
+        "RunnerImage": null,
+        "DockerSocketPath": null,
+        "DockerNetwork": null,
+        "DockerCPULimit": null,
+        "DockerMemoryLimit": null,
         "DefaultDriver": null,
         "DefaultRuntimeMode": null,
         "DefaultIdleSuspendMinutes": null,

@@ -158,7 +158,7 @@ func (r *IdleReaper) RunOnce(ctx context.Context) error {
 		if env == nil {
 			continue
 		}
-		if env.ProvisionerKind != model.AgentProvisionerK8s && !r.suspendExternal {
+		if env.ProvisionerKind != model.AgentProvisionerK8s && env.ProvisionerKind != model.AgentProvisionerDocker && !r.suspendExternal {
 			continue
 		}
 

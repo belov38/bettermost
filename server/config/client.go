@@ -207,6 +207,7 @@ func GenerateClientConfig(c *model.Config, telemetryID string, license *model.Li
 	props["EnableChannelPolicyIndicators"] = strconv.FormatBool(*c.AccessControlSettings.EnableChannelPolicyIndicators)
 
 	props["EnableAgentHarness"] = strconv.FormatBool(model.SafeDereference(c.HarnessSettings.Enable))
+	props["EnableAgentHarnessChannelMentions"] = strconv.FormatBool(model.SafeDereference(c.HarnessSettings.Enable) && model.SafeDereference(c.HarnessSettings.EnableChannelMentions))
 
 	props["WranglerPermittedWranglerRoles"] = strings.Join(c.WranglerSettings.PermittedWranglerRoles, ",")
 	props["WranglerAllowedEmailDomain"] = strings.Join(c.WranglerSettings.AllowedEmailDomain, ",")

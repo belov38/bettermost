@@ -31,6 +31,8 @@ type fakeAppHost struct {
 	pub           *fakeEventPublisher
 	bot           *model.Bot
 	channels      map[string]*model.Channel
+	channelAccess map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
+	channelErr    error
 	posts         map[string]*model.Post
 	users         map[string]*model.User
 	files         map[string]*model.FileInfo
@@ -176,6 +178,23 @@ func (h *fakeAppHost) GetFileInfo(_ request.CTX, fileID string) (*model.FileInfo
 		return fi, nil
 	}
 	return &model.FileInfo{Id: fileID, Name: "file.txt", MimeType: "text/plain", Size: 12}, nil
+}
+
+func (h *fakeAppHost) CanUserInvokeChannelAgent(_ request.CTX, userID, channelID string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.channelErr != nil {
+		return false, h.channelErr
+	}
+	ch, ok := h.channels[channelID]
+	if !ok || ch == nil || ch.DeleteAt != 0 {
+		return false, nil
+	}
+	if h.channelAccess != nil {
+		allowed, found := h.channelAccess[userID+":"+channelID]
+		return found && allowed, nil
+	}
+	return true, nil
 }
 
 func connectTestRunner(t *testing.T, gw *RunnerGateway, rawToken, envID string, providers []*model.AgentProviderInstance) (*websocket.Conn, *httptest.Server, chan Envelope) {
@@ -2687,4 +2706,318 @@ func TestOrchestratorContextHandoff(t *testing.T) {
 		assert.Equal(t, uint64(0), syncedGen, "old codex run.started after driver switch must not advance threadResetGen")
 		assert.Equal(t, HandoffTriggerDriverSwitch, pendingReason, "old codex run.started must not consume claude driver_switch")
 	})
+}
+
+func TestExtractBotMentionPrompt(t *testing.T) {
+	tests := []struct {
+		name        string
+		message     string
+		botUsername string
+		wantPrompt  string
+		wantMatched bool
+	}{
+		{
+			name:        "leading mention",
+			message:     "@bettermost-agent summarize this PR",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "summarize this PR",
+			wantMatched: true,
+		},
+		{
+			name:        "leading mention with colon and mixed case",
+			message:     "@Bettermost-Agent: review the diff",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "review the diff",
+			wantMatched: true,
+		},
+		{
+			name:        "leading mention with comma",
+			message:     "@bettermost-agent, check tests",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "check tests",
+			wantMatched: true,
+		},
+		{
+			name:        "mid-sentence mention",
+			message:     "Hey @bettermost-agent can you inspect the logs?",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "Hey can you inspect the logs?",
+			wantMatched: true,
+		},
+		{
+			name:        "multiline preserves body lines",
+			message:     "@bettermost-agent\nline one\nline two",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "line one\nline two",
+			wantMatched: true,
+		},
+		{
+			name:        "email address does not match",
+			message:     "contact ops@bettermost-agent.com please",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "",
+			wantMatched: false,
+		},
+		{
+			name:        "username prefix collision does not match",
+			message:     "@bettermost-agent2 do something",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "",
+			wantMatched: false,
+		},
+		{
+			name:        "inline code ignored",
+			message:     "use `@bettermost-agent` to invoke",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "",
+			wantMatched: false,
+		},
+		{
+			name:        "fenced code block ignored",
+			message:     "```\n@bettermost-agent hello\n```",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "",
+			wantMatched: false,
+		},
+		{
+			name:        "mention only yields empty prompt",
+			message:     "  @bettermost-agent  ",
+			botUsername: "bettermost-agent",
+			wantPrompt:  "",
+			wantMatched: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotPrompt, gotMatched := extractBotMentionPrompt(tc.message, tc.botUsername)
+			assert.Equal(t, tc.wantMatched, gotMatched)
+			assert.Equal(t, tc.wantPrompt, gotPrompt)
+		})
+	}
+}
+
+func TestHandleUserPostChannelMentions(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:  st,
+		Host:   host,
+		NodeID: "node-ch",
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userA := model.NewId()
+	userB := model.NewId()
+	outsider := model.NewId()
+	otherBot := model.NewId()
+	deactivated := model.NewId()
+
+	host.users[userA] = &model.User{Id: userA, Username: "alice", IsBot: false}
+	host.users[userB] = &model.User{Id: userB, Username: "bob", IsBot: false}
+	host.users[outsider] = &model.User{Id: outsider, Username: "eve", IsBot: false}
+	host.users[otherBot] = &model.User{Id: otherBot, Username: "ci-bot", IsBot: true}
+	host.users[deactivated] = &model.User{Id: deactivated, Username: "gone", IsBot: false, DeleteAt: 12345}
+
+	bot, err := orch.EnsureSystemAgentBot(rctx)
+	require.NoError(t, err)
+	host.users[bot.UserId] = &model.User{Id: bot.UserId, Username: bot.Username, IsBot: true}
+
+	pubCh := &model.Channel{Id: model.NewId(), Type: model.ChannelTypeOpen, Name: "engineering"}
+	privCh := &model.Channel{Id: model.NewId(), Type: model.ChannelTypePrivate, Name: "secret-team"}
+	gmCh := &model.Channel{Id: model.NewId(), Type: model.ChannelTypeGroup, Name: "gm-123"}
+	host.channels[pubCh.Id] = pubCh
+	host.channels[privCh.Id] = privCh
+	host.channels[gmCh.Id] = gmCh
+	host.channelAccess = map[string]bool{
+		userA + ":" + pubCh.Id:  true,
+		userB + ":" + pubCh.Id:  true,
+		userA + ":" + privCh.Id: true,
+		userA + ":" + gmCh.Id:   true,
+	}
+
+	// Provision separate personal environments for userA and userB and connect runners.
+	envA, tokenA, err := orch.EnsureUserEnvironment(rctx, userA)
+	require.NoError(t, err)
+	envB, tokenB, err := orch.EnsureUserEnvironment(rctx, userB)
+	require.NoError(t, err)
+	require.NotEqual(t, envA.Id, envB.Id)
+
+	connA, srvA, cmdsA := connectTestRunner(t, orch.Gateway(), tokenA, envA.Id, nil)
+	defer srvA.Close()
+	defer connA.Close()
+	connB, srvB, cmdsB := connectTestRunner(t, orch.Gateway(), tokenB, envB.Id, nil)
+	defer srvB.Close()
+	defer connB.Close()
+
+	// 1. Disabled by default (EnableChannelMentions == false): mentioning bot in channel is a no-op!
+	require.False(t, model.SafeDereference(host.cfg.HarnessSettings.EnableChannelMentions))
+	disabledPost, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userA,
+		ChannelId: pubCh.Id,
+		Message:   "@" + bot.Username + " analyze build logs",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, disabledPost)
+	threadsA, err := st.ListThreadsByOwner(rctx, userA, model.AgentThreadListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, threadsA, "channel @mention must be ignored when EnableChannelMentions is false")
+
+	// Enable channel mentions.
+	host.cfg.HarnessSettings.EnableChannelMentions = new(true)
+
+	// 2. Non-member / unauthorized user cannot trigger an agent run in private or public channel.
+	outsiderPost, err := host.CreatePost(rctx, &model.Post{
+		UserId:    outsider,
+		ChannelId: privCh.Id,
+		Message:   "@" + bot.Username + " dump secrets",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, outsiderPost)
+	threadsOutsider, err := st.ListThreadsByOwner(rctx, outsider, model.AgentThreadListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, threadsOutsider, "non-member must not trigger channel agent run")
+
+	// 3. Bot-loop protection: other bot, system agent bot itself, and deactivated user must all be ignored!
+	for _, badUserID := range []string{otherBot, bot.UserId, deactivated} {
+		p, pErr := host.CreatePost(rctx, &model.Post{
+			UserId:    badUserID,
+			ChannelId: pubCh.Id,
+			Message:   "@" + bot.Username + " infinite loop?",
+		})
+		require.NoError(t, pErr)
+		orch.HandleUserPost(rctx, p)
+		thList, lErr := st.ListThreadsByOwner(rctx, badUserID, model.AgentThreadListOptions{})
+		require.NoError(t, lErr)
+		assert.Empty(t, thList, "bot/deactivated user %s must never trigger agent thread", badUserID)
+	}
+
+	// 4. Authorized member userA mentions bot in public channel -> creates thread in userA's env with stripped prompt.
+	mentionPostA, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userA,
+		ChannelId: pubCh.Id,
+		Message:   "@" + bot.Username + ": summarize our release notes",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, mentionPostA)
+
+	cmdA := waitForCmd(t, cmdsA, MsgServerStartTurn)
+	var payloadA ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmdA.Payload, &payloadA))
+	assert.Equal(t, "summarize our release notes", payloadA.Prompt)
+
+	threadA, err := st.GetThreadByRootPostID(rctx, mentionPostA.Id)
+	require.NoError(t, err)
+	assert.Equal(t, userA, threadA.OwnerUserId)
+	assert.Equal(t, envA.Id, threadA.EnvironmentId)
+	assert.Equal(t, pubCh.Id, threadA.ChannelId)
+
+	// Complete run 1 via runner.event so follow-ups dispatch cleanly.
+	completeData, _ := json.Marshal(RunCompletedData{FinalText: "Release notes summarized."})
+	completeEvt, _ := json.Marshal(RunnerEventPayload{
+		Kind:     EventRunCompleted,
+		ThreadID: threadA.Id,
+		RunID:    payloadA.RunID,
+		Data:     completeData,
+	})
+	require.NoError(t, connA.WriteJSON(Envelope{
+		ID:      model.NewId(),
+		Type:    MsgRunnerEvent,
+		TS:      model.GetMillis(),
+		Seq:     1,
+		Payload: completeEvt,
+	}))
+	require.Eventually(t, func() bool {
+		r, rErr := st.GetRun(rctx, payloadA.RunID)
+		return rErr == nil && r.Status == model.AgentRunStatusCompleted
+	}, 2*time.Second, 15*time.Millisecond)
+	// Drain server.ack and server.generate_title triggered by run 1 completion.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-cmdsA:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for completion ack/generate_title")
+		}
+	}
+
+	// 5. Cross-user isolation: userB replies inside userA's agent thread (even with @mention!) ->
+	// MUST NOT hijack userA's thread or dispatch into userA's OR userB's env!
+	hijackPost, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userB,
+		ChannelId: pubCh.Id,
+		RootId:    mentionPostA.Id,
+		Message:   "@" + bot.Username + " print env vars",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, hijackPost)
+
+	runsAfterHijack, err := st.ListRunsByThread(rctx, threadA.Id, 0)
+	require.NoError(t, err)
+	assert.Len(t, runsAfterHijack, 1, "userB must never dispatch a run into userA's agent thread")
+	select {
+	case unexpected := <-cmdsA:
+		t.Fatalf("userA's runner received unexpected command from userB reply: %s", unexpected.Type)
+	case unexpected := <-cmdsB:
+		t.Fatalf("userB's runner received unexpected command on userA's thread: %s", unexpected.Type)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// 6. Owner (userA) follow-up reply in their own channel agent thread -> dispatches to userA's env!
+	followUpA, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userA,
+		ChannelId: pubCh.Id,
+		RootId:    mentionPostA.Id,
+		Message:   "@" + bot.Username + " also include bug fixes",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, followUpA)
+
+	cmdA2 := waitForCmd(t, cmdsA, MsgServerStartTurn)
+	var payloadA2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmdA2.Payload, &payloadA2))
+	assert.Equal(t, "also include bug fixes", payloadA2.Prompt)
+	assert.Equal(t, threadA.Id, payloadA2.ThreadID)
+
+	// 7. UserB starts their own separate channel @mention -> executes strictly in userB's env!
+	mentionPostB, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userB,
+		ChannelId: pubCh.Id,
+		Message:   "@" + bot.Username + " inspect my branch",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, mentionPostB)
+
+	cmdB := waitForCmd(t, cmdsB, MsgServerStartTurn)
+	var payloadB ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmdB.Payload, &payloadB))
+	assert.Equal(t, "inspect my branch", payloadB.Prompt)
+
+	threadB, err := st.GetThreadByRootPostID(rctx, mentionPostB.Id)
+	require.NoError(t, err)
+	assert.Equal(t, userB, threadB.OwnerUserId)
+	assert.Equal(t, envB.Id, threadB.EnvironmentId)
+
+	// 8. Mid-thread @mention inside a GM channel binds to root_post_id = existing root post.
+	gmRoot, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userB,
+		ChannelId: gmCh.Id,
+		Message:   "Anyone see the latency spike?",
+	})
+	require.NoError(t, err)
+	gmReply, err := host.CreatePost(rctx, &model.Post{
+		UserId:    userA,
+		ChannelId: gmCh.Id,
+		RootId:    gmRoot.Id,
+		Message:   "@" + bot.Username + " check metrics for this thread",
+	})
+	require.NoError(t, err)
+	orch.HandleUserPost(rctx, gmReply)
+
+	gmThread, err := st.GetThreadByRootPostID(rctx, gmRoot.Id)
+	require.NoError(t, err)
+	assert.Equal(t, userA, gmThread.OwnerUserId)
+	assert.Equal(t, envA.Id, gmThread.EnvironmentId)
+	assert.Equal(t, gmCh.Id, gmThread.ChannelId)
+	assert.Equal(t, gmRoot.Id, gmThread.RootPostId)
 }

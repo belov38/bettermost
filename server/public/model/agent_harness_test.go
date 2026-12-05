@@ -23,9 +23,10 @@ func TestAgentHarnessEnums(t *testing.T) {
 
 	t.Run("AgentProvisionerKind", func(t *testing.T) {
 		assert.True(t, AgentProvisionerK8s.IsValid())
+		assert.True(t, AgentProvisionerDocker.IsValid())
 		assert.True(t, AgentProvisionerExternal.IsValid())
 		assert.False(t, AgentProvisionerKind("").IsValid())
-		assert.False(t, AgentProvisionerKind("docker").IsValid())
+		assert.False(t, AgentProvisionerKind("nomad").IsValid())
 	})
 
 	t.Run("AgentEnvironmentStatus", func(t *testing.T) {
@@ -642,4 +643,55 @@ func TestAgentHarnessValidationBoundariesAndOptionalIDs(t *testing.T) {
 		require.NotNil(t, reqBadNative.IsValid())
 		assert.Equal(t, "model.agent_runtime_request.is_valid.native_request_id.app_error", reqBadNative.IsValid().Id)
 	})
+}
+
+func TestAgentSchedulePreSaveAndIsValid(t *testing.T) {
+	mk := func() *AgentSchedule {
+		s := &AgentSchedule{
+			UserId:    NewId(),
+			BotUserId: NewId(),
+			Title:     "Daily standup digest",
+			Prompt:    "Summarize open PRs",
+			CronExpr:  "0 9 * * 1-5",
+			Driver:    AgentDriverCodex,
+			Enabled:   true,
+		}
+		s.PreSave()
+		return s
+	}
+
+	valid := mk()
+	require.Nil(t, valid.IsValid())
+	assert.NotEmpty(t, valid.Id)
+	assert.Greater(t, valid.CreateAt, int64(0))
+
+	intervalValid := mk()
+	intervalValid.CronExpr = ""
+	intervalValid.IntervalSeconds = AgentScheduleMinIntervalSeconds
+	require.Nil(t, intervalValid.IsValid())
+
+	cases := []struct {
+		name   string
+		mutate func(*AgentSchedule)
+		errID  string
+	}{
+		{"invalid id", func(s *AgentSchedule) { s.Id = "bad" }, "model.agent_schedule.is_valid.id.app_error"},
+		{"invalid user_id", func(s *AgentSchedule) { s.UserId = "bad" }, "model.agent_schedule.is_valid.user_id.app_error"},
+		{"invalid bot_user_id", func(s *AgentSchedule) { s.BotUserId = "bad" }, "model.agent_schedule.is_valid.bot_user_id.app_error"},
+		{"invalid channel_id", func(s *AgentSchedule) { s.ChannelId = "bad" }, "model.agent_schedule.is_valid.channel_id.app_error"},
+		{"empty prompt", func(s *AgentSchedule) { s.Prompt = "   " }, "model.agent_schedule.is_valid.prompt.app_error"},
+		{"missing timing", func(s *AgentSchedule) { s.CronExpr = ""; s.IntervalSeconds = 0 }, "model.agent_schedule.is_valid.schedule.app_error"},
+		{"short interval", func(s *AgentSchedule) { s.CronExpr = ""; s.IntervalSeconds = 60 }, "model.agent_schedule.is_valid.interval_seconds.app_error"},
+		{"invalid driver", func(s *AgentSchedule) { s.Driver = "bogus" }, "model.agent_schedule.is_valid.driver.app_error"},
+		{"invalid runtime_mode", func(s *AgentSchedule) { s.RuntimeMode = "bogus" }, "model.agent_schedule.is_valid.runtime_mode.app_error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := mk()
+			tc.mutate(s)
+			err := s.IsValid()
+			require.NotNil(t, err)
+			assert.Equal(t, tc.errID, err.Id)
+		})
+	}
 }

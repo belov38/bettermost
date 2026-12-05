@@ -69,6 +69,7 @@ type Channels struct {
 	agentHarness              *agents.Orchestrator
 	agentHarnessMCP           *agents.MCPServer
 	agentIdleReaper           *agents.IdleReaper
+	agentScheduler            *agents.Scheduler
 	nativeAgentsPluginHandler http.Handler
 
 	// cached counts that are used during notice condition validation
@@ -133,6 +134,7 @@ func NewChannels(s *Server) (*Channels, error) {
 	ch.agentHarness = ch.newAgentHarnessOrchestrator()
 	ch.agentHarnessMCP = ch.newAgentHarnessMCPServer()
 	ch.agentIdleReaper = ch.newAgentHarnessIdleReaper()
+	ch.agentScheduler = ch.newAgentHarnessScheduler()
 
 	if s.agentsBridgeOverride != nil {
 		ch.agentsBridge = s.agentsBridgeOverride
@@ -283,6 +285,9 @@ func (ch *Channels) Start() error {
 	if ch.agentIdleReaper != nil {
 		ch.agentIdleReaper.Start()
 	}
+	if ch.agentScheduler != nil && model.SafeDereference(ch.cfgSvc.Config().HarnessSettings.Enable) {
+		ch.agentScheduler.Start()
+	}
 
 	interruptChan := make(chan os.Signal, 1)
 	signal.Notify(interruptChan, syscall.SIGINT, syscall.SIGTERM)
@@ -329,13 +334,22 @@ func (ch *Channels) Start() error {
 	ch.AddConfigListener(ch.clearABACRenderCachesOnFlip)
 	ch.AddConfigListener(ch.clearLatestVersionCacheOnFlip)
 	ch.AddConfigListener(func(prevCfg, cfg *model.Config) {
-		if prevCfg == nil || cfg == nil || ch.agentHarness == nil {
+		if prevCfg == nil || cfg == nil {
 			return
 		}
 		wasEnabled := model.SafeDereference(prevCfg.HarnessSettings.Enable)
 		isEnabled := model.SafeDereference(cfg.HarnessSettings.Enable)
 		if wasEnabled && !isEnabled {
-			ch.agentHarness.DisconnectAllRunners()
+			if ch.agentScheduler != nil {
+				ch.agentScheduler.Stop()
+			}
+			if ch.agentHarness != nil {
+				ch.agentHarness.DisconnectAllRunners()
+			}
+		} else if !wasEnabled && isEnabled {
+			if ch.agentScheduler != nil {
+				ch.agentScheduler.Start()
+			}
 		}
 	})
 
@@ -356,6 +370,9 @@ func (ch *Channels) Start() error {
 }
 
 func (ch *Channels) Stop() error {
+	if ch.agentScheduler != nil {
+		ch.agentScheduler.Stop()
+	}
 	if ch.agentIdleReaper != nil {
 		ch.agentIdleReaper.Stop()
 	}
