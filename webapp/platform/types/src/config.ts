@@ -256,6 +256,9 @@ export type ClientConfig = {
     AutoTranslationLanguages: string;
     EnableAutoTranslation: string;
     RestrictDMAndGMAutotranslation: string;
+
+    // Native Agent Harness Settings
+    EnableAgentHarness?: string;
 };
 
 export type License = {

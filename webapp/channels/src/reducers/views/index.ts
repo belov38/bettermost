@@ -4,6 +4,7 @@
 import {combineReducers} from 'redux';
 
 import admin from './admin';
+import agentHarness from './agent_harness';
 import announcementBar from './announcement_bar';
 import browser from './browser';
 import channel from './channel';
@@ -51,4 +52,5 @@ export default combineReducers({
     threads,
     drafts,
     readout,
+    agentHarness,
 });

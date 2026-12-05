@@ -146,6 +146,13 @@ import {getNewestThreadInTeam, getThread, getThreads} from 'mattermost-redux/sel
 import {getCurrentUser, getCurrentUserId, getUser, getIsManualStatusForUserId, isCurrentUserSystemAdmin} from 'mattermost-redux/selectors/entities/users';
 import {isGuest} from 'mattermost-redux/utils/user_utils';
 
+import {
+    handleAgentEnvironmentStatusUpdatedEvent,
+    handleAgentPostUpdateEvent,
+    handleAgentRuntimeRequestEvent,
+    handleAgentThreadUpdatedEvent,
+    handleAgentToolCallStatusUpdatedEvent,
+} from 'actions/agent_harness';
 import {handlePostExpired} from 'actions/burn_on_read_deletion';
 import {handleBurnOnReadPostRevealed, handleBurnOnReadAllRevealed} from 'actions/burn_on_read_websocket';
 import {loadChannelsForCurrentUser} from 'actions/channel_actions';
@@ -811,6 +818,22 @@ export function handleEvent(msg: WebSocketMessage) {
         break;
     case WebSocketEvents.ShowToast:
         dispatch(handleShowToast(msg));
+        break;
+    case WebSocketEvents.AgentsPostUpdate:
+        dispatch(handleAgentPostUpdateEvent(msg.data));
+        break;
+    case WebSocketEvents.AgentsToolCallStatusUpdated:
+        dispatch(handleAgentToolCallStatusUpdatedEvent(msg.data));
+        break;
+    case WebSocketEvents.AgentRuntimeRequestOpened:
+    case WebSocketEvents.AgentRuntimeRequestResolved:
+        dispatch(handleAgentRuntimeRequestEvent(msg.data));
+        break;
+    case WebSocketEvents.AgentEnvironmentStatusUpdated:
+        dispatch(handleAgentEnvironmentStatusUpdatedEvent(msg.data));
+        break;
+    case WebSocketEvents.AgentThreadUpdated:
+        dispatch(handleAgentThreadUpdatedEvent(msg.data));
         break;
     default:
     }

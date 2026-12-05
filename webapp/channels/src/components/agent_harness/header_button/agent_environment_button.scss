@@ -1,0 +1,37 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+.AgentEnvironmentButton {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+
+    &__dot {
+        position: absolute;
+        right: 4px;
+        bottom: 4px;
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        pointer-events: none;
+        background: var(--center-channel-color-56);
+
+        &--ready {
+            background: var(--online-indicator);
+        }
+
+        &--waking,
+        &--provisioning {
+            background: var(--button-bg);
+        }
+
+        &--suspended,
+        &--degraded {
+            background: var(--away-indicator);
+        }
+
+        &--error {
+            background: var(--dnd-indicator);
+        }
+    }
+}

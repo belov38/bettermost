@@ -1,0 +1,175 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import type {AgentEnvironment, AgentRuntimeRequest, AgentThread} from '@mattermost/types/agent_harness';
+
+import {UserTypes} from 'mattermost-redux/action_types';
+
+import agentHarnessReducer, {initialAgentHarnessState} from 'reducers/views/agent_harness';
+
+import {ActionTypes} from 'utils/constants';
+
+describe('reducers/views/agent_harness', () => {
+    test('handles post streaming lifecycle (start -> reasoning -> text -> tool_call -> end -> cancel)', () => {
+        let state = agentHarnessReducer(undefined, {type: '@@INIT'});
+        expect(state).toEqual(initialAgentHarnessState);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post1', control: 'start', next: ''},
+        });
+        expect(state.streamsByPostId.post1.isStreaming).toBe(true);
+        expect(state.streamsByPostId.post1.text).toBe('');
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post1', control: 'reasoning_summary', reasoning: 'Thinking through steps...'},
+        });
+        expect(state.streamsByPostId.post1.reasoning).toBe('Thinking through steps...');
+        expect(state.streamsByPostId.post1.isReasoningDone).toBe(false);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post1', control: 'reasoning_summary_done'},
+        });
+        expect(state.streamsByPostId.post1.isReasoningDone).toBe(true);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post1',
+                next: 'Hello **world**',
+                tool_call: JSON.stringify([{id: 'tc1', name: 'bash', status: 5}]),
+            },
+        });
+        expect(state.streamsByPostId.post1.text).toBe('Hello **world**');
+        expect(state.streamsByPostId.post1.toolCalls).toEqual([{id: 'tc1', name: 'bash', status: 5}]);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_TOOL_CALL_UPDATE,
+            data: {
+                post_id: 'post1',
+                tool_call: JSON.stringify([{id: 'tc1', name: 'bash', status: 4, result: 'ok'}]),
+            },
+        });
+        expect(state.streamsByPostId.post1.toolCalls).toEqual([{id: 'tc1', name: 'bash', status: 4, result: 'ok'}]);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post1', control: 'end', next: 'Final answer'},
+        });
+        expect(state.streamsByPostId.post1.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post1.cancelled).toBe(false);
+        expect(state.streamsByPostId.post1.text).toBe('Final answer');
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post2', control: 'cancel', next: 'Partial'},
+        });
+        expect(state.streamsByPostId.post2.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post2.cancelled).toBe(true);
+    });
+
+    test('tracks runtime requests and merges updates into run details', () => {
+        const reqPending: AgentRuntimeRequest = {
+            id: 'req1',
+            run_id: 'run1',
+            agent_thread_id: 'th1',
+            kind: 'approval',
+            status: 'pending',
+            payload: {command: 'rm -rf tmp'},
+            create_at: 100,
+            resolved_at: 0,
+        };
+
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_RUN_DETAIL_RECEIVED,
+            data: {
+                run: {id: 'run1', agent_thread_id: 'th1', driver_kind: 'codex', status: 'running', started_at: 1, completed_at: 0, create_at: 1},
+                items: [],
+                requests: [reqPending],
+            },
+        });
+        expect(state.runtimeRequestsById.req1.status).toBe('pending');
+
+        const reqApproved: AgentRuntimeRequest = {...reqPending, status: 'approved', resolved_at: 200};
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: reqApproved,
+        });
+        expect(state.runtimeRequestsById.req1.status).toBe('approved');
+        expect(state.runDetailsByRunId.run1.requests[0].status).toBe('approved');
+    });
+
+    test('handles environment lifecycle, secrets, threads, and logout reset', () => {
+        const env: AgentEnvironment = {
+            id: 'env1',
+            owner_user_id: 'u1',
+            name: 'Sandbox',
+            provisioner_kind: 'k8s',
+            status: 'suspended',
+            workspace_root: '/workspace',
+            idle_suspend_minutes: 30,
+            last_activity_at: 10,
+            last_heartbeat_at: 20,
+            create_at: 1,
+            update_at: 1,
+            delete_at: 0,
+        };
+        const thread: AgentThread = {
+            id: 'th1',
+            owner_user_id: 'u1',
+            environment_id: 'env1',
+            channel_id: 'ch1',
+            root_post_id: 'rp1',
+            bot_user_id: 'bot1',
+            title: 'Test Thread',
+            title_source: 'user',
+            driver_kind: 'codex',
+            archived_at: 0,
+            create_at: 1,
+            update_at: 2,
+            delete_at: 0,
+        };
+
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_RECEIVED,
+            data: env,
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {environment_id: 'env1', status: 'ready', last_heartbeat_at: 999},
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.last_heartbeat_at).toBe(999);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SECRET_KEYS_RECEIVED,
+            data: ['OPENAI_API_KEY'],
+        });
+        expect(state.secretKeys).toEqual(['OPENAI_API_KEY']);
+        expect(state.secretsSupported).toBe(true);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SECRETS_UNSUPPORTED,
+        });
+        expect(state.secretsSupported).toBe(false);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
+            data: {thread, action: 'updated'},
+        });
+        expect(state.threadsById.th1.title).toBe('Test Thread');
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
+            data: {thread, action: 'deleted'},
+        });
+        expect(state.threadsById.th1).toBeUndefined();
+
+        state = agentHarnessReducer(state, {
+            type: UserTypes.LOGOUT_SUCCESS,
+        });
+        expect(state).toEqual(initialAgentHarnessState);
+    });
+});
