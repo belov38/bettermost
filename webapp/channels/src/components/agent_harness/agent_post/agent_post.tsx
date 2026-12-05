@@ -12,6 +12,7 @@ import {
     CloseIcon,
     ConsoleIcon,
     CreationOutlineIcon,
+    SendIcon,
 } from '@mattermost/compass-icons/components';
 import type {
     AgentAnnotation,
@@ -26,10 +27,13 @@ import {
     cancelAgentTurn,
     fetchHarnessRunDetail,
     respondHarnessRuntimeRequest,
+    steerAgentThread,
 } from 'actions/agent_harness';
 import {
     getAgentPostStream,
+    getAgentProviders,
     getAgentRunDetail,
+    getAgentThreadById,
     makeGetRuntimeRequestsForRun,
 } from 'selectors/views/agent_harness';
 
@@ -446,10 +450,17 @@ const AgentPost: React.FC<Props> = ({
     const stream = useSelector((state: GlobalState) => getAgentPostStream(state, post.id));
     const runDetail = useSelector((state: GlobalState) => getAgentRunDetail(state, runId));
     const liveRequests = useSelector((state: GlobalState) => getRequestsForRun(state, runId));
+    const providers = useSelector(getAgentProviders);
+    const thread = useSelector((state: GlobalState) => getAgentThreadById(state, threadId));
 
     const [reasoningOpen, setReasoningOpen] = useState(false);
     const [stepsOpen, setStepsOpen] = useState(false);
     const [cancelling, setCancelling] = useState(false);
+    const [steerOpen, setSteerOpen] = useState(false);
+    const [steerInput, setSteerInput] = useState('');
+    const [steering, setSteering] = useState(false);
+    const [steerError, setSteerError] = useState<string | null>(null);
+    const [steerFeedback, setSteerFeedback] = useState<string | null>(null);
 
     useEffect(() => {
         if (!runId || disableInteractions) {
@@ -530,11 +541,58 @@ const AgentPost: React.FC<Props> = ({
 
     const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
 
+    const matchedProvider = useMemo(() => {
+        if (providers.length === 0) {
+            return undefined;
+        }
+        if (thread?.provider_instance_id) {
+            const byId = providers.find((p) => p.id === thread.provider_instance_id);
+            if (byId) {
+                return byId;
+            }
+        }
+        const effectiveDriver = thread?.driver_kind || driverName;
+        if (!effectiveDriver) {
+            return undefined;
+        }
+        return providers.find((p) => p.driver_kind === effectiveDriver);
+    }, [providers, thread?.provider_instance_id, thread?.driver_kind, driverName]);
+
+    const supportsSteer = Boolean(threadId) && (matchedProvider ? matchedProvider.capabilities.supports_steer : true);
+
     const handleCancel = useCallback(async () => {
         setCancelling(true);
         await dispatch(cancelAgentTurn(post.id, threadId || undefined));
         setCancelling(false);
     }, [dispatch, post.id, threadId]);
+
+    const handleSteerSubmit = useCallback(async (e: React.FormEvent) => {
+        e.preventDefault();
+        const trimmed = steerInput.trim();
+        if (!trimmed || !threadId) {
+            return;
+        }
+        setSteering(true);
+        setSteerError(null);
+        setSteerFeedback(null);
+        const res = await dispatch(steerAgentThread(threadId, trimmed));
+        setSteering(false);
+        if (res.error) {
+            setSteerError(
+                (res.error as {message?: string})?.message ||
+                formatMessage({
+                    id: 'agent_harness.steer.error',
+                    defaultMessage: 'Failed to send steer instruction.',
+                }),
+            );
+            return;
+        }
+        setSteerInput('');
+        setSteerFeedback(formatMessage({
+            id: 'agent_harness.steer.sent',
+            defaultMessage: 'Steer sent to active run.',
+        }));
+    }, [dispatch, formatMessage, steerInput, threadId]);
 
     const handleRespondRequest = useCallback(async (
         requestId: string,
@@ -581,20 +639,106 @@ const AgentPost: React.FC<Props> = ({
                 </div>
 
                 {isActive && !disableInteractions && (
-                    <button
-                        type='button'
-                        className='btn btn-danger btn-xs AgentPost__stopBtn'
-                        disabled={cancelling}
-                        onClick={handleCancel}
-                        data-testid={`agent-post-stop-${post.id}`}
-                    >
-                        <FormattedMessage
-                            id='agent_harness.post.stop'
-                            defaultMessage='Stop'
-                        />
-                    </button>
+                    <div className='AgentPost__headerActions'>
+                        {supportsSteer && (
+                            <button
+                                type='button'
+                                className='btn btn-tertiary btn-xs AgentPost__steerToggleBtn'
+                                aria-expanded={steerOpen}
+                                onClick={() => {
+                                    setSteerOpen((v) => !v);
+                                    setSteerError(null);
+                                    setSteerFeedback(null);
+                                }}
+                                data-testid={`agent-post-steer-toggle-${post.id}`}
+                            >
+                                <SendIcon size={13}/>
+                                <FormattedMessage
+                                    id='agent_harness.post.steer'
+                                    defaultMessage='Steer'
+                                />
+                            </button>
+                        )}
+                        <button
+                            type='button'
+                            className='btn btn-danger btn-xs AgentPost__stopBtn'
+                            disabled={cancelling}
+                            onClick={handleCancel}
+                            data-testid={`agent-post-stop-${post.id}`}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.post.stop'
+                                defaultMessage='Stop'
+                            />
+                        </button>
+                    </div>
                 )}
             </div>
+
+            {isActive && !disableInteractions && supportsSteer && steerOpen && (
+                <form
+                    className='AgentPost__steerForm'
+                    onSubmit={handleSteerSubmit}
+                    data-testid={`agent-post-steer-form-${post.id}`}
+                >
+                    <input
+                        type='text'
+                        className='form-control AgentPost__steerInput'
+                        value={steerInput}
+                        onChange={(e) => setSteerInput(e.target.value)}
+                        placeholder={formatMessage({
+                            id: 'agent_harness.steer.placeholder',
+                            defaultMessage: 'Steer the running agent mid-turn...',
+                        })}
+                        aria-label={formatMessage({
+                            id: 'agent_harness.steer.input_label',
+                            defaultMessage: 'Mid-turn steer instruction',
+                        })}
+                        disabled={steering}
+                        data-testid={`agent-post-steer-input-${post.id}`}
+                    />
+                    <button
+                        type='submit'
+                        className='btn btn-primary btn-xs AgentPost__steerSubmitBtn'
+                        disabled={steering || !steerInput.trim()}
+                        data-testid={`agent-post-steer-submit-${post.id}`}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.steer.send'
+                            defaultMessage='Steer'
+                        />
+                    </button>
+                    <button
+                        type='button'
+                        className='btn btn-tertiary btn-xs'
+                        onClick={() => setSteerOpen(false)}
+                        disabled={steering}
+                        data-testid={`agent-post-steer-cancel-${post.id}`}
+                    >
+                        <CloseIcon size={13}/>
+                    </button>
+                </form>
+            )}
+
+            {isActive && steerError && (
+                <div
+                    className='AgentPost__errorText'
+                    role='alert'
+                    data-testid={`agent-post-steer-error-${post.id}`}
+                >
+                    {steerError}
+                </div>
+            )}
+
+            {isActive && steerFeedback && (
+                <div
+                    className='AgentPost__steerFeedback'
+                    role='status'
+                    data-testid={`agent-post-steer-feedback-${post.id}`}
+                >
+                    {steerFeedback}
+                </div>
+            )}
 
             {reasoningText && (
                 <div className='AgentPost__collapsible'>

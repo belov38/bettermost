@@ -93,6 +93,7 @@ describe('components/agent_harness/AgentPost', () => {
                         secretKeys: [],
                         secretsSupported: true,
                         threadsById: {},
+                        threadDetailsById: {},
                     },
                 },
             },
@@ -192,6 +193,7 @@ describe('components/agent_harness/AgentPost', () => {
                         secretKeys: [],
                         secretsSupported: true,
                         threadsById: {},
+                        threadDetailsById: {},
                     },
                 },
             },
@@ -211,5 +213,116 @@ describe('components/agent_harness/AgentPost', () => {
                 answers: {env: {selected: ['staging']}},
             });
         });
+    });
+
+    test('supports mid-turn steer while running and hides steer when provider disables it', async () => {
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'running',
+                started_at: 100,
+                completed_at: 0,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+        const steerSpy = jest.spyOn(Client4, 'steerHarnessThread').mockResolvedValue(undefined);
+
+        const {unmount} = renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {
+                            post_ai_1: {
+                                postId: 'post_ai_1',
+                                text: 'Working on it...',
+                                isReasoningDone: true,
+                                isStreaming: true,
+                                cancelled: false,
+                                updatedAt: 1000,
+                            },
+                        },
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        await userEvent.click(screen.getByTestId('agent-post-steer-toggle-post_ai_1'));
+        await userEvent.type(screen.getByTestId('agent-post-steer-input-post_ai_1'), 'Skip linting and run tests first');
+        await userEvent.click(screen.getByTestId('agent-post-steer-submit-post_ai_1'));
+
+        await waitFor(() => {
+            expect(steerSpy).toHaveBeenCalledWith('th_1', 'Skip linting and run tests first');
+        });
+        expect(screen.getByTestId('agent-post-steer-feedback-post_ai_1')).toBeInTheDocument();
+
+        unmount();
+
+        // When provider explicitly reports supports_steer: false, hide steer toggle
+        renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {
+                            post_ai_1: {
+                                postId: 'post_ai_1',
+                                text: 'Working on it...',
+                                isReasoningDone: true,
+                                isStreaming: true,
+                                cancelled: false,
+                                updatedAt: 1000,
+                            },
+                        },
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [{
+                            id: 'prov_codex',
+                            environment_id: 'env_1',
+                            driver_kind: 'codex',
+                            instance_key: 'default',
+                            display_name: 'Codex',
+                            enabled: true,
+                            status: 'ready',
+                            auth_status: 'authenticated',
+                            capabilities: {
+                                supports_steer: false,
+                                supports_interrupt: true,
+                                supports_plan_mode: false,
+                                supports_approvals: true,
+                                supports_user_input: true,
+                                supports_reasoning: true,
+                                supports_resume: true,
+                                supports_attachments: true,
+                            },
+                            models: [],
+                            update_at: 100,
+                        }],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        expect(screen.queryByTestId('agent-post-steer-toggle-post_ai_1')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-post-stop-post_ai_1')).toBeInTheDocument();
     });
 });

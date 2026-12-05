@@ -231,6 +231,20 @@ export type AgentThreadPatch = {
     cwd?: string;
 };
 
+export type AgentThreadCreateRequest = {
+    title?: string;
+    driver_kind?: AgentDriverKind;
+    provider_instance_id?: string;
+    model?: string;
+    runtime_mode?: AgentRuntimeMode;
+    interaction_mode?: AgentInteractionMode;
+    cwd?: string;
+    initial_prompt?: string;
+    file_ids?: string[];
+};
+
+export type AgentThreadStatus = 'running' | 'waiting_approval' | 'waiting_input' | 'error' | 'idle';
+
 export type AgentSecretsSyncResponse = {
     keys: string[];
 };

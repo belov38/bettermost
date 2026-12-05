@@ -8,6 +8,7 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentThread,
+    AgentThreadDetail,
     AgentToolCall,
 } from '@mattermost/types/agent_harness';
 
@@ -32,4 +33,5 @@ export type AgentHarnessViewState = {
     secretKeys: string[];
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;
+    threadDetailsById: Record<string, AgentThreadDetail>;
 };

@@ -1,0 +1,60 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+.NewAgentThreadModal {
+    &__headerTitle {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__form {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+    }
+
+    &__row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+
+        @media (max-width: 540px) {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    &__field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__label {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 600;
+        color: rgba(var(--center-channel-color-rgb), 0.8);
+    }
+
+    &__textarea {
+        resize: vertical;
+        min-height: 84px;
+    }
+
+    &__error {
+        padding: 8px 12px;
+        border-radius: 4px;
+        background: rgba(var(--error-text-color-rgb, 210, 75, 78), 0.12);
+        color: var(--error-text);
+        font-size: 13px;
+    }
+
+    &__footer {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        gap: 8px;
+        padding-top: 8px;
+    }
+}

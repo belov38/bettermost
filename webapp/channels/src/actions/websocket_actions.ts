@@ -147,6 +147,7 @@ import {getCurrentUser, getCurrentUserId, getUser, getIsManualStatusForUserId, i
 import {isGuest} from 'mattermost-redux/utils/user_utils';
 
 import {
+    handleAgentConversationUpdatedEvent,
     handleAgentEnvironmentStatusUpdatedEvent,
     handleAgentPostUpdateEvent,
     handleAgentRuntimeRequestEvent,
@@ -834,6 +835,9 @@ export function handleEvent(msg: WebSocketMessage) {
         break;
     case WebSocketEvents.AgentThreadUpdated:
         dispatch(handleAgentThreadUpdatedEvent(msg.data));
+        break;
+    case WebSocketEvents.AgentsConversationUpdated:
+        dispatch(handleAgentConversationUpdatedEvent(msg.data));
         break;
     default:
     }
