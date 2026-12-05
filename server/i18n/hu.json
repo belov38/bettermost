@@ -453,7 +453,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost biztonsági értesítő"
+    "translation": "Bettermost biztonsági értesítő"
   },
   {
     "id": "manualtesting.test_autolink.unable.app_error",
@@ -589,7 +589,7 @@
   },
   {
     "id": "ent.migration.migratetosaml.username_already_used_by_other_user",
-    "translation": "Ez a felhasználónév már használatban van egy másik Mattermost felhasználó által."
+    "translation": "Ez a felhasználónév már használatban van egy másik Bettermost felhasználó által."
   },
   {
     "id": "ent.migration.migratetosaml.user_not_found_in_users_mapping_file",
@@ -653,7 +653,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "Nem sikerült a felhasználók keresése az AD/LDAP-ban. Ellenőrizze, hogy a Mattermost szerver képes-e csatlakozni az AD/LDAP szerverhez, és próbálja újra."
+    "translation": "Nem sikerült a felhasználók keresése az AD/LDAP-ban. Ellenőrizze, hogy a Bettermost szerver képes-e csatlakozni az AD/LDAP szerverhez, és próbálja újra."
   },
   {
     "id": "ent.ldap.syncronize.populate_syncables",
@@ -689,7 +689,7 @@
   },
   {
     "id": "ent.ldap.do_login.user_filtered.app_error",
-    "translation": "Az Ön AD/LDAP fiókjának nincs jogosultsága, hogy használja ezt a Mattermost szervert. Kérje meg a rendszergazdát, hogy ellenőrizze az AD/LDAP felhasználói szűrőt."
+    "translation": "Az Ön AD/LDAP fiókjának nincs jogosultsága, hogy használja ezt a Bettermost szervert. Kérje meg a rendszergazdát, hogy ellenőrizze az AD/LDAP felhasználói szűrőt."
   },
   {
     "id": "ent.ldap.do_login.unable_to_connect.app_error",
@@ -2717,11 +2717,11 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "A Mattermost már nem támogatja a böngésző ezen verzióját"
+    "translation": "A Bettermost már nem támogatja a böngésző ezen verzióját"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Ezt a böngészőt a Mattermost már nem támogatja"
+    "translation": "Ezt a böngészőt a Bettermost már nem támogatja"
   },
   {
     "id": "web.error.unsupported_browser.min_os_version.windows",
@@ -2765,7 +2765,7 @@
   },
   {
     "id": "web.error.unsupported_browser.download_app_or_upgrade_browser",
-    "translation": "Töltse le a Mattermost alkalmazást, vagy használjon támogatott böngészőt a jobb élmény érdekében."
+    "translation": "Töltse le a Bettermost alkalmazást, vagy használjon támogatott böngészőt a jobb élmény érdekében."
   },
   {
     "id": "web.error.unsupported_browser.download",
@@ -4397,7 +4397,7 @@
   },
   {
     "id": "api.templates.welcome_body.info",
-    "translation": "Ezt az e-mail címet használták Mattermost fiók létrehozásához."
+    "translation": "Ezt az e-mail címet használták Bettermost fiók létrehozásához."
   },
   {
     "id": "api.templates.welcome_body.button",
@@ -4441,7 +4441,7 @@
   },
   {
     "id": "api.templates.verify_body.info",
-    "translation": "Ez az e-mail cím volt használva a Mattermost fiók létrehozásakor."
+    "translation": "Ez az e-mail cím volt használva a Bettermost fiók létrehozásakor."
   },
   {
     "id": "api.templates.verify_body.button",
@@ -4753,7 +4753,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Mi az a Mattermost?"
+    "translation": "Mi az a Bettermost?"
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -4761,7 +4761,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "A Mattermost egy rugalmas, nyílt forráskódú üzenetküldő platform, amely biztonságos csapat együttműködést tesz lehetővé."
+    "translation": "A Bettermost egy rugalmas, nyílt forráskódú üzenetküldő platform, amely biztonságos csapat együttműködést tesz lehetővé."
   },
   {
     "id": "api.templates.invite_body.title",
@@ -4857,11 +4857,11 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
-    "translation": "Mattermost alkalmazás letöltése"
+    "translation": "Bettermost alkalmazás letöltése"
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Mattermost megnyitása"
+    "translation": "Bettermost megnyitása"
   },
   {
     "id": "api.templates.cloud_welcome_email.app_market_place",
@@ -5680,7 +5680,7 @@
   },
   {
     "id": "api.command_share.invite_remote.help",
-    "translation": "Meghív egy külső Mattermost példányt az aktuális megosztott csatornára"
+    "translation": "Meghív egy külső Bettermost példányt az aktuális megosztott csatornára"
   },
   {
     "id": "api.command_share.invitation_sent",
@@ -5744,7 +5744,7 @@
   },
   {
     "id": "api.command_share.desc",
-    "translation": "Megosztja az aktuális csatornát egy külső Mattermost példánnyal."
+    "translation": "Megosztja az aktuális csatornát egy külső Bettermost példánnyal."
   },
   {
     "id": "api.command_share.could_not_uninvite.error",
@@ -5916,7 +5916,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "Küldje el a következő AES 256 bites titkosított meghívót a külső Mattermost rendszer rendszergazdának a jelszóval együtt. A meghívás elfogadásához a `{{.Command}}` perjel parancsot fogják használni.\n\n```\n{{.Invitation}}\n```\n\n**Győződjön meg róla, hogy a biztonságos kapcsolat a** {{.SiteURL}} **cím segítségével érheti el az Ön Mattermost példányát.**"
+    "translation": "Küldje el a következő AES 256 bites titkosított meghívót a külső Bettermost rendszer rendszergazdának a jelszóval együtt. A meghívás elfogadásához a `{{.Command}}` perjel parancsot fogják használni.\n\n```\n{{.Invitation}}\n```\n\n**Győződjön meg róla, hogy a biztonságos kapcsolat a** {{.SiteURL}} **cím segítségével érheti el az Ön Bettermost példányát.**"
   },
   {
     "id": "api.command_remote.invite_password.hint",
@@ -5960,7 +5960,7 @@
   },
   {
     "id": "api.command_remote.desc",
-    "translation": "Hívjon meg biztonságos kapcsolatokat a Mattermost példányok közötti kommunikációhoz."
+    "translation": "Hívjon meg biztonságos kapcsolatokat a Bettermost példányok közötti kommunikációhoz."
   },
   {
     "id": "api.command_remote.decode_invitation.error",
@@ -6152,7 +6152,7 @@
   },
   {
     "id": "api.command.invite_people.desc",
-    "translation": "Küldjön egy e-mail meghívót az Ön Mattermost csapatának"
+    "translation": "Küldjön egy e-mail meghívót az Ön Bettermost csapatának"
   },
   {
     "id": "api.command.execute_command.start.app_error",
@@ -6468,7 +6468,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Kérem, adjon hozzá azokhoz a csapatokhoz és csatornákhoz, amelyekben szeretné, hogy részt vegyek. Ehhez használjon egy böngészőt vagy a Mattermost alkalmazást."
+    "translation": "Kérem, adjon hozzá azokhoz a csapatokhoz és csatornákhoz, amelyekben szeretné, hogy részt vegyek. Ehhez használjon egy böngészőt vagy a Bettermost alkalmazást."
   },
   {
     "id": "api.bot.create_disabled",
@@ -6766,7 +6766,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "A licenc igényléséhez el kell fogadnia a Mattermost szoftver használati megállapodását és az adatvédelmi irányelveit."
+    "translation": "A licenc igényléséhez el kell fogadnia a Bettermost szoftver használati megállapodását és az adatvédelmi irányelveit."
   },
   {
     "id": "api.license.request-trial.bad-request",
@@ -6922,7 +6922,7 @@
   },
   {
     "id": "api.command_remote.accept.help",
-    "translation": "Fogadja el egy külső Mattermost példány meghívását"
+    "translation": "Fogadja el egy külső Bettermost példány meghívását"
   },
   {
     "id": "api.command_open.name",
@@ -7145,7 +7145,7 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "Mattermost súgó üzenet megjelenítése"
+    "translation": "Bettermost súgó üzenet megjelenítése"
   },
   {
     "id": "api.command_groupmsg.permission.app_error",
@@ -7264,7 +7264,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - E-mail beállítások tesztelése"
+    "translation": "Bettermost - E-mail beállítások tesztelése"
   },
   {
     "id": "api.admin.test_email.reenter_password",
@@ -7276,7 +7276,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "Úgy tűnik a Mattermost e-mail helyesen van beállítva!"
+    "translation": "Úgy tűnik a Bettermost e-mail helyesen van beállítva!"
   },
   {
     "id": "api.admin.saml.set_certificate_from_metadata.missing_content_type.app_error",
@@ -7460,7 +7460,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Mattermost megnyitása"
+    "translation": "Bettermost megnyitása"
   },
   {
     "id": "api.command_channel_purpose.update_channel.max_length",
@@ -7568,7 +7568,7 @@
   },
   {
     "id": "api.license.request-trial.can-start-trial.not-allowed",
-    "translation": "Ez a teszt kulcs a Mattermost Enterprise kiadáshoz lejárt és már nem érvényes. Ha szeretné meghosszabbítani a próba időszakot, kérjük [vegye fel a kapcsolatot értékesítési csapatunkkal](https://mattermost.com/contact-us/)."
+    "translation": "Ez a teszt kulcs a Bettermost Enterprise kiadáshoz lejárt és már nem érvényes. Ha szeretné meghosszabbítani a próba időszakot, kérjük [vegye fel a kapcsolatot értékesítési csapatunkkal](https://mattermost.com/contact-us/)."
   },
   {
     "id": "api.license.request-trial.can-start-trial.error",
@@ -7584,7 +7584,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_title",
-    "translation": "A Mattermost előfizetése megújításra szorul"
+    "translation": "A Bettermost előfizetése megújításra szorul"
   },
   {
     "id": "api.user.invalidate_verify_email_tokens_parse.error",
@@ -7916,7 +7916,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "A Mattermost egy nyílt forráskódú platform a biztonságos kommunikációhoz, együttműködéshez és az eszközök és csapatok közötti munka összehangolásához.\nA Mattermost két kulcsfontosságú eszközt tartalmaz:\n\n**Csatornák** - Maradjon kapcsolatban csapatával 1:1 és csoportos üzenetküldéssel.\n**[Forgatókönyvek](/playbooks)** - Építsen és konfiguráljon megismételhető folyamatokat meghatározott és kiszámítható eredmények elérése érdekében.\n\n[Dokumentáció és útmutatók megtekintése]({{.HelpLink}})"
+    "translation": "A Bettermost egy nyílt forráskódú platform a biztonságos kommunikációhoz, együttműködéshez és az eszközök és csapatok közötti munka összehangolásához.\nA Bettermost két kulcsfontosságú eszközt tartalmaz:\n\n**Csatornák** - Maradjon kapcsolatban csapatával 1:1 és csoportos üzenetküldéssel.\n**[Forgatókönyvek](/playbooks)** - Építsen és konfiguráljon megismételhető folyamatokat meghatározott és kiszámítható eredmények elérése érdekében.\n\n[Dokumentáció és útmutatók megtekintése]({{.HelpLink}})"
   },
   {
     "id": "api.command_marketplace.desc",
@@ -8476,7 +8476,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "A csatorna automatikus kiegészítése nem engedélyezhető, mert a csatornaindex sémája elavult. Javasoljuk a csatornaindex újragenerálását. További információért lásd a Mattermost változásnaplóját"
+    "translation": "A csatorna automatikus kiegészítése nem engedélyezhető, mert a csatornaindex sémája elavult. Javasoljuk a csatornaindex újragenerálását. További információért lásd a Bettermost változásnaplóját"
   },
   {
     "id": "api.context.get_session.app_error",
@@ -9104,11 +9104,11 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "A Mattermost ügyfélportállal való kapcsolatot a rendszergazda letiltotta."
+    "translation": "A Bettermost ügyfélportállal való kapcsolatot a rendszergazda letiltotta."
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "A szolgáltatás csak a Mattermost Enterprise kiadásban érhető el"
+    "translation": "A szolgáltatás csak a Bettermost Enterprise kiadásban érhető el"
   },
   {
     "id": "api.shared_channel.attachment.creator_id_required.app_error",
@@ -9288,7 +9288,7 @@
   },
   {
     "id": "api.templates.license_need_help.info",
-    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Beszéljen egy Mattermost szakértővel</a>, ha segítségre van szüksége a csomagokkal és a megújítási lehetőségekkel kapcsolatban."
+    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Beszéljen egy Bettermost szakértővel</a>, ha segítségre van szüksége a csomagokkal és a megújítási lehetőségekkel kapcsolatban."
   },
   {
     "id": "api.templates.license_need_help.title",
@@ -9304,7 +9304,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "Az Ön {{.SkuName}} licence a(z) <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> oldalhoz {{.Days}} nap múlva lejár. Reméljük, élvezi a biztonságos, kritikus fontosságú együttműködést, amelyet a Mattermost lehetővé tesz."
+    "translation": "Az Ön {{.SkuName}} licence a(z) <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> oldalhoz {{.Days}} nap múlva lejár. Reméljük, élvezi a biztonságos, kritikus fontosságú együttműködést, amelyet a Bettermost lehetővé tesz."
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle_two",
@@ -9312,7 +9312,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.heading",
-    "translation": "A Mattermost licence lejárt"
+    "translation": "A Bettermost licence lejárt"
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle",
@@ -9320,7 +9320,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle_two",
-    "translation": "Kérjük, újítsa meg licencét most, hogy továbbra is használhassa a Mattermost teljes funkcionalitását."
+    "translation": "Kérjük, újítsa meg licencét most, hogy továbbra is használhassa a Bettermost teljes funkcionalitását."
   },
   {
     "id": "api.templates.remove_expired_license.subject",
@@ -10554,7 +10554,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Az exportok közvetlen letöltése csak a Mattermost Cloud szolgáltatásban érhető el."
+    "translation": "Az exportok közvetlen letöltése csak a Bettermost Cloud szolgáltatásban érhető el."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -12992,7 +12992,7 @@
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
-    "translation": "Az 'atmos/camo' képproxy-típust eltávolították a Mattermost v12.0 verziójában. Állítsa az ImageProxySettings.ImageProxyType értékét 'local'-ra, vagy a képproxy kikapcsolásához állítsa az ImageProxySettings.Enable értékét false-ra."
+    "translation": "Az 'atmos/camo' képproxy-típust eltávolították a Bettermost v12.0 verziójában. Állítsa az ImageProxySettings.ImageProxyType értékét 'local'-ra, vagy a képproxy kikapcsolásához állítsa az ImageProxySettings.Enable értékét false-ra."
   },
   {
     "id": "model.config.is_valid.autotranslation.agents.llm_service_id.app_error",
@@ -14552,11 +14552,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message",
-    "translation": "A push-test.mattermost.com a Mattermost teszt push proxyja. Nem tartozik hozzá SLA, korlátozott az átviteli kapacitása, és nem éles használatra készült. A mobil push értesítések kézbesítése a kis léptékű tesztelésen túl megbízhatatlan lesz."
+    "translation": "A push-test.mattermost.com a Bettermost teszt push proxyja. Nem tartozik hozzá SLA, korlátozott az átviteli kapacitása, és nem éles használatra készült. A mobil push értesítések kézbesítése a kis léptékű tesztelésen túl megbízhatatlan lesz."
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "Irányítsa a PushNotificationServer beállítást egy éles push proxyra: egy saját üzemeltetésű Mattermost Push Proxyra, amely a mobilalkalmazások saját buildjeit szolgálja ki."
+    "translation": "Irányítsa a PushNotificationServer beállítást egy éles push proxyra: egy saját üzemeltetésű Bettermost Push Proxyra, amely a mobilalkalmazások saját buildjeit szolgálja ki."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -15294,11 +15294,11 @@
   },
   {
     "id": "health.rule.bind_privileged_port.message",
-    "translation": "A ServiceSettings.ListenAddress a(z) {{.port}} portot használja, amely 1024 alatti. Linuxon a nem root felhasználóként futó Mattermost szerver ezt a portot csak a bináris fájlján beállított CAP_NET_BIND_SERVICE fájlképességgel (file capability) tudja lefoglalni. Egy csomagfrissítés lecseréli a bináris fájlt és törli ezt a képességet, így a következő frissítés után a szerver „bind: permission denied” hibával nem indulhat el. A konfigurációból nem látható, hogyan van megadva a képesség, ezért ez a figyelmeztetés akkor is megmarad, ha a systemd unitban adja meg."
+    "translation": "A ServiceSettings.ListenAddress a(z) {{.port}} portot használja, amely 1024 alatti. Linuxon a nem root felhasználóként futó Bettermost szerver ezt a portot csak a bináris fájlján beállított CAP_NET_BIND_SERVICE fájlképességgel (file capability) tudja lefoglalni. Egy csomagfrissítés lecseréli a bináris fájlt és törli ezt a képességet, így a következő frissítés után a szerver „bind: permission denied” hibával nem indulhat el. A konfigurációból nem látható, hogyan van megadva a képesség, ezért ez a figyelmeztetés akkor is megmarad, ha a systemd unitban adja meg."
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "Adja hozzá az AmbientCapabilities=CAP_NET_BIND_SERVICE sort a Mattermost systemd unitjához, hogy a képesség megmaradjon a frissítések után, vagy minden frissítés után futtassa újra a setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost parancsot. Másik lehetőségként helyezzen egy fordított proxyt a Mattermost elé, és a Mattermostot egy magas számú portra, például a 8065-ösre kösse."
+    "translation": "Adja hozzá az AmbientCapabilities=CAP_NET_BIND_SERVICE sort a Bettermost systemd unitjához, hogy a képesség megmaradjon a frissítések után, vagy minden frissítés után futtassa újra a setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost parancsot. Másik lehetőségként helyezzen egy fordított proxyt a Bettermost elé, és a Mattermostot egy magas számú portra, például a 8065-ösre kösse."
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15342,7 +15342,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "{{.users}} regisztrált felhasználó és magas rendelkezésreállás mellett az alapértelmezett, memóriában tárolt LRU gyorsítótár miatt minden csomópont saját példányt tart fenn, és az érvénytelenítéshez a gossip protokollt használja. A Mattermost 100 000 felhasználótól a Redis használatát javasolja, hogy ekkora méretben csökkenjen a gyorsítótár-érvénytelenítési forgalom."
+    "translation": "{{.users}} regisztrált felhasználó és magas rendelkezésreállás mellett az alapértelmezett, memóriában tárolt LRU gyorsítótár miatt minden csomópont saját példányt tart fenn, és az érvénytelenítéshez a gossip protokollt használja. A Bettermost 100 000 felhasználótól a Redis használatát javasolja, hogy ekkora méretben csökkenjen a gyorsítótár-érvénytelenítési forgalom."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15354,7 +15354,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled.message",
-    "translation": "Regisztrált felhasználók száma: {{.users}}. Ez a szerver egyetlen csomóponton fut, magas rendelkezésreállás nélkül. A Mattermost referenciaarchitektúrái 200 felhasználó felett magas rendelkezésreállást javasolnak, ezért tervezze meg, mielőtt egy csomópont meghibásodása vagy egy frissítés nem elérhetővé teszi a munkaterületet."
+    "translation": "Regisztrált felhasználók száma: {{.users}}. Ez a szerver egyetlen csomóponton fut, magas rendelkezésreállás nélkül. A Bettermost referenciaarchitektúrái 200 felhasználó felett magas rendelkezésreállást javasolnak, ezért tervezze meg, mielőtt egy csomópont meghibásodása vagy egy frissítés nem elérhetővé teszi a munkaterületet."
   },
   {
     "id": "health.rule.cluster_not_enabled.remediation",
@@ -15366,7 +15366,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.message",
-    "translation": "Regisztrált felhasználók száma: {{.users}}. Ez a szerver egyetlen csomóponton fut, magas rendelkezésreállás nélkül. Bármely csomópont meghibásodása, újraindítása vagy frissítése a teljes munkaterületet nem elérhetővé teszi. A Mattermost referenciaarchitektúrái ekkora méretnél megkövetelik a magas rendelkezésreállást."
+    "translation": "Regisztrált felhasználók száma: {{.users}}. Ez a szerver egyetlen csomóponton fut, magas rendelkezésreállás nélkül. Bármely csomópont meghibásodása, újraindítása vagy frissítése a teljes munkaterületet nem elérhetővé teszi. A Bettermost referenciaarchitektúrái ekkora méretnél megkövetelik a magas rendelkezésreállást."
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.remediation",
@@ -15498,7 +15498,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "A PostgreSQL {{.version}} régebbi a legalacsonyabb támogatott verziónál ({{.minimum}}). A Mattermost elindul rajta, de a nem támogatott verziók váratlan működéshez vezethetnek. Frissítsen PostgreSQL {{.minimum}} vagy újabb verzióra."
+    "translation": "A PostgreSQL {{.version}} régebbi a legalacsonyabb támogatott verziónál ({{.minimum}}). A Bettermost elindul rajta, de a nem támogatott verziók váratlan működéshez vezethetnek. Frissítsen PostgreSQL {{.minimum}} vagy újabb verzióra."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15582,7 +15582,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "A szerver a következő rendszeren fut: {{.os}}. A Mattermost éles használatra a Linuxot támogatja; más operációs rendszerek csak fejlesztésre alkalmasak."
+    "translation": "A szerver a következő rendszeren fut: {{.os}}. A Bettermost éles használatra a Linuxot támogatja; más operációs rendszerek csak fejlesztésre alkalmasak."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15694,7 +15694,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.remediation",
-    "translation": "A keresőfürtnek olyan főverzióját futtassa, amelyet a Mattermost ezen verziója támogat."
+    "translation": "A keresőfürtnek olyan főverzióját futtassa, amelyet a Bettermost ezen verziója támogat."
   },
   {
     "id": "health.rule.es_version_unsupported.title",
@@ -15718,7 +15718,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "Azonnal bővítse a kötetet, vagy távolítsa el a nem odatartozó adatokat a fájlrendszeréről; a Mattermost által kezelt fájlokat ne törölje kézzel a FileSettings.Directory könyvtárból. Tartson szabadon legalább 10%-ot vagy 10 GiB-ot, de semmiképp se kevesebbet 1 GiB-nál."
+    "translation": "Azonnal bővítse a kötetet, vagy távolítsa el a nem odatartozó adatokat a fájlrendszeréről; a Bettermost által kezelt fájlokat ne törölje kézzel a FileSettings.Directory könyvtárból. Tartson szabadon legalább 10%-ot vagy 10 GiB-ot, de semmiképp se kevesebbet 1 GiB-nál."
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15730,7 +15730,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "Bővítse a kötetet, vagy távolítsa el a nem odatartozó adatokat a fájlrendszeréről; a Mattermost által kezelt fájlokat ne törölje kézzel a FileSettings.Directory könyvtárból. Tartson szabadon legalább 10%-ot vagy 10 GiB-ot, de semmiképp se kevesebbet 1 GiB-nál."
+    "translation": "Bővítse a kötetet, vagy távolítsa el a nem odatartozó adatokat a fájlrendszeréről; a Bettermost által kezelt fájlokat ne törölje kézzel a FileSettings.Directory könyvtárból. Tartson szabadon legalább 10%-ot vagy 10 GiB-ot, de semmiképp se kevesebbet 1 GiB-nál."
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15742,7 +15742,7 @@
   },
   {
     "id": "health.rule.filestore_local_in_cluster.remediation",
-    "translation": "Minden alkalmazáscsomóponton futtassa a findmnt parancsot a FileSettings.Directory útvonalával. A relatív útvonal a Mattermost munkakönyvtárához képest értendő, amely általában az /opt/mattermost. Minden csomópontnak ugyanazt a távoli forrást kell mutatnia, és a Mattermost felhasználónak tudnia kell ott olvasni és írni. Ha a könyvtár nem megosztott csatolás, helyezze át egy megosztott csatolásra, vagy állítsa a FileSettings.DriverName értékét amazons3-ra."
+    "translation": "Minden alkalmazáscsomóponton futtassa a findmnt parancsot a FileSettings.Directory útvonalával. A relatív útvonal a Bettermost munkakönyvtárához képest értendő, amely általában az /opt/mattermost. Minden csomópontnak ugyanazt a távoli forrást kell mutatnia, és a Bettermost felhasználónak tudnia kell ott olvasni és írni. Ha a könyvtár nem megosztott csatolás, helyezze át egy megosztott csatolásra, vagy állítsa a FileSettings.DriverName értékét amazons3-ra."
   },
   {
     "id": "health.rule.filestore_local_in_cluster.title",
@@ -15782,7 +15782,7 @@
   },
   {
     "id": "health.rule.filestore_unreachable.remediation",
-    "translation": "Ellenőrizze a fájltárolási beállításokat, majd használja a Kapcsolat tesztelése gombot a Rendszerkonzol > Környezet > Fájltárolás oldalon. Helyi tárolás esetén ellenőrizze, hogy a FileSettings.Directory létezik-e, és hogy a Mattermost felhasználó tud-e írni bele. Amazon S3 esetén ellenőrizze a bucketet, a végpontot és a hitelesítő adatokat."
+    "translation": "Ellenőrizze a fájltárolási beállításokat, majd használja a Kapcsolat tesztelése gombot a Rendszerkonzol > Környezet > Fájltárolás oldalon. Helyi tárolás esetén ellenőrizze, hogy a FileSettings.Directory létezik-e, és hogy a Bettermost felhasználó tud-e írni bele. Amazon S3 esetén ellenőrizze a bucketet, a végpontot és a hitelesítő adatokat."
   },
   {
     "id": "health.rule.filestore_unreachable.title",
@@ -15834,7 +15834,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "Az IdAttribute értéke {{.attribute}}. A Mattermost ezzel az attribútummal kapcsolja össze az egyes fiókokat a címtárbejegyzésükkel, így ha egy felhasználó e-mail-címe megváltozik (házasságkötés, cégátnevezés, osztályváltás), a kapcsolat megszakad, és a felhasználó nem fér hozzá a meglévő fiókjához."
+    "translation": "Az IdAttribute értéke {{.attribute}}. A Bettermost ezzel az attribútummal kapcsolja össze az egyes fiókokat a címtárbejegyzésükkel, így ha egy felhasználó e-mail-címe megváltozik (házasságkötés, cégátnevezés, osztályváltás), a kapcsolat megszakad, és a felhasználó nem fér hozzá a meglévő fiókjához."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15878,7 +15878,7 @@
   },
   {
     "id": "health.rule.ldap_probe_failed.remediation",
-    "translation": "Ellenőrizze a hiba részleteit, majd az LdapServer, LdapPort és ConnectionSecurity beállításokat és a kötési hitelesítő adatokat, valamint azt, hogy a Mattermost szerverek elérik-e az LDAP-szervert. Az újbóli ellenőrzéshez használja a Kapcsolat tesztelése gombot az AD/LDAP oldalon."
+    "translation": "Ellenőrizze a hiba részleteit, majd az LdapServer, LdapPort és ConnectionSecurity beállításokat és a kötési hitelesítő adatokat, valamint azt, hogy a Bettermost szerverek elérik-e az LDAP-szervert. Az újbóli ellenőrzéshez használja a Kapcsolat tesztelése gombot az AD/LDAP oldalon."
   },
   {
     "id": "health.rule.ldap_probe_failed.title",
@@ -15898,7 +15898,7 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "{{.users}} aktív felhasználói fiókot kezelnek manuálisan. A Mattermost 100 felhasználó feletti munkaterületeken egyszeri bejelentkezést javasol: ekkora méretben a manuális fiókkezelés elavult fiókokhoz, késedelmes bevezetéshez és elmaradó kiléptetésekhez vezet, amelyek mindegyike biztonsági és licencelési kockázatot jelent."
+    "translation": "{{.users}} aktív felhasználói fiókot kezelnek manuálisan. A Bettermost 100 felhasználó feletti munkaterületeken egyszeri bejelentkezést javasol: ekkora méretben a manuális fiókkezelés elavult fiókokhoz, késedelmes bevezetéshez és elmaradó kiléptetésekhez vezet, amelyek mindegyike biztonsági és licencelési kockázatot jelent."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
@@ -15910,11 +15910,11 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "A Mattermost nem ellenőrzi az LDAP-szerver TLS-tanúsítványát, így a címtárhoz irányuló kapcsolatok ki vannak téve közbeékelődéses (man-in-the-middle) támadásoknak. Ez csak fejlesztési és tesztelési célra elfogadható."
+    "translation": "A Bettermost nem ellenőrzi az LDAP-szerver TLS-tanúsítványát, így a címtárhoz irányuló kapcsolatok ki vannak téve közbeékelődéses (man-in-the-middle) támadásoknak. Ez csak fejlesztési és tesztelési célra elfogadható."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
-    "translation": "Telepítse az LDAP-szerver CA-láncát a Mattermost szerverekre, és állítsa a SkipCertificateVerification értékét false-ra."
+    "translation": "Telepítse az LDAP-szerver CA-láncát a Bettermost szerverekre, és állítsa a SkipCertificateVerification értékét false-ra."
   },
   {
     "id": "health.rule.ldap_skip_cert.title",
@@ -15994,7 +15994,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "A LogSettings.EnableFile értéke false, ezért a szerver nem ír naplófájlt. Így a támogatási csomagok nem tartalmaznak szervernaplókat, még akkor sem, ha egy külső gyűjtő rögzíti az stdout vagy a journald kimenetét, és a hibaelhárítás a Mattermost támogatási csapatával tovább tart."
+    "translation": "A LogSettings.EnableFile értéke false, ezért a szerver nem ír naplófájlt. Így a támogatási csomagok nem tartalmaznak szervernaplókat, még akkor sem, ha egy külső gyűjtő rögzíti az stdout vagy a journald kimenetét, és a hibaelhárítás a Bettermost támogatási csapatával tovább tart."
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16030,7 +16030,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "A Mattermost nem rögzít teljesítménymetrikákat, például az adatbázis-kapcsolatokat, a kérések késleltetését és a szerver terhelését. Ezek nélkül nincs visszatekinthető előzmény, amikor a felhasználók lassúságot jeleznek, és nincs mit megosztani a Mattermost támogatási csapatával."
+    "translation": "A Bettermost nem rögzít teljesítménymetrikákat, például az adatbázis-kapcsolatokat, a kérések késleltetését és a szerver terhelését. Ezek nélkül nincs visszatekinthető előzmény, amikor a felhasználók lassúságot jeleznek, és nincs mit megosztani a Bettermost támogatási csapatával."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16046,7 +16046,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "Csökkentse a Mattermost és bővítményei memóriahasználatát, vagy emelje a konténer memóriakorlátját. Hagyjon elegendő tartalékot a bővítményfolyamatok, a Go futtatókörnyezet és a forgalmi csúcsok számára."
+    "translation": "Csökkentse a Bettermost és bővítményei memóriahasználatát, vagy emelje a konténer memóriakorlátját. Hagyjon elegendő tartalékot a bővítményfolyamatok, a Go futtatókörnyezet és a forgalmi csúcsok számára."
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16082,7 +16082,7 @@
   },
   {
     "id": "health.rule.node_fd_exhaustion.remediation",
-    "translation": "Emelje a megnyitható fájlok korlátját: állítsa be a LimitNOFILE értéket a Mattermost systemd unitjában, vagy emelje a konténer nofile ulimit értékét, majd indítsa újra a szervert."
+    "translation": "Emelje a megnyitható fájlok korlátját: állítsa be a LimitNOFILE értéket a Bettermost systemd unitjában, vagy emelje a konténer nofile ulimit értékét, majd indítsa újra a szervert."
   },
   {
     "id": "health.rule.node_fd_exhaustion.title",
@@ -16126,11 +16126,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "A gazdagépen {{.total}} MB-ból {{.available}} MB áll rendelkezésre. Ha a szabad memória tovább csökken, a Mattermost és más folyamatok leállíthatók vagy lelassulhatnak."
+    "translation": "A gazdagépen {{.total}} MB-ból {{.available}} MB áll rendelkezésre. Ha a szabad memória tovább csökken, a Bettermost és más folyamatok leállíthatók vagy lelassulhatnak."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "Keresse meg és korlátozza a legtöbb memóriát használó folyamatokat, vagy bővítse a gazdagép memóriáját. A szolgáltatások újraindítása előtt tekintse át a Mattermost és a bővítmények memóriahasználatát."
+    "translation": "Keresse meg és korlátozza a legtöbb memóriát használó folyamatokat, vagy bővítse a gazdagép memóriáját. A szolgáltatások újraindítása előtt tekintse át a Bettermost és a bővítmények memóriahasználatát."
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16142,7 +16142,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Ellenőrizze, hogy a Mattermost fut-e ezen a csomóponton, tekintse át a naplóit, valamint a CPU- és memóriahasználatát, és győződjön meg róla, hogy eléri a többi csomópontot a gossip porton (ClusterSettings.GossipPort)."
+    "translation": "Ellenőrizze, hogy a Bettermost fut-e ezen a csomóponton, tekintse át a naplóit, valamint a CPU- és memóriahasználatát, és győződjön meg róla, hogy eléri a többi csomópontot a gossip porton (ClusterSettings.GossipPort)."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16150,7 +16150,7 @@
   },
   {
     "id": "health.rule.oauth_probe_failed.message",
-    "translation": "Az OAuth/OIDC szolgáltató elérhetőségi próbája minden jelentést küldő Mattermost csomóponton sikertelen volt, így az ezen a szolgáltatón keresztüli bejelentkezés valószínűleg nem érhető el."
+    "translation": "Az OAuth/OIDC szolgáltató elérhetőségi próbája minden jelentést küldő Bettermost csomóponton sikertelen volt, így az ezen a szolgáltatón keresztüli bejelentkezés valószínűleg nem érhető el."
   },
   {
     "id": "health.rule.oauth_probe_failed.message.partial",
@@ -16170,7 +16170,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "A nyílt szerver és az e-mailes regisztráció engedélyezve van, miközben az e-mail-ellenőrzés ki van kapcsolva. A TeamSettings.RestrictCreationToDomains bizonyos tartományokra korlátozza a regisztrációt, de a Mattermost csak azt ellenőrzi, hogy a cím engedélyezett tartományra végződik-e, azt nem, hogy a cím valóban a regisztráló személyé-e. Bárki, aki eléri ezt a szervert, regisztrálhat egy engedélyezett tartomány alatt, és kollégának tűnhet. Ha a nyílt regisztráció szándékos, némítsa el ezt a megállapítást."
+    "translation": "A nyílt szerver és az e-mailes regisztráció engedélyezve van, miközben az e-mail-ellenőrzés ki van kapcsolva. A TeamSettings.RestrictCreationToDomains bizonyos tartományokra korlátozza a regisztrációt, de a Bettermost csak azt ellenőrzi, hogy a cím engedélyezett tartományra végződik-e, azt nem, hogy a cím valóban a regisztráló személyé-e. Bárki, aki eléri ezt a szervert, regisztrálhat egy engedélyezett tartomány alatt, és kollégának tűnhet. Ha a nyílt regisztráció szándékos, némítsa el ezt a megállapítást."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16238,7 +16238,7 @@
   },
   {
     "id": "health.rule.push_proxy_unreachable.remediation",
-    "translation": "Ellenőrizze a PushNotificationServer beállítást, a TLS-tanúsítványokat és a push proxy állapotát. Győződjön meg róla, hogy minden Mattermost alkalmazáscsomópont eléri a beállított gazdagépet HTTPS-en keresztül, majd ellenőrizze annak /version végpontját."
+    "translation": "Ellenőrizze a PushNotificationServer beállítást, a TLS-tanúsítványokat és a push proxy állapotát. Győződjön meg róla, hogy minden Bettermost alkalmazáscsomópont eléri a beállított gazdagépet HTTPS-en keresztül, majd ellenőrizze annak /version végpontját."
   },
   {
     "id": "health.rule.push_proxy_unreachable.title",
@@ -16246,15 +16246,15 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "A push-test.mattermost.com a Mattermost teszt push proxyja. Nincs hozzá SLA, korlátozott az áteresztőképessége, és nem éles használatra készült. A licenc tartalmazza a Mattermost Hosted Push Notification Service szolgáltatást: állítsa a PushNotificationServer értékét a https://global.push.mattermost.com címre."
+    "translation": "A push-test.mattermost.com a Bettermost teszt push proxyja. Nincs hozzá SLA, korlátozott az áteresztőképessége, és nem éles használatra készült. A licenc tartalmazza a Bettermost Hosted Push Notification Service szolgáltatást: állítsa a PushNotificationServer értékét a https://global.push.mattermost.com címre."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "A RateLimitSettings.Enable értéke false, miközben {{.users}} regisztrált felhasználó van. A sebességkorlátozás védi a szervert a kérésáradatokkal és a visszaélő vagy hibásan működő kliensekkel szemben; ennyi felhasználó mellett, a webhookokkal és bot-integrációkkal együtt, egyetlen rosszul konfigurált kliens is telítheti az API-t. A Mattermost dokumentációja szerint a beépített sebességkorlátozó kisebb telepítésekhez (legfeljebb néhány száz felhasználóig) készült, ezért nagyobb méretben a kérések korlátozását gyakran jobb egy terheléselosztón vagy API-átjárón kezelni."
+    "translation": "A RateLimitSettings.Enable értéke false, miközben {{.users}} regisztrált felhasználó van. A sebességkorlátozás védi a szervert a kérésáradatokkal és a visszaélő vagy hibásan működő kliensekkel szemben; ennyi felhasználó mellett, a webhookokkal és bot-integrációkkal együtt, egyetlen rosszul konfigurált kliens is telítheti az API-t. A Bettermost dokumentációja szerint a beépített sebességkorlátozó kisebb telepítésekhez (legfeljebb néhány száz felhasználóig) készült, ezért nagyobb méretben a kérések korlátozását gyakran jobb egy terheléselosztón vagy API-átjárón kezelni."
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
-    "translation": "Gondoskodjon arról, hogy ehhez a mérethez illő kéréskorlátozás legyen érvényben, akár a Mattermost beépített sebességkorlátozásával (Rendszerkonzol > Környezet > Sebességkorlátozás), akár a terheléselosztón vagy az átjárón."
+    "translation": "Gondoskodjon arról, hogy ehhez a mérethez illő kéréskorlátozás legyen érvényben, akár a Bettermost beépített sebességkorlátozásával (Rendszerkonzol > Környezet > Sebességkorlátozás), akár a terheléselosztón vagy az átjárón."
   },
   {
     "id": "health.rule.ratelimit_off_large.title",
@@ -16298,11 +16298,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "A Mattermost a SAML-fiókokat e-mail-cím alapján azonosítja, mert az IdAttribute vagy üres, vagy egy e-mail-attribútumot ad meg. Ha egy felhasználó e-mail-címe megváltozik az IdP-ben, a meglévő fiókjával való kapcsolat megszakad."
+    "translation": "A Bettermost a SAML-fiókokat e-mail-cím alapján azonosítja, mert az IdAttribute vagy üres, vagy egy e-mail-attribútumot ad meg. Ha egy felhasználó e-mail-címe megváltozik az IdP-ben, a meglévő fiókjával való kapcsolat megszakad."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Állítsa be az IdP-t úgy, hogy állandó azonosítót küldjön (például objectGUID-t vagy egy nem módosítható azonosítót), majd állítsa a SamlSettings.IdAttribute értékét ennek az attribútumnak a nevére. A meglévő fiókok maguktól átállnak az új azonosítóra: minden felhasználó következő bejelentkezésekor a Mattermost e-mail-cím alapján megkeresi a fiókot, és eltárolja az új azonosítót."
+    "translation": "Állítsa be az IdP-t úgy, hogy állandó azonosítót küldjön (például objectGUID-t vagy egy nem módosítható azonosítót), majd állítsa a SamlSettings.IdAttribute értékét ennek az attribútumnak a nevére. A meglévő fiókok maguktól átállnak az új azonosítóra: minden felhasználó következő bejelentkezésekor a Bettermost e-mail-cím alapján megkeresi a fiókot, és eltárolja az új azonosítót."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16350,7 +16350,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "A Mattermost az IdP aláírásának ellenőrzése nélkül fogadja el a SAML-válaszokat, így nem tudja megkülönböztetni a valódi hitelesítési választ a hamisítottól."
+    "translation": "A Bettermost az IdP aláírásának ellenőrzése nélkül fogadja el a SAML-válaszokat, így nem tudja megkülönböztetni a valódi hitelesítési választ a hamisítottól."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16474,7 +16474,7 @@
   },
   {
     "id": "health.rule.smtp_unreachable.remediation",
-    "translation": "Előfordulhat, hogy az e-mail-értesítések, a meghívók és a jelszó-visszaállító e-mailek nem kerülnek kézbesítésre. Ellenőrizze a Rendszerkonzolon az SMTP-szervert, a portot, a kapcsolat biztonságát és a hitelesítő adatokat, győződjön meg róla, hogy a Mattermost szerver eléri az SMTP-gazdagépet, majd az ellenőrzéshez használja a Kapcsolat tesztelése gombot."
+    "translation": "Előfordulhat, hogy az e-mail-értesítések, a meghívók és a jelszó-visszaállító e-mailek nem kerülnek kézbesítésre. Ellenőrizze a Rendszerkonzolon az SMTP-szervert, a portot, a kapcsolat biztonságát és a hitelesítő adatokat, győződjön meg róla, hogy a Bettermost szerver eléri az SMTP-gazdagépet, majd az ellenőrzéshez használja a Kapcsolat tesztelése gombot."
   },
   {
     "id": "health.rule.smtp_unreachable.title",
@@ -16546,23 +16546,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "A futó verzió: Mattermost {{.version}}. Ennek a kiadási sorozatnak a támogatása {{.eol_date}} dátummal megszűnt. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások."
+    "translation": "A futó verzió: Bettermost {{.version}}. Ennek a kiadási sorozatnak a támogatása {{.eol_date}} dátummal megszűnt. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "A futó verzió: Mattermost {{.version}}, egy régebbi kiadási sorozatból, amely már nem támogatott. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások."
+    "translation": "A futó verzió: Bettermost {{.version}}, egy régebbi kiadási sorozatból, amely már nem támogatott. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "A futó verzió: Mattermost {{.version}}, egy régebbi kiadási sorozatból, amely már nem támogatott. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások. A legújabb támogatott kiterjesztett támogatású kiadás: {{.target}}."
+    "translation": "A futó verzió: Bettermost {{.version}}, egy régebbi kiadási sorozatból, amely már nem támogatott. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások. A legújabb támogatott kiterjesztett támogatású kiadás: {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "A futó verzió: Mattermost {{.version}}. Ennek a kiadási sorozatnak a támogatása {{.eol_date}} dátummal megszűnt. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások. Frissítsen a legújabb kiadásra."
+    "translation": "A futó verzió: Bettermost {{.version}}. Ennek a kiadási sorozatnak a támogatása {{.eol_date}} dátummal megszűnt. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások. Frissítsen a legújabb kiadásra."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "A futó verzió: Mattermost {{.version}}. Ennek a kiadási sorozatnak a támogatása {{.eol_date}} dátummal megszűnt. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások. A legújabb támogatott kiterjesztett támogatású kiadás: {{.target}}."
+    "translation": "A futó verzió: Bettermost {{.version}}. Ennek a kiadási sorozatnak a támogatása {{.eol_date}} dátummal megszűnt. Ehhez a kiadási sorozathoz nem jelennek meg biztonsági javítások. A legújabb támogatott kiterjesztett támogatású kiadás: {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",
@@ -16570,7 +16570,7 @@
   },
   {
     "id": "health.rule.version_eol.title",
-    "translation": "A Mattermost verziójának támogatása megszűnt"
+    "translation": "A Bettermost verziójának támogatása megszűnt"
   },
   {
     "id": "health.rule.version_esr_near_eol.message",

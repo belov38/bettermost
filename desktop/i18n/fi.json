@@ -363,7 +363,7 @@
   "renderer.components.welcomeScreen.slides.integrate.title": "Integroi rakastamiesi työkalujen kanssa",
   "renderer.components.welcomeScreen.slides.palybooks.subtitle": "Etene nopeammin ja tee vähemmän virheitä tarkistuslistoilla, automaatioilla ja työkaluintegroinneilla, jotka tehostavat tiimisi työskentelyä.",
   "renderer.components.welcomeScreen.slides.playbooks.title": "Oppaat",
-  "renderer.components.welcomeScreen.slides.welcome.subtitle": "Mattermost on avoimen lähdekoodin yhteistyöalusta tehtäväkriittiseen työhön. Turvallinen, joustava ja integroitu rakastamiesi työkalujen kanssa.",
+  "renderer.components.welcomeScreen.slides.welcome.subtitle": "Bettermost on avoimen lähdekoodin yhteistyöalusta tehtäväkriittiseen työhön. Turvallinen, joustava ja integroitu rakastamiesi työkalujen kanssa.",
   "renderer.components.welcomeScreen.slides.welcome.title": "Tervetuloa",
   "renderer.downloadsDropdown.ClearAll": "Tyhjennä kaikki",
   "renderer.downloadsDropdown.Downloads": "Lataukset",

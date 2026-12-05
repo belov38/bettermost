@@ -81,9 +81,9 @@ const DesktopAuthToken: React.FC<Props> = ({href, onLogin}: Props) => {
 
     const forwardToDesktopApp = () => {
         const url = new URL(window.location.href);
-        let protocol = 'mattermost';
+        let protocol = 'bettermost';
         if (url.searchParams.get('isDesktopDev')) {
-            protocol = 'mattermost-dev';
+            protocol = 'bettermost-dev';
         }
 
         window.location.href = url.toString().replace(url.protocol, `${protocol}:`);

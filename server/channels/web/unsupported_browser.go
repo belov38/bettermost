@@ -99,7 +99,7 @@ func renderMattermostAppMac(rctx request.CTX) MattermostApp {
 		rctx.T("web.error.unsupported_browser.download"),
 		"https://github.com/belov38/bettermost/releases",
 		rctx.T("web.error.unsupported_browser.install_guide.mac"),
-		"https://docs.mattermost.com/install/desktop.html#mac-os-x-10-9",
+		"https://github.com/belov38/bettermost/releases",
 	}
 }
 
@@ -111,7 +111,7 @@ func renderMattermostAppWindows(rctx request.CTX) MattermostApp {
 		rctx.T("web.error.unsupported_browser.download"),
 		"https://github.com/belov38/bettermost/releases",
 		rctx.T("web.error.unsupported_browser.install_guide.windows"),
-		"https://docs.mattermost.com/install/desktop.html#windows-10-windows-8-1-windows-7",
+		"https://github.com/belov38/bettermost/releases",
 	}
 }
 

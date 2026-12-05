@@ -93,7 +93,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost – Testiranje postavki e-pošte"
+    "translation": "Bettermost – Testiranje postavki e-pošte"
   },
   {
     "id": "api.admin.test_email.reenter_password",
@@ -105,7 +105,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "Čini se da je tvoja Mattermost e-pošta pravilno postavljena!"
+    "translation": "Čini se da je tvoja Bettermost e-pošta pravilno postavljena!"
   },
   {
     "id": "api.admin.saml.not_available.app_error",
@@ -189,7 +189,7 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Otvori Mattermost"
+    "translation": "Otvori Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.app_market_place",
@@ -445,7 +445,7 @@
   },
   {
     "id": "api.command.invite_people.desc",
-    "translation": "Pošalji e-mail pozivnicu tvom Mattermost timu"
+    "translation": "Pošalji e-mail pozivnicu tvom Bettermost timu"
   },
   {
     "id": "api.channel.remove_member.removed",
@@ -589,7 +589,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Dodaj me timovima i kanalima u kojima želiš da interagiram. Za to koristi preglednik ili aplikaciju Mattermost Desktop."
+    "translation": "Dodaj me timovima i kanalima u kojima želiš da interagiram. Za to koristi preglednik ili aplikaciju Bettermost Desktop."
   },
   {
     "id": "api.channel.create_channel.direct_channel.app_error",
@@ -805,7 +805,7 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Mattermost više ne podržava ovaj preglednik"
+    "translation": "Bettermost više ne podržava ovaj preglednik"
   },
   {
     "id": "system.message.name",
@@ -1805,11 +1805,11 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "Prikaži Mattermost poruku pomoći"
+    "translation": "Prikaži Bettermost poruku pomoći"
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost je platforma otvorenog koda za sigurnu komunikaciju, suradnju i organizaciju rada između alata i timova.\r\nMattermost sadrži dva ključna alata:\r\n\r\n**Channels** – ostani povezan/a sa svojim timom putem izravnih i grupnih poruka.\r\n**[Playbooks](/playbooks)** – izgradi i konfiguriraj ponovljive procese za postizanje određenih i predvidljivih rezultata.\r\n\r\n[Pogledaj dokumentaciju i vodiče]({{.HelpLink}})"
+    "translation": "Bettermost je platforma otvorenog koda za sigurnu komunikaciju, suradnju i organizaciju rada između alata i timova.\r\nBettermost sadrži dva ključna alata:\r\n\r\n**Channels** – ostani povezan/a sa svojim timom putem izravnih i grupnih poruka.\r\n**[Playbooks](/playbooks)** – izgradi i konfiguriraj ponovljive procese za postizanje određenih i predvidljivih rezultata.\r\n\r\n[Pogledaj dokumentaciju i vodiče]({{.HelpLink}})"
   },
   {
     "id": "api.command_invite.channel.app_error",
@@ -2013,7 +2013,7 @@
   },
   {
     "id": "api.command_remote.accept.help",
-    "translation": "Prihvati pozivnicu vanjske Mattermost instance"
+    "translation": "Prihvati pozivnicu vanjske Bettermost instance"
   },
   {
     "id": "api.command_remote.accept_invitation",
@@ -2041,7 +2041,7 @@
   },
   {
     "id": "api.command_remote.desc",
-    "translation": "Pozovi sigurne veze za komunikaciju između Mattermost instanci."
+    "translation": "Pozovi sigurne veze za komunikaciju između Bettermost instanci."
   },
   {
     "id": "api.command_remote.displayname.help",
@@ -2085,7 +2085,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "Pošalji sljedeću pozivnicu šifriranu 256-bitnim AES-om administratoru sustava vanjske Mattermost instance zajedno s lozinkom. Za prihvaćanje pozivnice koristit će naredbu s kosom crtom `{{.Command}}`.\n\n```\n{{.Invitation}}\n```\n\n**Provjeri može li sigurna veza pristupiti tvojoj Mattermost instanci putem** {{.SiteURL}}"
+    "translation": "Pošalji sljedeću pozivnicu šifriranu 256-bitnim AES-om administratoru sustava vanjske Bettermost instance zajedno s lozinkom. Za prihvaćanje pozivnice koristit će naredbu s kosom crtom `{{.Command}}`.\n\n```\n{{.Invitation}}\n```\n\n**Provjeri može li sigurna veza pristupiti tvojoj Bettermost instanci putem** {{.SiteURL}}"
   },
   {
     "id": "api.command_remote.missing_command",
@@ -2241,7 +2241,7 @@
   },
   {
     "id": "api.command_share.desc",
-    "translation": "Dijeli trenutačni kanal s vanjskom Mattermost instancom."
+    "translation": "Dijeli trenutačni kanal s vanjskom Bettermost instancom."
   },
   {
     "id": "api.command_share.fetch_remote.error",
@@ -2265,7 +2265,7 @@
   },
   {
     "id": "api.command_share.invite_remote.help",
-    "translation": "Poziva vanjsku Mattermost instancu u trenutačni dijeljeni kanal"
+    "translation": "Poziva vanjsku Bettermost instancu u trenutačni dijeljeni kanal"
   },
   {
     "id": "api.command_share.invite_remote_to_channel.error",
@@ -2381,7 +2381,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "Automatsko dovršavanje kanala ne može se uključiti jer je shema indeksa kanala zastarjela. Preporučuje se ponovno generiranje indeksa kanala. Za više informacija pogledaj Mattermost popis promjena"
+    "translation": "Automatsko dovršavanje kanala ne može se uključiti jer je shema indeksa kanala zastarjela. Preporučuje se ponovno generiranje indeksa kanala. Za više informacija pogledaj Bettermost popis promjena"
   },
   {
     "id": "api.config.update_config.clear_siteurl.app_error",
@@ -2677,7 +2677,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Otvori Mattermost"
+    "translation": "Otvori Bettermost"
   },
   {
     "id": "api.email_batching.send_batched_email_notification.messageButton",
@@ -2821,7 +2821,7 @@
   },
   {
     "id": "api.file.cloud_upload.app_error",
-    "translation": "Prijenos putem mmctl-a na Mattermost Cloud instancu nije podržan. Pogledaj dokumentaciju ovdje: https://docs.mattermost.com/manage/cloud-data-export.html."
+    "translation": "Prijenos putem mmctl-a na Bettermost Cloud instancu nije podržan. Pogledaj dokumentaciju ovdje: https://docs.mattermost.com/manage/cloud-data-export.html."
   },
   {
     "id": "api.file.file_exists.app_error",
@@ -3157,7 +3157,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "Za zahtjev licence moraš prihvatiti Mattermost Software Evaluation Agreement i Pravila o privatnosti."
+    "translation": "Za zahtjev licence moraš prihvatiti Bettermost Software Evaluation Agreement i Pravila o privatnosti."
   },
   {
     "id": "api.license.request-trial.can-start-trial.error",
@@ -4029,11 +4029,11 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "Administrator sustava je isključio interakciju s Mattermost korisničkim portalom."
+    "translation": "Administrator sustava je isključio interakciju s Bettermost korisničkim portalom."
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Usluga je dostupna samo u izdanju Mattermost Enterprise"
+    "translation": "Usluga je dostupna samo u izdanju Bettermost Enterprise"
   },
   {
     "id": "api.server.license_up_for_renewal.error_sending_email",
@@ -4373,7 +4373,7 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
-    "translation": "Preuzmi aplikaciju Mattermost"
+    "translation": "Preuzmi aplikaciju Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.info",
@@ -4501,7 +4501,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.info",
-    "translation": "Ovaj e-mail ti je poslan jer je netko zatražio poveznicu za prijavu u Mattermost. Ako to nisi zatražio/la ti, slobodno zanemari ovaj e-mail."
+    "translation": "Ovaj e-mail ti je poslan jer je netko zatražio poveznicu za prijavu u Bettermost. Ako to nisi zatražio/la ti, slobodno zanemari ovaj e-mail."
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.title",
@@ -4513,7 +4513,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.title",
-    "translation": "Prijavi se u Mattermost"
+    "translation": "Prijavi se u Bettermost"
   },
   {
     "id": "api.templates.guest_magic_link_subject",
@@ -4537,11 +4537,11 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost je fleksibilna platforma za razmjenu poruka otvorenog koda koja omogućuje sigurnu timsku suradnju."
+    "translation": "Bettermost je fleksibilna platforma za razmjenu poruka otvorenog koda koja omogućuje sigurnu timsku suradnju."
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Što je Mattermost?"
+    "translation": "Što je Bettermost?"
   },
   {
     "id": "api.templates.invite_body_guest.subTitle",
@@ -4605,7 +4605,7 @@
   },
   {
     "id": "api.templates.license_need_help.info",
-    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Razgovaraj s Mattermost stručnjakom</a> za pomoć oko planova i mogućnosti obnove."
+    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Razgovaraj s Bettermost stručnjakom</a> za pomoć oko planova i mogućnosti obnove."
   },
   {
     "id": "api.templates.license_need_help.title",
@@ -4621,7 +4621,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "Tvoja {{.SkuName}} licenca za <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> istječe za {{.Days}} dana. Nadamo se da uživaš u sigurnoj suradnji za kritične operacije koju omogućuje Mattermost."
+    "translation": "Tvoja {{.SkuName}} licenca za <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> istječe za {{.Days}} dana. Nadamo se da uživaš u sigurnoj suradnji za kritične operacije koju omogućuje Bettermost."
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle_two",
@@ -4629,7 +4629,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_title",
-    "translation": "Tvoja Mattermost licenca uskoro istječe"
+    "translation": "Tvoja Bettermost licenca uskoro istječe"
   },
   {
     "id": "api.templates.mfa_change_subject",
@@ -4661,7 +4661,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.heading",
-    "translation": "Tvoja Mattermost licenca je istekla"
+    "translation": "Tvoja Bettermost licenca je istekla"
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle",
@@ -6981,7 +6981,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Izravno preuzimanje izvoza dostupno je samo u usluzi Mattermost Cloud."
+    "translation": "Izravno preuzimanje izvoza dostupno je samo u usluzi Bettermost Cloud."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -7897,7 +7897,7 @@
   },
   {
     "id": "app.notification.footer.infoLogin",
-    "translation": "Prijavi se u Mattermost"
+    "translation": "Prijavi se u Bettermost"
   },
   {
     "id": "app.notification.footer.title",
@@ -10885,7 +10885,7 @@
   },
   {
     "id": "ent.elasticsearch.test_config.license.error",
-    "translation": "Tvoja Mattermost licenca ne podržava indeksiranu pretragu."
+    "translation": "Tvoja Bettermost licenca ne podržava indeksiranu pretragu."
   },
   {
     "id": "ent.elasticsearch.test_config.reenter_password",
@@ -10901,7 +10901,7 @@
   },
   {
     "id": "ent.intune.login.account_not_found.app_error",
-    "translation": "Tvoj račun još nije potpuno postavljen. Najprije se prijavi u Mattermost putem web ili desktop aplikacije."
+    "translation": "Tvoj račun još nije potpuno postavljen. Najprije se prijavi u Bettermost putem web ili desktop aplikacije."
   },
   {
     "id": "ent.intune.login.extract_auth_data.app_error",
@@ -10989,7 +10989,7 @@
   },
   {
     "id": "ent.ldap.do_login.user_filtered.app_error",
-    "translation": "Tvoj AD/LDAP račun nema dozvolu za korištenje ovog Mattermost servera. Zamoli administratora sustava da provjeri AD/LDAP filtar korisnika."
+    "translation": "Tvoj AD/LDAP račun nema dozvolu za korištenje ovog Bettermost servera. Zamoli administratora sustava da provjeri AD/LDAP filtar korisnika."
   },
   {
     "id": "ent.ldap.do_login.user_not_registered.app_error",
@@ -11029,7 +11029,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "Pretraživanje korisnika u AD/LDAP-u nije uspjelo. Provjeri može li se Mattermost server povezati s tvojim AD/LDAP serverom i pokušaj ponovno."
+    "translation": "Pretraživanje korisnika u AD/LDAP-u nije uspjelo. Provjeri može li se Bettermost server povezati s tvojim AD/LDAP serverom i pokušaj ponovno."
   },
   {
     "id": "ent.ldap.syncronize.search_failure_size_exceeded.app_error",
@@ -11117,7 +11117,7 @@
   },
   {
     "id": "ent.migration.migratetosaml.username_already_used_by_other_user",
-    "translation": "Korisničko ime već koristi drugi Mattermost korisnik."
+    "translation": "Korisničko ime već koristi drugi Bettermost korisnik."
   },
   {
     "id": "ent.outgoing_oauth_connections.authenticate.app_error",
@@ -11381,7 +11381,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost sigurnosni bilten"
+    "translation": "Bettermost sigurnosni bilten"
   },
   {
     "id": "mfa.activate.app_error",
@@ -14165,7 +14165,7 @@
   },
   {
     "id": "oauth.gitlab.tos.error",
-    "translation": "GitLabovi uvjeti korištenja su ažurirani. Otvori {{.URL}} da ih prihvatiš, a zatim se ponovno pokušaj prijaviti u Mattermost."
+    "translation": "GitLabovi uvjeti korištenja su ažurirani. Otvori {{.URL}} da ih prihvatiš, a zatim se ponovno pokušaj prijaviti u Bettermost."
   },
   {
     "id": "plugin.api.get_users_in_channel",
@@ -14317,7 +14317,7 @@
   },
   {
     "id": "web.error.unsupported_browser.download_app_or_upgrade_browser",
-    "translation": "Za bolje iskustvo preuzmi Mattermost aplikaciju ili koristi podržani preglednik."
+    "translation": "Za bolje iskustvo preuzmi Bettermost aplikaciju ili koristi podržani preglednik."
   },
   {
     "id": "web.error.unsupported_browser.download_the_app",
@@ -14337,7 +14337,7 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "Mattermost više ne podržava ovu verziju tvog preglednika"
+    "translation": "Bettermost više ne podržava ovu verziju tvog preglednika"
   },
   {
     "id": "web.error.unsupported_browser.open_system_browser.edge",
@@ -14565,11 +14565,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message",
-    "translation": "push-test.mattermost.com je testni Mattermost push proxy. Nema SLA, ima ograničenu propusnost i nije namijenjen produkcijskoj upotrebi. Isporuka mobilnih push obavijesti bit će nepouzdana za sve osim testiranja malog opsega."
+    "translation": "push-test.mattermost.com je testni Bettermost push proxy. Nema SLA, ima ograničenu propusnost i nije namijenjen produkcijskoj upotrebi. Isporuka mobilnih push obavijesti bit će nepouzdana za sve osim testiranja malog opsega."
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "Usmjeri PushNotificationServer na produkcijski push proxy: vlastiti Mattermost Push Proxy za mobilne aplikacije koje sam izrađuješ."
+    "translation": "Usmjeri PushNotificationServer na produkcijski push proxy: vlastiti Bettermost Push Proxy za mobilne aplikacije koje sam izrađuješ."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14593,7 +14593,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "Poslužuj Mattermost putem HTTPS-a i ažuriraj URL web stranice na adresu s https://."
+    "translation": "Poslužuj Bettermost putem HTTPS-a i ažuriraj URL web stranice na adresu s https://."
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -14805,7 +14805,7 @@
   },
   {
     "id": "app.admin.get_latest_version.disabled.app_error",
-    "translation": "Provjera najnovijeg Mattermost izdanja je isključena. Uključi postavku „Provjeravaj sigurnosna ažuriranja i nova izdanja” da je omogućiš."
+    "translation": "Provjera najnovijeg Bettermost izdanja je isključena. Uključi postavku „Provjeravaj sigurnosna ažuriranja i nova izdanja” da je omogućiš."
   },
   {
     "id": "app.channel.get_channel_admins.app_error",
@@ -15309,11 +15309,11 @@
   },
   {
     "id": "health.rule.bind_privileged_port.message",
-    "translation": "ServiceSettings.ListenAddress veže port {{.port}}, koji je ispod 1024. Na Linuxu Mattermost server koji se ne izvodi kao root može vezati ovaj port samo putem datotečne sposobnosti (capability) CAP_NET_BIND_SERVICE na svojoj izvršnoj datoteci. Nadogradnja paketa zamjenjuje izvršnu datoteku i briše tu sposobnost, pa se server nakon sljedeće nadogradnje možda neće pokrenuti, uz grešku „bind: permission denied”. Iz konfiguracije se ne vidi kako je sposobnost dodijeljena, pa ovo upozorenje ostaje i nakon što je dodijeliš putem systemd jedinice."
+    "translation": "ServiceSettings.ListenAddress veže port {{.port}}, koji je ispod 1024. Na Linuxu Bettermost server koji se ne izvodi kao root može vezati ovaj port samo putem datotečne sposobnosti (capability) CAP_NET_BIND_SERVICE na svojoj izvršnoj datoteci. Nadogradnja paketa zamjenjuje izvršnu datoteku i briše tu sposobnost, pa se server nakon sljedeće nadogradnje možda neće pokrenuti, uz grešku „bind: permission denied”. Iz konfiguracije se ne vidi kako je sposobnost dodijeljena, pa ovo upozorenje ostaje i nakon što je dodijeliš putem systemd jedinice."
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "Dodaj AmbientCapabilities=CAP_NET_BIND_SERVICE u systemd jedinicu za Mattermost kako bi sposobnost preživjela nadogradnje ili nakon svake nadogradnje ponovno pokreni setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost. Druga je mogućnost postaviti obrnuti proxy ispred Mattermost servera i vezati server na visoki port, poput 8065."
+    "translation": "Dodaj AmbientCapabilities=CAP_NET_BIND_SERVICE u systemd jedinicu za Bettermost kako bi sposobnost preživjela nadogradnje ili nakon svake nadogradnje ponovno pokreni setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost. Druga je mogućnost postaviti obrnuti proxy ispred Bettermost servera i vezati server na visoki port, poput 8065."
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15357,7 +15357,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "Broj registriranih korisnika je {{.users}}, a u HA načinu rada zadana LRU predmemorija u memoriji znači da svaki čvor održava vlastitu kopiju i koristi gossip za poništavanje. Mattermost preporučuje Redis od 100.000 korisnika naviše kako bi se pri ovom opsegu smanjio promet za poništavanje predmemorije."
+    "translation": "Broj registriranih korisnika je {{.users}}, a u HA načinu rada zadana LRU predmemorija u memoriji znači da svaki čvor održava vlastitu kopiju i koristi gossip za poništavanje. Bettermost preporučuje Redis od 100.000 korisnika naviše kako bi se pri ovom opsegu smanjio promet za poništavanje predmemorije."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15369,7 +15369,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled.message",
-    "translation": "Registriranih korisnika: {{.users}}. Ovaj server radi na jednom čvoru bez visoke dostupnosti. Referentne arhitekture tvrtke Mattermost preporučuju visoku dostupnost iznad 200 korisnika, pa je isplaniraj prije nego što zbog kvara ili nadogradnje čvora radni prostor ostane offline."
+    "translation": "Registriranih korisnika: {{.users}}. Ovaj server radi na jednom čvoru bez visoke dostupnosti. Referentne arhitekture tvrtke Bettermost preporučuju visoku dostupnost iznad 200 korisnika, pa je isplaniraj prije nego što zbog kvara ili nadogradnje čvora radni prostor ostane offline."
   },
   {
     "id": "health.rule.cluster_not_enabled.remediation",
@@ -15381,7 +15381,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.message",
-    "translation": "Registriranih korisnika: {{.users}}. Ovaj server radi na jednom čvoru bez visoke dostupnosti. Zbog svakog kvara, ponovnog pokretanja ili nadogradnje čvora cijeli radni prostor ostaje offline. Referentne arhitekture tvrtke Mattermost zahtijevaju visoku dostupnost pri ovom opsegu."
+    "translation": "Registriranih korisnika: {{.users}}. Ovaj server radi na jednom čvoru bez visoke dostupnosti. Zbog svakog kvara, ponovnog pokretanja ili nadogradnje čvora cijeli radni prostor ostaje offline. Referentne arhitekture tvrtke Bettermost zahtijevaju visoku dostupnost pri ovom opsegu."
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.remediation",
@@ -15421,7 +15421,7 @@
   },
   {
     "id": "health.rule.cluster_version_skew.title",
-    "translation": "U klasteru je otkriveno više Mattermost verzija"
+    "translation": "U klasteru je otkriveno više Bettermost verzija"
   },
   {
     "id": "health.rule.compliance_no_dir.message",
@@ -15513,7 +15513,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}} je ispod najniže podržane verzije, {{.minimum}}. Mattermost se i dalje pokreće na njoj, ali nepodržane verzije mogu dovesti do neočekivanog ponašanja. Nadogradi na PostgreSQL {{.minimum}} ili noviji."
+    "translation": "PostgreSQL {{.version}} je ispod najniže podržane verzije, {{.minimum}}. Bettermost se i dalje pokreće na njoj, ali nepodržane verzije mogu dovesti do neočekivanog ponašanja. Nadogradi na PostgreSQL {{.minimum}} ili noviji."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15597,7 +15597,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "Server se izvodi na sustavu {{.os}}. Mattermost za produkciju podržava Linux; ostali operacijski sustavi prikladni su samo za razvoj."
+    "translation": "Server se izvodi na sustavu {{.os}}. Bettermost za produkciju podržava Linux; ostali operacijski sustavi prikladni su samo za razvoj."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15693,7 +15693,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}} noviji je od podržanih glavnih verzija (od {{.min}} do {{.max}}). Nadogradi Mattermost na izdanje koje ga podržava ili vrati klaster za pretragu na podržanu verziju."
+    "translation": "{{.backend}} {{.version}} noviji je od podržanih glavnih verzija (od {{.min}} do {{.max}}). Nadogradi Bettermost na izdanje koje ga podržava ili vrati klaster za pretragu na podržanu verziju."
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15709,7 +15709,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.remediation",
-    "translation": "Koristi glavnu verziju klastera za pretragu koju podržava ova Mattermost verzija."
+    "translation": "Koristi glavnu verziju klastera za pretragu koju podržava ova Bettermost verzija."
   },
   {
     "id": "health.rule.es_version_unsupported.title",
@@ -15733,7 +15733,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "Odmah proširi volumen ili ukloni nepovezane podatke iz njegova datotečnog sustava; ne briši ručno datoteke kojima upravlja Mattermost iz FileSettings.Directory. Ostavi dostupno najmanje 10 % ili 10 GiB, a nikad manje od 1 GiB."
+    "translation": "Odmah proširi volumen ili ukloni nepovezane podatke iz njegova datotečnog sustava; ne briši ručno datoteke kojima upravlja Bettermost iz FileSettings.Directory. Ostavi dostupno najmanje 10 % ili 10 GiB, a nikad manje od 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15745,7 +15745,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "Proširi volumen ili ukloni nepovezane podatke iz njegova datotečnog sustava; ne briši ručno datoteke kojima upravlja Mattermost iz FileSettings.Directory. Ostavi dostupno najmanje 10 % ili 10 GiB, a nikad manje od 1 GiB."
+    "translation": "Proširi volumen ili ukloni nepovezane podatke iz njegova datotečnog sustava; ne briši ručno datoteke kojima upravlja Bettermost iz FileSettings.Directory. Ostavi dostupno najmanje 10 % ili 10 GiB, a nikad manje od 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15757,7 +15757,7 @@
   },
   {
     "id": "health.rule.filestore_local_in_cluster.remediation",
-    "translation": "Na svakom aplikacijskom čvoru pokreni findmnt s putanjom iz FileSettings.Directory. Relativna putanja razrješava se u odnosu na radni direktorij Mattermost servera, obično /opt/mattermost. Svaki čvor mora prikazati isti udaljeni izvor, a korisnik pod kojim se izvodi Mattermost mora ondje moći čitati i pisati. Ako direktorij nije dijeljeni montirani sustav, premjesti ga na takav sustav ili promijeni FileSettings.DriverName u amazons3."
+    "translation": "Na svakom aplikacijskom čvoru pokreni findmnt s putanjom iz FileSettings.Directory. Relativna putanja razrješava se u odnosu na radni direktorij Bettermost servera, obično /opt/mattermost. Svaki čvor mora prikazati isti udaljeni izvor, a korisnik pod kojim se izvodi Bettermost mora ondje moći čitati i pisati. Ako direktorij nije dijeljeni montirani sustav, premjesti ga na takav sustav ili promijeni FileSettings.DriverName u amazons3."
   },
   {
     "id": "health.rule.filestore_local_in_cluster.title",
@@ -15797,7 +15797,7 @@
   },
   {
     "id": "health.rule.filestore_unreachable.remediation",
-    "translation": "Provjeri postavke pohrane datoteka, a zatim upotrijebi „Testiraj vezu” u Konzoli sustava > Okruženje > Pohrana datoteka. Kod lokalne pohrane provjeri postoji li FileSettings.Directory i može li korisnik pod kojim se izvodi Mattermost pisati u njega. Kod Amazon S3 provjeri bucket, krajnju točku i vjerodajnice."
+    "translation": "Provjeri postavke pohrane datoteka, a zatim upotrijebi „Testiraj vezu” u Konzoli sustava > Okruženje > Pohrana datoteka. Kod lokalne pohrane provjeri postoji li FileSettings.Directory i može li korisnik pod kojim se izvodi Bettermost pisati u njega. Kod Amazon S3 provjeri bucket, krajnju točku i vjerodajnice."
   },
   {
     "id": "health.rule.filestore_unreachable.title",
@@ -15849,7 +15849,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute je {{.attribute}}. Mattermost putem ovog atributa povezuje svaki račun s njegovim unosom u direktoriju, pa kada se korisniku promijeni e-mail adresa (brak, promjena imena tvrtke, premještaj u drugi odjel), veza se prekida i korisnik više ne može pristupiti svom postojećem računu."
+    "translation": "IdAttribute je {{.attribute}}. Bettermost putem ovog atributa povezuje svaki račun s njegovim unosom u direktoriju, pa kada se korisniku promijeni e-mail adresa (brak, promjena imena tvrtke, premještaj u drugi odjel), veza se prekida i korisnik više ne može pristupiti svom postojećem računu."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15893,7 +15893,7 @@
   },
   {
     "id": "health.rule.ldap_probe_failed.remediation",
-    "translation": "Provjeri pojedinosti greške, a zatim potvrdi LdapServer, LdapPort, ConnectionSecurity i vjerodajnice za bind te mogu li Mattermost serveri dosegnuti LDAP server. Za ponovnu provjeru upotrijebi „Testiraj vezu” na stranici AD/LDAP."
+    "translation": "Provjeri pojedinosti greške, a zatim potvrdi LdapServer, LdapPort, ConnectionSecurity i vjerodajnice za bind te mogu li Bettermost serveri dosegnuti LDAP server. Za ponovnu provjeru upotrijebi „Testiraj vezu” na stranici AD/LDAP."
   },
   {
     "id": "health.rule.ldap_probe_failed.title",
@@ -15913,11 +15913,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "Broj aktivnih korisničkih računa kojima se upravlja ručno: {{.users}}. Mattermost preporučuje jedinstvenu prijavu (SSO) čim radni prostor ima više od 100 korisnika: ručno upravljanje računima pri ovom opsegu dovodi do zastarjelih računa, kašnjenja pri uvođenju novih korisnika i propusta pri odlasku korisnika, a svako od toga predstavlja sigurnosni i licencni rizik."
+    "translation": "Broj aktivnih korisničkih računa kojima se upravlja ručno: {{.users}}. Bettermost preporučuje jedinstvenu prijavu (SSO) čim radni prostor ima više od 100 korisnika: ručno upravljanje računima pri ovom opsegu dovodi do zastarjelih računa, kašnjenja pri uvođenju novih korisnika i propusta pri odlasku korisnika, a svako od toga predstavlja sigurnosni i licencni rizik."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "Poveži Mattermost sa svojim pružateljem identiteta: s AD/LDAP-om ako koristiš direktorij, a inače sa SAML-om ili OpenID Connectom."
+    "translation": "Poveži Bettermost sa svojim pružateljem identiteta: s AD/LDAP-om ako koristiš direktorij, a inače sa SAML-om ili OpenID Connectom."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15925,11 +15925,11 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost ne provjerava TLS certifikat LDAP servera, pa su veze s direktorijem izložene napadima man-in-the-middle. To je prihvatljivo samo za razvoj i testiranje."
+    "translation": "Bettermost ne provjerava TLS certifikat LDAP servera, pa su veze s direktorijem izložene napadima man-in-the-middle. To je prihvatljivo samo za razvoj i testiranje."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
-    "translation": "Instaliraj CA lanac LDAP servera na Mattermost servere i postavi SkipCertificateVerification na false."
+    "translation": "Instaliraj CA lanac LDAP servera na Bettermost servere i postavi SkipCertificateVerification na false."
   },
   {
     "id": "health.rule.ldap_skip_cert.title",
@@ -16009,7 +16009,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile je false, pa server ne zapisuje datoteku zapisnika. Paketi podrške tada ne sadrže zapisnike servera, čak i ako vanjski sakupljač bilježi stdout ili journald, a otklanjanje problema s Mattermost podrškom traje dulje."
+    "translation": "LogSettings.EnableFile je false, pa server ne zapisuje datoteku zapisnika. Paketi podrške tada ne sadrže zapisnike servera, čak i ako vanjski sakupljač bilježi stdout ili journald, a otklanjanje problema s Bettermost podrškom traje dulje."
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16045,7 +16045,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost ne bilježi metrike performansi, poput veza s bazom podataka, latencije zahtjeva i opterećenja servera. Bez njih nema povijesti koju možeš pregledati kada korisnici prijave sporost, ni podataka koje možeš podijeliti s Mattermost podrškom."
+    "translation": "Bettermost ne bilježi metrike performansi, poput veza s bazom podataka, latencije zahtjeva i opterećenja servera. Bez njih nema povijesti koju možeš pregledati kada korisnici prijave sporost, ni podataka koje možeš podijeliti s Bettermost podrškom."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16061,7 +16061,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "Smanji potrošnju memorije Mattermost servera i njegovih dodataka ili povećaj ograničenje memorije kontejnera. Ostavi dovoljno rezerve za procese dodataka, Go runtime i skokove prometa."
+    "translation": "Smanji potrošnju memorije Bettermost servera i njegovih dodataka ili povećaj ograničenje memorije kontejnera. Ostavi dovoljno rezerve za procese dodataka, Go runtime i skokove prometa."
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16081,7 +16081,7 @@
   },
   {
     "id": "health.rule.node_cpu_throttled.message",
-    "translation": "Kontejner je bio prigušen tijekom {{.throttled}} od {{.periods}} razdoblja raspoređivanja CPU-a. Dugotrajno prigušivanje CPU-a može usporiti Mattermost čak i kada se korištenje CPU-a na hostu čini niskim."
+    "translation": "Kontejner je bio prigušen tijekom {{.throttled}} od {{.periods}} razdoblja raspoređivanja CPU-a. Dugotrajno prigušivanje CPU-a može usporiti Bettermost čak i kada se korištenje CPU-a na hostu čini niskim."
   },
   {
     "id": "health.rule.node_cpu_throttled.remediation",
@@ -16097,7 +16097,7 @@
   },
   {
     "id": "health.rule.node_fd_exhaustion.remediation",
-    "translation": "Povećaj ograničenje otvorenih datoteka: postavi LimitNOFILE u systemd jedinici za Mattermost ili povećaj nofile ulimit kontejnera, a zatim ponovno pokreni server."
+    "translation": "Povećaj ograničenje otvorenih datoteka: postavi LimitNOFILE u systemd jedinici za Bettermost ili povećaj nofile ulimit kontejnera, a zatim ponovno pokreni server."
   },
   {
     "id": "health.rule.node_fd_exhaustion.title",
@@ -16141,11 +16141,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "Host ima dostupno {{.available}} MB od {{.total}} MB. Ako se dostupna memorija nastavi smanjivati, Mattermost i drugi procesi mogu biti ugašeni ili usporeni."
+    "translation": "Host ima dostupno {{.available}} MB od {{.total}} MB. Ako se dostupna memorija nastavi smanjivati, Bettermost i drugi procesi mogu biti ugašeni ili usporeni."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "Pronađi procese koji troše najviše memorije i smanji njihovu potrošnju ili dodaj memoriju hostu. Prije ponovnog pokretanja usluga pregledaj potrošnju memorije Mattermost servera i dodataka."
+    "translation": "Pronađi procese koji troše najviše memorije i smanji njihovu potrošnju ili dodaj memoriju hostu. Prije ponovnog pokretanja usluga pregledaj potrošnju memorije Bettermost servera i dodataka."
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16157,7 +16157,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Provjeri izvodi li se Mattermost na ovom čvoru, pregledaj njegove zapisnike i potrošnju CPU-a i memorije te potvrdi da može dosegnuti ostale čvorove na gossip portu (ClusterSettings.GossipPort)."
+    "translation": "Provjeri izvodi li se Bettermost na ovom čvoru, pregledaj njegove zapisnike i potrošnju CPU-a i memorije te potvrdi da može dosegnuti ostale čvorove na gossip portu (ClusterSettings.GossipPort)."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16165,7 +16165,7 @@
   },
   {
     "id": "health.rule.oauth_probe_failed.message",
-    "translation": "Provjera povezivosti s OAuth/OIDC pružateljem nije uspjela ni na jednom Mattermost čvoru koji je poslao podatke, pa prijava putem ovog pružatelja vjerojatno nije dostupna."
+    "translation": "Provjera povezivosti s OAuth/OIDC pružateljem nije uspjela ni na jednom Bettermost čvoru koji je poslao podatke, pa prijava putem ovog pružatelja vjerojatno nije dostupna."
   },
   {
     "id": "health.rule.oauth_probe_failed.message.partial",
@@ -16185,7 +16185,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "Otvoreni server i registracija e-mail adresom uključeni su dok je provjera e-mail adrese isključena. TeamSettings.RestrictCreationToDomains ograničava registraciju na određene domene, ali Mattermost provjerava samo završava li adresa dopuštenom domenom, a ne i je li osoba vlasnik adrese. Svatko tko može dosegnuti ovaj server može se registrirati pod dopuštenom domenom i predstavljati se kao kolega. Ako je otvorena registracija namjerna, utišaj ovaj nalaz."
+    "translation": "Otvoreni server i registracija e-mail adresom uključeni su dok je provjera e-mail adrese isključena. TeamSettings.RestrictCreationToDomains ograničava registraciju na određene domene, ali Bettermost provjerava samo završava li adresa dopuštenom domenom, a ne i je li osoba vlasnik adrese. Svatko tko može dosegnuti ovaj server može se registrirati pod dopuštenom domenom i predstavljati se kao kolega. Ako je otvorena registracija namjerna, utišaj ovaj nalaz."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16253,7 +16253,7 @@
   },
   {
     "id": "health.rule.push_proxy_unreachable.remediation",
-    "translation": "Provjeri PushNotificationServer, TLS certifikate i stanje push proxyja. Potvrdi da svaki Mattermost aplikacijski čvor može dosegnuti konfigurirani host putem HTTPS-a, a zatim provjeri njegovu krajnju točku /version."
+    "translation": "Provjeri PushNotificationServer, TLS certifikate i stanje push proxyja. Potvrdi da svaki Bettermost aplikacijski čvor može dosegnuti konfigurirani host putem HTTPS-a, a zatim provjeri njegovu krajnju točku /version."
   },
   {
     "id": "health.rule.push_proxy_unreachable.title",
@@ -16261,15 +16261,15 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com je testni Mattermost push proxy. Nema SLA, ima ograničenu propusnost i nije namijenjen produkcijskoj upotrebi. Tvoja licenca uključuje uslugu Mattermost Hosted Push Notification Service: postavi PushNotificationServer na https://global.push.mattermost.com."
+    "translation": "push-test.mattermost.com je testni Bettermost push proxy. Nema SLA, ima ograničenu propusnost i nije namijenjen produkcijskoj upotrebi. Tvoja licenca uključuje uslugu Bettermost Hosted Push Notification Service: postavi PushNotificationServer na https://global.push.mattermost.com."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "RateLimitSettings.Enable je false, a broj registriranih korisnika je {{.users}}. Ograničavanje broja zahtjeva štiti server od poplave zahtjeva i zlonamjernih ili neispravnih klijenata; uz ovoliko korisnika te webhookove i integracije botova jedan pogrešno konfiguriran klijent može zasititi API. Prema Mattermost dokumentaciji, ugrađeni ograničivač broja zahtjeva namijenjen je manjim instalacijama (do nekoliko stotina korisnika), pa je pri većem opsegu ograničavanje zahtjeva često bolje rješavati na balanseru opterećenja ili API pristupniku."
+    "translation": "RateLimitSettings.Enable je false, a broj registriranih korisnika je {{.users}}. Ograničavanje broja zahtjeva štiti server od poplave zahtjeva i zlonamjernih ili neispravnih klijenata; uz ovoliko korisnika te webhookove i integracije botova jedan pogrešno konfiguriran klijent može zasititi API. Prema Bettermost dokumentaciji, ugrađeni ograničivač broja zahtjeva namijenjen je manjim instalacijama (do nekoliko stotina korisnika), pa je pri većem opsegu ograničavanje zahtjeva često bolje rješavati na balanseru opterećenja ili API pristupniku."
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
-    "translation": "Pobrini se da postoji ograničavanje zahtjeva prikladno ovom opsegu, bilo ugrađeno Mattermost ograničavanje broja zahtjeva (Konzola sustava > Okruženje > Ograničavanje broja zahtjeva) bilo na balanseru opterećenja ili pristupniku."
+    "translation": "Pobrini se da postoji ograničavanje zahtjeva prikladno ovom opsegu, bilo ugrađeno Bettermost ograničavanje broja zahtjeva (Konzola sustava > Okruženje > Ograničavanje broja zahtjeva) bilo na balanseru opterećenja ili pristupniku."
   },
   {
     "id": "health.rule.ratelimit_off_large.title",
@@ -16313,11 +16313,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "Mattermost identificira SAML račune po e-mail adresi, bilo zato što je IdAttribute prazan ili zato što navodi atribut e-mail adrese. Kada se korisniku promijeni e-mail adresa kod IdP-a, veza s njegovim postojećim računom prekida se."
+    "translation": "Bettermost identificira SAML račune po e-mail adresi, bilo zato što je IdAttribute prazan ili zato što navodi atribut e-mail adrese. Kada se korisniku promijeni e-mail adresa kod IdP-a, veza s njegovim postojećim računom prekida se."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Konfiguriraj IdP da šalje stabilan identifikator (poput objectGUID ili nepromjenjivog ID-a), a zatim postavi SamlSettings.IdAttribute na ime tog atributa. Postojeći računi sami prelaze na novi identifikator: pri sljedećoj prijavi svakog korisnika Mattermost pronalazi račun po e-mail adresi i sprema novi ID."
+    "translation": "Konfiguriraj IdP da šalje stabilan identifikator (poput objectGUID ili nepromjenjivog ID-a), a zatim postavi SamlSettings.IdAttribute na ime tog atributa. Postojeći računi sami prelaze na novi identifikator: pri sljedećoj prijavi svakog korisnika Bettermost pronalazi račun po e-mail adresi i sprema novi ID."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16325,7 +16325,7 @@
   },
   {
     "id": "health.rule.saml_id_mutable.message",
-    "translation": "IdAttribute je {{.attribute}}. Korisnička imena, uid-ovi i user principal names često se ponovno dodjeljuju drugim zaposlenicima, a kad se to dogodi, druga osoba nasljeđuje Mattermost račun prve osobe."
+    "translation": "IdAttribute je {{.attribute}}. Korisnička imena, uid-ovi i user principal names često se ponovno dodjeljuju drugim zaposlenicima, a kad se to dogodi, druga osoba nasljeđuje Bettermost račun prve osobe."
   },
   {
     "id": "health.rule.saml_id_mutable.remediation",
@@ -16365,7 +16365,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost prihvaća SAML odgovore bez provjere potpisa tvog IdP-a, pa ne može razlikovati pravi odgovor autentifikacije od krivotvorenog."
+    "translation": "Bettermost prihvaća SAML odgovore bez provjere potpisa tvog IdP-a, pa ne može razlikovati pravi odgovor autentifikacije od krivotvorenog."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16489,7 +16489,7 @@
   },
   {
     "id": "health.rule.smtp_unreachable.remediation",
-    "translation": "E-mail obavijesti, pozivnice i e-mailovi za ponovno postavljanje lozinke možda se neće isporučiti. U Konzoli sustava provjeri SMTP server, port, sigurnost veze i vjerodajnice, potvrdi da Mattermost server može dosegnuti SMTP host, a zatim to provjeri gumbom „Testiraj vezu”."
+    "translation": "E-mail obavijesti, pozivnice i e-mailovi za ponovno postavljanje lozinke možda se neće isporučiti. U Konzoli sustava provjeri SMTP server, port, sigurnost veze i vjerodajnice, potvrdi da Bettermost server može dosegnuti SMTP host, a zatim to provjeri gumbom „Testiraj vezu”."
   },
   {
     "id": "health.rule.smtp_unreachable.title",
@@ -16513,7 +16513,7 @@
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.remediation",
-    "translation": "Dodaj interni CA certifikat u sistemsko spremište pouzdanih certifikata na svakom Mattermost serveru, a zatim postavi ServiceSettings.EnableInsecureOutgoingConnections na false."
+    "translation": "Dodaj interni CA certifikat u sistemsko spremište pouzdanih certifikata na svakom Bettermost serveru, a zatim postavi ServiceSettings.EnableInsecureOutgoingConnections na false."
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.title",
@@ -16561,23 +16561,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "Pokrenut je Mattermost {{.version}}. Podrška za ovu liniju izdanja prestala je {{.eol_date}}. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe."
+    "translation": "Pokrenut je Bettermost {{.version}}. Podrška za ovu liniju izdanja prestala je {{.eol_date}}. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "Pokrenut je Mattermost {{.version}}, starija linija izdanja koja više nije podržana. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe."
+    "translation": "Pokrenut je Bettermost {{.version}}, starija linija izdanja koja više nije podržana. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "Pokrenut je Mattermost {{.version}}, starija linija izdanja koja više nije podržana. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe. Najnovije podržano izdanje s produljenom podrškom je {{.target}}."
+    "translation": "Pokrenut je Bettermost {{.version}}, starija linija izdanja koja više nije podržana. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe. Najnovije podržano izdanje s produljenom podrškom je {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "Pokrenut je Mattermost {{.version}}. Podrška za ovu liniju izdanja prestala je {{.eol_date}}. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe. Nadogradi na najnovije izdanje."
+    "translation": "Pokrenut je Bettermost {{.version}}. Podrška za ovu liniju izdanja prestala je {{.eol_date}}. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe. Nadogradi na najnovije izdanje."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "Pokrenut je Mattermost {{.version}}. Podrška za ovu liniju izdanja prestala je {{.eol_date}}. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe. Najnovije podržano izdanje s produljenom podrškom je {{.target}}."
+    "translation": "Pokrenut je Bettermost {{.version}}. Podrška za ovu liniju izdanja prestala je {{.eol_date}}. Za ovu liniju izdanja više ne izlaze sigurnosne zakrpe. Najnovije podržano izdanje s produljenom podrškom je {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",
@@ -16585,7 +16585,7 @@
   },
   {
     "id": "health.rule.version_eol.title",
-    "translation": "Mattermost verzija dosegla je kraj životnog vijeka"
+    "translation": "Bettermost verzija dosegla je kraj životnog vijeka"
   },
   {
     "id": "health.rule.version_esr_near_eol.message",
