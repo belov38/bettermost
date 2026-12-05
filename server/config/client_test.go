@@ -154,7 +154,22 @@ func TestGetClientConfig(t *testing.T) {
 			"tag1",
 			nil,
 			map[string]string{
-				"ShowFullName": "true",
+				"ShowFullName":       "true",
+				"EnableAgentHarness": "false",
+			},
+			nil,
+		},
+		{
+			"enable agent harness prop when HarnessSettings.Enable is true",
+			&model.Config{
+				HarnessSettings: model.HarnessSettings{
+					Enable: new(true),
+				},
+			},
+			"tag1",
+			nil,
+			map[string]string{
+				"EnableAgentHarness": "true",
 			},
 			nil,
 		},

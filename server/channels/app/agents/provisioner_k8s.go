@@ -404,6 +404,17 @@ func (p *K8sProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnviro
 	}
 
 	secretPath := p.secretPath(names.secret)
+
+	// Read-only key listing: when neither setting nor deleting any secrets, fetch the current
+	// Secret without issuing a redundant PUT or touching the StatefulSet rollout annotation.
+	if len(set) == 0 && len(del) == 0 {
+		var current k8sSecret
+		if err := p.client.doJSON(ctx, http.MethodGet, secretPath, "", nil, &current); err != nil {
+			return nil, fmt.Errorf("get k8s secret %s: %w", names.secret, err)
+		}
+		return sortedUserSecretKeys(current.Data), nil
+	}
+
 	var finalData map[string]string
 
 	for attempt := 0; attempt < k8sSecretRetryAttempts; attempt++ {
