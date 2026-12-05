@@ -16,6 +16,8 @@ import {
 } from '@mattermost/compass-icons/components';
 import type {AgentDriverKind, AgentRuntimeMode} from '@mattermost/types/agent_harness';
 
+import {getChannel} from 'mattermost-redux/selectors/entities/channels';
+
 import {
     cancelAgentTurn,
     fetchHarnessProviders,
@@ -32,6 +34,8 @@ import {
     isAgentHarnessEnabled,
     isAgentThreadRunning,
 } from 'selectors/views/agent_harness';
+
+import Constants from 'utils/constants';
 
 import type {DispatchFunc, GlobalState} from 'types/store';
 
@@ -61,8 +65,10 @@ const AgentThreadControls: React.FC<Props> = ({
     const {formatMessage} = useIntl();
 
     const enabled = useSelector(isAgentHarnessEnabled);
+    const channel = useSelector((state: GlobalState) => getChannel(state, channelId));
+    const isChannelHeaderNonDM = !rootPostId && Boolean(channel && channel.type !== Constants.DM_CHANNEL);
     const thread = useSelector((state: GlobalState) => (
-        enabled ? getAgentThreadForContext(state, channelId, rootPostId) : undefined
+        enabled && !isChannelHeaderNonDM ? getAgentThreadForContext(state, channelId, rootPostId) : undefined
     ));
     const providers = useSelector(getAgentProviders);
     const matchedProvider = useSelector((state: GlobalState) => (
