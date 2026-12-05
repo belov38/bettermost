@@ -3021,3 +3021,74 @@ func TestHandleUserPostChannelMentions(t *testing.T) {
 	assert.Equal(t, gmCh.Id, gmThread.ChannelId)
 	assert.Equal(t, gmRoot.Id, gmThread.RootPostId)
 }
+
+type stubManagedProvisioner struct {
+	*BYOProvisioner
+}
+
+func (s *stubManagedProvisioner) Kind() model.AgentProvisionerKind {
+	return model.AgentProvisionerDocker
+}
+
+func TestOrchestratorThreadCwdValidation(t *testing.T) {
+	// Managed Docker provisioner: must reject traversal and paths outside /workspace.
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	prov := &stubManagedProvisioner{BYOProvisioner: NewBYOProvisioner()}
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: prov,
+		NodeID:      "node-1",
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+
+	_, _, err := orch.CreateThread(rctx, userID, CreateThreadRequest{
+		Title: "Traversal",
+		Cwd:   "/workspace/../../etc/passwd",
+	})
+	require.Error(t, err)
+
+	_, _, err = orch.CreateThread(rctx, userID, CreateThreadRequest{
+		Title: "Outside Workspace",
+		Cwd:   "/etc/passwd",
+	})
+	require.Error(t, err)
+
+	thread, _, err := orch.CreateThread(rctx, userID, CreateThreadRequest{
+		Title: "Valid",
+		Cwd:   "/workspace/service-a/",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace/service-a", thread.Cwd)
+
+	badTraversal := "/workspace/../../etc/passwd"
+	_, err = orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &badTraversal})
+	require.Error(t, err)
+
+	badOutside := "/etc/passwd"
+	_, err = orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &badOutside})
+	require.Error(t, err)
+
+	validSub := "/workspace/service-b"
+	updated, err := orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &validSub})
+	require.NoError(t, err)
+	assert.Equal(t, "/workspace/service-b", updated.Cwd)
+
+	// External (BYO) provisioner: still rejects '..' path traversal and control bytes.
+	extOrch := NewOrchestrator(OrchestratorConfig{
+		Store:  newMemHarnessStore(),
+		Host:   newFakeAppHost(),
+		NodeID: "node-1",
+	})
+	defer extOrch.Shutdown()
+
+	_, _, err = extOrch.CreateThread(rctx, userID, CreateThreadRequest{
+		Title: "BYO Traversal",
+		Cwd:   "/Users/dev/../etc/passwd",
+	})
+	require.Error(t, err)
+}

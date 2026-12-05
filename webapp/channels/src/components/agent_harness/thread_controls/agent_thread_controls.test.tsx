@@ -251,4 +251,61 @@ describe('components/agent_harness/thread_controls/AgentThreadControls', () => {
             });
         });
     });
+
+    test('renders nothing in a non-DM shared channel header without rootPostId, but renders in RHS with rootPostId', () => {
+        const sharedThread: AgentThread = {
+            ...baseThread,
+            id: 'th_shared',
+            channel_id: 'ch_pub_1',
+            root_post_id: 'rp_shared',
+        };
+        const getThreadSpy = jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: sharedThread,
+            runs: [],
+            pending_requests: [],
+        });
+
+        const sharedState = {
+            entities: {
+                general: {
+                    config: {EnableAgentHarness: 'true'},
+                },
+                channels: {
+                    channels: {
+                        ch_pub_1: {id: 'ch_pub_1', type: 'O', name: 'engineering'},
+                    },
+                },
+            },
+            views: {
+                agentHarness: {
+                    streamsByPostId: {},
+                    runDetailsByRunId: {},
+                    runtimeRequestsById: {},
+                    environment: null,
+                    providers,
+                    secretKeys: [],
+                    secretsSupported: true,
+                    threadsById: {th_shared: sharedThread},
+                    threadDetailsById: {},
+                },
+            },
+        };
+
+        const {container} = renderWithContext(
+            <AgentThreadControls channelId='ch_pub_1'/>,
+            sharedState as any,
+        );
+        expect(container.firstChild).toBeNull();
+        expect(getThreadSpy).not.toHaveBeenCalled();
+
+        renderWithContext(
+            <AgentThreadControls
+                channelId='ch_pub_1'
+                rootPostId='rp_shared'
+                compact={true}
+            />,
+            sharedState as any,
+        );
+        expect(screen.getByTestId('agent-thread-controls-th_shared')).toBeInTheDocument();
+    });
 });

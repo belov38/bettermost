@@ -1270,6 +1270,12 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 	cwd := strings.TrimSpace(req.Cwd)
 	if cwd == "" {
 		cwd = env.WorkspaceRoot
+	} else {
+		validatedCwd, cwdErr := o.validateThreadCwd(cwd)
+		if cwdErr != nil {
+			return nil, nil, cwdErr
+		}
+		cwd = validatedCwd
 	}
 
 	title := strings.TrimSpace(req.Title)
@@ -1335,6 +1341,27 @@ func (o *Orchestrator) GetThreadDetail(rctx request.CTX, threadID string) (*Thre
 	}, nil
 }
 
+func (o *Orchestrator) validateThreadCwd(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if isManagedProvisionerKind(o.provisioner.Kind()) {
+		return ValidateWorkspaceRoot(trimmed)
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", store.NewErrInvalidInput("AgentThread", "cwd", trimmed)
+		}
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return "", store.NewErrInvalidInput("AgentThread", "cwd", trimmed)
+		}
+	}
+	return trimmed, nil
+}
+
 func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch UpdateThreadRequest) (*model.AgentThread, error) {
 	unlockThread := o.lockThread(threadID)
 	defer unlockThread()
@@ -1371,7 +1398,15 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 		thread.InteractionMode = *patch.InteractionMode
 	}
 	if patch.Cwd != nil {
-		thread.Cwd = strings.TrimSpace(*patch.Cwd)
+		cwd := strings.TrimSpace(*patch.Cwd)
+		if cwd != "" {
+			validatedCwd, cwdErr := o.validateThreadCwd(cwd)
+			if cwdErr != nil {
+				return nil, cwdErr
+			}
+			cwd = validatedCwd
+		}
+		thread.Cwd = cwd
 	}
 
 	updated, err := o.store.UpdateThread(masterCtx, thread)
