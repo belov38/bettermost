@@ -53,12 +53,13 @@ type AgentProvisionerKind string
 
 const (
 	AgentProvisionerK8s      AgentProvisionerKind = "k8s"
+	AgentProvisionerDocker   AgentProvisionerKind = "docker"
 	AgentProvisionerExternal AgentProvisionerKind = "external"
 )
 
 func (p AgentProvisionerKind) IsValid() bool {
 	switch p {
-	case AgentProvisionerK8s, AgentProvisionerExternal:
+	case AgentProvisionerK8s, AgentProvisionerDocker, AgentProvisionerExternal:
 		return true
 	default:
 		return false

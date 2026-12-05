@@ -3152,6 +3152,12 @@ func (s *AgentsProviderSettings) SetDefaults() {
 type HarnessSettings struct {
 	Enable                        *bool                     `access:"manage_system_write,cloud_restrictable"`
 	EnableChannelMentions         *bool                     `access:"manage_system_write,cloud_restrictable"`
+	ProvisionerMode               *string                   `access:"manage_system_write,cloud_restrictable"`
+	RunnerImage                   *string                   `access:"manage_system_write,cloud_restrictable"`
+	DockerSocketPath              *string                   `access:"manage_system_write,cloud_restrictable"`
+	DockerNetwork                 *string                   `access:"manage_system_write,cloud_restrictable"`
+	DockerCPULimit                *string                   `access:"manage_system_write,cloud_restrictable"`
+	DockerMemoryLimit             *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultDriver                 *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultRuntimeMode            *string                  `access:"manage_system_write,cloud_restrictable"`
 	DefaultIdleSuspendMinutes     *int                     `access:"manage_system_write,cloud_restrictable"`
@@ -3199,6 +3205,24 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.EnableChannelMentions == nil {
 		s.EnableChannelMentions = new(false)
+	}
+	if s.ProvisionerMode == nil {
+		s.ProvisionerMode = new("")
+	}
+	if s.RunnerImage == nil {
+		s.RunnerImage = new("ghcr.io/bettermost/bettermost-runner:latest")
+	}
+	if s.DockerSocketPath == nil {
+		s.DockerSocketPath = new("/var/run/docker.sock")
+	}
+	if s.DockerNetwork == nil {
+		s.DockerNetwork = new("")
+	}
+	if s.DockerCPULimit == nil {
+		s.DockerCPULimit = new("2000m")
+	}
+	if s.DockerMemoryLimit == nil {
+		s.DockerMemoryLimit = new("4Gi")
 	}
 	if s.DefaultDriver == nil {
 		s.DefaultDriver = new(string(AgentDriverCodex))
@@ -5813,6 +5837,25 @@ func (s *HarnessSettings) isValid() *AppError {
 
 	if s.MaxActiveRunsPerUser == nil || *s.MaxActiveRunsPerUser < 1 {
 		return NewAppError("Config.IsValid", "model.config.is_valid.harness.max_active_runs.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.ProvisionerMode != nil && *s.ProvisionerMode != "" {
+		mode := AgentProvisionerKind(*s.ProvisionerMode)
+		if !mode.IsValid() {
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.provisioner_mode.app_error", nil, "", http.StatusBadRequest)
+		}
+		if mode == AgentProvisionerDocker {
+			if s.DockerSocketPath == nil || strings.TrimSpace(*s.DockerSocketPath) == "" {
+				return NewAppError("Config.IsValid", "model.config.is_valid.harness.docker.socket_path.app_error", nil, "", http.StatusBadRequest)
+			}
+			runnerImage := strings.TrimSpace(SafeDereference(s.RunnerImage))
+			if runnerImage == "" && s.K8s != nil {
+				runnerImage = strings.TrimSpace(SafeDereference(s.K8s.RunnerImage))
+			}
+			if runnerImage == "" {
+				return NewAppError("Config.IsValid", "model.config.is_valid.harness.docker.runner_image.app_error", nil, "", http.StatusBadRequest)
+			}
+		}
 	}
 
 	if s.K8s != nil && s.K8s.Enable != nil && *s.K8s.Enable {

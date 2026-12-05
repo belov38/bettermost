@@ -745,7 +745,7 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 	}
 	if patch.WorkspaceRoot != nil {
 		trimmed := strings.TrimSpace(*patch.WorkspaceRoot)
-		if o.provisioner.Kind() == model.AgentProvisionerK8s {
+		if isManagedProvisionerKind(o.provisioner.Kind()) {
 			if _, valErr := ValidateWorkspaceRoot(trimmed); valErr != nil {
 				return nil, valErr
 			}
@@ -791,7 +791,7 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 	}
 	if patch.WorkspaceRoot != nil {
 		trimmed := strings.TrimSpace(*patch.WorkspaceRoot)
-		if env.ProvisionerKind == model.AgentProvisionerK8s {
+		if isManagedProvisionerKind(env.ProvisionerKind) {
 			validated, valErr := ValidateWorkspaceRoot(trimmed)
 			if valErr != nil {
 				return nil, valErr
@@ -835,6 +835,10 @@ func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID strin
 		}
 	}
 	return updated, nil
+}
+
+func isManagedProvisionerKind(kind model.AgentProvisionerKind) bool {
+	return kind == model.AgentProvisionerK8s || kind == model.AgentProvisionerDocker
 }
 
 // isReservedTailscaleMetadataKey reports whether k targets any reserved tailscale_* key,
@@ -901,7 +905,7 @@ func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID stri
 	if err != nil {
 		return nil, "", err
 	}
-	if env.ProvisionerKind == model.AgentProvisionerK8s && o.provisioner.Kind() != model.AgentProvisionerK8s {
+	if isManagedProvisionerKind(env.ProvisionerKind) && o.provisioner.Kind() != env.ProvisionerKind {
 		return nil, "", ErrProvisionerMismatch
 	}
 
@@ -912,12 +916,12 @@ func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID stri
 
 	oldHash := env.AuthTokenHash
 
-	// Persist new hash in Postgres FIRST so a DB failure never mutates the K8s Secret.
+	// Persist new hash in Postgres FIRST so a DB failure never mutates the K8s Secret or Docker container.
 	if err := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, tokenHash, model.GetMillis()); err != nil {
 		return nil, "", err
 	}
 
-	if env.ProvisionerKind == model.AgentProvisionerK8s {
+	if isManagedProvisionerKind(env.ProvisionerKind) {
 		stillCurrent := func() (bool, error) {
 			cur, curErr := o.store.GetEnvironment(masterCtx, env.Id)
 			if curErr != nil {

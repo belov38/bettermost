@@ -18595,6 +18595,16 @@
     "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultRuntimeMode with an unrecognized approval mode."
   },
   {
+    "id": "model.config.is_valid.harness.docker.runner_image.app_error",
+    "translation": "Runner container image must be set when Docker runner provisioning is enabled.",
+    "description": "Config validation error shown to system admins enabling Docker mode in HarnessSettings without a runner container image."
+  },
+  {
+    "id": "model.config.is_valid.harness.docker.socket_path.app_error",
+    "translation": "Docker socket path must be set when Docker runner provisioning is enabled.",
+    "description": "Config validation error shown to system admins enabling Docker mode in HarnessSettings without a Docker socket path."
+  },
+  {
     "id": "model.config.is_valid.harness.heartbeat_timeout.app_error",
     "translation": "Runner heartbeat timeout must be at least 10 seconds.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.RunnerHeartbeatTimeoutSeconds."
@@ -18623,6 +18633,11 @@
     "id": "model.config.is_valid.harness.max_active_runs.app_error",
     "translation": "Maximum active agent runs per user must be at least 1.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.MaxActiveRunsPerUser."
+  },
+  {
+    "id": "model.config.is_valid.harness.provisioner_mode.app_error",
+    "translation": "Invalid agent harness provisioner mode. Must be 'external', 'k8s', or 'docker'.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.ProvisionerMode; 'external', 'k8s', and 'docker' are literal mode identifiers and must not be translated."
   },
   {
     "id": "model.config.is_valid.harness.tailscale.control_url.app_error",

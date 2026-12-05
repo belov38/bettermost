@@ -656,13 +656,53 @@ var (
 	_ agents.ScopedTokenChannelChecker = (*harnessAppHost)(nil)
 )
 
+func resolveActiveProvisionerMode(cfg *model.Config) model.AgentProvisionerKind {
+	if cfg == nil {
+		return model.AgentProvisionerExternal
+	}
+	mode := model.AgentProvisionerKind(strings.TrimSpace(model.SafeDereference(cfg.HarnessSettings.ProvisionerMode)))
+	switch mode {
+	case model.AgentProvisionerDocker:
+		return model.AgentProvisionerDocker
+	case model.AgentProvisionerK8s:
+		return model.AgentProvisionerK8s
+	case model.AgentProvisionerExternal:
+		return model.AgentProvisionerExternal
+	default:
+		if cfg.HarnessSettings.K8s != nil && model.SafeDereference(cfg.HarnessSettings.K8s.Enable) {
+			return model.AgentProvisionerK8s
+		}
+		return model.AgentProvisionerExternal
+	}
+}
+
 func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 	var cfg *model.Config
 	if ch.cfgSvc != nil {
 		cfg = ch.cfgSvc.Config()
 	}
-	if cfg != nil && cfg.HarnessSettings.K8s != nil && model.SafeDereference(cfg.HarnessSettings.K8s.Enable) {
-		siteURL := model.SafeDereference(cfg.ServiceSettings.SiteURL)
+	siteURL := ""
+	if cfg != nil {
+		siteURL = model.SafeDereference(cfg.ServiceSettings.SiteURL)
+	}
+	switch resolveActiveProvisionerMode(cfg) {
+	case model.AgentProvisionerDocker:
+		dockerCfg := agents.DockerProvisionerConfigFromModel(cfg.HarnessSettings, siteURL, ch.srv.Log())
+		prov, err := agents.NewDockerProvisioner(dockerCfg)
+		if err != nil {
+			ch.srv.Log().Error("Failed to initialize Docker agent harness provisioner; failing closed",
+				mlog.String("socket_path", dockerCfg.SocketPath),
+				mlog.Err(err),
+			)
+			return agents.NewUnavailableDockerProvisioner(err)
+		}
+		ch.srv.Log().Info("Initialized Docker agent harness provisioner",
+			mlog.String("socket_path", dockerCfg.SocketPath),
+			mlog.String("network", dockerCfg.Network),
+			mlog.String("runner_image", dockerCfg.RunnerImage),
+		)
+		return prov
+	case model.AgentProvisionerK8s:
 		k8sCfg := agents.K8sProvisionerConfigFromModel(cfg.HarnessSettings, siteURL, ch.srv.Log())
 		prov, err := agents.NewK8sProvisioner(k8sCfg)
 		if err != nil {
@@ -677,8 +717,9 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 			mlog.String("runtime_class", k8sCfg.RuntimeClassName),
 		)
 		return prov
+	default:
+		return agents.NewBYOProvisioner()
 	}
-	return agents.NewBYOProvisioner()
 }
 
 func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
@@ -761,7 +802,8 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 			if cfg == nil || !model.SafeDereference(cfg.HarnessSettings.Enable) {
 				return false
 			}
-			if cfg.HarnessSettings.K8s == nil || !model.SafeDereference(cfg.HarnessSettings.K8s.Enable) {
+			mode := resolveActiveProvisionerMode(cfg)
+			if mode != model.AgentProvisionerK8s && mode != model.AgentProvisionerDocker {
 				return false
 			}
 			if ch.srv != nil && ch.srv.Platform() != nil && !ch.srv.Platform().IsLeader() {

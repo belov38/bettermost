@@ -23,9 +23,10 @@ func TestAgentHarnessEnums(t *testing.T) {
 
 	t.Run("AgentProvisionerKind", func(t *testing.T) {
 		assert.True(t, AgentProvisionerK8s.IsValid())
+		assert.True(t, AgentProvisionerDocker.IsValid())
 		assert.True(t, AgentProvisionerExternal.IsValid())
 		assert.False(t, AgentProvisionerKind("").IsValid())
-		assert.False(t, AgentProvisionerKind("docker").IsValid())
+		assert.False(t, AgentProvisionerKind("nomad").IsValid())
 	})
 
 	t.Run("AgentEnvironmentStatus", func(t *testing.T) {

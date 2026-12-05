@@ -1,0 +1,513 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
+)
+
+type fakeDockerContainer struct {
+	req     dockerContainerCreateRequest
+	running bool
+}
+
+type fakeDockerDaemon struct {
+	mu          sync.Mutex
+	volumes     map[string]dockerVolumeCreateRequest
+	containers  map[string]*fakeDockerContainer
+	calls       []string
+	failOnMatch string
+	failStatus  int
+}
+
+func newFakeDockerDaemon() *fakeDockerDaemon {
+	return &fakeDockerDaemon{
+		volumes:    make(map[string]dockerVolumeCreateRequest),
+		containers: make(map[string]*fakeDockerContainer),
+	}
+}
+
+func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	call := r.Method + " " + r.URL.Path
+	if r.URL.RawQuery != "" {
+		call += "?" + r.URL.RawQuery
+	}
+	d.calls = append(d.calls, call)
+
+	if d.failOnMatch != "" && strings.Contains(call, d.failOnMatch) {
+		status := d.failStatus
+		if status == 0 {
+			status = http.StatusInternalServerError
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "injected docker failure"})
+		return
+	}
+
+	// Strip /v1.43 prefix.
+	p := r.URL.Path
+	if idx := strings.Index(p, "/v"); idx == 0 {
+		if slash := strings.Index(p[1:], "/"); slash > 0 {
+			p = p[slash+1:]
+		}
+	}
+
+	switch {
+	case r.Method == http.MethodPost && p == "/volumes/create":
+		var req dockerVolumeCreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		d.volumes[req.Name] = req
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(req)
+
+	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/volumes/"):
+		name := strings.TrimPrefix(p, "/volumes/")
+		if _, ok := d.volumes[name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such volume"})
+			return
+		}
+		delete(d.volumes, name)
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodPost && p == "/containers/create":
+		name := r.URL.Query().Get("name")
+		if _, exists := d.containers[name]; exists {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "container name already in use"})
+			return
+		}
+		var req dockerContainerCreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		d.containers[name] = &fakeDockerContainer{req: req, running: false}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"Id": "cid-" + name})
+
+	case r.Method == http.MethodGet && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/json"):
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/json")
+		c, ok := d.containers[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such container"})
+			return
+		}
+		var resp dockerContainerInspect
+		resp.Id = "cid-" + name
+		resp.Name = "/" + name
+		resp.State.Running = c.running
+		if c.running {
+			resp.State.Status = "running"
+		} else {
+			resp.State.Status = "exited"
+		}
+		resp.Config.Image = c.req.Image
+		resp.Config.User = c.req.User
+		resp.Config.Env = append([]string(nil), c.req.Env...)
+		resp.Config.Labels = c.req.Labels
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(resp)
+
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/start"):
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/start")
+		c, ok := d.containers[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such container"})
+			return
+		}
+		if c.running {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		c.running = true
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/stop"):
+		name := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/stop")
+		c, ok := d.containers[name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such container"})
+			return
+		}
+		if !c.running {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		c.running = false
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodDelete && strings.HasPrefix(p, "/containers/"):
+		name := strings.TrimPrefix(p, "/containers/")
+		if _, ok := d.containers[name]; !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such container"})
+			return
+		}
+		delete(d.containers, name)
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "unhandled docker route: " + call})
+	}
+}
+
+func TestDockerProvisionerFullLifecycleAndHardening(t *testing.T) {
+	daemon := newFakeDockerDaemon()
+	srv := httptest.NewServer(daemon)
+	defer srv.Close()
+
+	prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+		BaseURL:         srv.URL,
+		HTTPClient:      srv.Client(),
+		RunnerImage:     "ghcr.io/bettermost/bettermost-runner:v4",
+		Network:         "bettermost-isolated",
+		CPULimit:        "1500m",
+		MemoryLimit:     "2Gi",
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentProvisionerDocker, prov.Kind())
+
+	userID := model.NewId()
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     userID,
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+	expectedName := "bettermost-agent-" + strings.ToLower(userID)
+	ctx := context.Background()
+
+	// 1. EnsureEnvironment creates deterministic volume + hardened container + starts it.
+	require.NoError(t, prov.EnsureEnvironment(ctx, env, "tok-initial-123"))
+
+	daemon.mu.Lock()
+	vol, hasVol := daemon.volumes[expectedName]
+	ctr, hasCtr := daemon.containers[expectedName]
+	daemon.mu.Unlock()
+
+	require.True(t, hasVol, "persistent docker volume must be created deterministically")
+	assert.Equal(t, env.Id, vol.Labels[dockerEnvironmentIDLabel])
+	assert.Equal(t, userID, vol.Labels[dockerOwnerUserIDLabel])
+
+	require.True(t, hasCtr, "docker container must be created deterministically")
+	assert.True(t, ctr.running, "container must be started on initial EnsureEnvironment")
+	assert.Equal(t, "ghcr.io/bettermost/bettermost-runner:v4", ctr.req.Image)
+	assert.Equal(t, "1000:1000", ctr.req.User)
+	assert.Equal(t, []string{"ALL"}, ctr.req.HostConfig.CapDrop)
+	assert.Equal(t, []string{"no-new-privileges:true"}, ctr.req.HostConfig.SecurityOpt)
+	assert.Equal(t, int64(2*(1<<30)), ctr.req.HostConfig.Memory)
+	assert.Equal(t, int64(1_500_000_000), ctr.req.HostConfig.NanoCPUs)
+	require.NotNil(t, ctr.req.HostConfig.PidsLimit)
+	assert.Equal(t, int64(512), *ctr.req.HostConfig.PidsLimit)
+	assert.Equal(t, "bettermost-isolated", ctr.req.HostConfig.NetworkMode)
+	assert.Equal(t, []string{expectedName + ":/workspace"}, ctr.req.HostConfig.Binds)
+	assert.Contains(t, ctr.req.Env, "BETTERMOST_WSS_URL=wss://chat.example.com/api/v4/harness/runner/ws")
+	assert.Contains(t, ctr.req.Env, "BETTERMOST_ENVIRONMENT_ID="+env.Id)
+	assert.Contains(t, ctr.req.Env, "BETTERMOST_RUNNER_TOKEN=tok-initial-123")
+	assert.NotEmpty(t, ctr.req.Labels[dockerSecretsHashLabel])
+
+	// 2. SyncSecrets injects user secrets, preserves BETTERMOST_RUNNER_TOKEN & volume, and keeps running state.
+	keys, err := prov.SyncSecrets(ctx, env, map[string]string{
+		"OPENAI_API_KEY":    "sk-openai-1",
+		"ANTHROPIC_API_KEY": "sk-ant-1",
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}, keys)
+
+	daemon.mu.Lock()
+	ctr = daemon.containers[expectedName]
+	_, volStillExists := daemon.volumes[expectedName]
+	daemon.mu.Unlock()
+	require.True(t, volStillExists, "SyncSecrets must preserve persistent volume")
+	assert.True(t, ctr.running, "running container must remain running after SyncSecrets")
+	assert.Contains(t, ctr.req.Env, "BETTERMOST_RUNNER_TOKEN=tok-initial-123")
+	assert.Contains(t, ctr.req.Env, "OPENAI_API_KEY=sk-openai-1")
+	assert.Contains(t, ctr.req.Env, "ANTHROPIC_API_KEY=sk-ant-1")
+
+	// Read-only key listing does not recreate the container.
+	daemon.mu.Lock()
+	callsBeforeList := len(daemon.calls)
+	daemon.mu.Unlock()
+	listed, err := prov.SyncSecrets(ctx, env, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ANTHROPIC_API_KEY", "OPENAI_API_KEY"}, listed)
+	daemon.mu.Lock()
+	assert.Equal(t, callsBeforeList+1, len(daemon.calls), "read-only SyncSecrets should only inspect container")
+	daemon.mu.Unlock()
+
+	// Reserved & invalid secret keys must be rejected before calling Docker.
+	_, err = prov.SyncSecrets(ctx, env, map[string]string{"BETTERMOST_RUNNER_TOKEN": "evil"}, nil)
+	assert.ErrorIs(t, err, ErrReservedSecretKey)
+	_, err = prov.SyncSecrets(ctx, env, map[string]string{"LD_PRELOAD": "/tmp/evil.so"}, nil)
+	assert.ErrorIs(t, err, ErrReservedSecretKey)
+	_, err = prov.SyncSecrets(ctx, env, map[string]string{"bad-key": "123"}, nil)
+	assert.ErrorIs(t, err, ErrInvalidSecretKey)
+
+	// 3. Suspend (1 -> 0) stops container without deleting container or volume; idempotent on 304.
+	require.NoError(t, prov.Suspend(ctx, env))
+	require.NoError(t, prov.Suspend(ctx, env)) // 304 Not Modified -> no error
+
+	daemon.mu.Lock()
+	ctr = daemon.containers[expectedName]
+	_, volStillExists = daemon.volumes[expectedName]
+	daemon.mu.Unlock()
+	assert.False(t, ctr.running, "Suspend must stop the container")
+	assert.True(t, volStillExists, "Suspend must preserve persistent volume")
+
+	// 4. SyncSecrets & RotateRunnerToken while suspended MUST NOT wake the container!
+	keys, err = prov.SyncSecrets(ctx, env, map[string]string{"GH_TOKEN": "ghp_xyz"}, []string{"OPENAI_API_KEY"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ANTHROPIC_API_KEY", "GH_TOKEN"}, keys)
+
+	daemon.mu.Lock()
+	ctr = daemon.containers[expectedName]
+	daemon.mu.Unlock()
+	assert.False(t, ctr.running, "SyncSecrets must not wake a suspended container")
+	assert.NotContains(t, ctr.req.Env, "OPENAI_API_KEY=sk-openai-1")
+	assert.Contains(t, ctr.req.Env, "GH_TOKEN=ghp_xyz")
+
+	updated, err := prov.RotateRunnerToken(ctx, env, "tok-rotated-456")
+	require.NoError(t, err)
+	assert.True(t, updated)
+
+	daemon.mu.Lock()
+	ctr = daemon.containers[expectedName]
+	daemon.mu.Unlock()
+	assert.False(t, ctr.running, "RotateRunnerToken must not wake a suspended container")
+	assert.Contains(t, ctr.req.Env, "BETTERMOST_RUNNER_TOKEN=tok-rotated-456")
+	assert.Contains(t, ctr.req.Env, "ANTHROPIC_API_KEY=sk-ant-1")
+	assert.Contains(t, ctr.req.Env, "GH_TOKEN=ghp_xyz")
+
+	// RotateRunnerTokenIfCurrent aborts when stale without mutating container.
+	updated, err = prov.RotateRunnerTokenIfCurrent(ctx, env, "tok-stale", func() (bool, error) { return false, nil })
+	var conflict *store.ErrConflict
+	assert.ErrorAs(t, err, &conflict)
+	assert.False(t, updated)
+
+	// 5. Wake / EnsureRunning (0 -> 1) restarts container; idempotent on 304.
+	require.NoError(t, prov.Wake(ctx, env))
+	require.NoError(t, prov.EnsureRunning(ctx, env)) // 304 Not Modified -> no error
+	daemon.mu.Lock()
+	assert.True(t, daemon.containers[expectedName].running)
+	daemon.mu.Unlock()
+
+	// 6. Destroy removes both container and persistent volume; idempotent on 404.
+	require.NoError(t, prov.Destroy(ctx, env))
+	require.NoError(t, prov.Destroy(ctx, env))
+
+	daemon.mu.Lock()
+	_, hasCtr = daemon.containers[expectedName]
+	_, hasVol = daemon.volumes[expectedName]
+	daemon.mu.Unlock()
+	assert.False(t, hasCtr, "Destroy must remove container")
+	assert.False(t, hasVol, "Destroy must remove persistent volume")
+}
+
+func TestDockerProvisionerUnixSocketTransport(t *testing.T) {
+	// Use /tmp short socket path so macOS sun_path 104-byte limit is never exceeded.
+	sockDir, err := os.MkdirTemp("", "bmdock")
+	require.NoError(t, err)
+	defer os.RemoveAll(sockDir)
+	sockPath := filepath.Join(sockDir, "d.sock")
+
+	ln, err := net.Listen("unix", sockPath)
+	require.NoError(t, err)
+	defer ln.Close()
+
+	daemon := newFakeDockerDaemon()
+	httpSrv := &http.Server{Handler: daemon}
+	go func() { _ = httpSrv.Serve(ln) }()
+	defer httpSrv.Close()
+
+	prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+		SocketPath:      sockPath,
+		RunnerServerURL: "https://chat.example.com",
+	})
+	require.NoError(t, err)
+
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+
+	require.NoError(t, prov.EnsureEnvironment(context.Background(), env, "unix-sock-token"))
+	require.NoError(t, prov.Suspend(context.Background(), env))
+	require.NoError(t, prov.Wake(context.Background(), env))
+	require.NoError(t, prov.Destroy(context.Background(), env))
+
+	daemon.mu.Lock()
+	assert.GreaterOrEqual(t, len(daemon.calls), 6, "expected full Docker API round-trips over Unix socket")
+	daemon.mu.Unlock()
+}
+
+func TestDockerProvisionerErrorsAndValidation(t *testing.T) {
+	t.Run("rejects non-loopback plaintext ws", func(t *testing.T) {
+		_, err := NewDockerProvisioner(DockerProvisionerConfig{
+			RunnerWSEndpointURL: "ws://remote.example.com/api/v4/harness/runner/ws",
+		})
+		assert.Error(t, err)
+	})
+
+	t.Run("rejects invalid resource limits", func(t *testing.T) {
+		_, err := NewDockerProvisioner(DockerProvisionerConfig{
+			RunnerServerURL: "https://chat.example.com",
+			MemoryLimit:     "invalid-mem",
+		})
+		assert.Error(t, err)
+
+		_, err = NewDockerProvisioner(DockerProvisionerConfig{
+			RunnerServerURL: "https://chat.example.com",
+			CPULimit:        "-500m",
+		})
+		assert.Error(t, err)
+	})
+
+	t.Run("resource limit parsers", func(t *testing.T) {
+		mem, err := parseDockerMemoryBytes("4Gi")
+		require.NoError(t, err)
+		assert.Equal(t, int64(4*(1<<30)), mem)
+
+		mem, err = parseDockerMemoryBytes("512Mi")
+		require.NoError(t, err)
+		assert.Equal(t, int64(512*(1<<20)), mem)
+
+		cpu, err := parseDockerNanoCPUs("2000m")
+		require.NoError(t, err)
+		assert.Equal(t, int64(2_000_000_000), cpu)
+
+		cpu, err = parseDockerNanoCPUs("1.5")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1_500_000_000), cpu)
+	})
+
+	t.Run("surfaces docker API 500 errors cleanly", func(t *testing.T) {
+		daemon := newFakeDockerDaemon()
+		daemon.failOnMatch = "/containers/create"
+		daemon.failStatus = http.StatusInternalServerError
+		srv := httptest.NewServer(daemon)
+		defer srv.Close()
+
+		prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+			BaseURL:         srv.URL,
+			HTTPClient:      srv.Client(),
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.NoError(t, err)
+
+		env := &model.AgentEnvironment{
+			Id:              model.NewId(),
+			OwnerUserId:     model.NewId(),
+			ProvisionerKind: model.AgentProvisionerDocker,
+			WorkspaceRoot:   "/workspace",
+		}
+		err = prov.EnsureEnvironment(context.Background(), env, "tok")
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "injected docker failure")
+	})
+
+	t.Run("UnavailableDockerProvisioner fails closed", func(t *testing.T) {
+		unavail := NewUnavailableDockerProvisioner(errors.New("socket missing"))
+		assert.Equal(t, model.AgentProvisionerDocker, unavail.Kind())
+		env := &model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}
+		assert.ErrorIs(t, unavail.EnsureEnvironment(context.Background(), env, "tok"), ErrDockerProvisionerUnavailable)
+		assert.ErrorIs(t, unavail.Wake(context.Background(), env), ErrDockerProvisionerUnavailable)
+		assert.ErrorIs(t, unavail.Suspend(context.Background(), env), ErrDockerProvisionerUnavailable)
+		_, err := unavail.SyncSecrets(context.Background(), env, nil, nil)
+		assert.ErrorIs(t, err, ErrDockerProvisionerUnavailable)
+		assert.ErrorIs(t, unavail.Destroy(context.Background(), env), ErrDockerProvisionerUnavailable)
+		_, err = unavail.RotateRunnerToken(context.Background(), env, "tok")
+		assert.ErrorIs(t, err, ErrDockerProvisionerUnavailable)
+	})
+
+	t.Run("Orchestrator token rotation + IdleReaper work with DockerProvisioner", func(t *testing.T) {
+		daemon := newFakeDockerDaemon()
+		srv := httptest.NewServer(daemon)
+		defer srv.Close()
+
+		prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+			BaseURL:         srv.URL,
+			HTTPClient:      srv.Client(),
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.NoError(t, err)
+
+		st := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store:       st,
+			Host:        host,
+			Provisioner: prov,
+			NodeID:      "node-docker",
+		})
+		defer orch.Shutdown()
+
+		rctx := request.EmptyContext(host.Logger())
+		userID := model.NewId()
+		env, initialTok, err := orch.EnsureUserEnvironment(rctx, userID)
+		require.NoError(t, err)
+		require.NotEmpty(t, initialTok)
+		assert.Equal(t, model.AgentProvisionerDocker, env.ProvisionerKind)
+
+		// Rotate token via Orchestrator -> must update Docker container too!
+		_, rotatedTok, err := orch.RotateEnvironmentToken(rctx, userID)
+		require.NoError(t, err)
+		require.NotEmpty(t, rotatedTok)
+		require.NotEqual(t, initialTok, rotatedTok)
+
+		expectedName := fmt.Sprintf("bettermost-agent-%s", strings.ToLower(userID))
+		daemon.mu.Lock()
+		assert.Contains(t, daemon.containers[expectedName].req.Env, "BETTERMOST_RUNNER_TOKEN="+rotatedTok)
+		daemon.mu.Unlock()
+
+		// IdleReaper must auto-suspend idle Docker environments!
+		now := model.GetMillis()
+		require.NoError(t, st.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-docker", now))
+		require.NoError(t, st.TouchEnvironmentActivity(rctx, env.Id, now-60*60_000))
+
+		reaper := NewIdleReaper(IdleReaperConfig{
+			Store: st,
+			SuspendEnvFn: func(rctx request.CTX, e *model.AgentEnvironment) error {
+				return orch.SuspendEnvironmentByID(rctx, e.Id, e.LastActivityAt, false)
+			},
+			Now: func() int64 { return now },
+		})
+		require.NoError(t, reaper.RunOnce(context.Background()))
+
+		daemon.mu.Lock()
+		assert.False(t, daemon.containers[expectedName].running, "IdleReaper must stop idle Docker container")
+		daemon.mu.Unlock()
+	})
+}
