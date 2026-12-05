@@ -14,20 +14,26 @@ export interface AgentPostProps {
     currentUserId?: string;
     location: AvailableScreens;
     isDM: boolean;
+    isHarnessEnabled?: boolean;
 }
 
 // Posts carrying a conversation_id render with the new conversation-entity
-// pipeline (plugin >= 2.0); everything else falls back to the legacy renderer.
+// pipeline (plugin >= 2.0); when EnableAgentHarness is enabled, posts carrying
+// harness metadata also route through AgentPostNew. Everything else falls back
+// to the legacy renderer.
 const AgentPost = (props: AgentPostProps) => {
     const postProps = props.post.props as Record<string, unknown> | undefined;
     const rawConversationId = postProps?.conversation_id;
     const conversationId = typeof rawConversationId === 'string' && rawConversationId !== '' ? rawConversationId : undefined;
+    const harnessThreadId = typeof postProps?.harness_thread_id === 'string' && postProps.harness_thread_id !== '' ? postProps.harness_thread_id : undefined;
+    const harnessRunId = typeof postProps?.harness_run_id === 'string' && postProps.harness_run_id !== '' ? postProps.harness_run_id : undefined;
 
-    if (conversationId) {
+    if (conversationId || (props.isHarnessEnabled && (harnessThreadId || harnessRunId))) {
         return (
             <AgentPostNew
                 {...props}
-                conversationId={conversationId}
+                conversationId={conversationId ?? harnessThreadId ?? ''}
+                isHarnessEnabled={props.isHarnessEnabled}
             />
         );
     }

@@ -4,6 +4,8 @@
 import React from 'react';
 import {View} from 'react-native';
 
+import AgentPost from '@agents/components/agent_post';
+import {AGENT_POST_TYPES} from '@agents/constants';
 import Files from '@components/files';
 import {Screens} from '@constants';
 import Preferences from '@constants/preferences';
@@ -14,6 +16,14 @@ import Acknowledgements from './acknowledgements';
 import Body from './body';
 import Message from './message';
 import UnverifiedFilesPlaceholder from './unverified_files_placeholder';
+
+jest.mock('@agents/components/agent_post', () => ({
+    __esModule: true,
+    default: jest.fn(),
+}));
+jest.mocked(AgentPost).mockImplementation(() =>
+    React.createElement(View, {testID: 'agent-post'}, null),
+);
 
 jest.mock('./message', () => ({
     __esModule: true,
@@ -162,5 +172,42 @@ describe('Body attachment render state', () => {
 
         expect(renderBody(metadata).queryByTestId('acknowledgements')).not.toBeNull();
         expect(renderBody(metadata, {isChannelWriteDenied: true}).queryByTestId('acknowledgements')).toBeNull();
+    });
+
+    it('should render AgentPost inside Body while preserving attached files', () => {
+        const post = TestHelper.fakePostModel({
+            id: 'agent-post-id',
+            type: AGENT_POST_TYPES.LLMBOT,
+            message: 'AI answer',
+            metadata: {redacted_file_count: 0} as PostMetadata,
+        });
+
+        const {getByTestId, queryByTestId} = renderWithIntlAndTheme(
+            <Body
+                appsEnabled={false}
+                mmBlocksEnabled={false}
+                currentUserId='user-1'
+                filesInfo={aFile}
+                hasReactions={false}
+                highlight={false}
+                highlightReplyBar={false}
+                isEphemeral={false}
+                isJumboEmoji={false}
+                isPendingOrFailed={false}
+                isPostAcknowledgementEnabled={true}
+                isPostAddChannelMember={false}
+                isChannelWriteDenied={false}
+                isRedactionVerified={true}
+                redactionRequiredEpoch={3}
+                location={Screens.CHANNEL}
+                post={post}
+                theme={theme}
+                isChannelAutotranslated={false}
+            />,
+        );
+
+        expect(getByTestId('agent-post')).toBeTruthy();
+        expect(getByTestId('files')).toBeTruthy();
+        expect(queryByTestId('message')).toBeNull();
     });
 });

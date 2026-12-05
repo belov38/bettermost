@@ -2,12 +2,14 @@
 // See LICENSE.txt for license information.
 
 export const AGENT_CHAT = 'agent_chat';
+export const AGENT_ENVIRONMENT = 'agent_environment';
 export const AGENT_THREADS_LIST = 'agent_threads_list';
 export const AGENTS_SELECTOR = 'agents_selector';
 export const AGENTS_REWRITE_OPTIONS = 'agents_rewrite_options';
 
 export default {
     AGENT_CHAT,
+    AGENT_ENVIRONMENT,
     AGENT_THREADS_LIST,
     AGENTS_SELECTOR,
     AGENTS_REWRITE_OPTIONS,

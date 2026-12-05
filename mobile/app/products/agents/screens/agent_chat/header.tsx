@@ -24,9 +24,10 @@ type Props = {
     showSubtitleCompanion: boolean;
     onPress: () => void;
     onHistoryPress: () => void;
+    onEnvironmentPress?: () => void;
 }
 
-const AgentChatHeader = ({title, subtitle, showSubtitleCompanion, onHistoryPress, onPress}: Props) => {
+const AgentChatHeader = ({title, subtitle, showSubtitleCompanion, onHistoryPress, onEnvironmentPress, onPress}: Props) => {
     const theme = useTheme();
     const isTablet = useIsTablet();
     const defaultHeight = useDefaultHeaderHeight();
@@ -57,12 +58,24 @@ const AgentChatHeader = ({title, subtitle, showSubtitleCompanion, onHistoryPress
         );
     }, [showSubtitleCompanion, theme.sidebarText]);
 
-    const rightButtons = useMemo<NavigationButtonProps[]>(() => [{
-        id: 'history',
-        iconName: 'clock-outline',
-        onPress: onHistoryPress,
-        testID: 'agent_chat.history_button',
-    }], [onHistoryPress]);
+    const rightButtons = useMemo<NavigationButtonProps[]>(() => {
+        const buttons: NavigationButtonProps[] = [];
+        if (onEnvironmentPress) {
+            buttons.push({
+                id: 'environment',
+                iconName: 'server-outline',
+                onPress: onEnvironmentPress,
+                testID: 'agent_chat.environment_button',
+            });
+        }
+        buttons.push({
+            id: 'history',
+            iconName: 'clock-outline',
+            onPress: onHistoryPress,
+            testID: 'agent_chat.history_button',
+        });
+        return buttons;
+    }, [onEnvironmentPress, onHistoryPress]);
 
     const onBackPress = useCallback(() => {
         navigateBack();

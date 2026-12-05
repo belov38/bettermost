@@ -8,6 +8,7 @@ import {removePushDisabledInServerAcknowledged, removePushSigningKey} from '@act
 import {pruneAuditQueueOnSessionEnd} from '@actions/local/ephemeral_mode/audit_queue';
 import {clearRedactionInvalidations} from '@actions/websocket/access_control';
 import {clearConversationCacheForServer} from '@agents/actions/remote/conversation';
+import harnessStore from '@agents/store/harness_store';
 import loopInStore from '@agents/store/loop_in_store';
 import streamingStore from '@agents/store/streaming_store';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
@@ -177,6 +178,7 @@ export const terminateSession = async (serverUrl: string, removeServer: boolean)
     clearConversationCacheForServer(serverUrl);
     streamingStore.removeServer(serverUrl);
     loopInStore.removeServer(serverUrl);
+    harnessStore.removeServer(serverUrl);
 
     // Remove push disabled acknowledgment (non-critical)
     if (removeServer) {

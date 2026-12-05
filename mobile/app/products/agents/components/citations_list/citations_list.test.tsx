@@ -159,11 +159,12 @@ describe('CitationsList', () => {
         it('should not call tryOpenURL for empty URL', () => {
             const props = getBaseProps();
             props.annotations = [
-                createMockAnnotation({url: ''}),
+                createMockAnnotation({url: '', title: 'Internal Note'}),
             ];
-            const {getByTestId} = renderWithIntlAndTheme(<CitationsList {...props}/>);
+            const {getByTestId, getByText} = renderWithIntlAndTheme(<CitationsList {...props}/>);
 
             fireEvent.press(getByTestId('citations.list.toggle'));
+            expect(getByText('Internal Note')).toBeTruthy();
             fireEvent.press(getByTestId('citations.list.item.1'));
 
             expect(tryOpenURL).not.toHaveBeenCalled();

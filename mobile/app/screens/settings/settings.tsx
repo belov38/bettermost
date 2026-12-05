@@ -6,6 +6,7 @@ import {useIntl} from 'react-intl';
 import {Platform} from 'react-native';
 
 import {handleGotoLocation} from '@actions/remote/command';
+import {goToAgentEnvironment} from '@agents/screens/navigation';
 import MenuDivider from '@components/menu_divider';
 import SettingContainer from '@components/settings/container';
 import SettingItem from '@components/settings/item';
@@ -21,9 +22,10 @@ type SettingsProps = {
     helpLink: string;
     showHelp: boolean;
     siteName: string;
+    isHarnessEnabled?: boolean;
 }
 
-const Settings = ({helpLink, showHelp, siteName}: SettingsProps) => {
+const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: SettingsProps) => {
     const intl = useIntl();
     const serverUrl = useServerUrl();
     const serverDisplayName = useServerDisplayName();
@@ -50,6 +52,10 @@ const Settings = ({helpLink, showHelp, siteName}: SettingsProps) => {
         navigateToSettingsScreen(Screens.SETTINGS_ADVANCED);
     }, []));
 
+    const openAgentEnvironment = usePreventDoubleTap(useCallback(() => {
+        goToAgentEnvironment();
+    }, []));
+
     const openHelp = usePreventDoubleTap(useCallback(() => {
         if (helpLink) {
             handleGotoLocation(serverUrl, intl, helpLink);
@@ -73,6 +79,13 @@ const Settings = ({helpLink, showHelp, siteName}: SettingsProps) => {
                 optionName='advanced_settings'
                 testID='settings.advanced_settings.option'
             />
+            {isHarnessEnabled && (
+                <SettingItem
+                    onPress={openAgentEnvironment}
+                    optionName='agent_environment'
+                    testID='settings.agent_environment.option'
+                />
+            )}
             <SettingItem
                 icon='information-outline'
                 label={intl.formatMessage({id: 'settings.about', defaultMessage: 'About {appTitle}'}, {appTitle: serverName})}

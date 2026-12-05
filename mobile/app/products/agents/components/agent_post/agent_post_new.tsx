@@ -2,12 +2,19 @@
 // See LICENSE.txt for license information.
 
 import React, {useCallback, useEffect, useMemo, useRef} from 'react';
-import {View} from 'react-native';
+import {useIntl} from 'react-intl';
+import {Text, View} from 'react-native';
 
 import {refetchConversation} from '@agents/actions/remote/conversation';
 import {regenerateResponse, stopGeneration} from '@agents/actions/remote/generation_controls';
+import {
+    cancelHarnessTurn,
+    fetchHarnessRunDetail,
+    respondHarnessRuntimeRequest,
+} from '@agents/actions/remote/harness';
 import {isConversationRequester} from '@agents/requester';
 import {useConversation} from '@agents/store/conversation_store';
+import {useHarnessRunDetail, useHarnessRuntimeRequests} from '@agents/store/harness_store';
 import streamingStore, {useStreamingState} from '@agents/store/streaming_store';
 import {
     anyToolHasArguments,
@@ -15,12 +22,22 @@ import {
     buildRoundsFromTurns,
     deriveApprovalStageForPost,
 } from '@agents/turn_content';
-import {ToolApprovalStage, type Annotation, type Round} from '@agents/types';
+import {
+    ToolApprovalStage,
+    type AgentRunStatus,
+    type AgentRuntimeRequestDecisionStatus,
+    type AgentTurnItem,
+    type Annotation,
+    type Round,
+} from '@agents/types';
+import {stripOpenAICitations} from '@agents/utils';
+import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
 import Markdown from '@components/markdown';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
+import {safeParseJSON} from '@utils/helpers';
 import {showSnackBar} from '@utils/snack_bar';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
@@ -30,6 +47,8 @@ import ControlsBar from '../controls_bar';
 import ReasoningDisplay from '../reasoning_display';
 import ToolApprovalSet from '../tool_approval_set';
 
+import HarnessRuntimeRequestCard from './harness_runtime_request_card';
+import HarnessTurnItems from './harness_turn_items';
 import StreamingIndicator from './streaming_indicator';
 
 import type PostModel from '@typings/database/models/servers/post';
@@ -38,6 +57,18 @@ import type {AvailableScreens} from '@typings/screens/navigation';
 // Sentinel id for the in-progress streaming round; persisted rounds use turn ids.
 const LIVE_ROUND_ID = 'live';
 const POST_MESSAGE_ROUND_ID = 'post-message';
+
+const ACTIVE_HARNESS_RUN_STATUSES = new Set<string>([
+    'queued',
+    'provisioning_environment',
+    'running',
+    'waiting_approval',
+    'waiting_input',
+]);
+
+function asString(value: unknown): string {
+    return typeof value === 'string' ? value : '';
+}
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
@@ -67,6 +98,47 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
             marginRight: 8,
             ...typography('Body', 100),
         },
+        harnessHeader: {
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 6,
+            marginBottom: 6,
+        },
+        harnessAiBadge: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 4,
+            paddingHorizontal: 6,
+            paddingVertical: 2,
+            borderRadius: 4,
+            backgroundColor: changeOpacity(theme.buttonBg, 0.12),
+        },
+        harnessAiBadgeText: {
+            color: theme.buttonBg,
+            ...typography('Body', 25, 'SemiBold'),
+        },
+        harnessTag: {
+            paddingHorizontal: 6,
+            paddingVertical: 2,
+            borderRadius: 4,
+            backgroundColor: changeOpacity(theme.centerChannelColor, 0.08),
+        },
+        harnessTagText: {
+            color: changeOpacity(theme.centerChannelColor, 0.72),
+            ...typography('Body', 25, 'SemiBold'),
+        },
+        harnessStatusPill: {
+            paddingHorizontal: 6,
+            paddingVertical: 2,
+            borderRadius: 8,
+            backgroundColor: changeOpacity(theme.awayIndicator, 0.16),
+        },
+        harnessStatusText: {
+            color: theme.centerChannelColor,
+            textTransform: 'capitalize',
+            ...typography('Body', 25, 'SemiBold'),
+        },
     };
 });
 
@@ -82,6 +154,7 @@ interface RoundViewProps {
     showCursor: boolean;
     isReasoningLoading: boolean;
     isFirst: boolean;
+    stripInlineCitations: boolean;
 }
 
 // Renders one assistant round as a vertical sequence reasoning -> text -> tools,
@@ -98,6 +171,7 @@ const RoundView = ({
     showCursor,
     isReasoningLoading,
     isFirst,
+    stripInlineCitations,
 }: RoundViewProps) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
@@ -106,6 +180,7 @@ const RoundView = ({
     // arguments/results were redacted for this viewer.
     const showArguments = isDM || anyToolHasArguments(round.toolCalls);
     const showResults = isDM || anyToolHasResult(round.toolCalls);
+    const displayText = stripInlineCitations ? stripOpenAICitations(round.text) : round.text;
 
     return (
         <View style={isFirst ? undefined : styles.roundSpacing}>
@@ -115,11 +190,11 @@ const RoundView = ({
                     isReasoningLoading={isReasoningLoading}
                 />
             )}
-            {round.text !== '' && (
+            {displayText !== '' && (
                 <View style={styles.messageContainer}>
                     <Markdown
                         baseTextStyle={styles.messageText}
-                        value={round.text}
+                        value={displayText}
                         theme={theme}
                         location={location}
                     />
@@ -150,20 +225,55 @@ export interface AgentPostNewProps {
     currentUserId?: string;
     location: AvailableScreens;
     isDM: boolean;
+    isHarnessEnabled?: boolean;
 }
 
-const AgentPostNew = ({post, conversationId, currentUserId, location, isDM}: AgentPostNewProps) => {
+const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHarnessEnabled = false}: AgentPostNewProps) => {
+    const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const serverUrl = useServerUrl();
 
-    const {conversation, loading: conversationLoading, error: conversationError} = useConversation(serverUrl, conversationId);
+    const postProps = (post.props ?? {}) as Record<string, unknown>;
+    const harnessRunId = isHarnessEnabled ? asString(postProps.harness_run_id) : '';
+    const harnessThreadId = isHarnessEnabled ? (asString(postProps.harness_thread_id) || conversationId) : '';
+    const harnessDriver = isHarnessEnabled ? asString(postProps.harness_driver) : '';
+    const harnessModel = isHarnessEnabled ? asString(postProps.harness_model) : '';
+    const harnessPersistedStatus = isHarnessEnabled ? (asString(postProps.harness_status) as AgentRunStatus | '') : '';
+    const isHarnessPost = Boolean(
+        isHarnessEnabled && (harnessRunId || asString(postProps.harness_thread_id) || harnessDriver || harnessModel || harnessPersistedStatus),
+    );
+
+    const {conversation, loading: conversationLoading, error: conversationError} = useConversation(serverUrl, conversationId || undefined);
 
     const streamingState = useStreamingState(serverUrl, post.id);
     const isGenerating = streamingState?.generating ?? false;
     const isPrecontent = streamingState?.precontent ?? false;
     const isReasoningLoading = streamingState?.isReasoningLoading ?? false;
     const isGenerationInProgress = isGenerating || isReasoningLoading;
+
+    const harnessRunDetail = useHarnessRunDetail(serverUrl, harnessRunId || undefined);
+    const harnessRuntimeRequests = useHarnessRuntimeRequests(serverUrl, harnessRunId || undefined);
+
+    const fetchedRunIdRef = useRef<string | null>(null);
+    useEffect(() => {
+        if (!isHarnessEnabled || !harnessRunId) {
+            return;
+        }
+        if (harnessRunDetail || fetchedRunIdRef.current === harnessRunId) {
+            return;
+        }
+        fetchedRunIdRef.current = harnessRunId;
+        fetchHarnessRunDetail(serverUrl, harnessRunId);
+    }, [isHarnessEnabled, harnessRunId, harnessRunDetail, serverUrl]);
+
+    const wasGeneratingRef = useRef(isGenerationInProgress);
+    useEffect(() => {
+        if (wasGeneratingRef.current && !isGenerationInProgress && isHarnessEnabled && harnessRunId) {
+            fetchHarnessRunDetail(serverUrl, harnessRunId);
+        }
+        wasGeneratingRef.current = isGenerationInProgress;
+    }, [isGenerationInProgress, isHarnessEnabled, harnessRunId, serverUrl]);
 
     // Persisted rounds derived from the conversation turns (the server truth).
     const persistedRounds = useMemo(
@@ -275,29 +385,118 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM}: Age
                 if (annotation.url && seen.has(annotation.url)) {
                     continue;
                 }
-                seen.add(annotation.url);
+                if (annotation.url) {
+                    seen.add(annotation.url);
+                }
                 all.push(annotation);
             }
         }
+        if (all.length === 0 && isHarnessPost && typeof postProps.annotations === 'string') {
+            const parsed = safeParseJSON(postProps.annotations);
+            if (Array.isArray(parsed)) {
+                for (let i = 0; i < parsed.length; i++) {
+                    const ann = parsed[i] as Partial<Annotation>;
+                    if (!ann) {
+                        continue;
+                    }
+                    const url = ann.url ?? '';
+                    if (url && seen.has(url)) {
+                        continue;
+                    }
+                    if (url) {
+                        seen.add(url);
+                    }
+                    all.push({
+                        type: ann.type ?? 'url_citation',
+                        start_index: ann.start_index ?? 0,
+                        end_index: ann.end_index ?? 0,
+                        url,
+                        title: ann.title ?? '',
+                        cited_text: ann.cited_text,
+                        index: ann.index ?? i + 1,
+                    });
+                }
+            }
+        }
         return all;
-    }, [renderedRounds]);
+    }, [renderedRounds, isHarnessPost, postProps.annotations]);
 
-    const noRegenProp = (post.props as Record<string, unknown>)?.no_regen;
+    const harnessStepItems = useMemo<AgentTurnItem[]>(() => {
+        if (!isHarnessEnabled || !harnessRunDetail?.items) {
+            return [];
+        }
+        return harnessRunDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
+    }, [isHarnessEnabled, harnessRunDetail?.items]);
+
+    const fallbackHarnessReasoning = useMemo(() => {
+        if (!isHarnessPost) {
+            return '';
+        }
+        const alreadyShown = renderedRounds.some((r) => r.reasoning.summary !== '');
+        if (alreadyShown) {
+            return '';
+        }
+        return asString(postProps.llm_reasoning) || asString(postProps.reasoning_summary);
+    }, [isHarnessPost, renderedRounds, postProps.llm_reasoning, postProps.reasoning_summary]);
+
+    const hasPendingHarnessRequest = harnessRuntimeRequests.some((r) => r.status === 'pending');
+
+    const harnessEffectiveStatus = useMemo<string>(() => {
+        if (!isHarnessPost) {
+            return '';
+        }
+        if (streamingState?.stopped) {
+            return 'interrupted';
+        }
+        if (isGenerationInProgress) {
+            return hasPendingHarnessRequest ? 'waiting_approval' : 'running';
+        }
+        if (harnessRunDetail?.run?.status) {
+            return harnessRunDetail.run.status;
+        }
+        return harnessPersistedStatus || 'completed';
+    }, [
+        isHarnessPost,
+        streamingState?.stopped,
+        isGenerationInProgress,
+        hasPendingHarnessRequest,
+        harnessRunDetail?.run?.status,
+        harnessPersistedStatus,
+    ]);
+
+    const isHarnessRunActive = isHarnessPost && ACTIVE_HARNESS_RUN_STATUSES.has(harnessEffectiveStatus);
+
+    const noRegenProp = postProps.no_regen;
     const noRegen = noRegenProp === true || noRegenProp === 'true';
     const hasContent = renderedRounds.length > 0;
-    const showStopButton = isGenerationInProgress && isRequester;
-    const showRegenerateButton = !isGenerationInProgress && isRequester && hasContent && isDM && !noRegen;
+    const showStopButton = (isGenerationInProgress || isHarnessRunActive) && isRequester;
+    const showRegenerateButton = !isGenerationInProgress && !isHarnessRunActive && isRequester && hasContent && isDM && !noRegen;
     const showCursorOnLive = isGenerating && !isPrecontent;
 
     const handleStop = useCallback(async () => {
         // Mark stopped first so late `next` events are ignored before the
         // server's cancel/end lands.
         streamingStore.markStopped(serverUrl, post.id);
-        const {error} = await stopGeneration(serverUrl, post.id);
+        const {error} = isHarnessPost ?await cancelHarnessTurn(serverUrl, post.id, harnessThreadId || undefined) :await stopGeneration(serverUrl, post.id);
         if (error) {
             showSnackBar({barType: SNACK_BAR_TYPE.AGENT_STOP_ERROR});
         }
-    }, [serverUrl, post.id]);
+    }, [serverUrl, post.id, isHarnessPost, harnessThreadId]);
+
+    const handleRespondHarnessRequest = useCallback(async (
+        requestId: string,
+        status: AgentRuntimeRequestDecisionStatus,
+        response?: Record<string, unknown>,
+    ): Promise<string | null> => {
+        const res = await respondHarnessRuntimeRequest(serverUrl, requestId, status, response);
+        if (res.error) {
+            return res.error || intl.formatMessage({
+                id: 'agents.harness.request.error',
+                defaultMessage: 'Failed to send response.',
+            });
+        }
+        return null;
+    }, [serverUrl, intl]);
 
     const handleRegenerate = useCallback(async () => {
         // Clear the streaming store so the new stream starts from a clean slate
@@ -309,8 +508,49 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM}: Age
         }
     }, [serverUrl, post.id]);
 
+    const stripInlineCitations = annotations.length > 0;
+
     return (
         <View style={styles.container}>
+            {isHarnessPost && (
+                <View
+                    style={styles.harnessHeader}
+                    testID={`agents.harness.post_header.${post.id}`}
+                >
+                    <View style={styles.harnessAiBadge}>
+                        <CompassIcon
+                            name='creation-outline'
+                            size={12}
+                            color={theme.buttonBg}
+                        />
+                        <FormattedText
+                            id='agents.harness.post.badge'
+                            defaultMessage='AI'
+                            style={styles.harnessAiBadgeText}
+                        />
+                    </View>
+                    {Boolean(harnessDriver) && (
+                        <View style={styles.harnessTag}>
+                            <Text style={styles.harnessTagText}>{harnessDriver}</Text>
+                        </View>
+                    )}
+                    {Boolean(harnessModel) && (
+                        <View style={styles.harnessTag}>
+                            <Text style={styles.harnessTagText}>{harnessModel}</Text>
+                        </View>
+                    )}
+                    {Boolean(harnessEffectiveStatus) && harnessEffectiveStatus !== 'completed' && (
+                        <View
+                            style={styles.harnessStatusPill}
+                            testID={`agents.harness.post_status.${post.id}`}
+                        >
+                            <Text style={styles.harnessStatusText}>
+                                {harnessEffectiveStatus.replace(/_/g, ' ')}
+                            </Text>
+                        </View>
+                    )}
+                </View>
+            )}
             {conversationError && !isGenerating && !conversationLoading ? (
                 <FormattedText
                     id='agents.conversation.load_error'
@@ -318,6 +558,26 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM}: Age
                     style={styles.precontentText}
                 />
             ) : null}
+            {Boolean(fallbackHarnessReasoning) && (
+                <ReasoningDisplay
+                    reasoningSummary={fallbackHarnessReasoning}
+                    isReasoningLoading={false}
+                />
+            )}
+            {isHarnessPost && harnessStepItems.length > 0 && (
+                <HarnessTurnItems
+                    postId={post.id}
+                    items={harnessStepItems}
+                />
+            )}
+            {isHarnessPost && harnessRuntimeRequests.map((req) => (
+                <HarnessRuntimeRequestCard
+                    key={req.id}
+                    request={req}
+                    disabled={!isRequester}
+                    onRespond={handleRespondHarnessRequest}
+                />
+            ))}
             {renderedRounds.map((round, idx) => {
                 const isLive = round.id === LIVE_ROUND_ID;
                 const stage = (idx === lastPersistedIdx && idx === lastRenderedIdx) ? anchorStage : ToolApprovalStage.Done;
@@ -335,6 +595,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM}: Age
                         showCursor={isLive && showCursorOnLive}
                         isReasoningLoading={isLive && isReasoningLoading}
                         isFirst={idx === 0}
+                        stripInlineCitations={stripInlineCitations}
                     />
                 );
             })}

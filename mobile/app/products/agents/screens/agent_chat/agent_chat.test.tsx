@@ -88,6 +88,7 @@ jest.mock('@screens/navigation', () => ({
 }));
 
 jest.mock('@agents/screens/navigation', () => ({
+    goToAgentEnvironment: jest.fn(),
     goToAgentThreadsList: jest.fn(),
 }));
 
@@ -267,6 +268,35 @@ describe('AgentChat', () => {
 
         expect(saveSelectedAgent).toHaveBeenCalledWith(SERVER_URL, mockBot2.id);
 
+        await act(async () => {});
+    });
+
+    it('should gate the Agent Environment header button on isHarnessEnabled', async () => {
+        const disabledRender = renderWithEverything(
+            <AgentChat
+                bots={[mockBot]}
+                selectedAgentId=''
+                isHarnessEnabled={false}
+            />,
+            {database},
+        );
+        await waitFor(() => {
+            expect(disabledRender.getByTestId('agent_chat.post_draft')).toBeTruthy();
+        });
+        expect(disabledRender.queryByTestId('agent_chat.environment_button')).toBeNull();
+        await act(async () => {});
+
+        const enabledRender = renderWithEverything(
+            <AgentChat
+                bots={[mockBot]}
+                selectedAgentId=''
+                isHarnessEnabled={true}
+            />,
+            {database},
+        );
+        await waitFor(() => {
+            expect(enabledRender.getByTestId('agent_chat.environment_button')).toBeTruthy();
+        });
         await act(async () => {});
     });
 });

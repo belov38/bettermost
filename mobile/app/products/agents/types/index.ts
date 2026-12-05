@@ -70,6 +70,10 @@ export interface ToolCall {
     // share/keep-private decision (decided_at set server-side). Derived from
     // the conversation API; absent on live websocket payloads.
     decided?: boolean;
+
+    // Optional MCP display metadata from Agents 2.x catch-up (#10208).
+    title?: string;
+    mcp_bare_name?: string;
 }
 
 /**
@@ -227,3 +231,38 @@ export {
 export type {Agent} from './api';
 
 export type RewriteAction = 'shorten' | 'elaborate' | 'improve_writing' | 'fix_spelling' | 'simplify' | 'summarize' | 'custom';
+
+export type {
+    AgentCreateThreadRequest,
+    AgentDriverKind,
+    AgentEnvironment,
+    AgentEnvironmentPatch,
+    AgentEnvironmentStatus,
+    AgentEnvironmentStatusUpdatedEventData,
+    AgentInteractionMode,
+    AgentProviderAuthStatus,
+    AgentProviderInstance,
+    AgentProviderModel,
+    AgentProviderStatus,
+    AgentProvisionerKind,
+    AgentRun,
+    AgentRunDetail,
+    AgentRunStatus,
+    AgentRuntimeMode,
+    AgentRuntimeRequest,
+    AgentRuntimeRequestDecisionStatus,
+    AgentRuntimeRequestEventData,
+    AgentRuntimeRequestKind,
+    AgentRuntimeRequestStatus,
+    AgentSecretsSyncResponse,
+    AgentStartTurnRequest,
+    AgentThread,
+    AgentThreadDetail,
+    AgentThreadPatch,
+    AgentThreadUpdatedEventData,
+    AgentTokenUsage,
+    AgentTurnItem,
+    AgentTurnItemKind,
+    AgentTurnItemStatus,
+    ProviderCapabilities,
+} from './harness';

@@ -5,6 +5,8 @@ import React, {useCallback, useMemo, useState} from 'react';
 import {useIntl} from 'react-intl';
 import {type LayoutChangeEvent, type StyleProp, View, type ViewStyle} from 'react-native';
 
+import AgentPost from '@agents/components/agent_post';
+import {isAgentPost} from '@agents/utils';
 import Files from '@components/files';
 import FormattedText from '@components/formatted_text';
 import JumboEmoji from '@components/jumbo_emoji';
@@ -31,6 +33,7 @@ import type {AvailableScreens} from '@typings/screens/navigation';
 type BodyProps = {
     appsEnabled: boolean;
     mmBlocksEnabled: boolean;
+    currentUserId?: string;
     filesInfo: FileInfo[];
     hasReactions: boolean;
     isRedactionVerified: boolean;
@@ -96,6 +99,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
 const Body = ({
     appsEnabled,
     mmBlocksEnabled,
+    currentUserId,
     filesInfo,
     hasReactions,
     isRedactionVerified,
@@ -172,6 +176,14 @@ const Body = ({
                 style={style.message}
                 id='post_body.deleted'
                 defaultMessage='(message deleted)'
+            />
+        );
+    } else if (isAgentPost(post)) {
+        message = (
+            <AgentPost
+                post={post}
+                currentUserId={currentUserId}
+                location={location}
             />
         );
     } else if (post.type === PLAYBOOKS_UPDATE_STATUS_POST_TYPE && post.props != null) {

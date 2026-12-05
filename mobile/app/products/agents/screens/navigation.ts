@@ -11,3 +11,7 @@ export function goToAgentChat() {
 export function goToAgentThreadsList() {
     navigateToScreen(AgentScreens.AGENT_THREADS_LIST);
 }
+
+export function goToAgentEnvironment() {
+    navigateToScreen(AgentScreens.AGENT_ENVIRONMENT);
+}

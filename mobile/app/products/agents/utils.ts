@@ -127,3 +127,16 @@ export function mergeToolCalls(publicCalls: ToolCall[], privateCalls: ToolCall[]
 
     return merged;
 }
+
+const INLINE_SOURCE_CITATION_RE = /\s*\(source:\s*https?:\/\/[^)\s]+\)/gi;
+
+/**
+ * Strip noisy inline OpenAI `(source: https://...)` fragments when structured
+ * citations are rendered separately in CitationsList.
+ */
+export function stripOpenAICitations(text: string): string {
+    if (!text) {
+        return text;
+    }
+    return text.replace(INLINE_SOURCE_CITATION_RE, '');
+}

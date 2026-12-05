@@ -116,6 +116,12 @@ const WebsocketEvents = {
     AGENTS_TOOL_CALL_STATUS: 'custom_mattermost-ai_tool_call_status_updated',
     AGENTS_CONVERSATION_UPDATED: 'custom_mattermost-ai_conversation_updated',
 
+    // Native Agent Harness
+    AGENT_THREAD_UPDATED: 'agent_thread_updated',
+    AGENT_ENVIRONMENT_STATUS_UPDATED: 'agent_environment_status_updated',
+    AGENT_RUNTIME_REQUEST_OPENED: 'agent_runtime_request_opened',
+    AGENT_RUNTIME_REQUEST_RESOLVED: 'agent_runtime_request_resolved',
+
     // Burn on Read
     BOR_POST_REVEALED: 'post_revealed',
     BOR_POST_BURNED: 'post_burned',
