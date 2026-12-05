@@ -20,6 +20,7 @@ type TimerLayer struct {
 	store.Store
 	Metrics                         einterfaces.MetricsInterface
 	AccessControlPolicyStore        store.AccessControlPolicyStore
+	AgentHarnessStore               store.AgentHarnessStore
 	AttributesStore                 store.AttributesStore
 	AuditStore                      store.AuditStore
 	AutoTranslationStore            store.AutoTranslationStore
@@ -86,6 +87,10 @@ type TimerLayer struct {
 
 func (s *TimerLayer) AccessControlPolicy() store.AccessControlPolicyStore {
 	return s.AccessControlPolicyStore
+}
+
+func (s *TimerLayer) AgentHarness() store.AgentHarnessStore {
+	return s.AgentHarnessStore
 }
 
 func (s *TimerLayer) Attributes() store.AttributesStore {
@@ -338,6 +343,11 @@ func (s *TimerLayer) Webhook() store.WebhookStore {
 
 type TimerLayerAccessControlPolicyStore struct {
 	store.AccessControlPolicyStore
+	Root *TimerLayer
+}
+
+type TimerLayerAgentHarnessStore struct {
+	store.AgentHarnessStore
 	Root *TimerLayer
 }
 
@@ -837,6 +847,678 @@ func (s *TimerLayerAccessControlPolicyStore) SetMembershipAutoAdd(rctx request.C
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AccessControlPolicyStore.SetMembershipAutoAdd", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, expectedNodeID, nextStatus, updateAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClearEnvironmentConnectedNodeIfMatches", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.CountActiveRunsByEnv(rctx, envID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.CountActiveRunsByEnv", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.DeleteEnvironment(rctx, id, deleteAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.DeleteEnvironment", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) DeleteThread(rctx request.CTX, id string, deleteAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.DeleteThread(rctx, id, deleteAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.DeleteThread", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ExpireAllPendingRequests(rctx, envID, resolvedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ExpireAllPendingRequests", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ExpireAllPendingRequestsForNode(rctx, envID, expectedNodeID, resolvedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ExpireAllPendingRequestsForNode", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetEnvironment(rctx, id)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetEnvironment", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetEnvironmentByOwner(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetEnvironmentByOwner(rctx, ownerUserID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetEnvironmentByOwner", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetEnvironmentByTokenHash(rctx request.CTX, tokenHash string) (*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetEnvironmentByTokenHash(rctx, tokenHash)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetEnvironmentByTokenHash", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetRun(rctx request.CTX, id string) (*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetRun(rctx, id)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetRun", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetRunByResponsePostID(rctx request.CTX, responsePostID string) (*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetRunByResponsePostID(rctx, responsePostID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetRunByResponsePostID", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetRuntimeRequest(rctx request.CTX, id string) (*model.AgentRuntimeRequest, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetRuntimeRequest(rctx, id)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetRuntimeRequest", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetThread(rctx request.CTX, id string) (*model.AgentThread, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetThread(rctx, id)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetThread", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) GetThreadByRootPostID(rctx request.CTX, rootPostID string) (*model.AgentThread, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.GetThreadByRootPostID(rctx, rootPostID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.GetThreadByRootPostID", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.InterruptAllActiveRuns(rctx, envID, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptAllActiveRuns", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.InterruptAllActiveRunsForNode(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptAllActiveRunsForNode", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) InterruptExecutingRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.InterruptExecutingRunsForNode(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptExecutingRunsForNode", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListEnvironmentsByNode(rctx, nodeID, staleBeforeMillis)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListEnvironmentsByNode", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ClaimIdleEnvironmentForSuspend(rctx, envID, expectedLastActivityAt, nowMillis)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClaimIdleEnvironmentForSuspend", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListIdleEnvironments(rctx, nowMillis)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListIdleEnvironments", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListPendingRequestsByThread(rctx request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListPendingRequestsByThread(rctx, agentThreadID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListPendingRequestsByThread", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListProviderInstancesByEnv(rctx request.CTX, envID string) ([]*model.AgentProviderInstance, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListProviderInstancesByEnv(rctx, envID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListProviderInstancesByEnv", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListQueuedRunsByEnvironment(rctx, envID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListQueuedRunsByEnvironment", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListRequestsByRun(rctx, runID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListRequestsByRun", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListRunsByThread(rctx, agentThreadID, limit)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListRunsByThread", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListThreadsByOwner(rctx, ownerUserID, opts)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListThreadsByOwner", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ListTurnItemsByRun(rctx request.CTX, runID string) ([]*model.AgentTurnItem, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListTurnItemsByRun(rctx, runID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListTurnItemsByRun", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.ResolveRuntimeRequest(rctx, id, status, response, resolvedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ResolveRuntimeRequest", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envID string, newTokenHash string, updateAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.RotateEnvironmentTokenHash(rctx, envID, newTokenHash, updateAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.RotateEnvironmentTokenHash", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.SaveEnvironment(rctx, env)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SaveEnvironment", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.SaveRun(rctx, run)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SaveRun", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.AgentRuntimeRequest, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.SaveRuntimeRequest(rctx, req)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SaveRuntimeRequest", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.SaveThread(rctx, thread)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SaveThread", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.SetThreadArchived(rctx, id, archivedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SetThreadArchived", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.TouchEnvironmentActivity(rctx, id, at)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.TouchEnvironmentActivity", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateEnvironment(rctx, env)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironment", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.UpdateEnvironmentStatus(rctx, id, status, connectedNodeID, heartbeatAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatus", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.UpdateRunStatus(rctx, id, status, nativeTurnID, errorCode, errorMessage, usage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateRunStatus", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateThread(rctx, thread)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateThread", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.UpsertProviderInstancesForEnv(rctx, envID, instances)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpsertProviderInstancesForEnv", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpsertTurnItem(rctx, item)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpsertTurnItem", success, elapsed)
 	}
 	return result, err
 }
@@ -16957,6 +17639,7 @@ func New(childStore store.Store, metrics einterfaces.MetricsInterface) *TimerLay
 	}
 
 	newStore.AccessControlPolicyStore = &TimerLayerAccessControlPolicyStore{AccessControlPolicyStore: childStore.AccessControlPolicy(), Root: &newStore}
+	newStore.AgentHarnessStore = &TimerLayerAgentHarnessStore{AgentHarnessStore: childStore.AgentHarness(), Root: &newStore}
 	newStore.AttributesStore = &TimerLayerAttributesStore{AttributesStore: childStore.Attributes(), Root: &newStore}
 	newStore.AuditStore = &TimerLayerAuditStore{AuditStore: childStore.Audit(), Root: &newStore}
 	newStore.AutoTranslationStore = &TimerLayerAutoTranslationStore{AutoTranslationStore: childStore.AutoTranslation(), Root: &newStore}

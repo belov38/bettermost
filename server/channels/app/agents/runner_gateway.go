@@ -1,0 +1,1211 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/i18n"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
+)
+
+const (
+	defaultDisconnectGracePeriod = 15 * time.Second
+	defaultTerminalSeqTTL        = 15 * time.Minute
+	defaultTerminalSeqMaxEntries = 10000
+	runnerWriteWait              = 10 * time.Second
+	runnerPingPeriod             = 30 * time.Second
+	runnerMaxMessageBytes        = 4 * 1024 * 1024 // 4 MiB
+	runnerSendQueueSize          = 256
+)
+
+var (
+	ErrRunnerNotConnected = errors.New("runner is not connected")
+	ErrRunnerQueueFull    = errors.New("runner outbound queue is full")
+)
+
+// EventPublisher publishes Mattermost WebSocket events to connected UI clients.
+type EventPublisher interface {
+	Publish(evt *model.WebSocketEvent)
+}
+
+// RunnerGatewayConfig configures a RunnerGateway instance.
+type RunnerGatewayConfig struct {
+	Store                 store.AgentHarnessStore
+	Publisher             EventPublisher
+	Logger                mlog.LoggerIFace
+	NodeID                string
+	DisconnectGracePeriod time.Duration
+	TerminalSeqTTL        time.Duration
+	TerminalSeqMaxEntries int
+
+	// IsEnabled is checked under g.mu during registerConn so handshakes racing with runtime disable cannot attach.
+	IsEnabled func() bool
+
+	// Optional Tailscale/Headscale WhoIs peer verification for runner WebSocket handshakes.
+	IsTailscaleEnabled func() bool
+	TailscaleVerifier  TailscalePeerVerifier
+
+	OnRunnerReady       func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
+	OnRunnerDisconnect  func(ctx context.Context, envID string, connGen uint64)
+	OnHeartbeat         func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
+	OnEvent             func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
+	OnDisconnectExpired func(ctx context.Context, envID string)
+}
+
+type envRunKey struct {
+	envID string
+	runID string
+}
+
+type terminalSeqEntry struct {
+	lastAckedSeq int64
+	recordedAt   time.Time
+}
+
+type seqTracker struct {
+	mu         sync.Mutex
+	active     map[envRunKey]int64
+	terminal   map[envRunKey]terminalSeqEntry
+	ttl        time.Duration
+	maxEntries int
+}
+
+func newSeqTracker(ttl time.Duration, maxEntries int) *seqTracker {
+	if ttl <= 0 {
+		ttl = defaultTerminalSeqTTL
+	}
+	if maxEntries <= 0 {
+		maxEntries = defaultTerminalSeqMaxEntries
+	}
+	return &seqTracker{
+		active:     make(map[envRunKey]int64),
+		terminal:   make(map[envRunKey]terminalSeqEntry),
+		ttl:        ttl,
+		maxEntries: maxEntries,
+	}
+}
+
+func (t *seqTracker) get(envID, runID string, now time.Time) (lastAcked int64, found bool, isTerminal bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	key := envRunKey{envID: envID, runID: runID}
+	if seq, ok := t.active[key]; ok {
+		return seq, true, false
+	}
+	if entry, ok := t.terminal[key]; ok {
+		if now.Sub(entry.recordedAt) <= t.ttl {
+			return entry.lastAckedSeq, true, true
+		}
+		delete(t.terminal, key)
+	}
+	return 0, false, false
+}
+
+func (t *seqTracker) record(envID, runID string, seq int64, terminal bool, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	key := envRunKey{envID: envID, runID: runID}
+	if terminal {
+		if prev, ok := t.active[key]; ok && prev > seq {
+			seq = prev
+		}
+		if prev, ok := t.terminal[key]; ok && prev.lastAckedSeq > seq {
+			seq = prev.lastAckedSeq
+		}
+		delete(t.active, key)
+		t.terminal[key] = terminalSeqEntry{lastAckedSeq: seq, recordedAt: now}
+		t.evictLocked(now)
+		return
+	}
+
+	if prev, ok := t.terminal[key]; ok {
+		if seq > prev.lastAckedSeq {
+			t.terminal[key] = terminalSeqEntry{lastAckedSeq: seq, recordedAt: now}
+		}
+		return
+	}
+
+	if prev, ok := t.active[key]; !ok || seq > prev {
+		t.active[key] = seq
+	}
+}
+
+func (t *seqTracker) markTerminal(envID, runID string, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	key := envRunKey{envID: envID, runID: runID}
+	seq := t.active[key]
+	if prev, ok := t.terminal[key]; ok && prev.lastAckedSeq > seq {
+		seq = prev.lastAckedSeq
+	}
+	delete(t.active, key)
+	t.terminal[key] = terminalSeqEntry{lastAckedSeq: seq, recordedAt: now}
+	t.evictLocked(now)
+}
+
+func (t *seqTracker) markEnvActiveTerminal(envID string, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	for key, seq := range t.active {
+		if key.envID != envID {
+			continue
+		}
+		if prev, ok := t.terminal[key]; ok && prev.lastAckedSeq > seq {
+			seq = prev.lastAckedSeq
+		}
+		delete(t.active, key)
+		t.terminal[key] = terminalSeqEntry{lastAckedSeq: seq, recordedAt: now}
+	}
+	t.evictLocked(now)
+}
+
+func (t *seqTracker) evictLocked(now time.Time) {
+	for id, entry := range t.terminal {
+		if now.Sub(entry.recordedAt) > t.ttl {
+			delete(t.terminal, id)
+		}
+	}
+	for len(t.terminal) > t.maxEntries {
+		var oldestID envRunKey
+		var oldestTime time.Time
+		first := true
+		for id, entry := range t.terminal {
+			if first || entry.recordedAt.Before(oldestTime) {
+				oldestID = id
+				oldestTime = entry.recordedAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(t.terminal, oldestID)
+	}
+}
+
+const (
+	outboundStatePending int32 = 0
+	outboundStateWriting int32 = 1
+	outboundStateAborted int32 = 2
+)
+
+type outboundMsg struct {
+	data  []byte
+	done  chan error    // nil for fire-and-forget; buffered(1) for SendCommandSync
+	state *atomic.Int32 // non-nil for SendCommandSync: prevents writing canceled/timed-out items
+}
+
+type runnerConn struct {
+	gen         uint64
+	envID       string
+	ownerUserID string
+	ws          *websocket.Conn
+	sendCh      chan outboundMsg
+	doneCh      chan struct{}
+	closeOnce   sync.Once
+}
+
+func (c *runnerConn) close() {
+	c.closeOnce.Do(func() {
+		close(c.doneCh)
+		_ = c.ws.Close()
+	})
+}
+
+func (c *runnerConn) enqueue(msg outboundMsg) error {
+	select {
+	case <-c.doneCh:
+		return ErrRunnerNotConnected
+	default:
+	}
+	select {
+	case c.sendCh <- msg:
+		return nil
+	case <-c.doneCh:
+		return ErrRunnerNotConnected
+	default:
+		return ErrRunnerQueueFull
+	}
+}
+
+type graceEntry struct {
+	gen   uint64
+	timer *time.Timer
+}
+
+// runLockEntry is a reference-counted per-(envID, runID) mutex evicted when refs reaches 0.
+type runLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// RunnerGateway accepts authenticated runner WSS connections, enforces per-environment isolation,
+// tracks contiguous per-run seq/ack state, and handles generation-fenced disconnect grace windows.
+type RunnerGateway struct {
+	cfg      RunnerGatewayConfig
+	upgrader websocket.Upgrader
+	seqs     *seqTracker
+
+	mu             sync.Mutex
+	nextConnGen    uint64
+	conns          map[string]*runnerConn
+	graceTimers    map[string]graceEntry
+	suspendingEnvs map[string]struct{}
+	envLocks       map[string]*sync.Mutex
+	runLocks       map[envRunKey]*runLockEntry
+	closed         bool
+}
+
+func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
+	if cfg.DisconnectGracePeriod <= 0 {
+		cfg.DisconnectGracePeriod = defaultDisconnectGracePeriod
+	}
+	if cfg.NodeID == "" {
+		cfg.NodeID = "local"
+	}
+	return &RunnerGateway{
+		cfg: cfg,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  64 * 1024,
+			WriteBufferSize: 64 * 1024,
+			CheckOrigin:     func(_ *http.Request) bool { return true },
+			Error: func(w http.ResponseWriter, r *http.Request, status int, _ error) {
+				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.ws_upgrade.app_error", status)
+			},
+		},
+		seqs:           newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
+		conns:          make(map[string]*runnerConn),
+		graceTimers:    make(map[string]graceEntry),
+		suspendingEnvs: make(map[string]struct{}),
+		envLocks:       make(map[string]*sync.Mutex),
+		runLocks:       make(map[envRunKey]*runLockEntry),
+	}
+}
+
+func (g *RunnerGateway) envMutex(envID string) *sync.Mutex {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	mu := g.envLocks[envID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		g.envLocks[envID] = mu
+	}
+	return mu
+}
+
+// acquireRunLock acquires a reference-counted mutex for an already-authorized (envID, runID)
+// and deletes the map entry automatically when the last waiter unlocks.
+func (g *RunnerGateway) acquireRunLock(envID, runID string) func() {
+	key := envRunKey{envID: envID, runID: runID}
+	g.mu.Lock()
+	entry := g.runLocks[key]
+	if entry == nil {
+		entry = &runLockEntry{}
+		g.runLocks[key] = entry
+	}
+	entry.refs++
+	g.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		g.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && g.runLocks[key] == entry {
+			delete(g.runLocks, key)
+		}
+		g.mu.Unlock()
+	}
+}
+
+// WithDisconnectedEnv runs fn under the per-environment lifecycle lock ONLY if envID is not currently connected.
+// Prevents startup crash recovery from racing with a runner connecting concurrently.
+func (g *RunnerGateway) WithDisconnectedEnv(envID string, fn func() error) error {
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	_, connected := g.conns[envID]
+	g.mu.Unlock()
+	if connected {
+		return nil
+	}
+	return fn()
+}
+
+// MarkRunTerminal moves a server-terminated run's cursor into the terminal replay window.
+func (g *RunnerGateway) MarkRunTerminal(envID, runID string) {
+	g.seqs.markTerminal(envID, runID, time.Now())
+}
+
+func (g *RunnerGateway) logger() mlog.LoggerIFace {
+	if g.cfg.Logger != nil {
+		return g.cfg.Logger
+	}
+	l, _ := mlog.NewLogger()
+	return l
+}
+
+// WriteLocalizedAppError writes a standard localized JSON model.AppError using the request locale.
+func WriteLocalizedAppError(w http.ResponseWriter, r *http.Request, where, id string, statusCode int) {
+	appErr := model.NewAppError(where, id, nil, "", statusCode)
+	if r != nil {
+		T, _ := i18n.GetTranslationsAndLocaleFromRequest(r)
+		if T != nil {
+			appErr.Translate(T)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_, _ = w.Write([]byte(appErr.ToJSON()))
+}
+
+// ServeRunnerWS authenticates both Authorization: Bearer <token> and X-Bettermost-Environment-Id
+// before upgrading the connection to WebSocket.
+func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
+	if g.cfg.IsEnabled != nil && !g.cfg.IsEnabled() {
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.disabled.app_error", http.StatusNotFound)
+		return
+	}
+
+	rawToken := ExtractBearerToken(r.Header.Get("Authorization"))
+	if rawToken == "" {
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_token.app_error", http.StatusUnauthorized)
+		return
+	}
+
+	headerEnvID := strings.TrimSpace(r.Header.Get("X-Bettermost-Environment-Id"))
+	if headerEnvID == "" {
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.missing_env_id.app_error", http.StatusUnauthorized)
+		return
+	}
+
+	rctx := request.EmptyContext(g.logger())
+	env, err := g.cfg.Store.GetEnvironmentByTokenHash(rctx, HashToken(rawToken))
+	if err != nil {
+		var nf *store.ErrNotFound
+		if errors.As(err, &nf) {
+			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.invalid_token.app_error", http.StatusUnauthorized)
+			return
+		}
+		g.logger().Error("Failed to authenticate runner token", mlog.Err(err))
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.internal.app_error", http.StatusInternalServerError)
+		return
+	}
+
+	if headerEnvID != env.Id {
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.runner_auth.env_mismatch.app_error", http.StatusForbidden)
+		return
+	}
+
+	if g.cfg.IsTailscaleEnabled != nil && g.cfg.IsTailscaleEnabled() {
+		if g.cfg.TailscaleVerifier == nil {
+			g.logger().Error("Tailscale runner transport is enabled but no TailscalePeerVerifier is configured; failing closed")
+			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_unavailable.app_error", http.StatusServiceUnavailable)
+			return
+		}
+		peer, tsErr := g.cfg.TailscaleVerifier.VerifyPeer(r.Context(), r.RemoteAddr, env)
+		if tsErr != nil {
+			g.logger().Warn("Tailscale WhoIs verification rejected runner WebSocket handshake",
+				mlog.String("env_id", env.Id),
+				mlog.String("remote_addr", r.RemoteAddr),
+				mlog.Err(tsErr),
+			)
+			if errors.Is(tsErr, ErrTailscaleWhoIsUnavailable) {
+				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_unavailable.app_error", http.StatusServiceUnavailable)
+				return
+			}
+			WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.tailscale_peer_forbidden.app_error", http.StatusForbidden)
+			return
+		}
+		g.logger().Debug("Tailscale WhoIs verified runner peer",
+			mlog.String("env_id", env.Id),
+			mlog.String("tailscale_node", peer.ComputedName),
+		)
+	}
+
+	ws, err := g.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		g.logger().Warn("Failed to upgrade runner websocket", mlog.String("env_id", env.Id), mlog.Err(err))
+		return
+	}
+
+	conn := &runnerConn{
+		envID:       env.Id,
+		ownerUserID: env.OwnerUserId,
+		ws:          ws,
+		sendCh:      make(chan outboundMsg, runnerSendQueueSize),
+		doneCh:      make(chan struct{}),
+	}
+
+	if !g.registerConn(conn, env.Status) {
+		conn.close()
+		return
+	}
+
+	go g.writePump(conn)
+	g.readPump(conn)
+}
+
+func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.AgentEnvironmentStatus) bool {
+	// Serialize against onGraceExpired / startup recovery for the same environment.
+	emu := g.envMutex(conn.envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
+		g.mu.Unlock()
+		return false
+	}
+	g.nextConnGen++
+	conn.gen = g.nextConnGen
+
+	if entry, ok := g.graceTimers[conn.envID]; ok {
+		entry.timer.Stop()
+		delete(g.graceTimers, conn.envID)
+	}
+	delete(g.suspendingEnvs, conn.envID)
+	prev := g.conns[conn.envID]
+	g.conns[conn.envID] = conn
+	g.mu.Unlock()
+
+	if prev != nil {
+		prev.close()
+	}
+
+	// Claim node ownership immediately on WebSocket registration so a stale disconnect or grace
+	// timer on another HA node is fenced right away (before runner.hello even arrives).
+	nextStatus := currentStatus
+	if !nextStatus.IsValid() || nextStatus == model.AgentEnvStatusDegraded || nextStatus == model.AgentEnvStatusSuspended {
+		nextStatus = model.AgentEnvStatusWaking
+	}
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, nextStatus, g.cfg.NodeID, 0); err != nil {
+		g.logger().Warn("Failed to claim environment node ownership on runner connect", mlog.String("env_id", conn.envID), mlog.Err(err))
+	}
+	return true
+}
+
+func (g *RunnerGateway) isCurrentConn(conn *runnerConn) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return false
+	}
+	cur := g.conns[conn.envID]
+	return cur == conn && cur.gen == conn.gen
+}
+
+func (g *RunnerGateway) IsConnected(envID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.conns[envID]
+	return ok
+}
+
+func (g *RunnerGateway) CurrentConnGen(envID string) uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if conn := g.conns[envID]; conn != nil {
+		return conn.gen
+	}
+	return 0
+}
+
+// SendCommand encodes and enqueues a Server -> Runner protocol message asynchronously.
+func (g *RunnerGateway) SendCommand(envID string, msgType MessageType, payload any) error {
+	envMsg, err := NewEnvelope(msgType, payload)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(envMsg)
+	if err != nil {
+		return fmt.Errorf("marshal envelope: %w", err)
+	}
+
+	g.mu.Lock()
+	conn := g.conns[envID]
+	g.mu.Unlock()
+
+	if conn == nil {
+		return ErrRunnerNotConnected
+	}
+	return conn.enqueue(outboundMsg{data: data})
+}
+
+// SendCommandSync encodes a Server -> Runner protocol message and waits for the underlying
+// WebSocket WriteMessage result so callers (e.g. approvals and start_turn) know if delivery failed.
+func (g *RunnerGateway) SendCommandSync(ctx context.Context, envID string, msgType MessageType, payload any) error {
+	_, err := g.SendCommandSyncWithGen(ctx, envID, msgType, payload)
+	return err
+}
+
+// SendCommandSyncWithGen synchronously writes a Server -> Runner command and returns the connection
+// generation that received it. Uses an atomic state machine on outboundMsg so canceled/timed-out
+// callers NEVER leave a ghost frame in sendCh that writePump later delivers to the socket.
+func (g *RunnerGateway) SendCommandSyncWithGen(ctx context.Context, envID string, msgType MessageType, payload any) (uint64, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+
+	envMsg, err := NewEnvelope(msgType, payload)
+	if err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(envMsg)
+	if err != nil {
+		return 0, fmt.Errorf("marshal envelope: %w", err)
+	}
+
+	g.mu.Lock()
+	conn := g.conns[envID]
+	g.mu.Unlock()
+
+	if conn == nil {
+		return 0, ErrRunnerNotConnected
+	}
+
+	state := &atomic.Int32{}
+	done := make(chan error, 1)
+	if err := conn.enqueue(outboundMsg{data: data, done: done, state: state}); err != nil {
+		return 0, err
+	}
+
+	timer := time.NewTimer(runnerWriteWait)
+	defer timer.Stop()
+
+	waitTrueResult := func() (uint64, error) {
+		if writeErr := <-done; writeErr != nil {
+			return 0, fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
+		}
+		return conn.gen, nil
+	}
+
+	select {
+	case writeErr := <-done:
+		if writeErr != nil {
+			return 0, fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
+		}
+		return conn.gen, nil
+	case <-ctx.Done():
+		if state.CompareAndSwap(outboundStatePending, outboundStateAborted) {
+			return 0, ctx.Err()
+		}
+		// writePump already transitioned to outboundStateWriting -> await true write outcome.
+		return waitTrueResult()
+	case <-timer.C:
+		if state.CompareAndSwap(outboundStatePending, outboundStateAborted) {
+			return 0, ErrRunnerNotConnected
+		}
+		return waitTrueResult()
+	case <-conn.doneCh:
+		if state.CompareAndSwap(outboundStatePending, outboundStateAborted) {
+			return 0, ErrRunnerNotConnected
+		}
+		return waitTrueResult()
+	}
+}
+
+// CloseEnvironment closes any active runner connection for envID.
+func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) {
+	g.mu.Lock()
+	if intentionalSuspend {
+		g.suspendingEnvs[envID] = struct{}{}
+	}
+	if entry, ok := g.graceTimers[envID]; ok {
+		entry.timer.Stop()
+		delete(g.graceTimers, envID)
+	}
+	conn := g.conns[envID]
+	delete(g.conns, envID)
+	g.mu.Unlock()
+
+	if conn != nil {
+		conn.close()
+	}
+}
+
+// DisconnectAll closes all currently connected runners without permanently shutting down the gateway.
+func (g *RunnerGateway) DisconnectAll() {
+	g.mu.Lock()
+	for id, entry := range g.graceTimers {
+		entry.timer.Stop()
+		delete(g.graceTimers, id)
+	}
+	conns := make([]*runnerConn, 0, len(g.conns))
+	for id, conn := range g.conns {
+		g.suspendingEnvs[id] = struct{}{}
+		conns = append(conns, conn)
+		delete(g.conns, id)
+	}
+	g.mu.Unlock()
+
+	for _, conn := range conns {
+		conn.close()
+	}
+}
+
+// Shutdown permanently stops all grace timers and closes all runner connections cleanly.
+func (g *RunnerGateway) Shutdown() {
+	g.mu.Lock()
+	g.closed = true
+	for id, entry := range g.graceTimers {
+		entry.timer.Stop()
+		delete(g.graceTimers, id)
+	}
+	conns := make([]*runnerConn, 0, len(g.conns))
+	for id, conn := range g.conns {
+		conns = append(conns, conn)
+		delete(g.conns, id)
+	}
+	g.mu.Unlock()
+
+	for _, conn := range conns {
+		conn.close()
+	}
+}
+
+func (g *RunnerGateway) writePump(conn *runnerConn) {
+	ticker := time.NewTicker(runnerPingPeriod)
+	defer func() {
+		ticker.Stop()
+		conn.close()
+		// Fail any remaining non-aborted synchronous waiters still sitting in sendCh.
+		for {
+			select {
+			case msg := <-conn.sendCh:
+				if msg.state != nil && !msg.state.CompareAndSwap(outboundStatePending, outboundStateWriting) {
+					continue
+				}
+				if msg.done != nil {
+					msg.done <- ErrRunnerNotConnected
+				}
+			default:
+				return
+			}
+		}
+	}()
+
+	for {
+		select {
+		case msg := <-conn.sendCh:
+			if msg.state != nil && !msg.state.CompareAndSwap(outboundStatePending, outboundStateWriting) {
+				continue // Caller canceled/timed out before write started; never write to socket.
+			}
+			_ = conn.ws.SetWriteDeadline(time.Now().Add(runnerWriteWait))
+			err := conn.ws.WriteMessage(websocket.TextMessage, msg.data)
+			if msg.done != nil {
+				msg.done <- err
+			}
+			if err != nil {
+				return
+			}
+		case <-ticker.C:
+			_ = conn.ws.SetWriteDeadline(time.Now().Add(runnerWriteWait))
+			if err := conn.ws.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		case <-conn.doneCh:
+			return
+		}
+	}
+}
+
+func (g *RunnerGateway) readPump(conn *runnerConn) {
+	defer g.handleDisconnect(conn)
+
+	conn.ws.SetReadLimit(runnerMaxMessageBytes)
+	for {
+		_, data, err := conn.ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		if !g.isCurrentConn(conn) {
+			return
+		}
+
+		var envMsg Envelope
+		if err := json.Unmarshal(data, &envMsg); err != nil {
+			g.sendAck(conn, ServerAckPayload{Error: "invalid envelope json"})
+			continue
+		}
+
+		switch envMsg.Type {
+		case MsgRunnerHello:
+			g.handleHello(conn, &envMsg)
+		case MsgRunnerHeartbeat:
+			g.handleHeartbeat(conn, &envMsg)
+		case MsgRunnerEvent:
+			g.handleEvent(conn, &envMsg)
+		default:
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: fmt.Sprintf("unsupported message type: %s", envMsg.Type)})
+		}
+	}
+}
+
+func (g *RunnerGateway) sendAck(conn *runnerConn, ack ServerAckPayload) {
+	envMsg, err := NewEnvelope(MsgServerAck, ack)
+	if err != nil {
+		return
+	}
+	data, err := json.Marshal(envMsg)
+	if err != nil {
+		return
+	}
+	_ = conn.enqueue(outboundMsg{data: data})
+}
+
+func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	run, err := g.cfg.Store.GetRun(masterCtx, runID)
+	if err != nil {
+		return nil, nil, false
+	}
+	if expectedThreadID != "" && run.AgentThreadId != expectedThreadID {
+		return nil, nil, false
+	}
+	thread, err := g.cfg.Store.GetThread(masterCtx, run.AgentThreadId)
+	if err != nil {
+		return nil, nil, false
+	}
+	if thread.EnvironmentId != envID {
+		return nil, nil, false
+	}
+	return run, thread, true
+}
+
+func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
+	if !g.isCurrentConn(conn) {
+		return
+	}
+	var hello RunnerHelloPayload
+	if err := json.Unmarshal(envMsg.Payload, &hello); err != nil {
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "invalid runner.hello payload"})
+		return
+	}
+	if hello.EnvironmentID != "" && hello.EnvironmentID != conn.envID {
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "environment_id mismatch"})
+		return
+	}
+
+	now := model.GetMillis()
+	rctx := request.EmptyContext(g.logger())
+
+	if !g.isCurrentConn(conn) {
+		return
+	}
+	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, model.AgentEnvStatusReady, g.cfg.NodeID, now); err != nil {
+		g.logger().Error("Failed to mark environment ready on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to update environment status"})
+		return
+	}
+
+	if hello.Providers != nil {
+		if err := g.cfg.Store.UpsertProviderInstancesForEnv(rctx, conn.envID, hello.Providers); err != nil {
+			g.logger().Error("Failed to upsert provider instances on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to persist providers"})
+			return
+		}
+	}
+
+	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
+	nowTime := time.Now()
+	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
+	activeRunSet := make(map[string]struct{}, len(hello.ActiveRuns))
+	for _, ar := range hello.ActiveRuns {
+		if ar.RunID == "" {
+			continue
+		}
+		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		if !owned {
+			g.logger().Warn("Rejected unauthorized run in runner.hello.active_runs",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", ar.RunID),
+			)
+			continue
+		}
+		activeRunSet[ar.RunID] = struct{}{}
+		if lastAcked, ok, _ := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
+			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
+			continue
+		}
+		if run.Status.IsTerminal() {
+			g.seqs.record(conn.envID, ar.RunID, ar.LastSeq, true, nowTime)
+			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
+			continue
+		}
+		ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: 0})
+	}
+
+	if !g.isCurrentConn(conn) {
+		return
+	}
+
+	g.sendAck(conn, ServerAckPayload{
+		RefID:     envMsg.ID,
+		AckedRuns: ackedRuns,
+	})
+
+	providers, _ := g.cfg.Store.ListProviderInstancesByEnv(rctx, conn.envID)
+	g.publishEnvironmentStatus(conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers)
+
+	g.mu.Lock()
+	onReady := g.cfg.OnRunnerReady
+	g.mu.Unlock()
+	if onReady != nil && g.isCurrentConn(conn) {
+		onReady(context.Background(), conn.envID, conn.gen, activeRunSet)
+	}
+}
+
+func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
+	if !g.isCurrentConn(conn) {
+		return
+	}
+	var hb RunnerHeartbeatPayload
+	if err := json.Unmarshal(envMsg.Payload, &hb); err != nil {
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "invalid runner.heartbeat payload"})
+		return
+	}
+	if hb.EnvironmentID != "" && hb.EnvironmentID != conn.envID {
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "environment_id mismatch"})
+		return
+	}
+
+	now := model.GetMillis()
+	rctx := request.EmptyContext(g.logger())
+	if !g.isCurrentConn(conn) {
+		return
+	}
+	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, model.AgentEnvStatusReady, g.cfg.NodeID, now); err != nil {
+		g.logger().Warn("Failed to update environment heartbeat", mlog.String("env_id", conn.envID), mlog.Err(err))
+	}
+
+	g.mu.Lock()
+	onHB := g.cfg.OnHeartbeat
+	g.mu.Unlock()
+	if onHB != nil && g.isCurrentConn(conn) {
+		onHB(context.Background(), conn.envID, &hb)
+	}
+}
+
+func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
+	if !g.isCurrentConn(conn) {
+		return
+	}
+	var evt RunnerEventPayload
+	if err := json.Unmarshal(envMsg.Payload, &evt); err != nil {
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "invalid runner.event payload"})
+		return
+	}
+
+	rctx := request.EmptyContext(g.logger())
+	nowTime := time.Now()
+	isRunScoped := evt.RunID != ""
+
+	if isRunScoped {
+		if envMsg.Seq <= 0 {
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "seq must be positive for run-scoped events"})
+			return
+		}
+
+		// Verify run/thread ownership BEFORE allocating any per-run lock entry!
+		if _, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); !owned {
+			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.String("thread_id", evt.ThreadID),
+			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
+			return
+		}
+
+		unlockRun := g.acquireRunLock(conn.envID, evt.RunID)
+		defer unlockRun()
+
+		// Re-check connection generation AFTER acquiring run lock so superseded sockets cannot project or ACK!
+		if !g.isCurrentConn(conn) {
+			return
+		}
+
+		// Re-read fresh run under run lock.
+		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if !owned {
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
+			return
+		}
+
+		// Check active + terminal replay window first.
+		lastAcked, found, isTerminal := g.seqs.get(conn.envID, evt.RunID, nowTime)
+		if found {
+			if envMsg.Seq <= lastAcked || (isTerminal && evt.Kind.IsTerminal()) {
+				g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, AckSeq: envMsg.Seq, RefID: envMsg.ID})
+				return
+			}
+		}
+
+		// Fallback to Postgres (master read from verifyRunOwnedByEnv): a run is only marked terminal
+		// after all post/turn-item/thread persistence has succeeded, so any terminal run is complete.
+		if run.Status.IsTerminal() {
+			g.seqs.record(conn.envID, evt.RunID, envMsg.Seq, true, nowTime)
+			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, AckSeq: envMsg.Seq, RefID: envMsg.ID})
+			return
+		}
+
+		// Enforce strict contiguous seq progression so a later frame cannot skip a failed earlier seq.
+		if envMsg.Seq != lastAcked+1 {
+			g.logger().Warn("Rejected out-of-order runner.event seq",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Int("expected_seq", int(lastAcked+1)),
+				mlog.Int("got_seq", int(envMsg.Seq)),
+			)
+			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "out_of_order_seq"})
+			return
+		}
+	} else if evt.ThreadID != "" {
+		thread, err := g.cfg.Store.GetThread(store.RequestContextWithMaster(rctx), evt.ThreadID)
+		if err != nil || thread.EnvironmentId != conn.envID {
+			g.logger().Warn("Rejected unauthorized thread-scoped runner.event",
+				mlog.String("env_id", conn.envID),
+				mlog.String("thread_id", evt.ThreadID),
+			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "unauthorized thread"})
+			return
+		}
+	}
+
+	g.mu.Lock()
+	onEvent := g.cfg.OnEvent
+	g.mu.Unlock()
+
+	if onEvent != nil {
+		if err := onEvent(context.Background(), conn.envID, &evt, envMsg.Seq); err != nil {
+			g.logger().Warn("Runner event handler failed; withholding positive ACK",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.String("kind", string(evt.Kind)),
+				mlog.Err(err),
+			)
+			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "event processing failed"})
+			return
+		}
+	}
+
+	if isRunScoped {
+		g.seqs.record(conn.envID, evt.RunID, envMsg.Seq, evt.Kind.IsTerminal(), nowTime)
+		g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, AckSeq: envMsg.Seq, RefID: envMsg.ID})
+	} else {
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID})
+	}
+}
+
+func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
+	conn.close()
+
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	if cur := g.conns[conn.envID]; cur != conn || cur.gen != conn.gen {
+		g.mu.Unlock()
+		return
+	}
+	delete(g.conns, conn.envID)
+
+	if _, intentional := g.suspendingEnvs[conn.envID]; intentional {
+		delete(g.suspendingEnvs, conn.envID)
+		g.mu.Unlock()
+		return
+	}
+
+	envID := conn.envID
+	ownerUserID := conn.ownerUserID
+	expectedGen := conn.gen
+	grace := g.cfg.DisconnectGracePeriod
+	onDisconnect := g.cfg.OnRunnerDisconnect
+	timer := time.AfterFunc(grace, func() {
+		g.onGraceExpired(envID, ownerUserID, expectedGen)
+	})
+	g.graceTimers[envID] = graceEntry{gen: expectedGen, timer: timer}
+	g.mu.Unlock()
+
+	if onDisconnect != nil {
+		onDisconnect(context.Background(), envID, expectedGen)
+	}
+
+	// Verify under env lifecycle lock that no newer connection arrived before marking degraded.
+	// Keep connectednodeid == g.cfg.NodeID during the grace window so if this server crashes before
+	// grace expires, startup recovery still finds and cleans up orphaned active runs!
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	_, reconnected := g.conns[envID]
+	g.mu.Unlock()
+	if reconnected {
+		return
+	}
+
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+	// SQL-fenced by connectednodeid == g.cfg.NodeID so a stale disconnect on node A can NEVER
+	// overwrite node B's ownership after node B already accepted the runner!
+	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, 0)
+	if err != nil {
+		g.logger().Warn("Failed to transition disconnected environment to degraded", mlog.String("env_id", envID), mlog.Err(err))
+	} else if !updated {
+		// Another HA node already owns this environment: cancel our grace timer and do not emit stale degraded status.
+		g.mu.Lock()
+		if entry, ok := g.graceTimers[envID]; ok && entry.gen == expectedGen {
+			entry.timer.Stop()
+			delete(g.graceTimers, envID)
+		}
+		g.mu.Unlock()
+		return
+	}
+	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+}
+
+func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expectedGen uint64) {
+	retryDelay := g.cfg.DisconnectGracePeriod
+	if retryDelay <= 0 || retryDelay > 5*time.Second {
+		retryDelay = 5 * time.Second
+	}
+	if retryDelay < 25*time.Millisecond {
+		retryDelay = 25 * time.Millisecond
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return
+	}
+	if _, reconnected := g.conns[envID]; reconnected {
+		return
+	}
+	if _, exists := g.graceTimers[envID]; exists {
+		return
+	}
+	timer := time.AfterFunc(retryDelay, func() {
+		g.onGraceExpired(envID, ownerUserID, expectedGen)
+	})
+	g.graceTimers[envID] = graceEntry{gen: expectedGen, timer: timer}
+}
+
+func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen uint64) {
+	// Hold per-environment lifecycle lock across DB cleanup so registerConn cannot race
+	// and start new runs while old grace cleanup runs SQL-fenced InterruptAllActiveRunsForNode!
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	entry, ok := g.graceTimers[envID]
+	if !ok || entry.gen != expectedGen {
+		g.mu.Unlock()
+		return
+	}
+	delete(g.graceTimers, envID)
+	if _, reconnected := g.conns[envID]; reconnected {
+		g.mu.Unlock()
+		return
+	}
+	onExpired := g.cfg.OnDisconnectExpired
+	g.mu.Unlock()
+
+	now := model.GetMillis()
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+
+	// SQL-fenced by connectednodeid == g.cfg.NodeID so if another HA node already accepted the runner,
+	// zero live runs or pending requests on the new node are touched.
+	// On transient DB errors, reschedule a bounded retry so cleanup is never abandoned!
+	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, "runner_disconnected", sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
+		g.logger().Warn("Failed to interrupt active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
+		return
+	}
+	if _, err := g.cfg.Store.ExpireAllPendingRequestsForNode(rctx, envID, g.cfg.NodeID, now); err != nil {
+		g.logger().Warn("Failed to expire pending requests on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
+		return
+	}
+	cleared, err := g.cfg.Store.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, now)
+	if err != nil {
+		g.logger().Warn("Failed to clear connected node on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
+		return
+	}
+	if !cleared {
+		// Another HA node already claimed this environment; do not mark cursors terminal or emit stale events.
+		return
+	}
+
+	g.seqs.markEnvActiveTerminal(envID, time.Now())
+
+	if onExpired != nil {
+		onExpired(context.Background(), envID)
+	}
+
+	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+}
+
+func (g *RunnerGateway) publishEnvironmentStatus(
+	ownerUserID string,
+	envID string,
+	status model.AgentEnvironmentStatus,
+	lastHeartbeatAt int64,
+	providers []*model.AgentProviderInstance,
+) {
+	if g.cfg.Publisher == nil || ownerUserID == "" {
+		return
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentEnvironmentStatusUpdated, "", "", ownerUserID, nil, "")
+	evt.Add("environment_id", envID)
+	evt.Add("status", string(status))
+	evt.Add("last_heartbeat_at", lastHeartbeatAt)
+	if providers != nil {
+		evt.Add("providers", providers)
+	}
+	g.cfg.Publisher.Publish(evt)
+}
+
+// ExtractBearerToken parses an HTTP Authorization Bearer header.
+func ExtractBearerToken(header string) string {
+	header = strings.TrimSpace(header)
+	if len(header) < len("Bearer ") {
+		return ""
+	}
+	if !strings.EqualFold(header[:len("Bearer ")], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(header[len("Bearer "):])
+}

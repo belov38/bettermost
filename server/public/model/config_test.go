@@ -5517,6 +5517,149 @@ func TestAutoTranslationSettingsIsValid(t *testing.T) {
 	}
 }
 
+func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
+	c := &Config{}
+	c.SetDefaults()
+
+	require.False(t, *c.HarnessSettings.Enable)
+	require.Equal(t, string(AgentDriverCodex), *c.HarnessSettings.DefaultDriver)
+	require.Equal(t, string(AgentRuntimeModeApprovalRequired), *c.HarnessSettings.DefaultRuntimeMode)
+	require.Equal(t, AgentEnvDefaultIdleSuspendMinutes, *c.HarnessSettings.DefaultIdleSuspendMinutes)
+	require.Equal(t, 90, *c.HarnessSettings.RunnerHeartbeatTimeoutSeconds)
+	require.Equal(t, 120, *c.HarnessSettings.WakeTimeoutSeconds)
+	require.Equal(t, 3, *c.HarnessSettings.MaxActiveRunsPerUser)
+	require.Equal(t, "bettermost-agent", *c.HarnessSettings.SystemBotUsername)
+	require.Equal(t, "Bettermost Agent", *c.HarnessSettings.SystemBotDisplayName)
+
+	require.NotNil(t, c.HarnessSettings.K8s)
+	require.False(t, *c.HarnessSettings.K8s.Enable)
+	require.Equal(t, "bettermost-runners", *c.HarnessSettings.K8s.Namespace)
+	require.Equal(t, 20, *c.HarnessSettings.K8s.WorkspaceSizeGi)
+	require.True(t, *c.HarnessSettings.K8s.NetworkPolicyEnabled)
+
+	require.NotNil(t, c.HarnessSettings.Tailscale)
+	require.False(t, *c.HarnessSettings.Tailscale.Enable)
+	require.Equal(t, "", *c.HarnessSettings.Tailscale.AuthKey)
+
+	// Sanitize masks Tailscale AuthKey
+	*c.HarnessSettings.Tailscale.AuthKey = "tskey-auth-secret"
+	cloned := c.Clone()
+	cloned.Sanitize(nil, nil)
+	assert.Equal(t, FakeSetting, *cloned.HarnessSettings.Tailscale.AuthKey)
+	assert.Equal(t, "tskey-auth-secret", *c.HarnessSettings.Tailscale.AuthKey)
+}
+
+func TestHarnessSettingsIsValid(t *testing.T) {
+	testCases := []struct {
+		name        string
+		mutate      func(*HarnessSettings)
+		expectError bool
+		errorId     string
+	}{
+		{
+			name:        "disabled harness skips validation",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(false); s.DefaultDriver = new("invalid") },
+			expectError: false,
+		},
+		{
+			name:        "enabled with valid defaults",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true) },
+			expectError: false,
+		},
+		{
+			name:        "invalid default driver",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.DefaultDriver = new("bogus") },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.default_driver.app_error",
+		},
+		{
+			name:        "invalid default runtime mode",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.DefaultRuntimeMode = new("bogus") },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.default_runtime_mode.app_error",
+		},
+		{
+			name:        "invalid idle suspend minutes",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.DefaultIdleSuspendMinutes = new(0) },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.idle_suspend_minutes.app_error",
+		},
+		{
+			name:        "invalid heartbeat timeout",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.RunnerHeartbeatTimeoutSeconds = new(5) },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.heartbeat_timeout.app_error",
+		},
+		{
+			name:        "invalid wake timeout",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.WakeTimeoutSeconds = new(5) },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.wake_timeout.app_error",
+		},
+		{
+			name:        "invalid max active runs",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.MaxActiveRunsPerUser = new(0) },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.max_active_runs.app_error",
+		},
+		{
+			name: "k8s enabled without namespace",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.K8s.Enable = new(true)
+				s.K8s.Namespace = new("")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.k8s.namespace.app_error",
+		},
+		{
+			name: "k8s enabled without runner image",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.K8s.Enable = new(true)
+				s.K8s.RunnerImage = new("")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.k8s.runner_image.app_error",
+		},
+		{
+			name: "k8s enabled with non-positive workspace size",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.K8s.Enable = new(true)
+				s.K8s.WorkspaceSizeGi = new(0)
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.k8s.workspace_size_gi.app_error",
+		},
+		{
+			name: "tailscale enabled with invalid control url",
+			mutate: func(s *HarnessSettings) {
+				s.Enable = new(true)
+				s.Tailscale.Enable = new(true)
+				s.Tailscale.ControlURL = new("not-a-url")
+			},
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.tailscale.control_url.app_error",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var s HarnessSettings
+			s.SetDefaults()
+			tc.mutate(&s)
+			err := s.isValid()
+			if tc.expectError {
+				require.NotNil(t, err)
+				require.Equal(t, tc.errorId, err.Id)
+			} else {
+				require.Nil(t, err)
+			}
+		})
+	}
+}
+
 func TestConfigAccessTagsMapToValidPermissions(t *testing.T) {
 	permissionMap := map[string]bool{}
 	for _, p := range AllPermissions {

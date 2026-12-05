@@ -21,6 +21,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
 	"github.com/mattermost/mattermost/server/v8/channels/app/imaging"
 	"github.com/mattermost/mattermost/server/v8/channels/jobs"
 	"github.com/mattermost/mattermost/server/v8/config"
@@ -64,7 +65,11 @@ type Channels struct {
 
 	imageProxy *imageproxy.ImageProxy
 
-	agentsBridge AgentsBridge
+	agentsBridge              AgentsBridge
+	agentHarness              *agents.Orchestrator
+	agentHarnessMCP           *agents.MCPServer
+	agentIdleReaper           *agents.IdleReaper
+	nativeAgentsPluginHandler http.Handler
 
 	// cached counts that are used during notice condition validation
 	cachedPostCount   int64
@@ -124,6 +129,10 @@ func NewChannels(s *Server) (*Channels, error) {
 		interruptQuitChan: make(chan struct{}),
 	}
 	ch.guardCache.Store(&sync.Map{})
+
+	ch.agentHarness = ch.newAgentHarnessOrchestrator()
+	ch.agentHarnessMCP = ch.newAgentHarnessMCPServer()
+	ch.agentIdleReaper = ch.newAgentHarnessIdleReaper()
 
 	if s.agentsBridgeOverride != nil {
 		ch.agentsBridge = s.agentsBridgeOverride
@@ -266,6 +275,15 @@ func (ch *Channels) Start() error {
 	ctx := request.EmptyContext(ch.srv.Log())
 	ch.initPlugins(ctx, *ch.cfgSvc.Config().PluginSettings.Directory, *ch.cfgSvc.Config().PluginSettings.ClientDirectory)
 
+	if ch.agentHarness != nil {
+		if err := ch.agentHarness.Start(ctx); err != nil {
+			ch.srv.Log().Warn("Failed to run agent harness startup recovery", mlog.Err(err))
+		}
+	}
+	if ch.agentIdleReaper != nil {
+		ch.agentIdleReaper.Start()
+	}
+
 	interruptChan := make(chan os.Signal, 1)
 	signal.Notify(interruptChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
@@ -310,6 +328,16 @@ func (ch *Channels) Start() error {
 
 	ch.AddConfigListener(ch.clearABACRenderCachesOnFlip)
 	ch.AddConfigListener(ch.clearLatestVersionCacheOnFlip)
+	ch.AddConfigListener(func(prevCfg, cfg *model.Config) {
+		if prevCfg == nil || cfg == nil || ch.agentHarness == nil {
+			return
+		}
+		wasEnabled := model.SafeDereference(prevCfg.HarnessSettings.Enable)
+		isEnabled := model.SafeDereference(cfg.HarnessSettings.Enable)
+		if wasEnabled && !isEnabled {
+			ch.agentHarness.DisconnectAllRunners()
+		}
+	})
 
 	// TODO: This should be moved to the platform service.
 	if err := ch.srv.platform.EnsureAsymmetricSigningKey(); err != nil {
@@ -328,6 +356,13 @@ func (ch *Channels) Start() error {
 }
 
 func (ch *Channels) Stop() error {
+	if ch.agentIdleReaper != nil {
+		ch.agentIdleReaper.Stop()
+	}
+	if ch.agentHarness != nil {
+		ch.agentHarness.Shutdown()
+	}
+
 	ch.ShutDownPlugins()
 
 	ch.dndTask.stop()

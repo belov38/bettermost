@@ -1,0 +1,3815 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
+)
+
+var (
+	ErrActiveRunsExist      = errors.New("environment has active runs")
+	ErrNoActiveRun          = errors.New("no active run on thread")
+	ErrSteerNotSupported    = errors.New("active provider does not support steering")
+	ErrThreadArchived       = errors.New("agent thread is archived")
+	ErrInvalidRuntimeStatus = errors.New("invalid runtime request resolution status")
+	ErrSystemBotCollision   = errors.New("agent system bot username collision")
+	ErrProvisionerMismatch  = errors.New("environment provisioner kind does not match active provisioner")
+)
+
+type runnerTokenRotator interface {
+	RotateRunnerToken(ctx context.Context, env *model.AgentEnvironment, rawToken string) (secretUpdated bool, err error)
+}
+
+const (
+	defaultSystemBotUsername    = "bettermost-agent"
+	defaultSystemBotDisplayName = "Bettermost Agent"
+	fallbackTitleMaxRunes       = 60
+	titleExcerptMaxRunes        = 500
+	defaultHeartbeatTimeoutSecs = 90
+
+	MaxAttachmentsPerRun       = 20
+	MaxAttachmentBytesPerRun   = 200 * 1024 * 1024 // 200 MiB
+	maxTrackedUploadQuotaRuns  = 10000
+)
+
+// ScopedTokenChannelChecker is optionally implemented by AppHost to enforce live
+// channel read-access checks during VerifyScopedRunToken.
+type ScopedTokenChannelChecker interface {
+	VerifyOwnerChannelReadAccess(rctx request.CTX, ownerUserID, channelID string) error
+}
+
+// AppHost abstracts the Mattermost server capabilities required by the agents package
+// without introducing an import cycle with channels/app.
+type AppHost interface {
+	EventPublisher
+	PostUpdater
+
+	Config() *model.Config
+	Logger() mlog.LoggerIFace
+	EnsureSystemAgentBot(rctx request.CTX, username, displayName string) (*model.Bot, error)
+	GetOrCreateDirectChannel(rctx request.CTX, userID, botUserID string) (*model.Channel, error)
+	GetChannel(rctx request.CTX, channelID string) (*model.Channel, error)
+	GetUser(rctx request.CTX, userID string) (*model.User, error)
+	CreatePost(rctx request.CTX, post *model.Post) (*model.Post, error)
+	GetPost(rctx request.CTX, postID string) (*model.Post, error)
+	GetReplyCount(rctx request.CTX, rootPostID string) (int64, error)
+	GetFileInfo(rctx request.CTX, fileID string) (*model.FileInfo, error)
+}
+
+type OrchestratorConfig struct {
+	Store                 store.AgentHarnessStore
+	SystemStore           ScopedTokenKeyStore
+	TokenSigner           *ScopedTokenSigner
+	Host                  AppHost
+	Provisioner           EnvironmentProvisioner
+	TailscaleVerifier     TailscalePeerVerifier
+	NodeID                string
+	DisconnectGracePeriod time.Duration
+	PostCheckpointEvery   time.Duration
+}
+
+// Request/Response DTOs used by Orchestrator & API4 handlers.
+
+type EnvironmentPatch struct {
+	Name               *string          `json:"name,omitempty"`
+	IdleSuspendMinutes *int             `json:"idle_suspend_minutes,omitempty"`
+	WorkspaceRoot      *string          `json:"workspace_root,omitempty"`
+	Metadata           *json.RawMessage `json:"metadata,omitempty"`
+}
+
+type CreateThreadRequest struct {
+	Title              string                     `json:"title,omitempty"`
+	DriverKind         model.AgentDriverKind      `json:"driver_kind,omitempty"`
+	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
+	Model              string                     `json:"model,omitempty"`
+	RuntimeMode        model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
+	InteractionMode    model.AgentInteractionMode `json:"interaction_mode,omitempty"`
+	Cwd                string                     `json:"cwd,omitempty"`
+	InitialPrompt      string                     `json:"initial_prompt,omitempty"`
+	FileIDs            []string                   `json:"file_ids,omitempty"`
+}
+
+type UpdateThreadRequest struct {
+	Title              *string                     `json:"title,omitempty"`
+	DriverKind         *model.AgentDriverKind      `json:"driver_kind,omitempty"`
+	ProviderInstanceID *string                     `json:"provider_instance_id,omitempty"`
+	Model              *string                     `json:"model,omitempty"`
+	RuntimeMode        *model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
+	InteractionMode    *model.AgentInteractionMode `json:"interaction_mode,omitempty"`
+	Cwd                *string                     `json:"cwd,omitempty"`
+}
+
+type StartTurnRequest struct {
+	Prompt                string                     `json:"prompt"`
+	FileIDs               []string                   `json:"file_ids,omitempty"`
+	DriverKind            model.AgentDriverKind      `json:"driver_kind,omitempty"`
+	Model                 string                     `json:"model,omitempty"`
+	RuntimeMode           model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
+	InteractionMode       model.AgentInteractionMode `json:"interaction_mode,omitempty"`
+	TriggerPostID         string                     `json:"-"`
+	AllowDuplicateTrigger bool                       `json:"-"`
+}
+
+type ThreadDetail struct {
+	Thread          *model.AgentThread           `json:"thread"`
+	Runs            []*model.AgentRun            `json:"runs"`
+	PendingRequests []*model.AgentRuntimeRequest `json:"pending_requests"`
+}
+
+type RunDetail struct {
+	Run      *model.AgentRun              `json:"run"`
+	Items    []*model.AgentTurnItem       `json:"items"`
+	Requests []*model.AgentRuntimeRequest `json:"requests"`
+	Thread   *model.AgentThread           `json:"-"`
+}
+
+type ToolAnswerInput struct {
+	Selected []string `json:"selected"`
+	Custom   string   `json:"custom,omitempty"`
+}
+
+// Agents 2.x compatibility DTOs.
+
+type LLMBotDTO struct {
+	ID                 string   `json:"id"`
+	DisplayName        string   `json:"displayName"`
+	Username           string   `json:"username"`
+	LastIconUpdate     int64    `json:"lastIconUpdate"`
+	DMChannelID        string   `json:"dmChannelID"`
+	ChannelAccessLevel int      `json:"channelAccessLevel"`
+	ChannelIDs         []string `json:"channelIDs"`
+	UserAccessLevel    int      `json:"userAccessLevel"`
+	UserIDs            []string `json:"userIDs"`
+	TeamIDs            []string `json:"teamIDs"`
+	IsDefault          bool     `json:"is_default"`
+}
+
+type AIBotsResponse struct {
+	Bots             []LLMBotDTO `json:"bots"`
+	SearchEnabled    bool        `json:"searchEnabled"`
+	AllowUnsafeLinks bool        `json:"allowUnsafeLinks"`
+}
+
+type RawAIThread struct {
+	ID         string `json:"id"`
+	RootPostID string `json:"root_post_id"`
+	ChannelID  string `json:"channel_id"`
+	BotID      string `json:"bot_id"`
+	Title      string `json:"title"`
+	Message    string `json:"message"`
+	ReplyCount int64  `json:"reply_count"`
+	UpdateAt   int64  `json:"update_at"`
+}
+
+// lockEntry is a reference-counted keyed mutex evicted from its map when refs reaches 0.
+type lockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+type pendingHandoff struct {
+	envID        string
+	reason       string
+	targetDriver model.AgentDriverKind
+	seq          uint64
+}
+
+type envResetState struct {
+	gen    uint64
+	reason string
+}
+
+type threadResetEntry struct {
+	envID string
+	gen   uint64
+}
+
+type runUploadQuota struct {
+	files     int
+	bytes     int64
+	updatedAt time.Time
+}
+
+type dispatchedHandoffInfo struct {
+	threadSeq   uint64
+	envResetGen uint64
+	driverKind  model.AgentDriverKind
+}
+
+// Orchestrator coordinates the native AI agent control plane: environments, threads, runs,
+// turn queuing/steering, approvals, auto-titling, crash recovery, and Agents 2.x projections.
+// Strict lock ordering: lockThread -> lockEnv -> lockRun -> lockRequest -> o.mu.
+type Orchestrator struct {
+	store       store.AgentHarnessStore
+	host        AppHost
+	provisioner EnvironmentProvisioner
+	gateway     *RunnerGateway
+	projector   *Projector
+	tokenSigner *ScopedTokenSigner
+	nodeID      string
+
+	mu                sync.Mutex
+	closed            bool
+	threadLocks       map[string]*lockEntry
+	envLocks          map[string]*lockEntry
+	runLocks          map[string]*lockEntry
+	requestLocks      map[string]*lockEntry
+	activeRunMeta     map[string]RunProjectionMeta // runID -> projection meta
+	activeEnvRuns     map[string]map[string]struct{}
+	dispatchedRuns    map[string]uint64                // runID -> connection generation on which server.start_turn was sent
+	queuedRunPrompt   map[string]StartTurnRequest      // runID -> prompt metadata for queued dispatch
+	handoffSeq        uint64                           // monotonic sequence for thread/env handoff triggers
+	handoffReason     map[string]pendingHandoff        // threadID -> pending handoff reason + target driver + seq
+	envReset          map[string]envResetState         // envID -> latest pod_recreated / environment_reset generation
+	threadResetGen    map[string]threadResetEntry      // threadID -> latest envReset gen already synchronized on runner
+	dispatchedHandoff map[string]dispatchedHandoffInfo // runID -> handoff state dispatched with server.start_turn
+	drainTimers       map[string]*time.Timer           // threadID -> scheduled queued-run retry drain timer
+	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
+	onRunUntracked    func(runID string)               // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
+}
+
+func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
+	prov := cfg.Provisioner
+	if prov == nil {
+		prov = NewBYOProvisioner()
+	}
+	nodeID := cfg.NodeID
+	if nodeID == "" {
+		nodeID = "local"
+	}
+
+	proj := NewProjector(ProjectorConfig{
+		Publisher:          cfg.Host,
+		PostUpdater:        cfg.Host,
+		CheckpointInterval: cfg.PostCheckpointEvery,
+	})
+
+	tokenSigner := cfg.TokenSigner
+	if tokenSigner == nil {
+		if cfg.SystemStore != nil {
+			tokenSigner = NewScopedTokenSigner(cfg.SystemStore, DefaultScopedRunTokenTTL)
+		} else {
+			tokenSigner = newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
+		}
+	}
+	if cfg.Host != nil {
+		host := cfg.Host
+		tokenSigner.SetOwnerAccessChecker(func(rctx request.CTX, ownerUserID, channelID string) error {
+			owner, err := host.GetUser(rctx, ownerUserID)
+			if err != nil {
+				if isStoreNotFound(err) {
+					return ErrScopedTokenRevoked
+				}
+				var appErr *model.AppError
+				if errors.As(err, &appErr) && appErr.StatusCode == 404 {
+					return ErrScopedTokenRevoked
+				}
+				return fmt.Errorf("verify scoped run token load owner: %w", err)
+			}
+			if owner == nil || owner.DeleteAt != 0 {
+				return ErrScopedTokenRevoked
+			}
+			if chChecker, ok := host.(ScopedTokenChannelChecker); ok {
+				if err := chChecker.VerifyOwnerChannelReadAccess(rctx, ownerUserID, channelID); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+
+	orch := &Orchestrator{
+		store:             cfg.Store,
+		host:              cfg.Host,
+		provisioner:       prov,
+		projector:         proj,
+		tokenSigner:       tokenSigner,
+		nodeID:            nodeID,
+		threadLocks:       make(map[string]*lockEntry),
+		envLocks:          make(map[string]*lockEntry),
+		runLocks:          make(map[string]*lockEntry),
+		requestLocks:      make(map[string]*lockEntry),
+		activeRunMeta:     make(map[string]RunProjectionMeta),
+		activeEnvRuns:     make(map[string]map[string]struct{}),
+		dispatchedRuns:    make(map[string]uint64),
+		queuedRunPrompt:   make(map[string]StartTurnRequest),
+		handoffReason:     make(map[string]pendingHandoff),
+		envReset:          make(map[string]envResetState),
+		threadResetGen:    make(map[string]threadResetEntry),
+		dispatchedHandoff: make(map[string]dispatchedHandoffInfo),
+		drainTimers:       make(map[string]*time.Timer),
+		runUploadQuotas:   make(map[string]*runUploadQuota),
+	}
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:                 cfg.Store,
+		Publisher:             cfg.Host,
+		Logger:                cfg.Host.Logger(),
+		NodeID:                nodeID,
+		DisconnectGracePeriod: cfg.DisconnectGracePeriod,
+		IsEnabled:             orch.isEnabled,
+		IsTailscaleEnabled:    orch.isTailscaleEnabled,
+		TailscaleVerifier:     cfg.TailscaleVerifier,
+		OnRunnerReady:         orch.onRunnerReady,
+		OnRunnerDisconnect:    orch.onRunnerDisconnect,
+		OnHeartbeat:           orch.onRunnerHeartbeat,
+		OnEvent:               orch.onRunnerEvent,
+		OnDisconnectExpired:   orch.onDisconnectExpired,
+	})
+	orch.gateway = gw
+
+	return orch
+}
+
+func (o *Orchestrator) Gateway() *RunnerGateway       { return o.gateway }
+func (o *Orchestrator) Projector() *Projector         { return o.projector }
+func (o *Orchestrator) TokenSigner() *ScopedTokenSigner { return o.tokenSigner }
+
+// IssueScopedRunToken mints a short-lived HMAC-signed per-run token scoped to thread/run/allowedFileIDs.
+func (o *Orchestrator) IssueScopedRunToken(thread *model.AgentThread, run *model.AgentRun, allowedFileIDs []string, scopes []string) (string, error) {
+	if thread == nil || run == nil {
+		return "", ErrScopedTokenInvalid
+	}
+	if len(scopes) == 0 {
+		scopes = DefaultScopedRunTokenScopes
+	}
+	return o.tokenSigner.Sign(ScopedRunTokenClaims{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		EnvironmentID:  thread.EnvironmentId,
+		OwnerUserID:    thread.OwnerUserId,
+		ChannelID:      thread.ChannelId,
+		AllowedFileIDs: allowedFileIDs,
+		Scopes:         scopes,
+	})
+}
+
+// VerifyScopedRunToken verifies signature, TTL, required scope, and live master-DB run/thread/owner status.
+func (o *Orchestrator) VerifyScopedRunToken(rctx request.CTX, rawToken string, requiredScope string) (*VerifiedRunToken, error) {
+	return o.tokenSigner.VerifyScopedRunToken(rctx, o.store, rawToken, requiredScope)
+}
+
+// SetOnRunUntracked registers a callback invoked whenever a run is untracked on this node
+// (used e.g. to clear per-run MCP reply rate-limit state).
+func (o *Orchestrator) SetOnRunUntracked(fn func(runID string)) {
+	o.mu.Lock()
+	o.onRunUntracked = fn
+	o.mu.Unlock()
+}
+
+// ReserveAttachmentUploadQuota atomically enforces per-run attachment upload limits
+// (MaxAttachmentsPerRun files and MaxAttachmentBytesPerRun total bytes).
+// Note: quotas are enforced in-memory per server node in HA deployments.
+// Callers must invoke the returned release callback if the subsequent upload fails.
+func (o *Orchestrator) ReserveAttachmentUploadQuota(runID string, fileBytes int64) (release func(), ok bool) {
+	if runID == "" || fileBytes < 0 {
+		return nil, false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	now := time.Now()
+	if len(o.runUploadQuotas) >= maxTrackedUploadQuotaRuns {
+		// Evict only entries that are both inactive locally and older than the scoped token TTL
+		// so active runs handled on other HA nodes are never reset.
+		cutoff := now.Add(-DefaultScopedRunTokenTTL)
+		for id, entry := range o.runUploadQuotas {
+			if id == runID {
+				continue
+			}
+			if _, active := o.activeRunMeta[id]; !active && entry.updatedAt.Before(cutoff) {
+				delete(o.runUploadQuotas, id)
+			}
+		}
+	}
+
+	q := o.runUploadQuotas[runID]
+	if q == nil {
+		q = &runUploadQuota{updatedAt: now}
+		o.runUploadQuotas[runID] = q
+	}
+	if q.files+1 > MaxAttachmentsPerRun || q.bytes+fileBytes > MaxAttachmentBytesPerRun {
+		return nil, false
+	}
+	q.files++
+	q.bytes += fileBytes
+	q.updatedAt = now
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			if cur := o.runUploadQuotas[runID]; cur != nil {
+				if cur.files > 0 {
+					cur.files--
+				}
+				cur.bytes -= fileBytes
+				if cur.bytes < 0 {
+					cur.bytes = 0
+				}
+				if cur.files == 0 && cur.bytes == 0 {
+					delete(o.runUploadQuotas, runID)
+				}
+			}
+		})
+	}, true
+}
+
+func (o *Orchestrator) acquireKeyedLock(m map[string]*lockEntry, key string) func() {
+	o.mu.Lock()
+	entry := m[key]
+	if entry == nil {
+		entry = &lockEntry{}
+		m[key] = entry
+	}
+	entry.refs++
+	o.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		o.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 && m[key] == entry {
+			delete(m, key)
+		}
+		o.mu.Unlock()
+	}
+}
+
+func (o *Orchestrator) lockThread(threadID string) func() {
+	return o.acquireKeyedLock(o.threadLocks, threadID)
+}
+
+func (o *Orchestrator) lockEnv(envID string) func() {
+	return o.acquireKeyedLock(o.envLocks, envID)
+}
+
+func (o *Orchestrator) lockRun(runID string) func() {
+	return o.acquireKeyedLock(o.runLocks, runID)
+}
+
+func (o *Orchestrator) lockRequest(reqID string) func() {
+	return o.acquireKeyedLock(o.requestLocks, reqID)
+}
+
+// Start runs cluster-safe, SQL-fenced crash recovery for environments previously attached to this node.
+// It is a no-op when HarnessSettings.Enable is false.
+func (o *Orchestrator) Start(rctx request.CTX) error {
+	if !o.isEnabled() {
+		return nil
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	now := model.GetMillis()
+	staleBefore := now - int64(o.heartbeatTimeoutSeconds())*1000
+	envs, err := o.store.ListEnvironmentsByNode(masterCtx, o.nodeID, staleBefore)
+	if err != nil {
+		return fmt.Errorf("crash recovery list node environments: %w", err)
+	}
+
+	var totalInterrupted, totalExpired int64
+	for _, env := range envs {
+		envCopy := env
+		if err := o.gateway.WithDisconnectedEnv(envCopy.Id, func() error {
+			// SQL-fenced by connectednodeid == o.nodeID so if another HA node already claimed
+			// this environment, zero live runs or pending requests on that node are touched.
+			// Interrupt ONLY executing runs (running/waiting_approval/waiting_input/provisioning) so
+			// persisted queued turns remain intact and are dispatched automatically on reconnect!
+			n, err := o.store.InterruptExecutingRunsForNode(masterCtx, envCopy.Id, o.nodeID, "server_restarted", sanitizeRunErrorMessage("server_restarted"), now)
+			if err != nil {
+				return fmt.Errorf("crash recovery interrupt runs env=%s: %w", envCopy.Id, err)
+			}
+			totalInterrupted += n
+
+			m, err := o.store.ExpireAllPendingRequestsForNode(masterCtx, envCopy.Id, o.nodeID, now)
+			if err != nil {
+				return fmt.Errorf("crash recovery expire requests env=%s: %w", envCopy.Id, err)
+			}
+			totalExpired += m
+
+			if _, err := o.store.ClearEnvironmentConnectedNodeIfMatches(masterCtx, envCopy.Id, o.nodeID, model.AgentEnvStatusDegraded, now); err != nil {
+				return fmt.Errorf("crash recovery clear node env=%s: %w", envCopy.Id, err)
+			}
+			o.MarkEnvironmentReset(envCopy.Id, HandoffTriggerEnvironmentReset)
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+
+	if totalInterrupted > 0 || totalExpired > 0 {
+		o.host.Logger().Info("Agent harness crash recovery finalized stale state for node",
+			mlog.String("node_id", o.nodeID),
+			mlog.Int("interrupted_runs", int(totalInterrupted)),
+			mlog.Int("expired_requests", int(totalExpired)),
+		)
+	}
+	return nil
+}
+
+// DisconnectAllRunners closes all live runner WebSocket connections without shutting down the gateway.
+// Called when HarnessSettings.Enable transitions from true to false at runtime.
+func (o *Orchestrator) DisconnectAllRunners() {
+	o.gateway.DisconnectAll()
+}
+
+// Shutdown permanently closes all runner connections and stops timers.
+func (o *Orchestrator) Shutdown() {
+	o.mu.Lock()
+	o.closed = true
+	for threadID, t := range o.drainTimers {
+		t.Stop()
+		delete(o.drainTimers, threadID)
+	}
+	o.mu.Unlock()
+	o.gateway.Shutdown()
+}
+
+func (o *Orchestrator) isEnabled() bool {
+	cfg := o.host.Config()
+	if cfg == nil {
+		return false
+	}
+	return model.SafeDereference(cfg.HarnessSettings.Enable)
+}
+
+func (o *Orchestrator) isTailscaleEnabled() bool {
+	cfg := o.host.Config()
+	if cfg == nil || cfg.HarnessSettings.Tailscale == nil {
+		return false
+	}
+	return model.SafeDereference(cfg.HarnessSettings.Tailscale.Enable)
+}
+
+func (o *Orchestrator) heartbeatTimeoutSeconds() int {
+	if cfg := o.host.Config(); cfg != nil && cfg.HarnessSettings.RunnerHeartbeatTimeoutSeconds != nil && *cfg.HarnessSettings.RunnerHeartbeatTimeoutSeconds > 0 {
+		return *cfg.HarnessSettings.RunnerHeartbeatTimeoutSeconds
+	}
+	return defaultHeartbeatTimeoutSecs
+}
+
+func (o *Orchestrator) defaultDriver() model.AgentDriverKind {
+	if cfg := o.host.Config(); cfg != nil && cfg.HarnessSettings.DefaultDriver != nil {
+		d := model.AgentDriverKind(*cfg.HarnessSettings.DefaultDriver)
+		if d.IsValid() {
+			return d
+		}
+	}
+	return model.AgentDriverCodex
+}
+
+func (o *Orchestrator) defaultRuntimeMode() model.AgentRuntimeMode {
+	if cfg := o.host.Config(); cfg != nil && cfg.HarnessSettings.DefaultRuntimeMode != nil {
+		m := model.AgentRuntimeMode(*cfg.HarnessSettings.DefaultRuntimeMode)
+		if m.IsValid() {
+			return m
+		}
+	}
+	return model.AgentRuntimeModeApprovalRequired
+}
+
+func (o *Orchestrator) defaultIdleSuspendMinutes() int {
+	if cfg := o.host.Config(); cfg != nil && cfg.HarnessSettings.DefaultIdleSuspendMinutes != nil && *cfg.HarnessSettings.DefaultIdleSuspendMinutes > 0 {
+		return *cfg.HarnessSettings.DefaultIdleSuspendMinutes
+	}
+	return model.AgentEnvDefaultIdleSuspendMinutes
+}
+
+// EnsureSystemAgentBot creates or retrieves the trusted system-managed native AI agent bot (IsAgent = true).
+func (o *Orchestrator) EnsureSystemAgentBot(rctx request.CTX) (*model.Bot, error) {
+	username := defaultSystemBotUsername
+	displayName := defaultSystemBotDisplayName
+	if cfg := o.host.Config(); cfg != nil {
+		if u := strings.TrimSpace(model.SafeDereference(cfg.HarnessSettings.SystemBotUsername)); u != "" {
+			username = u
+		}
+		if d := strings.TrimSpace(model.SafeDereference(cfg.HarnessSettings.SystemBotDisplayName)); d != "" {
+			displayName = d
+		}
+	}
+	return o.host.EnsureSystemAgentBot(rctx, username, displayName)
+}
+
+// --- Environments & Providers ---
+
+// EnsureUserEnvironment returns the user's personal environment, lazily creating one if missing.
+// If an existing environment row is stuck in status=error from a previous failed provision,
+// EnsureUserEnvironment retries provisioning with a fresh runner token.
+// rawToken is only non-empty when a new environment was created or re-provisioned from error.
+func (o *Orchestrator) EnsureUserEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, string, error) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	existing, err := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID)
+	if err == nil {
+		if existing.Status == model.AgentEnvStatusError {
+			return o.retryFailedEnvironmentProvision(masterCtx, existing.Id)
+		}
+		return existing, "", nil
+	}
+	var nf *store.ErrNotFound
+	if !errors.As(err, &nf) {
+		return nil, "", err
+	}
+
+	rawToken, tokenHash, err := GenerateToken()
+	if err != nil {
+		return nil, "", err
+	}
+
+	env := &model.AgentEnvironment{
+		OwnerUserId:        ownerUserID,
+		Name:               "Personal Workspace",
+		ProvisionerKind:    o.provisioner.Kind(),
+		Status:             model.AgentEnvStatusProvisioning,
+		AuthTokenHash:      tokenHash,
+		WorkspaceRoot:      "/workspace",
+		IdleSuspendMinutes: o.defaultIdleSuspendMinutes(),
+	}
+
+	saved, err := o.store.SaveEnvironment(masterCtx, env)
+	if err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			if existing, getErr := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID); getErr == nil {
+				if existing.Status == model.AgentEnvStatusError {
+					return o.retryFailedEnvironmentProvision(masterCtx, existing.Id)
+				}
+				return existing, "", nil
+			}
+		}
+		return nil, "", err
+	}
+
+	unlockEnv := o.lockEnv(saved.Id)
+	defer unlockEnv()
+
+	prevSts, prevSec, prevPVC := saved.K8sStatefulSetName, saved.K8sSecretName, saved.K8sPVCName
+	if err := o.provisioner.EnsureEnvironment(masterCtx.Context(), saved, rawToken); err != nil {
+		o.host.Logger().Warn("Provisioner EnsureEnvironment failed", mlog.String("env_id", saved.Id), mlog.Err(err))
+		_ = o.store.UpdateEnvironmentStatus(masterCtx, saved.Id, model.AgentEnvStatusError, "", 0)
+		return nil, "", err
+	}
+	if saved.K8sStatefulSetName != prevSts || saved.K8sSecretName != prevSec || saved.K8sPVCName != prevPVC {
+		if updated, updErr := o.store.UpdateEnvironment(masterCtx, saved); updErr == nil && updated != nil {
+			saved = updated
+		}
+	}
+
+	return saved, rawToken, nil
+}
+
+func (o *Orchestrator) retryFailedEnvironmentProvision(masterCtx request.CTX, envID string) (*model.AgentEnvironment, string, error) {
+	unlockEnv := o.lockEnv(envID)
+	defer unlockEnv()
+
+	env, err := o.store.GetEnvironment(masterCtx, envID)
+	if err != nil {
+		return nil, "", err
+	}
+	if env.Status != model.AgentEnvStatusError {
+		return env, "", nil
+	}
+	if env.ProvisionerKind != o.provisioner.Kind() {
+		return nil, "", ErrProvisionerMismatch
+	}
+
+	rawToken, tokenHash, err := GenerateToken()
+	if err != nil {
+		return nil, "", err
+	}
+
+	prevSts, prevSec, prevPVC := env.K8sStatefulSetName, env.K8sSecretName, env.K8sPVCName
+	if err := o.provisioner.EnsureEnvironment(masterCtx.Context(), env, rawToken); err != nil {
+		o.host.Logger().Warn("Provisioner EnsureEnvironment retry failed", mlog.String("env_id", env.Id), mlog.Err(err))
+		_ = o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusError, "", env.LastHeartbeatAt)
+		return nil, "", err
+	}
+
+	now := model.GetMillis()
+	if err := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, tokenHash, now); err != nil {
+		return nil, "", err
+	}
+	env.AuthTokenHash = tokenHash
+
+	if env.K8sStatefulSetName != prevSts || env.K8sSecretName != prevSec || env.K8sPVCName != prevPVC {
+		if updated, updErr := o.store.UpdateEnvironment(masterCtx, env); updErr == nil && updated != nil {
+			env = updated
+		}
+	}
+
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusProvisioning, "", env.LastHeartbeatAt); err != nil {
+		return nil, "", err
+	}
+	env.Status = model.AgentEnvStatusProvisioning
+	env.ConnectedNodeId = ""
+	return env, rawToken, nil
+}
+
+func (o *Orchestrator) GetUserEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
+	env, _, err := o.EnsureUserEnvironment(rctx, ownerUserID)
+	return env, err
+}
+
+func (o *Orchestrator) UpdateUserEnvironment(rctx request.CTX, ownerUserID string, patch EnvironmentPatch) (*model.AgentEnvironment, error) {
+	// Validate patch fields BEFORE calling GetUserEnvironment so an invalid patch NEVER
+	// triggers environment creation, provisioning retries, or Kubernetes side effects!
+	if patch.Name != nil && utf8.RuneCountInString(strings.TrimSpace(*patch.Name)) > model.AgentEnvNameMaxRunes {
+		return nil, store.NewErrInvalidInput("AgentEnvironment", "Name", *patch.Name)
+	}
+	if patch.IdleSuspendMinutes != nil && *patch.IdleSuspendMinutes < 0 {
+		return nil, store.NewErrInvalidInput("AgentEnvironment", "IdleSuspendMinutes", *patch.IdleSuspendMinutes)
+	}
+	if patch.WorkspaceRoot != nil {
+		trimmed := strings.TrimSpace(*patch.WorkspaceRoot)
+		if o.provisioner.Kind() == model.AgentProvisionerK8s {
+			if _, valErr := ValidateWorkspaceRoot(trimmed); valErr != nil {
+				return nil, valErr
+			}
+		} else if trimmed == "" || strings.ContainsRune(trimmed, 0) {
+			return nil, store.NewErrInvalidInput("AgentEnvironment", "WorkspaceRoot", trimmed)
+		}
+	}
+	if patch.Metadata != nil {
+		trimmedMeta := strings.TrimSpace(string(*patch.Metadata))
+		if trimmedMeta != "" && trimmedMeta != "null" {
+			var metaMap map[string]any
+			if err := json.Unmarshal(*patch.Metadata, &metaMap); err != nil {
+				return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "must be a JSON object")
+			}
+			for k := range metaMap {
+				if isReservedTailscaleMetadataKey(k) {
+					return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "tailscale_* keys cannot be modified by users")
+				}
+			}
+		}
+	}
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+
+	env, err = o.store.GetEnvironment(masterCtx, env.Id)
+	if err != nil {
+		return nil, err
+	}
+
+	workspaceChanged := false
+	if patch.Name != nil {
+		env.Name = strings.TrimSpace(*patch.Name)
+	}
+	if patch.IdleSuspendMinutes != nil {
+		env.IdleSuspendMinutes = *patch.IdleSuspendMinutes
+	}
+	if patch.WorkspaceRoot != nil {
+		trimmed := strings.TrimSpace(*patch.WorkspaceRoot)
+		if env.ProvisionerKind == model.AgentProvisionerK8s {
+			validated, valErr := ValidateWorkspaceRoot(trimmed)
+			if valErr != nil {
+				return nil, valErr
+			}
+			trimmed = validated
+		}
+		if env.WorkspaceRoot != trimmed {
+			workspaceChanged = true
+		}
+		env.WorkspaceRoot = trimmed
+	}
+	if patch.Metadata != nil {
+		merged, mergeErr := preserveAdminTailscaleMetadata(env.Metadata, *patch.Metadata)
+		if mergeErr != nil {
+			return nil, store.NewErrInvalidInput("AgentEnvironment", "Metadata", "must be a JSON object")
+		}
+		env.Metadata = merged
+	}
+
+	env.PreUpdate()
+	if appErr := env.IsValid(); appErr != nil {
+		return nil, appErr
+	}
+
+	updated, err := o.store.UpdateEnvironment(masterCtx, env)
+	if err != nil {
+		return nil, err
+	}
+	// If an older K8s StatefulSet still has a narrower BETTERMOST_WORKSPACE_ROOT (e.g. /workspace/project-a),
+	// normalize it to the fixed /workspace PVC mount root (no-op if already /workspace) without changing replicas!
+	if workspaceChanged && updated.ProvisionerKind == model.AgentProvisionerK8s {
+		if norm, ok := o.provisioner.(interface {
+			NormalizeWorkspaceMountRoot(ctx context.Context, env *model.AgentEnvironment) error
+		}); ok {
+			if nErr := norm.NormalizeWorkspaceMountRoot(masterCtx.Context(), updated); nErr != nil {
+				o.host.Logger().Warn("Failed to normalize legacy K8s workspace mount root",
+					mlog.String("env_id", updated.Id),
+					mlog.Err(nErr),
+				)
+			}
+		}
+	}
+	return updated, nil
+}
+
+// isReservedTailscaleMetadataKey reports whether k targets any reserved tailscale_* key,
+// including Unicode case-folded lookalikes (e.g. "tailſcale_node_name" using U+017F)
+// that encoding/json would match case-insensitively.
+func isReservedTailscaleMetadataKey(k string) bool {
+	trimmed := strings.TrimSpace(k)
+	if strings.HasPrefix(strings.ToLower(trimmed), "tailscale_") {
+		return true
+	}
+	runes := []rune(trimmed)
+	const prefixLen = len("tailscale_")
+	if len(runes) >= prefixLen && strings.EqualFold(string(runes[:prefixLen]), "tailscale_") {
+		return true
+	}
+	return false
+}
+
+func preserveAdminTailscaleMetadata(existing, incoming json.RawMessage) (json.RawMessage, error) {
+	trimmedIn := strings.TrimSpace(string(incoming))
+	inMap := make(map[string]any)
+	if trimmedIn != "" && trimmedIn != "null" {
+		if err := json.Unmarshal(incoming, &inMap); err != nil {
+			return nil, err
+		}
+		for k := range inMap {
+			if isReservedTailscaleMetadataKey(k) {
+				delete(inMap, k)
+			}
+		}
+	}
+	trimmedExisting := strings.TrimSpace(string(existing))
+	if trimmedExisting != "" && trimmedExisting != "null" && trimmedExisting != "{}" {
+		var existingMap map[string]any
+		if err := json.Unmarshal(existing, &existingMap); err == nil {
+			for k, v := range existingMap {
+				if isReservedTailscaleMetadataKey(k) {
+					inMap[k] = v
+				}
+			}
+		}
+	}
+	if len(inMap) == 0 {
+		return append(json.RawMessage(nil), incoming...), nil
+	}
+	raw, err := json.Marshal(inMap)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, string, error) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
+	if err != nil {
+		return nil, "", err
+	}
+
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+
+	env, err = o.store.GetEnvironment(masterCtx, env.Id)
+	if err != nil {
+		return nil, "", err
+	}
+	if env.ProvisionerKind == model.AgentProvisionerK8s && o.provisioner.Kind() != model.AgentProvisionerK8s {
+		return nil, "", ErrProvisionerMismatch
+	}
+
+	rawToken, tokenHash, err := GenerateToken()
+	if err != nil {
+		return nil, "", err
+	}
+
+	oldHash := env.AuthTokenHash
+
+	// Persist new hash in Postgres FIRST so a DB failure never mutates the K8s Secret.
+	if err := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, tokenHash, model.GetMillis()); err != nil {
+		return nil, "", err
+	}
+
+	if env.ProvisionerKind == model.AgentProvisionerK8s {
+		stillCurrent := func() (bool, error) {
+			cur, curErr := o.store.GetEnvironment(masterCtx, env.Id)
+			if curErr != nil {
+				return false, curErr
+			}
+			return cur.AuthTokenHash == tokenHash, nil
+		}
+		if checkedRotator, ok := o.provisioner.(interface {
+			RotateRunnerTokenIfCurrent(ctx context.Context, env *model.AgentEnvironment, rawToken string, stillCurrent func() (bool, error)) (bool, error)
+		}); ok {
+			secretUpdated, rotErr := checkedRotator.RotateRunnerTokenIfCurrent(masterCtx.Context(), env, rawToken, stillCurrent)
+			if rotErr != nil {
+				// Only roll back Postgres if the K8s Secret was confirmed NOT modified AND our
+				// rotation is still the current hash in Postgres (never overwrite a concurrent HA node's hash!).
+				if !secretUpdated && oldHash != "" {
+					if current, cErr := stillCurrent(); cErr == nil && current {
+						if rbErr := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, oldHash, model.GetMillis()); rbErr != nil {
+							o.host.Logger().Error("Failed to roll back environment auth token hash after K8s secret update failure",
+								mlog.String("env_id", env.Id),
+								mlog.Err(rbErr),
+							)
+						}
+					}
+				}
+				return nil, "", rotErr
+			}
+		} else if rotator, ok := o.provisioner.(runnerTokenRotator); ok {
+			secretUpdated, rotErr := rotator.RotateRunnerToken(masterCtx.Context(), env, rawToken)
+			if rotErr != nil {
+				if !secretUpdated && oldHash != "" {
+					if current, cErr := stillCurrent(); cErr == nil && current {
+						if rbErr := o.store.RotateEnvironmentTokenHash(masterCtx, env.Id, oldHash, model.GetMillis()); rbErr != nil {
+							o.host.Logger().Error("Failed to roll back environment auth token hash after K8s secret update failure",
+								mlog.String("env_id", env.Id),
+								mlog.Err(rbErr),
+							)
+						}
+					}
+				}
+				return nil, "", rotErr
+			}
+		}
+	}
+
+	o.gateway.CloseEnvironment(env.Id, false)
+	env.AuthTokenHash = tokenHash
+	return env, rawToken, nil
+}
+
+func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID)
+	if err != nil {
+		return err
+	}
+
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
+
+	env, err = o.store.GetEnvironment(masterCtx, env.Id)
+	if err != nil {
+		return err
+	}
+	if o.provisioner.Kind() != env.ProvisionerKind {
+		return ErrProvisionerMismatch
+	}
+
+	now := model.GetMillis()
+	o.gateway.CloseEnvironment(env.Id, true)
+	_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, "environment_deleted", sanitizeRunErrorMessage("environment_deleted"), now)
+	_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
+	o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("environment_deleted"))
+	// Collect thread IDs owned by this environment before deletion so in-memory handoff maps
+	// (including entries added via MarkThreadHandoff without envID) are fully purged.
+	var envThreadIDs []string
+	const pageSize = 200
+	for page := 0; ; page++ {
+		threads, listErr := o.store.ListThreadsByOwner(masterCtx, ownerUserID, model.AgentThreadListOptions{
+			Page:    page,
+			PerPage: pageSize,
+		})
+		if listErr != nil {
+			return listErr
+		}
+		for _, th := range threads {
+			if th.EnvironmentId == env.Id {
+				envThreadIDs = append(envThreadIDs, th.Id)
+			}
+		}
+		if len(threads) < pageSize {
+			break
+		}
+	}
+
+	// Never soft-delete the Postgres row if backing resource cleanup failed, so a retry can
+	// finish tearing down K8s resources without leaking StatefulSets/Secrets/PVCs.
+	if err := o.provisioner.Destroy(masterCtx.Context(), env); err != nil {
+		o.host.Logger().Warn("Provisioner Destroy failed; retaining environment record for retry",
+			mlog.String("env_id", env.Id),
+			mlog.Err(err),
+		)
+		return err
+	}
+	if err := o.store.DeleteEnvironment(masterCtx, env.Id, now); err != nil {
+		return err
+	}
+	o.purgeEnvironmentHandoffState(env.Id, envThreadIDs)
+	return nil
+}
+
+func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID string, set map[string]string, del []string) ([]string, error) {
+	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	return o.provisioner.SyncSecrets(rctx.Context(), env, set, del)
+}
+
+func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	return o.wakeEnvironmentByID(masterCtx, env.Id)
+}
+
+func (o *Orchestrator) wakeEnvironmentByID(masterCtx request.CTX, envID string) (*model.AgentEnvironment, error) {
+	unlockEnv := o.lockEnv(envID)
+	defer unlockEnv()
+
+	env, err := o.store.GetEnvironment(masterCtx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if o.provisioner.Kind() != env.ProvisionerKind {
+		return nil, ErrProvisionerMismatch
+	}
+
+	now := model.GetMillis()
+	if env.Status == model.AgentEnvStatusReady && o.gateway.IsConnected(env.Id) {
+		if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err == nil {
+			env.LastActivityAt = now
+		}
+		return env, nil
+	}
+	if err := o.provisioner.Wake(masterCtx.Context(), env); err != nil {
+		return nil, err
+	}
+	if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err != nil {
+		o.host.Logger().Warn("Failed to touch environment activity on wake", mlog.String("env_id", env.Id), mlog.Err(err))
+	} else {
+		env.LastActivityAt = now
+	}
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusWaking, env.ConnectedNodeId, env.LastHeartbeatAt); err != nil {
+		return nil, err
+	}
+	env.Status = model.AgentEnvStatusWaking
+	o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
+	o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
+	return env, nil
+}
+
+func (o *Orchestrator) autoWakeManagedEnv(masterCtx request.CTX, envID string) bool {
+	if o.provisioner.Kind() == model.AgentProvisionerExternal {
+		return true
+	}
+	if _, err := o.wakeEnvironmentByID(masterCtx, envID); err != nil {
+		o.host.Logger().Warn("Failed to auto-wake managed environment for queued turn",
+			mlog.String("env_id", envID),
+			mlog.Err(err),
+		)
+		return false
+	}
+	return true
+}
+
+func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, force bool) (*model.AgentEnvironment, error) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	return o.suspendEnvironmentByID(masterCtx, env.Id, 0, false, force)
+}
+
+// SuspendEnvironmentByID suspends a specific environment row under lockEnv using master DB reads.
+// When force is false, it atomically claims the idle environment in Postgres via
+// ClaimIdleEnvironmentForSuspend (HA-safe against concurrent SaveRun on another node,
+// LastActivityAt updates including from 0, and IdleSuspendMinutes changes).
+func (o *Orchestrator) SuspendEnvironmentByID(rctx request.CTX, envID string, expectedLastActivityAt int64, force bool) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	_, err := o.suspendEnvironmentByID(masterCtx, envID, expectedLastActivityAt, !force, force)
+	return err
+}
+
+func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID string, expectedLastActivityAt int64, useIdleClaim bool, force bool) (*model.AgentEnvironment, error) {
+	unlockEnv := o.lockEnv(envID)
+	defer unlockEnv()
+
+	env, err := o.store.GetEnvironment(masterCtx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if o.provisioner.Kind() != env.ProvisionerKind {
+		return nil, ErrProvisionerMismatch
+	}
+
+	now := model.GetMillis()
+	if useIdleClaim && !force {
+		// HA-safe atomic claim in Postgres: verifies status IN (ready, degraded),
+		// lastactivityat == expectedLastActivityAt (even when 0), idle threshold elapsed,
+		// and NOT EXISTS active runs under row lock coordinated with SaveRun's FOR SHARE.
+		claimed, err := o.store.ClaimIdleEnvironmentForSuspend(masterCtx, env.Id, expectedLastActivityAt, now)
+		if err != nil {
+			return nil, err
+		}
+		if !claimed {
+			return nil, ErrActiveRunsExist
+		}
+
+		o.gateway.CloseEnvironment(env.Id, true)
+		if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
+			// Roll back DB status so the idle reaper can retry on a subsequent sweep.
+			_ = o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusDegraded, "", env.LastHeartbeatAt)
+			return nil, err
+		}
+		// HA post-suspend reconciliation: if another node admitted a turn or woke this environment
+		// between our Postgres claim and our K8s scale-down, immediately restore replicas=1 so the
+		// queued turn is never stranded by out-of-order scale calls!
+		freshEnv, fErr := o.store.GetEnvironment(masterCtx, env.Id)
+		activeNow, cErr := o.store.CountActiveRunsByEnv(masterCtx, env.Id)
+		if (fErr == nil && freshEnv != nil && freshEnv.Status != model.AgentEnvStatusSuspended) || (cErr == nil && activeNow > 0) {
+			wakeTarget := env
+			if freshEnv != nil {
+				wakeTarget = freshEnv
+			}
+			_ = o.provisioner.Wake(masterCtx.Context(), wakeTarget)
+			return nil, ErrActiveRunsExist
+		}
+		env.Status = model.AgentEnvStatusSuspended
+		env.ConnectedNodeId = ""
+		o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
+		o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
+		return env, nil
+	}
+
+	activeCount, err := o.store.CountActiveRunsByEnv(masterCtx, env.Id)
+	if err != nil {
+		return nil, err
+	}
+	if activeCount > 0 && !force {
+		return nil, ErrActiveRunsExist
+	}
+	if activeCount > 0 && force {
+		_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, "environment_suspended", sanitizeRunErrorMessage("environment_suspended"), now)
+		_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
+		o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("environment_suspended"))
+	}
+
+	o.gateway.CloseEnvironment(env.Id, true)
+	if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
+		return nil, err
+	}
+	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusSuspended, "", env.LastHeartbeatAt); err != nil {
+		return nil, err
+	}
+	env.Status = model.AgentEnvStatusSuspended
+	env.ConnectedNodeId = ""
+	o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
+	o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
+	return env, nil
+}
+
+func (o *Orchestrator) ListProviders(rctx request.CTX, ownerUserID string) ([]*model.AgentProviderInstance, error) {
+	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	return o.store.ListProviderInstancesByEnv(rctx, env.Id)
+}
+
+func (o *Orchestrator) ProbeProviders(rctx request.CTX, ownerUserID string, drivers []string) error {
+	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	if err != nil {
+		return err
+	}
+	return o.gateway.SendCommand(env.Id, MsgServerProbeProviders, ServerProbeProvidersPayload{Drivers: drivers})
+}
+
+// --- Threads ---
+
+func (o *Orchestrator) ListThreads(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
+	return o.store.ListThreadsByOwner(rctx, ownerUserID, opts)
+}
+
+func (o *Orchestrator) GetThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
+	return o.store.GetThread(rctx, threadID)
+}
+
+func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req CreateThreadRequest) (*model.AgentThread, *model.AgentRun, error) {
+	bot, err := o.EnsureSystemAgentBot(rctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	if err != nil {
+		return nil, nil, err
+	}
+	dmChannel, err := o.host.GetOrCreateDirectChannel(rctx, ownerUserID, bot.UserId)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rootMsg := strings.TrimSpace(req.InitialPrompt)
+	if rootMsg == "" {
+		if strings.TrimSpace(req.Title) != "" {
+			rootMsg = strings.TrimSpace(req.Title)
+		} else {
+			rootMsg = "New agent thread"
+		}
+	}
+
+	rootPost, err := o.host.CreatePost(rctx, &model.Post{
+		UserId:    ownerUserID,
+		ChannelId: dmChannel.Id,
+		Message:   rootMsg,
+		FileIds:   req.FileIDs,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	driver := req.DriverKind
+	if driver == "" {
+		driver = o.defaultDriver()
+	}
+	runtimeMode := req.RuntimeMode
+	if runtimeMode == "" {
+		runtimeMode = o.defaultRuntimeMode()
+	}
+	interactionMode := req.InteractionMode
+	if interactionMode == "" {
+		interactionMode = model.AgentInteractionModeDefault
+	}
+	cwd := strings.TrimSpace(req.Cwd)
+	if cwd == "" {
+		cwd = env.WorkspaceRoot
+	}
+
+	title := strings.TrimSpace(req.Title)
+	titleSource := model.AgentTitleSourceUser
+	if title == "" {
+		title = deriveFallbackTitle(req.InitialPrompt)
+		titleSource = model.AgentTitleSourceFallback
+	}
+
+	thread, err := o.store.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:        ownerUserID,
+		EnvironmentId:      env.Id,
+		ChannelId:          dmChannel.Id,
+		RootPostId:         rootPost.Id,
+		BotUserId:          bot.UserId,
+		Title:              title,
+		TitleSource:        titleSource,
+		DriverKind:         driver,
+		ProviderInstanceId: req.ProviderInstanceID,
+		Model:              req.Model,
+		RuntimeMode:        runtimeMode,
+		InteractionMode:    interactionMode,
+		Cwd:                cwd,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	o.projector.PublishThreadUpdated(ownerUserID, thread, "created")
+
+	var firstRun *model.AgentRun
+	if strings.TrimSpace(req.InitialPrompt) != "" {
+		firstRun, err = o.StartTurn(rctx, thread.Id, StartTurnRequest{
+			Prompt:        req.InitialPrompt,
+			FileIDs:       rootPost.FileIds,
+			TriggerPostID: rootPost.Id,
+		})
+		if err != nil {
+			return thread, nil, err
+		}
+	}
+
+	return thread, firstRun, nil
+}
+
+func (o *Orchestrator) GetThreadDetail(rctx request.CTX, threadID string) (*ThreadDetail, error) {
+	thread, err := o.store.GetThread(rctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := o.store.ListRunsByThread(rctx, threadID, 0)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := o.store.ListPendingRequestsByThread(rctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	return &ThreadDetail{
+		Thread:          thread,
+		Runs:            runs,
+		PendingRequests: pending,
+	}, nil
+}
+
+func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch UpdateThreadRequest) (*model.AgentThread, error) {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		return nil, err
+	}
+
+	if patch.Title != nil {
+		trimmed := strings.TrimSpace(*patch.Title)
+		if trimmed != "" {
+			thread.Title = trimmed
+			thread.TitleSource = model.AgentTitleSourceUser
+		}
+	}
+	driverSwitched := false
+	if patch.DriverKind != nil && *patch.DriverKind != "" && *patch.DriverKind != thread.DriverKind {
+		thread.DriverKind = *patch.DriverKind
+		thread.NativeThreadId = ""
+		driverSwitched = true
+	}
+	if patch.ProviderInstanceID != nil {
+		thread.ProviderInstanceId = *patch.ProviderInstanceID
+	}
+	if patch.Model != nil {
+		thread.Model = *patch.Model
+	}
+	if patch.RuntimeMode != nil && *patch.RuntimeMode != "" {
+		thread.RuntimeMode = *patch.RuntimeMode
+	}
+	if patch.InteractionMode != nil && *patch.InteractionMode != "" {
+		thread.InteractionMode = *patch.InteractionMode
+	}
+	if patch.Cwd != nil {
+		thread.Cwd = strings.TrimSpace(*patch.Cwd)
+	}
+
+	updated, err := o.store.UpdateThread(masterCtx, thread)
+	if err != nil {
+		return nil, err
+	}
+	if driverSwitched {
+		o.setThreadHandoff(updated.Id, updated.EnvironmentId, HandoffTriggerDriverSwitch, updated.DriverKind)
+	}
+	o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
+	return updated, nil
+}
+
+func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Mark archived FIRST while holding thread lock so concurrent drainQueue/StartTurn cannot dispatch new runs.
+	now := model.GetMillis()
+	if err := o.store.SetThreadArchived(masterCtx, threadID, now); err != nil {
+		return nil, err
+	}
+	thread.ArchivedAt = now
+	thread.UpdateAt = now
+
+	if err := o.cancelThreadRunsLocked(masterCtx, thread, "thread_archived", now); err != nil {
+		return nil, err
+	}
+
+	_ = o.gateway.SendCommand(thread.EnvironmentId, MsgServerUnloadThread, ServerUnloadThreadPayload{
+		ThreadID:       thread.Id,
+		DriverKind:     thread.DriverKind,
+		NativeThreadID: thread.NativeThreadId,
+	})
+
+	o.projector.PublishThreadUpdated(thread.OwnerUserId, thread, "archived")
+	return thread, nil
+}
+
+func (o *Orchestrator) UnarchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.store.SetThreadArchived(masterCtx, threadID, 0); err != nil {
+		return nil, err
+	}
+	thread.ArchivedAt = 0
+	thread.UpdateAt = model.GetMillis()
+	o.projector.PublishThreadUpdated(thread.OwnerUserId, thread, "unarchived")
+	return thread, nil
+}
+
+func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		return err
+	}
+
+	now := model.GetMillis()
+	if err := o.cancelThreadRunsLocked(masterCtx, thread, "thread_deleted", now); err != nil {
+		return err
+	}
+
+	_ = o.gateway.SendCommand(thread.EnvironmentId, MsgServerUnloadThread, ServerUnloadThreadPayload{
+		ThreadID:       thread.Id,
+		DriverKind:     thread.DriverKind,
+		NativeThreadID: thread.NativeThreadId,
+	})
+
+	if err := o.store.DeleteThread(masterCtx, threadID, now); err != nil {
+		return err
+	}
+	o.purgeThreadHandoffState(threadID)
+	thread.DeleteAt = now
+	o.projector.PublishThreadUpdated(thread.OwnerUserId, thread, "deleted")
+	return nil
+}
+
+// cancelRunLocallyLocked finalizes a server-initiated local interruption for one run.
+// Caller MUST already hold lockThread(thread.Id).
+// Persists the assistant post BEFORE UpdateRunStatus so any post-update failure keeps the run
+// active in Postgres for clean retry; publishes WS cancel and untracks ONLY after UpdateRunStatus commits.
+func (o *Orchestrator) cancelRunLocallyLocked(
+	rctx request.CTX,
+	thread *model.AgentThread,
+	run *model.AgentRun,
+	reason string,
+	safeMsg string,
+	now int64,
+) error {
+	unlockRun := o.lockRun(run.Id)
+	defer unlockRun()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	freshRun, err := o.store.GetRun(masterCtx, run.Id)
+	if err != nil {
+		return err
+	}
+	if !freshRun.Status.IsActive() {
+		o.untrackRun(thread.EnvironmentId, freshRun.Id, thread, freshRun)
+		return nil
+	}
+
+	meta := o.projectionMetaForRun(thread, freshRun)
+
+	// Step 1: Persist final assistant post BEFORE committing terminal status in Postgres.
+	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, model.AgentRunStatusInterrupted, "", safeMsg)
+	if err != nil {
+		return fmt.Errorf("persist interrupted response post: %w", err)
+	}
+
+	// Step 2: Atomically commit terminal status in Postgres.
+	if err := o.store.UpdateRunStatus(masterCtx, freshRun.Id, model.AgentRunStatusInterrupted, "", reason, safeMsg, nil, now); err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			o.untrackRun(thread.EnvironmentId, freshRun.Id, thread, freshRun)
+			return nil
+		}
+		return err
+	}
+
+	// Step 3: Only after UpdateRunStatus committed, untrack, mark terminal cursor, and emit WS cancel.
+	o.untrackRun(thread.EnvironmentId, freshRun.Id, thread, freshRun)
+	o.gateway.MarkRunTerminal(thread.EnvironmentId, freshRun.Id)
+	o.projector.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, finalText)
+	return nil
+}
+
+// cancelThreadRunsLocked cancels all queued runs locally (without sending server.interrupt_turn)
+// and interrupts only dispatched/running runs on the runner, expiring pending requests and releasing stream state.
+func (o *Orchestrator) cancelThreadRunsLocked(rctx request.CTX, thread *model.AgentThread, reason string, now int64) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	runs, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
+	if err != nil {
+		return err
+	}
+
+	safeMsg := sanitizeRunErrorMessage(reason)
+	for _, run := range runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+
+		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			return err
+		}
+
+		dispatched := o.isRunDispatched(run.Id)
+		if !dispatched && run.Status == model.AgentRunStatusQueued {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
+				return err
+			}
+			continue
+		}
+
+		sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+			RunID:    run.Id,
+			ThreadID: thread.Id,
+			Reason:   reason,
+		})
+		if sendErr != nil {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID string, now int64) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	reqs, err := o.store.ListRequestsByRun(masterCtx, runID)
+	if err != nil {
+		return err
+	}
+	for _, req := range reqs {
+		if req.Status != model.AgentRuntimeRequestStatusPending {
+			continue
+		}
+		unlockReq := o.lockRequest(req.Id)
+		freshReq, getErr := o.store.GetRuntimeRequest(masterCtx, req.Id)
+		if getErr != nil {
+			unlockReq()
+			var nf *store.ErrNotFound
+			if errors.As(getErr, &nf) {
+				continue
+			}
+			return getErr
+		}
+		if freshReq.Status != model.AgentRuntimeRequestStatusPending {
+			unlockReq()
+			continue
+		}
+		resolveErr := o.store.ResolveRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusCancelled, json.RawMessage(`{}`), now)
+		unlockReq()
+		if resolveErr != nil {
+			var conflict *store.ErrConflict
+			var nf *store.ErrNotFound
+			if !errors.As(resolveErr, &conflict) && !errors.As(resolveErr, &nf) {
+				return resolveErr
+			}
+		}
+	}
+	return nil
+}
+
+// --- Turns, Runs, Hooks, Approvals ---
+
+// HandleUserPost is invoked asynchronously from App.CreatePost to detect both:
+// 1. First root DM messages sent by a human user directly to the trusted system AI bot (Mobile UX), and
+// 2. Follow-up replies inside an existing AgentThread DM.
+func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
+	if post == nil || !o.isEnabled() {
+		return
+	}
+	if post.Type != "" || post.UserId == "" {
+		return
+	}
+	if strings.TrimSpace(post.Message) == "" && len(post.FileIds) == 0 {
+		return
+	}
+
+	// Case 1: Root DM message directly to the trusted system AI bot -> auto-create AgentThread and start turn!
+	if post.RootId == "" {
+		o.handleNewDMRootPost(rctx, post)
+		return
+	}
+
+	// Case 2: Reply in an existing AgentThread.
+	thread, err := o.store.GetThreadByRootPostID(rctx, post.RootId)
+	if err != nil {
+		return
+	}
+	if thread.OwnerUserId != post.UserId || thread.ChannelId != post.ChannelId || thread.ArchivedAt != 0 {
+		return
+	}
+
+	// Belt-and-suspenders dedup by TriggerPostId.
+	runs, err := o.store.ListRunsByThread(rctx, thread.Id, 0)
+	if err == nil {
+		for _, r := range runs {
+			if r.TriggerPostId == post.Id {
+				return
+			}
+		}
+	}
+
+	if _, err := o.StartTurn(rctx, thread.Id, StartTurnRequest{
+		Prompt:        post.Message,
+		FileIDs:       post.FileIds,
+		TriggerPostID: post.Id,
+	}); err != nil {
+		o.host.Logger().Warn("Failed to start agent turn from DM thread reply",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("post_id", post.Id),
+			mlog.Err(err),
+		)
+	}
+}
+
+func (o *Orchestrator) handleNewDMRootPost(rctx request.CTX, post *model.Post) {
+	ch, err := o.host.GetChannel(rctx, post.ChannelId)
+	if err != nil || ch == nil || ch.Type != model.ChannelTypeDirect {
+		return
+	}
+	bot, err := o.EnsureSystemAgentBot(rctx)
+	if err != nil || bot == nil || post.UserId == bot.UserId {
+		return
+	}
+	// Verify this DM is strictly between post.UserId and the trusted system agent bot.
+	expectedDMName := model.GetDMNameFromIds(post.UserId, bot.UserId)
+	if ch.Name != expectedDMName {
+		return
+	}
+	// Do not trigger turns from bots, deactivated users, or on sender lookup error (fail closed).
+	sender, uErr := o.host.GetUser(rctx, post.UserId)
+	if uErr != nil || sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+		return
+	}
+
+	env, err := o.GetUserEnvironment(rctx, post.UserId)
+	if err != nil {
+		o.host.Logger().Warn("Failed to ensure user environment on DM root post",
+			mlog.String("user_id", post.UserId),
+			mlog.Err(err),
+		)
+		return
+	}
+
+	thread, err := o.store.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:     post.UserId,
+		EnvironmentId:   env.Id,
+		ChannelId:       ch.Id,
+		RootPostId:      post.Id,
+		BotUserId:       bot.UserId,
+		Title:           deriveFallbackTitle(post.Message),
+		TitleSource:     model.AgentTitleSourceFallback,
+		DriverKind:      o.defaultDriver(),
+		RuntimeMode:     o.defaultRuntimeMode(),
+		InteractionMode: model.AgentInteractionModeDefault,
+		Cwd:             env.WorkspaceRoot,
+	})
+	if err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			// Recover cleanly if a previous attempt created the thread but failed before saving its first run.
+			existingThread, getErr := o.store.GetThreadByRootPostID(rctx, post.Id)
+			if getErr != nil || existingThread.OwnerUserId != post.UserId || existingThread.ArchivedAt != 0 {
+				return
+			}
+			runs, listErr := o.store.ListRunsByThread(rctx, existingThread.Id, 0)
+			if listErr != nil {
+				return
+			}
+			for _, r := range runs {
+				if r.TriggerPostId == post.Id {
+					return // First run already exists.
+				}
+			}
+			if len(runs) > 0 {
+				return
+			}
+			thread = existingThread
+		} else {
+			o.host.Logger().Warn("Failed to save AgentThread for DM root post",
+				mlog.String("post_id", post.Id),
+				mlog.Err(err),
+			)
+			return
+		}
+	} else {
+		o.projector.PublishThreadUpdated(post.UserId, thread, "created")
+	}
+
+	if _, err := o.StartTurn(rctx, thread.Id, StartTurnRequest{
+		Prompt:        post.Message,
+		FileIDs:       post.FileIds,
+		TriggerPostID: post.Id,
+	}); err != nil {
+		o.host.Logger().Warn("Failed to start first turn for DM root post",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("post_id", post.Id),
+			mlog.Err(err),
+		)
+	}
+}
+
+func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTurnRequest) (*model.AgentRun, error) {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	if thread.ArchivedAt != 0 {
+		return nil, ErrThreadArchived
+	}
+
+	existingRuns, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	// Idempotent deduplication by TriggerPostID strictly under thread lock so concurrent
+	// DM root/reply retries can never create duplicate response posts or runs.
+	if req.TriggerPostID != "" && !req.AllowDuplicateTrigger {
+		for _, r := range existingRuns {
+			if r.TriggerPostId == req.TriggerPostID {
+				return r, nil
+			}
+		}
+	}
+
+	// Apply per-turn overrides if supplied.
+	threadDirty := false
+	driverSwitched := false
+	if req.DriverKind != "" && req.DriverKind != thread.DriverKind {
+		thread.DriverKind = req.DriverKind
+		thread.NativeThreadId = ""
+		driverSwitched = true
+		threadDirty = true
+	}
+	if req.Model != "" && req.Model != thread.Model {
+		thread.Model = req.Model
+		threadDirty = true
+	}
+	if req.RuntimeMode != "" && req.RuntimeMode != thread.RuntimeMode {
+		thread.RuntimeMode = req.RuntimeMode
+		threadDirty = true
+	}
+	if req.InteractionMode != "" && req.InteractionMode != thread.InteractionMode {
+		thread.InteractionMode = req.InteractionMode
+		threadDirty = true
+	}
+	if threadDirty {
+		updated, updErr := o.store.UpdateThread(masterCtx, thread)
+		if updErr != nil {
+			return nil, updErr
+		}
+		thread = updated
+		if driverSwitched {
+			o.setThreadHandoff(thread.Id, thread.EnvironmentId, HandoffTriggerDriverSwitch, thread.DriverKind)
+		}
+	}
+
+	var anyActiveRun *model.AgentRun
+	var executingRun *model.AgentRun
+	for _, r := range existingRuns {
+		if r.Status.IsActive() {
+			if anyActiveRun == nil {
+				anyActiveRun = r
+			}
+			// Only an actually executing, runner-dispatched run can be steered (never a queued run).
+			if (r.Status == model.AgentRunStatusRunning ||
+				r.Status == model.AgentRunStatusWaitingApproval ||
+				r.Status == model.AgentRunStatusWaitingInput) && o.isRunDispatchedOnConn(thread.EnvironmentId, r.Id) {
+				executingRun = r
+				break
+			}
+		}
+	}
+
+	// Auto-steer ONLY when a run is actively executing on the runner and the provider supports steering.
+	if executingRun != nil && o.providerSupportsSteer(masterCtx, thread) {
+		if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
+			RunID:    executingRun.Id,
+			ThreadID: thread.Id,
+			Message:  req.Prompt,
+		}); err == nil {
+			_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
+			return executingRun, nil
+		}
+	}
+
+	// Create or load the authorized triggerPost; attachment metadata is ALWAYS sourced from the saved post.
+	var triggerPost *model.Post
+	if req.TriggerPostID == "" {
+		userPost, postErr := o.host.CreatePost(masterCtx, &model.Post{
+			UserId:    thread.OwnerUserId,
+			ChannelId: thread.ChannelId,
+			RootId:    thread.RootPostId,
+			Message:   req.Prompt,
+			FileIds:   req.FileIDs,
+		})
+		if postErr != nil {
+			return nil, postErr
+		}
+		triggerPost = userPost
+	} else {
+		p, pErr := o.host.GetPost(masterCtx, req.TriggerPostID)
+		if pErr == nil && p != nil {
+			triggerPost = p
+		}
+	}
+
+	triggerPostID := req.TriggerPostID
+	if triggerPost != nil {
+		triggerPostID = triggerPost.Id
+	}
+
+	runID := model.NewId()
+	respPost, err := o.host.CreatePost(masterCtx, &model.Post{
+		Type:      model.PostTypeLLMBot,
+		UserId:    thread.BotUserId,
+		ChannelId: thread.ChannelId,
+		RootId:    thread.RootPostId,
+		Message:   "",
+		Props: model.StringInterface{
+			"llm_requester_user_id": thread.OwnerUserId,
+			"conversation_id":       thread.Id,
+			"harness_thread_id":     thread.Id,
+			"harness_run_id":        runID,
+			"harness_driver":        string(thread.DriverKind),
+			"harness_model":         thread.Model,
+			"harness_status":        string(model.AgentRunStatusQueued),
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Coordinate run admission + activity timestamp under lockEnv (strict lockThread -> lockEnv order)
+	// so SuspendEnvironmentByID cannot race with a newly admitted turn.
+	unlockEnv := o.lockEnv(thread.EnvironmentId)
+	run, err := o.store.SaveRun(masterCtx, &model.AgentRun{
+		Id:             runID,
+		AgentThreadId:  thread.Id,
+		TriggerPostId:  triggerPostID,
+		ResponsePostId: respPost.Id,
+		DriverKind:     thread.DriverKind,
+		Model:          thread.Model,
+		Status:         model.AgentRunStatusQueued,
+	})
+	if err != nil {
+		unlockEnv()
+		return nil, err
+	}
+
+	o.trackRun(thread.EnvironmentId, RunProjectionMeta{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		OwnerUserID:    thread.OwnerUserId,
+		ResponsePostID: respPost.Id,
+	})
+
+	_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
+	unlockEnv()
+
+	// Retain prompt until EventRunStarted or untrackRun so a dropped server.start_turn can be re-dispatched on reconnect.
+	o.mu.Lock()
+	o.queuedRunPrompt[run.Id] = StartTurnRequest{
+		Prompt:        req.Prompt,
+		TriggerPostID: triggerPostID,
+	}
+	o.mu.Unlock()
+
+	// If another run is already active (executing OR already dispatched/queued), keep this run queued.
+	// If the managed runner is still disconnected (e.g. previous wake failed), ensure a wake is triggered/retried.
+	if anyActiveRun != nil {
+		if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.gateway.IsConnected(thread.EnvironmentId) {
+			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
+				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
+			}
+		}
+		return run, nil
+	}
+
+	// Dispatch synchronously under thread lock so concurrent runner.hello / StartTurn cannot double-dispatch.
+	// If dispatch fails (disconnected, queue full, etc.), NEVER untrack an already-saved queued run:
+	// leave it queued without a dispatchedRuns entry so reconnect or a scheduled retry drains it cleanly!
+	gen, err := o.dispatchRunToRunner(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns)
+	if err != nil {
+		if errors.Is(err, ErrRunnerNotConnected) {
+			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
+				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
+			}
+		} else if errors.Is(err, ErrRunnerQueueFull) || o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
+			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
+		}
+		return run, nil
+	}
+	o.markRunDispatchedForEnv(thread.EnvironmentId, run.Id, gen)
+
+	return run, nil
+}
+
+func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, triggerPost *model.Post, threadRuns []*model.AgentRun) (uint64, error) {
+	if triggerPost == nil && run.TriggerPostId != "" {
+		if p, err := o.host.GetPost(rctx, run.TriggerPostId); err == nil {
+			triggerPost = p
+		}
+	}
+	if prompt == "" && triggerPost != nil && triggerPost.Message != "" {
+		prompt = triggerPost.Message
+	}
+
+	// Build attachments strictly from the saved, authorized triggerPost.FileIds and verify channel/post ownership.
+	attachments := make([]TurnAttachment, 0)
+	if triggerPost != nil && len(triggerPost.FileIds) > 0 {
+		for _, fid := range triggerPost.FileIds {
+			fi, err := o.host.GetFileInfo(rctx, fid)
+			if err != nil || fi == nil {
+				continue
+			}
+			if !isFileAuthorizedForPost(fi, triggerPost, thread.ChannelId) {
+				o.host.Logger().Warn("Skipped unauthorized file attachment on agent turn",
+					mlog.String("file_id", fid),
+					mlog.String("post_id", triggerPost.Id),
+					mlog.String("channel_id", thread.ChannelId),
+				)
+				continue
+			}
+			attachments = append(attachments, TurnAttachment{
+				ID:       fi.Id,
+				Name:     fi.Name,
+				MimeType: fi.MimeType,
+				Size:     fi.Size,
+			})
+		}
+	}
+
+	sameDriver := run.DriverKind == thread.DriverKind
+	nativeThreadID := ""
+	if sameDriver {
+		nativeThreadID = thread.NativeThreadId
+	}
+
+	plan := o.resolveHandoffForDispatch(thread, run, threadRuns)
+
+	var handoff *ContextHandoff
+	if plan.triggerReason != "" {
+		opts := DefaultHandoffOptions()
+		if plan.compact {
+			opts = CompactFallbackHandoffOptions()
+		}
+		opts.ExcludeRunID = run.Id
+
+		var err error
+		handoff, err = BuildContextHandoffWithRuns(rctx, o.store, o.host, thread, threadRuns, plan.triggerReason, opts)
+		if err != nil {
+			o.host.Logger().Warn("Failed to build portable context handoff; deferring turn dispatch",
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.String("reason", plan.triggerReason),
+				mlog.Err(err),
+			)
+			return 0, err
+		}
+	}
+
+	allowedFileIDs := make([]string, 0, len(attachments))
+	for _, att := range attachments {
+		if att.ID != "" {
+			allowedFileIDs = append(allowedFileIDs, att.ID)
+		}
+	}
+
+	scopedToken, tokErr := o.IssueScopedRunToken(thread, run, allowedFileIDs, DefaultScopedRunTokenScopes)
+	if tokErr != nil {
+		if len(attachments) > 0 {
+			o.host.Logger().Warn("Failed to mint scoped run token for turn with attachments; deferring turn dispatch",
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.Err(tokErr),
+			)
+			return 0, fmt.Errorf("mint scoped run token for turn with attachments: %w", tokErr)
+		}
+		o.host.Logger().Warn("Failed to mint scoped run token; proceeding without scoped token",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("run_id", run.Id),
+			mlog.Err(tokErr),
+		)
+	}
+
+	apiBaseURL := deriveHarnessAPIBaseURL(o.host.Config())
+	mcpURL := ""
+	if apiBaseURL != "" {
+		mcpURL = apiBaseURL + "/harness/mcp"
+	}
+
+	payload := ServerStartTurnPayload{
+		RunID:              run.Id,
+		ThreadID:           thread.Id,
+		DriverKind:         run.DriverKind,
+		ProviderInstanceID: thread.ProviderInstanceId,
+		NativeThreadID:     nativeThreadID,
+		Model:              run.Model,
+		RuntimeMode:        thread.RuntimeMode,
+		InteractionMode:    thread.InteractionMode,
+		Cwd:                thread.Cwd,
+		Prompt:             prompt,
+		Attachments:        attachments,
+		Handoff:            handoff,
+		ScopedRunToken:     scopedToken,
+		APIBaseURL:         apiBaseURL,
+		MCPURL:             mcpURL,
+	}
+
+	gen, err := o.gateway.SendCommandSyncWithGen(rctx.Context(), thread.EnvironmentId, MsgServerStartTurn, payload)
+	if err != nil {
+		return 0, err
+	}
+	// Only record handoff dispatch AFTER SendCommandSyncWithGen succeeds so offline/queue-full
+	// retries never lose pending handoffReason or environment reset state.
+	if plan.dispatchInfo.threadSeq > 0 || plan.dispatchInfo.envResetGen > 0 {
+		o.markHandoffDispatched(run.Id, plan.dispatchInfo)
+	}
+	return gen, nil
+}
+
+func isFileAuthorizedForPost(fi *model.FileInfo, post *model.Post, channelID string) bool {
+	if fi == nil || post == nil {
+		return false
+	}
+	if fi.PostId != "" {
+		return fi.PostId == post.Id
+	}
+	if fi.ChannelId != "" {
+		return fi.ChannelId == channelID
+	}
+	return fi.CreatorId == post.UserId
+}
+
+func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason string) error {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		return err
+	}
+	runs, err := o.store.ListRunsByThread(masterCtx, threadID, 0)
+	if err != nil {
+		return err
+	}
+
+	now := model.GetMillis()
+	safeMsg := sanitizeRunErrorMessage(reason)
+	found := false
+	for _, run := range runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+		found = true
+		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			return err
+		}
+
+		if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
+				return err
+			}
+			continue
+		}
+
+		sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+			RunID:    run.Id,
+			ThreadID: thread.Id,
+			Reason:   reason,
+		})
+		if sendErr != nil {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
+				return err
+			}
+		}
+	}
+	if !found {
+		return ErrNoActiveRun
+	}
+	return nil
+}
+
+// InterruptByResponsePost stops ONLY the specific run associated with responsePostID.
+func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	run, err := o.store.GetRunByResponsePostID(masterCtx, responsePostID)
+	if err != nil {
+		return err
+	}
+
+	unlockThread := o.lockThread(run.AgentThreadId)
+	defer unlockThread()
+
+	// Re-fetch under thread lock from master to avoid acting on stale status.
+	run, err = o.store.GetRun(masterCtx, run.Id)
+	if err != nil {
+		return err
+	}
+	if !run.Status.IsActive() {
+		return ErrNoActiveRun
+	}
+	thread, err := o.store.GetThread(masterCtx, run.AgentThreadId)
+	if err != nil {
+		return err
+	}
+
+	now := model.GetMillis()
+	reason := "user_stopped"
+	safeMsg := sanitizeRunErrorMessage(reason)
+	if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+		return err
+	}
+
+	// If this specific run was queued and never sent to the runner, cancel locally without interrupting runner.
+	if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
+		return o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now)
+	}
+
+	sendErr := o.gateway.SendCommand(thread.EnvironmentId, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+		RunID:    run.Id,
+		ThreadID: thread.Id,
+		Reason:   reason,
+	})
+	if sendErr != nil {
+		return o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now)
+	}
+	return nil
+}
+
+func (o *Orchestrator) SteerThread(rctx request.CTX, threadID string, message string) error {
+	thread, err := o.store.GetThread(rctx, threadID)
+	if err != nil {
+		return err
+	}
+	if !o.providerSupportsSteer(rctx, thread) {
+		return ErrSteerNotSupported
+	}
+	runs, err := o.store.ListRunsByThread(rctx, threadID, 0)
+	if err != nil {
+		return err
+	}
+	var activeRun *model.AgentRun
+	for _, r := range runs {
+		if (r.Status == model.AgentRunStatusRunning ||
+			r.Status == model.AgentRunStatusWaitingApproval ||
+			r.Status == model.AgentRunStatusWaitingInput) && o.isRunDispatched(r.Id) {
+			activeRun = r
+			break
+		}
+	}
+	if activeRun == nil {
+		return ErrNoActiveRun
+	}
+	return o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
+		RunID:    activeRun.Id,
+		ThreadID: thread.Id,
+		Message:  message,
+	})
+}
+
+func (o *Orchestrator) RegenerateResponsePost(rctx request.CTX, responsePostID string) (*model.AgentRun, error) {
+	run, err := o.store.GetRunByResponsePostID(rctx, responsePostID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status.IsActive() {
+		_ = o.InterruptByResponsePost(rctx, responsePostID)
+	}
+
+	prompt := ""
+	var fileIDs []string
+	if run.TriggerPostId != "" {
+		if triggerPost, pErr := o.host.GetPost(rctx, run.TriggerPostId); pErr == nil && triggerPost != nil {
+			prompt = triggerPost.Message
+			fileIDs = triggerPost.FileIds
+		}
+	}
+
+	return o.StartTurn(rctx, run.AgentThreadId, StartTurnRequest{
+		Prompt:                prompt,
+		FileIDs:               fileIDs,
+		TriggerPostID:         run.TriggerPostId,
+		AllowDuplicateTrigger: true,
+	})
+}
+
+func (o *Orchestrator) GetRunDetail(rctx request.CTX, runID string) (*RunDetail, error) {
+	run, err := o.store.GetRun(rctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	thread, err := o.store.GetThread(rctx, run.AgentThreadId)
+	if err != nil {
+		return nil, err
+	}
+	items, err := o.store.ListTurnItemsByRun(rctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	reqs, err := o.store.ListRequestsByRun(rctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	return &RunDetail{
+		Run:      run,
+		Items:    items,
+		Requests: reqs,
+		Thread:   thread,
+	}, nil
+}
+
+func (o *Orchestrator) GetRuntimeRequestWithThread(rctx request.CTX, reqID string) (*model.AgentRuntimeRequest, *model.AgentThread, error) {
+	req, err := o.store.GetRuntimeRequest(rctx, reqID)
+	if err != nil {
+		return nil, nil, err
+	}
+	thread, err := o.store.GetThread(rctx, req.AgentThreadId)
+	if err != nil {
+		return nil, nil, err
+	}
+	return req, thread, nil
+}
+
+func (o *Orchestrator) GetRunWithThreadByResponsePostID(rctx request.CTX, responsePostID string) (*model.AgentRun, *model.AgentThread, error) {
+	run, err := o.store.GetRunByResponsePostID(rctx, responsePostID)
+	if err != nil {
+		return nil, nil, err
+	}
+	thread, err := o.store.GetThread(rctx, run.AgentThreadId)
+	if err != nil {
+		return nil, nil, err
+	}
+	return run, thread, nil
+}
+
+// RespondRuntimeRequest serializes per-requestID so at most one answer reaches the runner,
+// performs a synchronous socket write (SendCommandSync) so write failures return 503 without
+// burning the pending request, and persists resolution in Postgres.
+func (o *Orchestrator) RespondRuntimeRequest(
+	rctx request.CTX,
+	reqID string,
+	status model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+) (*model.AgentRuntimeRequest, error) {
+	if status != model.AgentRuntimeRequestStatusApproved &&
+		status != model.AgentRuntimeRequestStatusRejected &&
+		status != model.AgentRuntimeRequestStatusAnswered {
+		return nil, ErrInvalidRuntimeStatus
+	}
+
+	unlockReq := o.lockRequest(reqID)
+	defer unlockReq()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	req, err := o.store.GetRuntimeRequest(masterCtx, reqID)
+	if err != nil {
+		return nil, err
+	}
+	if req.Status != model.AgentRuntimeRequestStatusPending {
+		return nil, store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+reqID)
+	}
+
+	thread, err := o.store.GetThread(masterCtx, req.AgentThreadId)
+	if err != nil {
+		return nil, err
+	}
+	run, err := o.store.GetRun(masterCtx, req.RunId)
+	if err != nil {
+		return nil, err
+	}
+	if !run.Status.IsActive() {
+		return nil, store.NewErrConflict("AgentRun", errors.New("run is already terminal"), "id="+run.Id)
+	}
+
+	if len(response) == 0 {
+		response = json.RawMessage(`{}`)
+	}
+
+	// Synchronously confirm WebSocket WriteMessage delivery BEFORE marking resolved in Postgres.
+	if err := o.gateway.SendCommandSync(rctx.Context(), thread.EnvironmentId, MsgServerRespondRequest, ServerRespondRequestPayload{
+		RequestID:       req.Id,
+		RunID:           req.RunId,
+		ThreadID:        req.AgentThreadId,
+		NativeRequestID: req.NativeRequestId,
+		Status:          status,
+		Response:        response,
+	}); err != nil {
+		return nil, err
+	}
+
+	now := model.GetMillis()
+	if err := o.store.ResolveRuntimeRequest(masterCtx, reqID, status, response, now); err != nil {
+		return nil, err
+	}
+	req.Status = status
+	req.Response = response
+	req.ResolvedAt = now
+
+	if run.Status == model.AgentRunStatusWaitingApproval || run.Status == model.AgentRunStatusWaitingInput {
+		_ = o.store.UpdateRunStatus(masterCtx, run.Id, model.AgentRunStatusRunning, "", "", "", nil, 0)
+	}
+
+	meta := RunProjectionMeta{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		OwnerUserID:    thread.OwnerUserId,
+		ResponsePostID: run.ResponsePostId,
+	}
+	o.projector.HandleRequestResolved(meta, req)
+
+	return req, nil
+}
+
+// RespondToolCallsForPost maps Agents 2.x POST /post/{postId}/tool_call payloads (including Mobile QuestionCard
+// tool_answers: { [toolId]: { selected, custom } }) into runner-compatible RespondRuntimeRequest calls.
+func (o *Orchestrator) RespondToolCallsForPost(
+	rctx request.CTX,
+	responsePostID string,
+	acceptedToolIDs []string,
+	toolAnswers map[string]ToolAnswerInput,
+) error {
+	run, err := o.store.GetRunByResponsePostID(rctx, responsePostID)
+	if err != nil {
+		return err
+	}
+	reqs, err := o.store.ListRequestsByRun(rctx, run.Id)
+	if err != nil {
+		return err
+	}
+
+	for _, req := range reqs {
+		if req.Status != model.AgentRuntimeRequestStatusPending {
+			continue
+		}
+		matchID := req.NativeRequestId
+		if matchID == "" {
+			matchID = req.Id
+		}
+
+		if raw, matched := buildRunnerUserInputResponseFromMap(req.Payload, matchID, req.Id, toolAnswers); matched {
+			if _, err := o.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusAnswered, raw); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if slices.Contains(acceptedToolIDs, matchID) || slices.Contains(acceptedToolIDs, req.Id) {
+			if _, err := o.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`)); err != nil {
+				return err
+			}
+		} else {
+			if _, err := o.RespondRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusRejected, json.RawMessage(`{"approved":false}`)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func combineToolAnswer(ans ToolAnswerInput) []string {
+	combined := make([]string, 0, len(ans.Selected)+1)
+	for _, s := range ans.Selected {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			combined = append(combined, trimmed)
+		}
+	}
+	if custom := strings.TrimSpace(ans.Custom); custom != "" {
+		combined = append(combined, custom)
+	}
+	return combined
+}
+
+// buildRunnerUserInputResponseFromMap maps per-question Mobile tool_answers strictly to their own
+// question.id without ever duplicating questions[0]'s answer onto other unanswered questions.
+func buildRunnerUserInputResponseFromMap(
+	reqPayload json.RawMessage,
+	matchID string,
+	reqID string,
+	toolAnswers map[string]ToolAnswerInput,
+) (json.RawMessage, bool) {
+	if len(toolAnswers) == 0 {
+		return nil, false
+	}
+
+	var parsed struct {
+		Questions []UserInputQuestion `json:"questions"`
+	}
+	_ = json.Unmarshal(reqPayload, &parsed)
+
+	// Multi-question request: match ONLY explicit per-question keys (matchID:q.ID, reqID:q.ID, or q.ID).
+	if len(parsed.Questions) > 1 {
+		answersByQuestion := make(map[string]map[string][]string)
+		for idx, q := range parsed.Questions {
+			qKey := q.ID
+			if qKey == "" {
+				qKey = fmt.Sprintf("q%d", idx)
+			}
+			var ans ToolAnswerInput
+			var ok bool
+			for _, candidate := range []string{matchID + ":" + qKey, reqID + ":" + qKey, qKey} {
+				if v, found := toolAnswers[candidate]; found {
+					ans = v
+					ok = true
+					break
+				}
+			}
+			if ok && q.ID != "" {
+				answersByQuestion[q.ID] = map[string][]string{"answers": combineToolAnswer(ans)}
+			}
+		}
+		if len(answersByQuestion) == 0 {
+			return nil, false
+		}
+		raw, _ := json.Marshal(map[string]any{"answers": answersByQuestion})
+		return raw, true
+	}
+
+	// Single-question (or flat) request: match matchID, reqID, or the single question's ID.
+	var ans ToolAnswerInput
+	var matched bool
+	candidates := []string{matchID, reqID}
+	if len(parsed.Questions) == 1 && parsed.Questions[0].ID != "" {
+		qID := parsed.Questions[0].ID
+		candidates = append(candidates, matchID+":"+qID, reqID+":"+qID, qID)
+	}
+	for _, key := range candidates {
+		if v, ok := toolAnswers[key]; ok {
+			ans = v
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil, false
+	}
+	return buildRunnerUserInputResponse(reqPayload, ans), true
+}
+
+// buildRunnerUserInputResponse translates a single Mobile QuestionCard {selected, custom} into
+// Codex/Slice-3 `answers: { [questions[0].id]: { answers: [...] } }` plus `selected`/`custom`.
+func buildRunnerUserInputResponse(reqPayload json.RawMessage, ans ToolAnswerInput) json.RawMessage {
+	combined := combineToolAnswer(ans)
+
+	var parsed struct {
+		Questions []UserInputQuestion `json:"questions"`
+	}
+	_ = json.Unmarshal(reqPayload, &parsed)
+
+	body := map[string]any{
+		"selected": ans.Selected,
+		"custom":   ans.Custom,
+	}
+	if len(parsed.Questions) == 1 && parsed.Questions[0].ID != "" {
+		body["answers"] = map[string]map[string][]string{
+			parsed.Questions[0].ID: {"answers": combined},
+		}
+	}
+	raw, _ := json.Marshal(body)
+	return raw
+}
+
+// --- Agents 2.x Compatibility Queries ---
+
+func (o *Orchestrator) GetAIBotsResponse(rctx request.CTX, userID string) (*AIBotsResponse, error) {
+	bot, err := o.EnsureSystemAgentBot(rctx)
+	if err != nil {
+		return nil, err
+	}
+	dmChannelID := ""
+	if userID != "" {
+		if dm, chErr := o.host.GetOrCreateDirectChannel(rctx, userID, bot.UserId); chErr == nil && dm != nil {
+			dmChannelID = dm.Id
+		}
+	}
+	return &AIBotsResponse{
+		Bots: []LLMBotDTO{
+			{
+				ID:                 bot.UserId,
+				DisplayName:        bot.DisplayName,
+				Username:           bot.Username,
+				LastIconUpdate:     bot.LastIconUpdate,
+				DMChannelID:        dmChannelID,
+				ChannelAccessLevel: 0,
+				ChannelIDs:         []string{},
+				UserAccessLevel:    0,
+				UserIDs:            []string{},
+				TeamIDs:            []string{},
+				IsDefault:          true,
+			},
+		},
+		SearchEnabled:    false,
+		AllowUnsafeLinks: false,
+	}, nil
+}
+
+func (o *Orchestrator) GetAIThreads(rctx request.CTX, ownerUserID string) ([]RawAIThread, error) {
+	archived := false
+	threads, err := o.store.ListThreadsByOwner(rctx, ownerUserID, model.AgentThreadListOptions{
+		Archived: &archived,
+		Page:     0,
+		PerPage:  200,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RawAIThread, 0, len(threads))
+	for _, th := range threads {
+		msg := th.Title
+		if rootPost, pErr := o.host.GetPost(rctx, th.RootPostId); pErr == nil && rootPost != nil && rootPost.Message != "" {
+			msg = rootPost.Message
+		}
+		replyCount, _ := o.host.GetReplyCount(rctx, th.RootPostId)
+		out = append(out, RawAIThread{
+			ID:         th.Id,
+			RootPostID: th.RootPostId,
+			ChannelID:  th.ChannelId,
+			BotID:      th.BotUserId,
+			Title:      th.Title,
+			Message:    msg,
+			ReplyCount: replyCount,
+			UpdateAt:   th.UpdateAt,
+		})
+	}
+	return out, nil
+}
+
+func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*ConversationResponse, error) {
+	thread, err := o.store.GetThread(rctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := o.store.ListRunsByThread(rctx, threadID, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	itemsByRun := make(map[string][]*model.AgentTurnItem, len(runs))
+	requestsByRun := make(map[string][]*model.AgentRuntimeRequest, len(runs))
+	postMessages := make(map[string]string, len(runs)*2)
+
+	for _, run := range runs {
+		if items, iErr := o.store.ListTurnItemsByRun(rctx, run.Id); iErr == nil {
+			itemsByRun[run.Id] = items
+		}
+		if reqs, rErr := o.store.ListRequestsByRun(rctx, run.Id); rErr == nil {
+			requestsByRun[run.Id] = reqs
+		}
+		if run.TriggerPostId != "" {
+			if p, pErr := o.host.GetPost(rctx, run.TriggerPostId); pErr == nil && p != nil {
+				postMessages[run.TriggerPostId] = p.Message
+			}
+		}
+		if run.ResponsePostId != "" {
+			if p, pErr := o.host.GetPost(rctx, run.ResponsePostId); pErr == nil && p != nil {
+				postMessages[run.ResponsePostId] = p.Message
+			}
+		}
+	}
+
+	return BuildConversationResponse(thread, runs, itemsByRun, requestsByRun, postMessages), nil
+}
+
+// --- RunnerGateway Callbacks ---
+
+func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}) {
+	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
+
+	// Phase 1: Reconcile ALL persistent queued runs from Postgres (including after server restart)
+	// and in-memory tracked runs for envID BEFORE dispatching any thread.
+	// Only clear dispatchedRuns entries from OLDER connections (dispatchedGen < connGen) that are
+	// not present in activeRunIDs, so fresh turns sent on connGen are never cleared or double-dispatched.
+	dbQueuedRuns, err := o.store.ListQueuedRunsByEnvironment(masterCtx, envID)
+	if err != nil {
+		o.host.Logger().Warn("Failed to list persisted queued runs on runner.hello",
+			mlog.String("env_id", envID),
+			mlog.Err(err),
+		)
+	}
+
+	// Mark all runs explicitly reported by runner.hello.active_runs at connGen.
+	for runID := range activeRunIDs {
+		o.markRunDispatched(runID, connGen)
+	}
+
+	candidateOrder := make([]string, 0, len(dbQueuedRuns))
+	candidateSeen := make(map[string]struct{}, len(dbQueuedRuns))
+	dbRunByID := make(map[string]*model.AgentRun, len(dbQueuedRuns))
+	for _, r := range dbQueuedRuns {
+		dbRunByID[r.Id] = r
+		if _, exists := candidateSeen[r.Id]; !exists {
+			candidateSeen[r.Id] = struct{}{}
+			candidateOrder = append(candidateOrder, r.Id)
+		}
+	}
+
+	o.mu.Lock()
+	for runID := range o.activeEnvRuns[envID] {
+		if _, exists := candidateSeen[runID]; !exists {
+			candidateSeen[runID] = struct{}{}
+			candidateOrder = append(candidateOrder, runID)
+		}
+	}
+	for runID := range o.queuedRunPrompt {
+		if _, exists := candidateSeen[runID]; !exists {
+			candidateSeen[runID] = struct{}{}
+			candidateOrder = append(candidateOrder, runID)
+		}
+	}
+	o.mu.Unlock()
+
+	affectedThreads := make([]string, 0)
+	affectedThreadSet := make(map[string]struct{})
+	staleQueuedRunIDs := make([]string, 0)
+
+	for _, runID := range candidateOrder {
+		run := dbRunByID[runID]
+		if run == nil {
+			var getErr error
+			run, getErr = o.store.GetRun(masterCtx, runID)
+			if getErr != nil || run == nil {
+				continue
+			}
+		}
+		if run.Status != model.AgentRunStatusQueued {
+			continue
+		}
+		thread, thErr := o.store.GetThread(masterCtx, run.AgentThreadId)
+		if thErr != nil {
+			if !isStoreNotFound(thErr) {
+				o.scheduleQueuedDrain(run.AgentThreadId, 50*time.Millisecond)
+			}
+			continue
+		}
+		if thread.EnvironmentId != envID || thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+			continue
+		}
+
+		// Ensure persisted queued runs recovered after restart are tracked in-memory.
+		o.trackRun(envID, RunProjectionMeta{
+			RunID:          run.Id,
+			ThreadID:       thread.Id,
+			OwnerUserID:    thread.OwnerUserId,
+			ResponsePostID: run.ResponsePostId,
+		})
+
+		if _, activeOnRunner := activeRunIDs[run.Id]; !activeOnRunner {
+			staleQueuedRunIDs = append(staleQueuedRunIDs, run.Id)
+		}
+		if _, seen := affectedThreadSet[thread.Id]; !seen {
+			affectedThreadSet[thread.Id] = struct{}{}
+			affectedThreads = append(affectedThreads, thread.Id)
+		}
+	}
+
+	// Atomically clear ONLY stale (dispatchedGen < connGen) entries for envID BEFORE any drain runs.
+	o.mu.Lock()
+	for _, runID := range staleQueuedRunIDs {
+		if prevGen, ok := o.dispatchedRuns[runID]; ok && prevGen < connGen {
+			delete(o.dispatchedRuns, runID)
+		}
+	}
+	o.mu.Unlock()
+
+	// Phase 2: Now that ALL stale flags for envID are cleared, drain each affected thread once.
+	for _, threadID := range affectedThreads {
+		o.tryDispatchNextQueued(masterCtx, threadID)
+	}
+}
+
+func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connGen uint64) {
+	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
+	o.mu.Lock()
+	envRunIDs := make([]string, 0, len(o.activeEnvRuns[envID]))
+	for runID := range o.activeEnvRuns[envID] {
+		if dispatchedGen, ok := o.dispatchedRuns[runID]; ok && dispatchedGen <= connGen {
+			envRunIDs = append(envRunIDs, runID)
+		}
+	}
+	o.mu.Unlock()
+
+	for _, runID := range envRunIDs {
+		if run, err := o.store.GetRun(masterCtx, runID); err == nil && run.Status == model.AgentRunStatusQueued {
+			o.mu.Lock()
+			if curGen, ok := o.dispatchedRuns[runID]; ok && curGen <= connGen {
+				delete(o.dispatchedRuns, runID)
+			}
+			o.mu.Unlock()
+		}
+	}
+}
+
+func (o *Orchestrator) onRunnerHeartbeat(_ context.Context, _ string, _ *RunnerHeartbeatPayload) {
+	// Heartbeat timestamp persistence is handled by RunnerGateway.
+}
+
+func (o *Orchestrator) onDisconnectExpired(_ context.Context, envID string) {
+	rctx := request.EmptyContext(o.host.Logger())
+	o.MarkEnvironmentReset(envID, HandoffTriggerEnvironmentReset)
+	o.cancelTrackedEnvStreams(rctx, envID, sanitizeRunErrorMessage("runner_disconnected"))
+}
+
+func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *RunnerEventPayload, _ int64) error {
+	rctx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
+
+	switch evt.Kind {
+	case EventProvidersProbed:
+		var data ProvidersProbedData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		if err := o.store.UpsertProviderInstancesForEnv(rctx, envID, data.Providers); err != nil {
+			return err
+		}
+		env, err := o.store.GetEnvironment(rctx, envID)
+		if err == nil {
+			providers, _ := o.store.ListProviderInstancesByEnv(rctx, envID)
+			o.gateway.publishEnvironmentStatus(env.OwnerUserId, envID, env.Status, env.LastHeartbeatAt, providers)
+		}
+		return nil
+
+	case EventTitleGenerated:
+		var data TitleGeneratedData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		title := strings.TrimSpace(data.Title)
+		if title == "" || evt.ThreadID == "" {
+			return nil
+		}
+		unlockThread := o.lockThread(evt.ThreadID)
+		defer unlockThread()
+
+		thread, err := o.store.GetThread(rctx, evt.ThreadID)
+		if err != nil {
+			return err
+		}
+		// Defensive ownership check.
+		if thread.EnvironmentId != envID {
+			return errors.New("unauthorized thread environment")
+		}
+		// Never overwrite a user-chosen title.
+		if thread.TitleSource != model.AgentTitleSourceFallback {
+			return nil
+		}
+		thread.Title = truncateRunes(title, model.AgentThreadTitleMaxRunes)
+		thread.TitleSource = model.AgentTitleSourceAuto
+		updated, err := o.store.UpdateThread(rctx, thread)
+		if err != nil {
+			return err
+		}
+		o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
+		return nil
+	}
+
+	// Run-scoped events
+	if evt.RunID == "" {
+		return nil
+	}
+	run, err := o.store.GetRun(rctx, evt.RunID)
+	if err != nil {
+		return err
+	}
+	if evt.ThreadID != "" && run.AgentThreadId != evt.ThreadID {
+		return errors.New("run thread mismatch")
+	}
+	thread, err := o.store.GetThread(rctx, run.AgentThreadId)
+	if err != nil {
+		return err
+	}
+	if thread.EnvironmentId != envID {
+		return errors.New("unauthorized run environment")
+	}
+
+	// Because UpdateRunStatus is the final atomic commit point after post/item/thread writes,
+	// any terminal run in Postgres is already fully finalized.
+	if run.Status.IsTerminal() {
+		return nil
+	}
+
+	if evt.NativeThreadID != "" && thread.NativeThreadId != evt.NativeThreadID {
+		unlockThread := o.lockThread(thread.Id)
+		freshThread, fErr := o.store.GetThread(rctx, thread.Id)
+		if fErr != nil {
+			unlockThread()
+			return fErr
+		}
+		// Never let an older driver's run overwrite NativeThreadId after a thread switched drivers.
+		if freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != evt.NativeThreadID {
+			freshThread.NativeThreadId = evt.NativeThreadID
+			updated, updErr := o.store.UpdateThread(rctx, freshThread)
+			if updErr != nil {
+				unlockThread()
+				return updErr
+			}
+			thread = updated
+		}
+		unlockThread()
+	}
+
+	meta := RunProjectionMeta{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		OwnerUserID:    thread.OwnerUserId,
+		ResponsePostID: run.ResponsePostId,
+	}
+	o.trackRun(envID, meta)
+	connGen := o.gateway.CurrentConnGen(envID)
+	if connGen == 0 {
+		connGen = 1
+	}
+	o.markRunDispatched(run.Id, connGen)
+
+	switch evt.Kind {
+	case EventRunStarted:
+		var startData RunStartedData
+		if len(evt.Data) > 0 {
+			_ = json.Unmarshal(evt.Data, &startData)
+		}
+		if startData.SessionLost {
+			o.host.Logger().Info("Agent runner reported session_lost on run.started",
+				mlog.String("env_id", envID),
+				mlog.String("thread_id", thread.Id),
+				mlog.String("run_id", run.Id),
+				mlog.String("native_thread_id", evt.NativeThreadID),
+			)
+		}
+		unlockThread := o.lockThread(thread.Id)
+		freshThread, fErr := o.store.GetThread(rctx, thread.Id)
+		if fErr != nil {
+			unlockThread()
+			return fErr
+		}
+		if startData.SessionLost && evt.NativeThreadID == "" && freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != "" {
+			freshThread.NativeThreadId = ""
+			updated, updErr := o.store.UpdateThread(rctx, freshThread)
+			if updErr != nil {
+				unlockThread()
+				return updErr
+			}
+			freshThread = updated
+		}
+		currentThreadDriver := freshThread.DriverKind
+		thread = freshThread
+		if err := o.store.UpdateRunStatus(rctx, run.Id, model.AgentRunStatusRunning, evt.NativeTurnID, "", "", nil, 0); err != nil {
+			unlockThread()
+			var conflict *store.ErrConflict
+			if errors.As(err, &conflict) {
+				return nil
+			}
+			return err
+		}
+		o.mu.Lock()
+		delete(o.queuedRunPrompt, run.Id)
+		o.mu.Unlock()
+		o.consumeDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind, currentThreadDriver)
+		unlockThread()
+		o.projector.HandleRunStarted(meta)
+		return nil
+
+	case EventTextDelta:
+		var data TextDeltaData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		o.projector.HandleTextDelta(rctx, meta, data.Delta)
+		return nil
+
+	case EventReasoningDelta:
+		var data ReasoningDeltaData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		o.projector.HandleReasoningDelta(meta, data.Delta)
+		return nil
+
+	case EventReasoningDone:
+		var data ReasoningDoneData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"text":      data.Summary,
+			"signature": data.Signature,
+		})
+		if _, err := o.store.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run.Id,
+			Ordinal:      0,
+			NativeItemId: "reasoning_" + run.Id,
+			Kind:         model.AgentTurnItemKindReasoning,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Payload:      payload,
+		}); err != nil {
+			return err
+		}
+		o.projector.HandleReasoningDone(meta, data.Summary, data.Signature)
+		return nil
+
+	case EventItemUpsert:
+		var data ItemUpsertData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		savedItem, err := o.store.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId:        run.Id,
+			Ordinal:      data.Ordinal,
+			NativeItemId: data.NativeItemID,
+			Kind:         data.Kind,
+			Status:       data.Status,
+			Title:        data.Title,
+			Payload:      data.Payload,
+		})
+		if err != nil {
+			return err
+		}
+		o.projector.HandleItemUpsert(meta, savedItem)
+		return nil
+
+	case EventRequestOpened:
+		var data RequestOpenedData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		savedReq, err := o.store.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId:           run.Id,
+			AgentThreadId:   thread.Id,
+			NativeRequestId: data.NativeRequestID,
+			Kind:            data.Kind,
+			Status:          model.AgentRuntimeRequestStatusPending,
+			Payload:         data.Payload,
+		})
+		if err != nil {
+			return err
+		}
+		nextRunStatus := model.AgentRunStatusWaitingApproval
+		if data.Kind == model.AgentRuntimeRequestKindUserInput {
+			nextRunStatus = model.AgentRunStatusWaitingInput
+		}
+		_ = o.store.UpdateRunStatus(rctx, run.Id, nextRunStatus, "", "", "", nil, 0)
+		o.projector.HandleRequestOpened(meta, savedReq)
+		return nil
+
+	case EventRequestExpired:
+		var data RequestExpiredData
+		if err := json.Unmarshal(evt.Data, &data); err != nil {
+			return err
+		}
+		reqs, err := o.store.ListRequestsByRun(rctx, run.Id)
+		if err != nil {
+			return err
+		}
+		now := model.GetMillis()
+		for _, req := range reqs {
+			if req.Status != model.AgentRuntimeRequestStatusPending {
+				continue
+			}
+			if (data.RequestID != "" && req.Id == data.RequestID) ||
+				(data.NativeRequestID != "" && req.NativeRequestId == data.NativeRequestID) {
+				// Serialize per-requestID against concurrent RespondRuntimeRequest.
+				unlockReq := o.lockRequest(req.Id)
+				freshReq, getErr := o.store.GetRuntimeRequest(rctx, req.Id)
+				if getErr != nil {
+					unlockReq()
+					var nf *store.ErrNotFound
+					if errors.As(getErr, &nf) {
+						continue
+					}
+					return getErr
+				}
+				if freshReq.Status != model.AgentRuntimeRequestStatusPending {
+					unlockReq()
+					continue
+				}
+				resolveErr := o.store.ResolveRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusExpired, json.RawMessage(`{}`), now)
+				unlockReq()
+				if resolveErr != nil {
+					var conflict *store.ErrConflict
+					var nf *store.ErrNotFound
+					if errors.As(resolveErr, &conflict) || errors.As(resolveErr, &nf) {
+						continue
+					}
+					return resolveErr
+				}
+				freshReq.Status = model.AgentRuntimeRequestStatusExpired
+				freshReq.ResolvedAt = now
+				o.projector.HandleRequestResolved(meta, freshReq)
+			}
+		}
+		return nil
+
+	case EventRunCompleted:
+		var data RunCompletedData
+		if len(evt.Data) > 0 {
+			_ = json.Unmarshal(evt.Data, &data)
+		}
+		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusCompleted, "", "", data.Usage, data.FinalText)
+
+	case EventRunInterrupted:
+		var data RunInterruptedData
+		if len(evt.Data) > 0 {
+			_ = json.Unmarshal(evt.Data, &data)
+		}
+		if data.Reason != "" {
+			o.host.Logger().Info("Agent run interrupted by runner",
+				mlog.String("run_id", run.Id),
+				mlog.String("raw_reason", data.Reason),
+			)
+		}
+		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusInterrupted, "turn_interrupted", sanitizeRunErrorMessage("turn_interrupted"), data.Usage, "")
+
+	case EventRunFailed:
+		var data RunFailedData
+		if len(evt.Data) > 0 {
+			_ = json.Unmarshal(evt.Data, &data)
+		}
+		code := strings.TrimSpace(data.ErrorCode)
+		if code == "" {
+			code = "driver_error"
+		}
+		// Log raw error message ONLY on the server; never expose internal runner filesystem paths to users.
+		o.host.Logger().Warn("Agent run failed on runner",
+			mlog.String("env_id", envID),
+			mlog.String("run_id", run.Id),
+			mlog.String("error_code", code),
+			mlog.String("raw_error_message", data.ErrorMessage),
+		)
+		if code == "session_lost" || code == "thread_not_found" {
+			unlockThread := o.lockThread(thread.Id)
+			freshThread, fErr := o.store.GetThread(rctx, thread.Id)
+			if fErr != nil {
+				unlockThread()
+				return fErr
+			}
+			sameDriver := freshThread.DriverKind == run.DriverKind
+			if sameDriver && freshThread.NativeThreadId != "" {
+				freshThread.NativeThreadId = ""
+				updated, updErr := o.store.UpdateThread(rctx, freshThread)
+				if updErr != nil {
+					unlockThread()
+					return updErr
+				}
+				freshThread = updated
+				thread = updated
+			}
+			// Set session_lost handoff INSIDE lockThread (strict lock order: lockThread -> o.mu)
+			// so a concurrent driver_switch cannot interleave and be overwritten.
+			if sameDriver {
+				o.setThreadHandoff(freshThread.Id, freshThread.EnvironmentId, HandoffTriggerSessionLost, run.DriverKind)
+			}
+			unlockThread()
+		}
+		return o.finalizeRun(rctx, envID, thread, run, meta, model.AgentRunStatusFailed, code, sanitizeRunErrorMessage(code), data.Usage, "")
+	}
+
+	return nil
+}
+
+func (o *Orchestrator) finalizeRun(
+	rctx request.CTX,
+	envID string,
+	thread *model.AgentThread,
+	run *model.AgentRun,
+	meta RunProjectionMeta,
+	status model.AgentRunStatus,
+	errorCode string,
+	safeErrorMessage string,
+	usage *model.AgentTokenUsage,
+	finalTextFallback string,
+) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+
+	// Strict lock hierarchy: lockThread -> lockRun.
+	// Serializes finalization per thread/run against concurrent interrupts, renames, and replays.
+	unlockThread := o.lockThread(thread.Id)
+	unlockRun := o.lockRun(run.Id)
+
+	freshRun, err := o.store.GetRun(masterCtx, run.Id)
+	if err != nil {
+		unlockRun()
+		unlockThread()
+		return err
+	}
+	if freshRun.Status.IsTerminal() {
+		o.untrackRun(envID, run.Id, thread, freshRun)
+		unlockRun()
+		unlockThread()
+		return nil
+	}
+
+	// Step 1: Persist final assistant post BEFORE UpdateRunStatus (atomic commit point).
+	// If post persistence fails, run stays active in Postgres, stream stays intact, and ACK is withheld.
+	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage)
+	if err != nil {
+		unlockRun()
+		unlockThread()
+		return fmt.Errorf("finalize response post: %w", err)
+	}
+
+	// Step 2: Persist fallback final_text turn item if no completed text item was emitted by runner.
+	if finalText != "" {
+		existingItems, iErr := o.store.ListTurnItemsByRun(masterCtx, run.Id)
+		if iErr != nil {
+			unlockRun()
+			unlockThread()
+			return fmt.Errorf("list turn items before finalize: %w", iErr)
+		}
+		hasCompletedText := false
+		for _, it := range existingItems {
+			if it.Kind == model.AgentTurnItemKindText && it.Status == model.AgentTurnItemStatusCompleted {
+				hasCompletedText = true
+				break
+			}
+		}
+		if !hasCompletedText {
+			textPayload, _ := json.Marshal(map[string]string{"text": finalText})
+			if _, upErr := o.store.UpsertTurnItem(masterCtx, &model.AgentTurnItem{
+				RunId:        run.Id,
+				Ordinal:      9999,
+				NativeItemId: "final_text_" + run.Id,
+				Kind:         model.AgentTurnItemKindText,
+				Status:       model.AgentTurnItemStatusCompleted,
+				Payload:      textPayload,
+			}); upErr != nil {
+				unlockRun()
+				unlockThread()
+				return fmt.Errorf("persist fallback final_text item: %w", upErr)
+			}
+		}
+	}
+
+	// Step 3: Re-read fresh thread from MASTER under thread lock so concurrent RenameThread /
+	// ArchiveThread updates are never clobbered, and compute TokenUsage idempotently across runs.
+	freshThread, err := o.store.GetThread(masterCtx, thread.Id)
+	if err != nil {
+		unlockRun()
+		unlockThread()
+		return fmt.Errorf("reload thread on finalize: %w", err)
+	}
+	if usage != nil {
+		allRuns, listErr := o.store.ListRunsByThread(masterCtx, freshThread.Id, 0)
+		if listErr != nil {
+			unlockRun()
+			unlockThread()
+			return fmt.Errorf("list thread runs for token usage: %w", listErr)
+		}
+		var total model.AgentTokenUsage
+		for _, r := range allRuns {
+			if r.Id == run.Id {
+				continue
+			}
+			total.InputTokens += r.Usage.InputTokens
+			total.OutputTokens += r.Usage.OutputTokens
+			total.CachedInputTokens += r.Usage.CachedInputTokens
+			total.ReasoningTokens += r.Usage.ReasoningTokens
+			total.TotalTokens += r.Usage.TotalTokens
+		}
+		total.InputTokens += usage.InputTokens
+		total.OutputTokens += usage.OutputTokens
+		total.CachedInputTokens += usage.CachedInputTokens
+		total.ReasoningTokens += usage.ReasoningTokens
+		total.TotalTokens += usage.TotalTokens
+		freshThread.TokenUsage = total
+
+		updatedThread, updErr := o.store.UpdateThread(masterCtx, freshThread)
+		if updErr != nil {
+			unlockRun()
+			unlockThread()
+			return fmt.Errorf("update thread token usage on finalize: %w", updErr)
+		}
+		freshThread = updatedThread
+	}
+
+	// Step 4: ATOMIC COMMIT POINT — mark run terminal in Postgres ONLY after all writes succeeded.
+	now := model.GetMillis()
+	if err := o.store.UpdateRunStatus(masterCtx, run.Id, status, "", errorCode, safeErrorMessage, usage, now); err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			o.untrackRun(envID, run.Id, freshThread, freshRun)
+			unlockRun()
+			unlockThread()
+			return nil
+		}
+		unlockRun()
+		unlockThread()
+		return err
+	}
+
+	// Step 5: Only after UpdateRunStatus committed: clear stream-state, publish WS end/cancel, untrack run.
+	// Consume pending handoff/reset ONLY on completed runs (never on failed/interrupted runs that may have
+	// terminated before the harness driver ever started the session).
+	if status == model.AgentRunStatusCompleted {
+		o.consumeDispatchedHandoff(freshThread.Id, freshThread.EnvironmentId, run.Id, freshRun.DriverKind, freshThread.DriverKind)
+	}
+	o.projector.PublishRunTerminal(meta, status, finalText)
+	o.untrackRun(envID, run.Id, freshThread, freshRun)
+	unlockRun()
+	unlockThread()
+
+	_ = o.store.TouchEnvironmentActivity(masterCtx, freshThread.EnvironmentId, now)
+
+	// Trigger automatic concise title generation after first completed turn if title is still fallback.
+	if status == model.AgentRunStatusCompleted && freshThread.TitleSource == model.AgentTitleSourceFallback {
+		promptExcerpt := ""
+		if run.TriggerPostId != "" {
+			if triggerPost, pErr := o.host.GetPost(masterCtx, run.TriggerPostId); pErr == nil && triggerPost != nil {
+				promptExcerpt = truncateRunes(triggerPost.Message, titleExcerptMaxRunes)
+			}
+		}
+		_ = o.gateway.SendCommand(freshThread.EnvironmentId, MsgServerGenerateTitle, ServerGenerateTitlePayload{
+			ThreadID:        freshThread.Id,
+			DriverKind:      freshThread.DriverKind,
+			Model:           freshThread.Model,
+			PromptExcerpt:   promptExcerpt,
+			ResponseExcerpt: truncateRunes(finalText, titleExcerptMaxRunes),
+		})
+	}
+
+	// Dequeue and dispatch the next queued run on this thread (serialized under thread lock).
+	o.tryDispatchNextQueued(masterCtx, freshThread.Id)
+	return nil
+}
+
+func (o *Orchestrator) tryDispatchNextQueued(rctx request.CTX, threadID string) {
+	o.tryDispatchNextQueuedWithDelay(rctx, threadID, 50*time.Millisecond)
+}
+
+func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID string, retryDelay time.Duration) {
+	unlockThread := o.lockThread(threadID)
+	defer unlockThread()
+
+	masterCtx := store.RequestContextWithMaster(rctx)
+	thread, err := o.store.GetThread(masterCtx, threadID)
+	if err != nil {
+		var notFound *store.ErrNotFound
+		if !errors.As(err, &notFound) {
+			o.scheduleQueuedDrain(threadID, nextDrainDelay(retryDelay))
+		}
+		return
+	}
+	if thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
+		return
+	}
+
+	runs, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
+	if err != nil {
+		// Always reschedule on transient DB read errors (even when runner is disconnected so
+		// pending wake retries are never silently abandoned during a DB hiccup).
+		o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+		return
+	}
+	for _, r := range runs {
+		if r.Status == model.AgentRunStatusRunning ||
+			r.Status == model.AgentRunStatusWaitingApproval ||
+			r.Status == model.AgentRunStatusWaitingInput ||
+			(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(thread.EnvironmentId, r.Id)) {
+			return // Another run is already executing or in-flight to the current runner connection.
+		}
+	}
+	for _, r := range runs {
+		if r.Status != model.AgentRunStatusQueued {
+			continue
+		}
+		o.mu.Lock()
+		queuedReq, hasQueued := o.queuedRunPrompt[r.Id]
+		o.mu.Unlock()
+
+		var triggerPost *model.Post
+		prompt := queuedReq.Prompt
+		if r.TriggerPostId != "" {
+			p, pErr := o.host.GetPost(masterCtx, r.TriggerPostId)
+			if pErr != nil || p == nil {
+				if !hasQueued {
+					// Never dispatch an empty prompt after restart when trigger post lookup failed.
+					o.host.Logger().Warn("Failed to recover trigger post for queued agent run",
+						mlog.String("run_id", r.Id),
+						mlog.String("trigger_post_id", r.TriggerPostId),
+						mlog.Err(pErr),
+					)
+					var notFound *store.ErrNotFound
+					if pErr != nil && !errors.As(pErr, &notFound) && o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
+						o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+					}
+					return
+				}
+			} else {
+				triggerPost = p
+				if !hasQueued {
+					prompt = p.Message
+				}
+			}
+		}
+
+		gen, err := o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
+		if err != nil {
+			if hasQueued || prompt != "" {
+				o.mu.Lock()
+				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
+				o.mu.Unlock()
+			}
+			if errors.Is(err, ErrRunnerNotConnected) {
+				if o.provisioner.Kind() != model.AgentProvisionerExternal {
+					if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
+						o.scheduleQueuedDrain(thread.Id, nextWakeRetryDelay(retryDelay))
+					}
+				}
+			} else if errors.Is(err, ErrRunnerQueueFull) || o.gateway.CurrentConnGen(thread.EnvironmentId) > 0 {
+				o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+			}
+			return
+		}
+		o.markRunDispatchedForEnv(thread.EnvironmentId, r.Id, gen)
+		return
+	}
+}
+
+func nextDrainDelay(cur time.Duration) time.Duration {
+	next := cur * 2
+	if next < 50*time.Millisecond {
+		return 50 * time.Millisecond
+	}
+	if next > 500*time.Millisecond {
+		return 500 * time.Millisecond
+	}
+	return next
+}
+
+func nextWakeRetryDelay(cur time.Duration) time.Duration {
+	next := cur * 2
+	if next < 50*time.Millisecond {
+		return 50 * time.Millisecond
+	}
+	if next > 5*time.Second {
+		return 5 * time.Second
+	}
+	return next
+}
+
+func (o *Orchestrator) scheduleQueuedDrain(threadID string, delay time.Duration) {
+	if threadID == "" {
+		return
+	}
+	if delay <= 0 {
+		delay = 50 * time.Millisecond
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.closed {
+		return
+	}
+	if _, exists := o.drainTimers[threadID]; exists {
+		return
+	}
+	o.drainTimers[threadID] = time.AfterFunc(delay, func() {
+		o.mu.Lock()
+		delete(o.drainTimers, threadID)
+		closed := o.closed
+		o.mu.Unlock()
+		if closed {
+			return
+		}
+		rctx := request.EmptyContext(o.host.Logger())
+		o.tryDispatchNextQueuedWithDelay(rctx, threadID, delay)
+	})
+}
+
+// MarkEnvironmentReset records that an environment's pod or runtime session state was reset
+// (e.g. pod_recreated on wake/suspend or environment_reset after prolonged disconnect/restart)
+// so each thread's next turn attaches a fallback portable context handoff.
+func (o *Orchestrator) MarkEnvironmentReset(envID string, reason string) {
+	if envID == "" {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = HandoffTriggerEnvironmentReset
+	}
+	o.mu.Lock()
+	o.handoffSeq++
+	o.envReset[envID] = envResetState{
+		gen:    o.handoffSeq,
+		reason: reason,
+	}
+	o.mu.Unlock()
+}
+
+// MarkThreadHandoff schedules a portable context handoff for the thread's next turn.
+func (o *Orchestrator) MarkThreadHandoff(threadID string, reason string) {
+	o.setThreadHandoff(threadID, "", reason, "")
+}
+
+func (o *Orchestrator) setThreadHandoff(threadID string, envID string, reason string, targetDriver model.AgentDriverKind) {
+	if threadID == "" {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = HandoffTriggerSessionLost
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	// Never downgrade an already-pending driver_switch for the same driver to a generic session_lost.
+	if reason == HandoffTriggerSessionLost {
+		if existing, ok := o.handoffReason[threadID]; ok && existing.reason == HandoffTriggerDriverSwitch {
+			if targetDriver == "" || existing.targetDriver == "" || existing.targetDriver == targetDriver {
+				return
+			}
+		}
+	}
+	o.handoffSeq++
+	o.handoffReason[threadID] = pendingHandoff{
+		envID:        envID,
+		reason:       reason,
+		targetDriver: targetDriver,
+		seq:          o.handoffSeq,
+	}
+}
+
+func (o *Orchestrator) purgeThreadHandoffState(threadID string) {
+	if threadID == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.handoffReason, threadID)
+	delete(o.threadResetGen, threadID)
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) purgeEnvironmentHandoffState(envID string, threadIDs []string) {
+	if envID == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.envReset, envID)
+	for _, tid := range threadIDs {
+		delete(o.handoffReason, tid)
+		delete(o.threadResetGen, tid)
+	}
+	for tid, entry := range o.handoffReason {
+		if entry.envID == envID {
+			delete(o.handoffReason, tid)
+		}
+	}
+	for tid, entry := range o.threadResetGen {
+		if entry.envID == envID {
+			delete(o.threadResetGen, tid)
+		}
+	}
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) markHandoffDispatched(runID string, info dispatchedHandoffInfo) {
+	if runID == "" {
+		return
+	}
+	o.mu.Lock()
+	o.dispatchedHandoff[runID] = info
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) consumeDispatchedHandoff(threadID, envID, runID string, runDriver, currentThreadDriver model.AgentDriverKind) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	info, ok := o.dispatchedHandoff[runID]
+	if !ok {
+		return
+	}
+	delete(o.dispatchedHandoff, runID)
+	// If the thread switched to a different driver between dispatch and run.started/completed,
+	// this older run MUST NOT consume the new driver's pending handoff or advance threadResetGen.
+	if currentThreadDriver != "" {
+		if (info.driverKind != "" && info.driverKind != currentThreadDriver) ||
+			(runDriver != "" && runDriver != currentThreadDriver) {
+			return
+		}
+	}
+	if info.threadSeq > 0 {
+		if cur, exists := o.handoffReason[threadID]; exists && cur.seq <= info.threadSeq {
+			if cur.targetDriver == "" || runDriver == "" || cur.targetDriver == runDriver {
+				delete(o.handoffReason, threadID)
+			}
+		}
+	}
+	if info.envResetGen > 0 {
+		cur := o.threadResetGen[threadID]
+		if info.envResetGen > cur.gen {
+			o.threadResetGen[threadID] = threadResetEntry{
+				envID: envID,
+				gen:   info.envResetGen,
+			}
+		}
+	}
+}
+
+type dispatchHandoffPlan struct {
+	triggerReason string
+	compact       bool
+	dispatchInfo  dispatchedHandoffInfo
+}
+
+func (o *Orchestrator) resolveHandoffForDispatch(thread *model.AgentThread, run *model.AgentRun, runs []*model.AgentRun) dispatchHandoffPlan {
+	var lastTerminal *model.AgentRun
+	for _, r := range runs {
+		if r == nil || !r.Status.IsTerminal() || r.Id == run.Id {
+			continue
+		}
+		if lastTerminal == nil || r.CreateAt > lastTerminal.CreateAt || (r.CreateAt == lastTerminal.CreateAt && r.Id > lastTerminal.Id) {
+			lastTerminal = r
+		}
+	}
+
+	o.mu.Lock()
+	pending, hasPending := o.handoffReason[thread.Id]
+	resetState, hasReset := o.envReset[thread.EnvironmentId]
+	syncedGen := o.threadResetGen[thread.Id].gen
+	o.mu.Unlock()
+
+	sameDriver := run.DriverKind == thread.DriverKind
+	pendingMatchesRun := sameDriver && hasPending && (pending.targetDriver == "" || pending.targetDriver == run.DriverKind)
+	resetPending := hasReset && resetState.gen > syncedGen
+
+	var info dispatchedHandoffInfo
+	if sameDriver {
+		info.driverKind = run.DriverKind
+		if resetPending {
+			info.envResetGen = resetState.gen
+		}
+		if pendingMatchesRun {
+			info.threadSeq = pending.seq
+		}
+	}
+
+	// Brand-new thread with no terminal history: nothing to hand off, though we still pass
+	// dispatchInfo so any pre-first-turn pending driver_switch/reset is cleanly synced once started.
+	if lastTerminal == nil {
+		return dispatchHandoffPlan{
+			dispatchInfo: info,
+		}
+	}
+
+	plan := dispatchHandoffPlan{
+		dispatchInfo: info,
+	}
+
+	driverChangedFromLast := lastTerminal.DriverKind != "" && run.DriverKind != "" && lastTerminal.DriverKind != run.DriverKind
+
+	// Case 1: Old-driver queued run dispatched after thread already switched to a different driver.
+	// Never consume the new driver's pending switch/reset; still attach portable context for this run.
+	if !sameDriver {
+		switch {
+		case driverChangedFromLast:
+			plan.triggerReason = HandoffTriggerDriverSwitch
+		case resetPending:
+			plan.triggerReason = resetState.reason
+		default:
+			plan.triggerReason = HandoffTriggerSessionLost
+		}
+		return plan
+	}
+
+	// Case 2: Active driver matches thread driver.
+	// Strict priority: driver_switch > explicit non-session_lost pending > active envReset (pod_recreated / environment_reset) > session_lost > compact fallback.
+	switch {
+	case pendingMatchesRun && pending.reason == HandoffTriggerDriverSwitch:
+		plan.triggerReason = HandoffTriggerDriverSwitch
+	case thread.NativeThreadId == "" && driverChangedFromLast:
+		plan.triggerReason = HandoffTriggerDriverSwitch
+	case pendingMatchesRun && pending.reason != HandoffTriggerSessionLost:
+		plan.triggerReason = pending.reason
+	case resetPending:
+		plan.triggerReason = resetState.reason
+	case pendingMatchesRun || thread.NativeThreadId == "":
+		plan.triggerReason = HandoffTriggerSessionLost
+	default:
+		// Resumed turn (NativeThreadId != "") with terminal history: attach a compact fallback handoff
+		// so unexpected resume misses (e.g., pod restart inside grace window or cleared session files)
+		// recover immediately in the same startTurn without losing context.
+		plan.triggerReason = HandoffTriggerSessionLost
+		plan.compact = true
+	}
+	return plan
+}
+
+func (o *Orchestrator) buildContextHandoff(rctx request.CTX, thread *model.AgentThread, reason string) *ContextHandoff {
+	handoff, err := BuildContextHandoff(rctx, o.store, o.host, thread, reason, DefaultHandoffOptions())
+	if err != nil {
+		o.host.Logger().Warn("Failed to build portable context handoff",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("reason", reason),
+			mlog.Err(err),
+		)
+		return nil
+	}
+	return handoff
+}
+
+func (o *Orchestrator) providerSupportsSteer(rctx request.CTX, thread *model.AgentThread) bool {
+	providers, err := o.store.ListProviderInstancesByEnv(rctx, thread.EnvironmentId)
+	if err != nil {
+		return false
+	}
+	for _, p := range providers {
+		if thread.ProviderInstanceId != "" && p.Id == thread.ProviderInstanceId {
+			return p.Capabilities.SupportsSteer
+		}
+	}
+	for _, p := range providers {
+		if p.DriverKind == thread.DriverKind && p.Enabled {
+			return p.Capabilities.SupportsSteer
+		}
+	}
+	return false
+}
+
+func (o *Orchestrator) markRunDispatched(runID string, connGen uint64) {
+	o.mu.Lock()
+	if prev, ok := o.dispatchedRuns[runID]; !ok || connGen > prev {
+		o.dispatchedRuns[runID] = connGen
+	}
+	o.mu.Unlock()
+}
+
+// markRunDispatchedForEnv records a dispatch generation only if the environment has not already
+// moved to a newer runner connection generation, preventing a late write on an old socket from
+// blocking reconnect drain on the new socket.
+func (o *Orchestrator) markRunDispatchedForEnv(envID, runID string, connGen uint64) {
+	if envID != "" && o.gateway != nil {
+		if curGen := o.gateway.CurrentConnGen(envID); curGen > connGen {
+			return
+		}
+	}
+	o.markRunDispatched(runID, connGen)
+}
+
+func (o *Orchestrator) clearRunDispatched(runID string) {
+	o.mu.Lock()
+	delete(o.dispatchedRuns, runID)
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) isRunDispatched(runID string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, ok := o.dispatchedRuns[runID]
+	return ok
+}
+
+// isRunDispatchedOnConn returns true only if runID was dispatched and its recorded connection
+// generation is not older than the environment's current active runner connection generation.
+func (o *Orchestrator) isRunDispatchedOnConn(envID, runID string) bool {
+	o.mu.Lock()
+	dispatchedGen, ok := o.dispatchedRuns[runID]
+	o.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if envID != "" && o.gateway != nil {
+		if curGen := o.gateway.CurrentConnGen(envID); curGen > 0 && dispatchedGen < curGen {
+			return false
+		}
+	}
+	return true
+}
+
+func (o *Orchestrator) projectionMetaForRun(thread *model.AgentThread, run *model.AgentRun) RunProjectionMeta {
+	o.mu.Lock()
+	meta, ok := o.activeRunMeta[run.Id]
+	o.mu.Unlock()
+	if ok {
+		return meta
+	}
+	return RunProjectionMeta{
+		RunID:          run.Id,
+		ThreadID:       thread.Id,
+		OwnerUserID:    thread.OwnerUserId,
+		ResponsePostID: run.ResponsePostId,
+	}
+}
+
+func (o *Orchestrator) trackRun(envID string, meta RunProjectionMeta) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.activeRunMeta[meta.RunID] = meta
+	if o.activeEnvRuns[envID] == nil {
+		o.activeEnvRuns[envID] = make(map[string]struct{})
+	}
+	o.activeEnvRuns[envID][meta.RunID] = struct{}{}
+}
+
+func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread, run *model.AgentRun) RunProjectionMeta {
+	o.mu.Lock()
+	meta, ok := o.activeRunMeta[runID]
+	delete(o.activeRunMeta, runID)
+	delete(o.dispatchedRuns, runID)
+	delete(o.queuedRunPrompt, runID)
+	delete(o.dispatchedHandoff, runID)
+	delete(o.runUploadQuotas, runID)
+	if set := o.activeEnvRuns[envID]; set != nil {
+		delete(set, runID)
+	}
+	onUntracked := o.onRunUntracked
+	o.mu.Unlock()
+
+	if onUntracked != nil && runID != "" {
+		onUntracked(runID)
+	}
+
+	if !ok && thread != nil && run != nil {
+		meta = RunProjectionMeta{
+			RunID:          run.Id,
+			ThreadID:       thread.Id,
+			OwnerUserID:    thread.OwnerUserId,
+			ResponsePostID: run.ResponsePostId,
+		}
+	}
+	return meta
+}
+
+func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, reason string) {
+	o.mu.Lock()
+	set := o.activeEnvRuns[envID]
+	metas := make([]RunProjectionMeta, 0, len(set))
+	clearedIDs := make([]string, 0, len(set))
+	for id := range set {
+		if meta, ok := o.activeRunMeta[id]; ok {
+			metas = append(metas, meta)
+		}
+		clearedIDs = append(clearedIDs, id)
+		delete(o.activeRunMeta, id)
+		delete(o.dispatchedRuns, id)
+		delete(o.queuedRunPrompt, id)
+		delete(o.dispatchedHandoff, id)
+		delete(o.runUploadQuotas, id)
+	}
+	delete(o.activeEnvRuns, envID)
+	onUntracked := o.onRunUntracked
+	o.mu.Unlock()
+
+	if onUntracked != nil {
+		for _, id := range clearedIDs {
+			onUntracked(id)
+		}
+	}
+
+	o.projector.CancelRuns(rctx, metas, reason)
+}
+
+// sanitizeRunErrorMessage maps machine error codes to safe, generic user-facing strings
+// without ever leaking internal runner filesystem paths or host details.
+func sanitizeRunErrorMessage(errorCode string) string {
+	switch errorCode {
+	case "workspace_error":
+		return "A workspace configuration error occurred while running the agent."
+	case "driver_error":
+		return "The agent provider encountered an error while processing the turn."
+	case "runner_disconnected":
+		return "The agent runner disconnected before completing the turn."
+	case "server_restarted":
+		return "The server restarted before the turn completed."
+	case "thread_archived":
+		return "The thread was archived."
+	case "thread_deleted":
+		return "The thread was deleted."
+	case "environment_suspended":
+		return "The agent environment was suspended."
+	case "environment_deleted":
+		return "The agent environment was deleted."
+	case "user_stopped", "user_interrupted", "turn_interrupted", "interrupted":
+		return "The agent turn was interrupted."
+	default:
+		return "The agent turn failed. Check server logs for details."
+	}
+}
+
+func deriveFallbackTitle(prompt string) string {
+	// Redact secrets BEFORE truncating to fallbackTitleMaxRunes so quoted secrets can never
+	// be cut mid-token and leaked in thread titles.
+	cleaned := strings.Join(strings.Fields(strings.TrimSpace(RedactSecrets(prompt))), " ")
+	if cleaned == "" {
+		return "New thread"
+	}
+	return truncateRunes(cleaned, fallbackTitleMaxRunes)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
+}

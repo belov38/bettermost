@@ -37,6 +37,7 @@ type Bot struct {
 	Description    string `json:"description,omitempty"`
 	OwnerId        string `json:"owner_id"`
 	LastIconUpdate int64  `json:"last_icon_update,omitempty"`
+	IsAgent        bool   `json:"is_agent,omitempty"`
 	CreateAt       int64  `json:"create_at"`
 	UpdateAt       int64  `json:"update_at"`
 	DeleteAt       int64  `json:"delete_at"`
@@ -83,6 +84,7 @@ func (b *Bot) Auditable() map[string]any {
 		"description":      b.Description,
 		"owner_id":         b.OwnerId,
 		"last_icon_update": b.LastIconUpdate,
+		"is_agent":         b.IsAgent,
 		"create_at":        b.CreateAt,
 		"update_at":        b.UpdateAt,
 		"delete_at":        b.DeleteAt,

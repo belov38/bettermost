@@ -236,6 +236,9 @@ func GetMockStoreForSetupFunctions() *mocks.Store {
 	viewStore := mocks.ViewStore{}
 	mockStore.On("View").Return(&viewStore)
 
+	agentHarnessStore := mocks.AgentHarnessStore{}
+	mockStore.On("AgentHarness").Return(&agentHarnessStore)
+
 	mockStore.On("System").Return(&systemStore)
 	mockStore.On("User").Return(&userStore)
 	mockStore.On("Post").Return(&postStore)

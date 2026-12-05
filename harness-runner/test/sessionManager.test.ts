@@ -1,0 +1,646 @@
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type {
+  DriverCapabilities,
+  DriverEventListener,
+  GenerateTitleParams,
+  HarnessDriver,
+  InterruptTurnParams,
+  ProviderSnapshot,
+  RespondRequestParams,
+  StartTurnParams,
+  SteerTurnParams,
+  UnloadThreadParams,
+} from "../src/core/driver.js";
+import { SessionManager } from "../src/core/sessionManager.js";
+import type { AgentDriverKind, RunnerEventPayload } from "../src/protocol/types.js";
+
+class FakeDriver implements HarnessDriver {
+  readonly driverKind: AgentDriverKind;
+  readonly capabilities: DriverCapabilities = {
+    supportsMultipleProviderThreadsPerSession: true,
+    supportsSteer: true,
+    supportsInterrupt: true,
+    supportsPlanMode: true,
+    supportsApprovals: true,
+    supportsUserInput: true,
+    supportsReasoning: true,
+    supportsResume: true,
+    supportsAttachments: false,
+    runtimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
+    interactionModes: ["default", "plan"],
+  };
+
+  private listener: DriverEventListener | undefined;
+  public ensureSessionCalls = 0;
+  public probeCalls = 0;
+  public shutdownCalls = 0;
+  public lastStartTurn: StartTurnParams | undefined;
+  public steered: SteerTurnParams[] = [];
+  public interrupted: InterruptTurnParams[] = [];
+  public responded: RespondRequestParams[] = [];
+  public unloaded: UnloadThreadParams[] = [];
+
+  constructor(kind: AgentDriverKind = "codex") {
+    this.driverKind = kind;
+  }
+
+  setEventListener(listener: DriverEventListener): void {
+    this.listener = listener;
+  }
+
+  emit(event: RunnerEventPayload): void {
+    this.listener?.(event);
+  }
+
+  async probe(): Promise<ProviderSnapshot> {
+    this.probeCalls++;
+    return {
+      driverKind: this.driverKind,
+      instanceKey: "default",
+      displayName: this.driverKind === "codex" ? "Codex" : "Claude",
+      enabled: true,
+      status: "ready",
+      version: "1.0.0",
+      authStatus: "authenticated",
+      capabilities: this.capabilities,
+      models: [{ id: "test-model", display_name: "Test Model", is_default: true }],
+      updatedAt: 1733270000000,
+    };
+  }
+
+  async ensureSession(): Promise<void> {
+    this.ensureSessionCalls++;
+  }
+
+  async startTurn(params: StartTurnParams) {
+    this.lastStartTurn = params;
+    return { nativeThreadId: "nth_1", nativeTurnId: "nturn_1" };
+  }
+
+  async steerTurn(params: SteerTurnParams): Promise<void> {
+    this.steered.push(params);
+  }
+
+  async interruptTurn(params: InterruptTurnParams): Promise<void> {
+    this.interrupted.push(params);
+  }
+
+  async respondRequest(params: RespondRequestParams): Promise<void> {
+    this.responded.push(params);
+  }
+
+  async unloadThread(params: UnloadThreadParams): Promise<void> {
+    this.unloaded.push(params);
+  }
+
+  async generateTitle(params: GenerateTitleParams): Promise<string> {
+    return `Title: ${params.promptExcerpt.slice(0, 20)}`;
+  }
+
+  async shutdown(): Promise<void> {
+    this.shutdownCalls++;
+  }
+}
+
+describe("SessionManager", () => {
+  let tmpWorkspace: string;
+
+  beforeEach(async () => {
+    tmpWorkspace = await fs.mkdtemp(path.join(os.tmpdir(), "bm-sm-test-"));
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpWorkspace, { recursive: true, force: true });
+  });
+
+  it("lazily opens session, resolves workspace cwd, coalesces deltas and flushes before barrier events", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const runlessEvents: RunnerEventPayload[] = [];
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 500,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: (ev) => runlessEvents.push(ev),
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "f1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_1",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        model: "gpt-5-codex",
+        runtime_mode: "auto-accept-edits",
+        interaction_mode: "default",
+        prompt: "Hello",
+      },
+    });
+
+    expect(driver.ensureSessionCalls).toBe(1);
+    expect(driver.lastStartTurn?.cwd).toBe(
+      path.join(await fs.realpath(tmpWorkspace), "threads", "th_1"),
+    );
+    expect(sm.getHeartbeatState()).toEqual({
+      activeRunIds: ["run_1"],
+      loadedThreadIds: ["th_1"],
+    });
+
+    // Emit two text deltas then an item.upsert barrier before the 500ms flush timer fires
+    driver.emit({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: { delta: "Hel", native_item_id: "m1" },
+    });
+    driver.emit({
+      kind: "text.delta",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: { delta: "lo", native_item_id: "m1" },
+    });
+    expect(runEvents).toHaveLength(0);
+
+    driver.emit({
+      kind: "item.upsert",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: { native_item_id: "cmd_1", kind: "command", status: "running" },
+    });
+
+    expect(runEvents.map((e) => e.kind)).toEqual(["text.delta", "item.upsert"]);
+    expect(runEvents[0]?.data.delta).toBe("Hello");
+
+    // Emit terminal run.completed -> removes run from activeRunIds
+    driver.emit({
+      kind: "run.completed",
+      thread_id: "th_1",
+      run_id: "run_1",
+      data: {},
+    });
+    expect(sm.getHeartbeatState().activeRunIds).toEqual([]);
+
+    await sm.shutdown();
+    expect(driver.shutdownCalls).toBe(1);
+  });
+
+  it("emits run.failed when requested cwd escapes workspaceRoot without calling driver", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 60,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "f2",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_bad",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        cwd: "../../etc",
+        prompt: "hi",
+      },
+    });
+
+    expect(driver.lastStartTurn).toBeUndefined();
+    expect(runEvents).toHaveLength(1);
+    expect(runEvents[0]?.kind).toBe("run.failed");
+    expect(runEvents[0]?.data.error_code).toBe("invalid_workspace_cwd");
+
+    await sm.shutdown();
+  });
+
+  it("routes steer, interrupt, respond_request, unload_thread, generate_title, and probe_providers (full inventory)", async () => {
+    const codex = new FakeDriver("codex");
+    const claude = new FakeDriver("claude");
+    const runlessEvents: RunnerEventPayload[] = [];
+
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 60,
+      drivers: [codex, claude],
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: (ev) => runlessEvents.push(ev),
+      },
+    });
+
+    // Initial full probe
+    const initialProviders = await sm.probeProviders();
+    expect(initialProviders.map((p) => p.driver_kind)).toEqual(["codex", "claude"]);
+
+    await sm.handleServerFrame({
+      id: "c1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_1",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "approval-required",
+        interaction_mode: "default",
+        prompt: "Run tests",
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "c2",
+      type: "server.steer_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_1", thread_id: "th_1", message: "Skip slow tests" },
+    });
+    expect(codex.steered).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "c3",
+      type: "server.respond_request",
+      ts: Date.now(),
+      payload: {
+        request_id: "req_1",
+        run_id: "run_1",
+        thread_id: "th_1",
+        native_request_id: "call_1",
+        status: "approved",
+        response: { decision: "accept" },
+      },
+    });
+    expect(codex.responded).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "c4",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_1", thread_id: "th_1", reason: "user_stop" },
+    });
+    expect(codex.interrupted).toHaveLength(1);
+
+    await sm.handleServerFrame({
+      id: "c5",
+      type: "server.unload_thread",
+      ts: Date.now(),
+      payload: { thread_id: "th_1", driver_kind: "codex", native_thread_id: "nth_1" },
+    });
+    expect(codex.unloaded).toHaveLength(1);
+    expect(sm.getHeartbeatState().loadedThreadIds).toEqual([]);
+
+    await sm.handleServerFrame({
+      id: "c6",
+      type: "server.generate_title",
+      ts: Date.now(),
+      payload: {
+        thread_id: "th_1",
+        driver_kind: "codex",
+        prompt_excerpt: "Fix login bug",
+        response_excerpt: "Fixed token check",
+      },
+    });
+    const titleEv = runlessEvents.find((e) => e.kind === "title.generated");
+    expect(titleEv?.data.title).toBe("Title: Fix login bug");
+
+    // Partial probe request must still emit COMPLETE environment provider inventory!
+    await sm.handleServerFrame({
+      id: "c7",
+      type: "server.probe_providers",
+      ts: Date.now(),
+      payload: { drivers: ["codex"] },
+    });
+    expect(codex.probeCalls).toBe(2);
+    expect(claude.probeCalls).toBe(1);
+    const probeEv = runlessEvents.find((e) => e.kind === "providers.probed");
+    const probedList = probeEv?.data.providers as Array<{ driver_kind: string }>;
+    expect(probedList.map((p) => p.driver_kind)).toEqual(["codex", "claude"]);
+
+    await sm.shutdown();
+  });
+
+  it("queues interrupt and steer arriving while startTurn is still in flight and never emits duplicate terminal run.failed", async () => {
+    let releaseEnsure!: () => void;
+    const ensureGate = new Promise<void>((r) => {
+      releaseEnsure = r;
+    });
+
+    const driver = new FakeDriver("codex");
+    driver.ensureSession = async () => {
+      driver.ensureSessionCalls++;
+      await ensureGate;
+    };
+
+    const runEvents: RunnerEventPayload[] = [];
+    const sm = new SessionManager({
+      environmentId: "env_1",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 60,
+      drivers: [driver],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    // Start turn (will pause inside ensureSession), then IMMEDIATELY send interrupt_turn before startTurn finishes
+    const startPromise = sm.handleServerFrame({
+      id: "s1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_early_int",
+        thread_id: "th_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Long job",
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "s2",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_early_int", thread_id: "th_1", reason: "user_cancel" },
+    });
+
+    releaseEnsure();
+    await startPromise;
+
+    // Driver.startTurn should never even have been invoked; single run.interrupted emitted!
+    expect(driver.lastStartTurn).toBeUndefined();
+    expect(runEvents.filter((e) => e.run_id === "run_early_int").map((e) => e.kind)).toEqual([
+      "run.interrupted",
+    ]);
+
+    // Now verify steer queued during starting is delivered after startTurn resolves
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>((r) => {
+      releaseStart = r;
+    });
+    driver.ensureSession = async () => {};
+    driver.startTurn = async (params) => {
+      driver.lastStartTurn = params;
+      await startGate;
+      return { nativeThreadId: "nth_2", nativeTurnId: "nturn_2" };
+    };
+
+    const p2 = sm.handleServerFrame({
+      id: "s3",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_steer_q",
+        thread_id: "th_2",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Work",
+      },
+    });
+    await sm.handleServerFrame({
+      id: "s4",
+      type: "server.steer_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_steer_q", thread_id: "th_2", message: "Queued guidance" },
+    });
+    expect(driver.steered).toHaveLength(0);
+    releaseStart();
+    await p2;
+    expect(driver.steered).toHaveLength(1);
+    expect(driver.steered[0]?.message).toBe("Queued guidance");
+
+    // Verify no duplicate run.failed when driver already emitted run.failed before startTurn rejected
+    driver.startTurn = async (params) => {
+      driver.emit({
+        kind: "run.failed",
+        thread_id: params.threadId,
+        run_id: params.runId,
+        data: { error_code: "harness_process_exited", error_message: "crashed" },
+      });
+      throw new Error("crashed");
+    };
+    await sm.handleServerFrame({
+      id: "s5",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_crash",
+        thread_id: "th_3",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Boom",
+      },
+    });
+    expect(runEvents.filter((e) => e.run_id === "run_crash" && e.kind === "run.failed")).toHaveLength(1);
+
+    // Verify rejected queued steer after startTurn succeeds does NOT fail the live run
+    let releaseSteerFailStart!: () => void;
+    const steerFailGate = new Promise<void>((r) => {
+      releaseSteerFailStart = r;
+    });
+    driver.startTurn = async (params) => {
+      driver.lastStartTurn = params;
+      await steerFailGate;
+      return { nativeThreadId: "nth_sf", nativeTurnId: "nturn_sf" };
+    };
+    driver.steerTurn = async () => {
+      throw new Error("steer RPC failed");
+    };
+
+    const pSteerFail = sm.handleServerFrame({
+      id: "s6",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_steer_err",
+        thread_id: "th_sf",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Keep running",
+      },
+    });
+    await sm.handleServerFrame({
+      id: "s7",
+      type: "server.steer_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_steer_err", thread_id: "th_sf", message: "Bad steer" },
+    });
+    releaseSteerFailStart();
+    await pSteerFail;
+
+    // Run MUST still be active and MUST NOT have emitted run.failed
+    expect(sm.getHeartbeatState().activeRunIds).toContain("run_steer_err");
+    expect(runEvents.filter((e) => e.run_id === "run_steer_err" && e.kind === "run.failed")).toHaveLength(0);
+
+    // Trigger buffer overflow handler -> interrupts driver and emits run.failed (buffer_overflow)
+    await sm.handleBufferOverflow("run_steer_err");
+    expect(driver.interrupted.some((i) => i.runId === "run_steer_err" && i.reason === "buffer_overflow")).toBe(true);
+    const overflowEv = runEvents.find((e) => e.run_id === "run_steer_err" && e.kind === "run.failed");
+    expect(overflowEv?.data.error_code).toBe("buffer_overflow");
+
+    await sm.shutdown();
+  });
+
+  it("materializes turn attachments into <attached_files> without leaking scoped_run_token and cleans up on unload/shutdown", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    const scopedToken = "bmrt_eyJydW5faWQiOiJydW5fYXR0In0.sig_secret_9876543210";
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      expect(url).toBe("https://chat.example.com/api/v4/harness/runs/run_att_1/attachments/file_1");
+      expect((init?.headers as Record<string, string>)?.Authorization).toBe(`Bearer ${scopedToken}`);
+      expect(init?.redirect).toBe("error");
+      return new Response("diagram-data", {
+        status: 200,
+        headers: { "Content-Type": "text/plain" },
+      });
+    };
+
+    const sm = new SessionManager({
+      environmentId: "env_att",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: fakeFetch,
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "att_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_att_1",
+        thread_id: "th_att_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Summarize this file",
+        attachments: [{ id: "file_1", name: "notes.txt", mime_type: "text/plain", size: 12 }],
+        scoped_run_token: scopedToken,
+        api_base_url: "https://chat.example.com/api/v4",
+        mcp_url: "https://chat.example.com/api/v4/harness/mcp",
+      },
+    });
+
+    expect(driver.lastStartTurn).toBeDefined();
+    expect(driver.lastStartTurn?.prompt).toContain("<attached_files>");
+    expect(driver.lastStartTurn?.prompt).toContain("notes.txt");
+    expect(driver.lastStartTurn?.prompt).toContain("Summarize this file");
+    expect(driver.lastStartTurn?.prompt).not.toContain(scopedToken);
+    expect(driver.lastStartTurn?.prompt).not.toContain("bmrt_");
+
+    const localPath = driver.lastStartTurn?.attachments?.[0]?.path;
+    expect(localPath).toBeDefined();
+    expect(await fs.readFile(localPath!, "utf8")).toBe("diagram-data");
+
+    // Unloading thread cleans up materialized attachment files immediately.
+    await sm.handleServerFrame({
+      id: "att_unload",
+      type: "server.unload_thread",
+      ts: Date.now(),
+      payload: { thread_id: "th_att_1", driver_kind: "codex" },
+    });
+    await expect(fs.stat(localPath!)).rejects.toThrow();
+
+    await sm.shutdown();
+  });
+
+  it("aborts in-flight attachment download immediately on interrupt_turn and cleans up", async () => {
+    const driver = new FakeDriver("codex");
+    const runEvents: RunnerEventPayload[] = [];
+    let fetchAborted = false;
+    let notifyFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>((r) => {
+      notifyFetchStarted = r;
+    });
+
+    const slowFetch: typeof fetch = (_input, init) => {
+      notifyFetchStarted();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            fetchAborted = true;
+            reject(new Error("aborted"));
+          },
+          { once: true },
+        );
+      });
+    };
+
+    const sm = new SessionManager({
+      environmentId: "env_abort",
+      workspaceRoot: tmpWorkspace,
+      stateDir: path.join(tmpWorkspace, ".bettermost-runner"),
+      deltaFlushMs: 10,
+      drivers: [driver],
+      fetchImpl: slowFetch,
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    const startPromise = sm.handleServerFrame({
+      id: "att_abort_1",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_abort_1",
+        thread_id: "th_abort_1",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Wait for file",
+        attachments: [{ id: "file_slow", name: "huge.bin" }],
+        scoped_run_token: "bmrt_payload.signature1234567890",
+        api_base_url: "https://chat.example.com/api/v4",
+      },
+    });
+
+    await fetchStarted;
+    await sm.handleServerFrame({
+      id: "att_abort_int",
+      type: "server.interrupt_turn",
+      ts: Date.now(),
+      payload: { run_id: "run_abort_1", thread_id: "th_abort_1", reason: "user_cancelled" },
+    });
+
+    await startPromise;
+    expect(fetchAborted).toBe(true);
+    expect(driver.lastStartTurn).toBeUndefined();
+    expect(runEvents.some((e) => e.run_id === "run_abort_1" && e.kind === "run.interrupted")).toBe(true);
+
+    const expectedDir = path.join(tmpWorkspace, ".bettermost-runner", "attachments", "run_abort_1");
+    await expect(fs.stat(expectedDir)).rejects.toThrow();
+
+    await sm.shutdown();
+  });
+});

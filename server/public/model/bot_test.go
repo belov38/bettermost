@@ -761,5 +761,22 @@ func TestBotMarshalJSON(t *testing.T) {
 		var decoded map[string]any
 		require.NoError(t, json.Unmarshal(data, &decoded))
 		assert.Equal(t, false, decoded["system_owned"])
+		_, hasIsAgent := decoded["is_agent"]
+		assert.False(t, hasIsAgent)
+	})
+
+	t.Run("agent bot", func(t *testing.T) {
+		bot := &Bot{UserId: NewId(), Username: "bettermost-agent", IsAgent: true}
+
+		data, err := json.Marshal(bot)
+		require.NoError(t, err)
+
+		var decoded map[string]any
+		require.NoError(t, json.Unmarshal(data, &decoded))
+		assert.Equal(t, true, decoded["is_agent"])
+
+		clone := bot.Clone()
+		assert.True(t, clone.IsAgent)
+		assert.Equal(t, true, bot.Auditable()["is_agent"])
 	})
 }

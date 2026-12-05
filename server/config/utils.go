@@ -130,6 +130,13 @@ func Desanitize(actual, target *model.Config) {
 		target.AutoTranslationSettings.LibreTranslate.APIKey = actual.AutoTranslationSettings.LibreTranslate.APIKey
 	}
 
+	if target.HarnessSettings.Tailscale != nil &&
+		target.HarnessSettings.Tailscale.AuthKey != nil &&
+		*target.HarnessSettings.Tailscale.AuthKey == model.FakeSetting &&
+		actual.HarnessSettings.Tailscale != nil {
+		target.HarnessSettings.Tailscale.AuthKey = actual.HarnessSettings.Tailscale.AuthKey
+	}
+
 	for id, settings := range target.PluginSettings.Plugins {
 		for k, v := range settings {
 			if v == model.FakeSetting {

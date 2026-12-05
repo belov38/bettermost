@@ -175,6 +175,7 @@ type Routes struct {
 	HealthFindings *mux.Router // 'api/v4/health/findings'
 
 	Agents      *mux.Router // 'api/v4/agents'
+	Harness     *mux.Router // 'api/v4/harness'
 	LLMServices *mux.Router // 'api/v4/llmservices'
 
 	Boards *mux.Router // 'api/v4/boards'
@@ -345,6 +346,7 @@ func Init(srv *app.Server) (*API, error) {
 	api.BaseRoutes.HealthFindings = api.BaseRoutes.APIRoot.PathPrefix("/health/findings").Subrouter()
 
 	api.BaseRoutes.Agents = api.BaseRoutes.APIRoot.PathPrefix("/agents").Subrouter()
+	api.BaseRoutes.Harness = api.BaseRoutes.APIRoot.PathPrefix("/harness").Subrouter()
 	api.BaseRoutes.LLMServices = api.BaseRoutes.APIRoot.PathPrefix("/llmservices").Subrouter()
 
 	api.BaseRoutes.Boards = api.BaseRoutes.APIRoot.PathPrefix("/boards").Subrouter()
@@ -419,6 +421,7 @@ func Init(srv *app.Server) (*API, error) {
 	api.InitDeliveryTracking()
 	api.InitHealthDashboard()
 	api.InitAgents()
+	api.InitAgentHarness()
 	api.InitProperties()
 
 	// If we allow testing then listen for manual testing URL hits

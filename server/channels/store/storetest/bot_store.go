@@ -361,6 +361,65 @@ func testBotStoreSave(t *testing.T, rctx request.CTX, ss store.Store) {
 		require.NoError(t, nErr)
 		require.Equal(t, bot, actualNewBot)
 	})
+
+	t.Run("agent bot persists IsAgent across Save, Get, GetByUsername, GetAll, GetAllAfter, and Update", func(t *testing.T) {
+		agentBot, _ := makeBotWithUser(t, rctx, ss, &model.Bot{
+			Username:    "agent_bot_test",
+			Description: "Native AI Agent",
+			OwnerId:     model.NewId(),
+			IsAgent:     true,
+		})
+		defer func() { require.NoError(t, ss.Bot().PermanentDelete(agentBot.UserId)) }()
+		defer func() { require.NoError(t, ss.User().PermanentDelete(rctx, agentBot.UserId)) }()
+
+		require.True(t, agentBot.IsAgent)
+
+		got, err := ss.Bot().Get(agentBot.UserId, false)
+		require.NoError(t, err)
+		require.True(t, got.IsAgent)
+
+		gotByUsername, err := ss.Bot().GetByUsername("agent_bot_test")
+		require.NoError(t, err)
+		require.True(t, gotByUsername.IsAgent)
+
+		all, err := ss.Bot().GetAll(&model.BotGetOptions{OwnerId: agentBot.OwnerId, Page: 0, PerPage: 10})
+		require.NoError(t, err)
+		require.Len(t, all, 1)
+		require.True(t, all[0].IsAgent)
+
+		var foundAfter *model.Bot
+		afterID := ""
+		for {
+			page, err := ss.Bot().GetAllAfter(100, afterID)
+			require.NoError(t, err)
+			if len(page) == 0 {
+				break
+			}
+			for _, b := range page {
+				if b.UserId == agentBot.UserId {
+					foundAfter = b
+					break
+				}
+			}
+			if foundAfter != nil {
+				break
+			}
+			afterID = page[len(page)-1].UserId
+		}
+		require.NotNil(t, foundAfter)
+		require.True(t, foundAfter.IsAgent)
+
+		// Toggle IsAgent via Update
+		updated := agentBot.Clone()
+		updated.IsAgent = false
+		returned, err := ss.Bot().Update(updated)
+		require.NoError(t, err)
+		require.False(t, returned.IsAgent)
+
+		reloaded, err := ss.Bot().Get(agentBot.UserId, false)
+		require.NoError(t, err)
+		require.False(t, reloaded.IsAgent)
+	})
 }
 
 func testBotStoreUpdate(t *testing.T, rctx request.CTX, ss store.Store) {
