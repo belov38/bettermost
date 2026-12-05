@@ -24,6 +24,7 @@ jobs:
       desktop: ${{ steps.filter.outputs.desktop }}
       calls: ${{ steps.filter.outputs.calls }}
       push-proxy: ${{ steps.filter.outputs.push-proxy }}
+      harness-runner: ${{ steps.filter.outputs.harness-runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
@@ -36,6 +37,7 @@ jobs:
             server:
               - *ci
               - server/**
+              - tools/check-ci-shards.py
             webapp:
               - *ci
               - webapp/**
@@ -52,6 +54,10 @@ jobs:
             push-proxy:
               - *ci
               - push-proxy/**
+            harness-runner:
+              - *ci
+              - harness-runner/**
+              - mise.toml
 
   push-proxy:
     needs: changes
@@ -63,6 +69,19 @@ jobs:
         with:
           working_directory: push-proxy
       - run: make setup-push-proxy test-push-proxy build-push-proxy
+
+  harness-runner:
+    needs: changes
+    if: needs.changes.outputs.harness-runner == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: boat-small
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: harness-runner
+      - run: make setup-harness-runner
+      - run: make test-harness-runner
+      - run: make build-harness-runner
 
   calls:
     needs: changes
@@ -134,25 +153,52 @@ jobs:
       - uses: jdx/mise-action@v2
         with:
           working_directory: server
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: ~/go/pkg/mod
+          key: server-gomod-${{ runner.os }}-${{ hashFiles('server/go.sum', 'server/public/go.sum') }}
+          restore-keys: |
+            server-gomod-${{ runner.os }}-
+      - name: Cache Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: server-gobuild-${{ runner.os }}-${{ hashFiles('server/go.sum', 'server/public/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            server-gobuild-${{ runner.os }}-${{ hashFiles('server/go.sum', 'server/public/go.sum') }}-
+            server-gobuild-${{ runner.os }}-
       - run: make setup-server
       - run: make build-server
       - run: cd server && mise exec -- go vet ./...
+      - name: Verify server-test shard coverage
+        run: python3 tools/check-ci-shards.py
 
-  # The two heaviest packages are split by the first letter of the test name;
-  # everything else runs as a few package groups.
+  # The two heaviest packages (api4, app) are partitioned into time-balanced
+  # RE2 regex shards verified by tools/check-ci-shards.py (100% coverage, 0 duplicates);
+  # everything else runs in store+rest.
   server-test:
     needs: changes
     if: needs.changes.outputs.server == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: boat-large
-    timeout-minutes: 120
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: api4 A-G, pkgs: ./channels/api4, run: '^Test[A-G]' }
-          - { name: api4 H-Z, pkgs: ./channels/api4, run: '^Test[H-Z]' }
-          - { name: app, pkgs: ./channels/app, run: '' }
-          - { name: store+rest, pkgs: REST, run: '' }
+          - { name: 'api4 A-C (other)', pkgs: ./channels/api4, run: '^Test([AB]|C($|[^r]))', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 Cr', pkgs: ./channels/api4, run: '^TestCr', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 D-F + G (other)', pkgs: ./channels/api4, run: '^Test([D-F]|G($|[^e]|e($|[^t]|t($|[^D-Z]))))', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 Get D-P', pkgs: ./channels/api4, run: '^TestGet[D-P]', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 Get Q-Z + H-I', pkgs: ./channels/api4, run: '^Test(Get[Q-Z]|[HI])', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 J-O + S', pkgs: ./channels/api4, run: '^Test([J-O]|S)', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 P-R', pkgs: ./channels/api4, run: '^Test[P-R]', services: 'postgres minio inbucket redis' }
+          - { name: 'api4 T-Z + other', pkgs: ./channels/api4, run: '^Test([^A-S]|$)', services: 'postgres minio inbucket redis' }
+          - { name: 'app A-C', pkgs: ./channels/app, run: '^Test[A-C]', services: 'postgres minio inbucket redis' }
+          - { name: 'app D-H', pkgs: ./channels/app, run: '^Test[D-H]', services: 'postgres minio inbucket redis' }
+          - { name: 'app I-P', pkgs: ./channels/app, run: '^Test[I-P]', services: 'postgres minio inbucket redis' }
+          - { name: 'app Q-Z + other', pkgs: ./channels/app, run: '^Test([^A-P]|$)', services: 'postgres minio inbucket redis' }
+          - { name: 'store+rest', pkgs: REST, run: '', services: 'postgres minio azurite inbucket redis' }
     name: server-test (${{ matrix.name }})
     env:
       TZ: UTC
@@ -161,12 +207,28 @@ jobs:
       - uses: jdx/mise-action@v2
         with:
           working_directory: server
+      - name: Restore Go modules cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/go/pkg/mod
+          key: server-gomod-${{ runner.os }}-${{ hashFiles('server/go.sum', 'server/public/go.sum') }}
+          restore-keys: |
+            server-gomod-${{ runner.os }}-
+      - name: Restore Go build cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/go-build
+          key: server-gobuild-${{ runner.os }}-${{ hashFiles('server/go.sum', 'server/public/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            server-gobuild-${{ runner.os }}-${{ hashFiles('server/go.sum', 'server/public/go.sum') }}-
+            server-gobuild-${{ runner.os }}-
       - run: make setup-server
       - name: Start dependencies
         run: |
           cd server
+          # Only start services required by BUILD_ENTERPRISE=false tests (skip prometheus/grafana/loki/otel-collector).
           # Retry: image pulls from registries occasionally reset the connection.
-          for i in 1 2 3; do mise exec -- make start-docker BUILD_ENTERPRISE=false && break; [ $i = 3 ] && exit 1; sleep 15; done
+          for i in 1 2 3; do mise exec -- make start-docker BUILD_ENTERPRISE=false ENABLED_DOCKER_SERVICES='${{ matrix.services }}' && break; [ $i = 3 ] && exit 1; sleep 15; done
           # Bucket used by the file-store tests (upstream CI creates it the same way).
           docker exec mattermost-minio sh -c 'mkdir -p /data/mattermost-test'
       - name: Test
@@ -177,7 +239,7 @@ jobs:
             pkgs=$( (mise exec -- go list ./public/... ; mise exec -- go list ./... ) \
               | grep -vE '/server/v8/channels/(api4|app)$' )
           fi
-          args=(-timeout=110m)
+          args=(-timeout=50m)
           if [ -n '${{ matrix.run }}' ]; then args+=(-run '${{ matrix.run }}'); fi
           mise exec -- go run gotest.tools/gotestsum@v1.13.0 --format testname --rerun-fails=2 \
             --packages="$(echo $pkgs)" -- "${args[@]}"
@@ -189,6 +251,7 @@ jobs:
     needs:
       - changes
       - push-proxy
+      - harness-runner
       - calls
       - desktop
       - mobile
