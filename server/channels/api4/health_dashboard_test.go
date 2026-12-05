@@ -529,7 +529,7 @@ func TestGetHealthFindingsRendering(t *testing.T) {
 		rendered := list.Findings[0]
 		assert.Equal(t, finding.Fingerprint, rendered.Fingerprint)
 		assert.Equal(t, "Site URL uses HTTP, not HTTPS", rendered.Title)
-		assert.Equal(t, "Serve Mattermost over HTTPS and update Site URL to the https:// address.", rendered.Remediation)
+		assert.Equal(t, "Serve Bettermost over HTTPS and update Site URL to the https:// address.", rendered.Remediation)
 		assert.Equal(t, "Site URL is http://example.com. Session cookies and auth tokens travel over the network unencrypted.", rendered.Message)
 		assert.Equal(t, finding.MessageID, rendered.MessageID)
 		assert.Equal(t, "https://mattermost.com/pl/configure-site-url", rendered.DocsURL)
