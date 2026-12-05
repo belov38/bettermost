@@ -643,4 +643,99 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("forwards validated mcp_url and bmrt_ token to the selected driver (codex/claude/opencode) and rejects insecure mcp_url without leaking token", async () => {
+    const codex = new FakeDriver("codex");
+    const claude = new FakeDriver("claude");
+    const opencode = new FakeDriver("opencode");
+    const runEvents: RunnerEventPayload[] = [];
+
+    const sm = new SessionManager({
+      environmentId: "env_mcp",
+      workspaceRoot: tmpWorkspace,
+      deltaFlushMs: 10,
+      drivers: [codex, claude, opencode],
+      sink: {
+        sendRunEvent: (ev) => runEvents.push(ev),
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    const token = "bmrt_mcpscoped.signature1234567890";
+    const mcpUrl = "https://chat.example.com/api/v4/harness/mcp";
+
+    for (const [kind, drv] of [
+      ["codex", codex],
+      ["claude", claude],
+      ["opencode", opencode],
+    ] as const) {
+      await sm.handleServerFrame({
+        id: `mcp_ok_${kind}`,
+        type: "server.start_turn",
+        ts: Date.now(),
+        payload: {
+          run_id: `run_mcp_${kind}`,
+          thread_id: `th_mcp_${kind}`,
+          driver_kind: kind,
+          runtime_mode: "auto",
+          interaction_mode: "default",
+          prompt: `Run on ${kind}`,
+          scoped_run_token: token,
+          mcp_url: mcpUrl,
+        },
+      });
+      expect(drv.lastStartTurn?.mcp).toEqual({
+        url: mcpUrl,
+        bearerToken: token,
+        serverName: "bettermost",
+      });
+    }
+
+    // Insecure remote http:// mcp_url is rejected without calling driver or leaking token
+    claude.lastStartTurn = undefined;
+    await sm.handleServerFrame({
+      id: "mcp_bad_http",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_mcp_bad",
+        thread_id: "th_mcp_bad",
+        driver_kind: "claude",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Should fail",
+        scoped_run_token: token,
+        mcp_url: "http://remote.example.com/api/v4/harness/mcp",
+      },
+    });
+    expect(claude.lastStartTurn).toBeUndefined();
+    const failed = runEvents.find((e) => e.run_id === "run_mcp_bad" && e.kind === "run.failed");
+    expect(failed?.data.error_code).toBe("invalid_mcp_config");
+    expect(String(failed?.data.error_message)).not.toContain(token);
+
+    // Error thrown by driver.startTurn containing scoped_run_token is redacted
+    codex.startTurn = async () => {
+      throw new Error(`upstream failed with Authorization: Bearer ${token}`);
+    };
+    await sm.handleServerFrame({
+      id: "mcp_err_redact",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_mcp_err",
+        thread_id: "th_mcp_err",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Trigger error",
+        scoped_run_token: token,
+        mcp_url: mcpUrl,
+      },
+    });
+    const failedErr = runEvents.find((e) => e.run_id === "run_mcp_err" && e.kind === "run.failed");
+    expect(failedErr?.data.error_code).toBe("turn_start_failed");
+    expect(String(failedErr?.data.error_message)).not.toContain(token);
+
+    await sm.shutdown();
+  });
 });

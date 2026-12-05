@@ -1,3 +1,4 @@
+import type { TurnMcpConfig } from "./mcp.js";
 import type {
   AgentDriverKind,
   AgentInteractionMode,
@@ -51,6 +52,7 @@ export interface StartTurnParams {
   readonly prompt: string;
   readonly attachments?: ReadonlyArray<TurnAttachment>;
   readonly handoff?: ContextHandoff;
+  readonly mcp?: TurnMcpConfig;
 }
 
 export interface SteerTurnParams {

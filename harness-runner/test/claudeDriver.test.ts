@@ -1243,4 +1243,78 @@ describe("ClaudeDriver", () => {
       false,
     );
   });
+
+  it("propagates per-turn mcp_url and bmrt_ via mcpServers over initialize delivery without leaking tokens into env", async () => {
+    const capturedOptions: Array<Record<string, unknown>> = [];
+    const mockQuery: ClaudeQueryFn = (params) => {
+      capturedOptions.push((params.options ?? {}) as Record<string, unknown>);
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_mcp_sess" };
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_mcp_sess",
+          result: "ok",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-mcp"),
+      baseEnv: {
+        PATH: process.env.PATH,
+        ANTHROPIC_API_KEY: "sk-ant-test-mcp",
+        BETTERMOST_RUNNER_TOKEN: "bmr_top_secret_must_never_leak_claude",
+      },
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    const scopedToken = "bmrt_claudeturn.signature1234567890";
+    const mcpUrl = "https://chat.example.com/api/v4/harness/mcp";
+
+    await driver.startTurn({
+      runId: "run_claude_mcp_1",
+      threadId: "th_claude_mcp",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Search channel",
+      mcp: { url: mcpUrl, bearerToken: scopedToken, serverName: "bettermost" },
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_claude_mcp_1" && e.kind === "run.completed");
+
+    expect(capturedOptions).toHaveLength(1);
+    const opts1 = capturedOptions[0]!;
+    expect(opts1.mcpServersDelivery).toBe("initialize");
+    expect(opts1.mcpServers).toEqual({
+      bettermost: {
+        type: "http",
+        url: mcpUrl,
+        headers: { Authorization: `Bearer ${scopedToken}` },
+      },
+    });
+    const env1 = (opts1.env ?? {}) as Record<string, string | undefined>;
+    expect(env1.BETTERMOST_RUNNER_TOKEN).toBeUndefined();
+    expect(Object.values(env1).some((v) => typeof v === "string" && v.includes("bmrt_"))).toBe(
+      false,
+    );
+
+    // Subsequent turn without mcp omits mcpServers completely (no token carry-over)
+    await driver.startTurn({
+      runId: "run_claude_mcp_2",
+      threadId: "th_claude_mcp",
+      nativeThreadId: "claude_mcp_sess",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Follow up without MCP",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_claude_mcp_2" && e.kind === "run.completed");
+    expect(capturedOptions[1]!.mcpServers).toBeUndefined();
+  });
 });

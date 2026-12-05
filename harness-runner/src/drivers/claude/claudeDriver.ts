@@ -802,6 +802,20 @@ export class ClaudeDriver implements HarnessDriver {
           : {}),
         ...(params.model ? { model: params.model } : {}),
         ...(attemptResume && params.nativeThreadId ? { resume: params.nativeThreadId } : {}),
+        ...(params.mcp
+          ? {
+              mcpServers: {
+                [params.mcp.serverName]: {
+                  type: "http" as const,
+                  url: params.mcp.url,
+                  headers: {
+                    Authorization: `Bearer ${params.mcp.bearerToken}`,
+                  },
+                },
+              },
+              mcpServersDelivery: "initialize" as const,
+            }
+          : {}),
         canUseTool: this.createCanUseToolCallback(ctx),
       };
 
