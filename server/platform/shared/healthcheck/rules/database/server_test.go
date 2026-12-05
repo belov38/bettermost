@@ -50,8 +50,9 @@ func TestDBPostgresUnsupported(t *testing.T) {
 		{"version not collected", newSnapshot(defaultConfig(), nil, versionDiag(nil)), unknownDiagWant},
 		{"identity section failed", failSection(newSnapshot(defaultConfig(), nil, versionDiag(new("14.9"))), model.SectionDatabaseIdentity), unknownDiagWant.withError("boom")},
 		{"14.9", newSnapshot(defaultConfig(), nil, versionDiag(new("14.9"))), firing},
-		{"15.4 with distribution suffix", newSnapshot(defaultConfig(), nil, versionDiag(new("15.4 (Debian 15.4-1.pgdg120+1)"))), resolvedWant},
-		{"16", newSnapshot(defaultConfig(), nil, versionDiag(new("16"))), resolvedWant},
+		{"17.9", newSnapshot(defaultConfig(), nil, versionDiag(new("17.9"))), firing},
+		{"18.7 with distribution suffix", newSnapshot(defaultConfig(), nil, versionDiag(new("18.7 (Debian 18.7-1.pgdg13+5)"))), resolvedWant},
+		{"19", newSnapshot(defaultConfig(), nil, versionDiag(new("19"))), resolvedWant},
 		{"garbage", newSnapshot(defaultConfig(), nil, versionDiag(new("garbage"))), unknownDiagWant},
 		{"empty", newSnapshot(defaultConfig(), nil, versionDiag(new(""))), unknownDiagWant},
 		{"type not collected", newSnapshot(defaultConfig(), nil, typedVersionDiag(nil, new("14.9"))), unknownDiagWant},
@@ -67,7 +68,7 @@ func TestDBPostgresUnsupported(t *testing.T) {
 
 	results := dbPostgresUnsupported.Eval(newSnapshot(nil, nil, versionDiag(new("14.9"))))
 	require.Len(t, results, 1)
-	assert.Equal(t, map[string]string{"version": "14.9", "minimum": "15"}, results[0].Details)
+	assert.Equal(t, map[string]string{"version": "14.9", "minimum": "18"}, results[0].Details)
 }
 
 func TestDBPoolSaturated(t *testing.T) {

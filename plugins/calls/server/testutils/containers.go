@@ -20,7 +20,7 @@ const (
 	DBPass         = "mostest-test-password"
 	DBNetworkAlias = "db"
 
-	PostgresImage = "postgres:14"
+	PostgresImage = "postgres:18"
 	PostgrePort   = 5432
 )
 

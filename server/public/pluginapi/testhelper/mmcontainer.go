@@ -121,7 +121,7 @@ func startContainers(nodes int) (c *mmContainers, err error) {
 
 	// Start Postgres.
 	pgC, err := postgres.Run(ctx,
-		"postgres:15-alpine",
+		"postgres:18-alpine",
 		postgres.WithDatabase(pgDBName),
 		postgres.WithUsername(pgUser),
 		postgres.WithPassword(pgPassword),

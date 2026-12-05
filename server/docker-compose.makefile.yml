@@ -5,7 +5,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-     - "postgres-15-data:/var/lib/postgresql/data"
+     - "postgres-18-data:/var/lib/postgresql"
     extends:
         file: build/docker-compose.common.yml
         service: postgres
@@ -132,4 +132,4 @@ networks:
           ip_range: 192.168.254.0/24
 
 volumes:
-  postgres-15-data:
+  postgres-18-data:
