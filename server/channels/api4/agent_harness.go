@@ -782,7 +782,7 @@ func probeHarnessProviders(c *Context, w http.ResponseWriter, r *http.Request) {
 		c.Err = mapHarnessError("Api4.probeHarnessProviders", err)
 		return
 	}
-	w.WriteHeader(http.StatusAccepted)
+	writeJSONResponse(c, w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
 // --- Threads Handlers ---
@@ -953,7 +953,7 @@ func interruptHarnessThread(c *Context, w http.ResponseWriter, r *http.Request) 
 		c.Err = mapHarnessError("Api4.interruptHarnessThread", err)
 		return
 	}
-	w.WriteHeader(http.StatusAccepted)
+	writeJSONResponse(c, w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
 func steerHarnessThread(c *Context, w http.ResponseWriter, r *http.Request) {
@@ -975,7 +975,7 @@ func steerHarnessThread(c *Context, w http.ResponseWriter, r *http.Request) {
 		c.Err = mapHarnessError("Api4.steerHarnessThread", err)
 		return
 	}
-	w.WriteHeader(http.StatusAccepted)
+	writeJSONResponse(c, w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
 func getHarnessRun(c *Context, w http.ResponseWriter, r *http.Request) {

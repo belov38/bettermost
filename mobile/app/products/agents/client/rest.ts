@@ -333,7 +333,7 @@ const ClientAgents = (superclass: any) => class extends superclass {
     updateHarnessThread = async (threadId: string, patch: AgentThreadPatch): Promise<AgentThread> => {
         return this.doFetch(
             `${this.getHarnessRoute()}/threads/${threadId}`,
-            {method: 'patch', body: patch},
+            {method: 'PATCH', body: patch},
         );
     };
 
