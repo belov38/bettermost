@@ -191,4 +191,28 @@ describe('components/post_view/PostAttachment', () => {
             />,
         );
     });
+
+    test('renders custom_llmbot via native AgentPost only when isAgentHarnessEnabled is true', () => {
+        const aiPost = {...post, id: 'llm_post_1', type: 'custom_llmbot' as PostType, message: 'AI reply'};
+        const {unmount} = renderWithContext(
+            <PostMessageView
+                {...baseProps}
+                post={aiPost}
+                isAgentHarnessEnabled={false}
+            />,
+        );
+        expect(screen.queryByTestId('agent-post-llm_post_1')).not.toBeInTheDocument();
+        expect(screen.getByTestId('post-markdown')).toHaveTextContent('AI reply');
+        unmount();
+
+        renderWithContext(
+            <PostMessageView
+                {...baseProps}
+                post={aiPost}
+                isAgentHarnessEnabled={true}
+            />,
+        );
+        expect(screen.getByTestId('agent-post-llm_post_1')).toBeInTheDocument();
+        expect(screen.getByTestId('post-markdown')).toHaveTextContent('AI reply');
+    });
 });

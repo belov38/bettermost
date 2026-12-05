@@ -1286,6 +1286,14 @@ func TestK8sProvisioner_SyncSecrets_SkipsRolloutWhenHashUnchanged(t *testing.T) 
 	mock.mu.Lock()
 	assert.Equal(t, 0, mock.stsPatchCount, "must not trigger redundant rollout when secrets hash is unchanged")
 	mock.mu.Unlock()
+
+	// Empty set/del performs a read-only key listing without mutating the Secret or StatefulSet.
+	keys, err = p.SyncSecrets(context.Background(), env, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"OPENAI_API_KEY"}, keys)
+	mock.mu.Lock()
+	assert.Equal(t, 0, mock.stsPatchCount, "read-only empty SyncSecrets must not patch StatefulSet")
+	mock.mu.Unlock()
 }
 
 func TestK8sProvisioner_InClusterTokenReloadOn401AndNoTokenLeak(t *testing.T) {

@@ -124,6 +124,12 @@ interface ActiveOpenCodeTurn {
   readonly completedReasoningParts: Set<string>;
   readonly v2ToolNames: Map<string, string>;
   readonly v2ToolInputs: Map<string, unknown>;
+  mcpRegistration?: {
+    readonly key: string;
+    readonly serverName: string;
+    readonly cwd: string;
+    readonly generation: number;
+  };
 }
 
 interface SseChannelState {
@@ -540,6 +546,8 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly activeTurnsBySessionId = new Map<string, ActiveOpenCodeTurn>();
   private readonly pendingRequests = new Map<string, PendingOpenCodeRequest>();
   private readonly sseChannelsByKey = new Map<string, SseChannelState>();
+  private readonly mcpGenerationByKey = new Map<string, number>();
+  private mcpGenerationSeq = 0;
 
   constructor(options: OpenCodeDriverOptions) {
     this.binaryPath = options.binaryPath?.trim() || "opencode";
@@ -758,6 +766,40 @@ export class OpenCodeDriver implements HarnessDriver {
       // Subscribe to SSE BEFORE sending prompt so fast events are never missed!
       await this.ensureSseChannel(client, params.cwd);
 
+      if (params.mcp) {
+        const mcpKey = `${isV2 ? "__v2__" : params.cwd}\u0000${params.mcp.serverName}`;
+        const generation = ++this.mcpGenerationSeq;
+        this.mcpGenerationByKey.set(mcpKey, generation);
+        ctx.mcpRegistration = {
+          key: mcpKey,
+          serverName: params.mcp.serverName,
+          cwd: params.cwd,
+          generation,
+        };
+        try {
+          const registered = await client.registerMcpServer(params.cwd, params.mcp);
+          if (!registered) {
+            // Server version does not expose dynamic MCP endpoints; clear tracking entry.
+            if (this.mcpGenerationByKey.get(mcpKey) === generation) {
+              this.mcpGenerationByKey.delete(mcpKey);
+            }
+            ctx.mcpRegistration = undefined;
+          }
+        } catch (err) {
+          if (this.mcpGenerationByKey.get(mcpKey) === generation) {
+            this.mcpGenerationByKey.delete(mcpKey);
+          }
+          ctx.mcpRegistration = undefined;
+          this.log?.("warn", "OpenCode registerMcpServer failed; continuing turn without MCP", {
+            runId: ctx.runId,
+            error: redactSecrets(
+              err instanceof Error ? err.message : String(err),
+              [params.mcp.bearerToken],
+            ),
+          });
+        }
+      }
+
       if (ctx.interruptRequested) {
         this.finalizeTurn(ctx, {
           kind: "run.interrupted",
@@ -847,6 +889,7 @@ export class OpenCodeDriver implements HarnessDriver {
         if (ctx.nativeThreadId && this.activeTurnsBySessionId.get(ctx.nativeThreadId) === ctx) {
           this.activeTurnsBySessionId.delete(ctx.nativeThreadId);
         }
+        this.cleanupTurnMcpRegistration(ctx);
         this.pruneUnusedSseChannels();
       }
       throw err;
@@ -1051,7 +1094,28 @@ export class OpenCodeDriver implements HarnessDriver {
                 })()
               : Promise.resolve();
 
-          await Promise.allSettled([expireTask, abortTask]);
+          const mcpCleanupTask =
+            conn && ctx.mcpRegistration
+              ? (async () => {
+                  const reg = ctx.mcpRegistration!;
+                  ctx.mcpRegistration = undefined;
+                  if (this.mcpGenerationByKey.get(reg.key) !== reg.generation) {
+                    return;
+                  }
+                  this.mcpGenerationByKey.delete(reg.key);
+                  const ac = new AbortController();
+                  const timer = setTimeout(() => ac.abort(), SHUTDOWN_CLEANUP_TIMEOUT_MS);
+                  try {
+                    await conn.client
+                      .disconnectMcpServer(reg.cwd, reg.serverName, ac.signal)
+                      .catch(() => {});
+                  } finally {
+                    clearTimeout(timer);
+                  }
+                })()
+              : Promise.resolve();
+
+          await Promise.allSettled([expireTask, abortTask, mcpCleanupTask]);
         }),
       );
     }
@@ -2374,8 +2438,31 @@ export class OpenCodeDriver implements HarnessDriver {
       }
     }
 
+    this.cleanupTurnMcpRegistration(ctx);
     this.pruneUnusedSseChannels();
     this.emit(terminalEvent);
+  }
+
+  private cleanupTurnMcpRegistration(ctx: ActiveOpenCodeTurn): void {
+    const reg = ctx.mcpRegistration;
+    if (!reg) {
+      return;
+    }
+    ctx.mcpRegistration = undefined;
+    if (this.mcpGenerationByKey.get(reg.key) !== reg.generation) {
+      return;
+    }
+    this.mcpGenerationByKey.delete(reg.key);
+    const conn = this.serverOwner.getRunningConnection();
+    if (!conn) {
+      return;
+    }
+    void conn.client.disconnectMcpServer(reg.cwd, reg.serverName).catch((err) => {
+      this.log?.("debug", "OpenCode disconnectMcpServer ignored error", {
+        runId: ctx.runId,
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+    });
   }
 
   private async probeCliVersion(): Promise<string | undefined> {

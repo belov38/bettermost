@@ -630,4 +630,100 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
     });
     await waitForEvent(events, (e) => e.run_id === "run_eof" && e.kind === "run.failed");
   });
+
+  it("propagates per-turn mcp_url and bmrt_ token via config override, rotates across turns, clears when omitted, and never leaks secrets into child env", async () => {
+    const ledger = await ProcessLedger.create({ stateDir: path.join(tmpDir, "state-mcp") });
+    driver = new CodexDriver({
+      binaryPath: process.execPath,
+      launchArgsPrefix: [MOCK_CODEX_SCRIPT],
+      workspaceRoot: tmpDir,
+      processLedger: ledger,
+      baseEnv: {
+        PATH: process.env.PATH,
+        OPENAI_API_KEY: "sk-test-codex-mcp",
+        BETTERMOST_RUNNER_TOKEN: "bmr_top_secret_must_never_leak_codex",
+      },
+    });
+
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    const token1 = "bmrt_turn1payload.signature1111111111";
+    const token2 = "bmrt_turn2payload.signature2222222222";
+    const mcpUrl = "https://chat.example.com/api/v4/harness/mcp";
+
+    // Turn 1: fresh thread receives mcp_url + token1
+    const started1 = await driver.startTurn({
+      runId: "run_mcp_1",
+      threadId: "th_mcp",
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_MCP_CONFIG]",
+      mcp: { url: mcpUrl, bearerToken: token1, serverName: "bettermost" },
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_mcp_1" && e.kind === "run.completed");
+
+    const echo1 = JSON.parse(
+      events
+        .filter((e) => e.run_id === "run_mcp_1" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join(""),
+    );
+    expect(echo1.hasRunnerTokenInEnv).toBe(false);
+    expect(echo1.hasBmrtInEnv).toBe(false);
+    expect(echo1.mcp_servers?.bettermost).toEqual({
+      url: mcpUrl,
+      http_headers: { Authorization: `Bearer ${token1}` },
+      enabled: true,
+    });
+
+    // Turn 2: resumed thread rotates to token2 (token1 replaced)
+    await driver.startTurn({
+      runId: "run_mcp_2",
+      threadId: "th_mcp",
+      nativeThreadId: started1.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_MCP_CONFIG]",
+      mcp: { url: mcpUrl, bearerToken: token2, serverName: "bettermost" },
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_mcp_2" && e.kind === "run.completed");
+
+    const echo2 = JSON.parse(
+      events
+        .filter((e) => e.run_id === "run_mcp_2" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join(""),
+    );
+    expect(echo2.mcp_servers?.bettermost).toEqual({
+      url: mcpUrl,
+      http_headers: { Authorization: `Bearer ${token2}` },
+      enabled: true,
+    });
+
+    // Turn 3: resumed thread without mcp explicitly disables bettermost so token2 cannot linger
+    await driver.startTurn({
+      runId: "run_mcp_3",
+      threadId: "th_mcp",
+      nativeThreadId: started1.nativeThreadId,
+      model: "gpt-5-codex",
+      runtimeMode: "auto",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "[SCENARIO:ECHO_MCP_CONFIG]",
+    });
+    await waitForEvent(events, (e) => e.run_id === "run_mcp_3" && e.kind === "run.completed");
+
+    const echo3 = JSON.parse(
+      events
+        .filter((e) => e.run_id === "run_mcp_3" && e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join(""),
+    );
+    expect(echo3.mcp_servers?.bettermost).toEqual({ enabled: false });
+  });
 });

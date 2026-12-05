@@ -1553,4 +1553,173 @@ describe("OpenCodeDriver (against mock OpenCode HTTP+SSE server via ProcessLedge
       await new Promise<void>((resolve) => customServer.close(() => resolve()));
     }
   });
+
+  it("registers per-turn mcp_url + bmrt_ on OpenCode v1/v2 and disconnects MCP on turn completion without leaking tokens into env", async () => {
+    for (const apiMode of ["v1", "v2"] as const) {
+      const mcpRegistrations: Array<{ path: string; body: unknown }> = [];
+      const mcpDisconnects: string[] = [];
+      const sseClients = new Set<http.ServerResponse>();
+
+      const srv = http.createServer(async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const pathname = url.pathname;
+        let rawBody = "";
+        for await (const chunk of req) {
+          rawBody += chunk.toString("utf8");
+        }
+        const body = rawBody ? JSON.parse(rawBody) : undefined;
+
+        if (apiMode === "v2" && req.method === "GET" && pathname === "/api/info") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ version: "2.0.0-mock" }));
+          return;
+        }
+        if (apiMode === "v1" && req.method === "GET" && pathname === "/global/health") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ healthy: true, version: "1.3.0-mock" }));
+          return;
+        }
+        if (pathname === "/api/info" || pathname === "/global/health") {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (req.method === "GET" && (pathname === "/api/event" || pathname === "/event")) {
+          res.writeHead(200, {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          });
+          res.write(": connected\n\n");
+          sseClients.add(res);
+          req.on("close", () => sseClients.delete(res));
+          return;
+        }
+        if (req.method === "POST" && (pathname === "/mcp" || pathname === "/api/mcp")) {
+          mcpRegistrations.push({ path: pathname, body });
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (
+          req.method === "POST" &&
+          (pathname === "/mcp/bettermost/disconnect" ||
+            pathname === "/api/mcp/bettermost/disconnect")
+        ) {
+          mcpDisconnects.push(pathname);
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (req.method === "POST" && (pathname === "/session" || pathname === "/api/session")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify(
+              apiMode === "v2"
+                ? { data: { id: "sess_mcp_v2" } }
+                : { id: "sess_mcp_v1", directory: tmpDir },
+            ),
+          );
+          return;
+        }
+        if (
+          req.method === "POST" &&
+          (pathname === "/session/sess_mcp_v1/prompt_async" ||
+            pathname === "/api/session/sess_mcp_v2/prompt")
+        ) {
+          res.writeHead(204);
+          res.end();
+          setTimeout(() => {
+            for (const client of sseClients) {
+              if (apiMode === "v2") {
+                client.write(
+                  `data: ${JSON.stringify({
+                    type: "message.text.delta",
+                    properties: { sessionID: "sess_mcp_v2", assistantMessageID: "a1", ordinal: 0, delta: "ok-v2" },
+                  })}\n\n`,
+                );
+                client.write(
+                  `data: ${JSON.stringify({
+                    type: "session.idle",
+                    properties: { sessionID: "sess_mcp_v2", outcome: "completed" },
+                  })}\n\n`,
+                );
+              } else {
+                client.write(
+                  `data: ${JSON.stringify({
+                    type: "session.status",
+                    properties: { sessionID: "sess_mcp_v1", status: { type: "idle" } },
+                  })}\n\n`,
+                );
+              }
+            }
+          }, 20);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+      const port = (srv.address() as { port: number }).port;
+
+      const ledger = await ProcessLedger.create({ stateDir: path.join(tmpDir, `state-mcp-${apiMode}`) });
+      const d = new OpenCodeDriver({
+        workspaceRoot: tmpDir,
+        processLedger: ledger,
+        serverUrl: `http://127.0.0.1:${port}`,
+        baseEnv: {
+          PATH: process.env.PATH,
+          BETTERMOST_RUNNER_TOKEN: "bmr_top_secret_must_never_leak_opencode",
+        },
+      });
+      const events: RunnerEventPayload[] = [];
+      d.setEventListener((e) => events.push(e));
+
+      try {
+        const token = `bmrt_opencode_${apiMode}.signature1234567890`;
+        const mcpUrl = "https://chat.example.com/api/v4/harness/mcp";
+        await d.startTurn({
+          runId: `run_oc_mcp_${apiMode}`,
+          threadId: `th_oc_mcp_${apiMode}`,
+          cwd: tmpDir,
+          prompt: "Use MCP",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          mcp: { url: mcpUrl, bearerToken: token, serverName: "bettermost" },
+        });
+        await waitForEvent(
+          events,
+          (e) => e.run_id === `run_oc_mcp_${apiMode}` && e.kind === "run.completed",
+        );
+
+        // Wait briefly for fire-and-forget disconnectMcpServer to hit the server
+        const deadline = Date.now() + 2_000;
+        while (mcpDisconnects.length === 0 && Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 15));
+        }
+
+        expect(mcpRegistrations).toHaveLength(1);
+        expect(mcpRegistrations[0]).toEqual({
+          path: apiMode === "v2" ? "/api/mcp" : "/mcp",
+          body: {
+            name: "bettermost",
+            config: {
+              type: "remote",
+              url: mcpUrl,
+              headers: { Authorization: `Bearer ${token}` },
+              enabled: true,
+            },
+          },
+        });
+        expect(mcpDisconnects).toEqual([
+          apiMode === "v2" ? "/api/mcp/bettermost/disconnect" : "/mcp/bettermost/disconnect",
+        ]);
+      } finally {
+        await d.shutdown();
+        srv.closeAllConnections();
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+    }
+  });
 });

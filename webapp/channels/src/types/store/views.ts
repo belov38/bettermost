@@ -8,6 +8,7 @@ import type {Team} from '@mattermost/types/teams';
 import type {UserThread} from '@mattermost/types/threads';
 import type {RelationOneToOne} from '@mattermost/types/utilities';
 
+import type {AgentHarnessViewState} from './agent_harness';
 import type {I18nState} from './i18n';
 import type {LhsViewState} from './lhs';
 import type {RhsViewState} from './rhs';
@@ -231,6 +232,8 @@ export type ViewsState = {
         manuallyUnread: {[id: string]: boolean};
         toastStatus: boolean;
     };
+
+    agentHarness?: AgentHarnessViewState;
 };
 
 // Channels shows channels and DMs, Boards only boards.

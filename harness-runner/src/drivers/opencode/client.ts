@@ -1,3 +1,4 @@
+import type { TurnMcpConfig } from "../../core/mcp.js";
 import { redactSecrets } from "../../core/redact.js";
 import type {
   AgentInteractionMode,
@@ -645,6 +646,67 @@ export class OpenCodeClient {
         ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
+  }
+
+  async registerMcpServer(
+    cwd: string,
+    mcp: TurnMcpConfig,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const route = this.apiVersion === "v2" ? "/api/mcp" : "/mcp";
+    const body = {
+      name: mcp.serverName,
+      config: {
+        type: "remote",
+        url: mcp.url,
+        headers: {
+          Authorization: `Bearer ${mcp.bearerToken}`,
+        },
+        enabled: true,
+      },
+    };
+    try {
+      await this.requestText(`registerMcpServer(${mcp.serverName})`, "POST", route, {
+        ...(this.apiVersion === "v2" ? {} : { cwd }),
+        body,
+        ...(signal ? { signal } : {}),
+      });
+      return true;
+    } catch (err) {
+      if (
+        err instanceof OpenCodeHttpError &&
+        (err.status === 404 || err.status === 405 || err.status === 501)
+      ) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  async disconnectMcpServer(
+    cwd: string,
+    serverName: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const encoded = encodeURIComponent(serverName);
+    const route =
+      this.apiVersion === "v2"
+        ? `/api/mcp/${encoded}/disconnect`
+        : `/mcp/${encoded}/disconnect`;
+    try {
+      await this.requestText(`disconnectMcpServer(${serverName})`, "POST", route, {
+        ...(this.apiVersion === "v2" ? {} : { cwd }),
+        ...(signal ? { signal } : {}),
+      });
+    } catch (err) {
+      if (
+        err instanceof OpenCodeHttpError &&
+        (err.status === 404 || err.status === 405 || err.status === 501)
+      ) {
+        return;
+      }
+      throw err;
+    }
   }
 
   async abortSession(sessionId: string, cwd: string, signal?: AbortSignal): Promise<void> {

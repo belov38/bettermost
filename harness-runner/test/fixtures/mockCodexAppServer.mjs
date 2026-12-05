@@ -49,6 +49,7 @@ let turnSeq = 0;
 let serverReqSeq = 0;
 
 const knownThreads = new Set();
+const threadConfigs = new Map();
 const pendingServerRequests = new Map();
 const activeTurns = new Map();
 
@@ -162,6 +163,11 @@ rl.on("line", (line) => {
     case "thread/start": {
       const threadId = `codex_th_${++threadSeq}`;
       knownThreads.add(threadId);
+      if (params.config) {
+        threadConfigs.set(threadId, params.config);
+      } else {
+        threadConfigs.delete(threadId);
+      }
       send({
         id,
         result: {
@@ -192,6 +198,9 @@ rl.on("line", (line) => {
           error: { code: -32004, message: `Thread ${params.threadId} not found` },
         });
         return;
+      }
+      if (params.config) {
+        threadConfigs.set(params.threadId, params.config);
       }
       send({
         id,
@@ -291,6 +300,33 @@ rl.on("line", (line) => {
       // Emit turn/started + scenario based on prompt tag
       setImmediate(async () => {
         send({ method: "turn/started", params: { threadId, turn: { id: turnId } } });
+
+        if (promptText.includes("[SCENARIO:ECHO_MCP_CONFIG]")) {
+          const cfg = threadConfigs.get(threadId) || null;
+          const hasRunnerTokenInEnv = Boolean(process.env.BETTERMOST_RUNNER_TOKEN);
+          const hasBmrtInEnv = Object.values(process.env).some(
+            (v) => typeof v === "string" && v.includes("bmrt_"),
+          );
+          send({
+            method: "item/agentMessage/delta",
+            params: {
+              threadId,
+              turnId,
+              itemId: "msg_mcp",
+              delta: JSON.stringify({
+                mcp_servers: cfg?.mcp_servers ?? null,
+                hasRunnerTokenInEnv,
+                hasBmrtInEnv,
+              }),
+            },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+          activeTurns.delete(turnId);
+          return;
+        }
 
         if (promptText.includes("[SCENARIO:PLAN_DEFAULT_MODEL]")) {
           const planModel = params.collaborationMode?.settings?.model || "MISSING";

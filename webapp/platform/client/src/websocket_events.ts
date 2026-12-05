@@ -104,4 +104,11 @@ export const enum WebSocketEvents {
     SharedChannelRemoteUpdated = 'shared_channel_remote_updated',
     ChannelJoinRequestCreated = 'channel_join_request_created',
     ChannelJoinRequestUpdated = 'channel_join_request_updated',
+    AgentsPostUpdate = 'custom_mattermost-ai_postupdate',
+    AgentsToolCallStatusUpdated = 'custom_mattermost-ai_tool_call_status_updated',
+    AgentsConversationUpdated = 'custom_mattermost-ai_conversation_updated',
+    AgentThreadUpdated = 'agent_thread_updated',
+    AgentEnvironmentStatusUpdated = 'agent_environment_status_updated',
+    AgentRuntimeRequestOpened = 'agent_runtime_request_opened',
+    AgentRuntimeRequestResolved = 'agent_runtime_request_resolved',
 }

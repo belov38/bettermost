@@ -1,6 +1,12 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {
+    AgentEnvironmentStatus,
+    AgentProviderInstance,
+    AgentRuntimeRequest,
+    AgentThread,
+} from '@mattermost/types/agent_harness';
 import type {ChannelBookmarkWithFileInfo, UpdateChannelBookmarkResponse} from '@mattermost/types/channel_bookmarks';
 import type {ChannelCategory} from '@mattermost/types/channel_categories';
 import type {Channel, ChannelJoinRequest, ChannelMembership, ChannelType} from '@mattermost/types/channels';
@@ -549,6 +555,47 @@ export type FileUploadRejected = BaseWebSocketMessage<WebSocketEvents.FileUpload
 export type ShowToast = BaseWebSocketMessage<WebSocketEvents.ShowToast, {
     message: string;
     position?: string;
+}>;
+
+// Native Agent Harness messages
+
+export type AgentsPostUpdate = BaseWebSocketMessage<WebSocketEvents.AgentsPostUpdate, {
+    post_id: string;
+    next?: string;
+    control?: string;
+    reasoning?: string;
+    tool_call?: string;
+    annotations?: string;
+}>;
+
+export type AgentsToolCallStatusUpdated = BaseWebSocketMessage<WebSocketEvents.AgentsToolCallStatusUpdated, {
+    post_id: string;
+    control?: string;
+    tool_call?: string;
+}>;
+
+export type AgentsConversationUpdated = BaseWebSocketMessage<WebSocketEvents.AgentsConversationUpdated, {
+    conversation_id: string;
+}>;
+
+export type AgentThreadUpdated = BaseWebSocketMessage<WebSocketEvents.AgentThreadUpdated, {
+    thread: AgentThread;
+    action: string;
+}>;
+
+export type AgentEnvironmentStatusUpdated = BaseWebSocketMessage<WebSocketEvents.AgentEnvironmentStatusUpdated, {
+    environment_id: string;
+    status: AgentEnvironmentStatus;
+    last_heartbeat_at?: number;
+    providers?: AgentProviderInstance[];
+}>;
+
+export type AgentRuntimeRequestOpened = BaseWebSocketMessage<WebSocketEvents.AgentRuntimeRequestOpened, {
+    request: AgentRuntimeRequest;
+}>;
+
+export type AgentRuntimeRequestResolved = BaseWebSocketMessage<WebSocketEvents.AgentRuntimeRequestResolved, {
+    request: AgentRuntimeRequest;
 }>;
 
 /**

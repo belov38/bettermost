@@ -1,0 +1,778 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {FormattedMessage, useIntl} from 'react-intl';
+import {useDispatch, useSelector} from 'react-redux';
+
+import {
+    CheckIcon,
+    ChevronDownIcon,
+    ChevronRightIcon,
+    CloseIcon,
+    ConsoleIcon,
+    CreationOutlineIcon,
+} from '@mattermost/compass-icons/components';
+import type {
+    AgentAnnotation,
+    AgentRunStatus,
+    AgentRuntimeRequest,
+    AgentToolCall,
+    AgentTurnItem,
+} from '@mattermost/types/agent_harness';
+import type {Post} from '@mattermost/types/posts';
+
+import {
+    cancelAgentTurn,
+    fetchHarnessRunDetail,
+    respondHarnessRuntimeRequest,
+} from 'actions/agent_harness';
+import {
+    getAgentPostStream,
+    getAgentRunDetail,
+    makeGetRuntimeRequestsForRun,
+} from 'selectors/views/agent_harness';
+
+import ExternalLink from 'components/external_link';
+import PostMarkdown from 'components/post_markdown';
+
+import type {TextFormattingOptions} from 'utils/text_formatting';
+
+import type {DispatchFunc, GlobalState} from 'types/store';
+
+import './agent_post.scss';
+
+const ACTIVE_RUN_STATUSES = new Set<string>([
+    'queued',
+    'provisioning_environment',
+    'running',
+    'waiting_approval',
+    'waiting_input',
+]);
+
+type ParsedQuestionOption = {
+    label: string;
+    description?: string;
+};
+
+type ParsedQuestion = {
+    id: string;
+    header?: string;
+    question: string;
+    options: ParsedQuestionOption[];
+    multiSelect: boolean;
+};
+
+export type Props = {
+    post: Post;
+    isRHS?: boolean;
+    compactDisplay?: boolean;
+    options?: TextFormattingOptions;
+    imageProps?: Record<string, unknown>;
+    showPostEditedIndicator?: boolean;
+    disableInteractions?: boolean;
+    onClick?: (e: React.MouseEvent<HTMLDivElement, MouseEvent>) => void;
+};
+
+function asString(value: unknown): string {
+    return typeof value === 'string' ? value : '';
+}
+
+function parseJsonArrayProp<T>(raw: unknown): T[] {
+    if (Array.isArray(raw)) {
+        return raw as T[];
+    }
+    if (typeof raw !== 'string' || !raw.trim()) {
+        return [];
+    }
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? (parsed as T[]) : [];
+    } catch {
+        return [];
+    }
+}
+
+function isSafeHttpUrl(rawUrl: string | undefined): boolean {
+    if (!rawUrl) {
+        return false;
+    }
+    try {
+        const parsed = new URL(rawUrl);
+        return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+        return false;
+    }
+}
+
+function formatPayloadPreview(payload: unknown): string {
+    if (payload === null || payload === undefined) {
+        return '';
+    }
+    if (typeof payload === 'string') {
+        return payload;
+    }
+    try {
+        return JSON.stringify(payload, null, 2);
+    } catch {
+        return String(payload);
+    }
+}
+
+function mapToolCallStatusLabel(status?: number): string {
+    switch (status) {
+    case 0:
+        return 'pending';
+    case 1:
+        return 'approved';
+    case 2:
+        return 'rejected';
+    case 3:
+        return 'failed';
+    case 4:
+        return 'completed';
+    case 5:
+        return 'running';
+    default:
+        return 'running';
+    }
+}
+
+function extractQuestionsFromRequest(req: AgentRuntimeRequest): ParsedQuestion[] {
+    const payload = req.payload;
+    if (!payload || typeof payload !== 'object') {
+        return [];
+    }
+    const rawQuestions = Array.isArray((payload as Record<string, unknown>).questions) ?
+        ((payload as Record<string, unknown>).questions as Array<Record<string, unknown>>) :
+        [];
+    const out: ParsedQuestion[] = [];
+    for (let i = 0; i < rawQuestions.length; i++) {
+        const q = rawQuestions[i];
+        if (!q || typeof q !== 'object') {
+            continue;
+        }
+        const question = asString(q.question).trim();
+        if (!question) {
+            continue;
+        }
+        const id = asString(q.id).trim() || question;
+        const header = asString(q.header).trim() || undefined;
+        const multiSelect = Boolean(q.multiSelect || q.multi_select);
+        const rawOptions = Array.isArray(q.options) ? (q.options as Array<Record<string, unknown>>) : [];
+        const options: ParsedQuestionOption[] = [];
+        for (const opt of rawOptions) {
+            if (!opt || typeof opt !== 'object') {
+                continue;
+            }
+            const label = asString(opt.label).trim();
+            if (!label) {
+                continue;
+            }
+            options.push({
+                label,
+                description: asString(opt.description).trim() || undefined,
+            });
+        }
+        out.push({id, header, question, options, multiSelect});
+    }
+    return out;
+}
+
+type RuntimeRequestCardProps = {
+    request: AgentRuntimeRequest;
+    disabled?: boolean;
+    onRespond: (
+        requestId: string,
+        status: 'approved' | 'rejected' | 'answered',
+        response?: Record<string, unknown>,
+    ) => Promise<string | null>;
+};
+
+const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
+    request,
+    disabled,
+    onRespond,
+}) => {
+    const {formatMessage} = useIntl();
+    const [submitting, setSubmitting] = useState(false);
+    const [errorText, setErrorText] = useState<string | null>(null);
+    const [selectedByQuestion, setSelectedByQuestion] = useState<Record<string, string[]>>({});
+    const [customByQuestion, setCustomByQuestion] = useState<Record<string, string>>({});
+    const [freeformInput, setFreeformInput] = useState('');
+
+    const isPending = request.status === 'pending';
+    const payload = (request.payload ?? {}) as Record<string, unknown>;
+    const questions = useMemo(() => extractQuestionsFromRequest(request), [request]);
+
+    const handleAction = async (
+        status: 'approved' | 'rejected' | 'answered',
+        response?: Record<string, unknown>,
+    ) => {
+        setSubmitting(true);
+        setErrorText(null);
+        const err = await onRespond(request.id, status, response);
+        setSubmitting(false);
+        if (err) {
+            setErrorText(err);
+        }
+    };
+
+    const toggleOption = (qId: string, label: string, multiSelect: boolean) => {
+        setSelectedByQuestion((prev) => {
+            const current = prev[qId] ?? [];
+            if (multiSelect) {
+                const exists = current.includes(label);
+                return {
+                    ...prev,
+                    [qId]: exists ? current.filter((v) => v !== label) : [...current, label],
+                };
+            }
+            return {
+                ...prev,
+                [qId]: current[0] === label ? [] : [label],
+            };
+        });
+    };
+
+    const handleUserInputSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        if (questions.length > 0) {
+            const answers: Record<string, {selected: string[]; custom?: string}> = {};
+            for (const q of questions) {
+                const selected = selectedByQuestion[q.id] ?? [];
+                const custom = (customByQuestion[q.id] ?? '').trim();
+                answers[q.id] = {
+                    selected,
+                    ...(custom ? {custom} : {}),
+                };
+            }
+            handleAction('answered', {answers});
+            return;
+        }
+        handleAction('answered', {answer: freeformInput.trim()});
+    };
+
+    let defaultRequestTitle = formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
+    if (request.kind === 'user_input') {
+        defaultRequestTitle = formatMessage({id: 'agent_harness.request.user_input', defaultMessage: 'Agent needs your input'});
+    } else if (request.kind === 'plan_review') {
+        defaultRequestTitle = formatMessage({id: 'agent_harness.request.plan_review', defaultMessage: 'Plan review required'});
+    }
+
+    const titleText =
+        asString(payload.tool_name) ||
+        asString(payload.toolName) ||
+        asString(payload.title) ||
+        defaultRequestTitle;
+
+    const commandText = Array.isArray(payload.command) ?
+        payload.command.map((part) => String(part)).join(' ') :
+        asString(payload.command);
+    const reasonText = asString(payload.reason) || asString(payload.description) || asString(payload.prompt);
+
+    return (
+        <div
+            className={`AgentPost__request AgentPost__request--${request.status}`}
+            data-testid={`agent-runtime-request-${request.id}`}
+        >
+            <div className='AgentPost__requestHeader'>
+                <span className='AgentPost__requestTitle'>{titleText}</span>
+                <span className={`AgentPost__statusPill AgentPost__statusPill--${request.status}`}>
+                    {request.status}
+                </span>
+            </div>
+
+            {reasonText && <p className='AgentPost__requestReason'>{reasonText}</p>}
+
+            {commandText && (
+                <pre className='AgentPost__codeBlock'>
+                    <code>{commandText}</code>
+                </pre>
+            )}
+
+            {isPending && !disabled && request.kind !== 'user_input' && (
+                <div className='AgentPost__requestActions'>
+                    <button
+                        type='button'
+                        className='btn btn-primary btn-xs'
+                        disabled={submitting}
+                        onClick={() => handleAction('approved', {decision: 'accept'})}
+                        data-testid={`agent-request-approve-${request.id}`}
+                    >
+                        <CheckIcon size={14}/>
+                        <FormattedMessage
+                            id='agent_harness.request.approve'
+                            defaultMessage='Approve'
+                        />
+                    </button>
+                    <button
+                        type='button'
+                        className='btn btn-danger btn-xs'
+                        disabled={submitting}
+                        onClick={() => handleAction('rejected', {decision: 'decline'})}
+                        data-testid={`agent-request-deny-${request.id}`}
+                    >
+                        <CloseIcon size={14}/>
+                        <FormattedMessage
+                            id='agent_harness.request.deny'
+                            defaultMessage='Deny'
+                        />
+                    </button>
+                </div>
+            )}
+
+            {isPending && !disabled && request.kind === 'user_input' && (
+                <form
+                    className='AgentPost__inputForm'
+                    onSubmit={handleUserInputSubmit}
+                >
+                    {questions.length > 0 ? (
+                        questions.map((q) => {
+                            const selected = selectedByQuestion[q.id] ?? [];
+                            return (
+                                <div
+                                    key={q.id}
+                                    className='AgentPost__question'
+                                >
+                                    {q.header && <div className='AgentPost__questionHeader'>{q.header}</div>}
+                                    <div className='AgentPost__questionText'>{q.question}</div>
+                                    {q.options.length > 0 && (
+                                        <div className='AgentPost__questionOptions'>
+                                            {q.options.map((opt) => {
+                                                const active = selected.includes(opt.label);
+                                                return (
+                                                    <button
+                                                        key={opt.label}
+                                                        type='button'
+                                                        className={`AgentPost__optionChip ${active ? 'AgentPost__optionChip--selected' : ''}`}
+                                                        aria-pressed={active}
+                                                        onClick={() => toggleOption(q.id, opt.label, q.multiSelect)}
+                                                    >
+                                                        <span>{opt.label}</span>
+                                                        {opt.description && (
+                                                            <span className='AgentPost__optionDesc'>{opt.description}</span>
+                                                        )}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                    <input
+                                        type='text'
+                                        className='form-control AgentPost__questionInput'
+                                        value={customByQuestion[q.id] ?? ''}
+                                        onChange={(e) => setCustomByQuestion((prev) => ({...prev, [q.id]: e.target.value}))}
+                                        placeholder={formatMessage({
+                                            id: 'agent_harness.request.custom_answer_placeholder',
+                                            defaultMessage: 'Or enter a custom response...',
+                                        })}
+                                    />
+                                </div>
+                            );
+                        })
+                    ) : (
+                        <input
+                            type='text'
+                            className='form-control AgentPost__questionInput'
+                            value={freeformInput}
+                            onChange={(e) => setFreeformInput(e.target.value)}
+                            placeholder={formatMessage({
+                                id: 'agent_harness.request.input_placeholder',
+                                defaultMessage: 'Enter your response...',
+                            })}
+                        />
+                    )}
+                    <div className='AgentPost__requestActions'>
+                        <button
+                            type='submit'
+                            className='btn btn-primary btn-xs'
+                            disabled={submitting}
+                            data-testid={`agent-request-submit-${request.id}`}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.request.submit'
+                                defaultMessage='Submit'
+                            />
+                        </button>
+                        <button
+                            type='button'
+                            className='btn btn-tertiary btn-xs'
+                            disabled={submitting}
+                            onClick={() => handleAction('rejected', {decision: 'decline'})}
+                            data-testid={`agent-request-cancel-${request.id}`}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.request.dismiss'
+                                defaultMessage='Cancel'
+                            />
+                        </button>
+                    </div>
+                </form>
+            )}
+
+            {errorText && (
+                <div
+                    className='AgentPost__errorText'
+                    role='alert'
+                >
+                    {errorText}
+                </div>
+            )}
+        </div>
+    );
+};
+
+const AgentPost: React.FC<Props> = ({
+    post,
+    isRHS,
+    options,
+    imageProps,
+    showPostEditedIndicator,
+    disableInteractions,
+    onClick,
+}) => {
+    const dispatch = useDispatch<DispatchFunc>();
+    const {formatMessage} = useIntl();
+
+    const postProps = (post.props ?? {}) as Record<string, unknown>;
+    const runId = asString(postProps.harness_run_id);
+    const threadId = asString(postProps.harness_thread_id) || asString(postProps.conversation_id);
+    const driverName = asString(postProps.harness_driver);
+    const modelName = asString(postProps.harness_model);
+    const persistedStatus = asString(postProps.harness_status) as AgentRunStatus | '';
+
+    const getRequestsForRun = useMemo(() => makeGetRuntimeRequestsForRun(), []);
+    const stream = useSelector((state: GlobalState) => getAgentPostStream(state, post.id));
+    const runDetail = useSelector((state: GlobalState) => getAgentRunDetail(state, runId));
+    const liveRequests = useSelector((state: GlobalState) => getRequestsForRun(state, runId));
+
+    const [reasoningOpen, setReasoningOpen] = useState(false);
+    const [stepsOpen, setStepsOpen] = useState(false);
+    const [cancelling, setCancelling] = useState(false);
+
+    useEffect(() => {
+        if (!runId || disableInteractions) {
+            return;
+        }
+        if (!runDetail) {
+            dispatch(fetchHarnessRunDetail(runId));
+        }
+    }, [dispatch, runId, runDetail, disableInteractions]);
+
+    // Refresh persisted turn items once streaming completes so final command outputs & diffs appear.
+    useEffect(() => {
+        if (!runId || disableInteractions) {
+            return;
+        }
+        if (stream && !stream.isStreaming) {
+            dispatch(fetchHarnessRunDetail(runId));
+        }
+    }, [dispatch, runId, stream?.isStreaming, disableInteractions]);
+
+    const effectiveText = stream?.text !== undefined && (stream.isStreaming || stream.text.length > 0) ?
+        stream.text :
+        post.message;
+
+    const reasoningText = useMemo(() => {
+        if (stream?.reasoning) {
+            return stream.reasoning;
+        }
+        return asString(postProps.llm_reasoning) || asString(postProps.reasoning_summary);
+    }, [stream?.reasoning, postProps.llm_reasoning, postProps.reasoning_summary]);
+
+    const toolCalls = useMemo<AgentToolCall[]>(() => {
+        if (stream?.toolCalls && stream.toolCalls.length > 0) {
+            return stream.toolCalls;
+        }
+        return parseJsonArrayProp<AgentToolCall>(postProps.tool_calls);
+    }, [stream?.toolCalls, postProps.tool_calls]);
+
+    const annotations = useMemo<AgentAnnotation[]>(() => {
+        if (stream?.annotations && stream.annotations.length > 0) {
+            return stream.annotations;
+        }
+        return parseJsonArrayProp<AgentAnnotation>(postProps.annotations);
+    }, [stream?.annotations, postProps.annotations]);
+
+    const stepItems = useMemo<AgentTurnItem[]>(() => {
+        if (!runDetail?.items) {
+            return [];
+        }
+        return runDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
+    }, [runDetail?.items]);
+
+    const mergedRequests = useMemo<AgentRuntimeRequest[]>(() => {
+        const byId = new Map<string, AgentRuntimeRequest>();
+        for (const req of runDetail?.requests ?? []) {
+            byId.set(req.id, req);
+        }
+        for (const req of liveRequests) {
+            byId.set(req.id, req);
+        }
+        return Array.from(byId.values()).sort((a, b) => a.create_at - b.create_at);
+    }, [runDetail?.requests, liveRequests]);
+
+    const hasPendingRequest = mergedRequests.some((r) => r.status === 'pending');
+
+    const effectiveStatus = useMemo(() => {
+        if (stream?.cancelled) {
+            return 'interrupted';
+        }
+        if (stream?.isStreaming) {
+            return hasPendingRequest ? 'waiting_approval' : 'running';
+        }
+        if (runDetail?.run?.status) {
+            return runDetail.run.status;
+        }
+        return persistedStatus || 'completed';
+    }, [stream?.cancelled, stream?.isStreaming, hasPendingRequest, runDetail?.run?.status, persistedStatus]);
+
+    const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
+
+    const handleCancel = useCallback(async () => {
+        setCancelling(true);
+        await dispatch(cancelAgentTurn(post.id, threadId || undefined));
+        setCancelling(false);
+    }, [dispatch, post.id, threadId]);
+
+    const handleRespondRequest = useCallback(async (
+        requestId: string,
+        status: 'approved' | 'rejected' | 'answered',
+        response?: Record<string, unknown>,
+    ): Promise<string | null> => {
+        const res = await dispatch(respondHarnessRuntimeRequest(requestId, status, response));
+        if (res.error) {
+            return (res.error as {message?: string})?.message || formatMessage({
+                id: 'agent_harness.request.error',
+                defaultMessage: 'Failed to send response.',
+            });
+        }
+        return null;
+    }, [dispatch, formatMessage]);
+
+    const totalStepsCount = stepItems.length > 0 ? stepItems.length : toolCalls.length;
+    const messageId = isRHS ? `rhsPostMessageText_${post.id}` : `postMessageText_${post.id}`;
+
+    return (
+        <div
+            className='AgentPost'
+            data-testid={`agent-post-${post.id}`}
+        >
+            <div className='AgentPost__header'>
+                <div className='AgentPost__meta'>
+                    <span className='AgentPost__aiBadge'>
+                        <CreationOutlineIcon size={13}/>
+                        <FormattedMessage
+                            id='agent_harness.post.badge'
+                            defaultMessage='AI'
+                        />
+                    </span>
+                    {driverName && <span className='AgentPost__tag'>{driverName}</span>}
+                    {modelName && <span className='AgentPost__tag'>{modelName}</span>}
+                    {effectiveStatus && effectiveStatus !== 'completed' && (
+                        <span
+                            className={`AgentPost__statusPill AgentPost__statusPill--${effectiveStatus}`}
+                            role='status'
+                        >
+                            {effectiveStatus.replace(/_/g, ' ')}
+                        </span>
+                    )}
+                </div>
+
+                {isActive && !disableInteractions && (
+                    <button
+                        type='button'
+                        className='btn btn-danger btn-xs AgentPost__stopBtn'
+                        disabled={cancelling}
+                        onClick={handleCancel}
+                        data-testid={`agent-post-stop-${post.id}`}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.post.stop'
+                            defaultMessage='Stop'
+                        />
+                    </button>
+                )}
+            </div>
+
+            {reasoningText && (
+                <div className='AgentPost__collapsible'>
+                    <button
+                        type='button'
+                        className='AgentPost__collapsibleToggle'
+                        aria-expanded={reasoningOpen}
+                        onClick={() => setReasoningOpen((v) => !v)}
+                        data-testid={`agent-post-reasoning-toggle-${post.id}`}
+                    >
+                        {reasoningOpen ? <ChevronDownIcon size={15}/> : <ChevronRightIcon size={15}/>}
+                        <span>
+                            {stream?.isStreaming && !stream.isReasoningDone ? (
+                                <FormattedMessage
+                                    id='agent_harness.post.thinking'
+                                    defaultMessage='Thinking...'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.post.reasoning'
+                                    defaultMessage='Reasoning'
+                                />
+                            )}
+                        </span>
+                    </button>
+                    {reasoningOpen && (
+                        <div
+                            className='AgentPost__reasoningBody'
+                            data-testid={`agent-post-reasoning-body-${post.id}`}
+                        >
+                            {reasoningText}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {totalStepsCount > 0 && (
+                <div className='AgentPost__collapsible'>
+                    <button
+                        type='button'
+                        className='AgentPost__collapsibleToggle'
+                        aria-expanded={stepsOpen}
+                        onClick={() => setStepsOpen((v) => !v)}
+                        data-testid={`agent-post-steps-toggle-${post.id}`}
+                    >
+                        {stepsOpen ? <ChevronDownIcon size={15}/> : <ChevronRightIcon size={15}/>}
+                        <ConsoleIcon size={14}/>
+                        <FormattedMessage
+                            id='agent_harness.post.steps_count'
+                            defaultMessage='{count, plural, one {# step} other {# steps}}'
+                            values={{count: totalStepsCount}}
+                        />
+                    </button>
+                    {stepsOpen && (
+                        <ul
+                            className='AgentPost__stepsList'
+                            data-testid={`agent-post-steps-list-${post.id}`}
+                        >
+                            {stepItems.length > 0 ? (
+                                stepItems.map((item) => (
+                                    <li
+                                        key={item.id}
+                                        className='AgentPost__stepItem'
+                                    >
+                                        <div className='AgentPost__stepHeader'>
+                                            <span className='AgentPost__stepKind'>{item.kind.replace(/_/g, ' ')}</span>
+                                            <span className='AgentPost__stepTitle'>{item.title || item.native_item_id || item.kind}</span>
+                                            <span className={`AgentPost__statusPill AgentPost__statusPill--${item.status}`}>
+                                                {item.status}
+                                            </span>
+                                        </div>
+                                        {item.payload && Object.keys(item.payload).length > 0 && (
+                                            <pre className='AgentPost__codeBlock'>
+                                                <code>{formatPayloadPreview(item.payload)}</code>
+                                            </pre>
+                                        )}
+                                    </li>
+                                ))
+                            ) : (
+                                toolCalls.map((tc) => {
+                                    const label = mapToolCallStatusLabel(tc.status);
+                                    return (
+                                        <li
+                                            key={tc.id}
+                                            className='AgentPost__stepItem'
+                                        >
+                                            <div className='AgentPost__stepHeader'>
+                                                <span className='AgentPost__stepKind'>{'tool'}</span>
+                                                <span className='AgentPost__stepTitle'>{tc.name}</span>
+                                                <span className={`AgentPost__statusPill AgentPost__statusPill--${label}`}>
+                                                    {label}
+                                                </span>
+                                            </div>
+                                            {tc.arguments !== undefined && (
+                                                <pre className='AgentPost__codeBlock'>
+                                                    <code>{formatPayloadPreview(tc.arguments)}</code>
+                                                </pre>
+                                            )}
+                                            {tc.result && (
+                                                <pre className='AgentPost__codeBlock'>
+                                                    <code>{tc.result}</code>
+                                                </pre>
+                                            )}
+                                        </li>
+                                    );
+                                })
+                            )}
+                        </ul>
+                    )}
+                </div>
+            )}
+
+            {mergedRequests.length > 0 && (
+                <div className='AgentPost__requests'>
+                    {mergedRequests.map((req) => (
+                        <RuntimeRequestCard
+                            key={req.id}
+                            request={req}
+                            disabled={disableInteractions}
+                            onRespond={handleRespondRequest}
+                        />
+                    ))}
+                </div>
+            )}
+
+            <div
+                id={messageId}
+                className='post-message__text AgentPost__markdown'
+                data-testid='post-message-text'
+                dir='auto'
+                onClick={onClick}
+            >
+                {effectiveText ? (
+                    <PostMarkdown
+                        message={effectiveText}
+                        imageProps={imageProps}
+                        options={options}
+                        post={post}
+                        channelId={post.channel_id}
+                        showPostEditedIndicator={showPostEditedIndicator}
+                        isRHS={isRHS}
+                        disableInteractions={disableInteractions}
+                    />
+                ) : (
+                    isActive && (
+                        <span className='AgentPost__placeholder'>
+                            <FormattedMessage
+                                id='agent_harness.post.working'
+                                defaultMessage='Working...'
+                            />
+                        </span>
+                    )
+                )}
+                {stream?.isStreaming && (
+                    <span
+                        className='AgentPost__cursor'
+                        aria-hidden='true'
+                    />
+                )}
+            </div>
+
+            {annotations.length > 0 && (
+                <div className='AgentPost__annotations'>
+                    {annotations.filter((ann) => isSafeHttpUrl(ann.url)).map((ann, idx) => (
+                        <ExternalLink
+                            key={`${ann.url}-${idx}`}
+                            href={ann.url!}
+                            location='agent_post'
+                            className='AgentPost__citation'
+                        >
+                            {ann.index === undefined ? '' : `[${ann.index}] `}
+                            {ann.title || ann.url}
+                        </ExternalLink>
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+};
+
+export default AgentPost;

@@ -14,6 +14,10 @@ import type {
   SteerTurnParams,
   UnloadThreadParams,
 } from "../../core/driver.js";
+import {
+  DEFAULT_BETTERMOST_MCP_SERVER_NAME,
+  type TurnMcpConfig,
+} from "../../core/mcp.js";
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
 import { redactSecrets } from "../../core/redact.js";
 import type {
@@ -296,6 +300,35 @@ function mapUserInputAnswers(
   return out;
 }
 
+function buildCodexMcpConfigOverride(
+  mcp?: TurnMcpConfig,
+  clearServerName?: string,
+): Record<string, unknown> | undefined {
+  if (mcp) {
+    return {
+      mcp_servers: {
+        [mcp.serverName]: {
+          url: mcp.url,
+          http_headers: {
+            Authorization: `Bearer ${mcp.bearerToken}`,
+          },
+          enabled: true,
+        },
+      },
+    };
+  }
+  if (clearServerName) {
+    return {
+      mcp_servers: {
+        [clearServerName]: {
+          enabled: false,
+        },
+      },
+    };
+  }
+  return undefined;
+}
+
 function fallbackTitleFromPrompt(promptExcerpt: string): string {
   const firstLine = promptExcerpt
     .split(/\r?\n/)
@@ -336,6 +369,7 @@ export class CodexDriver implements HarnessDriver {
   private readonly pendingTurnByNativeThread = new Map<string, ActiveTurnContext>();
   private readonly pendingRequests = new Map<string, PendingServerRequest>();
   private readonly activeTitleHandles = new Set<TrackedProcessHandle>();
+  private readonly threadsWithMcp = new Map<string, string>();
 
   constructor(options: CodexDriverOptions) {
     this.binaryPath = options.binaryPath || "codex";
@@ -479,13 +513,28 @@ export class CodexDriver implements HarnessDriver {
       let createdFreshThread = false;
 
       if (params.nativeThreadId) {
+        const previousMcpServerName = this.threadsWithMcp.get(params.nativeThreadId);
+        const resumeConfig = buildCodexMcpConfigOverride(
+          params.mcp,
+          !params.mcp ? previousMcpServerName : undefined,
+        );
         try {
           nativeThreadId = await this.resumeThread(
             rpc,
             params.nativeThreadId,
             params.cwd,
             params.model,
+            resumeConfig,
           );
+          if (params.mcp) {
+            this.threadsWithMcp.set(
+              nativeThreadId,
+              params.mcp.serverName || DEFAULT_BETTERMOST_MCP_SERVER_NAME,
+            );
+          } else if (previousMcpServerName) {
+            this.threadsWithMcp.delete(params.nativeThreadId);
+            this.threadsWithMcp.delete(nativeThreadId);
+          }
         } catch (err) {
           // Only fall back to a fresh thread on confirmed missing session.
           // Transient errors (rate limit, timeout, transport) MUST fail the turn even when a fallback handoff
@@ -493,10 +542,14 @@ export class CodexDriver implements HarnessDriver {
           if (!isThreadNotFoundError(err)) {
             throw err;
           }
+          this.threadsWithMcp.delete(params.nativeThreadId);
           this.log?.("info", "Codex thread/resume missing session; starting fresh thread", {
             threadId: params.threadId,
             nativeThreadId: params.nativeThreadId,
-            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+            error: redactSecrets(
+              err instanceof Error ? err.message : String(err),
+              params.mcp ? [params.mcp.bearerToken] : undefined,
+            ),
           });
         }
       }
@@ -513,17 +566,25 @@ export class CodexDriver implements HarnessDriver {
       }
 
       if (!nativeThreadId) {
+        const startConfig = buildCodexMcpConfigOverride(params.mcp);
         const startRes = (await rpc.request(
           "thread/start",
           {
             cwd: params.cwd,
             ...(params.model ? { model: params.model } : {}),
+            ...(startConfig ? { config: startConfig } : {}),
           },
           this.rpcTimeoutMs,
         )) as { thread?: { id?: string } };
         nativeThreadId = startRes?.thread?.id;
         if (!nativeThreadId) {
           throw new Error("Codex thread/start response did not include thread.id");
+        }
+        if (params.mcp) {
+          this.threadsWithMcp.set(
+            nativeThreadId,
+            params.mcp.serverName || DEFAULT_BETTERMOST_MCP_SERVER_NAME,
+          );
         }
         createdFreshThread = true;
       }
@@ -725,6 +786,9 @@ export class CodexDriver implements HarnessDriver {
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
+    if (params.nativeThreadId) {
+      this.threadsWithMcp.delete(params.nativeThreadId);
+    }
     if (!this.rpc || this.rpc.isTerminated() || !params.nativeThreadId) {
       return;
     }
@@ -851,6 +915,7 @@ export class CodexDriver implements HarnessDriver {
     this.activeTurnsByRunId.clear();
     this.activeTurnsByNativeTurnId.clear();
     this.pendingTurnByNativeThread.clear();
+    this.threadsWithMcp.clear();
 
     const titleHandles = [...this.activeTitleHandles];
     this.activeTitleHandles.clear();
@@ -955,6 +1020,7 @@ export class CodexDriver implements HarnessDriver {
     this.rpc = undefined;
     this.processHandle = undefined;
     this.initializeResult = undefined;
+    this.threadsWithMcp.clear();
     void exitedHandle.stop(500).catch(() => {});
 
     for (const pending of this.pendingRequests.values()) {
@@ -1073,12 +1139,14 @@ export class CodexDriver implements HarnessDriver {
     nativeThreadId: string,
     cwd: string,
     model?: string,
+    config?: Record<string, unknown>,
   ): Promise<string> {
     const resumeParams = {
       threadId: nativeThreadId,
       excludeTurns: true,
       cwd,
       ...(model ? { model } : {}),
+      ...(config ? { config } : {}),
     };
     try {
       const res = (await rpc.request("thread/resume", resumeParams, this.rpcTimeoutMs)) as {

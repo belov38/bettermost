@@ -10,6 +10,7 @@ import {
   type HarnessDriver,
   type ProviderSnapshot,
 } from "./driver.js";
+import { buildTurnMcpConfig, McpConfigError, type TurnMcpConfig } from "./mcp.js";
 import { redactSecrets } from "./redact.js";
 import { resolveWorkspaceCwd, WorkspacePathError } from "./workspace.js";
 import {
@@ -340,6 +341,31 @@ export class SessionManager {
           }
         }
 
+        let turnMcp: TurnMcpConfig | undefined;
+        try {
+          turnMcp = buildTurnMcpConfig({
+            ...(p.mcp_url ? { mcpUrl: p.mcp_url } : {}),
+            ...(p.scoped_run_token ? { scopedRunToken: p.scoped_run_token } : {}),
+            allowInsecureHttp: this.allowInsecureHttp,
+          });
+        } catch (err) {
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          this.emitTerminalOnce({
+            kind: "run.failed",
+            thread_id: p.thread_id,
+            run_id: p.run_id,
+            data: {
+              error_code:
+                err instanceof McpConfigError ? "invalid_mcp_config" : "mcp_config_error",
+              error_message: redactSecrets(
+                rawMsg,
+                p.scoped_run_token ? [p.scoped_run_token] : undefined,
+              ),
+            },
+          });
+          return;
+        }
+
         try {
           await driver.ensureSession();
 
@@ -368,6 +394,7 @@ export class SessionManager {
             prompt: effectivePrompt,
             ...(effectiveAttachments ? { attachments: effectiveAttachments } : {}),
             ...(p.handoff ? { handoff: p.handoff } : {}),
+            ...(turnMcp ? { mcp: turnMcp } : {}),
           });
 
           if (started.nativeThreadId) {
@@ -418,13 +445,17 @@ export class SessionManager {
           }
         } catch (err) {
           // Only emit run.failed if driver did not already emit a terminal event for this run
+          const rawMsg = err instanceof Error ? err.message : String(err);
           this.emitTerminalOnce({
             kind: "run.failed",
             thread_id: p.thread_id,
             run_id: p.run_id,
             data: {
               error_code: "turn_start_failed",
-              error_message: err instanceof Error ? err.message : String(err),
+              error_message: redactSecrets(
+                rawMsg,
+                p.scoped_run_token ? [p.scoped_run_token] : undefined,
+              ),
             },
           });
         }

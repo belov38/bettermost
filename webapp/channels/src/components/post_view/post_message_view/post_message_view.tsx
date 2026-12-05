@@ -10,6 +10,7 @@ import {Posts} from 'mattermost-redux/constants';
 import type {Theme} from 'mattermost-redux/selectors/entities/preferences';
 import {isPostEphemeral} from 'mattermost-redux/utils/post_utils';
 
+import AgentPost from 'components/agent_harness/agent_post/agent_post';
 import PostMarkdown from 'components/post_markdown';
 import ShowMore from 'components/post_view/show_more';
 import type {AttachmentTextOverflowType} from 'components/post_view/show_more/show_more';
@@ -52,6 +53,9 @@ type Props = {
 
     /** Rendered inside ShowMore with the post message (e.g. read-only interactive blocks). */
     messageBodyFooter?: React.ReactNode;
+
+    /** Whether native Bettermost AI Agent Harness UI is enabled. */
+    isAgentHarnessEnabled?: boolean;
 };
 
 type State = {
@@ -150,6 +154,21 @@ export default class PostMessageView extends React.PureComponent<Props, State> {
                         theme={theme}
                     />
                 </PluggableErrorBoundary>
+            );
+        }
+
+        if (this.props.isAgentHarnessEnabled && postType === PostTypes.CUSTOM_LLMBOT) {
+            return (
+                <AgentPost
+                    post={post}
+                    isRHS={isRHS}
+                    compactDisplay={compactDisplay}
+                    options={options}
+                    imageProps={this.imageProps}
+                    showPostEditedIndicator={this.props.showPostEditedIndicator}
+                    disableInteractions={disableInteractions}
+                    onClick={this.handleFormattedTextClick}
+                />
             );
         }
 

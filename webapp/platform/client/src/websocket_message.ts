@@ -112,6 +112,14 @@ export type WebSocketMessage = (
     Messages.PluginStatusesChanged |
     Messages.OpenDialog |
 
+    Messages.AgentsPostUpdate |
+    Messages.AgentsToolCallStatusUpdated |
+    Messages.AgentsConversationUpdated |
+    Messages.AgentThreadUpdated |
+    Messages.AgentEnvironmentStatusUpdated |
+    Messages.AgentRuntimeRequestOpened |
+    Messages.AgentRuntimeRequestResolved |
+
     BaseWebSocketMessage<WebSocketEvents.PresenceIndicator, unknown> |
     BaseWebSocketMessage<WebSocketEvents.PostedNotifyAck, unknown>
 );

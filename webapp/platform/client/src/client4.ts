@@ -5,6 +5,19 @@
 
 import type {AccessControlPolicy, CELExpressionError, AccessControlTestResult, AccessControlPoliciesResult, AccessControlPolicyChannelsResult, AccessControlVisualAST, AccessControlAttributes, AccessControlPolicyActiveUpdate, PolicySimulationResponse, PolicySimulationByUsersParams} from '@mattermost/types/access_control';
 import type {ClusterInfo, AnalyticsRow, SchemaMigration, LogFilterQuery, LogsByNode} from '@mattermost/types/admin';
+import type {
+    AgentEnvironment,
+    AgentEnvironmentPatch,
+    AgentProviderInstance,
+    AgentRun,
+    AgentRunDetail,
+    AgentRuntimeRequest,
+    AgentRuntimeRequestStatus,
+    AgentSecretsSyncResponse,
+    AgentThread,
+    AgentThreadDetail,
+    AgentThreadPatch,
+} from '@mattermost/types/agent_harness';
 import type {Agent, LLMService} from '@mattermost/types/agents';
 import type {AppBinding, AppCallRequest, AppCallResponse} from '@mattermost/types/apps';
 import type {Audit} from '@mattermost/types/audits';
@@ -507,6 +520,10 @@ export default class Client4 {
 
     getAgentsRoute() {
         return `${this.getBaseRoute()}/agents`;
+    }
+
+    getHarnessRoute() {
+        return `${this.getBaseRoute()}/harness`;
     }
 
     getLLMServicesRoute() {
@@ -3881,6 +3898,153 @@ export default class Client4 {
         return this.doFetch<{available: boolean; reason?: string}>(
             `${this.getAgentsRoute()}/status`,
             {method: 'get'},
+        );
+    };
+
+    stopAgentPost = (postId: string) => {
+        return this.doFetch<void>(
+            `${this.getAgentsRoute()}/post/${postId}/stop`,
+            {method: 'post'},
+        );
+    };
+
+    regenerateAgentPost = (postId: string) => {
+        return this.doFetch<AgentRun>(
+            `${this.getAgentsRoute()}/post/${postId}/regenerate`,
+            {method: 'post'},
+        );
+    };
+
+    respondAgentPostToolCall = (
+        postId: string,
+        acceptedToolIds: string[],
+        toolAnswers?: Record<string, {selected?: string[]; custom?: string}>,
+    ) => {
+        return this.doFetch<StatusOK>(
+            `${this.getAgentsRoute()}/post/${postId}/tool_call`,
+            {
+                method: 'post',
+                body: JSON.stringify({
+                    accepted_tool_ids: acceptedToolIds,
+                    ...(toolAnswers ? {tool_answers: toolAnswers} : {}),
+                }),
+            },
+        );
+    };
+
+    // Native Agent Harness Routes
+    getHarnessEnvironment = () => {
+        return this.doFetch<AgentEnvironment>(
+            `${this.getHarnessRoute()}/environment`,
+            {method: 'get'},
+        );
+    };
+
+    updateHarnessEnvironment = (patch: AgentEnvironmentPatch) => {
+        return this.doFetch<AgentEnvironment>(
+            `${this.getHarnessRoute()}/environment`,
+            {method: 'put', body: JSON.stringify(patch)},
+        );
+    };
+
+    deleteHarnessEnvironment = () => {
+        return this.doFetch<void>(
+            `${this.getHarnessRoute()}/environment`,
+            {method: 'delete'},
+        );
+    };
+
+    wakeHarnessEnvironment = () => {
+        return this.doFetch<AgentEnvironment>(
+            `${this.getHarnessRoute()}/environment/wake`,
+            {method: 'post'},
+        );
+    };
+
+    suspendHarnessEnvironment = (force = false) => {
+        return this.doFetch<AgentEnvironment>(
+            `${this.getHarnessRoute()}/environment/suspend`,
+            {method: 'post', body: JSON.stringify({force})},
+        );
+    };
+
+    syncHarnessEnvironmentSecrets = (set: Record<string, string> = {}, del: string[] = []) => {
+        return this.doFetch<AgentSecretsSyncResponse>(
+            `${this.getHarnessRoute()}/environment/secrets`,
+            {method: 'put', body: JSON.stringify({set, delete: del})},
+        );
+    };
+
+    listHarnessProviders = () => {
+        return this.doFetch<AgentProviderInstance[]>(
+            `${this.getHarnessRoute()}/environment/providers`,
+            {method: 'get'},
+        );
+    };
+
+    probeHarnessProviders = (drivers?: string[]) => {
+        return this.doFetch<void>(
+            `${this.getHarnessRoute()}/environment/providers/probe`,
+            {method: 'post', body: JSON.stringify(drivers ? {drivers} : {})},
+        );
+    };
+
+    listHarnessThreads = (archived = false, page = 0, perPage = 60) => {
+        return this.doFetch<AgentThread[]>(
+            `${this.getHarnessRoute()}/threads${buildQueryString({archived, page, per_page: perPage})}`,
+            {method: 'get'},
+        );
+    };
+
+    getHarnessThread = (threadId: string) => {
+        return this.doFetch<AgentThreadDetail>(
+            `${this.getHarnessRoute()}/threads/${threadId}`,
+            {method: 'get'},
+        );
+    };
+
+    updateHarnessThread = (threadId: string, patch: AgentThreadPatch) => {
+        return this.doFetch<AgentThread>(
+            `${this.getHarnessRoute()}/threads/${threadId}`,
+            {method: 'patch', body: JSON.stringify(patch)},
+        );
+    };
+
+    interruptHarnessThread = (threadId: string) => {
+        return this.doFetch<void>(
+            `${this.getHarnessRoute()}/threads/${threadId}/interrupt`,
+            {method: 'post'},
+        );
+    };
+
+    steerHarnessThread = (threadId: string, message: string) => {
+        return this.doFetch<void>(
+            `${this.getHarnessRoute()}/threads/${threadId}/steer`,
+            {method: 'post', body: JSON.stringify({message})},
+        );
+    };
+
+    getHarnessRun = (runId: string) => {
+        return this.doFetch<AgentRunDetail>(
+            `${this.getHarnessRoute()}/runs/${runId}`,
+            {method: 'get'},
+        );
+    };
+
+    respondHarnessRuntimeRequest = (
+        requestId: string,
+        status: Extract<AgentRuntimeRequestStatus, 'approved' | 'rejected' | 'answered'>,
+        response?: Record<string, unknown>,
+    ) => {
+        return this.doFetch<AgentRuntimeRequest>(
+            `${this.getHarnessRoute()}/requests/${requestId}/respond`,
+            {
+                method: 'post',
+                body: JSON.stringify({
+                    status,
+                    ...(response ? {response} : {}),
+                }),
+            },
         );
     };
 
