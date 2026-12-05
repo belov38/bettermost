@@ -66,7 +66,7 @@ const AgentThreadControls: React.FC<Props> = ({
 
     const enabled = useSelector(isAgentHarnessEnabled);
     const channel = useSelector((state: GlobalState) => getChannel(state, channelId));
-    const isChannelHeaderNonDM = !rootPostId && Boolean(channel) && channel.type !== Constants.DM_CHANNEL;
+    const isChannelHeaderNonDM = !rootPostId && Boolean(channel && channel.type !== Constants.DM_CHANNEL);
     const thread = useSelector((state: GlobalState) => (
         enabled && !isChannelHeaderNonDM ? getAgentThreadForContext(state, channelId, rootPostId) : undefined
     ));
