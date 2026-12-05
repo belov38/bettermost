@@ -82,7 +82,7 @@ test-calls:
 test-push-proxy:
 	cd push-proxy && $(MISE) go test ./...
 
-test-harness-runner:
+test-harness-runner: build-harness-runner
 	cd harness-runner && $(MISE) npm run typecheck && $(MISE) npm test
 
 ## ---- build -------------------------------------------------------------

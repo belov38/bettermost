@@ -80,8 +80,9 @@ jobs:
         with:
           working_directory: harness-runner
       - run: make setup-harness-runner
-      - run: make test-harness-runner
+      - run: cd harness-runner && mise exec -- npm run typecheck
       - run: make build-harness-runner
+      - run: cd harness-runner && mise exec -- npm test
 
   calls:
     needs: changes
