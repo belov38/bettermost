@@ -91,7 +91,21 @@ export class JsonRpcClient {
       throw new Error("JsonRpcClient requires child process with piped stdin and stdout");
     }
 
+    let eofTimer: NodeJS.Timeout | undefined;
+    let stdinCloseTimer: NodeJS.Timeout | undefined;
+    const clearGraceTimers = () => {
+      if (eofTimer) {
+        clearTimeout(eofTimer);
+        eofTimer = undefined;
+      }
+      if (stdinCloseTimer) {
+        clearTimeout(stdinCloseTimer);
+        stdinCloseTimer = undefined;
+      }
+    };
+
     stdin.on("error", (err) => {
+      clearGraceTimers();
       this.options.log?.("warn", "JSON-RPC child stdin error", {
         error: redactSecrets(err.message),
       });
@@ -103,12 +117,19 @@ export class JsonRpcClient {
       );
     });
     stdin.on("close", () => {
-      this.handleTermination(
-        new JsonRpcTransportError(
-          "JSON-RPC child stdin closed unexpectedly",
-          this.getRedactedStderrTail(),
-        ),
-      );
+      if (this.terminatedError || stdinCloseTimer) return;
+      // Give child 'close' a brief window so real process exits report exit code + flushed stderr;
+      // if stdin closed without the child exiting, terminate after the grace window.
+      stdinCloseTimer = setTimeout(() => {
+        stdinCloseTimer = undefined;
+        this.handleTermination(
+          new JsonRpcTransportError(
+            "JSON-RPC child stdin closed unexpectedly",
+            this.getRedactedStderrTail(),
+          ),
+        );
+      }, 15);
+      stdinCloseTimer.unref?.();
     });
 
     stdout.setEncoding("utf8");
@@ -116,13 +137,6 @@ export class JsonRpcClient {
       if (this.terminatedError) return;
       this.handleStdoutChunk(chunk);
     });
-    let eofTimer: NodeJS.Timeout | undefined;
-    const clearEofTimer = () => {
-      if (eofTimer) {
-        clearTimeout(eofTimer);
-        eofTimer = undefined;
-      }
-    };
 
     const onStdoutClosed = () => {
       if (this.terminatedError) return;
@@ -164,7 +178,7 @@ export class JsonRpcClient {
     }
 
     this.child.once("error", (err) => {
-      clearEofTimer();
+      clearGraceTimers();
       this.handleTermination(
         new JsonRpcTransportError(
           `JSON-RPC child process error: ${redactSecrets(err.message)}`,
@@ -174,7 +188,7 @@ export class JsonRpcClient {
     });
 
     this.child.once("close", (code, signal) => {
-      clearEofTimer();
+      clearGraceTimers();
       const detail =
         signal !== null
           ? `terminated by signal ${signal}`

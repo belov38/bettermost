@@ -5,7 +5,7 @@
 #
 #   make setup          install toolchains and dependencies for every component
 #   make test           run every test suite
-#   make test-<name>    run one suite: server, webapp, mobile, desktop, calls, push-proxy
+#   make test-<name>    run one suite: server, webapp, mobile, desktop, calls, push-proxy, harness-runner
 #   make build          build everything that can be built on this machine
 #   make build-ios-sim  build the iOS app for the simulator (macOS + Xcode, ad-hoc signed)
 #   make build-android  build the Android debug APK (needs the Android SDK, see README)
@@ -17,9 +17,9 @@
 ROOT := $(abspath .)
 MISE := mise exec --
 
-.PHONY: help setup setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy \
-	test test-server test-server-quick test-webapp test-mobile test-desktop test-calls test-push-proxy \
-	build build-server build-webapp build-desktop build-calls build-push-proxy build-ios-sim setup-ios \
+.PHONY: help setup setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy setup-harness-runner \
+	test test-server test-server-quick test-webapp test-mobile test-desktop test-calls test-push-proxy test-harness-runner \
+	build build-server build-webapp build-desktop build-calls build-push-proxy build-harness-runner build-ios-sim setup-ios \
 	setup-android build-android check release
 
 help:
@@ -27,7 +27,7 @@ help:
 
 ## ---- setup -------------------------------------------------------------
 
-setup: setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy
+setup: setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy setup-harness-runner
 
 setup-server:
 	cd server && mise install && rm -f go.work go.work.sum && $(MISE) $(MAKE) setup-go-work BUILD_ENTERPRISE=false
@@ -52,9 +52,12 @@ setup-calls:
 setup-push-proxy:
 	cd push-proxy && mise install && $(MISE) go mod download
 
+setup-harness-runner:
+	cd harness-runner && mise install && $(MISE) npm ci
+
 ## ---- tests -------------------------------------------------------------
 
-test: test-push-proxy test-calls test-desktop test-mobile test-webapp test-server
+test: test-push-proxy test-harness-runner test-calls test-desktop test-mobile test-webapp test-server
 
 test-server:
 	cd server && $(MISE) $(MAKE) test-server BUILD_ENTERPRISE=false
@@ -79,9 +82,12 @@ test-calls:
 test-push-proxy:
 	cd push-proxy && $(MISE) go test ./...
 
+test-harness-runner: build-harness-runner
+	cd harness-runner && $(MISE) npm run typecheck && $(MISE) npm test
+
 ## ---- build -------------------------------------------------------------
 
-build: build-server build-webapp build-desktop build-calls build-push-proxy
+build: build-server build-webapp build-desktop build-calls build-push-proxy build-harness-runner
 
 build-server:
 	cd server && $(MISE) go build -o bin/ ./cmd/mattermost ./cmd/mmctl
@@ -99,6 +105,9 @@ build-calls:
 
 build-push-proxy:
 	cd push-proxy && $(MISE) go build -o bin/ ./...
+
+build-harness-runner:
+	cd harness-runner && $(MISE) npm run build
 
 ## ---- iOS (macOS only) ----------------------------------------------------
 
