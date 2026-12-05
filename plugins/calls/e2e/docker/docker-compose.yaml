@@ -1,9 +1,9 @@
 version: '2.4'
 services:
   postgres:
-    image: "postgres:14"
+    image: "postgres:18"
     restart: always
-    tmpfs: /var/lib/postgresql/data
+    tmpfs: /var/lib/postgresql
     networks:
       default:
         aliases:

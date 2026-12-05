@@ -3,7 +3,7 @@ services:
     extends:
         file: docker-compose.common.yml
         service: postgres
-    tmpfs: /var/lib/postgresql/data
+    tmpfs: /var/lib/postgresql
   minio:
     extends:
         file: docker-compose.common.yml

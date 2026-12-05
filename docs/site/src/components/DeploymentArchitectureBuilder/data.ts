@@ -279,7 +279,7 @@ export function bomFor(
     component: 'PostgreSQL (primary)',
     quantity: '1',
     spec: `${DB_BRAND[provider]} — ${DB_INSTANCE[provider][tierId]}`,
-    notes: tier.id === 'trial' ? 'Co-located with the app for evaluation only.' : 'Separate host. PostgreSQL 14 minimum. App connects on TCP/5432.',
+    notes: tier.id === 'trial' ? 'Co-located with the app for evaluation only.' : 'Separate host. PostgreSQL 18 minimum. App connects on TCP/5432.',
   });
   if (tier.dbReplicas > 0) {
     rows.push({
