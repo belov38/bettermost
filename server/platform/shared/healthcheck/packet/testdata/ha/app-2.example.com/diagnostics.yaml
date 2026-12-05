@@ -43,7 +43,7 @@ config:
   store_type: database
 database:
   type: postgres
-  version: "15.8"
+  version: "18.7"
   schema_version: "232"
   master_connections: 2
   replica_connections: 0
