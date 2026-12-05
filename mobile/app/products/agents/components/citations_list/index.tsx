@@ -157,41 +157,51 @@ const CitationsList = ({annotations}: CitationsListProps) => {
                     onLayout={handleContentLayout}
                     style={styles.citationsContentWrapper}
                 >
-                    {annotations.map((annotation) => (
-                        <Pressable
-                            key={`citation-${annotation.index}-${annotation.url}`}
-                            onPress={() => handleCitationPress(annotation.url)}
-                            style={({pressed}) => [styles.citationItem, pressed && {opacity: 0.72}]}
-                            testID={`citations.list.item.${annotation.index}`}
-                        >
-                            <View style={styles.citationIcon}>
-                                <CompassIcon
-                                    name='link-variant'
-                                    size={14}
-                                    color={theme.linkColor}
-                                />
-                            </View>
-                            <View style={styles.citationContent}>
-                                <Text
-                                    style={styles.citationTitle}
-                                    numberOfLines={2}
-                                >
-                                    {annotation.title || getUrlDomain(annotation.url)}
-                                </Text>
-                                <Text
-                                    style={styles.citationUrl}
-                                    numberOfLines={1}
-                                >
-                                    {getUrlDomain(annotation.url)}
-                                </Text>
-                            </View>
-                            <CompassIcon
-                                name='open-in-new'
-                                size={16}
-                                color={changeOpacity(theme.centerChannelColor, 0.56)}
-                            />
-                        </Pressable>
-                    ))}
+                    {annotations.map((annotation, idx) => {
+                        const hasUrl = Boolean(annotation.url?.trim());
+                        const domain = hasUrl ? getUrlDomain(annotation.url) : '';
+                        const titleText = annotation.title || domain || annotation.cited_text || '';
+                        return (
+                            <Pressable
+                                key={`citation-${annotation.index}-${annotation.url || idx}`}
+                                onPress={hasUrl ? () => handleCitationPress(annotation.url) : undefined}
+                                disabled={!hasUrl}
+                                style={({pressed}) => [styles.citationItem, hasUrl && pressed && {opacity: 0.72}]}
+                                testID={`citations.list.item.${annotation.index}`}
+                            >
+                                <View style={styles.citationIcon}>
+                                    <CompassIcon
+                                        name={hasUrl ? 'link-variant' : 'file-generic-outline'}
+                                        size={14}
+                                        color={theme.linkColor}
+                                    />
+                                </View>
+                                <View style={styles.citationContent}>
+                                    <Text
+                                        style={styles.citationTitle}
+                                        numberOfLines={2}
+                                    >
+                                        {titleText}
+                                    </Text>
+                                    {hasUrl && (
+                                        <Text
+                                            style={styles.citationUrl}
+                                            numberOfLines={1}
+                                        >
+                                            {domain}
+                                        </Text>
+                                    )}
+                                </View>
+                                {hasUrl && (
+                                    <CompassIcon
+                                        name='open-in-new'
+                                        size={16}
+                                        color={changeOpacity(theme.centerChannelColor, 0.56)}
+                                    />
+                                )}
+                            </Pressable>
+                        );
+                    })}
                 </View>
             </Animated.View>
         </View>

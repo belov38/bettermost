@@ -4,6 +4,7 @@
 import * as bookmark from '@actions/local/channel_bookmark';
 import * as burnOnRead from '@actions/websocket/burn_on_read';
 import * as scheduledPost from '@actions/websocket/scheduled_post';
+import * as agentHarnessWs from '@agents/actions/websocket/harness';
 import * as calls from '@calls/connection/websocket_event_handlers';
 import {WebsocketEvents} from '@constants';
 import {handlePlaybookEvents} from '@playbooks/actions/websocket/events';
@@ -38,6 +39,7 @@ jest.mock('./group');
 jest.mock('@actions/local/channel_bookmark');
 jest.mock('@actions/websocket/scheduled_post');
 jest.mock('@actions/websocket/burn_on_read');
+jest.mock('@agents/actions/websocket/harness');
 jest.mock('@playbooks/actions/websocket/events');
 
 describe('handleWebSocketEvent', () => {
@@ -554,5 +556,27 @@ describe('handleWebSocketEvent', () => {
         msg.event = 'foo'; // any event, even if not handled, should go through the playbooks handler
         await handleWebSocketEvent(serverUrl, msg);
         expect(handlePlaybookEvents).toHaveBeenCalledWith(serverUrl, msg);
+    });
+
+    it('should handle AGENT_THREAD_UPDATED event', async () => {
+        msg.event = WebsocketEvents.AGENT_THREAD_UPDATED;
+        await handleWebSocketEvent(serverUrl, msg);
+        expect(agentHarnessWs.handleAgentThreadUpdated).toHaveBeenCalledWith(serverUrl, msg);
+    });
+
+    it('should handle AGENT_ENVIRONMENT_STATUS_UPDATED event', async () => {
+        msg.event = WebsocketEvents.AGENT_ENVIRONMENT_STATUS_UPDATED;
+        await handleWebSocketEvent(serverUrl, msg);
+        expect(agentHarnessWs.handleAgentEnvironmentStatusUpdated).toHaveBeenCalledWith(serverUrl, msg);
+    });
+
+    it('should handle AGENT_RUNTIME_REQUEST_OPENED and RESOLVED events', async () => {
+        msg.event = WebsocketEvents.AGENT_RUNTIME_REQUEST_OPENED;
+        await handleWebSocketEvent(serverUrl, msg);
+        expect(agentHarnessWs.handleAgentRuntimeRequestEvent).toHaveBeenCalledWith(serverUrl, msg);
+
+        msg.event = WebsocketEvents.AGENT_RUNTIME_REQUEST_RESOLVED;
+        await handleWebSocketEvent(serverUrl, msg);
+        expect(agentHarnessWs.handleAgentRuntimeRequestEvent).toHaveBeenCalledWith(serverUrl, msg);
     });
 });

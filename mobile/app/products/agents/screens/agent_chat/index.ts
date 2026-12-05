@@ -5,6 +5,7 @@ import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 
 import {observeAIBots} from '@agents/database/queries/bot';
 import {observeSelectedAgentId} from '@agents/queries/agents';
+import {observeIsAgentHarnessEnabled} from '@agents/queries/harness';
 
 import AgentChat from './agent_chat';
 
@@ -14,6 +15,7 @@ const enhanced = withObservables([], ({database}: WithDatabaseArgs) => {
     return {
         bots: observeAIBots(database),
         selectedAgentId: observeSelectedAgentId(database),
+        isHarnessEnabled: observeIsAgentHarnessEnabled(database),
     };
 });
 

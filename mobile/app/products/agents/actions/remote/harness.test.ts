@@ -1,0 +1,120 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import harnessStore from '@agents/store/harness_store';
+import NetworkManager from '@managers/network_manager';
+
+import {
+    cancelHarnessTurn,
+    fetchHarnessEnvironment,
+    fetchHarnessProviders,
+    fetchHarnessSecretKeys,
+    recreateHarnessEnvironment,
+    respondHarnessRuntimeRequest,
+    syncHarnessSecrets,
+} from './harness';
+
+const SERVER_URL = 'https://test.mattermost.com';
+
+const mockClient = {
+    getHarnessEnvironment: jest.fn(),
+    deleteHarnessEnvironment: jest.fn(),
+    syncHarnessEnvironmentSecrets: jest.fn(),
+    listHarnessProviders: jest.fn(),
+    interruptHarnessThread: jest.fn(),
+    stopGeneration: jest.fn(),
+    respondHarnessRuntimeRequest: jest.fn(),
+};
+
+jest.mock('@managers/network_manager', () => ({
+    __esModule: true,
+    default: {
+        getClient: jest.fn(() => mockClient),
+    },
+}));
+
+describe('harness remote actions', () => {
+    beforeEach(() => {
+        jest.clearAllMocks();
+        harnessStore.removeServer(SERVER_URL);
+        (NetworkManager.getClient as jest.Mock).mockReturnValue(mockClient);
+    });
+
+    it('fetchHarnessEnvironment stores environment on success', async () => {
+        mockClient.getHarnessEnvironment.mockResolvedValue({id: 'env1', status: 'ready'});
+
+        const res = await fetchHarnessEnvironment(SERVER_URL);
+
+        expect(res.data).toEqual({id: 'env1', status: 'ready'});
+        expect(harnessStore.getState(SERVER_URL).environment?.id).toBe('env1');
+    });
+
+    it('recreateHarnessEnvironment deletes then provisions a fresh environment', async () => {
+        mockClient.deleteHarnessEnvironment.mockResolvedValue(undefined);
+        mockClient.getHarnessEnvironment.mockResolvedValue({id: 'env2', status: 'provisioning'});
+
+        const res = await recreateHarnessEnvironment(SERVER_URL);
+
+        expect(mockClient.deleteHarnessEnvironment).toHaveBeenCalledTimes(1);
+        expect(mockClient.getHarnessEnvironment).toHaveBeenCalledTimes(1);
+        expect(res.data?.id).toBe('env2');
+        expect(harnessStore.getState(SERVER_URL).environment?.id).toBe('env2');
+    });
+
+    it('fetchHarnessSecretKeys handles 501 external runner gracefully without error', async () => {
+        mockClient.syncHarnessEnvironmentSecrets.mockRejectedValue({
+            status_code: 501,
+            server_error_id: 'api.agent_harness.secrets_not_supported.app_error',
+            message: 'Secrets not supported',
+        });
+
+        const res = await fetchHarnessSecretKeys(SERVER_URL);
+
+        expect(res.error).toBeUndefined();
+        expect(res.unsupported).toBe(true);
+        expect(res.data).toEqual([]);
+        expect(harnessStore.getState(SERVER_URL).secretsSupported).toBe(false);
+    });
+
+    it('syncHarnessSecrets stores returned key names and never exposes values', async () => {
+        mockClient.syncHarnessEnvironmentSecrets.mockResolvedValue({keys: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']});
+
+        const res = await syncHarnessSecrets(SERVER_URL, {OPENAI_API_KEY: 'sk-secret'}, []);
+
+        expect(res.data).toEqual(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
+        expect(harnessStore.getState(SERVER_URL).secretKeys).toEqual(['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']);
+    });
+
+    it('fetchHarnessProviders populates providers in store', async () => {
+        mockClient.listHarnessProviders.mockResolvedValue([{id: 'p1', driver_kind: 'codex'}]);
+
+        const res = await fetchHarnessProviders(SERVER_URL);
+
+        expect(res.data).toHaveLength(1);
+        expect(harnessStore.getState(SERVER_URL).providers).toHaveLength(1);
+    });
+
+    it('respondHarnessRuntimeRequest updates store with resolved request', async () => {
+        const resolved = {id: 'req1', run_id: 'run1', agent_thread_id: 'th1', kind: 'approval', status: 'approved', create_at: 1, resolved_at: 2};
+        mockClient.respondHarnessRuntimeRequest.mockResolvedValue(resolved);
+
+        const res = await respondHarnessRuntimeRequest(SERVER_URL, 'req1', 'approved', {decision: 'accept'});
+
+        expect(res.data).toEqual(resolved);
+        expect(harnessStore.getState(SERVER_URL).runtimeRequestsById.req1?.status).toBe('approved');
+    });
+
+    it('cancelHarnessTurn interrupts thread and falls back to stopGeneration on error', async () => {
+        mockClient.interruptHarnessThread.mockResolvedValueOnce(undefined);
+        const ok = await cancelHarnessTurn(SERVER_URL, 'post1', 'th1');
+        expect(ok.data).toBe(true);
+        expect(mockClient.interruptHarnessThread).toHaveBeenCalledWith('th1');
+        expect(mockClient.stopGeneration).not.toHaveBeenCalled();
+
+        mockClient.interruptHarnessThread.mockRejectedValueOnce(new Error('unavailable'));
+        mockClient.stopGeneration.mockResolvedValueOnce(undefined);
+        const fallback = await cancelHarnessTurn(SERVER_URL, 'post1', 'th1');
+        expect(fallback.data).toBe(true);
+        expect(mockClient.stopGeneration).toHaveBeenCalledWith('post1');
+    });
+});

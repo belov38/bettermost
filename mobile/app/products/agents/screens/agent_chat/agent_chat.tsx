@@ -15,7 +15,7 @@ import {fetchAIBots} from '@agents/actions/remote/bots';
 import {saveSelectedAgent} from '@agents/actions/remote/preference';
 import AgentChatPostList from '@agents/screens/agent_chat/agent_chat_post_list';
 import BotSelectorItem from '@agents/screens/agent_chat/bot_selector_item';
-import {goToAgentThreadsList} from '@agents/screens/navigation';
+import {goToAgentEnvironment, goToAgentThreadsList} from '@agents/screens/navigation';
 import {resolveSelectedAgent} from '@agents/utils';
 import {KeyboardAwarePostDraftContainer} from '@components/keyboard_aware_post_draft_container';
 import PostDraft from '@components/post_draft';
@@ -43,6 +43,7 @@ import type AiBotModel from '@agents/types/database/models/ai_bot';
 type Props = {
     bots: AiBotModel[];
     selectedAgentId: string;
+    isHarnessEnabled?: boolean;
 };
 
 const styles = StyleSheet.create({
@@ -58,7 +59,7 @@ const AGENT_CHAT_INPUT_NATIVE_ID = `${AGENT_CHAT_TESTID}.post.input`;
 
 const PORTAL_NAME = 'agent_chat_autocomplete';
 
-const AgentChat = ({bots, selectedAgentId}: Props) => {
+const AgentChat = ({bots, selectedAgentId, isHarnessEnabled = false}: Props) => {
     const intl = useIntl();
     const theme = useTheme();
     const serverUrl = useServerUrl();
@@ -177,6 +178,10 @@ const AgentChat = ({bots, selectedAgentId}: Props) => {
         goToAgentThreadsList();
     }, []);
 
+    const handleEnvironmentPress = useCallback(() => {
+        goToAgentEnvironment();
+    }, []);
+
     const handleBotSelect = useCallback(async (bot: AiBotModel) => {
         setSelectedBot(bot);
 
@@ -249,6 +254,7 @@ const AgentChat = ({bots, selectedAgentId}: Props) => {
                 showSubtitleCompanion={bots.length > 1}
                 onPress={handleBotSelectorPress}
                 onHistoryPress={handleHistoryPress}
+                onEnvironmentPress={isHarnessEnabled ? handleEnvironmentPress : undefined}
             />
 
             <KeyboardStateProvider

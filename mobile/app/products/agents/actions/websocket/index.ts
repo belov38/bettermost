@@ -2,7 +2,9 @@
 // See LICENSE.txt for license information.
 
 import {refetchConversation} from '@agents/actions/remote/conversation';
+import {fetchHarnessRunDetail} from '@agents/actions/remote/harness';
 import {CONTROL_SIGNALS} from '@agents/constants';
+import {isAgentHarnessEnabledForServer} from '@agents/queries/harness';
 import conversationStore from '@agents/store/conversation_store';
 import streamingStore from '@agents/store/streaming_store';
 import {getResponseAnchorSequence} from '@agents/turn_content';
@@ -62,7 +64,13 @@ export async function settleStreamedPost(serverUrl: string, postId: string, afte
     try {
         const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const post = await getPostById(database, postId);
-        const conversationId = (post?.props as Record<string, unknown> | undefined)?.conversation_id;
+        const postProps = post?.props as Record<string, unknown> | undefined;
+        const harnessRunId = typeof postProps?.harness_run_id === 'string' ? postProps.harness_run_id : '';
+        if (harnessRunId && await isAgentHarnessEnabledForServer(serverUrl)) {
+            fetchHarnessRunDetail(serverUrl, harnessRunId);
+        }
+
+        const conversationId = postProps?.conversation_id;
         if (typeof conversationId !== 'string' || conversationId === '') {
             logDebug('[settleStreamedPost] no conversation_id on post', {postId, afterReconnect});
             if (afterReconnect) {

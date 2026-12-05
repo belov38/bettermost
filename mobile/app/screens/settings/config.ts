@@ -45,6 +45,10 @@ const messages = defineMessages({
         defaultMessage: 'Advanced Settings',
         id: 'general_settings.advanced_settings',
     },
+    agent_environment: {
+        defaultMessage: 'AI Agent Environment',
+        id: 'general_settings.agent_environment',
+    },
     about: {
         defaultMessage: 'About {appTitle}',
         id: 'general_settings.about',
@@ -105,6 +109,12 @@ export const SettingOptionConfig: Record<string, SettingConfigDetails> = {
         id: messages.advanced_settings.id,
         icon: 'tune',
         testID: messages.advanced_settings.id,
+    },
+    agent_environment: {
+        defaultMessage: messages.agent_environment.defaultMessage,
+        id: messages.agent_environment.id,
+        icon: 'server-outline',
+        testID: messages.agent_environment.id,
     },
     about: {
         defaultMessage: messages.about.defaultMessage,

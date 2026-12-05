@@ -6,6 +6,7 @@ import {combineLatest, of} from 'rxjs';
 import {switchMap} from 'rxjs/operators';
 
 import {observeIsAgentsEnabled} from '@agents/database/queries/version';
+import {observeIsAgentHarnessEnabled} from '@agents/queries/harness';
 import {observeHasRunningPlaybookRunsInTeam} from '@playbooks/database/queries/run';
 import {observeIsPlaybooksEnabled} from '@playbooks/database/queries/version';
 import {observeDraftCount} from '@queries/servers/drafts';
@@ -30,7 +31,12 @@ const enchanced = withObservables([], ({database}: WithDatabaseArgs) => {
         switchMap((scheduledPosts) => of(hasScheduledPostError(scheduledPosts))),
     );
     const scheduledPostsEnabled = observeScheduledPostEnabled(database);
-    const agentsEnabled = observeIsAgentsEnabled(database);
+    const agentsEnabled = combineLatest([
+        observeIsAgentsEnabled(database),
+        observeIsAgentHarnessEnabled(database),
+    ]).pipe(
+        switchMap(([pluginEnabled, harnessEnabled]) => of(pluginEnabled || harnessEnabled)),
+    );
     const showPlaybooksButton = currentTeamId.pipe(
         switchMap((teamId) => combineLatest([
             observeIsPlaybooksEnabled(database),

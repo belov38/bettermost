@@ -233,10 +233,14 @@ const ToolCard = ({
     );
 
     const displayName = useMemo(() => {
-        return tool.name.
+        if (tool.title && tool.title.trim()) {
+            return tool.title.trim();
+        }
+        const rawName = (tool.mcp_bare_name && tool.mcp_bare_name.trim()) ? tool.mcp_bare_name.trim() : tool.name;
+        return rawName.
             replace(/_/g, ' ').
             replace(/\b\w/g, (char) => char.toUpperCase());
-    }, [tool.name]);
+    }, [tool.title, tool.mcp_bare_name, tool.name]);
 
     const argumentsMarkdown = useMemo(() => {
         const value = tool.arguments ?? {};

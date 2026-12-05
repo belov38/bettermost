@@ -1,13 +1,35 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import type {AIBotsResponse, ConversationResponse, RawAIThread, ToolAnswer, ToolCall} from '@agents/types';
+import {buildQueryString} from '@utils/helpers';
+
+import type {
+    AgentCreateThreadRequest,
+    AgentEnvironment,
+    AgentEnvironmentPatch,
+    AgentProviderInstance,
+    AgentRun,
+    AgentRunDetail,
+    AgentRuntimeRequest,
+    AgentRuntimeRequestDecisionStatus,
+    AgentSecretsSyncResponse,
+    AgentStartTurnRequest,
+    AgentThread,
+    AgentThreadDetail,
+    AgentThreadPatch,
+    AIBotsResponse,
+    ConversationResponse,
+    RawAIThread,
+    ToolAnswer,
+    ToolCall,
+} from '@agents/types';
 import type {Agent, AgentsResponse, AgentsStatusResponse, ChannelAnalysisOptions, ChannelAnalysisResponse, RewriteRequest, RewriteResponse} from '@agents/types/api';
 
 export type {Agent};
 
 export interface ClientAgentsMix {
     getAgentsRoute: () => string;
+    getHarnessRoute: () => string;
     getAIBots: () => Promise<AIBotsResponse>;
     getAIThreads: () => Promise<RawAIThread[] | null>;
     getAgents: () => Promise<Agent[]>;
@@ -35,11 +57,42 @@ export interface ClientAgentsMix {
     // Rewrite methods
     getRewrittenMessage: (message: string, action?: string, customPrompt?: string, agentId?: string) => Promise<string>;
     getAgentsStatus: () => Promise<AgentsStatusResponse>;
+
+    // Native Agent Harness methods (/api/v4/harness/...)
+    getHarnessEnvironment: () => Promise<AgentEnvironment>;
+    updateHarnessEnvironment: (patch: AgentEnvironmentPatch) => Promise<AgentEnvironment>;
+    deleteHarnessEnvironment: () => Promise<void>;
+    wakeHarnessEnvironment: () => Promise<AgentEnvironment>;
+    suspendHarnessEnvironment: (force?: boolean) => Promise<AgentEnvironment>;
+    recreateHarnessEnvironment: () => Promise<AgentEnvironment>;
+    syncHarnessEnvironmentSecrets: (set?: Record<string, string>, del?: string[]) => Promise<AgentSecretsSyncResponse>;
+    listHarnessProviders: () => Promise<AgentProviderInstance[]>;
+    probeHarnessProviders: (drivers?: string[]) => Promise<void>;
+    listHarnessThreads: (archived?: boolean, page?: number, perPage?: number) => Promise<AgentThread[]>;
+    createHarnessThread: (request?: AgentCreateThreadRequest) => Promise<AgentThread>;
+    getHarnessThread: (threadId: string) => Promise<AgentThreadDetail>;
+    updateHarnessThread: (threadId: string, patch: AgentThreadPatch) => Promise<AgentThread>;
+    deleteHarnessThread: (threadId: string) => Promise<void>;
+    archiveHarnessThread: (threadId: string) => Promise<AgentThread>;
+    unarchiveHarnessThread: (threadId: string) => Promise<AgentThread>;
+    startHarnessTurn: (threadId: string, request: AgentStartTurnRequest) => Promise<AgentRun>;
+    interruptHarnessThread: (threadId: string) => Promise<void>;
+    steerHarnessThread: (threadId: string, message: string) => Promise<void>;
+    getHarnessRun: (runId: string) => Promise<AgentRunDetail>;
+    respondHarnessRuntimeRequest: (
+        requestId: string,
+        status: AgentRuntimeRequestDecisionStatus,
+        response?: Record<string, unknown>,
+    ) => Promise<AgentRuntimeRequest>;
 }
 
 const ClientAgents = (superclass: any) => class extends superclass {
     getAgentsRoute = () => {
         return '/plugins/mattermost-ai';
+    };
+
+    getHarnessRoute = () => {
+        return `${this.urlVersion}/harness`;
     };
 
     getAIBots = async () => {
@@ -185,6 +238,168 @@ const ClientAgents = (superclass: any) => class extends superclass {
         return this.doFetch(
             `${this.urlVersion}/agents/status`,
             {method: 'get'},
+        );
+    };
+
+    // =========================================================================
+    // Native Agent Harness Methods (/api/v4/harness/...)
+    // =========================================================================
+
+    getHarnessEnvironment = async (): Promise<AgentEnvironment> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment`,
+            {method: 'get'},
+        );
+    };
+
+    updateHarnessEnvironment = async (patch: AgentEnvironmentPatch): Promise<AgentEnvironment> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment`,
+            {method: 'put', body: patch},
+        );
+    };
+
+    deleteHarnessEnvironment = async (): Promise<void> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment`,
+            {method: 'delete'},
+        );
+    };
+
+    wakeHarnessEnvironment = async (): Promise<AgentEnvironment> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment/wake`,
+            {method: 'post'},
+        );
+    };
+
+    suspendHarnessEnvironment = async (force = false): Promise<AgentEnvironment> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment/suspend`,
+            {method: 'post', body: {force}},
+        );
+    };
+
+    recreateHarnessEnvironment = async (): Promise<AgentEnvironment> => {
+        await this.deleteHarnessEnvironment();
+        return this.getHarnessEnvironment();
+    };
+
+    syncHarnessEnvironmentSecrets = async (
+        set: Record<string, string> = {},
+        del: string[] = [],
+    ): Promise<AgentSecretsSyncResponse> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment/secrets`,
+            {method: 'put', body: {set, delete: del}},
+        );
+    };
+
+    listHarnessProviders = async (): Promise<AgentProviderInstance[]> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment/providers`,
+            {method: 'get'},
+        );
+    };
+
+    probeHarnessProviders = async (drivers?: string[]): Promise<void> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/environment/providers/probe`,
+            {method: 'post', body: drivers ? {drivers} : {}},
+        );
+    };
+
+    listHarnessThreads = async (archived = false, page = 0, perPage = 60): Promise<AgentThread[]> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads${buildQueryString({archived, page, per_page: perPage})}`,
+            {method: 'get'},
+        );
+    };
+
+    createHarnessThread = async (request: AgentCreateThreadRequest = {}): Promise<AgentThread> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads`,
+            {method: 'post', body: request},
+        );
+    };
+
+    getHarnessThread = async (threadId: string): Promise<AgentThreadDetail> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}`,
+            {method: 'get'},
+        );
+    };
+
+    updateHarnessThread = async (threadId: string, patch: AgentThreadPatch): Promise<AgentThread> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}`,
+            {method: 'patch', body: patch},
+        );
+    };
+
+    deleteHarnessThread = async (threadId: string): Promise<void> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}`,
+            {method: 'delete'},
+        );
+    };
+
+    archiveHarnessThread = async (threadId: string): Promise<AgentThread> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}/archive`,
+            {method: 'post'},
+        );
+    };
+
+    unarchiveHarnessThread = async (threadId: string): Promise<AgentThread> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}/unarchive`,
+            {method: 'post'},
+        );
+    };
+
+    startHarnessTurn = async (threadId: string, request: AgentStartTurnRequest): Promise<AgentRun> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}/turns`,
+            {method: 'post', body: request},
+        );
+    };
+
+    interruptHarnessThread = async (threadId: string): Promise<void> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}/interrupt`,
+            {method: 'post'},
+        );
+    };
+
+    steerHarnessThread = async (threadId: string, message: string): Promise<void> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/threads/${threadId}/steer`,
+            {method: 'post', body: {message}},
+        );
+    };
+
+    getHarnessRun = async (runId: string): Promise<AgentRunDetail> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/runs/${runId}`,
+            {method: 'get'},
+        );
+    };
+
+    respondHarnessRuntimeRequest = async (
+        requestId: string,
+        status: AgentRuntimeRequestDecisionStatus,
+        response?: Record<string, unknown>,
+    ): Promise<AgentRuntimeRequest> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/requests/${requestId}/respond`,
+            {
+                method: 'post',
+                body: {
+                    status,
+                    ...(response ? {response} : {}),
+                },
+            },
         );
     };
 };

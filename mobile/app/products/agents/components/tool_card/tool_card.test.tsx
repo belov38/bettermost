@@ -69,6 +69,25 @@ describe('ToolCard', () => {
 
             expect(getByText('Get User Profile Data')).toBeTruthy();
         });
+
+        it('should prefer MCP title and fall back to mcp_bare_name', () => {
+            const propsWithTitle = getBaseProps();
+            propsWithTitle.tool = createMockTool({
+                name: 'github__list_issues',
+                mcp_bare_name: 'list_issues',
+                title: 'List GitHub Issues',
+            });
+            const r1 = renderWithIntlAndTheme(<ToolCard {...propsWithTitle}/>);
+            expect(r1.getByText('List GitHub Issues')).toBeTruthy();
+
+            const propsWithBare = getBaseProps();
+            propsWithBare.tool = createMockTool({
+                name: 'github__list_issues',
+                mcp_bare_name: 'list_issues',
+            });
+            const r2 = renderWithIntlAndTheme(<ToolCard {...propsWithBare}/>);
+            expect(r2.getByText('List Issues')).toBeTruthy();
+        });
     });
 
     describe('status-based rendering', () => {

@@ -11,6 +11,11 @@ import * as scheduledPost from '@actions/websocket/scheduled_post';
 import {checkIsAgentsPluginEnabled} from '@agents/actions/remote/agents_status';
 import {handleAgentConversationUpdated, handleAgentPostUpdate} from '@agents/actions/websocket';
 import {handleAgentsEvents} from '@agents/actions/websocket/events';
+import {
+    handleAgentEnvironmentStatusUpdated,
+    handleAgentRuntimeRequestEvent,
+    handleAgentThreadUpdated,
+} from '@agents/actions/websocket/harness';
 import * as calls from '@calls/connection/websocket_event_handlers';
 import {WebsocketEvents} from '@constants';
 import {handlePlaybookEvents} from '@playbooks/actions/websocket/events';
@@ -358,6 +363,20 @@ export async function handleWebSocketEvent(serverUrl: string, msg: WebSocketMess
 
         case WebsocketEvents.AGENTS_CONVERSATION_UPDATED:
             handleAgentConversationUpdated(serverUrl, msg);
+            break;
+
+        // Native Agent Harness
+        case WebsocketEvents.AGENT_THREAD_UPDATED:
+            handleAgentThreadUpdated(serverUrl, msg);
+            break;
+
+        case WebsocketEvents.AGENT_ENVIRONMENT_STATUS_UPDATED:
+            handleAgentEnvironmentStatusUpdated(serverUrl, msg);
+            break;
+
+        case WebsocketEvents.AGENT_RUNTIME_REQUEST_OPENED:
+        case WebsocketEvents.AGENT_RUNTIME_REQUEST_RESOLVED:
+            handleAgentRuntimeRequestEvent(serverUrl, msg);
             break;
 
         // Burn on Read Events
