@@ -3058,12 +3058,34 @@ func TestOrchestratorThreadCwdValidation(t *testing.T) {
 	})
 	require.Error(t, err)
 
+	_, _, err = orch.CreateThread(rctx, userID, CreateThreadRequest{
+		Title:      "Invalid Driver",
+		DriverKind: model.AgentDriverKind("bogus"),
+	})
+	require.Error(t, err)
+
+	_, _, err = orch.CreateThread(rctx, userID, CreateThreadRequest{
+		Title:       "Invalid Runtime Mode",
+		RuntimeMode: model.AgentRuntimeMode("bogus"),
+	})
+	require.Error(t, err)
+
+	// None of the rejected CreateThread calls above may leave orphaned posts in the DM channel.
+	host.mu.Lock()
+	postCountBeforeValid := len(host.posts)
+	host.mu.Unlock()
+	assert.Equal(t, 0, postCountBeforeValid)
+
 	thread, _, err := orch.CreateThread(rctx, userID, CreateThreadRequest{
 		Title: "Valid",
 		Cwd:   "/workspace/service-a/",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "/workspace/service-a", thread.Cwd)
+	host.mu.Lock()
+	postCountAfterValid := len(host.posts)
+	host.mu.Unlock()
+	assert.Equal(t, 1, postCountAfterValid)
 
 	badTraversal := "/workspace/../../etc/passwd"
 	_, err = orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &badTraversal})

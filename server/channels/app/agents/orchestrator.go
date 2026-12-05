@@ -1236,25 +1236,6 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		return nil, nil, err
 	}
 
-	rootMsg := strings.TrimSpace(req.InitialPrompt)
-	if rootMsg == "" {
-		if strings.TrimSpace(req.Title) != "" {
-			rootMsg = strings.TrimSpace(req.Title)
-		} else {
-			rootMsg = "New agent thread"
-		}
-	}
-
-	rootPost, err := o.host.CreatePost(rctx, &model.Post{
-		UserId:    ownerUserID,
-		ChannelId: dmChannel.Id,
-		Message:   rootMsg,
-		FileIds:   req.FileIDs,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-
 	driver := req.DriverKind
 	if driver == "" {
 		driver = o.defaultDriver()
@@ -1285,11 +1266,12 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		titleSource = model.AgentTitleSourceFallback
 	}
 
-	thread, err := o.store.SaveThread(rctx, &model.AgentThread{
+	// Validate all thread fields before creating the DM root post so rejected requests
+	// (e.g. invalid driver, runtime_mode, title length, or cwd) never leave orphaned posts.
+	draft := &model.AgentThread{
 		OwnerUserId:        ownerUserID,
 		EnvironmentId:      env.Id,
 		ChannelId:          dmChannel.Id,
-		RootPostId:         rootPost.Id,
 		BotUserId:          bot.UserId,
 		Title:              title,
 		TitleSource:        titleSource,
@@ -1299,7 +1281,35 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		RuntimeMode:        runtimeMode,
 		InteractionMode:    interactionMode,
 		Cwd:                cwd,
+	}
+	validationCopy := draft.Clone()
+	validationCopy.RootPostId = model.NewId()
+	validationCopy.PreSave()
+	if appErr := validationCopy.IsValid(); appErr != nil {
+		return nil, nil, appErr
+	}
+
+	rootMsg := strings.TrimSpace(req.InitialPrompt)
+	if rootMsg == "" {
+		if strings.TrimSpace(req.Title) != "" {
+			rootMsg = strings.TrimSpace(req.Title)
+		} else {
+			rootMsg = "New agent thread"
+		}
+	}
+
+	rootPost, err := o.host.CreatePost(rctx, &model.Post{
+		UserId:    ownerUserID,
+		ChannelId: dmChannel.Id,
+		Message:   rootMsg,
+		FileIds:   req.FileIDs,
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	draft.RootPostId = rootPost.Id
+	thread, err := o.store.SaveThread(rctx, draft)
 	if err != nil {
 		return nil, nil, err
 	}
