@@ -22,6 +22,7 @@ type memHarnessStore struct {
 	runs      map[string]*model.AgentRun
 	items     map[string][]*model.AgentTurnItem
 	requests  map[string]*model.AgentRuntimeRequest
+	schedules map[string]*model.AgentSchedule
 }
 
 func newMemHarnessStore() *memHarnessStore {
@@ -32,6 +33,7 @@ func newMemHarnessStore() *memHarnessStore {
 		runs:      make(map[string]*model.AgentRun),
 		items:     make(map[string][]*model.AgentTurnItem),
 		requests:  make(map[string]*model.AgentRuntimeRequest),
+		schedules: make(map[string]*model.AgentSchedule),
 	}
 }
 
@@ -874,6 +876,164 @@ func (m *memHarnessStore) ExpireAllPendingRequestsForNode(_ request.CTX, envID s
 		count++
 	}
 	return count, nil
+}
+
+func (m *memHarnessStore) SaveSchedule(_ request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := schedule.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	if _, exists := m.schedules[cp.Id]; exists {
+		return nil, store.NewErrConflict("AgentSchedule", nil, cp.Id)
+	}
+	m.schedules[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetSchedule(_ request.CTX, id string) (*model.AgentSchedule, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.schedules[id]
+	if !ok || s.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentSchedule", id)
+	}
+	return s.Clone(), nil
+}
+
+func (m *memHarnessStore) ListSchedulesByUser(_ request.CTX, userID string) ([]*model.AgentSchedule, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentSchedule, 0)
+	for _, s := range m.schedules {
+		if s.DeleteAt == 0 && s.UserId == userID {
+			out = append(out, s.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt > out[j].CreateAt
+		}
+		return out[i].Id > out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) CountSchedulesByUser(_ request.CTX, userID string) (int64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var count int64
+	for _, s := range m.schedules {
+		if s.DeleteAt == 0 && s.UserId == userID {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) UpdateSchedule(_ request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.schedules[schedule.Id]
+	if !ok || existing.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentSchedule", schedule.Id)
+	}
+	cp := schedule.Clone()
+	cp.PreUpdate()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	existing.ChannelId = cp.ChannelId
+	existing.Title = cp.Title
+	existing.Prompt = cp.Prompt
+	existing.CronExpr = cp.CronExpr
+	existing.IntervalSeconds = cp.IntervalSeconds
+	existing.NextRunAt = cp.NextRunAt
+	existing.Driver = cp.Driver
+	existing.Model = cp.Model
+	existing.Cwd = cp.Cwd
+	existing.RuntimeMode = cp.RuntimeMode
+	existing.Enabled = cp.Enabled
+	existing.UpdateAt = cp.UpdateAt
+	return existing.Clone(), nil
+}
+
+func (m *memHarnessStore) DeleteSchedule(_ request.CTX, id string, deleteAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.schedules[id]
+	if !ok || s.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentSchedule", id)
+	}
+	if deleteAt <= 0 {
+		deleteAt = model.GetMillis()
+	}
+	s.DeleteAt = deleteAt
+	s.UpdateAt = deleteAt
+	s.Enabled = false
+	return nil
+}
+
+func (m *memHarnessStore) ListDueSchedules(_ request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	out := make([]*model.AgentSchedule, 0)
+	for _, s := range m.schedules {
+		if s.DeleteAt == 0 && s.Enabled && s.NextRunAt > 0 && s.NextRunAt <= nowMillis {
+			out = append(out, s.Clone())
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].NextRunAt != out[j].NextRunAt {
+			return out[i].NextRunAt < out[j].NextRunAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memHarnessStore) ClaimDueSchedule(_ request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.schedules[id]
+	if !ok || s.DeleteAt != 0 || !s.Enabled || s.NextRunAt != expectedNextRunAt {
+		return false, nil
+	}
+	if lastRunAt <= 0 {
+		lastRunAt = model.GetMillis()
+	}
+	s.NextRunAt = newNextRunAt
+	s.LastRunAt = lastRunAt
+	s.UpdateAt = lastRunAt
+	return true, nil
+}
+
+func (m *memHarnessStore) RecordScheduleRunResult(_ request.CTX, id string, lastRunAt int64, lastRunID string, lastError string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.schedules[id]
+	if !ok || s.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentSchedule", id)
+	}
+	if lastRunAt <= 0 {
+		lastRunAt = model.GetMillis()
+	}
+	s.LastRunAt = lastRunAt
+	s.LastRunId = lastRunID
+	s.LastError = lastError
+	s.UpdateAt = lastRunAt
+	return nil
 }
 
 var _ store.AgentHarnessStore = (*memHarnessStore)(nil)

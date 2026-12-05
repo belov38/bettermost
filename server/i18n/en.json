@@ -410,6 +410,11 @@
     "description": "API error returned when a command requires an active WebSocket connection from the user's personal AI agent runner, but no runner is currently connected."
   },
   {
+    "id": "api.agent_harness.schedule_limit.app_error",
+    "translation": "You have reached the maximum number of agent schedules.",
+    "description": "HTTP 400 error returned when a user tries to create more scheduled agent runs than the per-user limit allows."
+  },
+  {
     "id": "api.agent_harness.scoped_token.forbidden.app_error",
     "translation": "Scoped run token is not authorized for this operation.",
     "description": "HTTP 403 error returned when a per-run scoped token lacks the required scope or does not match the requested run or thread."
@@ -17423,6 +17428,86 @@
     "id": "model.agent_runtime_request.is_valid.status.app_error",
     "translation": "Invalid runtime request status.",
     "description": "Validation error when an interactive AI agent runtime request specifies an unrecognized resolution status."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.bot_user_id.app_error",
+    "translation": "Invalid agent schedule bot user ID.",
+    "description": "Validation error when an AI agent schedule references a malformed agent bot user ID."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.channel_id.app_error",
+    "translation": "Invalid agent schedule channel ID.",
+    "description": "Validation error when an AI agent schedule references a malformed target channel ID."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.create_at.app_error",
+    "translation": "Invalid agent schedule create timestamp.",
+    "description": "Validation error when an AI agent schedule has a missing or zero create_at timestamp."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.cron_expr.app_error",
+    "translation": "Invalid agent schedule cron expression.",
+    "description": "Validation error when an AI agent schedule cron expression exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.cwd.app_error",
+    "translation": "Invalid agent schedule working directory.",
+    "description": "Validation error when an AI agent schedule working directory exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.driver.app_error",
+    "translation": "Invalid agent schedule driver.",
+    "description": "Validation error when an AI agent schedule specifies an unrecognized harness driver."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.id.app_error",
+    "translation": "Invalid agent schedule ID.",
+    "description": "Validation error when an AI agent schedule has a malformed 26-character ID."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.interval_seconds.app_error",
+    "translation": "Invalid agent schedule interval.",
+    "description": "Validation error when an AI agent schedule interval is negative or shorter than the 5-minute minimum."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.last_run_id.app_error",
+    "translation": "Invalid agent schedule last run ID.",
+    "description": "Validation error when an AI agent schedule references a malformed last_run_id."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.model.app_error",
+    "translation": "Invalid agent schedule model name.",
+    "description": "Validation error when an AI agent schedule model identifier exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.prompt.app_error",
+    "translation": "Invalid agent schedule prompt.",
+    "description": "Validation error when an AI agent schedule prompt is empty or exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.runtime_mode.app_error",
+    "translation": "Invalid agent schedule runtime mode.",
+    "description": "Validation error when an AI agent schedule specifies an unrecognized approval runtime mode."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.schedule.app_error",
+    "translation": "Agent schedule must specify a cron expression or interval.",
+    "description": "Validation error when an AI agent schedule specifies neither a cron expression nor an interval in seconds."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.title.app_error",
+    "translation": "Invalid agent schedule title.",
+    "description": "Validation error when an AI agent schedule title exceeds the maximum allowed length."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.update_at.app_error",
+    "translation": "Invalid agent schedule update timestamp.",
+    "description": "Validation error when an AI agent schedule has a missing or zero update_at timestamp."
+  },
+  {
+    "id": "model.agent_schedule.is_valid.user_id.app_error",
+    "translation": "Invalid agent schedule user ID.",
+    "description": "Validation error when an AI agent schedule references a malformed owner user ID."
   },
   {
     "id": "model.agent_thread.is_valid.bot_user_id.app_error",

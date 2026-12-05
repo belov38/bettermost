@@ -816,6 +816,27 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 	})
 }
 
+func (ch *Channels) newAgentHarnessScheduler() *agents.Scheduler {
+	if ch.agentHarness == nil || ch.srv == nil || ch.srv.Store() == nil {
+		return nil
+	}
+	return agents.NewScheduler(agents.SchedulerConfig{
+		Store: ch.srv.Store().AgentHarness(),
+		ExecuteFn: func(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentRun, error) {
+			return ch.agentHarness.ExecuteSchedule(rctx, schedule)
+		},
+		IsEnabled: func() bool {
+			if ch.cfgSvc == nil {
+				return false
+			}
+			cfg := ch.cfgSvc.Config()
+			return cfg != nil && model.SafeDereference(cfg.HarnessSettings.Enable)
+		},
+		Logger:   ch.srv.Log(),
+		Interval: agents.DefaultSchedulerInterval,
+	})
+}
+
 func (ch *Channels) AgentHarness() *agents.Orchestrator {
 	return ch.agentHarness
 }

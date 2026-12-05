@@ -166,6 +166,17 @@ type AgentHarnessStore interface {
 	ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error
 	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
 	ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error)
+
+	// Schedules
+	SaveSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error)
+	GetSchedule(rctx request.CTX, id string) (*model.AgentSchedule, error)
+	ListSchedulesByUser(rctx request.CTX, userID string) ([]*model.AgentSchedule, error)
+	CountSchedulesByUser(rctx request.CTX, userID string) (int64, error)
+	UpdateSchedule(rctx request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error)
+	DeleteSchedule(rctx request.CTX, id string, deleteAt int64) error
+	ListDueSchedules(rctx request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error)
+	ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error)
+	RecordScheduleRunResult(rctx request.CTX, id string, lastRunAt int64, lastRunID string, lastError string) error
 }
 
 type HealthFindingStore interface {

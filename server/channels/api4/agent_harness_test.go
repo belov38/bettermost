@@ -1276,3 +1276,136 @@ func TestAgentHarnessChannelMentions(t *testing.T) {
 	_, err = th.Server.Store().AgentHarness().GetThreadByRootPostID(th.Context, botPost.Id)
 	assert.Error(t, err, "bot post mentioning agent bot must never create an AgentThread")
 }
+
+func TestAgentHarnessSchedulesCRUDAndIsolation(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+
+	clientA := th.Client
+	clientB := th.CreateClient()
+	th.LoginBasic2WithClient(t, clientB)
+
+	// 1. Disabled by default -> 404.
+	resp, _ := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/schedules", nil)
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+	})
+
+	// Connect MockRunner for userA so manual POST /schedules/{id}/run completes cleanly.
+	resp, raw := doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/environment/token/rotate", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var rot struct {
+		Environment model.AgentEnvironment `json:"environment"`
+		Token       string                 `json:"token"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &rot))
+	wsURL := "ws" + strings.TrimPrefix(clientA.URL, "http") + "/api/v4/harness/runner/ws"
+	runner := mockrunner.New(mockrunner.Config{
+		WSSURL:         wsURL,
+		Token:          rot.Token,
+		EnvironmentID:  rot.Environment.Id,
+		ChunkDelay:     5 * time.Millisecond,
+		ResponseChunks: []string{"Scheduled run finished."},
+	})
+	require.NoError(t, runner.Connect(context.Background()))
+	defer runner.Close()
+
+	// 2. Reject intervals shorter than 5 minutes and invalid cron expressions.
+	resp, _ = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/schedules", map[string]any{
+		"prompt":           "Too frequent",
+		"interval_seconds": 60,
+	})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, _ = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/schedules", map[string]any{
+		"prompt":    "Every minute cron",
+		"cron_expr": "* * * * *",
+	})
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	// Reject unauthorized private channel belonging to userB.
+	privChB := th.CreateChannelWithClient(t, clientB, model.ChannelTypePrivate)
+	resp, _ = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/schedules", map[string]any{
+		"channel_id": privChB.Id,
+		"prompt":     "Peek into private channel",
+		"cron_expr":  "@hourly",
+	})
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	// 3. Create valid schedule for userA.
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/schedules", map[string]any{
+		"title":     "Morning Brief",
+		"prompt":    "Summarize yesterday's deployments",
+		"cron_expr": "0 9 * * 1-5",
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(raw))
+	var created model.AgentSchedule
+	require.NoError(t, json.Unmarshal(raw, &created))
+	assert.Equal(t, th.BasicUser.Id, created.UserId)
+	assert.True(t, created.Enabled)
+	assert.Greater(t, created.NextRunAt, int64(0))
+
+	// 4. List schedules: userA sees 1, userB sees 0.
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/schedules", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var listA []*model.AgentSchedule
+	require.NoError(t, json.Unmarshal(raw, &listA))
+	require.Len(t, listA, 1)
+	assert.Equal(t, created.Id, listA[0].Id)
+
+	resp, raw = doAuthedJSONRequest(t, clientB, http.MethodGet, "/api/v4/harness/schedules", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var listB []*model.AgentSchedule
+	require.NoError(t, json.Unmarshal(raw, &listB))
+	assert.Empty(t, listB)
+
+	// 5. Cross-user isolation: userB MUST receive 403 Forbidden on PATCH, DELETE, and POST /run!
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPatch, "/api/v4/harness/schedules/" + created.Id, map[string]any{"title": "Hacked"}},
+		{http.MethodPost, "/api/v4/harness/schedules/" + created.Id + "/run", nil},
+		{http.MethodDelete, "/api/v4/harness/schedules/" + created.Id, nil},
+	} {
+		r, b := doAuthedJSONRequest(t, clientB, tc.method, tc.path, tc.body)
+		assert.Equal(t, http.StatusForbidden, r.StatusCode, "user B must get 403 on %s %s, got %s", tc.method, tc.path, string(b))
+	}
+
+	// 6. UserA updates own schedule.
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodPatch, "/api/v4/harness/schedules/"+created.Id, map[string]any{
+		"title":            "Updated Brief",
+		"interval_seconds": 900,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var updated model.AgentSchedule
+	require.NoError(t, json.Unmarshal(raw, &updated))
+	assert.Equal(t, "Updated Brief", updated.Title)
+	assert.Equal(t, 900, updated.IntervalSeconds)
+	assert.Empty(t, updated.CronExpr)
+
+	// 7. UserA triggers immediate manual run -> completes cleanly in userA's env!
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodPost, "/api/v4/harness/schedules/"+created.Id+"/run", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var run model.AgentRun
+	require.NoError(t, json.Unmarshal(raw, &run))
+	require.NotEmpty(t, run.Id)
+
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/runs/"+run.Id, nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var detail agents.RunDetail
+		return json.Unmarshal(b, &detail) == nil && detail.Run != nil && detail.Run.Status == model.AgentRunStatusCompleted
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// 8. UserA deletes own schedule -> 204, subsequent PATCH returns 404.
+	resp, _ = doAuthedJSONRequest(t, clientA, http.MethodDelete, "/api/v4/harness/schedules/"+created.Id, nil)
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+
+	resp, _ = doAuthedJSONRequest(t, clientA, http.MethodPatch, "/api/v4/harness/schedules/"+created.Id, map[string]any{"title": "Ghost"})
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}

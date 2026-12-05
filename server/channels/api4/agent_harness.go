@@ -62,6 +62,13 @@ func (api *API) InitAgentHarness() {
 	api.BaseRoutes.Harness.Handle("/runs/{run_id:[A-Za-z0-9]+}", api.APISessionRequired(getHarnessRun)).Methods(http.MethodGet)
 	api.BaseRoutes.Harness.Handle("/requests/{request_id:[A-Za-z0-9]+}/respond", api.APISessionRequired(respondHarnessRuntimeRequest)).Methods(http.MethodPost)
 
+	// Schedules
+	api.BaseRoutes.Harness.Handle("/schedules", api.APISessionRequired(listHarnessSchedules)).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.Handle("/schedules", api.APISessionRequired(createHarnessSchedule)).Methods(http.MethodPost)
+	api.BaseRoutes.Harness.Handle("/schedules/{schedule_id:[A-Za-z0-9]+}", api.APISessionRequired(updateHarnessSchedule)).Methods(http.MethodPatch)
+	api.BaseRoutes.Harness.Handle("/schedules/{schedule_id:[A-Za-z0-9]+}", api.APISessionRequired(deleteHarnessSchedule)).Methods(http.MethodDelete)
+	api.BaseRoutes.Harness.Handle("/schedules/{schedule_id:[A-Za-z0-9]+}/run", api.APISessionRequired(runHarnessScheduleNow)).Methods(http.MethodPost)
+
 	// Agents 2.x native compatibility routes mounted on /api/v4/agents/...
 	api.registerAgentsCompatRoutes(api.BaseRoutes.Agents)
 
@@ -612,6 +619,12 @@ func mapHarnessError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.secrets_not_supported.app_error", nil, "", http.StatusNotImplemented)
 	case errors.Is(err, agents.ErrSystemBotCollision):
 		return model.NewAppError(where, "api.agent_harness.system_bot_collision.app_error", nil, "", http.StatusInternalServerError)
+	case errors.Is(err, agents.ErrInvalidScheduleExpr), errors.Is(err, agents.ErrScheduleIntervalTooShort), errors.Is(err, agents.ErrInvalidScheduleBot):
+		return model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
+	case errors.Is(err, agents.ErrScheduleLimitReached):
+		return model.NewAppError(where, "api.agent_harness.schedule_limit.app_error", nil, "", http.StatusBadRequest)
+	case errors.Is(err, agents.ErrScheduleChannelForbidden):
+		return model.NewAppError(where, "api.agent_harness.permission.app_error", nil, "", http.StatusForbidden)
 	default:
 		return model.NewAppError(where, "api.agent_harness.internal.app_error", nil, "", http.StatusInternalServerError)
 	}
@@ -1011,6 +1024,109 @@ func respondHarnessRuntimeRequest(c *Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSONResponse(c, w, http.StatusOK, resolved)
+}
+
+// --- Schedules Handlers ---
+
+func requireOwnedSchedule(c *Context, scheduleID string) *model.AgentSchedule {
+	sched, err := c.App.AgentHarness().GetSchedule(c.AppContext, scheduleID)
+	if err != nil {
+		c.Err = mapHarnessError("requireOwnedSchedule", err)
+		return nil
+	}
+	if sched.UserId != c.AppContext.Session().UserId {
+		c.Err = model.NewAppError("requireOwnedSchedule", "api.agent_harness.permission.app_error", nil, "", http.StatusForbidden)
+		return nil
+	}
+	return sched
+}
+
+func listHarnessSchedules(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !requireHarnessEnabled(c) {
+		return
+	}
+	schedules, err := c.App.AgentHarness().ListSchedules(c.AppContext, c.AppContext.Session().UserId)
+	if err != nil {
+		c.Err = mapHarnessError("Api4.listHarnessSchedules", err)
+		return
+	}
+	if schedules == nil {
+		schedules = []*model.AgentSchedule{}
+	}
+	writeJSONResponse(c, w, http.StatusOK, schedules)
+}
+
+func createHarnessSchedule(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !requireHarnessEnabled(c) {
+		return
+	}
+	var req agents.CreateScheduleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.Err = model.NewAppError("Api4.createHarnessSchedule", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		c.Err = model.NewAppError("Api4.createHarnessSchedule", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
+		return
+	}
+	created, err := c.App.AgentHarness().CreateSchedule(c.AppContext, c.AppContext.Session().UserId, req)
+	if err != nil {
+		c.Err = mapHarnessError("Api4.createHarnessSchedule", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusCreated, created)
+}
+
+func updateHarnessSchedule(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !requireHarnessEnabled(c) {
+		return
+	}
+	scheduleID := mux.Vars(r)["schedule_id"]
+	if requireOwnedSchedule(c, scheduleID) == nil {
+		return
+	}
+	var patch agents.UpdateScheduleRequest
+	if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
+		c.Err = model.NewAppError("Api4.updateHarnessSchedule", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
+		return
+	}
+	updated, err := c.App.AgentHarness().UpdateSchedule(c.AppContext, scheduleID, patch)
+	if err != nil {
+		c.Err = mapHarnessError("Api4.updateHarnessSchedule", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, updated)
+}
+
+func deleteHarnessSchedule(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !requireHarnessEnabled(c) {
+		return
+	}
+	scheduleID := mux.Vars(r)["schedule_id"]
+	if requireOwnedSchedule(c, scheduleID) == nil {
+		return
+	}
+	if err := c.App.AgentHarness().DeleteSchedule(c.AppContext, scheduleID); err != nil {
+		c.Err = mapHarnessError("Api4.deleteHarnessSchedule", err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func runHarnessScheduleNow(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !requireHarnessEnabled(c) {
+		return
+	}
+	scheduleID := mux.Vars(r)["schedule_id"]
+	if requireOwnedSchedule(c, scheduleID) == nil {
+		return
+	}
+	run, err := c.App.AgentHarness().TriggerScheduleNow(c.AppContext, scheduleID)
+	if err != nil {
+		c.Err = mapHarnessError("Api4.runHarnessScheduleNow", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, run)
 }
 
 // --- Agents 2.x Compatibility Handlers ---
