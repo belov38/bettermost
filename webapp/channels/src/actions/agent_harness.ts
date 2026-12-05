@@ -8,11 +8,15 @@ import type {
     AgentRuntimeRequest,
     AgentRuntimeRequestStatus,
     AgentThread,
+    AgentThreadCreateRequest,
+    AgentThreadDetail,
     AgentThreadPatch,
 } from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
 
+import {loadIfNecessaryAndSwitchToChannelById} from 'actions/views/channel';
+import {selectPostById} from 'actions/views/rhs';
 import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
 import {ActionTypes} from 'utils/constants';
@@ -92,6 +96,15 @@ export function handleAgentThreadUpdatedEvent(data: {thread?: AgentThread; actio
             type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
             data,
         });
+    };
+}
+
+export function handleAgentConversationUpdatedEvent(data: {conversation_id?: string}): ThunkActionFunc<void> {
+    return (dispatch, getState) => {
+        if (!isAgentHarnessEnabled(getState()) || !data?.conversation_id) {
+            return;
+        }
+        dispatch(fetchHarnessThreadDetail(data.conversation_id));
     };
 }
 
@@ -265,6 +278,93 @@ export function updateHarnessThread(threadId: string, patch: AgentThreadPatch): 
                 data: {thread: updated, action: 'updated'},
             });
             return {data: updated};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function fetchHarnessThreadDetail(threadId: string): ActionFuncAsync<AgentThreadDetail> {
+    return async (dispatch) => {
+        try {
+            const detail = await Client4.getHarnessThread(threadId);
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+                data: detail,
+            });
+            return {data: detail};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function createHarnessThread(req: AgentThreadCreateRequest): ActionFuncAsync<AgentThread> {
+    return async (dispatch) => {
+        try {
+            const created = await Client4.createHarnessThread(req);
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
+                data: {thread: created, action: 'created'},
+            });
+            return {data: created};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function archiveHarnessThread(threadId: string): ActionFuncAsync<AgentThread> {
+    return async (dispatch) => {
+        try {
+            const archived = await Client4.archiveHarnessThread(threadId);
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
+                data: {thread: archived, action: 'archived'},
+            });
+            return {data: archived};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function unarchiveHarnessThread(threadId: string): ActionFuncAsync<AgentThread> {
+    return async (dispatch) => {
+        try {
+            const unarchived = await Client4.unarchiveHarnessThread(threadId);
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
+                data: {thread: unarchived, action: 'unarchived'},
+            });
+            return {data: unarchived};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function steerAgentThread(threadId: string, message: string): ActionFuncAsync<boolean> {
+    return async () => {
+        try {
+            await Client4.steerHarnessThread(threadId, message);
+            return {data: true};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function openAgentThread(thread: AgentThread): ActionFuncAsync<boolean> {
+    return async (dispatch) => {
+        try {
+            if (thread.channel_id) {
+                await dispatch(loadIfNecessaryAndSwitchToChannelById(thread.channel_id));
+            }
+            if (thread.root_post_id) {
+                await dispatch(selectPostById(thread.root_post_id));
+            }
+            return {data: true};
         } catch (error) {
             return {error};
         }

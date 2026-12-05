@@ -9,6 +9,7 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentThread,
+    AgentThreadDetail,
     AgentToolCall,
 } from '@mattermost/types/agent_harness';
 
@@ -28,6 +29,7 @@ export const initialAgentHarnessState: AgentHarnessViewState = {
     secretKeys: [],
     secretsSupported: true,
     threadsById: {},
+    threadDetailsById: {},
 };
 
 function parseJsonArray<T>(raw: unknown): T[] | undefined {
@@ -197,27 +199,42 @@ export default function agentHarness(
             ...state.runtimeRequestsById,
             [request.id]: request,
         };
+
+        let nextRunDetails = state.runDetailsByRunId;
         const existingRun = state.runDetailsByRunId[request.run_id];
-        if (!existingRun) {
-            return {
-                ...state,
-                runtimeRequestsById: nextRequests,
-            };
-        }
-        const existingIdx = existingRun.requests.findIndex((r) => r.id === request.id);
-        const updatedRunRequests = existingIdx >= 0 ?
-            existingRun.requests.map((r, i) => (i === existingIdx ? request : r)) :
-            [...existingRun.requests, request];
-        return {
-            ...state,
-            runtimeRequestsById: nextRequests,
-            runDetailsByRunId: {
+        if (existingRun) {
+            const existingIdx = existingRun.requests.findIndex((r) => r.id === request.id);
+            const updatedRunRequests = existingIdx >= 0 ?
+                existingRun.requests.map((r, i) => (i === existingIdx ? request : r)) :
+                [...existingRun.requests, request];
+            nextRunDetails = {
                 ...state.runDetailsByRunId,
                 [request.run_id]: {
                     ...existingRun,
                     requests: updatedRunRequests,
                 },
-            },
+            };
+        }
+
+        let nextThreadDetails = state.threadDetailsById;
+        const existingThreadDetail = request.agent_thread_id ? state.threadDetailsById[request.agent_thread_id] : undefined;
+        if (existingThreadDetail) {
+            const filtered = existingThreadDetail.pending_requests.filter((r) => r.id !== request.id);
+            const updatedPending = request.status === 'pending' ? [...filtered, request] : filtered;
+            nextThreadDetails = {
+                ...state.threadDetailsById,
+                [request.agent_thread_id]: {
+                    ...existingThreadDetail,
+                    pending_requests: updatedPending,
+                },
+            };
+        }
+
+        return {
+            ...state,
+            runtimeRequestsById: nextRequests,
+            runDetailsByRunId: nextRunDetails,
+            threadDetailsById: nextThreadDetails,
         };
     }
 
@@ -232,6 +249,22 @@ export default function agentHarness(
                 nextRequests[req.id] = req;
             }
         }
+        let nextThreadDetails = state.threadDetailsById;
+        const threadId = detail.run.agent_thread_id;
+        const existingThreadDetail = threadId ? state.threadDetailsById[threadId] : undefined;
+        if (existingThreadDetail) {
+            const runIdx = existingThreadDetail.runs.findIndex((r) => r.id === detail.run.id);
+            const updatedRuns = runIdx >= 0 ?
+                existingThreadDetail.runs.map((r, i) => (i === runIdx ? detail.run : r)) :
+                [detail.run, ...existingThreadDetail.runs];
+            nextThreadDetails = {
+                ...state.threadDetailsById,
+                [threadId]: {
+                    ...existingThreadDetail,
+                    runs: updatedRuns,
+                },
+            };
+        }
         return {
             ...state,
             runtimeRequestsById: nextRequests,
@@ -239,6 +272,7 @@ export default function agentHarness(
                 ...state.runDetailsByRunId,
                 [detail.run.id]: detail,
             },
+            threadDetailsById: nextThreadDetails,
         };
     }
 
@@ -332,17 +366,53 @@ export default function agentHarness(
         if (payload?.action === 'deleted') {
             const nextThreads = {...state.threadsById};
             delete nextThreads[thread.id];
+            const nextDetails = {...state.threadDetailsById};
+            delete nextDetails[thread.id];
             return {
                 ...state,
                 threadsById: nextThreads,
+                threadDetailsById: nextDetails,
             };
         }
+        const existingDetail = state.threadDetailsById[thread.id];
         return {
             ...state,
             threadsById: {
                 ...state.threadsById,
                 [thread.id]: thread,
             },
+            threadDetailsById: existingDetail ? {
+                ...state.threadDetailsById,
+                [thread.id]: {
+                    ...existingDetail,
+                    thread,
+                },
+            } : state.threadDetailsById,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED: {
+        const detail = action.data as AgentThreadDetail | undefined;
+        if (!detail?.thread?.id) {
+            return state;
+        }
+        const nextRequests = {...state.runtimeRequestsById};
+        for (const req of detail.pending_requests ?? []) {
+            if (req?.id) {
+                nextRequests[req.id] = req;
+            }
+        }
+        return {
+            ...state,
+            threadsById: {
+                ...state.threadsById,
+                [detail.thread.id]: detail.thread,
+            },
+            threadDetailsById: {
+                ...state.threadDetailsById,
+                [detail.thread.id]: detail,
+            },
+            runtimeRequestsById: nextRequests,
         };
     }
 

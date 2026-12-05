@@ -19,6 +19,7 @@ import {CategoryTypes} from 'mattermost-redux/constants/channel_categories';
 
 import {toFullListIndex} from 'selectors/views/product_rail';
 
+import AgentThreadsSidebarSection from 'components/agent_harness/sidebar/agent_threads_sidebar_section';
 import {makeAsyncComponent} from 'components/async_load';
 import Scrollbars from 'components/common/scrollbars';
 import MarkAllAsReadModal from 'components/mark_all_as_read_modal';
@@ -537,6 +538,7 @@ export class SidebarList extends React.PureComponent<Props, State> {
                         </div>
                     )}
                     {unreadsCategory}
+                    <AgentThreadsSidebarSection/>
                     {renderedManagedCategories}
                     <DragDropContext
                         onDragEnd={this.onDragEnd}

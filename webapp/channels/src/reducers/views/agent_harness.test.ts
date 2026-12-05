@@ -162,10 +162,46 @@ describe('reducers/views/agent_harness', () => {
         expect(state.threadsById.th1.title).toBe('Test Thread');
 
         state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+            data: {
+                thread,
+                runs: [{id: 'run_t1', agent_thread_id: 'th1', driver_kind: 'codex', status: 'running', started_at: 1, completed_at: 0, create_at: 1}],
+                pending_requests: [{
+                    id: 'req_t1',
+                    run_id: 'run_t1',
+                    agent_thread_id: 'th1',
+                    kind: 'approval',
+                    status: 'pending',
+                    create_at: 10,
+                    resolved_at: 0,
+                }],
+            },
+        });
+        expect(state.threadDetailsById.th1.runs).toHaveLength(1);
+        expect(state.threadDetailsById.th1.pending_requests).toHaveLength(1);
+        expect(state.runtimeRequestsById.req_t1.status).toBe('pending');
+
+        // Resolving request removes it from threadDetailsById.pending_requests
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: {
+                id: 'req_t1',
+                run_id: 'run_t1',
+                agent_thread_id: 'th1',
+                kind: 'approval',
+                status: 'approved',
+                create_at: 10,
+                resolved_at: 20,
+            },
+        });
+        expect(state.threadDetailsById.th1.pending_requests).toHaveLength(0);
+
+        state = agentHarnessReducer(state, {
             type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
             data: {thread, action: 'deleted'},
         });
         expect(state.threadsById.th1).toBeUndefined();
+        expect(state.threadDetailsById.th1).toBeUndefined();
 
         state = agentHarnessReducer(state, {
             type: UserTypes.LOGOUT_SUCCESS,

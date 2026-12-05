@@ -15,6 +15,7 @@ import type {
     AgentRuntimeRequestStatus,
     AgentSecretsSyncResponse,
     AgentThread,
+    AgentThreadCreateRequest,
     AgentThreadDetail,
     AgentThreadPatch,
 } from '@mattermost/types/agent_harness';
@@ -3996,6 +3997,13 @@ export default class Client4 {
         );
     };
 
+    createHarnessThread = (req: AgentThreadCreateRequest) => {
+        return this.doFetch<AgentThread>(
+            `${this.getHarnessRoute()}/threads`,
+            {method: 'post', body: JSON.stringify(req)},
+        );
+    };
+
     getHarnessThread = (threadId: string) => {
         return this.doFetch<AgentThreadDetail>(
             `${this.getHarnessRoute()}/threads/${threadId}`,
@@ -4007,6 +4015,27 @@ export default class Client4 {
         return this.doFetch<AgentThread>(
             `${this.getHarnessRoute()}/threads/${threadId}`,
             {method: 'patch', body: JSON.stringify(patch)},
+        );
+    };
+
+    archiveHarnessThread = (threadId: string) => {
+        return this.doFetch<AgentThread>(
+            `${this.getHarnessRoute()}/threads/${threadId}/archive`,
+            {method: 'post'},
+        );
+    };
+
+    unarchiveHarnessThread = (threadId: string) => {
+        return this.doFetch<AgentThread>(
+            `${this.getHarnessRoute()}/threads/${threadId}/unarchive`,
+            {method: 'post'},
+        );
+    };
+
+    deleteHarnessThread = (threadId: string) => {
+        return this.doFetch<void>(
+            `${this.getHarnessRoute()}/threads/${threadId}`,
+            {method: 'delete'},
         );
     };
 

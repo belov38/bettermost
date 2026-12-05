@@ -293,6 +293,7 @@ export const ActionTypes = keyMirror({
     AGENT_HARNESS_RUN_DETAIL_RECEIVED: null,
     AGENT_HARNESS_THREADS_RECEIVED: null,
     AGENT_HARNESS_THREAD_UPDATED: null,
+    AGENT_HARNESS_THREAD_DETAIL_RECEIVED: null,
     MODAL_CLOSE: null,
 
     SELECT_CHANNEL_WITH_MEMBER: null,
@@ -415,6 +416,7 @@ export const ModalIdentifiers = {
     RENAME_CHANNEL: 'rename_channel',
     USER_SETTINGS: 'user_settings',
     AGENT_ENVIRONMENT: 'agent_environment',
+    AGENT_NEW_THREAD: 'agent_new_thread',
     QUICK_SWITCH: 'quick_switch',
     REMOVED_FROM_CHANNEL: 'removed_from_channel',
     CHANNEL_ACCESS_DENIED: 'channel_access_denied',

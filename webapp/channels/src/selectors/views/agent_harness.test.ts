@@ -1,0 +1,178 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import type {AgentProviderInstance, AgentThread} from '@mattermost/types/agent_harness';
+
+import {
+    getActiveAgentThreads,
+    getAgentProviderForThread,
+    getAgentThreadForContext,
+    getAgentThreadStatus,
+    getArchivedAgentThreads,
+    isAgentHarnessEnabled,
+    isAgentThreadRunning,
+} from 'selectors/views/agent_harness';
+
+import type {GlobalState} from 'types/store';
+
+function makeThread(overrides: Partial<AgentThread> = {}): AgentThread {
+    return {
+        id: 'th_1',
+        owner_user_id: 'u1',
+        environment_id: 'env1',
+        channel_id: 'ch_dm_1',
+        root_post_id: 'rp_1',
+        bot_user_id: 'bot_1',
+        title: 'Thread 1',
+        title_source: 'user',
+        driver_kind: 'codex',
+        archived_at: 0,
+        create_at: 100,
+        update_at: 200,
+        delete_at: 0,
+        ...overrides,
+    };
+}
+
+describe('selectors/views/agent_harness', () => {
+    test('isAgentHarnessEnabled strictly requires EnableAgentHarness === "true"', () => {
+        expect(isAgentHarnessEnabled({entities: {general: {config: {EnableAgentHarness: 'true'}}}} as unknown as GlobalState)).toBe(true);
+        expect(isAgentHarnessEnabled({entities: {general: {config: {EnableAgentHarness: 'false'}}}} as unknown as GlobalState)).toBe(false);
+        expect(isAgentHarnessEnabled({entities: {general: {config: {}}}} as unknown as GlobalState)).toBe(false);
+    });
+
+    test('separates active and archived threads and resolves context by rootPostId then channelId', () => {
+        const active1 = makeThread({id: 'th_1', root_post_id: 'rp_1', channel_id: 'ch_1', update_at: 100});
+        const active2 = makeThread({id: 'th_2', root_post_id: 'rp_2', channel_id: 'ch_1', update_at: 300});
+        const archived = makeThread({id: 'th_3', root_post_id: 'rp_3', channel_id: 'ch_2', archived_at: 500, update_at: 400});
+
+        const state = {
+            views: {
+                agentHarness: {
+                    streamsByPostId: {},
+                    runDetailsByRunId: {},
+                    runtimeRequestsById: {},
+                    environment: null,
+                    providers: [],
+                    secretKeys: [],
+                    secretsSupported: true,
+                    threadsById: {
+                        th_1: active1,
+                        th_2: active2,
+                        th_3: archived,
+                    },
+                    threadDetailsById: {},
+                },
+            },
+        } as unknown as GlobalState;
+
+        expect(getActiveAgentThreads(state).map((t) => t.id)).toEqual(['th_2', 'th_1']);
+        expect(getArchivedAgentThreads(state).map((t) => t.id)).toEqual(['th_3']);
+
+        expect(getAgentThreadForContext(state, 'ch_1', 'rp_1')?.id).toBe('th_1');
+        expect(getAgentThreadForContext(state, 'ch_1')?.id).toBe('th_2');
+        expect(getAgentThreadForContext(state, 'ch_2')?.id).toBe('th_3');
+        expect(getAgentThreadForContext(state, 'ch_other')).toBeUndefined();
+    });
+
+    test('derives thread statuses (running, waiting_approval, waiting_input, error, idle) and provider lookup', () => {
+        const codexProvider: AgentProviderInstance = {
+            id: 'prov_codex',
+            environment_id: 'env1',
+            driver_kind: 'codex',
+            instance_key: 'default',
+            display_name: 'Codex',
+            enabled: true,
+            status: 'ready',
+            auth_status: 'authenticated',
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: true,
+                supports_approvals: true,
+                supports_user_input: true,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: true,
+            },
+            models: [],
+            update_at: 100,
+        };
+
+        const state = {
+            entities: {
+                posts: {
+                    posts: {
+                        post_stream: {id: 'post_stream', props: {harness_thread_id: 'th_streaming'}},
+                    },
+                },
+            },
+            views: {
+                agentHarness: {
+                    streamsByPostId: {
+                        post_stream: {
+                            postId: 'post_stream',
+                            isReasoningDone: false,
+                            isStreaming: true,
+                            cancelled: false,
+                            updatedAt: 1000,
+                        },
+                    },
+                    runDetailsByRunId: {},
+                    runtimeRequestsById: {
+                        req_approve: {
+                            id: 'req_approve',
+                            run_id: 'run_w',
+                            agent_thread_id: 'th_waiting',
+                            kind: 'approval',
+                            status: 'pending',
+                            create_at: 1,
+                            resolved_at: 0,
+                        },
+                        req_input: {
+                            id: 'req_input',
+                            run_id: 'run_i',
+                            agent_thread_id: 'th_input',
+                            kind: 'user_input',
+                            status: 'pending',
+                            create_at: 1,
+                            resolved_at: 0,
+                        },
+                    },
+                    environment: null,
+                    providers: [codexProvider],
+                    secretKeys: [],
+                    secretsSupported: true,
+                    threadsById: {},
+                    threadDetailsById: {
+                        th_error: {
+                            thread: makeThread({id: 'th_error'}),
+                            runs: [{
+                                id: 'run_err',
+                                agent_thread_id: 'th_error',
+                                driver_kind: 'codex',
+                                status: 'failed',
+                                started_at: 1,
+                                completed_at: 2,
+                                create_at: 1,
+                            }],
+                            pending_requests: [],
+                        },
+                    },
+                },
+            },
+        } as unknown as GlobalState;
+
+        expect(getAgentThreadStatus(state, 'th_streaming')).toBe('running');
+        expect(isAgentThreadRunning(state, 'th_streaming')).toBe(true);
+        expect(getAgentThreadStatus(state, 'th_waiting')).toBe('waiting_approval');
+        expect(isAgentThreadRunning(state, 'th_waiting')).toBe(true);
+        expect(getAgentThreadStatus(state, 'th_input')).toBe('waiting_input');
+        expect(getAgentThreadStatus(state, 'th_error')).toBe('error');
+        expect(isAgentThreadRunning(state, 'th_error')).toBe(false);
+        expect(getAgentThreadStatus(state, 'th_idle')).toBe('idle');
+
+        expect(getAgentProviderForThread(state, {driver_kind: 'codex'})?.id).toBe('prov_codex');
+        expect(getAgentProviderForThread(state, {driver_kind: 'claude'})).toBeUndefined();
+    });
+});

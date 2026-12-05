@@ -8,6 +8,7 @@ import type {RouteComponentProps} from 'react-router-dom';
 import {Button} from '@mattermost/compass-ui/components/button';
 
 import AdvancedCreatePost from 'components/advanced_create_post';
+import AgentThreadControls from 'components/agent_harness/thread_controls/agent_thread_controls';
 import ChannelBanner from 'components/channel_banner/channel_banner';
 import ChannelBookmarks from 'components/channel_bookmarks';
 import ChannelHeader from 'components/channel_header';
@@ -279,6 +280,10 @@ export default class ChannelView extends React.PureComponent<Props, State> {
                         channelId={this.props.channelId}
                     />
                 )}
+                <AgentThreadControls
+                    key='agentThreadControls'
+                    channelId={this.props.channelId}
+                />
                 {center}
             </div>
         );
