@@ -25,8 +25,12 @@
         }
     }
 
-    > div {
+    > div:not(.AgentThreadControls) {
         flex: 1 1 auto;
+    }
+
+    > .AgentThreadControls {
+        flex: 0 0 auto;
     }
 
     .channel-archived-warning__container {

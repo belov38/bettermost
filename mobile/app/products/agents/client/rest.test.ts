@@ -227,7 +227,7 @@ describe('ClientAgents', () => {
 
             await client.updateHarnessThread('th1', {model: 'gpt-5-codex'});
             expect(mockDoFetch).toHaveBeenCalledWith('/api/v4/harness/threads/th1', {
-                method: 'patch',
+                method: 'PATCH',
                 body: {model: 'gpt-5-codex'},
             });
 

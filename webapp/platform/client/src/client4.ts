@@ -4014,7 +4014,7 @@ export default class Client4 {
     updateHarnessThread = (threadId: string, patch: AgentThreadPatch) => {
         return this.doFetch<AgentThread>(
             `${this.getHarnessRoute()}/threads/${threadId}`,
-            {method: 'patch', body: JSON.stringify(patch)},
+            {method: 'PATCH', body: JSON.stringify(patch)},
         );
     };
 

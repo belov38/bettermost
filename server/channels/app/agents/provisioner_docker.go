@@ -38,6 +38,7 @@ const (
 	dockerMaxErrorBodyBytes     = 4096
 	dockerResourceNamePrefix    = "bettermost-agent-"
 	dockerSecretsHashLabel      = "bettermost.io/secrets-hash"
+	dockerSecretKeysLabel       = "bettermost.io/secret-keys"
 	dockerEnvironmentIDLabel    = "bettermost.io/environment-id"
 	dockerOwnerUserIDLabel      = "bettermost.io/owner-user-id"
 	dockerAppNameLabel          = "app.bettermost.io/name"
@@ -332,7 +333,7 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 		return nil, fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
 
-	runnerToken, userSecrets := parseDockerEnvVars(existing.Config.Env)
+	runnerToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 
 	// Read-only key listing when neither setting nor deleting secrets.
 	if len(set) == 0 && len(del) == 0 {
@@ -387,7 +388,7 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	if err != nil {
 		return false, fmt.Errorf("inspect docker container %s: %w", names.container, err)
 	}
-	_, userSecrets := parseDockerEnvVars(existing.Config.Env)
+	_, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
 	wasRunning := existing.State.Running
 
 	if wasRunning {
@@ -495,6 +496,28 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 	return envList, computeSecretsHash(hashInput)
 }
 
+func parseDockerEnvVarsForContainer(envList []string, labels map[string]string) (runnerToken string, userSecrets map[string]string) {
+	runnerToken, allParsed := parseDockerEnvVars(envList)
+	rawKeys, hasLabel := labels[dockerSecretKeysLabel]
+	if !hasLabel {
+		return runnerToken, allParsed
+	}
+	userSecrets = make(map[string]string)
+	if strings.TrimSpace(rawKeys) == "" {
+		return runnerToken, userSecrets
+	}
+	for _, k := range strings.Split(rawKeys, ",") {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if v, ok := allParsed[k]; ok {
+			userSecrets[k] = v
+		}
+	}
+	return runnerToken, userSecrets
+}
+
 func parseDockerEnvVars(envList []string) (runnerToken string, userSecrets map[string]string) {
 	userSecrets = make(map[string]string)
 	for _, entry := range envList {
@@ -536,6 +559,7 @@ func (p *DockerProvisioner) inspectContainer(ctx context.Context, name string) (
 func (p *DockerProvisioner) createContainer(ctx context.Context, env *model.AgentEnvironment, names dockerResourceNames, rawToken string, userSecrets map[string]string) error {
 	envVars, secretsHash := p.buildContainerEnv(env, rawToken, userSecrets)
 	labels := buildDockerLabels(env, secretsHash)
+	labels[dockerSecretKeysLabel] = strings.Join(sortedUserSecretKeys(userSecrets), ",")
 
 	pidsLimit := p.cfg.PidsLimit
 	req := dockerContainerCreateRequest{

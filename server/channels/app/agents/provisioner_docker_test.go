@@ -511,3 +511,26 @@ func TestDockerProvisionerErrorsAndValidation(t *testing.T) {
 		daemon.mu.Unlock()
 	})
 }
+
+func TestParseDockerEnvVarsForContainerFiltersBaseImageEnv(t *testing.T) {
+	envList := []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"NODE_VERSION=24.14.0",
+		"YARN_VERSION=1.22.22",
+		"BETTERMOST_RUNNER_TOKEN=bmrn_secret_token",
+		"OPENAI_API_KEY=sk-test-123",
+	}
+
+	tok, secrets := parseDockerEnvVarsForContainer(envList, map[string]string{
+		dockerSecretKeysLabel: "OPENAI_API_KEY",
+	})
+	assert.Equal(t, "bmrn_secret_token", tok)
+	assert.Equal(t, map[string]string{"OPENAI_API_KEY": "sk-test-123"}, secrets)
+
+	// Empty label must return empty map (excluding base-image YARN_VERSION / NODE_VERSION).
+	tokEmpty, secretsEmpty := parseDockerEnvVarsForContainer(envList, map[string]string{
+		dockerSecretKeysLabel: "",
+	})
+	assert.Equal(t, "bmrn_secret_token", tokEmpty)
+	assert.Empty(t, secretsEmpty)
+}
