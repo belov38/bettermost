@@ -1255,6 +1255,9 @@ func TestAgentHarnessChannelMentions(t *testing.T) {
 	assert.Len(t, detailAfterHijack.Runs, 1, "userB reply must not hijack userA's channel agent thread")
 
 	// 4. Bot-loop protection: an ordinary bot posting @bettermost-agent must NOT trigger a run.
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.ServiceSettings.EnableBotAccountCreation = true
+	})
 	otherBot := th.CreateBotWithSystemAdminClient(t)
 	otherBotUser, appErr := th.App.GetUser(th.Context, otherBot.UserId)
 	require.Nil(t, appErr)
