@@ -85,7 +85,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "Mattermost e-posta ayarları doğru görünüyor!"
+    "translation": "Bettermost e-posta ayarları doğru görünüyor!"
   },
   {
     "id": "api.admin.test_email.missing_server",
@@ -97,7 +97,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - E-posta ayarları sınanıyor"
+    "translation": "Bettermost - E-posta ayarları sınanıyor"
   },
   {
     "id": "api.admin.test_s3.missing_s3_bucket",
@@ -341,7 +341,7 @@
   },
   {
     "id": "api.command.invite_people.desc",
-    "translation": "Mattermost takımınıza bir e-posta daveti gönderir"
+    "translation": "Bettermost takımınıza bir e-posta daveti gönderir"
   },
   {
     "id": "api.command.invite_people.email_invitations_off",
@@ -616,7 +616,7 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "Mattermost yardım iletisini görüntüle"
+    "translation": "Bettermost yardım iletisini görüntüle"
   },
   {
     "id": "api.command_help.name",
@@ -723,7 +723,7 @@
   },
   {
     "id": "api.command_logout.desc",
-    "translation": "Mattermost oturumunu kapatır"
+    "translation": "Bettermost oturumunu kapatır"
   },
   {
     "id": "api.command_logout.name",
@@ -1716,7 +1716,7 @@
   },
   {
     "id": "api.templates.post_body.button",
-    "translation": "Mattermost içinde yanıtla"
+    "translation": "Bettermost içinde yanıtla"
   },
   {
     "id": "api.templates.reset_body.button",
@@ -1776,7 +1776,7 @@
   },
   {
     "id": "api.templates.verify_body.info",
-    "translation": "Bu e-posta adresi ile açılmış bir Mattermost hesabı var."
+    "translation": "Bu e-posta adresi ile açılmış bir Bettermost hesabı var."
   },
   {
     "id": "api.templates.verify_body.title",
@@ -1796,7 +1796,7 @@
   },
   {
     "id": "api.templates.welcome_body.info",
-    "translation": "Bu e-posta adresi ile açılmış bir Mattermost hesabı var."
+    "translation": "Bu e-posta adresi ile açılmış bir Bettermost hesabı var."
   },
   {
     "id": "api.templates.welcome_body.title",
@@ -2928,7 +2928,7 @@
   },
   {
     "id": "ent.elasticsearch.test_config.license.error",
-    "translation": "Mattermost lisansınızda dizin kullanan arama özelliği bulunmuyor."
+    "translation": "Bettermost lisansınızda dizin kullanan arama özelliği bulunmuyor."
   },
   {
     "id": "ent.elasticsearch.test_config.reenter_password",
@@ -2972,7 +2972,7 @@
   },
   {
     "id": "ent.ldap.do_login.user_filtered.app_error",
-    "translation": "AD/LDAP hesabınızın bu Mattermost sunucusunu kullanma izni yok. Lütfen sistem yöneticinizden AD/LDAP kullanıcı süzgecini denetlemesini isteyin."
+    "translation": "AD/LDAP hesabınızın bu Bettermost sunucusunu kullanma izni yok. Lütfen sistem yöneticinizden AD/LDAP kullanıcı süzgecini denetlemesini isteyin."
   },
   {
     "id": "ent.ldap.do_login.user_not_registered.app_error",
@@ -2992,7 +2992,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "AD/LDAP üzerinde kullanıcılar aranamadı. Mattermost sunucunuzun AD/LDAP sunucunuza bağlanabildiğinden emin olun."
+    "translation": "AD/LDAP üzerinde kullanıcılar aranamadı. Bettermost sunucunuzun AD/LDAP sunucunuza bağlanabildiğinden emin olun."
   },
   {
     "id": "ent.ldap.validate_filter.app_error",
@@ -3036,7 +3036,7 @@
   },
   {
     "id": "ent.migration.migratetosaml.username_already_used_by_other_user",
-    "translation": "Bu kullanıcı adı başka bir Mattermost kullanıcısı tarafından kullanılıyor."
+    "translation": "Bu kullanıcı adı başka bir Bettermost kullanıcısı tarafından kullanılıyor."
   },
   {
     "id": "ent.saml.attribute.app_error",
@@ -3120,7 +3120,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost güvenlik duyurusu"
+    "translation": "Bettermost güvenlik duyurusu"
   },
   {
     "id": "mfa.activate.bad_token.app_error",
@@ -4248,7 +4248,7 @@
   },
   {
     "id": "oauth.gitlab.tos.error",
-    "translation": "GitLab hizmet koşulları güncellendi. Lütfen {{.URL}} adresine giderek yeni hizmet koşullarını onayladıktan sonra Mattermost oturumunu yeniden açmayı deneyin."
+    "translation": "GitLab hizmet koşulları güncellendi. Lütfen {{.URL}} adresine giderek yeni hizmet koşullarını onayladıktan sonra Bettermost oturumunu yeniden açmayı deneyin."
   },
   {
     "id": "plugin.api.update_user_status.bad_status",
@@ -4716,7 +4716,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Lütfen beni etkileşimde bulunmamı istediğiniz takım ve kanallara ekleyin. Bu işlemi tarayıcı ya da Mattermost bilgisayar uygulaması üzerinden yapabilirsiniz."
+    "translation": "Lütfen beni etkileşimde bulunmamı istediğiniz takım ve kanallara ekleyin. Bu işlemi tarayıcı ya da Bettermost bilgisayar uygulaması üzerinden yapabilirsiniz."
   },
   {
     "id": "api.channel.channel_member_counts_by_group.license.error",
@@ -4980,11 +4980,11 @@
   },
   {
     "id": "web.error.unsupported_browser.download_app_or_upgrade_browser",
-    "translation": "Mattermost uygulamasını indirin ya da daha iyi bir deneyim elde etmek için desteklenen bir tarayıcı kullanın."
+    "translation": "Bettermost uygulamasını indirin ya da daha iyi bir deneyim elde etmek için desteklenen bir tarayıcı kullanın."
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Bu tarayıcı artık Mattermost tarafından desteklenmiyor"
+    "translation": "Bu tarayıcı artık Bettermost tarafından desteklenmiyor"
   },
   {
     "id": "api.push_notifications.session.expired",
@@ -5372,7 +5372,7 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "Kullandığınız tarayıcının bu sürümü artık Mattermost tarafından desteklenmiyor"
+    "translation": "Kullandığınız tarayıcının bu sürümü artık Bettermost tarafından desteklenmiyor"
   },
   {
     "id": "web.error.unsupported_browser.open_system_browser.edge",
@@ -5452,7 +5452,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "Lisans isteğinde bulunmak için Mattermost yazılım değerlendirme sözleşmesi ve kişisel verilerin gizliliği ilkesi içeriklerini kabul etmelisiniz."
+    "translation": "Lisans isteğinde bulunmak için Bettermost yazılım değerlendirme sözleşmesi ve kişisel verilerin gizliliği ilkesi içeriklerini kabul etmelisiniz."
   },
   {
     "id": "app.channel.create_initial_sidebar_categories.internal_error",
@@ -7088,7 +7088,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Mattermost nedir?"
+    "translation": "Bettermost nedir?"
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -7096,11 +7096,11 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost güvenli takım işbirliği sağlayan esnek ve açık kaynaklı bir iletişim platformudur."
+    "translation": "Bettermost güvenli takım işbirliği sağlayan esnek ve açık kaynaklı bir iletişim platformudur."
   },
   {
     "id": "api.templates.invite_body.subTitle",
-    "translation": "Mattermost üzerinde takımınızla iş birliği yapmaya başlayın"
+    "translation": "Bettermost üzerinde takımınızla iş birliği yapmaya başlayın"
   },
   {
     "id": "api.templates.cloud_welcome_email.title",
@@ -7144,11 +7144,11 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
-    "translation": "Mattermost uygulamasını indir"
+    "translation": "Bettermost uygulamasını indir"
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Mattermost uygulamasını aç"
+    "translation": "Bettermost uygulamasını aç"
   },
   {
     "id": "api.templates.cloud_welcome_email.app_market_place",
@@ -7204,7 +7204,7 @@
   },
   {
     "id": "api.command_remote.desc",
-    "translation": "Mattermost kopyaları arasında iletişim kurmak için uzak güvenli bağlantıları davet edin."
+    "translation": "Bettermost kopyaları arasında iletişim kurmak için uzak güvenli bağlantıları davet edin."
   },
   {
     "id": "api.command_remote.decode_invitation.error",
@@ -7224,7 +7224,7 @@
   },
   {
     "id": "api.command_remote.accept.help",
-    "translation": "Bir dış Mattermost kopyasından gelen bir daveti kabul et"
+    "translation": "Bir dış Bettermost kopyasından gelen bir daveti kabul et"
   },
   {
     "id": "api.command_remote.accept_invitation",
@@ -7236,7 +7236,7 @@
   },
   {
     "id": "api.command_share.invite_remote.help",
-    "translation": "Bir dış Mattermost kopyasını geçerli paylaşılmış kanala davet eder"
+    "translation": "Bir dış Bettermost kopyasını geçerli paylaşılmış kanala davet eder"
   },
   {
     "id": "api.command_share.invitation_sent",
@@ -7260,7 +7260,7 @@
   },
   {
     "id": "api.command_share.desc",
-    "translation": "Geçerli kanalı bir dış Mattermost kopyası ile paylaşır."
+    "translation": "Geçerli kanalı bir dış Bettermost kopyası ile paylaşır."
   },
   {
     "id": "api.command_share.could_not_uninvite.error",
@@ -7328,7 +7328,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "Aşağıdaki şifreli (AES256 + Base64) veri yığınını parola ile dış Mattermost yöneticisine gönderin. `{{.Command}}` bölü komutunu kullanarak daveti kabul edebilir.\n\n```\n{{.Invitation}}\n```\n\n**Güvenli bağlantının sizin Mattermost kopyanıza ** {{.SiteURL}} adresi ile erişilebildiğinden emin olun"
+    "translation": "Aşağıdaki şifreli (AES256 + Base64) veri yığınını parola ile dış Bettermost yöneticisine gönderin. `{{.Command}}` bölü komutunu kullanarak daveti kabul edebilir.\n\n```\n{{.Invitation}}\n```\n\n**Güvenli bağlantının sizin Bettermost kopyanıza ** {{.SiteURL}} adresi ile erişilebildiğinden emin olun"
   },
   {
     "id": "api.command_remote.remote_add_remove.help",
@@ -7596,7 +7596,7 @@
   },
   {
     "id": "app.notification.footer.infoLogin",
-    "translation": "Mattermost oturumu aç"
+    "translation": "Bettermost oturumu aç"
   },
   {
     "id": "app.notification.footer.info",
@@ -7651,7 +7651,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Mattermost uygulamasını aç"
+    "translation": "Bettermost uygulamasını aç"
   },
   {
     "id": "api.oauth.click_redirect",
@@ -7719,11 +7719,11 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_title",
-    "translation": "Mattermost lisansınızın yenilenme zamanı geldi"
+    "translation": "Bettermost lisansınızın yenilenme zamanı geldi"
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "<a href=\"{{.SiteURL}}\">{{.SiteName}}</a> için {{.SkuName}} lisansınızın süresi {{.Days}} sonra dolacak. Mattermost tarafından sunulan güvenli, görev kritik iş birliğinin tadını çıkardığınızı umarız."
+    "translation": "<a href=\"{{.SiteURL}}\">{{.SiteName}}</a> için {{.SkuName}} lisansınızın süresi {{.Days}} sonra dolacak. Bettermost tarafından sunulan güvenli, görev kritik iş birliğinin tadını çıkardığınızı umarız."
   },
   {
     "id": "api.templates.license_up_for_renewal_subject",
@@ -8059,7 +8059,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost, sağladığı araçlar ile takımların güvenli iletişim, işbirliği ve birlikte çalışmasını sağlayan açık kaynaklı bir platformdur.\nMattermost üç temel araç sunar:\n\n**Kanallar** - Takımınızla toplu olarak ve üyeleriyle birebir iletişim kurabilirsiniz.\n**[Senaryolar](/playbooks)** - Yinelenen işlemlere özel yapılandırmalar oluşturarak öngörülebilir sonuçlar alabilirsiniz.\n\n[İlgili belgeler ve rehberler]({{.HelpLink}})"
+    "translation": "Bettermost, sağladığı araçlar ile takımların güvenli iletişim, işbirliği ve birlikte çalışmasını sağlayan açık kaynaklı bir platformdur.\nBettermost üç temel araç sunar:\n\n**Kanallar** - Takımınızla toplu olarak ve üyeleriyle birebir iletişim kurabilirsiniz.\n**[Senaryolar](/playbooks)** - Yinelenen işlemlere özel yapılandırmalar oluşturarak öngörülebilir sonuçlar alabilirsiniz.\n\n[İlgili belgeler ve rehberler]({{.HelpLink}})"
   },
   {
     "id": "api.command_marketplace.unsupported.app_error",
@@ -8279,7 +8279,7 @@
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Bu hizmet yalnızca Mattermost Enterprise sürümüyle kullanılabilir"
+    "translation": "Bu hizmet yalnızca Bettermost Enterprise sürümüyle kullanılabilir"
   },
   {
     "id": "app.oauth.remove_auth_data_by_client_id.app_error",
@@ -8691,7 +8691,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "Kanal dizini şeması güncel olmadığı için kanal otomatik tamamlama özelliği açılamadı. Kanal dizininizi yeniden oluşturmanız önerilir. Ayrıntılı bilgi almak için Mattermost değişiklik günlüğüne bakın"
+    "translation": "Kanal dizini şeması güncel olmadığı için kanal otomatik tamamlama özelliği açılamadı. Kanal dizininizi yeniden oluşturmanız önerilir. Ayrıntılı bilgi almak için Bettermost değişiklik günlüğüne bakın"
   },
   {
     "id": "api.context.outgoing_oauth_connection.create_connection.input_error",
@@ -9123,7 +9123,7 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "Mattermost müşteri portalı ile etkileşim kurma özelliği sistem yöneticisi tarafından kapatılmış."
+    "translation": "Bettermost müşteri portalı ile etkileşim kurma özelliği sistem yöneticisi tarafından kapatılmış."
   },
   {
     "id": "api.templates.ip_filters_changed.title",
@@ -11137,7 +11137,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.info",
-    "translation": "Bu e-posta size, birisi Mattermost için bir oturum açma bağlantısı istediğinden gönderildi. Bu isteği siz yapmadıysanız bu e-postayı güvenle yok sayabilirsiniz."
+    "translation": "Bu e-posta size, birisi Bettermost için bir oturum açma bağlantısı istediğinden gönderildi. Bu isteği siz yapmadıysanız bu e-postayı güvenle yok sayabilirsiniz."
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.title",
@@ -11149,7 +11149,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.title",
-    "translation": "Mattermost üzerinde oturum açın"
+    "translation": "Bettermost üzerinde oturum açın"
   },
   {
     "id": "api.templates.guest_magic_link_subject",
@@ -11157,7 +11157,7 @@
   },
   {
     "id": "api.templates.license_need_help.info",
-    "translation": "Tarifeler ve yenileme seçenekleriyle ilgili yardım almak için <a href=\"https://mattermost.com/contact-sales/\">bir Mattermost uzmanıyla görüşün</a>."
+    "translation": "Tarifeler ve yenileme seçenekleriyle ilgili yardım almak için <a href=\"https://mattermost.com/contact-sales/\">bir Bettermost uzmanıyla görüşün</a>."
   },
   {
     "id": "api.templates.license_need_help.title",
@@ -11169,7 +11169,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.heading",
-    "translation": "Mattermost lisansınızın süresi doldu"
+    "translation": "Bettermost lisansınızın süresi doldu"
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle",
@@ -11177,7 +11177,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle_two",
-    "translation": "Mattermost olanaklarının tümünü kullanmaya devam edebilmek için lütfen lisansınızı şimdi yenileyin."
+    "translation": "Bettermost olanaklarının tümünü kullanmaya devam edebilmek için lütfen lisansınızı şimdi yenileyin."
   },
   {
     "id": "api.templates.user_access_token_rotated_body.info",
@@ -12027,7 +12027,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Dışa aktarmaların doğrudan indirilmesi yalnızca Mattermost Cloud üzerinde kullanılabilir."
+    "translation": "Dışa aktarmaların doğrudan indirilmesi yalnızca Bettermost Cloud üzerinde kullanılabilir."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -13095,7 +13095,7 @@
   },
   {
     "id": "ent.intune.login.account_not_found.app_error",
-    "translation": "Hesabınız henüz tam olarak kurulmamış. Lütfen önce web ya da masaüstü uygulaması üzerinden Mattermost oturumu açın."
+    "translation": "Hesabınız henüz tam olarak kurulmamış. Lütfen önce web ya da masaüstü uygulaması üzerinden Bettermost oturumu açın."
   },
   {
     "id": "ent.intune.login.extract_auth_data.app_error",
@@ -13423,7 +13423,7 @@
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
-    "translation": "'atmos/camo' görsel vekil sunucu türü Mattermost v12.0 sürümünde kaldırıldı. ImageProxySettings.ImageProxyType ayarını 'local' olarak ayarlayın ya da görsel vekil sunucuyu kapatmak için ImageProxySettings.Enable ayarını false yapın."
+    "translation": "'atmos/camo' görsel vekil sunucu türü Bettermost v12.0 sürümünde kaldırıldı. ImageProxySettings.ImageProxyType ayarını 'local' olarak ayarlayın ya da görsel vekil sunucuyu kapatmak için ImageProxySettings.Enable ayarını false yapın."
   },
   {
     "id": "model.config.is_valid.autotranslation.agents.llm_service_id.app_error",
@@ -14555,11 +14555,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message",
-    "translation": "push-test.mattermost.com, Mattermost test anında bildirim vekil sunucusudur. Hizmet düzeyi anlaşması (SLA) yoktur, aktarım kapasitesi sınırlıdır ve üretim ortamında kullanılmak üzere tasarlanmamıştır. Küçük ölçekli testlerin ötesinde mobil anında bildirim teslimi güvenilir olmayacaktır."
+    "translation": "push-test.mattermost.com, Bettermost test anında bildirim vekil sunucusudur. Hizmet düzeyi anlaşması (SLA) yoktur, aktarım kapasitesi sınırlıdır ve üretim ortamında kullanılmak üzere tasarlanmamıştır. Küçük ölçekli testlerin ötesinde mobil anında bildirim teslimi güvenilir olmayacaktır."
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "PushNotificationServer ayarını üretim ortamına yönelik bir anında bildirim vekil sunucusuna yönlendirin: Mobil uygulamaların kendi derlemelerinize hizmet veren, kendi barındırdığınız bir Mattermost Push Proxy."
+    "translation": "PushNotificationServer ayarını üretim ortamına yönelik bir anında bildirim vekil sunucusuna yönlendirin: Mobil uygulamaların kendi derlemelerinize hizmet veren, kendi barındırdığınız bir Bettermost Push Proxy."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14583,7 +14583,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "Mattermost'u HTTPS üzerinden sunun ve Site adresi ayarını https:// adresiyle güncelleyin."
+    "translation": "Bettermost'u HTTPS üzerinden sunun ve Site adresi ayarını https:// adresiyle güncelleyin."
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -14798,7 +14798,7 @@
   },
   {
     "id": "app.admin.get_latest_version.disabled.app_error",
-    "translation": "En son Mattermost sürümünün denetlenmesi kapatılmış. Buna izin vermek için \"Güvenlik ve sürüm güncellemeleri denetlensin\" ayarını açın."
+    "translation": "En son Bettermost sürümünün denetlenmesi kapatılmış. Buna izin vermek için \"Güvenlik ve sürüm güncellemeleri denetlensin\" ayarını açın."
   },
   {
     "id": "app.channel.get_channel_admins.app_error",
@@ -15297,11 +15297,11 @@
   },
   {
     "id": "health.rule.bind_privileged_port.message",
-    "translation": "ServiceSettings.ListenAddress, 1024 altındaki {{.port}} bağlantı noktasını kullanıyor. Linux üzerinde root olarak çalışmayan bir Mattermost sunucusu bu bağlantı noktasını yalnızca çalıştırılabilir dosyasına verilmiş CAP_NET_BIND_SERVICE dosya yeteneği ile kullanabilir. Bir paket yükseltmesi çalıştırılabilir dosyayı değiştirip bu yeteneği temizler. Bu nedenle sunucu sonraki yükseltmeden sonra \"bind: permission denied\" hatasıyla başlatılamayabilir. Yapılandırma, yeteneğin nasıl verildiğini gösteremediğinden yeteneği systemd birimi üzerinden verdikten sonra da bu uyarı görüntülenmeyi sürdürür."
+    "translation": "ServiceSettings.ListenAddress, 1024 altındaki {{.port}} bağlantı noktasını kullanıyor. Linux üzerinde root olarak çalışmayan bir Bettermost sunucusu bu bağlantı noktasını yalnızca çalıştırılabilir dosyasına verilmiş CAP_NET_BIND_SERVICE dosya yeteneği ile kullanabilir. Bir paket yükseltmesi çalıştırılabilir dosyayı değiştirip bu yeteneği temizler. Bu nedenle sunucu sonraki yükseltmeden sonra \"bind: permission denied\" hatasıyla başlatılamayabilir. Yapılandırma, yeteneğin nasıl verildiğini gösteremediğinden yeteneği systemd birimi üzerinden verdikten sonra da bu uyarı görüntülenmeyi sürdürür."
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "Yeteneğin yükseltmelerden sonra korunması için Mattermost systemd birimine AmbientCapabilities=CAP_NET_BIND_SERVICE ekleyin ya da her yükseltmeden sonra setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost komutunu yeniden yürütün. Bunun yerine Mattermost önüne bir ters vekil sunucu koyup Mattermost uygulamasını 8065 gibi yüksek bir bağlantı noktasına bağlayabilirsiniz."
+    "translation": "Yeteneğin yükseltmelerden sonra korunması için Bettermost systemd birimine AmbientCapabilities=CAP_NET_BIND_SERVICE ekleyin ya da her yükseltmeden sonra setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost komutunu yeniden yürütün. Bunun yerine Bettermost önüne bir ters vekil sunucu koyup Bettermost uygulamasını 8065 gibi yüksek bir bağlantı noktasına bağlayabilirsiniz."
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15345,7 +15345,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "Yüksek erişilebilirlik kipinde {{.users}} kayıtlı kullanıcı varken varsayılan bellek içi LRU ön belleği, her düğümün kendi kopyasını tutması ve geçersiz kılma için Gossip kullanması anlamına gelir. Mattermost, bu ölçekte ön bellek geçersiz kılma trafiğini azaltmak için 100.000 ve üzeri kullanıcıda Redis kullanılmasını önerir."
+    "translation": "Yüksek erişilebilirlik kipinde {{.users}} kayıtlı kullanıcı varken varsayılan bellek içi LRU ön belleği, her düğümün kendi kopyasını tutması ve geçersiz kılma için Gossip kullanması anlamına gelir. Bettermost, bu ölçekte ön bellek geçersiz kılma trafiğini azaltmak için 100.000 ve üzeri kullanıcıda Redis kullanılmasını önerir."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15357,7 +15357,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled.message",
-    "translation": "Kayıtlı kullanıcı sayısı {{.users}} olan bu sunucu, yüksek erişilebilirlik olmadan tek bir düğüm üzerinde çalışıyor. Mattermost başvuru mimarileri 200 kullanıcının üzerinde yüksek erişilebilirlik önerir. Bu nedenle bir düğüm arızası ya da yükseltme çalışma alanını çevrim dışı bırakmadan önce yüksek erişilebilirliği planlayın."
+    "translation": "Kayıtlı kullanıcı sayısı {{.users}} olan bu sunucu, yüksek erişilebilirlik olmadan tek bir düğüm üzerinde çalışıyor. Bettermost başvuru mimarileri 200 kullanıcının üzerinde yüksek erişilebilirlik önerir. Bu nedenle bir düğüm arızası ya da yükseltme çalışma alanını çevrim dışı bırakmadan önce yüksek erişilebilirliği planlayın."
   },
   {
     "id": "health.rule.cluster_not_enabled.remediation",
@@ -15369,7 +15369,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.message",
-    "translation": "Kayıtlı kullanıcı sayısı {{.users}} olan bu sunucu, yüksek erişilebilirlik olmadan tek bir düğüm üzerinde çalışıyor. Herhangi bir düğüm arızası, yeniden başlatma ya da yükseltme tüm çalışma alanını çevrim dışı bırakır. Mattermost başvuru mimarileri bu ölçekte yüksek erişilebilirliği zorunlu tutar."
+    "translation": "Kayıtlı kullanıcı sayısı {{.users}} olan bu sunucu, yüksek erişilebilirlik olmadan tek bir düğüm üzerinde çalışıyor. Herhangi bir düğüm arızası, yeniden başlatma ya da yükseltme tüm çalışma alanını çevrim dışı bırakır. Bettermost başvuru mimarileri bu ölçekte yüksek erişilebilirliği zorunlu tutar."
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.remediation",
@@ -15409,7 +15409,7 @@
   },
   {
     "id": "health.rule.cluster_version_skew.title",
-    "translation": "Kümede birden çok Mattermost sürümü algılandı"
+    "translation": "Kümede birden çok Bettermost sürümü algılandı"
   },
   {
     "id": "health.rule.compliance_no_dir.message",
@@ -15501,7 +15501,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}}, desteklenen en düşük sürüm olan {{.minimum}} sürümünün altında. Mattermost bu sürümde yine de başlar ancak desteklenmeyen sürümler beklenmedik davranışlara yol açabilir. PostgreSQL {{.minimum}} ya da üzeri bir sürüme yükseltin."
+    "translation": "PostgreSQL {{.version}}, desteklenen en düşük sürüm olan {{.minimum}} sürümünün altında. Bettermost bu sürümde yine de başlar ancak desteklenmeyen sürümler beklenmedik davranışlara yol açabilir. PostgreSQL {{.minimum}} ya da üzeri bir sürüme yükseltin."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15585,7 +15585,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "Sunucu {{.os}} üzerinde çalışıyor. Mattermost üretim ortamı için Linux destekler. Diğer işletim sistemleri yalnızca geliştirme için uygundur."
+    "translation": "Sunucu {{.os}} üzerinde çalışıyor. Bettermost üretim ortamı için Linux destekler. Diğer işletim sistemleri yalnızca geliştirme için uygundur."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15681,7 +15681,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}}, desteklenen ana sürümlerden ({{.min}} - {{.max}}) daha yeni. Mattermost uygulamasını bu sürümü destekleyen bir sürüme yükseltin ya da arama kümesini desteklenen bir sürüme geri döndürün."
+    "translation": "{{.backend}} {{.version}}, desteklenen ana sürümlerden ({{.min}} - {{.max}}) daha yeni. Bettermost uygulamasını bu sürümü destekleyen bir sürüme yükseltin ya da arama kümesini desteklenen bir sürüme geri döndürün."
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15697,7 +15697,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.remediation",
-    "translation": "Arama kümesinde bu Mattermost sürümünün desteklediği bir ana sürüm kullanın."
+    "translation": "Arama kümesinde bu Bettermost sürümünün desteklediği bir ana sürüm kullanın."
   },
   {
     "id": "health.rule.es_version_unsupported.title",
@@ -15721,7 +15721,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "Birimi hemen genişletin ya da birimin dosya sisteminden ilgisiz verileri kaldırın. FileSettings.Directory içinde Mattermost tarafından yönetilen dosyaları el ile silmeyin. En az %10 ya da 10 GiB alanı kullanılabilir durumda tutun ve kullanılabilir alanın hiçbir zaman 1 GiB altına düşmesine izin vermeyin."
+    "translation": "Birimi hemen genişletin ya da birimin dosya sisteminden ilgisiz verileri kaldırın. FileSettings.Directory içinde Bettermost tarafından yönetilen dosyaları el ile silmeyin. En az %10 ya da 10 GiB alanı kullanılabilir durumda tutun ve kullanılabilir alanın hiçbir zaman 1 GiB altına düşmesine izin vermeyin."
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15733,7 +15733,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "Birimi genişletin ya da birimin dosya sisteminden ilgisiz verileri kaldırın. FileSettings.Directory içinde Mattermost tarafından yönetilen dosyaları el ile silmeyin. En az %10 ya da 10 GiB alanı kullanılabilir durumda tutun ve kullanılabilir alanın hiçbir zaman 1 GiB altına düşmesine izin vermeyin."
+    "translation": "Birimi genişletin ya da birimin dosya sisteminden ilgisiz verileri kaldırın. FileSettings.Directory içinde Bettermost tarafından yönetilen dosyaları el ile silmeyin. En az %10 ya da 10 GiB alanı kullanılabilir durumda tutun ve kullanılabilir alanın hiçbir zaman 1 GiB altına düşmesine izin vermeyin."
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15745,7 +15745,7 @@
   },
   {
     "id": "health.rule.filestore_local_in_cluster.remediation",
-    "translation": "Her uygulama düğümünde FileSettings.Directory yolu ile findmnt komutunu yürütün. Göreli bir yol, genellikle /opt/mattermost olan Mattermost çalışma klasörüne göre çözümlenir. Her düğüm aynı uzak kaynağı göstermeli ve Mattermost kullanıcısı bu konumda okuma ve yazma yapabilmelidir. Klasör paylaşılan bir bağlama noktası değilse paylaşılan bir bağlama noktasına taşıyın ya da FileSettings.DriverName değerini amazons3 olarak değiştirin."
+    "translation": "Her uygulama düğümünde FileSettings.Directory yolu ile findmnt komutunu yürütün. Göreli bir yol, genellikle /opt/mattermost olan Bettermost çalışma klasörüne göre çözümlenir. Her düğüm aynı uzak kaynağı göstermeli ve Bettermost kullanıcısı bu konumda okuma ve yazma yapabilmelidir. Klasör paylaşılan bir bağlama noktası değilse paylaşılan bir bağlama noktasına taşıyın ya da FileSettings.DriverName değerini amazons3 olarak değiştirin."
   },
   {
     "id": "health.rule.filestore_local_in_cluster.title",
@@ -15785,7 +15785,7 @@
   },
   {
     "id": "health.rule.filestore_unreachable.remediation",
-    "translation": "Dosya depolama ayarlarını denetleyin, ardından Sistem panosu > Ortam > Dosya depolama alanı bölümündeki Bağlantıyı sına seçeneğini kullanın. Yerel depolama için FileSettings.Directory klasörünün var olduğunu ve Mattermost kullanıcısının bu klasöre yazabildiğini denetleyin. Amazon S3 için depolama klasörünü (bucket), uç noktayı ve kimlik bilgilerini denetleyin."
+    "translation": "Dosya depolama ayarlarını denetleyin, ardından Sistem panosu > Ortam > Dosya depolama alanı bölümündeki Bağlantıyı sına seçeneğini kullanın. Yerel depolama için FileSettings.Directory klasörünün var olduğunu ve Bettermost kullanıcısının bu klasöre yazabildiğini denetleyin. Amazon S3 için depolama klasörünü (bucket), uç noktayı ve kimlik bilgilerini denetleyin."
   },
   {
     "id": "health.rule.filestore_unreachable.title",
@@ -15837,7 +15837,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute değeri {{.attribute}}. Mattermost her hesabı dizindeki kaydına bu öznitelik ile bağlar. Bu nedenle bir kullanıcının e-posta adresi değiştiğinde (evlilik, marka değişikliği, bölüm değişikliği) bağlantı kopar ve kullanıcı var olan hesabına erişemez."
+    "translation": "IdAttribute değeri {{.attribute}}. Bettermost her hesabı dizindeki kaydına bu öznitelik ile bağlar. Bu nedenle bir kullanıcının e-posta adresi değiştiğinde (evlilik, marka değişikliği, bölüm değişikliği) bağlantı kopar ve kullanıcı var olan hesabına erişemez."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15881,7 +15881,7 @@
   },
   {
     "id": "health.rule.ldap_probe_failed.remediation",
-    "translation": "Hata ayrıntılarını inceleyin, ardından LdapServer, LdapPort, ConnectionSecurity ayarlarını ve bağlama kimlik bilgilerini doğrulayın ve Mattermost sunucularının LDAP sunucusuna erişebildiğinden emin olun. Yeniden denetlemek için AD/LDAP sayfasındaki Bağlantıyı sına seçeneğini kullanın."
+    "translation": "Hata ayrıntılarını inceleyin, ardından LdapServer, LdapPort, ConnectionSecurity ayarlarını ve bağlama kimlik bilgilerini doğrulayın ve Bettermost sunucularının LDAP sunucusuna erişebildiğinden emin olun. Yeniden denetlemek için AD/LDAP sayfasındaki Bağlantıyı sına seçeneğini kullanın."
   },
   {
     "id": "health.rule.ldap_probe_failed.title",
@@ -15901,11 +15901,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "Etkin kullanıcı hesabı sayısı: {{.users}}. Bu hesaplar el ile yönetiliyor. Mattermost, bir çalışma alanında 100'den fazla kullanıcı olduğunda tek oturum açma kullanılmasını önerir: Bu ölçekte el ile hesap yönetimi eskimiş hesaplara, başlamaya hazırlanma gecikmelerine ve işten ayrılanların hesaplarının unutulmasına yol açar. Bunların her biri bir güvenlik ve lisanslama riskidir."
+    "translation": "Etkin kullanıcı hesabı sayısı: {{.users}}. Bu hesaplar el ile yönetiliyor. Bettermost, bir çalışma alanında 100'den fazla kullanıcı olduğunda tek oturum açma kullanılmasını önerir: Bu ölçekte el ile hesap yönetimi eskimiş hesaplara, başlamaya hazırlanma gecikmelerine ve işten ayrılanların hesaplarının unutulmasına yol açar. Bunların her biri bir güvenlik ve lisanslama riskidir."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "Mattermost uygulamasını kimlik hizmeti sağlayıcınıza bağlayın: Bir dizin kullanıyorsanız AD/LDAP, kullanmıyorsanız SAML ya da OpenID Connect."
+    "translation": "Bettermost uygulamasını kimlik hizmeti sağlayıcınıza bağlayın: Bir dizin kullanıyorsanız AD/LDAP, kullanmıyorsanız SAML ya da OpenID Connect."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15913,11 +15913,11 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost, LDAP sunucusunun TLS sertifikasını doğrulamıyor. Bu nedenle dizine yapılan bağlantılar ortadaki adam saldırılarına açık. Bu durum yalnızca geliştirme ve sınama için kabul edilebilir."
+    "translation": "Bettermost, LDAP sunucusunun TLS sertifikasını doğrulamıyor. Bu nedenle dizine yapılan bağlantılar ortadaki adam saldırılarına açık. Bu durum yalnızca geliştirme ve sınama için kabul edilebilir."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
-    "translation": "LDAP sunucusunun sertifika yetkilisi (CA) zincirini Mattermost sunucularına kurun ve SkipCertificateVerification değerini false olarak ayarlayın."
+    "translation": "LDAP sunucusunun sertifika yetkilisi (CA) zincirini Bettermost sunucularına kurun ve SkipCertificateVerification değerini false olarak ayarlayın."
   },
   {
     "id": "health.rule.ldap_skip_cert.title",
@@ -15997,7 +15997,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile değeri false olduğundan sunucu bir günlük dosyası yazmıyor. Bu durumda dış bir toplayıcı stdout ya da journald çıktısını yakalasa bile Destek Paketleri sunucu günlüklerini içermez ve Mattermost Destek ekibi ile sorun gidermek daha uzun sürer."
+    "translation": "LogSettings.EnableFile değeri false olduğundan sunucu bir günlük dosyası yazmıyor. Bu durumda dış bir toplayıcı stdout ya da journald çıktısını yakalasa bile Destek Paketleri sunucu günlüklerini içermez ve Bettermost Destek ekibi ile sorun gidermek daha uzun sürer."
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16033,7 +16033,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost veri tabanı bağlantıları, istek gecikmesi ve sunucu yükü gibi başarım ölçümlerini kaydetmiyor. Bu ölçümler olmadan kullanıcılar yavaşlık bildirdiğinde geriye dönük incelenecek bir geçmiş ve Mattermost Destek ekibi ile paylaşılacak bir veri olmaz."
+    "translation": "Bettermost veri tabanı bağlantıları, istek gecikmesi ve sunucu yükü gibi başarım ölçümlerini kaydetmiyor. Bu ölçümler olmadan kullanıcılar yavaşlık bildirdiğinde geriye dönük incelenecek bir geçmiş ve Bettermost Destek ekibi ile paylaşılacak bir veri olmaz."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16049,7 +16049,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "Mattermost ve uygulama eklerinin bellek kullanımını azaltın ya da kapsayıcı bellek sınırını yükseltin. Uygulama eki işlemleri, Go çalışma zamanı ve trafik sıçramaları için yeterli pay bırakın."
+    "translation": "Bettermost ve uygulama eklerinin bellek kullanımını azaltın ya da kapsayıcı bellek sınırını yükseltin. Uygulama eki işlemleri, Go çalışma zamanı ve trafik sıçramaları için yeterli pay bırakın."
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16069,7 +16069,7 @@
   },
   {
     "id": "health.rule.node_cpu_throttled.message",
-    "translation": "Kapsayıcı, {{.periods}} işlemci zamanlama döneminin {{.throttled}} tanesinde kısıtlandı. Sürekli işlemci kısıtlaması, ana makinenin işlemci kullanımı düşük görünse bile Mattermost uygulamasını yavaşlatabilir."
+    "translation": "Kapsayıcı, {{.periods}} işlemci zamanlama döneminin {{.throttled}} tanesinde kısıtlandı. Sürekli işlemci kısıtlaması, ana makinenin işlemci kullanımı düşük görünse bile Bettermost uygulamasını yavaşlatabilir."
   },
   {
     "id": "health.rule.node_cpu_throttled.remediation",
@@ -16085,7 +16085,7 @@
   },
   {
     "id": "health.rule.node_fd_exhaustion.remediation",
-    "translation": "Açık dosya sınırını yükseltin: Mattermost systemd biriminde LimitNOFILE değerini ayarlayın ya da kapsayıcının nofile ulimit değerini yükseltin, ardından sunucuyu yeniden başlatın."
+    "translation": "Açık dosya sınırını yükseltin: Bettermost systemd biriminde LimitNOFILE değerini ayarlayın ya da kapsayıcının nofile ulimit değerini yükseltin, ardından sunucuyu yeniden başlatın."
   },
   {
     "id": "health.rule.node_fd_exhaustion.title",
@@ -16129,11 +16129,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "Ana makinede toplam {{.total}} MB belleğin {{.available}} MB kadarı kullanılabilir durumda. Bellek azalmayı sürdürürse Mattermost ve diğer işlemler sonlandırılabilir ya da yavaşlayabilir."
+    "translation": "Ana makinede toplam {{.total}} MB belleğin {{.available}} MB kadarı kullanılabilir durumda. Bellek azalmayı sürdürürse Bettermost ve diğer işlemler sonlandırılabilir ya da yavaşlayabilir."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "En çok bellek kullanan işlemleri bulup bellek kullanımlarını azaltın ya da ana makineye bellek ekleyin. Hizmetleri yeniden başlatmadan önce Mattermost ve uygulama eklerinin bellek kullanımını gözden geçirin."
+    "translation": "En çok bellek kullanan işlemleri bulup bellek kullanımlarını azaltın ya da ana makineye bellek ekleyin. Hizmetleri yeniden başlatmadan önce Bettermost ve uygulama eklerinin bellek kullanımını gözden geçirin."
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16145,7 +16145,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Bu düğümde Mattermost uygulamasının çalıştığını denetleyin, günlüklerini ve işlemci ile bellek kullanımını gözden geçirin ve düğümün diğer düğümlere gossip bağlantı noktası (ClusterSettings.GossipPort) üzerinden erişebildiğini doğrulayın."
+    "translation": "Bu düğümde Bettermost uygulamasının çalıştığını denetleyin, günlüklerini ve işlemci ile bellek kullanımını gözden geçirin ve düğümün diğer düğümlere gossip bağlantı noktası (ClusterSettings.GossipPort) üzerinden erişebildiğini doğrulayın."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16153,7 +16153,7 @@
   },
   {
     "id": "health.rule.oauth_probe_failed.message",
-    "translation": "OAuth/OIDC hizmet sağlayıcı bağlantı sınaması, bildirim yapan tüm Mattermost düğümlerinde başarısız oldu. Bu nedenle bu hizmet sağlayıcı üzerinden oturum açılamıyor olabilir."
+    "translation": "OAuth/OIDC hizmet sağlayıcı bağlantı sınaması, bildirim yapan tüm Bettermost düğümlerinde başarısız oldu. Bu nedenle bu hizmet sağlayıcı üzerinden oturum açılamıyor olabilir."
   },
   {
     "id": "health.rule.oauth_probe_failed.message.partial",
@@ -16173,7 +16173,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "E-posta doğrulaması kapalıyken herkese açık sunucu ve e-posta ile hesap açma açık. TeamSettings.RestrictCreationToDomains hesap açmayı belirli etki alanları ile sınırlıyor ancak Mattermost yalnızca adresin izin verilen bir etki alanı ile bittiğini denetler, kişinin bu adresin sahibi olduğunu denetlemez. Bu sunucuya erişebilen herkes izin verilen bir etki alanı ile hesap açabilir ve bir iş arkadaşı gibi görünebilir. Herkese açık hesap açma isteniyorsa bu bulguyu sessize alın."
+    "translation": "E-posta doğrulaması kapalıyken herkese açık sunucu ve e-posta ile hesap açma açık. TeamSettings.RestrictCreationToDomains hesap açmayı belirli etki alanları ile sınırlıyor ancak Bettermost yalnızca adresin izin verilen bir etki alanı ile bittiğini denetler, kişinin bu adresin sahibi olduğunu denetlemez. Bu sunucuya erişebilen herkes izin verilen bir etki alanı ile hesap açabilir ve bir iş arkadaşı gibi görünebilir. Herkese açık hesap açma isteniyorsa bu bulguyu sessize alın."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16241,7 +16241,7 @@
   },
   {
     "id": "health.rule.push_proxy_unreachable.remediation",
-    "translation": "PushNotificationServer ayarını, TLS sertifikalarını ve anında bildirim vekil sunucusunun sağlığını denetleyin. Tüm Mattermost uygulama düğümlerinin yapılandırılmış sunucuya HTTPS üzerinden erişebildiğini doğrulayın, ardından sunucunun /version uç noktasını denetleyin."
+    "translation": "PushNotificationServer ayarını, TLS sertifikalarını ve anında bildirim vekil sunucusunun sağlığını denetleyin. Tüm Bettermost uygulama düğümlerinin yapılandırılmış sunucuya HTTPS üzerinden erişebildiğini doğrulayın, ardından sunucunun /version uç noktasını denetleyin."
   },
   {
     "id": "health.rule.push_proxy_unreachable.title",
@@ -16249,15 +16249,15 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com, Mattermost sınama amaçlı anında bildirim vekil sunucusudur. Hizmet düzeyi sözleşmesi (SLA) yoktur, kapasitesi sınırlıdır ve üretim ortamında kullanılmak üzere tasarlanmamıştır. Lisansınız Mattermost Hosted Push Notification Service hizmetini içeriyor: PushNotificationServer değerini https://global.push.mattermost.com olarak ayarlayın."
+    "translation": "push-test.mattermost.com, Bettermost sınama amaçlı anında bildirim vekil sunucusudur. Hizmet düzeyi sözleşmesi (SLA) yoktur, kapasitesi sınırlıdır ve üretim ortamında kullanılmak üzere tasarlanmamıştır. Lisansınız Bettermost Hosted Push Notification Service hizmetini içeriyor: PushNotificationServer değerini https://global.push.mattermost.com olarak ayarlayın."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "Kayıtlı kullanıcı sayısı {{.users}} iken RateLimitSettings.Enable değeri false. Hız sınırlaması sunucuyu istek yağmurlarına ve kötü niyetli ya da hatalı çalışan istemcilere karşı korur. Bu kadar kullanıcı ile birlikte internet kancaları ve bot bütünleştirmeleri varken hatalı yapılandırılmış tek bir istemci API kapasitesini doldurabilir. Mattermost belgelerine göre yerleşik hız sınırlayıcı daha küçük kurulumlar (birkaç yüz kullanıcıya kadar) için tasarlanmıştır. Bu nedenle daha büyük ölçekte istek kısıtlaması çoğu zaman bir yük dengeleyici ya da API ağ geçidi üzerinde daha iyi yapılır."
+    "translation": "Kayıtlı kullanıcı sayısı {{.users}} iken RateLimitSettings.Enable değeri false. Hız sınırlaması sunucuyu istek yağmurlarına ve kötü niyetli ya da hatalı çalışan istemcilere karşı korur. Bu kadar kullanıcı ile birlikte internet kancaları ve bot bütünleştirmeleri varken hatalı yapılandırılmış tek bir istemci API kapasitesini doldurabilir. Bettermost belgelerine göre yerleşik hız sınırlayıcı daha küçük kurulumlar (birkaç yüz kullanıcıya kadar) için tasarlanmıştır. Bu nedenle daha büyük ölçekte istek kısıtlaması çoğu zaman bir yük dengeleyici ya da API ağ geçidi üzerinde daha iyi yapılır."
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
-    "translation": "Bu ölçeğe uygun bir istek kısıtlaması olduğundan emin olun: Mattermost yerleşik hız sınırlaması (Sistem panosu > Ortam > Hız sınırlaması) ya da yük dengeleyici veya ağ geçidi üzerinde."
+    "translation": "Bu ölçeğe uygun bir istek kısıtlaması olduğundan emin olun: Bettermost yerleşik hız sınırlaması (Sistem panosu > Ortam > Hız sınırlaması) ya da yük dengeleyici veya ağ geçidi üzerinde."
   },
   {
     "id": "health.rule.ratelimit_off_large.title",
@@ -16301,11 +16301,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "IdAttribute boş olduğundan ya da bir e-posta özniteliğini belirttiğinden Mattermost SAML hesaplarını e-posta adresine göre eşleştiriyor. Bir kullanıcının e-posta adresi kimlik hizmeti sağlayıcıda (IdP) değiştiğinde var olan hesabı ile bağlantısı kopar."
+    "translation": "IdAttribute boş olduğundan ya da bir e-posta özniteliğini belirttiğinden Bettermost SAML hesaplarını e-posta adresine göre eşleştiriyor. Bir kullanıcının e-posta adresi kimlik hizmeti sağlayıcıda (IdP) değiştiğinde var olan hesabı ile bağlantısı kopar."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Kimlik hizmeti sağlayıcıyı (IdP) değişmeyen bir tanımlayıcı (objectGUID ya da değiştirilemez bir kimlik gibi) gönderecek şekilde yapılandırın, ardından SamlSettings.IdAttribute değerini bu özniteliğin adı olarak ayarlayın. Var olan hesaplar yeni tanımlayıcıya kendiliğinden geçer: Her kullanıcının bir sonraki oturum açışında Mattermost hesabı e-posta adresine göre bulur ve yeni kimliği kaydeder."
+    "translation": "Kimlik hizmeti sağlayıcıyı (IdP) değişmeyen bir tanımlayıcı (objectGUID ya da değiştirilemez bir kimlik gibi) gönderecek şekilde yapılandırın, ardından SamlSettings.IdAttribute değerini bu özniteliğin adı olarak ayarlayın. Var olan hesaplar yeni tanımlayıcıya kendiliğinden geçer: Her kullanıcının bir sonraki oturum açışında Bettermost hesabı e-posta adresine göre bulur ve yeni kimliği kaydeder."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16313,7 +16313,7 @@
   },
   {
     "id": "health.rule.saml_id_mutable.message",
-    "translation": "IdAttribute değeri {{.attribute}}. Kullanıcı adları, uid değerleri ve kullanıcı asıl adları (UPN) çoğu zaman çalışanlar arasında yeniden kullanılır. Bu durumda ikinci kişi ilk kişinin Mattermost hesabını devralır."
+    "translation": "IdAttribute değeri {{.attribute}}. Kullanıcı adları, uid değerleri ve kullanıcı asıl adları (UPN) çoğu zaman çalışanlar arasında yeniden kullanılır. Bu durumda ikinci kişi ilk kişinin Bettermost hesabını devralır."
   },
   {
     "id": "health.rule.saml_id_mutable.remediation",
@@ -16353,7 +16353,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost SAML yanıtlarını kimlik hizmeti sağlayıcınızın (IdP) imzasını doğrulamadan kabul ediyor. Bu nedenle gerçek bir kimlik doğrulama yanıtını sahte bir yanıttan ayırt edemiyor."
+    "translation": "Bettermost SAML yanıtlarını kimlik hizmeti sağlayıcınızın (IdP) imzasını doğrulamadan kabul ediyor. Bu nedenle gerçek bir kimlik doğrulama yanıtını sahte bir yanıttan ayırt edemiyor."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16477,7 +16477,7 @@
   },
   {
     "id": "health.rule.smtp_unreachable.remediation",
-    "translation": "E-posta bildirimleri, davetler ve parola sıfırlama e-postaları teslim edilemeyebilir. Sistem panosundan SMTP sunucusu, bağlantı noktası, bağlantı güvenliği ve kimlik bilgilerini denetleyin, Mattermost sunucusunun SMTP sunucusuna erişebildiğini doğrulayın, ardından denetlemek için Bağlantıyı sına seçeneğini kullanın."
+    "translation": "E-posta bildirimleri, davetler ve parola sıfırlama e-postaları teslim edilemeyebilir. Sistem panosundan SMTP sunucusu, bağlantı noktası, bağlantı güvenliği ve kimlik bilgilerini denetleyin, Bettermost sunucusunun SMTP sunucusuna erişebildiğini doğrulayın, ardından denetlemek için Bağlantıyı sına seçeneğini kullanın."
   },
   {
     "id": "health.rule.smtp_unreachable.title",
@@ -16501,7 +16501,7 @@
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.remediation",
-    "translation": "Her Mattermost sunucusunda iç sertifika yetkilisinin (CA) sertifikasını sistem güven deposuna ekleyin, ardından ServiceSettings.EnableInsecureOutgoingConnections değerini false olarak ayarlayın."
+    "translation": "Her Bettermost sunucusunda iç sertifika yetkilisinin (CA) sertifikasını sistem güven deposuna ekleyin, ardından ServiceSettings.EnableInsecureOutgoingConnections değerini false olarak ayarlayın."
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.title",
@@ -16549,23 +16549,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "Çalışan sürüm: Mattermost {{.version}}. Bu sürüm serisinin desteği {{.eol_date}} tarihinde sona erdi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor."
+    "translation": "Çalışan sürüm: Bettermost {{.version}}. Bu sürüm serisinin desteği {{.eol_date}} tarihinde sona erdi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "Çalışan sürüm: Mattermost {{.version}}. Bu, artık desteklenmeyen eski bir sürüm serisi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor."
+    "translation": "Çalışan sürüm: Bettermost {{.version}}. Bu, artık desteklenmeyen eski bir sürüm serisi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "Çalışan sürüm: Mattermost {{.version}}. Bu, artık desteklenmeyen eski bir sürüm serisi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor. Desteklenen en yeni Genişletilmiş Destek Sürümü: {{.target}}."
+    "translation": "Çalışan sürüm: Bettermost {{.version}}. Bu, artık desteklenmeyen eski bir sürüm serisi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor. Desteklenen en yeni Genişletilmiş Destek Sürümü: {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "Çalışan sürüm: Mattermost {{.version}}. Bu sürüm serisinin desteği {{.eol_date}} tarihinde sona erdi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor. Son sürüme yükseltin."
+    "translation": "Çalışan sürüm: Bettermost {{.version}}. Bu sürüm serisinin desteği {{.eol_date}} tarihinde sona erdi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor. Son sürüme yükseltin."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "Çalışan sürüm: Mattermost {{.version}}. Bu sürüm serisinin desteği {{.eol_date}} tarihinde sona erdi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor. Desteklenen en yeni Genişletilmiş Destek Sürümü: {{.target}}."
+    "translation": "Çalışan sürüm: Bettermost {{.version}}. Bu sürüm serisinin desteği {{.eol_date}} tarihinde sona erdi. Bu sürüm serisi için güvenlik yamaları yayınlanmıyor. Desteklenen en yeni Genişletilmiş Destek Sürümü: {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",
@@ -16573,7 +16573,7 @@
   },
   {
     "id": "health.rule.version_eol.title",
-    "translation": "Mattermost sürümünün kullanım ömrü sona erdi"
+    "translation": "Bettermost sürümünün kullanım ömrü sona erdi"
   },
   {
     "id": "health.rule.version_esr_near_eol.message",

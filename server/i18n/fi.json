@@ -641,7 +641,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost Turvallisuusilmoitus"
+    "translation": "Bettermost Turvallisuusilmoitus"
   },
   {
     "id": "manualtesting.test_autolink.unable.app_error",
@@ -781,7 +781,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "Ei voitu etsiä käyttäjiä AD/LDAPista. Tarkista että Mattermost palvelu voi yhdistää AD/LDAP palveluun ja yritä uudestaan."
+    "translation": "Ei voitu etsiä käyttäjiä AD/LDAPista. Tarkista että Bettermost palvelu voi yhdistää AD/LDAP palveluun ja yritä uudestaan."
   },
   {
     "id": "ent.ldap.syncronize.populate_syncables",
@@ -801,7 +801,7 @@
   },
   {
     "id": "ent.ldap.do_login.user_filtered.app_error",
-    "translation": "AD/LDAP tililläsi ei ole lupaa käyttää tätä Mattermost palvelua. Pyydä järjestelmänvalvojaa tarkistamaan AD/LDAP käyttäjäsuodatuksen."
+    "translation": "AD/LDAP tililläsi ei ole lupaa käyttää tätä Bettermost palvelua. Pyydä järjestelmänvalvojaa tarkistamaan AD/LDAP käyttäjäsuodatuksen."
   },
   {
     "id": "ent.ldap.do_login.unable_to_connect.app_error",
@@ -4568,7 +4568,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - Sähköpostiasetusten testaaminen"
+    "translation": "Bettermost - Sähköpostiasetusten testaaminen"
   },
   {
     "id": "api.admin.test_email.reenter_password",
@@ -4756,7 +4756,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Lisää minut joukkueeseen ja kanaviin, joiden kanssa haluat minun olevan vuorovaikutuksessa. Käytä selainta tai Mattermost Desktop -sovellusta."
+    "translation": "Lisää minut joukkueeseen ja kanaviin, joiden kanssa haluat minun olevan vuorovaikutuksessa. Käytä selainta tai Bettermost Desktop -sovellusta."
   },
   {
     "id": "api.back_to_app",
@@ -5356,7 +5356,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost on avoimen lähdekoodin alusta turvalliseen viestintään, yhteistyöhön ja työn koordinointiin eri työkalujen ja tiimien välillä.\r\nMattermost sisältää kaksi keskeistä työkalua:\r\n\r\n**Channels** - Pidä yhteyttä tiimiisi kahdenkeskisillä ja ryhmäviesteillä.\r\n**[Playbooks](/playbooks)** - Rakenna ja määritä toistettavia prosesseja, joilla saavutat tarkat ja ennakoitavat lopputulokset.\r\n\r\n[Tutustu dokumentaatioon ja oppaisiin]({{.HelpLink}})"
+    "translation": "Bettermost on avoimen lähdekoodin alusta turvalliseen viestintään, yhteistyöhön ja työn koordinointiin eri työkalujen ja tiimien välillä.\r\nBettermost sisältää kaksi keskeistä työkalua:\r\n\r\n**Channels** - Pidä yhteyttä tiimiisi kahdenkeskisillä ja ryhmäviesteillä.\r\n**[Playbooks](/playbooks)** - Rakenna ja määritä toistettavia prosesseja, joilla saavutat tarkat ja ennakoitavat lopputulokset.\r\n\r\n[Tutustu dokumentaatioon ja oppaisiin]({{.HelpLink}})"
   },
   {
     "id": "api.command_invite.channel_constrained_user_denied",
@@ -5996,7 +5996,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Avaa Mattermost"
+    "translation": "Avaa Bettermost"
   },
   {
     "id": "api.email_batching.send_batched_email_notification.messageButton",
@@ -6868,7 +6868,7 @@
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Palvelu on saatavilla vain Mattermost Enterprise -versiossa"
+    "translation": "Palvelu on saatavilla vain Bettermost Enterprise -versiossa"
   },
   {
     "id": "api.server.license_up_for_renewal.error_sending_email",
@@ -7072,7 +7072,7 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Avaa Mattermost"
+    "translation": "Avaa Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
@@ -7164,7 +7164,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost on joustava, avoimen lähdekoodin viestintäalusta, joka mahdollistaa turvallisen tiimityön."
+    "translation": "Bettermost on joustava, avoimen lähdekoodin viestintäalusta, joka mahdollistaa turvallisen tiimityön."
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -7172,7 +7172,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Mikä Mattermost on?"
+    "translation": "Mikä Bettermost on?"
   },
   {
     "id": "api.templates.invite_body_guest.subTitle",
@@ -9134,7 +9134,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Vientien suora lataus on saatavilla vain Mattermost Cloudissa."
+    "translation": "Vientien suora lataus on saatavilla vain Bettermost Cloudissa."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -14364,11 +14364,11 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Mattermost ei enää tue tätä selainta"
+    "translation": "Bettermost ei enää tue tätä selainta"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "Mattermost ei enää tue tätä selaimesi versiota"
+    "translation": "Bettermost ei enää tue tätä selaimesi versiota"
   },
   {
     "id": "web.error.unsupported_browser.open_system_browser.edge",
@@ -14560,7 +14560,7 @@
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "Osoita PushNotificationServer tuotantokäyttöön tarkoitettuun push-välityspalvelimeen: itse ylläpidettyyn Mattermost Push Proxy -palveluun, joka palvelee omia mobiilisovellusten koontiversioitasi."
+    "translation": "Osoita PushNotificationServer tuotantokäyttöön tarkoitettuun push-välityspalvelimeen: itse ylläpidettyyn Bettermost Push Proxy -palveluun, joka palvelee omia mobiilisovellusten koontiversioitasi."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14584,7 +14584,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "Tarjoa Mattermost HTTPS:n kautta ja päivitä Sivuston URL -asetukseksi https://-osoite."
+    "translation": "Tarjoa Bettermost HTTPS:n kautta ja päivitä Sivuston URL -asetukseksi https://-osoite."
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -15342,7 +15342,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "Kun HA-ympäristössä on {{.users}} rekisteröitynyttä käyttäjää, oletusarvoinen muistinsisäinen LRU-välimuisti tarkoittaa, että jokainen solmu ylläpitää omaa kopiotaan ja käyttää gossip-protokollaa mitätöinteihin. Mattermost suosittelee Redisiä 100 000 käyttäjästä alkaen, jotta välimuistin mitätöintiliikenne vähenee tässä mittakaavassa."
+    "translation": "Kun HA-ympäristössä on {{.users}} rekisteröitynyttä käyttäjää, oletusarvoinen muistinsisäinen LRU-välimuisti tarkoittaa, että jokainen solmu ylläpitää omaa kopiotaan ja käyttää gossip-protokollaa mitätöinteihin. Bettermost suosittelee Redisiä 100 000 käyttäjästä alkaen, jotta välimuistin mitätöintiliikenne vähenee tässä mittakaavassa."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15498,7 +15498,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}} on vanhempi kuin vanhin tuettu versio {{.minimum}}. Mattermost käynnistyy sillä edelleen, mutta tukemattomat versiot voivat aiheuttaa odottamatonta toimintaa. Päivitä versioon PostgreSQL {{.minimum}} tai uudempaan."
+    "translation": "PostgreSQL {{.version}} on vanhempi kuin vanhin tuettu versio {{.minimum}}. Bettermost käynnistyy sillä edelleen, mutta tukemattomat versiot voivat aiheuttaa odottamatonta toimintaa. Päivitä versioon PostgreSQL {{.minimum}} tai uudempaan."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15582,7 +15582,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "Palvelin toimii käyttöjärjestelmässä {{.os}}. Mattermost tukee tuotantokäytössä Linuxia; muut käyttöjärjestelmät soveltuvat vain kehityskäyttöön."
+    "translation": "Palvelin toimii käyttöjärjestelmässä {{.os}}. Bettermost tukee tuotantokäytössä Linuxia; muut käyttöjärjestelmät soveltuvat vain kehityskäyttöön."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15678,7 +15678,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}} on uudempi kuin tuetut pääversiot ({{.min}}–{{.max}}). Päivitä Mattermost julkaisuun, joka tukee sitä, tai palauta hakuklusteri tuettuun versioon."
+    "translation": "{{.backend}} {{.version}} on uudempi kuin tuetut pääversiot ({{.min}}–{{.max}}). Päivitä Bettermost julkaisuun, joka tukee sitä, tai palauta hakuklusteri tuettuun versioon."
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15834,7 +15834,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute on {{.attribute}}. Mattermost yhdistää jokaisen tilin sen hakemistomerkintään tämän attribuutin avulla, joten kun käyttäjän sähköpostiosoite muuttuu (avioliitto, brändinvaihdos, osastosiirto), yhteys katkeaa eikä käyttäjä enää pääse olemassa olevaan tiliinsä."
+    "translation": "IdAttribute on {{.attribute}}. Bettermost yhdistää jokaisen tilin sen hakemistomerkintään tämän attribuutin avulla, joten kun käyttäjän sähköpostiosoite muuttuu (avioliitto, brändinvaihdos, osastosiirto), yhteys katkeaa eikä käyttäjä enää pääse olemassa olevaan tiliinsä."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15898,11 +15898,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "Aktiivisia käyttäjätilejä on {{.users}}, ja niitä hallitaan käsin. Mattermost suosittelee kertakirjautumista, kun työtilassa on yli 100 käyttäjää: tilien käsin hallinta tässä mittakaavassa johtaa vanhentuneisiin tileihin, viiveisiin perehdytyksessä ja puutteisiin käyttöoikeuksien poistamisessa, ja jokainen näistä on tietoturva- ja lisensointiriski."
+    "translation": "Aktiivisia käyttäjätilejä on {{.users}}, ja niitä hallitaan käsin. Bettermost suosittelee kertakirjautumista, kun työtilassa on yli 100 käyttäjää: tilien käsin hallinta tässä mittakaavassa johtaa vanhentuneisiin tileihin, viiveisiin perehdytyksessä ja puutteisiin käyttöoikeuksien poistamisessa, ja jokainen näistä on tietoturva- ja lisensointiriski."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "Yhdistä Mattermost identiteetintarjoajaasi: AD/LDAP, jos käytössäsi on hakemistopalvelu, muuten SAML tai OpenID Connect."
+    "translation": "Yhdistä Bettermost identiteetintarjoajaasi: AD/LDAP, jos käytössäsi on hakemistopalvelu, muuten SAML tai OpenID Connect."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15910,7 +15910,7 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost ei vahvista LDAP-palvelimen TLS-varmennetta, joten hakemistoon muodostetut yhteydet ovat alttiita väliintulohyökkäyksille (man-in-the-middle). Tämä on hyväksyttävää vain kehitys- ja testikäytössä."
+    "translation": "Bettermost ei vahvista LDAP-palvelimen TLS-varmennetta, joten hakemistoon muodostetut yhteydet ovat alttiita väliintulohyökkäyksille (man-in-the-middle). Tämä on hyväksyttävää vain kehitys- ja testikäytössä."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
@@ -16030,7 +16030,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost ei tallenna suorituskykymittareita, kuten tietokantayhteyksiä, pyyntöjen viivettä ja palvelimen kuormitusta. Ilman niitä ei ole historiaa, josta katsoa taaksepäin, kun käyttäjät raportoivat hitaudesta, eikä mitään, mitä jakaa Mattermostin tuelle."
+    "translation": "Bettermost ei tallenna suorituskykymittareita, kuten tietokantayhteyksiä, pyyntöjen viivettä ja palvelimen kuormitusta. Ilman niitä ei ole historiaa, josta katsoa taaksepäin, kun käyttäjät raportoivat hitaudesta, eikä mitään, mitä jakaa Mattermostin tuelle."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16126,7 +16126,7 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "Isäntäkoneella on käytettävissä {{.available}} Mt muistia {{.total}} Mt:sta. Mattermost ja muut prosessit voidaan lopettaa tai ne voivat hidastua, jos vapaa muisti vähenee edelleen."
+    "translation": "Isäntäkoneella on käytettävissä {{.available}} Mt muistia {{.total}} Mt:sta. Bettermost ja muut prosessit voidaan lopettaa tai ne voivat hidastua, jos vapaa muisti vähenee edelleen."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
@@ -16142,7 +16142,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Tarkista, että Mattermost on käynnissä tässä solmussa, käy läpi sen lokit sekä suoritin- ja muistinkäyttö ja varmista, että se tavoittaa muut solmut gossip-portissa (ClusterSettings.GossipPort)."
+    "translation": "Tarkista, että Bettermost on käynnissä tässä solmussa, käy läpi sen lokit sekä suoritin- ja muistinkäyttö ja varmista, että se tavoittaa muut solmut gossip-portissa (ClusterSettings.GossipPort)."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16170,7 +16170,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "Avoin palvelin ja sähköpostirekisteröityminen ovat käytössä, mutta sähköpostin vahvistus ei ole. TeamSettings.RestrictCreationToDomains rajoittaa rekisteröitymisen tiettyihin verkkotunnuksiin, mutta Mattermost tarkistaa vain, että osoite päättyy sallittuun verkkotunnukseen, ei sitä, että henkilö omistaa osoitteen. Kuka tahansa, joka tavoittaa tämän palvelimen, voi rekisteröityä sallitulla verkkotunnuksella ja esiintyä kollegana. Jos avoin rekisteröityminen on tarkoituksellista, mykistä tämä havainto."
+    "translation": "Avoin palvelin ja sähköpostirekisteröityminen ovat käytössä, mutta sähköpostin vahvistus ei ole. TeamSettings.RestrictCreationToDomains rajoittaa rekisteröitymisen tiettyihin verkkotunnuksiin, mutta Bettermost tarkistaa vain, että osoite päättyy sallittuun verkkotunnukseen, ei sitä, että henkilö omistaa osoitteen. Kuka tahansa, joka tavoittaa tämän palvelimen, voi rekisteröityä sallitulla verkkotunnuksella ja esiintyä kollegana. Jos avoin rekisteröityminen on tarkoituksellista, mykistä tämä havainto."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16246,7 +16246,7 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com on Mattermostin testikäyttöön tarkoitettu push-välityspalvelin. Sillä ei ole palvelutasosopimusta (SLA), sen kapasiteetti on rajallinen, eikä sitä ole tarkoitettu tuotantokäyttöön. Lisenssisi sisältää Mattermost Hosted Push Notification Service -palvelun: aseta PushNotificationServer-arvoksi https://global.push.mattermost.com."
+    "translation": "push-test.mattermost.com on Mattermostin testikäyttöön tarkoitettu push-välityspalvelin. Sillä ei ole palvelutasosopimusta (SLA), sen kapasiteetti on rajallinen, eikä sitä ole tarkoitettu tuotantokäyttöön. Lisenssisi sisältää Bettermost Hosted Push Notification Service -palvelun: aseta PushNotificationServer-arvoksi https://global.push.mattermost.com."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
@@ -16298,11 +16298,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "Mattermost yksilöi SAML-tilit sähköpostiosoitteen perusteella, joko koska IdAttribute on tyhjä tai koska se viittaa sähköpostiattribuuttiin. Kun käyttäjän sähköpostiosoite muuttuu identiteetintarjoajassa (IdP), yhteys hänen olemassa olevaan tiliinsä katkeaa."
+    "translation": "Bettermost yksilöi SAML-tilit sähköpostiosoitteen perusteella, joko koska IdAttribute on tyhjä tai koska se viittaa sähköpostiattribuuttiin. Kun käyttäjän sähköpostiosoite muuttuu identiteetintarjoajassa (IdP), yhteys hänen olemassa olevaan tiliinsä katkeaa."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Määritä identiteetintarjoaja (IdP) lähettämään pysyvä tunniste (kuten objectGUID tai muuttumaton tunniste) ja aseta sitten SamlSettings.IdAttribute-arvoksi kyseisen attribuutin nimi. Olemassa olevat tilit siirtyvät uuteen tunnisteeseen itsestään: kunkin käyttäjän seuraavalla kirjautumiskerralla Mattermost löytää tilin sähköpostiosoitteen perusteella ja tallentaa uuden tunnisteen."
+    "translation": "Määritä identiteetintarjoaja (IdP) lähettämään pysyvä tunniste (kuten objectGUID tai muuttumaton tunniste) ja aseta sitten SamlSettings.IdAttribute-arvoksi kyseisen attribuutin nimi. Olemassa olevat tilit siirtyvät uuteen tunnisteeseen itsestään: kunkin käyttäjän seuraavalla kirjautumiskerralla Bettermost löytää tilin sähköpostiosoitteen perusteella ja tallentaa uuden tunnisteen."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16350,7 +16350,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost hyväksyy SAML-vastaukset vahvistamatta identiteetintarjoajasi (IdP) allekirjoitusta, joten se ei pysty erottamaan aitoa todennusvastausta väärennetystä."
+    "translation": "Bettermost hyväksyy SAML-vastaukset vahvistamatta identiteetintarjoajasi (IdP) allekirjoitusta, joten se ei pysty erottamaan aitoa todennusvastausta väärennetystä."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16546,23 +16546,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "Käytössä on Mattermost {{.version}}. Tämän julkaisusarjan tuki päättyi {{.eol_date}}. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä."
+    "translation": "Käytössä on Bettermost {{.version}}. Tämän julkaisusarjan tuki päättyi {{.eol_date}}. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "Käytössä on Mattermost {{.version}}, joka kuuluu vanhempaan julkaisusarjaan, jota ei enää tueta. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä."
+    "translation": "Käytössä on Bettermost {{.version}}, joka kuuluu vanhempaan julkaisusarjaan, jota ei enää tueta. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "Käytössä on Mattermost {{.version}}, joka kuuluu vanhempaan julkaisusarjaan, jota ei enää tueta. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä. Uusin tuettu pidennetyn tuen julkaisu on {{.target}}."
+    "translation": "Käytössä on Bettermost {{.version}}, joka kuuluu vanhempaan julkaisusarjaan, jota ei enää tueta. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä. Uusin tuettu pidennetyn tuen julkaisu on {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "Käytössä on Mattermost {{.version}}. Tämän julkaisusarjan tuki päättyi {{.eol_date}}. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä. Päivitä uusimpaan julkaisuun."
+    "translation": "Käytössä on Bettermost {{.version}}. Tämän julkaisusarjan tuki päättyi {{.eol_date}}. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä. Päivitä uusimpaan julkaisuun."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "Käytössä on Mattermost {{.version}}. Tämän julkaisusarjan tuki päättyi {{.eol_date}}. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä. Uusin tuettu pidennetyn tuen julkaisu on {{.target}}."
+    "translation": "Käytössä on Bettermost {{.version}}. Tämän julkaisusarjan tuki päättyi {{.eol_date}}. Tähän julkaisusarjaan ei julkaista tietoturvapäivityksiä. Uusin tuettu pidennetyn tuen julkaisu on {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",

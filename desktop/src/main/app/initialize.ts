@@ -232,7 +232,7 @@ function initializeBeforeAppReady() {
     AllowProtocolDialog.init();
 
     if (isDev && process.env.NODE_ENV !== 'test') {
-        app.setAsDefaultProtocolClient('mattermost-dev', process.execPath, [path.resolve(process.cwd(), 'dist/')]);
+        app.setAsDefaultProtocolClient('bettermost-dev', process.execPath, [path.resolve(process.cwd(), 'dist/')]);
     } else {
         app.setAsDefaultProtocolClient(MATTERMOST_PROTOCOL);
     }

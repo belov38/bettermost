@@ -85,7 +85,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "La configurazione email di Mattermost è corretta!"
+    "translation": "La configurazione email di Bettermost è corretta!"
   },
   {
     "id": "api.admin.test_email.missing_server",
@@ -97,7 +97,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - Test delle impostazioni Email"
+    "translation": "Bettermost - Test delle impostazioni Email"
   },
   {
     "id": "api.admin.test_s3.missing_s3_bucket",
@@ -341,7 +341,7 @@
   },
   {
     "id": "api.command.invite_people.desc",
-    "translation": "Manda un email di invito al tuo gruppo Mattermost"
+    "translation": "Manda un email di invito al tuo gruppo Bettermost"
   },
   {
     "id": "api.command.invite_people.email_invitations_off",
@@ -609,7 +609,7 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "Vai alla pagina di aiuto di Mattermost"
+    "translation": "Vai alla pagina di aiuto di Bettermost"
   },
   {
     "id": "api.command_help.name",
@@ -705,7 +705,7 @@
   },
   {
     "id": "api.command_logout.desc",
-    "translation": "Logout da Mattermost"
+    "translation": "Logout da Bettermost"
   },
   {
     "id": "api.command_logout.name",
@@ -2897,7 +2897,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "Impossibile trovare gli utenti AD/LDAP. Controllare se il server Mattermost riesce a collegarsi al server AD/LDAP e riprovare."
+    "translation": "Impossibile trovare gli utenti AD/LDAP. Controllare se il server Bettermost riesce a collegarsi al server AD/LDAP e riprovare."
   },
   {
     "id": "ent.ldap.validate_filter.app_error",
@@ -2941,7 +2941,7 @@
   },
   {
     "id": "ent.migration.migratetosaml.username_already_used_by_other_user",
-    "translation": "Nome utente in uso da un altro utente Mattermost."
+    "translation": "Nome utente in uso da un altro utente Bettermost."
   },
   {
     "id": "ent.saml.attribute.app_error",
@@ -3021,7 +3021,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Bollettino di Sicurezza di Mattermost"
+    "translation": "Bollettino di Sicurezza di Bettermost"
   },
   {
     "id": "mfa.activate.bad_token.app_error",
@@ -4549,7 +4549,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Per favore aggiungimi alle squadre e ai canali con cui vuoi che interagisca. Per farlo utilizza il browser oppure l'app desktop di Mattermost."
+    "translation": "Per favore aggiungimi alle squadre e ai canali con cui vuoi che interagisca. Per farlo utilizza il browser oppure l'app desktop di Bettermost."
   },
   {
     "id": "api.channel.get_channel_moderations.license.error",
@@ -4841,7 +4841,7 @@
   },
   {
     "id": "web.error.unsupported_browser.download_app_or_upgrade_browser",
-    "translation": "Scarica l'app Mattermost oppure utilizza un browser supportato per un'esperienza migliore."
+    "translation": "Scarica l'app Bettermost oppure utilizza un browser supportato per un'esperienza migliore."
   },
   {
     "id": "api.license.request-trial.bad-request",
@@ -5189,11 +5189,11 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Questo browser non è più supportato da Mattermost"
+    "translation": "Questo browser non è più supportato da Bettermost"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "La versione del tuo browser non è più supportata da Mattermost"
+    "translation": "La versione del tuo browser non è più supportata da Bettermost"
   },
   {
     "id": "web.error.unsupported_browser.open_system_browser.edge",
@@ -5329,7 +5329,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "Devi accettare l'Accordo di Valutazione Software Mattermost e la Politica sulla Privacy per richiedere una licenza."
+    "translation": "Devi accettare l'Accordo di Valutazione Software Bettermost e la Politica sulla Privacy per richiedere una licenza."
   },
   {
     "id": "api.invalid_channel",
@@ -6628,7 +6628,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost è una piattaforma open source per la comunicazione sicura, la collaborazione e l'orchestrazione del lavoro tra strumenti e squadre.\r\nMattermost contiene due strumenti chiave:\r\n\r\n**Channels** - Rimani in contatto con la tua squadra tramite messaggi 1:1 e di gruppo.\r\n**[Playbooks](/playbooks)** - Crea e configura processi ripetibili per ottenere risultati specifici e prevedibili.\r\n\r\n[Consulta documentazione e guide]({{.HelpLink}})"
+    "translation": "Bettermost è una piattaforma open source per la comunicazione sicura, la collaborazione e l'orchestrazione del lavoro tra strumenti e squadre.\r\nBettermost contiene due strumenti chiave:\r\n\r\n**Channels** - Rimani in contatto con la tua squadra tramite messaggi 1:1 e di gruppo.\r\n**[Playbooks](/playbooks)** - Crea e configura processi ripetibili per ottenere risultati specifici e prevedibili.\r\n\r\n[Consulta documentazione e guide]({{.HelpLink}})"
   },
   {
     "id": "api.command_invite.channel_constrained_user_denied",
@@ -6751,7 +6751,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "Invia il seguente invito cifrato con AES a 256 bit all'amministratore di sistema del Mattermost esterno insieme alla password. Userà il comando slash `{{.Command}}` per accettare l'invito.\n\n```\n{{.Invitation}}\n```\n\n**Assicurati che la connessione sicura possa accedere alla tua istanza Mattermost tramite** {{.SiteURL}}"
+    "translation": "Invia il seguente invito cifrato con AES a 256 bit all'amministratore di sistema del Bettermost esterno insieme alla password. Userà il comando slash `{{.Command}}` per accettare l'invito.\n\n```\n{{.Invitation}}\n```\n\n**Assicurati che la connessione sicura possa accedere alla tua istanza Bettermost tramite** {{.SiteURL}}"
   },
   {
     "id": "api.command_remote.missing_command",
@@ -6855,7 +6855,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "Il completamento automatico dei canali non può essere abilitato perché lo schema dell'indice dei canali non è aggiornato. Si consiglia di rigenerare l'indice dei canali. Consulta il changelog di Mattermost per maggiori informazioni"
+    "translation": "Il completamento automatico dei canali non può essere abilitato perché lo schema dell'indice dei canali non è aggiornato. Si consiglia di rigenerare l'indice dei canali. Consulta il changelog di Bettermost per maggiori informazioni"
   },
   {
     "id": "api.config.update_config.not_allowed_security.app_error",
@@ -7584,11 +7584,11 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "Le interazioni con il Customer Portal di Mattermost sono state disabilitate dall'amministratore di sistema."
+    "translation": "Le interazioni con il Customer Portal di Bettermost sono state disabilitate dall'amministratore di sistema."
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Servizio disponibile solo nell'edizione Mattermost Enterprise"
+    "translation": "Servizio disponibile solo nell'edizione Bettermost Enterprise"
   },
   {
     "id": "api.shared_channel.attachment.creator_id_required.app_error",
@@ -7720,7 +7720,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.info",
-    "translation": "Hai ricevuto questa email perché qualcuno ha richiesto un link di accesso per Mattermost. Se non l'hai richiesto tu, puoi tranquillamente ignorare questa email."
+    "translation": "Hai ricevuto questa email perché qualcuno ha richiesto un link di accesso per Bettermost. Se non l'hai richiesto tu, puoi tranquillamente ignorare questa email."
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.title",
@@ -7732,7 +7732,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.title",
-    "translation": "Accedi a Mattermost"
+    "translation": "Accedi a Bettermost"
   },
   {
     "id": "api.templates.guest_magic_link_subject",
@@ -7792,7 +7792,7 @@
   },
   {
     "id": "api.templates.license_need_help.info",
-    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Parla con un esperto Mattermost</a> per assistenza su piani e opzioni di rinnovo."
+    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Parla con un esperto Bettermost</a> per assistenza su piani e opzioni di rinnovo."
   },
   {
     "id": "api.templates.license_need_help.title",
@@ -7808,7 +7808,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "La tua licenza {{.SkuName}} per <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> scadrà tra {{.Days}} giorni. Ci auguriamo che tu stia apprezzando la collaborazione sicura e mission-critical resa possibile da Mattermost."
+    "translation": "La tua licenza {{.SkuName}} per <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> scadrà tra {{.Days}} giorni. Ci auguriamo che tu stia apprezzando la collaborazione sicura e mission-critical resa possibile da Bettermost."
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle_two",
@@ -7816,7 +7816,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.heading",
-    "translation": "La tua licenza Mattermost è scaduta"
+    "translation": "La tua licenza Bettermost è scaduta"
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle",
@@ -7824,7 +7824,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle_two",
-    "translation": "Rinnova la tua licenza ora per continuare a usare tutte le funzionalità di Mattermost."
+    "translation": "Rinnova la tua licenza ora per continuare a usare tutte le funzionalità di Bettermost."
   },
   {
     "id": "api.templates.remove_expired_license.subject",
@@ -9090,7 +9090,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Il download diretto delle esportazioni è disponibile solo in Mattermost Cloud."
+    "translation": "Il download diretto delle esportazioni è disponibile solo in Bettermost Cloud."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -11004,7 +11004,7 @@
   },
   {
     "id": "ent.intune.login.account_not_found.app_error",
-    "translation": "Il tuo account non è ancora completamente configurato. Accedi prima a Mattermost tramite web o app desktop."
+    "translation": "Il tuo account non è ancora completamente configurato. Accedi prima a Bettermost tramite web o app desktop."
   },
   {
     "id": "ent.intune.login.extract_auth_data.app_error",
@@ -11600,7 +11600,7 @@
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
-    "translation": "Il tipo di proxy immagini 'atmos/camo' è stato rimosso in Mattermost v12.0. Imposta ImageProxySettings.ImageProxyType su 'local' oppure imposta ImageProxySettings.Enable su false per disattivare il proxy immagini."
+    "translation": "Il tipo di proxy immagini 'atmos/camo' è stato rimosso in Bettermost v12.0. Imposta ImageProxySettings.ImageProxyType su 'local' oppure imposta ImageProxySettings.Enable su false per disattivare il proxy immagini."
   },
   {
     "id": "model.config.is_valid.autotranslation.agents.llm_service_id.app_error",
@@ -12488,7 +12488,7 @@
   },
   {
     "id": "oauth.gitlab.tos.error",
-    "translation": "I Termini di Servizio di GitLab sono stati aggiornati. Vai su {{.URL}} per accettarli e poi prova di nuovo ad accedere a Mattermost."
+    "translation": "I Termini di Servizio di GitLab sono stati aggiornati. Vai su {{.URL}} per accettarli e poi prova di nuovo ad accedere a Bettermost."
   },
   {
     "id": "plugin.api.update_post.mm_blocks_actions.app_error",
@@ -12648,11 +12648,11 @@
   },
   {
     "id": "api.command_remote.accept.help",
-    "translation": "Accetta un invito da un'istanza Mattermost esterna"
+    "translation": "Accetta un invito da un'istanza Bettermost esterna"
   },
   {
     "id": "api.command_remote.desc",
-    "translation": "Invita connessioni sicure per comunicare tra istanze Mattermost."
+    "translation": "Invita connessioni sicure per comunicare tra istanze Bettermost."
   },
   {
     "id": "api.command_remote.displayname.help",
@@ -12748,7 +12748,7 @@
   },
   {
     "id": "api.command_share.desc",
-    "translation": "Condivide il canale corrente con un'istanza Mattermost esterna."
+    "translation": "Condivide il canale corrente con un'istanza Bettermost esterna."
   },
   {
     "id": "api.command_share.hint",
@@ -12756,7 +12756,7 @@
   },
   {
     "id": "api.command_share.invite_remote.help",
-    "translation": "Invita un'istanza Mattermost esterna nel canale condiviso corrente"
+    "translation": "Invita un'istanza Bettermost esterna nel canale condiviso corrente"
   },
   {
     "id": "api.command_share.must_specify_valid_remote",
@@ -12904,7 +12904,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Apri Mattermost"
+    "translation": "Apri Bettermost"
   },
   {
     "id": "api.email_batching.send_batched_email_notification.messageButton",
@@ -13224,11 +13224,11 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Apri Mattermost"
+    "translation": "Apri Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
-    "translation": "Scarica l'app Mattermost"
+    "translation": "Scarica l'app Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.info",
@@ -13272,7 +13272,7 @@
   },
   {
     "id": "api.templates.invite_body.subTitle",
-    "translation": "Inizia a collaborare con la tua squadra su Mattermost"
+    "translation": "Inizia a collaborare con la tua squadra su Bettermost"
   },
   {
     "id": "api.templates.invite_body.title.reminder",
@@ -13280,7 +13280,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost è una piattaforma di messaggistica flessibile e open source che consente una collaborazione di squadra sicura."
+    "translation": "Bettermost è una piattaforma di messaggistica flessibile e open source che consente una collaborazione di squadra sicura."
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -13288,7 +13288,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Che cos'è Mattermost?"
+    "translation": "Che cos'è Bettermost?"
   },
   {
     "id": "api.templates.invite_body_guest.subTitle",
@@ -13296,7 +13296,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_title",
-    "translation": "La tua licenza Mattermost è in scadenza e va rinnovata"
+    "translation": "La tua licenza Bettermost è in scadenza e va rinnovata"
   },
   {
     "id": "api.templates.questions_footer.info",
@@ -13652,7 +13652,7 @@
   },
   {
     "id": "app.notification.footer.infoLogin",
-    "translation": "Accedi a Mattermost"
+    "translation": "Accedi a Bettermost"
   },
   {
     "id": "app.notification.footer.title",
@@ -14552,11 +14552,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message",
-    "translation": "push-test.mattermost.com è il proxy push di test di Mattermost. Non ha SLA, ha una capacità limitata e non è destinato all'uso in produzione. Il recapito delle notifiche push sui dispositivi mobili sarà inaffidabile per qualsiasi uso che vada oltre i test su piccola scala."
+    "translation": "push-test.mattermost.com è il proxy push di test di Bettermost. Non ha SLA, ha una capacità limitata e non è destinato all'uso in produzione. Il recapito delle notifiche push sui dispositivi mobili sarà inaffidabile per qualsiasi uso che vada oltre i test su piccola scala."
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "Imposta PushNotificationServer su un proxy push di produzione: un Mattermost Push Proxy self-hosted che serve le tue build delle app mobili."
+    "translation": "Imposta PushNotificationServer su un proxy push di produzione: un Bettermost Push Proxy self-hosted che serve le tue build delle app mobili."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14580,7 +14580,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "Pubblica Mattermost tramite HTTPS e aggiorna l'URL del sito all'indirizzo https://."
+    "translation": "Pubblica Bettermost tramite HTTPS e aggiorna l'URL del sito all'indirizzo https://."
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -14795,7 +14795,7 @@
   },
   {
     "id": "app.admin.get_latest_version.disabled.app_error",
-    "translation": "La verifica dell'ultima versione di Mattermost è disabilitata. Attiva \"Verifica aggiornamenti di sicurezza e nuove versioni\" per consentirla."
+    "translation": "La verifica dell'ultima versione di Bettermost è disabilitata. Attiva \"Verifica aggiornamenti di sicurezza e nuove versioni\" per consentirla."
   },
   {
     "id": "app.channel.get_channel_admins.app_error",
@@ -15294,11 +15294,11 @@
   },
   {
     "id": "health.rule.bind_privileged_port.message",
-    "translation": "ServiceSettings.ListenAddress usa la porta {{.port}}, inferiore a 1024. Su Linux, un server Mattermost che non viene eseguito come root può associarsi a questa porta solo tramite la capability di file CAP_NET_BIND_SERVICE sul suo binario. Un aggiornamento del pacchetto sostituisce il binario e rimuove quella capability, quindi dopo il prossimo aggiornamento il server potrebbe non avviarsi, con l'errore \"bind: permission denied\". La configurazione non può mostrare come viene concessa la capability, quindi questo avviso resta anche dopo averla concessa tramite l'unità systemd."
+    "translation": "ServiceSettings.ListenAddress usa la porta {{.port}}, inferiore a 1024. Su Linux, un server Bettermost che non viene eseguito come root può associarsi a questa porta solo tramite la capability di file CAP_NET_BIND_SERVICE sul suo binario. Un aggiornamento del pacchetto sostituisce il binario e rimuove quella capability, quindi dopo il prossimo aggiornamento il server potrebbe non avviarsi, con l'errore \"bind: permission denied\". La configurazione non può mostrare come viene concessa la capability, quindi questo avviso resta anche dopo averla concessa tramite l'unità systemd."
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "Aggiungi AmbientCapabilities=CAP_NET_BIND_SERVICE all'unità systemd di Mattermost in modo che la capability sopravviva agli aggiornamenti, oppure esegui di nuovo setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost dopo ogni aggiornamento. In alternativa, metti un reverse proxy davanti a Mattermost e associa Mattermost a una porta alta come 8065."
+    "translation": "Aggiungi AmbientCapabilities=CAP_NET_BIND_SERVICE all'unità systemd di Bettermost in modo che la capability sopravviva agli aggiornamenti, oppure esegui di nuovo setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost dopo ogni aggiornamento. In alternativa, metti un reverse proxy davanti a Bettermost e associa Bettermost a una porta alta come 8065."
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15342,7 +15342,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "Con {{.users}} utenti registrati in HA, la cache LRU in memoria predefinita fa sì che ogni nodo mantenga una propria copia e usi il gossip per l'invalidazione. Mattermost consiglia Redis a partire da 100.000 utenti per ridurre il traffico di invalidazione della cache a questa scala."
+    "translation": "Con {{.users}} utenti registrati in HA, la cache LRU in memoria predefinita fa sì che ogni nodo mantenga una propria copia e usi il gossip per l'invalidazione. Bettermost consiglia Redis a partire da 100.000 utenti per ridurre il traffico di invalidazione della cache a questa scala."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15354,7 +15354,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled.message",
-    "translation": "Con {{.users}} utenti registrati, questo server funziona su un singolo nodo senza alta disponibilità. Le architetture di riferimento di Mattermost raccomandano l'alta disponibilità oltre i 200 utenti, quindi pianificala prima che un guasto o un aggiornamento di un nodo renda lo spazio di lavoro non disponibile."
+    "translation": "Con {{.users}} utenti registrati, questo server funziona su un singolo nodo senza alta disponibilità. Le architetture di riferimento di Bettermost raccomandano l'alta disponibilità oltre i 200 utenti, quindi pianificala prima che un guasto o un aggiornamento di un nodo renda lo spazio di lavoro non disponibile."
   },
   {
     "id": "health.rule.cluster_not_enabled.remediation",
@@ -15366,7 +15366,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.message",
-    "translation": "Con {{.users}} utenti registrati, questo server funziona su un singolo nodo senza alta disponibilità. Qualsiasi guasto, riavvio o aggiornamento di un nodo rende non disponibile l'intero spazio di lavoro. Le architetture di riferimento di Mattermost richiedono l'alta disponibilità a questa scala."
+    "translation": "Con {{.users}} utenti registrati, questo server funziona su un singolo nodo senza alta disponibilità. Qualsiasi guasto, riavvio o aggiornamento di un nodo rende non disponibile l'intero spazio di lavoro. Le architetture di riferimento di Bettermost richiedono l'alta disponibilità a questa scala."
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.remediation",
@@ -15406,7 +15406,7 @@
   },
   {
     "id": "health.rule.cluster_version_skew.title",
-    "translation": "Rilevate più versioni di Mattermost nel cluster"
+    "translation": "Rilevate più versioni di Bettermost nel cluster"
   },
   {
     "id": "health.rule.compliance_no_dir.message",
@@ -15498,7 +15498,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}} è inferiore alla versione minima supportata, {{.minimum}}. Mattermost si avvia comunque, ma le versioni non supportate possono causare comportamenti imprevisti. Aggiorna a PostgreSQL {{.minimum}} o successivo."
+    "translation": "PostgreSQL {{.version}} è inferiore alla versione minima supportata, {{.minimum}}. Bettermost si avvia comunque, ma le versioni non supportate possono causare comportamenti imprevisti. Aggiorna a PostgreSQL {{.minimum}} o successivo."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15582,7 +15582,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "Il server viene eseguito su {{.os}}. Mattermost supporta Linux per la produzione; gli altri sistemi operativi sono adatti solo allo sviluppo."
+    "translation": "Il server viene eseguito su {{.os}}. Bettermost supporta Linux per la produzione; gli altri sistemi operativi sono adatti solo allo sviluppo."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15678,7 +15678,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}} è più recente delle versioni principali supportate (da {{.min}} a {{.max}}). Aggiorna Mattermost a una release che la supporti, oppure riporta il cluster di ricerca a una versione supportata."
+    "translation": "{{.backend}} {{.version}} è più recente delle versioni principali supportate (da {{.min}} a {{.max}}). Aggiorna Bettermost a una release che la supporti, oppure riporta il cluster di ricerca a una versione supportata."
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15694,7 +15694,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.remediation",
-    "translation": "Esegui una versione principale del cluster di ricerca supportata da questa versione di Mattermost."
+    "translation": "Esegui una versione principale del cluster di ricerca supportata da questa versione di Bettermost."
   },
   {
     "id": "health.rule.es_version_unsupported.title",
@@ -15718,7 +15718,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "Espandi subito il volume o rimuovi dal suo file system i dati non correlati; non eliminare manualmente da FileSettings.Directory i file gestiti da Mattermost. Mantieni disponibili almeno il 10% o 10 GiB, e mai meno di 1 GiB."
+    "translation": "Espandi subito il volume o rimuovi dal suo file system i dati non correlati; non eliminare manualmente da FileSettings.Directory i file gestiti da Bettermost. Mantieni disponibili almeno il 10% o 10 GiB, e mai meno di 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15730,7 +15730,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "Espandi il volume o rimuovi dal suo file system i dati non correlati; non eliminare manualmente da FileSettings.Directory i file gestiti da Mattermost. Mantieni disponibili almeno il 10% o 10 GiB, e mai meno di 1 GiB."
+    "translation": "Espandi il volume o rimuovi dal suo file system i dati non correlati; non eliminare manualmente da FileSettings.Directory i file gestiti da Bettermost. Mantieni disponibili almeno il 10% o 10 GiB, e mai meno di 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15742,7 +15742,7 @@
   },
   {
     "id": "health.rule.filestore_local_in_cluster.remediation",
-    "translation": "Su ogni nodo applicativo, esegui findmnt con il percorso di FileSettings.Directory. Un percorso relativo viene risolto rispetto alla cartella di lavoro di Mattermost, di solito /opt/mattermost. Ogni nodo deve mostrare la stessa sorgente remota, e l'utente Mattermost deve poter leggere e scrivere in quella posizione. Se la cartella non è un punto di montaggio condiviso, spostala su uno condiviso oppure imposta FileSettings.DriverName su amazons3."
+    "translation": "Su ogni nodo applicativo, esegui findmnt con il percorso di FileSettings.Directory. Un percorso relativo viene risolto rispetto alla cartella di lavoro di Bettermost, di solito /opt/mattermost. Ogni nodo deve mostrare la stessa sorgente remota, e l'utente Bettermost deve poter leggere e scrivere in quella posizione. Se la cartella non è un punto di montaggio condiviso, spostala su uno condiviso oppure imposta FileSettings.DriverName su amazons3."
   },
   {
     "id": "health.rule.filestore_local_in_cluster.title",
@@ -15782,7 +15782,7 @@
   },
   {
     "id": "health.rule.filestore_unreachable.remediation",
-    "translation": "Controlla le impostazioni di archiviazione dei file, quindi usa Prova connessione in Console di Sistema > Ambiente > Archiviazione file. Per l'archiviazione locale, controlla che FileSettings.Directory esista e che l'utente Mattermost possa scriverci. Per Amazon S3, controlla il bucket, l'endpoint e le credenziali."
+    "translation": "Controlla le impostazioni di archiviazione dei file, quindi usa Prova connessione in Console di Sistema > Ambiente > Archiviazione file. Per l'archiviazione locale, controlla che FileSettings.Directory esista e che l'utente Bettermost possa scriverci. Per Amazon S3, controlla il bucket, l'endpoint e le credenziali."
   },
   {
     "id": "health.rule.filestore_unreachable.title",
@@ -15834,7 +15834,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute è {{.attribute}}. Mattermost collega ogni account alla sua voce nella directory tramite questo attributo, quindi quando l'email di un utente cambia (matrimonio, cambio di marchio, trasferimento di reparto) il collegamento si interrompe e l'utente non può più accedere al proprio account esistente."
+    "translation": "IdAttribute è {{.attribute}}. Bettermost collega ogni account alla sua voce nella directory tramite questo attributo, quindi quando l'email di un utente cambia (matrimonio, cambio di marchio, trasferimento di reparto) il collegamento si interrompe e l'utente non può più accedere al proprio account esistente."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15878,7 +15878,7 @@
   },
   {
     "id": "health.rule.ldap_probe_failed.remediation",
-    "translation": "Controlla i dettagli dell'errore, quindi verifica LdapServer, LdapPort, ConnectionSecurity e le credenziali di bind, e che i server Mattermost possano raggiungere il server LDAP. Usa Prova connessione nella pagina AD/LDAP per controllare di nuovo."
+    "translation": "Controlla i dettagli dell'errore, quindi verifica LdapServer, LdapPort, ConnectionSecurity e le credenziali di bind, e che i server Bettermost possano raggiungere il server LDAP. Usa Prova connessione nella pagina AD/LDAP per controllare di nuovo."
   },
   {
     "id": "health.rule.ldap_probe_failed.title",
@@ -15898,11 +15898,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "{{.users}} account utente attivi sono gestiti manualmente. Mattermost consiglia il single sign-on quando uno spazio di lavoro supera i 100 utenti: a questa scala la gestione manuale degli account porta ad account obsoleti, ritardi nell'onboarding e disallineamenti nell'offboarding, ognuno dei quali è un rischio per la sicurezza e per le licenze."
+    "translation": "{{.users}} account utente attivi sono gestiti manualmente. Bettermost consiglia il single sign-on quando uno spazio di lavoro supera i 100 utenti: a questa scala la gestione manuale degli account porta ad account obsoleti, ritardi nell'onboarding e disallineamenti nell'offboarding, ognuno dei quali è un rischio per la sicurezza e per le licenze."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "Collega Mattermost al tuo provider di identità: AD/LDAP se usi una directory, altrimenti SAML o OpenID Connect."
+    "translation": "Collega Bettermost al tuo provider di identità: AD/LDAP se usi una directory, altrimenti SAML o OpenID Connect."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15910,11 +15910,11 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost non verifica il certificato TLS del server LDAP, quindi le connessioni alla directory sono esposte ad attacchi man-in-the-middle. Questo è accettabile solo per sviluppo e test."
+    "translation": "Bettermost non verifica il certificato TLS del server LDAP, quindi le connessioni alla directory sono esposte ad attacchi man-in-the-middle. Questo è accettabile solo per sviluppo e test."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
-    "translation": "Installa la catena della CA del server LDAP sui server Mattermost e imposta SkipCertificateVerification su false."
+    "translation": "Installa la catena della CA del server LDAP sui server Bettermost e imposta SkipCertificateVerification su false."
   },
   {
     "id": "health.rule.ldap_skip_cert.title",
@@ -15994,7 +15994,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile è false, quindi il server non scrive alcun file di log. Di conseguenza i Support Packet non contengono log del server, anche se un collettore esterno acquisisce stdout o journald, e la risoluzione dei problemi con Mattermost Support richiede più tempo."
+    "translation": "LogSettings.EnableFile è false, quindi il server non scrive alcun file di log. Di conseguenza i Support Packet non contengono log del server, anche se un collettore esterno acquisisce stdout o journald, e la risoluzione dei problemi con Bettermost Support richiede più tempo."
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16030,7 +16030,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost non sta registrando le metriche delle prestazioni, come le connessioni al database, la latenza delle richieste e il carico del server. Senza di esse non c'è una cronologia da consultare quando gli utenti segnalano lentezza, né nulla da condividere con Mattermost Support."
+    "translation": "Bettermost non sta registrando le metriche delle prestazioni, come le connessioni al database, la latenza delle richieste e il carico del server. Senza di esse non c'è una cronologia da consultare quando gli utenti segnalano lentezza, né nulla da condividere con Bettermost Support."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16046,7 +16046,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "Riduci l'uso di memoria di Mattermost e dei suoi plugin, oppure aumenta il limite di memoria del container. Mantieni un margine sufficiente per i processi dei plugin, il runtime Go e i picchi di traffico."
+    "translation": "Riduci l'uso di memoria di Bettermost e dei suoi plugin, oppure aumenta il limite di memoria del container. Mantieni un margine sufficiente per i processi dei plugin, il runtime Go e i picchi di traffico."
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16066,7 +16066,7 @@
   },
   {
     "id": "health.rule.node_cpu_throttled.message",
-    "translation": "Il container è stato limitato (throttling) durante {{.throttled}} periodi di scheduling della CPU su {{.periods}}. Un throttling della CPU prolungato può rallentare Mattermost anche quando l'uso della CPU dell'host sembra basso."
+    "translation": "Il container è stato limitato (throttling) durante {{.throttled}} periodi di scheduling della CPU su {{.periods}}. Un throttling della CPU prolungato può rallentare Bettermost anche quando l'uso della CPU dell'host sembra basso."
   },
   {
     "id": "health.rule.node_cpu_throttled.remediation",
@@ -16082,7 +16082,7 @@
   },
   {
     "id": "health.rule.node_fd_exhaustion.remediation",
-    "translation": "Aumenta il limite dei file aperti: imposta LimitNOFILE nell'unità systemd di Mattermost, oppure aumenta l'ulimit nofile del container, quindi riavvia il server."
+    "translation": "Aumenta il limite dei file aperti: imposta LimitNOFILE nell'unità systemd di Bettermost, oppure aumenta l'ulimit nofile del container, quindi riavvia il server."
   },
   {
     "id": "health.rule.node_fd_exhaustion.title",
@@ -16126,11 +16126,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "L'host ha {{.available}} MB disponibili su {{.total}} MB. Mattermost e altri processi potrebbero essere terminati o rallentare se la memoria continua a diminuire."
+    "translation": "L'host ha {{.available}} MB disponibili su {{.total}} MB. Bettermost e altri processi potrebbero essere terminati o rallentare se la memoria continua a diminuire."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "Individua e riduci i processi che usano più memoria, oppure aggiungi memoria all'host. Esamina l'uso di memoria di Mattermost e dei plugin prima di riavviare i servizi."
+    "translation": "Individua e riduci i processi che usano più memoria, oppure aggiungi memoria all'host. Esamina l'uso di memoria di Bettermost e dei plugin prima di riavviare i servizi."
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16142,7 +16142,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Verifica che Mattermost sia in esecuzione su questo nodo, esamina i suoi log e il suo uso di CPU e memoria, e conferma che possa raggiungere gli altri nodi sulla porta gossip (ClusterSettings.GossipPort)."
+    "translation": "Verifica che Bettermost sia in esecuzione su questo nodo, esamina i suoi log e il suo uso di CPU e memoria, e conferma che possa raggiungere gli altri nodi sulla porta gossip (ClusterSettings.GossipPort)."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16150,7 +16150,7 @@
   },
   {
     "id": "health.rule.oauth_probe_failed.message",
-    "translation": "Il test di connettività al provider OAuth/OIDC non è riuscito da nessuno dei nodi Mattermost che hanno inviato dati, quindi l'accesso tramite questo provider probabilmente non è disponibile."
+    "translation": "Il test di connettività al provider OAuth/OIDC non è riuscito da nessuno dei nodi Bettermost che hanno inviato dati, quindi l'accesso tramite questo provider probabilmente non è disponibile."
   },
   {
     "id": "health.rule.oauth_probe_failed.message.partial",
@@ -16170,7 +16170,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "Il server aperto e la registrazione tramite email sono abilitati mentre la verifica dell'email è disattivata. TeamSettings.RestrictCreationToDomains limita la registrazione ad alcuni domini, ma Mattermost controlla solo che l'indirizzo termini con un dominio consentito, non che la persona ne sia la titolare. Chiunque possa raggiungere questo server può registrarsi con un dominio consentito e sembrare un collega. Se la registrazione aperta è voluta, silenzia questo rilevamento."
+    "translation": "Il server aperto e la registrazione tramite email sono abilitati mentre la verifica dell'email è disattivata. TeamSettings.RestrictCreationToDomains limita la registrazione ad alcuni domini, ma Bettermost controlla solo che l'indirizzo termini con un dominio consentito, non che la persona ne sia la titolare. Chiunque possa raggiungere questo server può registrarsi con un dominio consentito e sembrare un collega. Se la registrazione aperta è voluta, silenzia questo rilevamento."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16238,7 +16238,7 @@
   },
   {
     "id": "health.rule.push_proxy_unreachable.remediation",
-    "translation": "Controlla PushNotificationServer, i certificati TLS e lo stato del proxy push. Verifica che ogni nodo applicativo Mattermost possa raggiungere l'host configurato tramite HTTPS, quindi controlla il suo endpoint /version."
+    "translation": "Controlla PushNotificationServer, i certificati TLS e lo stato del proxy push. Verifica che ogni nodo applicativo Bettermost possa raggiungere l'host configurato tramite HTTPS, quindi controlla il suo endpoint /version."
   },
   {
     "id": "health.rule.push_proxy_unreachable.title",
@@ -16246,15 +16246,15 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com è il proxy push di test di Mattermost. Non ha SLA, ha una capacità limitata e non è destinato all'uso in produzione. La tua licenza include il Mattermost Hosted Push Notification Service: imposta PushNotificationServer su https://global.push.mattermost.com."
+    "translation": "push-test.mattermost.com è il proxy push di test di Bettermost. Non ha SLA, ha una capacità limitata e non è destinato all'uso in produzione. La tua licenza include il Bettermost Hosted Push Notification Service: imposta PushNotificationServer su https://global.push.mattermost.com."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "RateLimitSettings.Enable è false con {{.users}} utenti registrati. La limitazione della frequenza protegge il server da ondate di richieste e da client abusivi o malfunzionanti; con così tanti utenti, oltre a webhook e integrazioni bot, un singolo client configurato male può saturare l'API. Mattermost documenta il proprio limitatore integrato come pensato per installazioni più piccole (fino a qualche centinaio di utenti), quindi su scala maggiore la limitazione delle richieste è spesso gestita meglio da un load balancer o da un API gateway."
+    "translation": "RateLimitSettings.Enable è false con {{.users}} utenti registrati. La limitazione della frequenza protegge il server da ondate di richieste e da client abusivi o malfunzionanti; con così tanti utenti, oltre a webhook e integrazioni bot, un singolo client configurato male può saturare l'API. Bettermost documenta il proprio limitatore integrato come pensato per installazioni più piccole (fino a qualche centinaio di utenti), quindi su scala maggiore la limitazione delle richieste è spesso gestita meglio da un load balancer o da un API gateway."
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
-    "translation": "Assicurati che sia attiva una limitazione delle richieste adatta a questa scala, tramite la limitazione integrata di Mattermost (Console di Sistema > Ambiente > Limite di velocità) oppure sul tuo load balancer o gateway."
+    "translation": "Assicurati che sia attiva una limitazione delle richieste adatta a questa scala, tramite la limitazione integrata di Bettermost (Console di Sistema > Ambiente > Limite di velocità) oppure sul tuo load balancer o gateway."
   },
   {
     "id": "health.rule.ratelimit_off_large.title",
@@ -16298,11 +16298,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "Mattermost identifica gli account SAML tramite l'indirizzo email, perché IdAttribute è vuoto oppure indica un attributo email. Quando l'email di un utente cambia presso l'IdP, il collegamento al suo account esistente si interrompe."
+    "translation": "Bettermost identifica gli account SAML tramite l'indirizzo email, perché IdAttribute è vuoto oppure indica un attributo email. Quando l'email di un utente cambia presso l'IdP, il collegamento al suo account esistente si interrompe."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Configura l'IdP in modo che invii un identificatore stabile (come objectGUID o un ID immutabile), quindi imposta SamlSettings.IdAttribute sul nome di quell'attributo. Gli account esistenti passano al nuovo identificatore da soli: al prossimo accesso di ogni utente, Mattermost trova l'account tramite l'email e memorizza il nuovo ID."
+    "translation": "Configura l'IdP in modo che invii un identificatore stabile (come objectGUID o un ID immutabile), quindi imposta SamlSettings.IdAttribute sul nome di quell'attributo. Gli account esistenti passano al nuovo identificatore da soli: al prossimo accesso di ogni utente, Bettermost trova l'account tramite l'email e memorizza il nuovo ID."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16310,7 +16310,7 @@
   },
   {
     "id": "health.rule.saml_id_mutable.message",
-    "translation": "IdAttribute è {{.attribute}}. Nomi utente, uid e user principal name vengono spesso riassegnati tra dipendenti e, quando succede, la seconda persona eredita l'account Mattermost della prima."
+    "translation": "IdAttribute è {{.attribute}}. Nomi utente, uid e user principal name vengono spesso riassegnati tra dipendenti e, quando succede, la seconda persona eredita l'account Bettermost della prima."
   },
   {
     "id": "health.rule.saml_id_mutable.remediation",
@@ -16350,7 +16350,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost accetta le risposte SAML senza verificare la firma del tuo IdP, quindi non può distinguere una risposta di autenticazione autentica da una contraffatta."
+    "translation": "Bettermost accetta le risposte SAML senza verificare la firma del tuo IdP, quindi non può distinguere una risposta di autenticazione autentica da una contraffatta."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16474,7 +16474,7 @@
   },
   {
     "id": "health.rule.smtp_unreachable.remediation",
-    "translation": "Le notifiche email, gli inviti e le email di reimpostazione della password potrebbero non essere recapitati. Controlla server SMTP, porta, sicurezza della connessione e credenziali nella Console di Sistema, verifica che il server Mattermost possa raggiungere l'host SMTP, quindi usa Prova connessione per verificare."
+    "translation": "Le notifiche email, gli inviti e le email di reimpostazione della password potrebbero non essere recapitati. Controlla server SMTP, porta, sicurezza della connessione e credenziali nella Console di Sistema, verifica che il server Bettermost possa raggiungere l'host SMTP, quindi usa Prova connessione per verificare."
   },
   {
     "id": "health.rule.smtp_unreachable.title",
@@ -16498,7 +16498,7 @@
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.remediation",
-    "translation": "Aggiungi il certificato della CA interna all'archivio dei certificati attendibili del sistema su ogni server Mattermost, quindi imposta ServiceSettings.EnableInsecureOutgoingConnections su false."
+    "translation": "Aggiungi il certificato della CA interna all'archivio dei certificati attendibili del sistema su ogni server Bettermost, quindi imposta ServiceSettings.EnableInsecureOutgoingConnections su false."
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.title",
@@ -16546,23 +16546,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "In esecuzione: Mattermost {{.version}}. Il supporto per questa serie di versioni è terminato il {{.eol_date}}. Per questa serie di versioni non vengono più rilasciate patch di sicurezza."
+    "translation": "In esecuzione: Bettermost {{.version}}. Il supporto per questa serie di versioni è terminato il {{.eol_date}}. Per questa serie di versioni non vengono più rilasciate patch di sicurezza."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "In esecuzione: Mattermost {{.version}}, una serie di versioni meno recente che non è più supportata. Per questa serie di versioni non vengono più rilasciate patch di sicurezza."
+    "translation": "In esecuzione: Bettermost {{.version}}, una serie di versioni meno recente che non è più supportata. Per questa serie di versioni non vengono più rilasciate patch di sicurezza."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "In esecuzione: Mattermost {{.version}}, una serie di versioni meno recente che non è più supportata. Per questa serie di versioni non vengono più rilasciate patch di sicurezza. La versione con supporto esteso supportata più recente è {{.target}}."
+    "translation": "In esecuzione: Bettermost {{.version}}, una serie di versioni meno recente che non è più supportata. Per questa serie di versioni non vengono più rilasciate patch di sicurezza. La versione con supporto esteso supportata più recente è {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "In esecuzione: Mattermost {{.version}}. Il supporto per questa serie di versioni è terminato il {{.eol_date}}. Per questa serie di versioni non vengono più rilasciate patch di sicurezza. Aggiorna all'ultima versione."
+    "translation": "In esecuzione: Bettermost {{.version}}. Il supporto per questa serie di versioni è terminato il {{.eol_date}}. Per questa serie di versioni non vengono più rilasciate patch di sicurezza. Aggiorna all'ultima versione."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "In esecuzione: Mattermost {{.version}}. Il supporto per questa serie di versioni è terminato il {{.eol_date}}. Per questa serie di versioni non vengono più rilasciate patch di sicurezza. La versione con supporto esteso supportata più recente è {{.target}}."
+    "translation": "In esecuzione: Bettermost {{.version}}. Il supporto per questa serie di versioni è terminato il {{.eol_date}}. Per questa serie di versioni non vengono più rilasciate patch di sicurezza. La versione con supporto esteso supportata più recente è {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",
@@ -16570,7 +16570,7 @@
   },
   {
     "id": "health.rule.version_eol.title",
-    "translation": "La versione di Mattermost ha superato la fine del ciclo di vita"
+    "translation": "La versione di Bettermost ha superato la fine del ciclo di vita"
   },
   {
     "id": "health.rule.version_esr_near_eol.message",

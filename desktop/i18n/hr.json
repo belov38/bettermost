@@ -134,7 +134,7 @@
   "renderer.components.configureServer.name.info": "Ime koje će se prikazati u tvom popisu servera",
   "renderer.components.configureServer.name.placeholder": "Prikazano ime servera",
   "renderer.components.configureServer.title": "Pove#imo se s jednim serverom",
-  "renderer.components.configureServer.url.info": "URL tvog Mattermost servera",
+  "renderer.components.configureServer.url.info": "URL tvog Bettermost servera",
   "renderer.components.configureServer.url.ok": "URL servera je ispravna. Verzija servera: {serverVersion}",
   "renderer.components.configureServer.url.placeholder": "URL servera",
   "renderer.components.configureServer.url.validating": "Provjeravanje …",

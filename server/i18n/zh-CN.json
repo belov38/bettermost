@@ -85,7 +85,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "看来您的 Mattermost 邮件设置成功了！"
+    "translation": "看来您的 Bettermost 邮件设置成功了！"
   },
   {
     "id": "api.admin.test_email.missing_server",
@@ -97,7 +97,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - 测试邮件设置"
+    "translation": "Bettermost - 测试邮件设置"
   },
   {
     "id": "api.admin.test_s3.missing_s3_bucket",
@@ -341,7 +341,7 @@
   },
   {
     "id": "api.command.invite_people.desc",
-    "translation": "向您的 Mattermost 团队发送邀请邮件"
+    "translation": "向您的 Bettermost 团队发送邀请邮件"
   },
   {
     "id": "api.command.invite_people.email_invitations_off",
@@ -615,7 +615,7 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "显示 Mattermost 帮助信息"
+    "translation": "显示 Bettermost 帮助信息"
   },
   {
     "id": "api.command_help.name",
@@ -721,7 +721,7 @@
   },
   {
     "id": "api.command_logout.desc",
-    "translation": "退出登录 Mattermost"
+    "translation": "退出登录 Bettermost"
   },
   {
     "id": "api.command_logout.name",
@@ -1711,7 +1711,7 @@
   },
   {
     "id": "api.templates.post_body.button",
-    "translation": "在 Mattermost 中回复"
+    "translation": "在 Bettermost 中回复"
   },
   {
     "id": "api.templates.reset_body.button",
@@ -1771,7 +1771,7 @@
   },
   {
     "id": "api.templates.verify_body.info",
-    "translation": "此邮箱地址用于创建 Mattermost 账号。"
+    "translation": "此邮箱地址用于创建 Bettermost 账号。"
   },
   {
     "id": "api.templates.verify_body.title",
@@ -1791,7 +1791,7 @@
   },
   {
     "id": "api.templates.welcome_body.info",
-    "translation": "此邮箱地址用于创建 Mattermost 账号。"
+    "translation": "此邮箱地址用于创建 Bettermost 账号。"
   },
   {
     "id": "api.templates.welcome_body.title",
@@ -2967,7 +2967,7 @@
   },
   {
     "id": "ent.ldap.do_login.user_filtered.app_error",
-    "translation": "您的 AD/LDAP 账号没有使用此 Mattermost 服务器的权限。请向您的系统管理员询问确认 AD/LDAP 用户过滤器。"
+    "translation": "您的 AD/LDAP 账号没有使用此 Bettermost 服务器的权限。请向您的系统管理员询问确认 AD/LDAP 用户过滤器。"
   },
   {
     "id": "ent.ldap.do_login.user_not_registered.app_error",
@@ -2987,7 +2987,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "从 AD/LDAP 搜索用户失败。请测试 Mattermost 服务器是否可以连接您的 AD/LDAP 服务器后重新尝试。"
+    "translation": "从 AD/LDAP 搜索用户失败。请测试 Bettermost 服务器是否可以连接您的 AD/LDAP 服务器后重新尝试。"
   },
   {
     "id": "ent.ldap.validate_filter.app_error",
@@ -3031,7 +3031,7 @@
   },
   {
     "id": "ent.migration.migratetosaml.username_already_used_by_other_user",
-    "translation": "用户名已被其他 Mattermost 用户使用。"
+    "translation": "用户名已被其他 Bettermost 用户使用。"
   },
   {
     "id": "ent.saml.attribute.app_error",
@@ -3115,7 +3115,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost 安全公告"
+    "translation": "Bettermost 安全公告"
   },
   {
     "id": "mfa.activate.bad_token.app_error",
@@ -4243,7 +4243,7 @@
   },
   {
     "id": "oauth.gitlab.tos.error",
-    "translation": "GitLab 的使用条款已更新。请到 {{.URL}} 接受新的使用条款后再尝试登录 Mattermost。"
+    "translation": "GitLab 的使用条款已更新。请到 {{.URL}} 接受新的使用条款后再尝试登录 Bettermost。"
   },
   {
     "id": "plugin.api.update_user_status.bad_status",
@@ -5315,11 +5315,11 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "您的浏览器不再被 Mattermost 支持"
+    "translation": "您的浏览器不再被 Bettermost 支持"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Mattermost 不再支持此浏览器"
+    "translation": "Bettermost 不再支持此浏览器"
   },
   {
     "id": "web.error.unsupported_browser.min_os_version.windows",
@@ -5363,7 +5363,7 @@
   },
   {
     "id": "web.error.unsupported_browser.download_app_or_upgrade_browser",
-    "translation": "下载 Mattermost 应用或使用支持的浏览器以获得更好的体验。"
+    "translation": "下载 Bettermost 应用或使用支持的浏览器以获得更好的体验。"
   },
   {
     "id": "web.error.unsupported_browser.download",
@@ -5631,7 +5631,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "您在请求许可证前必须接受 Mattermost Software Evaluation Agreement 以及隐私政策。"
+    "translation": "您在请求许可证前必须接受 Bettermost Software Evaluation Agreement 以及隐私政策。"
   },
   {
     "id": "api.invalid_channel",
@@ -7063,7 +7063,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "什么是 Mattermost？"
+    "translation": "什么是 Bettermost？"
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -7071,7 +7071,7 @@
   },
   {
     "id": "api.templates.invite_body.subTitle",
-    "translation": "开始在 Mattermost 与您的团队合作"
+    "translation": "开始在 Bettermost 与您的团队合作"
   },
   {
     "id": "api.templates.email_footer_v2",
@@ -7107,11 +7107,11 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
-    "translation": "下载 Mattermost 应用"
+    "translation": "下载 Bettermost 应用"
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "打开 Mattermost"
+    "translation": "打开 Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.app_market_place",
@@ -7255,7 +7255,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "将以下 AES 256 位加密的邀请与密码一起发送给外部 Mattermost 管理员。对方将使用 `{{.Command}}` 斜杠命令来接受邀请。\n\n```\n{{.Invitation}}\n```\n\n**确保远程站点可以通过 {{.SiteURL}} 访问您的 Mattermost 实例**"
+    "translation": "将以下 AES 256 位加密的邀请与密码一起发送给外部 Bettermost 管理员。对方将使用 `{{.Command}}` 斜杠命令来接受邀请。\n\n```\n{{.Invitation}}\n```\n\n**确保远程站点可以通过 {{.SiteURL}} 访问您的 Bettermost 实例**"
   },
   {
     "id": "api.command_remote.invite_password.hint",
@@ -7295,11 +7295,11 @@
   },
   {
     "id": "api.command_remote.desc",
-    "translation": "邀请安全连接以在 Mattermost 实例之间进行通信。"
+    "translation": "邀请安全连接以在 Bettermost 实例之间进行通信。"
   },
   {
     "id": "api.command_remote.accept.help",
-    "translation": "接受来自外部 Mattermost 的邀请"
+    "translation": "接受来自外部 Bettermost 的邀请"
   },
   {
     "id": "api.command_remote.decode_invitation.error",
@@ -7391,7 +7391,7 @@
   },
   {
     "id": "api.command_share.invite_remote.help",
-    "translation": "邀请外部 Mattermost 实例加入当前共享频道"
+    "translation": "邀请外部 Bettermost 实例加入当前共享频道"
   },
   {
     "id": "api.command_share.invitation_sent",
@@ -7411,7 +7411,7 @@
   },
   {
     "id": "api.command_share.desc",
-    "translation": "与外部 Mattermost 实例共享当前频道。"
+    "translation": "与外部 Bettermost 实例共享当前频道。"
   },
   {
     "id": "api.command_share.could_not_uninvite.error",
@@ -7515,7 +7515,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "打开 Mattermost"
+    "translation": "打开 Bettermost"
   },
   {
     "id": "api.context.remote_id_missing.app_error",
@@ -7651,7 +7651,7 @@
   },
   {
     "id": "app.notification.footer.infoLogin",
-    "translation": "登录至 Mattermost"
+    "translation": "登录至 Bettermost"
   },
   {
     "id": "app.notification.footer.info",
@@ -7715,11 +7715,11 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_title",
-    "translation": "您的 Mattermost 许可证即将续订"
+    "translation": "您的 Bettermost 许可证即将续订"
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "您在 <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> 的 {{.SkuName}} 许可证将在 {{.Days}} 天后到期。希望您能继续享受 Mattermost 所提供的安全、关键任务级协作体验。"
+    "translation": "您在 <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> 的 {{.SkuName}} 许可证将在 {{.Days}} 天后到期。希望您能继续享受 Bettermost 所提供的安全、关键任务级协作体验。"
   },
   {
     "id": "api.templates.license_up_for_renewal_subject",
@@ -7727,7 +7727,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost 是一个灵活的开源通讯平台，可实现安全的团队协作。"
+    "translation": "Bettermost 是一个灵活的开源通讯平台，可实现安全的团队协作。"
   },
   {
     "id": "api.license.upgrade_needed.app_error",
@@ -8055,7 +8055,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost 是一个开源平台，用于跨工具和团队的安全通信、协作和工作编排。\nMattermost 包含两个关键工具：\n\n**频道** - 通过 1:1 和群组消息与您的团队保持联系。\n**[Playbooks](/playbooks)** - 构建和配置可重复的流程以实现特定且可预测的结果。\n\n[查看文档和指南]({{.HelpLink}})"
+    "translation": "Bettermost 是一个开源平台，用于跨工具和团队的安全通信、协作和工作编排。\nBettermost 包含两个关键工具：\n\n**频道** - 通过 1:1 和群组消息与您的团队保持联系。\n**[Playbooks](/playbooks)** - 构建和配置可重复的流程以实现特定且可预测的结果。\n\n[查看文档和指南]({{.HelpLink}})"
   },
   {
     "id": "api.team.invite_guests_to_channels.disabled.error",
@@ -8275,7 +8275,7 @@
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "该服务仅在 Mattermost Enterprise 版本中可用"
+    "translation": "该服务仅在 Bettermost Enterprise 版本中可用"
   },
   {
     "id": "app.oauth.remove_auth_data_by_client_id.app_error",
@@ -9003,7 +9003,7 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "与 Mattermost 客户门户的交互已被系统管理员禁用。"
+    "translation": "与 Bettermost 客户门户的交互已被系统管理员禁用。"
   },
   {
     "id": "api.command_share.invite_remote_to_channel.error",
@@ -9123,7 +9123,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "频道自动补全无法启用，因为频道索引表已过期。推荐您重新生成频道索引。查看 Mattermost 更新日志以了解更多信息"
+    "translation": "频道自动补全无法启用，因为频道索引表已过期。推荐您重新生成频道索引。查看 Bettermost 更新日志以了解更多信息"
   },
   {
     "id": "app.channel.bookmark.update.app_error",
@@ -10515,7 +10515,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.info",
-    "translation": "您收到此邮件是因为有人为 Mattermost 请求了登录链接。如果不是您本人操作，可以放心忽略此邮件。"
+    "translation": "您收到此邮件是因为有人为 Bettermost 请求了登录链接。如果不是您本人操作，可以放心忽略此邮件。"
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.title",
@@ -10527,7 +10527,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.title",
-    "translation": "登录 Mattermost"
+    "translation": "登录 Bettermost"
   },
   {
     "id": "api.templates.guest_magic_link_subject",
@@ -10671,7 +10671,7 @@
   },
   {
     "id": "ent.intune.login.account_not_found.app_error",
-    "translation": "您的账号尚未完全设置。请先通过网页或桌面端登录 Mattermost。"
+    "translation": "您的账号尚未完全设置。请先通过网页或桌面端登录 Bettermost。"
   },
   {
     "id": "ent.intune.login.extract_auth_data.app_error",
@@ -11487,7 +11487,7 @@
   },
   {
     "id": "api.templates.license_need_help.info",
-    "translation": "如需了解套餐与续费选项，请 <a href=\"https://mattermost.com/contact-sales/\">联系 Mattermost 专家</a> 获取帮助。"
+    "translation": "如需了解套餐与续费选项，请 <a href=\"https://mattermost.com/contact-sales/\">联系 Bettermost 专家</a> 获取帮助。"
   },
   {
     "id": "api.templates.license_need_help.title",
@@ -11499,7 +11499,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.heading",
-    "translation": "您的 Mattermost 许可证已到期"
+    "translation": "您的 Bettermost 许可证已到期"
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle",
@@ -11507,7 +11507,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle_two",
-    "translation": "请立即续费许可证，以继续使用 Mattermost 的全部功能。"
+    "translation": "请立即续费许可证，以继续使用 Bettermost 的全部功能。"
   },
   {
     "id": "api.upload.create.check_directory.app_error",
@@ -13551,7 +13551,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "仅 Mattermost Cloud 支持直接下载导出文件。"
+    "translation": "仅 Bettermost Cloud 支持直接下载导出文件。"
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -13787,7 +13787,7 @@
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
-    "translation": "'atmos/camo' 图像代理类型已在 Mattermost v12.0 中移除。请将 ImageProxySettings.ImageProxyType 设置为 'local'，或将 ImageProxySettings.Enable 设置为 false 以禁用图像代理。"
+    "translation": "'atmos/camo' 图像代理类型已在 Bettermost v12.0 中移除。请将 ImageProxySettings.ImageProxyType 设置为 'local'，或将 ImageProxySettings.Enable 设置为 false 以禁用图像代理。"
   },
   {
     "id": "model.config.is_valid.feature_flags.apps_enabled.app_error",
@@ -14543,11 +14543,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message",
-    "translation": "push-test.mattermost.com 是 Mattermost 的测试推送代理。它没有 SLA，吞吐量有限，且不适用于生产环境。除小规模测试外，移动推送的送达将不可靠。"
+    "translation": "push-test.mattermost.com 是 Bettermost 的测试推送代理。它没有 SLA，吞吐量有限，且不适用于生产环境。除小规模测试外，移动推送的送达将不可靠。"
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "将 PushNotificationServer 指向生产环境的推送代理，即为您自行构建的移动应用提供服务的自托管 Mattermost Push Proxy。"
+    "translation": "将 PushNotificationServer 指向生产环境的推送代理，即为您自行构建的移动应用提供服务的自托管 Bettermost Push Proxy。"
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14571,7 +14571,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "通过 HTTPS 提供 Mattermost 服务，并将站点 URL 更新为 https:// 地址。"
+    "translation": "通过 HTTPS 提供 Bettermost 服务，并将站点 URL 更新为 https:// 地址。"
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -14785,7 +14785,7 @@
   },
   {
     "id": "app.admin.get_latest_version.disabled.app_error",
-    "translation": "检查最新 Mattermost 版本的功能已禁用。请开启“检查安全和版本更新”以允许此操作。"
+    "translation": "检查最新 Bettermost 版本的功能已禁用。请开启“检查安全和版本更新”以允许此操作。"
   },
   {
     "id": "app.channel.get_channel_admins.app_error",
@@ -15279,11 +15279,11 @@
   },
   {
     "id": "health.rule.bind_privileged_port.message",
-    "translation": "ServiceSettings.ListenAddress 绑定了端口 {{.port}}，该端口低于 1024。在 Linux 上，不以 root 身份运行的 Mattermost 服务器只能通过其二进制文件上的 CAP_NET_BIND_SERVICE 文件能力绑定此端口。软件包升级会替换二进制文件并清除该能力，因此服务器可能会在下次升级后无法启动，并报错“bind: permission denied”。配置无法显示该能力的授予方式，因此即使您已通过 systemd 单元授予该能力，此警告仍会保留。"
+    "translation": "ServiceSettings.ListenAddress 绑定了端口 {{.port}}，该端口低于 1024。在 Linux 上，不以 root 身份运行的 Bettermost 服务器只能通过其二进制文件上的 CAP_NET_BIND_SERVICE 文件能力绑定此端口。软件包升级会替换二进制文件并清除该能力，因此服务器可能会在下次升级后无法启动，并报错“bind: permission denied”。配置无法显示该能力的授予方式，因此即使您已通过 systemd 单元授予该能力，此警告仍会保留。"
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "在 Mattermost 的 systemd 单元中添加 AmbientCapabilities=CAP_NET_BIND_SERVICE，使该能力在升级后得以保留；或在每次升级后重新运行 setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost。另外，也可以在 Mattermost 前面放置反向代理，并将 Mattermost 绑定到 8065 等高位端口。"
+    "translation": "在 Bettermost 的 systemd 单元中添加 AmbientCapabilities=CAP_NET_BIND_SERVICE，使该能力在升级后得以保留；或在每次升级后重新运行 setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost。另外，也可以在 Bettermost 前面放置反向代理，并将 Bettermost 绑定到 8065 等高位端口。"
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15327,7 +15327,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "高可用部署中有 {{.users}} 位注册用户，默认的内存 LRU 缓存意味着每个节点都维护自己的副本，并通过 gossip 进行失效处理。Mattermost 建议在用户数达到 100,000 及以上时使用 Redis，以减少此规模下的缓存失效流量。"
+    "translation": "高可用部署中有 {{.users}} 位注册用户，默认的内存 LRU 缓存意味着每个节点都维护自己的副本，并通过 gossip 进行失效处理。Bettermost 建议在用户数达到 100,000 及以上时使用 Redis，以减少此规模下的缓存失效流量。"
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15339,7 +15339,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled.message",
-    "translation": "此服务器有 {{.users}} 名注册用户，但运行在单个节点上，没有高可用性。Mattermost 的参考架构建议在超过 200 名用户时启用高可用性，因此请在节点故障或升级导致工作区离线之前做好规划。"
+    "translation": "此服务器有 {{.users}} 名注册用户，但运行在单个节点上，没有高可用性。Bettermost 的参考架构建议在超过 200 名用户时启用高可用性，因此请在节点故障或升级导致工作区离线之前做好规划。"
   },
   {
     "id": "health.rule.cluster_not_enabled.remediation",
@@ -15351,7 +15351,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.message",
-    "translation": "此服务器有 {{.users}} 名注册用户，但运行在单个节点上，没有高可用性。任何节点故障、重启或升级都会导致整个工作区离线。在此规模下，Mattermost 的参考架构要求启用高可用性。"
+    "translation": "此服务器有 {{.users}} 名注册用户，但运行在单个节点上，没有高可用性。任何节点故障、重启或升级都会导致整个工作区离线。在此规模下，Bettermost 的参考架构要求启用高可用性。"
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.remediation",
@@ -15391,7 +15391,7 @@
   },
   {
     "id": "health.rule.cluster_version_skew.title",
-    "translation": "在集群中检测到多个 Mattermost 版本"
+    "translation": "在集群中检测到多个 Bettermost 版本"
   },
   {
     "id": "health.rule.compliance_no_dir.message",
@@ -15483,7 +15483,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}} 低于支持的最低版本 {{.minimum}}。Mattermost 仍可在其上启动，但不受支持的版本可能会导致意外行为。请升级到 PostgreSQL {{.minimum}} 或更高版本。"
+    "translation": "PostgreSQL {{.version}} 低于支持的最低版本 {{.minimum}}。Bettermost 仍可在其上启动，但不受支持的版本可能会导致意外行为。请升级到 PostgreSQL {{.minimum}} 或更高版本。"
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15567,7 +15567,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "服务器运行在 {{.os}} 上。Mattermost 在生产环境中支持 Linux；其他操作系统仅适用于开发。"
+    "translation": "服务器运行在 {{.os}} 上。Bettermost 在生产环境中支持 Linux；其他操作系统仅适用于开发。"
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15663,7 +15663,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}} 高于支持的主版本（{{.min}} 到 {{.max}}）。请将 Mattermost 升级到支持该版本的发行版，或将搜索集群退回到受支持的版本。"
+    "translation": "{{.backend}} {{.version}} 高于支持的主版本（{{.min}} 到 {{.max}}）。请将 Bettermost 升级到支持该版本的发行版，或将搜索集群退回到受支持的版本。"
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15679,7 +15679,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.remediation",
-    "translation": "运行此 Mattermost 版本所支持的搜索集群主版本。"
+    "translation": "运行此 Bettermost 版本所支持的搜索集群主版本。"
   },
   {
     "id": "health.rule.es_version_unsupported.title",
@@ -15703,7 +15703,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "请立即扩展该卷，或从其文件系统中移除无关数据；请勿从 FileSettings.Directory 中手动删除由 Mattermost 管理的文件。请保持至少 10% 或 10 GiB 的可用空间，且绝不能少于 1 GiB。"
+    "translation": "请立即扩展该卷，或从其文件系统中移除无关数据；请勿从 FileSettings.Directory 中手动删除由 Bettermost 管理的文件。请保持至少 10% 或 10 GiB 的可用空间，且绝不能少于 1 GiB。"
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15715,7 +15715,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "请扩展该卷，或从其文件系统中移除无关数据；请勿从 FileSettings.Directory 中手动删除由 Mattermost 管理的文件。请保持至少 10% 或 10 GiB 的可用空间，且绝不能少于 1 GiB。"
+    "translation": "请扩展该卷，或从其文件系统中移除无关数据；请勿从 FileSettings.Directory 中手动删除由 Bettermost 管理的文件。请保持至少 10% 或 10 GiB 的可用空间，且绝不能少于 1 GiB。"
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15727,7 +15727,7 @@
   },
   {
     "id": "health.rule.filestore_local_in_cluster.remediation",
-    "translation": "在每个应用节点上，使用 FileSettings.Directory 路径运行 findmnt。相对路径以 Mattermost 工作目录（通常为 /opt/mattermost）为基准解析。每个节点都必须显示相同的远程来源，并且 Mattermost 用户必须能够在其中读写。如果该目录不是共享挂载，请将其迁移到共享挂载，或将 FileSettings.DriverName 切换为 amazons3。"
+    "translation": "在每个应用节点上，使用 FileSettings.Directory 路径运行 findmnt。相对路径以 Bettermost 工作目录（通常为 /opt/mattermost）为基准解析。每个节点都必须显示相同的远程来源，并且 Bettermost 用户必须能够在其中读写。如果该目录不是共享挂载，请将其迁移到共享挂载，或将 FileSettings.DriverName 切换为 amazons3。"
   },
   {
     "id": "health.rule.filestore_local_in_cluster.title",
@@ -15767,7 +15767,7 @@
   },
   {
     "id": "health.rule.filestore_unreachable.remediation",
-    "translation": "请检查文件存储设置，然后在 系统控制台 > 环境 > 文件存储 中使用“测试连接”。如果使用本地存储，请检查 FileSettings.Directory 是否存在，以及 Mattermost 用户能否写入该目录。如果使用 Amazon S3，请检查存储桶、端点和凭据。"
+    "translation": "请检查文件存储设置，然后在 系统控制台 > 环境 > 文件存储 中使用“测试连接”。如果使用本地存储，请检查 FileSettings.Directory 是否存在，以及 Bettermost 用户能否写入该目录。如果使用 Amazon S3，请检查存储桶、端点和凭据。"
   },
   {
     "id": "health.rule.filestore_unreachable.title",
@@ -15819,7 +15819,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute 为 {{.attribute}}。Mattermost 通过此属性将每个账号关联到其目录条目，因此当用户的邮箱地址发生变化（结婚、品牌更名、部门调动）时，该关联会断开，用户将无法再访问其现有账号。"
+    "translation": "IdAttribute 为 {{.attribute}}。Bettermost 通过此属性将每个账号关联到其目录条目，因此当用户的邮箱地址发生变化（结婚、品牌更名、部门调动）时，该关联会断开，用户将无法再访问其现有账号。"
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15863,7 +15863,7 @@
   },
   {
     "id": "health.rule.ldap_probe_failed.remediation",
-    "translation": "请查看错误详情，然后确认 LdapServer、LdapPort、ConnectionSecurity 和绑定凭据，并确认 Mattermost 服务器能够访问 LDAP 服务器。使用 AD/LDAP 页面上的“测试连接”再次检查。"
+    "translation": "请查看错误详情，然后确认 LdapServer、LdapPort、ConnectionSecurity 和绑定凭据，并确认 Bettermost 服务器能够访问 LDAP 服务器。使用 AD/LDAP 页面上的“测试连接”再次检查。"
   },
   {
     "id": "health.rule.ldap_probe_failed.title",
@@ -15883,11 +15883,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "有 {{.users}} 个活跃用户账号是手动管理的。工作区用户超过 100 人时，Mattermost 建议使用单点登录：在此规模下手动管理账号会导致过时账号、入职延迟和离职清理遗漏，每一项都是安全和许可方面的风险。"
+    "translation": "有 {{.users}} 个活跃用户账号是手动管理的。工作区用户超过 100 人时，Bettermost 建议使用单点登录：在此规模下手动管理账号会导致过时账号、入职延迟和离职清理遗漏，每一项都是安全和许可方面的风险。"
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "将 Mattermost 连接到您的身份提供商：如果您运行目录服务，请使用 AD/LDAP，否则请使用 SAML 或 OpenID Connect。"
+    "translation": "将 Bettermost 连接到您的身份提供商：如果您运行目录服务，请使用 AD/LDAP，否则请使用 SAML 或 OpenID Connect。"
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15895,11 +15895,11 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost 不会验证 LDAP 服务器的 TLS 证书，因此与目录的连接容易受到中间人攻击。这仅在开发和测试中可以接受。"
+    "translation": "Bettermost 不会验证 LDAP 服务器的 TLS 证书，因此与目录的连接容易受到中间人攻击。这仅在开发和测试中可以接受。"
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
-    "translation": "在 Mattermost 服务器上安装 LDAP 服务器的 CA 证书链，并将 SkipCertificateVerification 设置为 false。"
+    "translation": "在 Bettermost 服务器上安装 LDAP 服务器的 CA 证书链，并将 SkipCertificateVerification 设置为 false。"
   },
   {
     "id": "health.rule.ldap_skip_cert.title",
@@ -15979,7 +15979,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile 为 false，因此服务器不会写入日志文件。这样一来，即使外部收集器捕获了 stdout 或 journald，支持包中也不会包含服务器日志，与 Mattermost 支持团队一起排查问题也会花费更长时间。"
+    "translation": "LogSettings.EnableFile 为 false，因此服务器不会写入日志文件。这样一来，即使外部收集器捕获了 stdout 或 journald，支持包中也不会包含服务器日志，与 Bettermost 支持团队一起排查问题也会花费更长时间。"
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16015,7 +16015,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost 未记录性能指标，例如数据库连接、请求延迟和服务器负载。没有这些指标，当用户反映速度变慢时就没有历史记录可供回顾，也没有任何数据可以提供给 Mattermost 支持团队。"
+    "translation": "Bettermost 未记录性能指标，例如数据库连接、请求延迟和服务器负载。没有这些指标，当用户反映速度变慢时就没有历史记录可供回顾，也没有任何数据可以提供给 Bettermost 支持团队。"
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16031,7 +16031,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "减少 Mattermost 及其插件的内存使用，或提高容器内存上限。请为插件进程、Go 运行时和流量高峰保留足够的余量。"
+    "translation": "减少 Bettermost 及其插件的内存使用，或提高容器内存上限。请为插件进程、Go 运行时和流量高峰保留足够的余量。"
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16051,7 +16051,7 @@
   },
   {
     "id": "health.rule.node_cpu_throttled.message",
-    "translation": "在 {{.periods}} 个 CPU 调度周期中，该容器有 {{.throttled}} 个周期被限流。持续的 CPU 限流可能会使 Mattermost 变慢，即使主机 CPU 使用率看起来很低。"
+    "translation": "在 {{.periods}} 个 CPU 调度周期中，该容器有 {{.throttled}} 个周期被限流。持续的 CPU 限流可能会使 Bettermost 变慢，即使主机 CPU 使用率看起来很低。"
   },
   {
     "id": "health.rule.node_cpu_throttled.remediation",
@@ -16067,7 +16067,7 @@
   },
   {
     "id": "health.rule.node_fd_exhaustion.remediation",
-    "translation": "提高打开文件数上限：在 Mattermost 的 systemd 单元中设置 LimitNOFILE，或提高容器的 nofile ulimit，然后重启服务器。"
+    "translation": "提高打开文件数上限：在 Bettermost 的 systemd 单元中设置 LimitNOFILE，或提高容器的 nofile ulimit，然后重启服务器。"
   },
   {
     "id": "health.rule.node_fd_exhaustion.title",
@@ -16111,11 +16111,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "主机的可用内存为 {{.available}} MB，总内存为 {{.total}} MB。如果内存继续减少，Mattermost 和其他进程可能会被终止或变慢。"
+    "translation": "主机的可用内存为 {{.available}} MB，总内存为 {{.total}} MB。如果内存继续减少，Bettermost 和其他进程可能会被终止或变慢。"
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "找出占用内存最多的进程并减少其内存使用，或为主机增加内存。在重启服务之前，请检查 Mattermost 和插件的内存使用情况。"
+    "translation": "找出占用内存最多的进程并减少其内存使用，或为主机增加内存。在重启服务之前，请检查 Bettermost 和插件的内存使用情况。"
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16127,7 +16127,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "检查此节点上的 Mattermost 是否正在运行，查看其日志及 CPU 和内存使用情况，并确认它能够通过 gossip 端口（ClusterSettings.GossipPort）访问其他节点。"
+    "translation": "检查此节点上的 Bettermost 是否正在运行，查看其日志及 CPU 和内存使用情况，并确认它能够通过 gossip 端口（ClusterSettings.GossipPort）访问其他节点。"
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16135,7 +16135,7 @@
   },
   {
     "id": "health.rule.oauth_probe_failed.message",
-    "translation": "所有报告的 Mattermost 节点上的 OAuth/OIDC 提供商连接探测均失败，因此很可能无法通过此提供商登录。"
+    "translation": "所有报告的 Bettermost 节点上的 OAuth/OIDC 提供商连接探测均失败，因此很可能无法通过此提供商登录。"
   },
   {
     "id": "health.rule.oauth_probe_failed.message.partial",
@@ -16155,7 +16155,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "已启用开放服务器和邮箱注册，但邮箱验证已关闭。TeamSettings.RestrictCreationToDomains 将注册限制在某些域名，但 Mattermost 只检查地址是否以允许的域名结尾，而不检查此人是否拥有该地址。任何能访问此服务器的人都可以使用允许的域名注册，并冒充同事。如果开放注册是有意为之，请将此检查结果静音。"
+    "translation": "已启用开放服务器和邮箱注册，但邮箱验证已关闭。TeamSettings.RestrictCreationToDomains 将注册限制在某些域名，但 Bettermost 只检查地址是否以允许的域名结尾，而不检查此人是否拥有该地址。任何能访问此服务器的人都可以使用允许的域名注册，并冒充同事。如果开放注册是有意为之，请将此检查结果静音。"
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16223,7 +16223,7 @@
   },
   {
     "id": "health.rule.push_proxy_unreachable.remediation",
-    "translation": "请检查 PushNotificationServer、TLS 证书和推送代理的健康状况。确认每个 Mattermost 应用节点都能通过 HTTPS 访问配置的主机，然后验证其 /version 端点。"
+    "translation": "请检查 PushNotificationServer、TLS 证书和推送代理的健康状况。确认每个 Bettermost 应用节点都能通过 HTTPS 访问配置的主机，然后验证其 /version 端点。"
   },
   {
     "id": "health.rule.push_proxy_unreachable.title",
@@ -16231,15 +16231,15 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com 是 Mattermost 的测试推送代理。它没有 SLA，吞吐量有限，且不适用于生产环境。您的许可证包含 Mattermost Hosted Push Notification Service：请将 PushNotificationServer 设置为 https://global.push.mattermost.com。"
+    "translation": "push-test.mattermost.com 是 Bettermost 的测试推送代理。它没有 SLA，吞吐量有限，且不适用于生产环境。您的许可证包含 Bettermost Hosted Push Notification Service：请将 PushNotificationServer 设置为 https://global.push.mattermost.com。"
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "RateLimitSettings.Enable 为 false，而注册用户数为 {{.users}}。速率限制可保护服务器免受请求洪泛以及滥用或行为异常的客户端的影响；在用户如此之多、还有 Webhook 和机器人集成的情况下，单个配置错误的客户端就可能使 API 饱和。Mattermost 的文档说明其内置速率限制器适用于较小规模的部署（最多几百位用户），因此在更大规模下，请求限流通常更适合在负载均衡器或 API 网关上处理。"
+    "translation": "RateLimitSettings.Enable 为 false，而注册用户数为 {{.users}}。速率限制可保护服务器免受请求洪泛以及滥用或行为异常的客户端的影响；在用户如此之多、还有 Webhook 和机器人集成的情况下，单个配置错误的客户端就可能使 API 饱和。Bettermost 的文档说明其内置速率限制器适用于较小规模的部署（最多几百位用户），因此在更大规模下，请求限流通常更适合在负载均衡器或 API 网关上处理。"
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
-    "translation": "请确保已部署适合此规模的请求限流，可以使用 Mattermost 的内置速率限制（系统控制台 > 环境 > 速率限制），也可以在负载均衡器或网关上实现。"
+    "translation": "请确保已部署适合此规模的请求限流，可以使用 Bettermost 的内置速率限制（系统控制台 > 环境 > 速率限制），也可以在负载均衡器或网关上实现。"
   },
   {
     "id": "health.rule.ratelimit_off_large.title",
@@ -16283,11 +16283,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "Mattermost 以邮箱地址作为 SAML 账号的标识，原因是 IdAttribute 为空，或其指定的是邮箱属性。当用户在 IdP 中的邮箱发生变化时，与其现有账号的关联将会断开。"
+    "translation": "Bettermost 以邮箱地址作为 SAML 账号的标识，原因是 IdAttribute 为空，或其指定的是邮箱属性。当用户在 IdP 中的邮箱发生变化时，与其现有账号的关联将会断开。"
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "将 IdP 配置为发送稳定的标识符（例如 objectGUID 或不可变 ID），然后将 SamlSettings.IdAttribute 设置为该属性的名称。现有账号会自动迁移到新标识符：在每位用户下次登录时，Mattermost 会通过邮箱找到该账号并存储新的 ID。"
+    "translation": "将 IdP 配置为发送稳定的标识符（例如 objectGUID 或不可变 ID），然后将 SamlSettings.IdAttribute 设置为该属性的名称。现有账号会自动迁移到新标识符：在每位用户下次登录时，Bettermost 会通过邮箱找到该账号并存储新的 ID。"
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16295,7 +16295,7 @@
   },
   {
     "id": "health.rule.saml_id_mutable.message",
-    "translation": "IdAttribute 为 {{.attribute}}。用户名、uid 和用户主体名称经常在员工之间重复使用，发生这种情况时，第二个人会继承第一个人的 Mattermost 账号。"
+    "translation": "IdAttribute 为 {{.attribute}}。用户名、uid 和用户主体名称经常在员工之间重复使用，发生这种情况时，第二个人会继承第一个人的 Bettermost 账号。"
   },
   {
     "id": "health.rule.saml_id_mutable.remediation",
@@ -16335,7 +16335,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost 接受 SAML 响应时不验证您的 IdP 的签名，因此无法区分真实的认证响应和伪造的响应。"
+    "translation": "Bettermost 接受 SAML 响应时不验证您的 IdP 的签名，因此无法区分真实的认证响应和伪造的响应。"
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16459,7 +16459,7 @@
   },
   {
     "id": "health.rule.smtp_unreachable.remediation",
-    "translation": "邮件通知、邀请和密码重置邮件可能无法送达。请在系统控制台中检查 SMTP 服务器、端口、连接安全和凭据，确认 Mattermost 服务器能够访问 SMTP 主机，然后使用“测试连接”进行验证。"
+    "translation": "邮件通知、邀请和密码重置邮件可能无法送达。请在系统控制台中检查 SMTP 服务器、端口、连接安全和凭据，确认 Bettermost 服务器能够访问 SMTP 主机，然后使用“测试连接”进行验证。"
   },
   {
     "id": "health.rule.smtp_unreachable.title",
@@ -16483,7 +16483,7 @@
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.remediation",
-    "translation": "将内部 CA 证书添加到每台 Mattermost 服务器的系统信任存储中，然后将 ServiceSettings.EnableInsecureOutgoingConnections 设置为 false。"
+    "translation": "将内部 CA 证书添加到每台 Bettermost 服务器的系统信任存储中，然后将 ServiceSettings.EnableInsecureOutgoingConnections 设置为 false。"
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.title",
@@ -16531,23 +16531,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "正在运行 Mattermost {{.version}}。此版本系列的支持已于 {{.eol_date}} 结束。此版本系列不再提供安全补丁。"
+    "translation": "正在运行 Bettermost {{.version}}。此版本系列的支持已于 {{.eol_date}} 结束。此版本系列不再提供安全补丁。"
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "正在运行 Mattermost {{.version}}，这是一个已不再受支持的旧版本系列。此版本系列不再提供安全补丁。"
+    "translation": "正在运行 Bettermost {{.version}}，这是一个已不再受支持的旧版本系列。此版本系列不再提供安全补丁。"
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "正在运行 Mattermost {{.version}}，这是一个已不再受支持的旧版本系列。此版本系列不再提供安全补丁。仍受支持的最新扩展支持版本为 {{.target}}。"
+    "translation": "正在运行 Bettermost {{.version}}，这是一个已不再受支持的旧版本系列。此版本系列不再提供安全补丁。仍受支持的最新扩展支持版本为 {{.target}}。"
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "正在运行 Mattermost {{.version}}。此版本系列的支持已于 {{.eol_date}} 结束。此版本系列不再提供安全补丁。请升级到最新版本。"
+    "translation": "正在运行 Bettermost {{.version}}。此版本系列的支持已于 {{.eol_date}} 结束。此版本系列不再提供安全补丁。请升级到最新版本。"
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "正在运行 Mattermost {{.version}}。此版本系列的支持已于 {{.eol_date}} 结束。此版本系列不再提供安全补丁。仍受支持的最新扩展支持版本为 {{.target}}。"
+    "translation": "正在运行 Bettermost {{.version}}。此版本系列的支持已于 {{.eol_date}} 结束。此版本系列不再提供安全补丁。仍受支持的最新扩展支持版本为 {{.target}}。"
   },
   {
     "id": "health.rule.version_eol.remediation",
@@ -16555,7 +16555,7 @@
   },
   {
     "id": "health.rule.version_eol.title",
-    "translation": "Mattermost 版本已结束生命周期"
+    "translation": "Bettermost 版本已结束生命周期"
   },
   {
     "id": "health.rule.version_esr_near_eol.message",

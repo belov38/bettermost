@@ -217,7 +217,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - Test af E-Mail indstillinger"
+    "translation": "Bettermost - Test af E-Mail indstillinger"
   },
   {
     "id": "api.admin.test_email.reenter_password",
@@ -229,7 +229,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "Det ser ud til at din Mattermost e-mail er sat korrekt op!"
+    "translation": "Det ser ud til at din Bettermost e-mail er sat korrekt op!"
   },
   {
     "id": "api.admin.saml.not_available.app_error",
@@ -397,7 +397,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Tilføj mig til hold og kanaler, som jeg skal interagere med. For at opnå dette, brug browser eller Mattermost skrivebordsapplikation."
+    "translation": "Tilføj mig til hold og kanaler, som jeg skal interagere med. For at opnå dette, brug browser eller Bettermost skrivebordsapplikation."
   },
   {
     "id": "api.bot.create_disabled",
@@ -1364,7 +1364,7 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "Vis Mattermost hjælpebesked"
+    "translation": "Vis Bettermost hjælpebesked"
   },
   {
     "id": "api.command_help.name",
@@ -1372,7 +1372,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost er en open source-platform til sikker kommunikation, samarbejde og orkestrering af arbejde på tværs af værktøjer og teams.\r\nMattermost indeholder to nøgleværktøjer:\r\n\r\n**Kanaler** - Hold kontakten med dit team via 1:1- og gruppebeskeder.\r\n**[Playbooks](/playbooks)** - Byg og konfigurer gentagelige processer for at opnå specifikke og forudsigelige resultater.\r\n\r\n[Se dokumentation og vejledninger]({{.HelpLink}})"
+    "translation": "Bettermost er en open source-platform til sikker kommunikation, samarbejde og orkestrering af arbejde på tværs af værktøjer og teams.\r\nBettermost indeholder to nøgleværktøjer:\r\n\r\n**Kanaler** - Hold kontakten med dit team via 1:1- og gruppebeskeder.\r\n**[Playbooks](/playbooks)** - Byg og konfigurer gentagelige processer for at opnå specifikke og forudsigelige resultater.\r\n\r\n[Se dokumentation og vejledninger]({{.HelpLink}})"
   },
   {
     "id": "api.command_invite.channel.app_error",
@@ -1479,7 +1479,7 @@
   },
   {
     "id": "api.command_logout.desc",
-    "translation": "Log ud af Mattermost"
+    "translation": "Log ud af Bettermost"
   },
   {
     "id": "api.command_logout.name",
@@ -1719,7 +1719,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "Send følgende AES 256-bit krypterede invitation til den eksterne Mattermost Systemadministrator sammen med adgangskoden. De vil bruge `{{.Command}}` slash-kommandoen til at acceptere invitationen.\n\n```\n{{.Invitation}}\n```\n\n**Sørg for at den sikre forbindelse kan tilgå din Mattermost-instans via** {{.SiteURL}}"
+    "translation": "Send følgende AES 256-bit krypterede invitation til den eksterne Bettermost Systemadministrator sammen med adgangskoden. De vil bruge `{{.Command}}` slash-kommandoen til at acceptere invitationen.\n\n```\n{{.Invitation}}\n```\n\n**Sørg for at den sikre forbindelse kan tilgå din Mattermost-instans via** {{.SiteURL}}"
   },
   {
     "id": "api.command_remote.missing_command",
@@ -2059,7 +2059,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "Kanal-autofuldførelse kan ikke aktiveres, da kanalindeks-skemaet er forældet. Det anbefales at gendanne dit kanalindeks. Se Mattermost-ændringsloggen for mere information"
+    "translation": "Kanal-autofuldførelse kan ikke aktiveres, da kanalindeks-skemaet er forældet. Det anbefales at gendanne dit kanalindeks. Se Bettermost-ændringsloggen for mere information"
   },
   {
     "id": "api.config.update_config.clear_siteurl.app_error",
@@ -2307,7 +2307,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Åbn Mattermost"
+    "translation": "Åbn Bettermost"
   },
   {
     "id": "api.email_batching.send_batched_email_notification.messageButton",
@@ -3548,11 +3548,11 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "Interaktioner med Mattermost Kundeportalen er blevet deaktiveret af systemadministratoren."
+    "translation": "Interaktioner med Bettermost Kundeportalen er blevet deaktiveret af systemadministratoren."
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Tjenesten er kun tilgængelig i Mattermost Enterprise-udgaven"
+    "translation": "Tjenesten er kun tilgængelig i Bettermost Enterprise-udgaven"
   },
   {
     "id": "api.server.license_up_for_renewal.error_sending_email",
@@ -3872,7 +3872,7 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Åbn Mattermost"
+    "translation": "Åbn Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
@@ -4004,7 +4004,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.info",
-    "translation": "Denne e-mail blev sendt til dig, fordi nogen anmodede om et login-link til Mattermost. Hvis du ikke anmodede om dette, kan du roligt ignorere denne e-mail."
+    "translation": "Denne e-mail blev sendt til dig, fordi nogen anmodede om et login-link til Bettermost. Hvis du ikke anmodede om dette, kan du roligt ignorere denne e-mail."
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.title",
@@ -4016,7 +4016,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.title",
-    "translation": "Log ind på Mattermost"
+    "translation": "Log ind på Bettermost"
   },
   {
     "id": "api.templates.guest_magic_link_subject",
@@ -4028,7 +4028,7 @@
   },
   {
     "id": "api.templates.invite_body.subTitle",
-    "translation": "Begynd at samarbejde med dit team på Mattermost"
+    "translation": "Begynd at samarbejde med dit team på Bettermost"
   },
   {
     "id": "api.templates.invite_body.title",
@@ -4040,7 +4040,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost er en fleksibel, open source-meddelelsesplatform, der muliggør sikker teamsamarbejde."
+    "translation": "Bettermost er en fleksibel, open source-meddelelsesplatform, der muliggør sikker teamsamarbejde."
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -4048,7 +4048,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Hvad er Mattermost?"
+    "translation": "Hvad er Bettermost?"
   },
   {
     "id": "api.templates.invite_body_guest.subTitle",
@@ -4128,7 +4128,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "Din {{.SkuName}}-licens til <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> udløber om {{.Days}} dage. Vi håber, du nyder den sikre, forretningskritiske samarbejdsmulighed, som Mattermost tilbyder."
+    "translation": "Din {{.SkuName}}-licens til <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> udløber om {{.Days}} dage. Vi håber, du nyder den sikre, forretningskritiske samarbejdsmulighed, som Bettermost tilbyder."
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle_two",
@@ -4172,7 +4172,7 @@
   },
   {
     "id": "api.templates.post_body.button",
-    "translation": "Svar i Mattermost"
+    "translation": "Svar i Bettermost"
   },
   {
     "id": "api.templates.questions_footer.info",
@@ -4264,7 +4264,7 @@
   },
   {
     "id": "api.templates.verify_body.info",
-    "translation": "Denne e-mailadresse blev brugt til at oprette en konto hos Mattermost."
+    "translation": "Denne e-mailadresse blev brugt til at oprette en konto hos Bettermost."
   },
   {
     "id": "api.templates.verify_body.info1",
@@ -4308,7 +4308,7 @@
   },
   {
     "id": "api.templates.welcome_body.info",
-    "translation": "Denne e-mailadresse blev brugt til at oprette en konto hos Mattermost."
+    "translation": "Denne e-mailadresse blev brugt til at oprette en konto hos Bettermost."
   },
   {
     "id": "api.templates.welcome_body.info1",
@@ -7226,7 +7226,7 @@
   },
   {
     "id": "app.notification.footer.infoLogin",
-    "translation": "Log ind på Mattermost"
+    "translation": "Log ind på Bettermost"
   },
   {
     "id": "app.notification.footer.title",
@@ -9856,7 +9856,7 @@
   },
   {
     "id": "ent.intune.login.account_not_found.app_error",
-    "translation": "Din konto er ikke helt konfigureret endnu. Log venligst ind på Mattermost via web eller desktop-appen først."
+    "translation": "Din konto er ikke helt konfigureret endnu. Log venligst ind på Bettermost via web eller desktop-appen først."
   },
   {
     "id": "ent.intune.login.extract_auth_data.app_error",
@@ -10308,7 +10308,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost Sikkerhedsbulletin"
+    "translation": "Bettermost Sikkerhedsbulletin"
   },
   {
     "id": "mfa.activate.app_error",
@@ -12672,7 +12672,7 @@
   },
   {
     "id": "oauth.gitlab.tos.error",
-    "translation": "GitLabs servicevilkår er blevet opdateret. Gå venligst til {{.URL}} for at acceptere dem og prøv derefter at logge ind på Mattermost igen."
+    "translation": "GitLabs servicevilkår er blevet opdateret. Gå venligst til {{.URL}} for at acceptere dem og prøv derefter at logge ind på Bettermost igen."
   },
   {
     "id": "plugin.api.get_users_in_channel",
@@ -12892,11 +12892,11 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Denne browser understøttes ikke længere af Mattermost"
+    "translation": "Denne browser understøttes ikke længere af Bettermost"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "Denne version af din browser understøttes ikke længere af Mattermost"
+    "translation": "Denne version af din browser understøttes ikke længere af Bettermost"
   },
   {
     "id": "web.error.unsupported_browser.open_system_browser.edge",
@@ -13564,7 +13564,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Direkte download af eksporter er kun tilgængelig i Mattermost Cloud."
+    "translation": "Direkte download af eksporter er kun tilgængelig i Bettermost Cloud."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -14132,7 +14132,7 @@
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
-    "translation": "Billedproxytypen 'atmos/camo' blev fjernet i Mattermost v12.0. Sæt ImageProxySettings.ImageProxyType til 'local', eller sæt ImageProxySettings.Enable til false for at deaktivere billedproxyen."
+    "translation": "Billedproxytypen 'atmos/camo' blev fjernet i Bettermost v12.0. Sæt ImageProxySettings.ImageProxyType til 'local', eller sæt ImageProxySettings.Enable til false for at deaktivere billedproxyen."
   },
   {
     "id": "model.config.is_valid.azure_auth_mode.app_error",
@@ -14560,7 +14560,7 @@
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "Peg PushNotificationServer på en push-proxy til produktion: en selvhostet Mattermost Push Proxy, der betjener dine egne builds af mobilapperne."
+    "translation": "Peg PushNotificationServer på en push-proxy til produktion: en selvhostet Bettermost Push Proxy, der betjener dine egne builds af mobilapperne."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14584,7 +14584,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "Servér Mattermost via HTTPS, og opdater Site URL til https://-adressen."
+    "translation": "Servér Bettermost via HTTPS, og opdater Site URL til https://-adressen."
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -15298,7 +15298,7 @@
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "Tilføj AmbientCapabilities=CAP_NET_BIND_SERVICE til Mattermosts systemd-enhed, så kapabiliteten overlever opgraderinger, eller kør setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost igen efter hver opgradering. Alternativt kan du placere en reverse proxy foran Mattermost og binde Mattermost til en høj port som 8065."
+    "translation": "Tilføj AmbientCapabilities=CAP_NET_BIND_SERVICE til Mattermosts systemd-enhed, så kapabiliteten overlever opgraderinger, eller kør setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost igen efter hver opgradering. Alternativt kan du placere en reverse proxy foran Bettermost og binde Bettermost til en høj port som 8065."
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15342,7 +15342,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "Med {{.users}} registrerede brugere på HA betyder standard-LRU-cachen i hukommelsen, at hver node vedligeholder sin egen kopi og bruger gossip til invalidering. Mattermost anbefaler Redis fra 100.000 brugere og opefter for at reducere trafikken til cacheinvalidering i denne skala."
+    "translation": "Med {{.users}} registrerede brugere på HA betyder standard-LRU-cachen i hukommelsen, at hver node vedligeholder sin egen kopi og bruger gossip til invalidering. Bettermost anbefaler Redis fra 100.000 brugere og opefter for at reducere trafikken til cacheinvalidering i denne skala."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15498,7 +15498,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}} er under den mindste understøttede version, {{.minimum}}. Mattermost starter stadig på den, men versioner, der ikke understøttes, kan føre til uventet adfærd. Opgrader til PostgreSQL {{.minimum}} eller nyere."
+    "translation": "PostgreSQL {{.version}} er under den mindste understøttede version, {{.minimum}}. Bettermost starter stadig på den, men versioner, der ikke understøttes, kan føre til uventet adfærd. Opgrader til PostgreSQL {{.minimum}} eller nyere."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15582,7 +15582,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "Serveren kører på {{.os}}. Mattermost understøtter Linux til produktion; andre operativsystemer egner sig kun til udvikling."
+    "translation": "Serveren kører på {{.os}}. Bettermost understøtter Linux til produktion; andre operativsystemer egner sig kun til udvikling."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15678,7 +15678,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}} er nyere end de understøttede hovedversioner ({{.min}} til {{.max}}). Opgrader Mattermost til en udgivelse, der understøtter den, eller flyt søgeklyngen tilbage til en understøttet version."
+    "translation": "{{.backend}} {{.version}} er nyere end de understøttede hovedversioner ({{.min}} til {{.max}}). Opgrader Bettermost til en udgivelse, der understøtter den, eller flyt søgeklyngen tilbage til en understøttet version."
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15718,7 +15718,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "Udvid diskenheden med det samme, eller fjern uvedkommende data fra dens filsystem; slet ikke manuelt filer, som Mattermost administrerer, fra FileSettings.Directory. Hold mindst 10 % eller 10 GiB ledig, og aldrig mindre end 1 GiB."
+    "translation": "Udvid diskenheden med det samme, eller fjern uvedkommende data fra dens filsystem; slet ikke manuelt filer, som Bettermost administrerer, fra FileSettings.Directory. Hold mindst 10 % eller 10 GiB ledig, og aldrig mindre end 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15730,7 +15730,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "Udvid diskenheden, eller fjern uvedkommende data fra dens filsystem; slet ikke manuelt filer, som Mattermost administrerer, fra FileSettings.Directory. Hold mindst 10 % eller 10 GiB ledig, og aldrig mindre end 1 GiB."
+    "translation": "Udvid diskenheden, eller fjern uvedkommende data fra dens filsystem; slet ikke manuelt filer, som Bettermost administrerer, fra FileSettings.Directory. Hold mindst 10 % eller 10 GiB ledig, og aldrig mindre end 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15834,7 +15834,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute er {{.attribute}}. Mattermost knytter hver konto til dens katalogpost via denne attribut, så når en brugers e-mailadresse ændres (giftermål, nyt firmanavn, afdelingsskift), brydes forbindelsen, og brugeren kan ikke længere få adgang til sin eksisterende konto."
+    "translation": "IdAttribute er {{.attribute}}. Bettermost knytter hver konto til dens katalogpost via denne attribut, så når en brugers e-mailadresse ændres (giftermål, nyt firmanavn, afdelingsskift), brydes forbindelsen, og brugeren kan ikke længere få adgang til sin eksisterende konto."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15898,11 +15898,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "{{.users}} aktive brugerkonti administreres manuelt. Mattermost anbefaler single sign-on, når et arbejdsområde har mere end 100 brugere: Manuel kontoadministration i denne skala fører til forældede konti, forsinket onboarding og mangelfuld offboarding, som hver især er en sikkerheds- og licensrisiko."
+    "translation": "{{.users}} aktive brugerkonti administreres manuelt. Bettermost anbefaler single sign-on, når et arbejdsområde har mere end 100 brugere: Manuel kontoadministration i denne skala fører til forældede konti, forsinket onboarding og mangelfuld offboarding, som hver især er en sikkerheds- og licensrisiko."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "Forbind Mattermost til din identitetsudbyder: AD/LDAP, hvis du har et katalog, ellers SAML eller OpenID Connect."
+    "translation": "Forbind Bettermost til din identitetsudbyder: AD/LDAP, hvis du har et katalog, ellers SAML eller OpenID Connect."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15910,7 +15910,7 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost verificerer ikke LDAP-serverens TLS-certifikat, så forbindelser til kataloget er sårbare over for man-in-the-middle-angreb. Det er kun acceptabelt til udvikling og test."
+    "translation": "Bettermost verificerer ikke LDAP-serverens TLS-certifikat, så forbindelser til kataloget er sårbare over for man-in-the-middle-angreb. Det er kun acceptabelt til udvikling og test."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
@@ -15994,7 +15994,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile er false, så serveren skriver ingen logfil. Supportpakker indeholder så ingen serverlogge, selv hvis en ekstern opsamler indsamler stdout eller journald, og fejlfinding med Mattermost Support tager længere tid."
+    "translation": "LogSettings.EnableFile er false, så serveren skriver ingen logfil. Supportpakker indeholder så ingen serverlogge, selv hvis en ekstern opsamler indsamler stdout eller journald, og fejlfinding med Bettermost Support tager længere tid."
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16030,7 +16030,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost registrerer ikke ydeevnemålinger som databaseforbindelser, svartider for forespørgsler og serverbelastning. Uden dem er der ingen historik at se tilbage på, når brugere melder om langsomhed, og intet at dele med Mattermost Support."
+    "translation": "Bettermost registrerer ikke ydeevnemålinger som databaseforbindelser, svartider for forespørgsler og serverbelastning. Uden dem er der ingen historik at se tilbage på, når brugere melder om langsomhed, og intet at dele med Bettermost Support."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16046,7 +16046,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "Reducer hukommelsesforbruget for Mattermost og dets plugins, eller hæv containerens hukommelsesgrænse. Bevar nok margin til pluginprocesser, Go-runtime og trafikspidser."
+    "translation": "Reducer hukommelsesforbruget for Bettermost og dets plugins, eller hæv containerens hukommelsesgrænse. Bevar nok margin til pluginprocesser, Go-runtime og trafikspidser."
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16066,7 +16066,7 @@
   },
   {
     "id": "health.rule.node_cpu_throttled.message",
-    "translation": "Containeren blev droslet i {{.throttled}} af {{.periods}} CPU-planlægningsperioder. Vedvarende CPU-drosling kan gøre Mattermost langsom, selv når værtens CPU-forbrug ser lavt ud."
+    "translation": "Containeren blev droslet i {{.throttled}} af {{.periods}} CPU-planlægningsperioder. Vedvarende CPU-drosling kan gøre Bettermost langsom, selv når værtens CPU-forbrug ser lavt ud."
   },
   {
     "id": "health.rule.node_cpu_throttled.remediation",
@@ -16126,11 +16126,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "Værten har {{.available}} MB ledig ud af {{.total}} MB. Mattermost og andre processer kan blive dræbt eller blive langsomme, hvis den ledige hukommelse bliver ved med at falde."
+    "translation": "Værten har {{.available}} MB ledig ud af {{.total}} MB. Bettermost og andre processer kan blive dræbt eller blive langsomme, hvis den ledige hukommelse bliver ved med at falde."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "Find og reducer de processer, der bruger mest hukommelse, eller tilføj hukommelse til værten. Gennemgå hukommelsesforbruget for Mattermost og plugins, før du genstarter tjenester."
+    "translation": "Find og reducer de processer, der bruger mest hukommelse, eller tilføj hukommelse til værten. Gennemgå hukommelsesforbruget for Bettermost og plugins, før du genstarter tjenester."
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16142,7 +16142,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Kontrollér, at Mattermost kører på denne node, gennemgå dens logge og dens CPU- og hukommelsesforbrug, og bekræft, at den kan nå de andre noder på gossip-porten (ClusterSettings.GossipPort)."
+    "translation": "Kontrollér, at Bettermost kører på denne node, gennemgå dens logge og dens CPU- og hukommelsesforbrug, og bekræft, at den kan nå de andre noder på gossip-porten (ClusterSettings.GossipPort)."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16170,7 +16170,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "Åben server og tilmelding med e-mail er aktiveret, mens e-mailbekræftelse er slået fra. TeamSettings.RestrictCreationToDomains begrænser tilmelding til bestemte domæner, men Mattermost kontrollerer kun, at adressen ender på et tilladt domæne, ikke at personen ejer den. Alle, der kan nå denne server, kan tilmelde sig under et tilladt domæne og fremstå som en kollega. Hvis åben tilmelding er tilsigtet, så dæmp dette fund."
+    "translation": "Åben server og tilmelding med e-mail er aktiveret, mens e-mailbekræftelse er slået fra. TeamSettings.RestrictCreationToDomains begrænser tilmelding til bestemte domæner, men Bettermost kontrollerer kun, at adressen ender på et tilladt domæne, ikke at personen ejer den. Alle, der kan nå denne server, kan tilmelde sig under et tilladt domæne og fremstå som en kollega. Hvis åben tilmelding er tilsigtet, så dæmp dette fund."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16246,11 +16246,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com er Mattermosts test-push-proxy. Den har ingen SLA, begrænset kapacitet og er ikke beregnet til produktionsbrug. Din licens omfatter Mattermost Hosted Push Notification Service: Sæt PushNotificationServer til https://global.push.mattermost.com."
+    "translation": "push-test.mattermost.com er Mattermosts test-push-proxy. Den har ingen SLA, begrænset kapacitet og er ikke beregnet til produktionsbrug. Din licens omfatter Bettermost Hosted Push Notification Service: Sæt PushNotificationServer til https://global.push.mattermost.com."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "RateLimitSettings.Enable er false med {{.users}} registrerede brugere. Hastighedsbegrænsning beskytter serveren mod oversvømmelser af forespørgsler og misbrugende eller fejlbehæftede klienter; med så mange brugere plus webhooks og bot-integrationer kan en enkelt fejlkonfigureret klient mætte API'et. Mattermost dokumenterer sin indbyggede hastighedsbegrænser som beregnet til mindre installationer (op til et par hundrede brugere), så i større skala håndteres drosling af forespørgsler ofte bedre i en load balancer eller API-gateway."
+    "translation": "RateLimitSettings.Enable er false med {{.users}} registrerede brugere. Hastighedsbegrænsning beskytter serveren mod oversvømmelser af forespørgsler og misbrugende eller fejlbehæftede klienter; med så mange brugere plus webhooks og bot-integrationer kan en enkelt fejlkonfigureret klient mætte API'et. Bettermost dokumenterer sin indbyggede hastighedsbegrænser som beregnet til mindre installationer (op til et par hundrede brugere), så i større skala håndteres drosling af forespørgsler ofte bedre i en load balancer eller API-gateway."
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
@@ -16298,11 +16298,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "Mattermost identificerer SAML-konti ud fra e-mailadressen, enten fordi IdAttribute er tom, eller fordi den angiver en e-mailattribut. Når en brugers e-mailadresse ændres hos IdP'en, brydes forbindelsen til brugerens eksisterende konto."
+    "translation": "Bettermost identificerer SAML-konti ud fra e-mailadressen, enten fordi IdAttribute er tom, eller fordi den angiver en e-mailattribut. Når en brugers e-mailadresse ændres hos IdP'en, brydes forbindelsen til brugerens eksisterende konto."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Konfigurer IdP'en til at sende en stabil identifikator (som objectGUID eller et uforanderligt id), og sæt derefter SamlSettings.IdAttribute til navnet på den attribut. Eksisterende konti flyttes automatisk til den nye identifikator: Ved hver brugers næste login finder Mattermost kontoen ud fra e-mailadressen og gemmer det nye id."
+    "translation": "Konfigurer IdP'en til at sende en stabil identifikator (som objectGUID eller et uforanderligt id), og sæt derefter SamlSettings.IdAttribute til navnet på den attribut. Eksisterende konti flyttes automatisk til den nye identifikator: Ved hver brugers næste login finder Bettermost kontoen ud fra e-mailadressen og gemmer det nye id."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16350,7 +16350,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost accepterer SAML-svar uden at verificere din IdP's signatur, så den kan ikke skelne et ægte godkendelsessvar fra et forfalsket."
+    "translation": "Bettermost accepterer SAML-svar uden at verificere din IdP's signatur, så den kan ikke skelne et ægte godkendelsessvar fra et forfalsket."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16546,23 +16546,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "Kører Mattermost {{.version}}. Supporten for denne udgivelsesserie ophørte den {{.eol_date}}. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie."
+    "translation": "Kører Bettermost {{.version}}. Supporten for denne udgivelsesserie ophørte den {{.eol_date}}. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "Kører Mattermost {{.version}}, en ældre udgivelsesserie, der ikke længere understøttes. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie."
+    "translation": "Kører Bettermost {{.version}}, en ældre udgivelsesserie, der ikke længere understøttes. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "Kører Mattermost {{.version}}, en ældre udgivelsesserie, der ikke længere understøttes. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie. Den nyeste understøttede Udgivelse med udvidet support er {{.target}}."
+    "translation": "Kører Bettermost {{.version}}, en ældre udgivelsesserie, der ikke længere understøttes. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie. Den nyeste understøttede Udgivelse med udvidet support er {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "Kører Mattermost {{.version}}. Supporten for denne udgivelsesserie ophørte den {{.eol_date}}. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie. Opgrader til den seneste udgivelse."
+    "translation": "Kører Bettermost {{.version}}. Supporten for denne udgivelsesserie ophørte den {{.eol_date}}. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie. Opgrader til den seneste udgivelse."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "Kører Mattermost {{.version}}. Supporten for denne udgivelsesserie ophørte den {{.eol_date}}. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie. Den nyeste understøttede Udgivelse med udvidet support er {{.target}}."
+    "translation": "Kører Bettermost {{.version}}. Supporten for denne udgivelsesserie ophørte den {{.eol_date}}. Der udgives ingen sikkerhedsrettelser til denne udgivelsesserie. Den nyeste understøttede Udgivelse med udvidet support er {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",

@@ -41,11 +41,11 @@
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support_version",
-    "translation": "Тази версия на вашия браузър вече не се поддържа от Mattermost"
+    "translation": "Тази версия на вашия браузър вече не се поддържа от Bettermost"
   },
   {
     "id": "web.error.unsupported_browser.no_longer_support",
-    "translation": "Този браузър вече не се поддържа от Mattermost"
+    "translation": "Този браузър вече не се поддържа от Bettermost"
   },
   {
     "id": "web.error.unsupported_browser.min_os_version.windows",
@@ -89,7 +89,7 @@
   },
   {
     "id": "web.error.unsupported_browser.download_app_or_upgrade_browser",
-    "translation": "Изтеглете приложението Mattermost или използвайте поддържан браузър за по-добро изживяване."
+    "translation": "Изтеглете приложението Bettermost или използвайте поддържан браузър за по-добро изживяване."
   },
   {
     "id": "web.error.unsupported_browser.download",
@@ -1221,7 +1221,7 @@
   },
   {
     "id": "ent.migration.migratetosaml.username_already_used_by_other_user",
-    "translation": "Потребителско име вече се използва от друг потребител на Mattermost."
+    "translation": "Потребителско име вече се използва от друг потребител на Bettermost."
   },
   {
     "id": "ent.migration.migratetosaml.user_not_found_in_users_mapping_file",
@@ -1641,7 +1641,7 @@
   },
   {
     "id": "ent.ldap.syncronize.search_failure.app_error",
-    "translation": "Неуспешно търсене на потребители в AD/LDAP. Проверете дали Mattermost сървъра може да се свърже с вашия AD/LDAP сървър и опитайте отново."
+    "translation": "Неуспешно търсене на потребители в AD/LDAP. Проверете дали Bettermost сървъра може да се свърже с вашия AD/LDAP сървър и опитайте отново."
   },
   {
     "id": "ent.ldap.syncronize.populate_syncables",
@@ -1677,7 +1677,7 @@
   },
   {
     "id": "ent.ldap.do_login.user_filtered.app_error",
-    "translation": "Вашият AD/LDAP профил няма разрешение за използване на този Mattermost сървър. Моля, помолете вашия системен администратор да провери AD/LDAP потребителския филтър."
+    "translation": "Вашият AD/LDAP профил няма разрешение за използване на този Bettermost сървър. Моля, помолете вашия системен администратор да провери AD/LDAP потребителския филтър."
   },
   {
     "id": "ent.ldap.do_login.unable_to_connect.app_error",
@@ -2021,7 +2021,7 @@
   },
   {
     "id": "mattermost.bulletin.subject",
-    "translation": "Mattermost бюлетин за сигурност"
+    "translation": "Bettermost бюлетин за сигурност"
   },
   {
     "id": "manualtesting.test_autolink.unable.app_error",
@@ -3265,7 +3265,7 @@
   },
   {
     "id": "api.templates.welcome_body.info",
-    "translation": "Този адрес на ел.поща е използван за създаване на профил в Mattermost."
+    "translation": "Този адрес на ел.поща е използван за създаване на профил в Bettermost."
   },
   {
     "id": "api.templates.welcome_body.button",
@@ -3285,7 +3285,7 @@
   },
   {
     "id": "api.templates.verify_body.info",
-    "translation": "Този адрес на ел.поща е използван за създаване на профил в Mattermost."
+    "translation": "Този адрес на ел.поща е използван за създаване на профил в Bettermost."
   },
   {
     "id": "api.templates.verify_body.button",
@@ -4591,7 +4591,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "Трябва да приемете Mattermost споразумение за оценка на софтуера и политиката за поверителност, за да поискате лиценз."
+    "translation": "Трябва да приемете Bettermost споразумение за оценка на софтуера и политиката за поверителност, за да поискате лиценз."
   },
   {
     "id": "api.license.request-trial.bad-request",
@@ -5142,7 +5142,7 @@
   },
   {
     "id": "api.command_logout.desc",
-    "translation": "Излез от Mattermost"
+    "translation": "Излез от Bettermost"
   },
   {
     "id": "api.command_leave.name",
@@ -5238,7 +5238,7 @@
   },
   {
     "id": "api.command_help.desc",
-    "translation": "Отвори помощната страница на Mattermost"
+    "translation": "Отвори помощната страница на Bettermost"
   },
   {
     "id": "api.command_groupmsg.permission.app_error",
@@ -6177,7 +6177,7 @@
   },
   {
     "id": "api.command.invite_people.desc",
-    "translation": "Изпратете ел.поща с покана във вашия екип на Mattermost"
+    "translation": "Изпратете ел.поща с покана във вашия екип на Bettermost"
   },
   {
     "id": "api.command.execute_command.start.app_error",
@@ -6485,7 +6485,7 @@
   },
   {
     "id": "api.bot.teams_channels.add_message_mobile",
-    "translation": "Моля, добавете ме към екипи и канали, в които искате да взаимодействам. За целта използвайте браузър или Mattermost настолното приложение."
+    "translation": "Моля, добавете ме към екипи и канали, в които искате да взаимодействам. За целта използвайте браузър или Bettermost настолното приложение."
   },
   {
     "id": "api.bot.create_disabled",
@@ -6517,7 +6517,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - Тестване на настройките за ел.поща"
+    "translation": "Bettermost - Тестване на настройките за ел.поща"
   },
   {
     "id": "api.admin.test_email.reenter_password",
@@ -6529,7 +6529,7 @@
   },
   {
     "id": "api.admin.test_email.body",
-    "translation": "Изглежда вашата Mattermost ел.поща е настроена правилно!"
+    "translation": "Изглежда вашата Bettermost ел.поща е настроена правилно!"
   },
   {
     "id": "api.admin.saml.set_certificate_from_metadata.missing_content_type.app_error",
@@ -6921,7 +6921,7 @@
   },
   {
     "id": "api.templates.invite_body_footer.title",
-    "translation": "Какво е Mattermost?"
+    "translation": "Какво е Bettermost?"
   },
   {
     "id": "api.templates.invite_body_footer.learn_more",
@@ -6929,11 +6929,11 @@
   },
   {
     "id": "api.templates.invite_body_footer.info",
-    "translation": "Mattermost е гъвкава платформа за съобщения с отворен код, която позволява сигурна работа в екип."
+    "translation": "Bettermost е гъвкава платформа за съобщения с отворен код, която позволява сигурна работа в екип."
   },
   {
     "id": "api.templates.invite_body.subTitle",
-    "translation": "Започнете да сътрудничите с екипа си в Mattermost"
+    "translation": "Започнете да сътрудничите с екипа си в Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.subtitle_info",
@@ -6981,11 +6981,11 @@
   },
   {
     "id": "api.templates.cloud_welcome_email.download_mm_info",
-    "translation": "Изтеглете приложението Mattermost"
+    "translation": "Изтеглете приложението Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.button",
-    "translation": "Отворете Mattermost"
+    "translation": "Отворете Bettermost"
   },
   {
     "id": "api.templates.cloud_welcome_email.app_market_place",
@@ -7017,7 +7017,7 @@
   },
   {
     "id": "api.command_remote.accept.help",
-    "translation": "Приемане на покана от външна инстанция на Mattermost"
+    "translation": "Приемане на покана от външна инстанция на Bettermost"
   },
   {
     "id": "api.channel.patch_channel_moderations.cache_invalidation.error",
@@ -7025,7 +7025,7 @@
   },
   {
     "id": "api.command_share.desc",
-    "translation": "Споделя текущия канал с външна инстанция на Mattermost."
+    "translation": "Споделя текущия канал с външна инстанция на Bettermost."
   },
   {
     "id": "api.command_share.could_not_uninvite.error",
@@ -7129,7 +7129,7 @@
   },
   {
     "id": "api.command_remote.invite_summary",
-    "translation": "Изпратете следната AES 256-битова криптирана покана на външния системен администратор на Mattermost заедно с паролата. Те ще използват командата с наклонена черта `{{.Command}}` , за да приемат поканата.\n\n```\n{{.Invitation}}\n```\n\n**Осигурете достъп на защитената връзка до вашата инстанция на Mattermost чрез** {{.SiteURL}}"
+    "translation": "Изпратете следната AES 256-битова криптирана покана на външния системен администратор на Bettermost заедно с паролата. Те ще използват командата с наклонена черта `{{.Command}}` , за да приемат поканата.\n\n```\n{{.Invitation}}\n```\n\n**Осигурете достъп на защитената връзка до вашата инстанция на Bettermost чрез** {{.SiteURL}}"
   },
   {
     "id": "api.command_remote.invite_password.hint",
@@ -7173,7 +7173,7 @@
   },
   {
     "id": "api.command_remote.desc",
-    "translation": "Покана за защитени връзки за комуникация между инстанциите на Mattermost."
+    "translation": "Покана за защитени връзки за комуникация между инстанциите на Bettermost."
   },
   {
     "id": "api.command_remote.decode_invitation.error",
@@ -7229,7 +7229,7 @@
   },
   {
     "id": "app.notification.footer.infoLogin",
-    "translation": "Влезте в Mattermost"
+    "translation": "Влезте в Bettermost"
   },
   {
     "id": "app.notification.footer.info",
@@ -7349,7 +7349,7 @@
   },
   {
     "id": "api.email_batching.send_batched_email_notification.button",
-    "translation": "Отворете Mattermost"
+    "translation": "Отворете Bettermost"
   },
   {
     "id": "api.context.remote_id_missing.app_error",
@@ -7469,7 +7469,7 @@
   },
   {
     "id": "api.command_share.invite_remote.help",
-    "translation": "Покани външна инстанция на Mattermost към текущия споделен канал"
+    "translation": "Покани външна инстанция на Bettermost към текущия споделен канал"
   },
   {
     "id": "api.command_share.invitation_sent",
@@ -7529,7 +7529,7 @@
   },
   {
     "id": "api.license.request-trial.can-start-trial.not-allowed",
-    "translation": "Този лицензен ключ за пробен период на Mattermost Enterprise Edition е изтекъл и вече не е валиден. Ако желаете да удължите пробния си период, моля [свържете се с нашия екип по продажбите](https://mattermost.com/contact-us/)."
+    "translation": "Този лицензен ключ за пробен период на Bettermost Enterprise Edition е изтекъл и вече не е валиден. Ако желаете да удължите пробния си период, моля [свържете се с нашия екип по продажбите](https://mattermost.com/contact-us/)."
   },
   {
     "id": "api.license.request-trial.can-start-trial.error",
@@ -7541,7 +7541,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_title",
-    "translation": "Вашият абонамент за Mattermost подлежи на подновяване"
+    "translation": "Вашият абонамент за Bettermost подлежи на подновяване"
   },
   {
     "id": "api.server.license_up_for_renewal.error_sending_email",
@@ -7721,7 +7721,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost е платформа с отворен код за сигурна комуникация, сътрудничество и организиране на работата между инструменти и екипи.\nMattermost съдържа два основни инструмента:\n\n**Канали** - поддържайте връзка с екипа си чрез 1:1 и групови съобщения.\n**[Playbooks](/playbooks)** - Изграждайте и конфигурирайте повтарящи се процеси за постигане на конкретни и предвидими резултати.\n\n[Преглед на документация и ръководства]({{.HelpLink}})"
+    "translation": "Bettermost е платформа с отворен код за сигурна комуникация, сътрудничество и организиране на работата между инструменти и екипи.\nBettermost съдържа два основни инструмента:\n\n**Канали** - поддържайте връзка с екипа си чрез 1:1 и групови съобщения.\n**[Playbooks](/playbooks)** - Изграждайте и конфигурирайте повтарящи се процеси за постигане на конкретни и предвидими резултати.\n\n[Преглед на документация и ръководства]({{.HelpLink}})"
   },
   {
     "id": "api.command_invite.successOverflow",
@@ -7793,7 +7793,7 @@
   },
   {
     "id": "api.config.update.elasticsearch.autocomplete_cannot_be_enabled_error",
-    "translation": "Не може да се активира функцията за автоматично попълване за канала, тъй като схемата на индекса на каналите е остаряла. Препоръчително е да регенерирате индекса на канала. За повече информация вижте списъка с промените в Mattermost"
+    "translation": "Не може да се активира функцията за автоматично попълване за канала, тъй като схемата на индекса на каналите е остаряла. Препоръчително е да регенерирате индекса на канала. За повече информация вижте списъка с промените в Bettermost"
   },
   {
     "id": "api.context.outgoing_oauth_connection.list_connections.app_error",
@@ -8848,11 +8848,11 @@
   },
   {
     "id": "api.server.cws.disabled",
-    "translation": "Взаимодействията с клиентския портал на Mattermost са деактивирани от системния администратор."
+    "translation": "Взаимодействията с клиентския портал на Bettermost са деактивирани от системния администратор."
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Услугата е достъпна само в изданието Mattermost Enterprise"
+    "translation": "Услугата е достъпна само в изданието Bettermost Enterprise"
   },
   {
     "id": "api.shared_channel.attachment.creator_id_required.app_error",
@@ -8996,7 +8996,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.info",
-    "translation": "Това съобщение Ви беше изпратено, защото някой поиска връзка за влизане в Mattermost. Ако не сте поискали това, можете спокойно да игнорирате тази ел.поща."
+    "translation": "Това съобщение Ви беше изпратено, защото някой поиска връзка за влизане в Bettermost. Ако не сте поискали това, можете спокойно да игнорирате тази ел.поща."
   },
   {
     "id": "api.templates.guest_magic_link_body.footer.title",
@@ -9008,7 +9008,7 @@
   },
   {
     "id": "api.templates.guest_magic_link_body.title",
-    "translation": "Влезте в Mattermost"
+    "translation": "Влезте в Bettermost"
   },
   {
     "id": "api.templates.guest_magic_link_subject",
@@ -9068,7 +9068,7 @@
   },
   {
     "id": "api.templates.license_need_help.info",
-    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Говорете с експерт на Mattermost</a> за помощ с плановете и опциите за подновяване."
+    "translation": "<a href=\"https://mattermost.com/contact-sales/\">Говорете с експерт на Bettermost</a> за помощ с плановете и опциите за подновяване."
   },
   {
     "id": "api.templates.license_need_help.title",
@@ -9084,7 +9084,7 @@
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle",
-    "translation": "Вашият лиценз {{.SkuName}} за <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> изтича след {{.Days}} дни. Надяваме се, че се радвате на сигурното, критично важно сътрудничество, което Mattermost осигурява."
+    "translation": "Вашият лиценз {{.SkuName}} за <a href=\"{{.SiteURL}}\">{{.SiteName}}</a> изтича след {{.Days}} дни. Надяваме се, че се радвате на сигурното, критично важно сътрудничество, което Bettermost осигурява."
   },
   {
     "id": "api.templates.license_up_for_renewal_subtitle_two",
@@ -9092,7 +9092,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.heading",
-    "translation": "Вашият лиценз за Mattermost е изтекъл"
+    "translation": "Вашият лиценз за Bettermost е изтекъл"
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle",
@@ -9100,7 +9100,7 @@
   },
   {
     "id": "api.templates.remove_expired_license.body.subtitle_two",
-    "translation": "Моля, подновете лиценза си сега, за да продължите да използвате пълните възможности на Mattermost."
+    "translation": "Моля, подновете лиценза си сега, за да продължите да използвате пълните възможности на Bettermost."
   },
   {
     "id": "api.templates.remove_expired_license.subject",
@@ -10358,7 +10358,7 @@
   },
   {
     "id": "app.export.generate_presigned_url.direct_download.app_error",
-    "translation": "Директното изтегляне на експорти е налично само в Mattermost Cloud."
+    "translation": "Директното изтегляне на експорти е налично само в Bettermost Cloud."
   },
   {
     "id": "app.export.generate_presigned_url.driver.app_error",
@@ -12332,7 +12332,7 @@
   },
   {
     "id": "ent.intune.login.account_not_found.app_error",
-    "translation": "Вашият профил все още не е напълно настроен. Моля, първо влезте в Mattermost през уеб или настолното приложение."
+    "translation": "Вашият профил все още не е напълно настроен. Моля, първо влезте в Bettermost през уеб или настолното приложение."
   },
   {
     "id": "ent.intune.login.extract_auth_data.app_error",
@@ -12932,7 +12932,7 @@
   },
   {
     "id": "model.config.is_valid.atmos_camo_image_proxy_removed.app_error",
-    "translation": "Типът прокси за изображения 'atmos/camo' беше премахнат в Mattermost v12.0. Задайте ImageProxySettings.ImageProxyType на 'local' или задайте ImageProxySettings.Enable на false, за да изключите проксито за изображения."
+    "translation": "Типът прокси за изображения 'atmos/camo' беше премахнат в Bettermost v12.0. Задайте ImageProxySettings.ImageProxyType на 'local' или задайте ImageProxySettings.Enable на false, за да изключите проксито за изображения."
   },
   {
     "id": "model.config.is_valid.autotranslation.agents.llm_service_id.app_error",
@@ -13840,7 +13840,7 @@
   },
   {
     "id": "oauth.gitlab.tos.error",
-    "translation": "Общите условия на GitLab са актуализирани. Моля, отидете на {{.URL}}, за да ги приемете, и след това опитайте да влезете в Mattermost отново."
+    "translation": "Общите условия на GitLab са актуализирани. Моля, отидете на {{.URL}}, за да ги приемете, и след това опитайте да влезете в Bettermost отново."
   },
   {
     "id": "plugin.api.update_post.mm_blocks_actions.app_error",
@@ -14552,11 +14552,11 @@
   },
   {
     "id": "health.rule.push_test_proxy.message",
-    "translation": "push-test.mattermost.com е тестовият прокси сървър на Mattermost за изскачащи известия. Той няма SLA, има ограничена пропускателна способност и не е предназначен за производствена употреба. Доставката на изскачащи известия към мобилни устройства ще бъде ненадеждна за всичко извън тестване в малък мащаб."
+    "translation": "push-test.mattermost.com е тестовият прокси сървър на Bettermost за изскачащи известия. Той няма SLA, има ограничена пропускателна способност и не е предназначен за производствена употреба. Доставката на изскачащи известия към мобилни устройства ще бъде ненадеждна за всичко извън тестване в малък мащаб."
   },
   {
     "id": "health.rule.push_test_proxy.remediation",
-    "translation": "Насочете PushNotificationServer към производствен прокси сървър за изскачащи известия: собствен Mattermost Push Proxy, който обслужва вашите собствени компилации на мобилните приложения."
+    "translation": "Насочете PushNotificationServer към производствен прокси сървър за изскачащи известия: собствен Bettermost Push Proxy, който обслужва вашите собствени компилации на мобилните приложения."
   },
   {
     "id": "health.rule.push_test_proxy.title",
@@ -14580,7 +14580,7 @@
   },
   {
     "id": "health.rule.site_url_http.remediation",
-    "translation": "Обслужвайте Mattermost през HTTPS и променете URL адреса на сайта на адреса с https://."
+    "translation": "Обслужвайте Bettermost през HTTPS и променете URL адреса на сайта на адреса с https://."
   },
   {
     "id": "health.rule.site_url_http.title",
@@ -14795,7 +14795,7 @@
   },
   {
     "id": "app.admin.get_latest_version.disabled.app_error",
-    "translation": "Проверката за последното издание на Mattermost е изключена. Включете „Проверка за актуализации на сигурността и нови издания“, за да я разрешите."
+    "translation": "Проверката за последното издание на Bettermost е изключена. Включете „Проверка за актуализации на сигурността и нови издания“, за да я разрешите."
   },
   {
     "id": "app.channel.get_channel_admins.app_error",
@@ -15294,11 +15294,11 @@
   },
   {
     "id": "health.rule.bind_privileged_port.message",
-    "translation": "ServiceSettings.ListenAddress свързва сървъра към порт {{.port}}, който е под 1024. В Linux сървър на Mattermost, който не се изпълнява като root, може да се свърже към този порт само чрез файловата способност (capability) CAP_NET_BIND_SERVICE на своя изпълним файл. Обновяването на пакета заменя изпълнимия файл и изчиства тази способност, така че след следващото обновяване сървърът може да не успее да стартира с грешка „bind: permission denied“. Конфигурацията не може да покаже как е предоставена способността, затова това предупреждение остава дори след като я предоставите чрез systemd unit файла."
+    "translation": "ServiceSettings.ListenAddress свързва сървъра към порт {{.port}}, който е под 1024. В Linux сървър на Bettermost, който не се изпълнява като root, може да се свърже към този порт само чрез файловата способност (capability) CAP_NET_BIND_SERVICE на своя изпълним файл. Обновяването на пакета заменя изпълнимия файл и изчиства тази способност, така че след следващото обновяване сървърът може да не успее да стартира с грешка „bind: permission denied“. Конфигурацията не може да покаже как е предоставена способността, затова това предупреждение остава дори след като я предоставите чрез systemd unit файла."
   },
   {
     "id": "health.rule.bind_privileged_port.remediation",
-    "translation": "Добавете AmbientCapabilities=CAP_NET_BIND_SERVICE към systemd unit файла на Mattermost, за да се запазва способността при обновявания, или изпълнявайте отново setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost след всяко обновяване. Като алтернатива поставете обратен прокси сървър пред Mattermost и свържете Mattermost към висок порт, например 8065."
+    "translation": "Добавете AmbientCapabilities=CAP_NET_BIND_SERVICE към systemd unit файла на Bettermost, за да се запазва способността при обновявания, или изпълнявайте отново setcap CAP_NET_BIND_SERVICE=+eip /opt/mattermost/bin/mattermost след всяко обновяване. Като алтернатива поставете обратен прокси сървър пред Bettermost и свържете Bettermost към висок порт, например 8065."
   },
   {
     "id": "health.rule.bind_privileged_port.title",
@@ -15342,7 +15342,7 @@
   },
   {
     "id": "health.rule.cluster_lru_cache.message",
-    "translation": "При {{.users}} регистрирани потребители в режим на висока достъпност стандартният LRU кеш в паметта означава, че всеки възел поддържа собствено копие и използва gossip за инвалидиране. Mattermost препоръчва Redis при 100 000 и повече потребители, за да се намали трафикът за инвалидиране на кеша при този мащаб."
+    "translation": "При {{.users}} регистрирани потребители в режим на висока достъпност стандартният LRU кеш в паметта означава, че всеки възел поддържа собствено копие и използва gossip за инвалидиране. Bettermost препоръчва Redis при 100 000 и повече потребители, за да се намали трафикът за инвалидиране на кеша при този мащаб."
   },
   {
     "id": "health.rule.cluster_lru_cache.remediation",
@@ -15354,7 +15354,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled.message",
-    "translation": "С {{.users}} регистрирани потребители този сървър работи на един възел без висока достъпност. Референтните архитектури на Mattermost препоръчват висока достъпност при над 200 потребители, затова я планирайте, преди отказ на възел или обновяване да направи работното пространство недостъпно."
+    "translation": "С {{.users}} регистрирани потребители този сървър работи на един възел без висока достъпност. Референтните архитектури на Bettermost препоръчват висока достъпност при над 200 потребители, затова я планирайте, преди отказ на възел или обновяване да направи работното пространство недостъпно."
   },
   {
     "id": "health.rule.cluster_not_enabled.remediation",
@@ -15366,7 +15366,7 @@
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.message",
-    "translation": "С {{.users}} регистрирани потребители този сървър работи на един възел без висока достъпност. Всеки отказ, рестартиране или обновяване на възел прави цялото работно пространство недостъпно. Референтните архитектури на Mattermost изискват висока достъпност при този мащаб."
+    "translation": "С {{.users}} регистрирани потребители този сървър работи на един възел без висока достъпност. Всеки отказ, рестартиране или обновяване на възел прави цялото работно пространство недостъпно. Референтните архитектури на Bettermost изискват висока достъпност при този мащаб."
   },
   {
     "id": "health.rule.cluster_not_enabled_at_scale.remediation",
@@ -15406,7 +15406,7 @@
   },
   {
     "id": "health.rule.cluster_version_skew.title",
-    "translation": "В клъстера са открити няколко версии на Mattermost"
+    "translation": "В клъстера са открити няколко версии на Bettermost"
   },
   {
     "id": "health.rule.compliance_no_dir.message",
@@ -15498,7 +15498,7 @@
   },
   {
     "id": "health.rule.db_postgres_unsupported.message",
-    "translation": "PostgreSQL {{.version}} е под минималната поддържана версия {{.minimum}}. Mattermost все още стартира с нея, но неподдържаните версии могат да доведат до неочаквано поведение. Обновете до PostgreSQL {{.minimum}} или по-нова версия."
+    "translation": "PostgreSQL {{.version}} е под минималната поддържана версия {{.minimum}}. Bettermost все още стартира с нея, но неподдържаните версии могат да доведат до неочаквано поведение. Обновете до PostgreSQL {{.minimum}} или по-нова версия."
   },
   {
     "id": "health.rule.db_postgres_unsupported.remediation",
@@ -15582,7 +15582,7 @@
   },
   {
     "id": "health.rule.env_unsupported_os.message",
-    "translation": "Сървърът работи под {{.os}}. За производствена среда Mattermost поддържа Linux; другите операционни системи са подходящи само за разработка."
+    "translation": "Сървърът работи под {{.os}}. За производствена среда Bettermost поддържа Linux; другите операционни системи са подходящи само за разработка."
   },
   {
     "id": "health.rule.env_unsupported_os.remediation",
@@ -15678,7 +15678,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_new",
-    "translation": "{{.backend}} {{.version}} е по-нова от поддържаните основни версии (от {{.min}} до {{.max}}). Обновете Mattermost до версия, която я поддържа, или върнете клъстера за търсене към поддържана версия."
+    "translation": "{{.backend}} {{.version}} е по-нова от поддържаните основни версии (от {{.min}} до {{.max}}). Обновете Bettermost до версия, която я поддържа, или върнете клъстера за търсене към поддържана версия."
   },
   {
     "id": "health.rule.es_version_unsupported.message.too_old",
@@ -15694,7 +15694,7 @@
   },
   {
     "id": "health.rule.es_version_unsupported.remediation",
-    "translation": "Използвайте основна версия на клъстера за търсене, която тази версия на Mattermost поддържа."
+    "translation": "Използвайте основна версия на клъстера за търсене, която тази версия на Bettermost поддържа."
   },
   {
     "id": "health.rule.es_version_unsupported.title",
@@ -15718,7 +15718,7 @@
   },
   {
     "id": "health.rule.filestore_disk_full.remediation",
-    "translation": "Незабавно разширете тома или премахнете несвързани данни от файловата му система; не изтривайте ръчно файлове, управлявани от Mattermost, от FileSettings.Directory. Поддържайте поне 10% или 10 GiB свободни и никога по-малко от 1 GiB."
+    "translation": "Незабавно разширете тома или премахнете несвързани данни от файловата му система; не изтривайте ръчно файлове, управлявани от Bettermost, от FileSettings.Directory. Поддържайте поне 10% или 10 GiB свободни и никога по-малко от 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_full.title",
@@ -15730,7 +15730,7 @@
   },
   {
     "id": "health.rule.filestore_disk_low.remediation",
-    "translation": "Разширете тома или премахнете несвързани данни от файловата му система; не изтривайте ръчно файлове, управлявани от Mattermost, от FileSettings.Directory. Поддържайте поне 10% или 10 GiB свободни и никога по-малко от 1 GiB."
+    "translation": "Разширете тома или премахнете несвързани данни от файловата му система; не изтривайте ръчно файлове, управлявани от Bettermost, от FileSettings.Directory. Поддържайте поне 10% или 10 GiB свободни и никога по-малко от 1 GiB."
   },
   {
     "id": "health.rule.filestore_disk_low.title",
@@ -15742,7 +15742,7 @@
   },
   {
     "id": "health.rule.filestore_local_in_cluster.remediation",
-    "translation": "На всеки възел на приложението изпълнете findmnt с пътя от FileSettings.Directory. Относителният път се разрешава спрямо работната директория на Mattermost, обикновено /opt/mattermost. Всеки възел трябва да показва един и същ отдалечен източник, а потребителят на Mattermost трябва да може да чете и записва там. Ако директорията не е споделен монтиран ресурс, преместете я на такъв или превключете FileSettings.DriverName на amazons3."
+    "translation": "На всеки възел на приложението изпълнете findmnt с пътя от FileSettings.Directory. Относителният път се разрешава спрямо работната директория на Bettermost, обикновено /opt/mattermost. Всеки възел трябва да показва един и същ отдалечен източник, а потребителят на Bettermost трябва да може да чете и записва там. Ако директорията не е споделен монтиран ресурс, преместете я на такъв или превключете FileSettings.DriverName на amazons3."
   },
   {
     "id": "health.rule.filestore_local_in_cluster.title",
@@ -15782,7 +15782,7 @@
   },
   {
     "id": "health.rule.filestore_unreachable.remediation",
-    "translation": "Проверете настройките на файловото хранилище, след което използвайте „Тествай връзката“ в Системна конзола > Обкръжение > Файлово хранилище. При локално хранилище проверете дали FileSettings.Directory съществува и дали потребителят на Mattermost може да записва в нея. При Amazon S3 проверете кофата, крайната точка и идентификационните данни."
+    "translation": "Проверете настройките на файловото хранилище, след което използвайте „Тествай връзката“ в Системна конзола > Обкръжение > Файлово хранилище. При локално хранилище проверете дали FileSettings.Directory съществува и дали потребителят на Bettermost може да записва в нея. При Amazon S3 проверете кофата, крайната точка и идентификационните данни."
   },
   {
     "id": "health.rule.filestore_unreachable.title",
@@ -15834,7 +15834,7 @@
   },
   {
     "id": "health.rule.ldap_id_is_email.message",
-    "translation": "IdAttribute е {{.attribute}}. Mattermost свързва всеки акаунт с неговия запис в директорията чрез този атрибут, така че когато имейлът на потребител се промени (брак, ребрандиране, преместване в друг отдел), връзката се прекъсва и потребителят вече няма достъп до съществуващия си акаунт."
+    "translation": "IdAttribute е {{.attribute}}. Bettermost свързва всеки акаунт с неговия запис в директорията чрез този атрибут, така че когато имейлът на потребител се промени (брак, ребрандиране, преместване в друг отдел), връзката се прекъсва и потребителят вече няма достъп до съществуващия си акаунт."
   },
   {
     "id": "health.rule.ldap_id_is_email.remediation",
@@ -15878,7 +15878,7 @@
   },
   {
     "id": "health.rule.ldap_probe_failed.remediation",
-    "translation": "Проверете подробностите за грешката, след което потвърдете LdapServer, LdapPort, ConnectionSecurity и идентификационните данни за bind, както и че сървърите на Mattermost могат да достигнат LDAP сървъра. Използвайте „Тествай връзката“ на страницата AD/LDAP, за да проверите отново."
+    "translation": "Проверете подробностите за грешката, след което потвърдете LdapServer, LdapPort, ConnectionSecurity и идентификационните данни за bind, както и че сървърите на Bettermost могат да достигнат LDAP сървъра. Използвайте „Тествай връзката“ на страницата AD/LDAP, за да проверите отново."
   },
   {
     "id": "health.rule.ldap_probe_failed.title",
@@ -15898,11 +15898,11 @@
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.message",
-    "translation": "{{.users}} активни потребителски акаунта се управляват ръчно. Mattermost препоръчва еднократно влизане (SSO), след като работното пространство надхвърли 100 потребители: ръчното управление на акаунти в такъв мащаб води до неактуални акаунти, забавено въвеждане на нови служители и пропуски при премахването на напуснали, като всяко от тези е риск за сигурността и лицензирането."
+    "translation": "{{.users}} активни потребителски акаунта се управляват ръчно. Bettermost препоръчва еднократно влизане (SSO), след като работното пространство надхвърли 100 потребители: ръчното управление на акаунти в такъв мащаб води до неактуални акаунти, забавено въвеждане на нови служители и пропуски при премахването на напуснали, като всяко от тези е риск за сигурността и лицензирането."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.remediation",
-    "translation": "Свържете Mattermost с вашия доставчик на идентичност: AD/LDAP, ако използвате директория, а в противен случай SAML или OpenID Connect."
+    "translation": "Свържете Bettermost с вашия доставчик на идентичност: AD/LDAP, ако използвате директория, а в противен случай SAML или OpenID Connect."
   },
   {
     "id": "health.rule.ldap_recommended_at_scale.title",
@@ -15910,11 +15910,11 @@
   },
   {
     "id": "health.rule.ldap_skip_cert.message",
-    "translation": "Mattermost не проверява TLS сертификата на LDAP сървъра, така че връзките с директорията са уязвими за атаки „човек по средата“. Това е приемливо само за разработка и тестване."
+    "translation": "Bettermost не проверява TLS сертификата на LDAP сървъра, така че връзките с директорията са уязвими за атаки „човек по средата“. Това е приемливо само за разработка и тестване."
   },
   {
     "id": "health.rule.ldap_skip_cert.remediation",
-    "translation": "Инсталирайте веригата от CA сертификати на LDAP сървъра на сървърите на Mattermost и задайте SkipCertificateVerification на false."
+    "translation": "Инсталирайте веригата от CA сертификати на LDAP сървъра на сървърите на Bettermost и задайте SkipCertificateVerification на false."
   },
   {
     "id": "health.rule.ldap_skip_cert.title",
@@ -15994,7 +15994,7 @@
   },
   {
     "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile е false, затова сървърът не записва журнален файл. Тогава пакетите за поддръжка не съдържат журнали на сървъра, дори ако външен колектор улавя stdout или journald, и отстраняването на проблеми с поддръжката на Mattermost отнема повече време."
+    "translation": "LogSettings.EnableFile е false, затова сървърът не записва журнален файл. Тогава пакетите за поддръжка не съдържат журнали на сървъра, дори ако външен колектор улавя stdout или journald, и отстраняването на проблеми с поддръжката на Bettermost отнема повече време."
   },
   {
     "id": "health.rule.log_file_off.remediation",
@@ -16030,7 +16030,7 @@
   },
   {
     "id": "health.rule.metrics_off.message",
-    "translation": "Mattermost не записва показатели за производителността, като връзки с базата данни, забавяне на заявките и натоварване на сървъра. Без тях няма история, към която да се върнете, когато потребителите съобщят за бавна работа, и няма какво да споделите с поддръжката на Mattermost."
+    "translation": "Bettermost не записва показатели за производителността, като връзки с базата данни, забавяне на заявките и натоварване на сървъра. Без тях няма история, към която да се върнете, когато потребителите съобщят за бавна работа, и няма какво да споделите с поддръжката на Bettermost."
   },
   {
     "id": "health.rule.metrics_off.remediation",
@@ -16046,7 +16046,7 @@
   },
   {
     "id": "health.rule.node_container_memory_pressure.remediation",
-    "translation": "Намалете използването на памет от Mattermost и неговите приставки или увеличете ограничението за памет на контейнера. Оставете достатъчен резерв за процесите на приставките, средата за изпълнение на Go и пиковете в трафика."
+    "translation": "Намалете използването на памет от Bettermost и неговите приставки или увеличете ограничението за памет на контейнера. Оставете достатъчен резерв за процесите на приставките, средата за изпълнение на Go и пиковете в трафика."
   },
   {
     "id": "health.rule.node_container_memory_pressure.title",
@@ -16066,7 +16066,7 @@
   },
   {
     "id": "health.rule.node_cpu_throttled.message",
-    "translation": "Контейнерът е бил ограничаван през {{.throttled}} от {{.periods}} периода на планиране на процесора. Продължителното ограничаване на процесора може да забави Mattermost дори когато използването на процесора на хоста изглежда ниско."
+    "translation": "Контейнерът е бил ограничаван през {{.throttled}} от {{.periods}} периода на планиране на процесора. Продължителното ограничаване на процесора може да забави Bettermost дори когато използването на процесора на хоста изглежда ниско."
   },
   {
     "id": "health.rule.node_cpu_throttled.remediation",
@@ -16082,7 +16082,7 @@
   },
   {
     "id": "health.rule.node_fd_exhaustion.remediation",
-    "translation": "Увеличете ограничението за отворени файлове: задайте LimitNOFILE в systemd unit файла на Mattermost или увеличете ulimit nofile на контейнера, след което рестартирайте сървъра."
+    "translation": "Увеличете ограничението за отворени файлове: задайте LimitNOFILE в systemd unit файла на Bettermost или увеличете ulimit nofile на контейнера, след което рестартирайте сървъра."
   },
   {
     "id": "health.rule.node_fd_exhaustion.title",
@@ -16126,11 +16126,11 @@
   },
   {
     "id": "health.rule.node_host_memory_low.message",
-    "translation": "Хостът има {{.available}} MB свободна памет от общо {{.total}} MB. Ако паметта продължи да намалява, Mattermost и други процеси могат да бъдат прекратени или да се забавят."
+    "translation": "Хостът има {{.available}} MB свободна памет от общо {{.total}} MB. Ако паметта продължи да намалява, Bettermost и други процеси могат да бъдат прекратени или да се забавят."
   },
   {
     "id": "health.rule.node_host_memory_low.remediation",
-    "translation": "Открийте процесите, които използват най-много памет, и намалете използването ѝ от тях или добавете памет към хоста. Прегледайте използването на памет от Mattermost и приставките, преди да рестартирате услуги."
+    "translation": "Открийте процесите, които използват най-много памет, и намалете използването ѝ от тях или добавете памет към хоста. Прегледайте използването на памет от Bettermost и приставките, преди да рестартирате услуги."
   },
   {
     "id": "health.rule.node_host_memory_low.title",
@@ -16142,7 +16142,7 @@
   },
   {
     "id": "health.rule.node_not_responding.remediation",
-    "translation": "Проверете дали Mattermost работи на този възел, прегледайте журналите му и използването на процесор и памет и потвърдете, че той може да достигне другите възли на gossip порта (ClusterSettings.GossipPort)."
+    "translation": "Проверете дали Bettermost работи на този възел, прегледайте журналите му и използването на процесор и памет и потвърдете, че той може да достигне другите възли на gossip порта (ClusterSettings.GossipPort)."
   },
   {
     "id": "health.rule.node_not_responding.title",
@@ -16150,7 +16150,7 @@
   },
   {
     "id": "health.rule.oauth_probe_failed.message",
-    "translation": "Проверката на свързаността с доставчика на OAuth/OIDC е неуспешна от всеки отчитащ възел на Mattermost, затова влизането чрез този доставчик най-вероятно не е достъпно."
+    "translation": "Проверката на свързаността с доставчика на OAuth/OIDC е неуспешна от всеки отчитащ възел на Bettermost, затова влизането чрез този доставчик най-вероятно не е достъпно."
   },
   {
     "id": "health.rule.oauth_probe_failed.message.partial",
@@ -16170,7 +16170,7 @@
   },
   {
     "id": "health.rule.open_signup_unverified.message.restricted",
-    "translation": "Отвореният сървър и регистрацията с имейл са активирани, а проверката на имейла е изключена. TeamSettings.RestrictCreationToDomains ограничава регистрацията до определени домейни, но Mattermost проверява само дали адресът завършва с разрешен домейн, а не дали човекът го притежава. Всеки, който може да достигне този сървър, може да се регистрира с разрешен домейн и да изглежда като колега. Ако отворената регистрация е умишлена, заглушете тази констатация."
+    "translation": "Отвореният сървър и регистрацията с имейл са активирани, а проверката на имейла е изключена. TeamSettings.RestrictCreationToDomains ограничава регистрацията до определени домейни, но Bettermost проверява само дали адресът завършва с разрешен домейн, а не дали човекът го притежава. Всеки, който може да достигне този сървър, може да се регистрира с разрешен домейн и да изглежда като колега. Ако отворената регистрация е умишлена, заглушете тази констатация."
   },
   {
     "id": "health.rule.open_signup_unverified.remediation",
@@ -16238,7 +16238,7 @@
   },
   {
     "id": "health.rule.push_proxy_unreachable.remediation",
-    "translation": "Проверете PushNotificationServer, TLS сертификатите и състоянието на прокси сървъра за изскачащи известия. Потвърдете, че всеки възел на приложението Mattermost може да достигне конфигурирания хост през HTTPS, след което проверете крайната му точка /version."
+    "translation": "Проверете PushNotificationServer, TLS сертификатите и състоянието на прокси сървъра за изскачащи известия. Потвърдете, че всеки възел на приложението Bettermost може да достигне конфигурирания хост през HTTPS, след което проверете крайната му точка /version."
   },
   {
     "id": "health.rule.push_proxy_unreachable.title",
@@ -16246,15 +16246,15 @@
   },
   {
     "id": "health.rule.push_test_proxy.message.hosted",
-    "translation": "push-test.mattermost.com е тестовият прокси сървър на Mattermost за изскачащи известия. Той няма SLA, има ограничена пропускателна способност и не е предназначен за производствена употреба. Вашият лиценз включва услугата Mattermost Hosted Push Notification Service: задайте PushNotificationServer на https://global.push.mattermost.com."
+    "translation": "push-test.mattermost.com е тестовият прокси сървър на Bettermost за изскачащи известия. Той няма SLA, има ограничена пропускателна способност и не е предназначен за производствена употреба. Вашият лиценз включва услугата Bettermost Hosted Push Notification Service: задайте PushNotificationServer на https://global.push.mattermost.com."
   },
   {
     "id": "health.rule.ratelimit_off_large.message",
-    "translation": "RateLimitSettings.Enable е false при {{.users}} регистрирани потребители. Ограничаването на трафика защитава сървъра от наводнения със заявки и от злонамерени или неправилно работещи клиенти; при толкова много потребители, плюс webhook-ове и интеграции с ботове, един неправилно конфигуриран клиент може да претовари API. Според документацията на Mattermost вграденият ограничител на трафика е предназначен за по-малки внедрявания (до няколкостотин потребители), затова при по-голям мащаб ограничаването на заявките често е по-добре да се извършва в балансьор на натоварването или API шлюз."
+    "translation": "RateLimitSettings.Enable е false при {{.users}} регистрирани потребители. Ограничаването на трафика защитава сървъра от наводнения със заявки и от злонамерени или неправилно работещи клиенти; при толкова много потребители, плюс webhook-ове и интеграции с ботове, един неправилно конфигуриран клиент може да претовари API. Според документацията на Bettermost вграденият ограничител на трафика е предназначен за по-малки внедрявания (до няколкостотин потребители), затова при по-голям мащаб ограничаването на заявките често е по-добре да се извършва в балансьор на натоварването или API шлюз."
   },
   {
     "id": "health.rule.ratelimit_off_large.remediation",
-    "translation": "Уверете се, че е въведено ограничаване на заявките, подходящо за този мащаб, било чрез вграденото ограничаване на трафика на Mattermost (Системна конзола > Обкръжение > Ограничаване на трафика), било в балансьора на натоварването или шлюза."
+    "translation": "Уверете се, че е въведено ограничаване на заявките, подходящо за този мащаб, било чрез вграденото ограничаване на трафика на Bettermost (Системна конзола > Обкръжение > Ограничаване на трафика), било в балансьора на натоварването или шлюза."
   },
   {
     "id": "health.rule.ratelimit_off_large.title",
@@ -16298,11 +16298,11 @@
   },
   {
     "id": "health.rule.saml_id_is_email.message",
-    "translation": "Mattermost идентифицира SAML акаунтите по имейл адрес, защото IdAttribute е празен или съдържа имейл атрибут. Когато имейлът на потребител се промени в IdP, връзката със съществуващия му акаунт се прекъсва."
+    "translation": "Bettermost идентифицира SAML акаунтите по имейл адрес, защото IdAttribute е празен или съдържа имейл атрибут. Когато имейлът на потребител се промени в IdP, връзката със съществуващия му акаунт се прекъсва."
   },
   {
     "id": "health.rule.saml_id_is_email.remediation",
-    "translation": "Конфигурирайте IdP да изпраща стабилен идентификатор (например objectGUID или непроменим ID), след което задайте SamlSettings.IdAttribute на името на този атрибут. Съществуващите акаунти преминават към новия идентификатор сами: при следващото влизане на всеки потребител Mattermost намира акаунта по имейл и записва новия ID."
+    "translation": "Конфигурирайте IdP да изпраща стабилен идентификатор (например objectGUID или непроменим ID), след което задайте SamlSettings.IdAttribute на името на този атрибут. Съществуващите акаунти преминават към новия идентификатор сами: при следващото влизане на всеки потребител Bettermost намира акаунта по имейл и записва новия ID."
   },
   {
     "id": "health.rule.saml_id_is_email.title",
@@ -16310,7 +16310,7 @@
   },
   {
     "id": "health.rule.saml_id_mutable.message",
-    "translation": "IdAttribute е {{.attribute}}. Потребителските имена, uid и UPN имената често се използват повторно за различни служители и когато това се случи, вторият човек наследява акаунта в Mattermost на първия."
+    "translation": "IdAttribute е {{.attribute}}. Потребителските имена, uid и UPN имената често се използват повторно за различни служители и когато това се случи, вторият човек наследява акаунта в Bettermost на първия."
   },
   {
     "id": "health.rule.saml_id_mutable.remediation",
@@ -16350,7 +16350,7 @@
   },
   {
     "id": "health.rule.saml_verify_off.message",
-    "translation": "Mattermost приема SAML отговори, без да проверява подписа на вашия IdP, затова не може да различи истински отговор за удостоверяване от подправен."
+    "translation": "Bettermost приема SAML отговори, без да проверява подписа на вашия IdP, затова не може да различи истински отговор за удостоверяване от подправен."
   },
   {
     "id": "health.rule.saml_verify_off.remediation",
@@ -16474,7 +16474,7 @@
   },
   {
     "id": "health.rule.smtp_unreachable.remediation",
-    "translation": "Известията по имейл, поканите и имейлите за нулиране на парола може да не бъдат доставени. Проверете SMTP сървъра, порта, защитата на връзката и идентификационните данни в системната конзола, потвърдете, че сървърът на Mattermost може да достигне SMTP хоста, след което използвайте „Тествай връзката“ за проверка."
+    "translation": "Известията по имейл, поканите и имейлите за нулиране на парола може да не бъдат доставени. Проверете SMTP сървъра, порта, защитата на връзката и идентификационните данни в системната конзола, потвърдете, че сървърът на Bettermost може да достигне SMTP хоста, след което използвайте „Тествай връзката“ за проверка."
   },
   {
     "id": "health.rule.smtp_unreachable.title",
@@ -16498,7 +16498,7 @@
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.remediation",
-    "translation": "Добавете вътрешния CA сертификат в системното хранилище за доверени сертификати на всеки сървър на Mattermost, след което задайте ServiceSettings.EnableInsecureOutgoingConnections на false."
+    "translation": "Добавете вътрешния CA сертификат в системното хранилище за доверени сертификати на всеки сървър на Bettermost, след което задайте ServiceSettings.EnableInsecureOutgoingConnections на false."
   },
   {
     "id": "health.rule.tls_verify_outgoing_off.title",
@@ -16546,23 +16546,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "Изпълнява се Mattermost {{.version}}. Поддръжката на тази серия издания приключи на {{.eol_date}}. За тази серия издания вече не се издават корекции за сигурност."
+    "translation": "Изпълнява се Bettermost {{.version}}. Поддръжката на тази серия издания приключи на {{.eol_date}}. За тази серия издания вече не се издават корекции за сигурност."
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "Изпълнява се Mattermost {{.version}} от по-стара серия издания, която вече не се поддържа. За тази серия издания вече не се издават корекции за сигурност."
+    "translation": "Изпълнява се Bettermost {{.version}} от по-стара серия издания, която вече не се поддържа. За тази серия издания вече не се издават корекции за сигурност."
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "Изпълнява се Mattermost {{.version}} от по-стара серия издания, която вече не се поддържа. За тази серия издания вече не се издават корекции за сигурност. Най-новото поддържано издание с разширена поддръжка е {{.target}}."
+    "translation": "Изпълнява се Bettermost {{.version}} от по-стара серия издания, която вече не се поддържа. За тази серия издания вече не се издават корекции за сигурност. Най-новото поддържано издание с разширена поддръжка е {{.target}}."
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "Изпълнява се Mattermost {{.version}}. Поддръжката на тази серия издания приключи на {{.eol_date}}. За тази серия издания вече не се издават корекции за сигурност. Обновете до последното издание."
+    "translation": "Изпълнява се Bettermost {{.version}}. Поддръжката на тази серия издания приключи на {{.eol_date}}. За тази серия издания вече не се издават корекции за сигурност. Обновете до последното издание."
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "Изпълнява се Mattermost {{.version}}. Поддръжката на тази серия издания приключи на {{.eol_date}}. За тази серия издания вече не се издават корекции за сигурност. Най-новото поддържано издание с разширена поддръжка е {{.target}}."
+    "translation": "Изпълнява се Bettermost {{.version}}. Поддръжката на тази серия издания приключи на {{.eol_date}}. За тази серия издания вече не се издават корекции за сигурност. Най-новото поддържано издание с разширена поддръжка е {{.target}}."
   },
   {
     "id": "health.rule.version_eol.remediation",
@@ -16570,7 +16570,7 @@
   },
   {
     "id": "health.rule.version_eol.title",
-    "translation": "Версията на Mattermost вече не се поддържа"
+    "translation": "Версията на Bettermost вече не се поддържа"
   },
   {
     "id": "health.rule.version_esr_near_eol.message",

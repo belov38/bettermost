@@ -97,7 +97,7 @@
   },
   {
     "id": "api.admin.test_email.subject",
-    "translation": "Mattermost - 電子メール設定のテスト"
+    "translation": "Bettermost - 電子メール設定のテスト"
   },
   {
     "id": "api.admin.test_s3.missing_s3_bucket",
@@ -5427,7 +5427,7 @@
   },
   {
     "id": "api.license.request-trial.bad-request.terms-not-accepted",
-    "translation": "ライセンスをリクエストするには、Mattermost Software Evaluation Agreement と プライバシーポリシーに同意しなくてはなりません。"
+    "translation": "ライセンスをリクエストするには、Bettermost Software Evaluation Agreement と プライバシーポリシーに同意しなくてはなりません。"
   },
   {
     "id": "api.license.request-trial.bad-request",
@@ -8059,7 +8059,7 @@
   },
   {
     "id": "api.command_help.success",
-    "translation": "Mattermost は、ツールやチームをまたがるセキュアなコミュニケーション、コラボレーション、オーケストレーションのためのオープンソースプラットフォームです。\nMattermostには、2つの主要なツールが含まれています:\n\n**Channels** - 1対1もしくはグループとのメッセージングによりチームを常に繋がった状態にします\n**[Playbooks](/playbooks)** - 繰り返し行われる作業をプロセス化し、予測可能な結果を残せるようにします\n\n[ドキュメントとガイドを見る]({{.HelpLink}})"
+    "translation": "Bettermost は、ツールやチームをまたがるセキュアなコミュニケーション、コラボレーション、オーケストレーションのためのオープンソースプラットフォームです。\nMattermostには、2つの主要なツールが含まれています:\n\n**Channels** - 1対1もしくはグループとのメッセージングによりチームを常に繋がった状態にします\n**[Playbooks](/playbooks)** - 繰り返し行われる作業をプロセス化し、予測可能な結果を残せるようにします\n\n[ドキュメントとガイドを見る]({{.HelpLink}})"
   },
   {
     "id": "ent.saml.configure.certificate_parse_error.app_error",
@@ -8271,7 +8271,7 @@
   },
   {
     "id": "api.server.cws.needs_enterprise_edition",
-    "translation": "Mattermost Enterprise Editionでのみ利用可能なサービスです"
+    "translation": "Bettermost Enterprise Editionでのみ利用可能なサービスです"
   },
   {
     "id": "app.oauth.remove_auth_data_by_client_id.app_error",
@@ -16531,23 +16531,23 @@
   },
   {
     "id": "health.rule.version_eol.message",
-    "translation": "Mattermost {{.version}} を実行中です。このリリース系列のサポートは {{.eol_date}} に終了しました。このリリース系列にはセキュリティパッチが提供されません。"
+    "translation": "Bettermost {{.version}} を実行中です。このリリース系列のサポートは {{.eol_date}} に終了しました。このリリース系列にはセキュリティパッチが提供されません。"
   },
   {
     "id": "health.rule.version_eol.message.below_floor",
-    "translation": "Mattermost {{.version}} を実行中です。これはサポートが終了した古いリリース系列です。このリリース系列にはセキュリティパッチが提供されません。"
+    "translation": "Bettermost {{.version}} を実行中です。これはサポートが終了した古いリリース系列です。このリリース系列にはセキュリティパッチが提供されません。"
   },
   {
     "id": "health.rule.version_eol.message.below_floor_target",
-    "translation": "Mattermost {{.version}} を実行中です。これはサポートが終了した古いリリース系列です。このリリース系列にはセキュリティパッチが提供されません。サポートされている最新の延長サポートリリースは {{.target}} です。"
+    "translation": "Bettermost {{.version}} を実行中です。これはサポートが終了した古いリリース系列です。このリリース系列にはセキュリティパッチが提供されません。サポートされている最新の延長サポートリリースは {{.target}} です。"
   },
   {
     "id": "health.rule.version_eol.message.latest",
-    "translation": "Mattermost {{.version}} を実行中です。このリリース系列のサポートは {{.eol_date}} に終了しました。このリリース系列にはセキュリティパッチが提供されません。最新リリースにアップグレードしてください。"
+    "translation": "Bettermost {{.version}} を実行中です。このリリース系列のサポートは {{.eol_date}} に終了しました。このリリース系列にはセキュリティパッチが提供されません。最新リリースにアップグレードしてください。"
   },
   {
     "id": "health.rule.version_eol.message.target",
-    "translation": "Mattermost {{.version}} を実行中です。このリリース系列のサポートは {{.eol_date}} に終了しました。このリリース系列にはセキュリティパッチが提供されません。サポートされている最新の延長サポートリリースは {{.target}} です。"
+    "translation": "Bettermost {{.version}} を実行中です。このリリース系列のサポートは {{.eol_date}} に終了しました。このリリース系列にはセキュリティパッチが提供されません。サポートされている最新の延長サポートリリースは {{.target}} です。"
   },
   {
     "id": "health.rule.version_eol.remediation",
