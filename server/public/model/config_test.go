@@ -5522,6 +5522,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	c.SetDefaults()
 
 	require.False(t, *c.HarnessSettings.Enable)
+	require.False(t, *c.HarnessSettings.EnableChannelMentions)
 	require.Equal(t, string(AgentDriverCodex), *c.HarnessSettings.DefaultDriver)
 	require.Equal(t, string(AgentRuntimeModeApprovalRequired), *c.HarnessSettings.DefaultRuntimeMode)
 	require.Equal(t, AgentEnvDefaultIdleSuspendMinutes, *c.HarnessSettings.DefaultIdleSuspendMinutes)

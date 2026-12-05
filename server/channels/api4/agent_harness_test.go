@@ -1129,3 +1129,150 @@ func TestAgentHarnessDMPostAutoTrigger(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &finalDetail))
 	assert.Len(t, finalDetail.Runs, 2, "archived thread must not spawn a new run on DM post")
 }
+
+func TestAgentHarnessChannelMentions(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.Enable = new(true)
+		cfg.HarnessSettings.EnableChannelMentions = new(false)
+	})
+
+	userA := th.BasicUser
+	clientA := th.Client
+
+	userB := th.BasicUser2
+	clientB := th.CreateClient()
+	th.LoginBasic2WithClient(t, clientB)
+
+	// Connect MockRunners for both userA and userB so we verify strict per-user tenant isolation.
+	connectUserRunner := func(client *model.Client4) *mockrunner.MockRunner {
+		resp, raw := doAuthedJSONRequest(t, client, http.MethodPost, "/api/v4/harness/environment/token/rotate", nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+		var rot struct {
+			Environment model.AgentEnvironment `json:"environment"`
+			Token       string                 `json:"token"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &rot))
+		wsURL := "ws" + strings.TrimPrefix(client.URL, "http") + "/api/v4/harness/runner/ws"
+		r := mockrunner.New(mockrunner.Config{
+			WSSURL:         wsURL,
+			Token:          rot.Token,
+			EnvironmentID:  rot.Environment.Id,
+			ChunkDelay:     5 * time.Millisecond,
+			ResponseChunks: []string{"Channel response complete."},
+		})
+		require.NoError(t, r.Connect(context.Background()))
+		t.Cleanup(func() { r.Close() })
+		return r
+	}
+	_ = connectUserRunner(clientA)
+	_ = connectUserRunner(clientB)
+
+	// Discover system agent bot username.
+	resp, raw := doAuthedJSONRequest(t, clientA, http.MethodGet, "/plugins/mattermost-ai/ai_bots", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var botsResp agents.AIBotsResponse
+	require.NoError(t, json.Unmarshal(raw, &botsResp))
+	require.Len(t, botsResp.Bots, 1)
+	botUsername := botsResp.Bots[0].Username
+
+	// Create a shared public channel with both userA and userB as members.
+	sharedCh := th.CreateChannelWithClient(t, clientA, model.ChannelTypeOpen)
+	_, _, err := clientA.AddChannelMember(context.Background(), sharedCh.Id, userB.Id)
+	require.NoError(t, err)
+
+	// 1. Disabled by default: @mention in shared channel must NOT create an AgentThread.
+	disabledPost, _, err := clientA.CreatePost(context.Background(), &model.Post{
+		ChannelId: sharedCh.Id,
+		Message:   "@" + botUsername + " should be ignored while disabled",
+	})
+	require.NoError(t, err)
+	time.Sleep(250 * time.Millisecond)
+
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var threads []*model.AgentThread
+	require.NoError(t, json.Unmarshal(raw, &threads))
+	for _, tr := range threads {
+		assert.NotEqual(t, disabledPost.Id, tr.RootPostId, "disabled channel mention must not create thread")
+	}
+
+	// 2. Enable channel mentions at runtime.
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		cfg.HarnessSettings.EnableChannelMentions = new(true)
+	})
+
+	mentionPostA, _, err := clientA.CreatePost(context.Background(), &model.Post{
+		ChannelId: sharedCh.Id,
+		Message:   "@" + botUsername + ": summarize this channel update",
+	})
+	require.NoError(t, err)
+
+	var threadA *model.AgentThread
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads", nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var list []*model.AgentThread
+		if json.Unmarshal(b, &list) != nil {
+			return false
+		}
+		for _, tr := range list {
+			if tr.RootPostId == mentionPostA.Id {
+				threadA = tr
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 50*time.Millisecond)
+	require.Equal(t, userA.Id, threadA.OwnerUserId)
+	require.Equal(t, sharedCh.Id, threadA.ChannelId)
+
+	require.Eventually(t, func() bool {
+		r, b := doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads/"+threadA.Id, nil)
+		if r.StatusCode != http.StatusOK {
+			return false
+		}
+		var d agents.ThreadDetail
+		return json.Unmarshal(b, &d) == nil && len(d.Runs) == 1 && d.Runs[0].Status == model.AgentRunStatusCompleted
+	}, 5*time.Second, 50*time.Millisecond)
+
+	// 3. Cross-user isolation: userB replying in userA's thread with @mention must NOT spawn a run in userA's thread.
+	_, _, err = clientB.CreatePost(context.Background(), &model.Post{
+		ChannelId: sharedCh.Id,
+		RootId:    mentionPostA.Id,
+		Message:   "@" + botUsername + " hijack attempt from userB",
+	})
+	require.NoError(t, err)
+	time.Sleep(300 * time.Millisecond)
+
+	resp, raw = doAuthedJSONRequest(t, clientA, http.MethodGet, "/api/v4/harness/threads/"+threadA.Id, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(raw))
+	var detailAfterHijack agents.ThreadDetail
+	require.NoError(t, json.Unmarshal(raw, &detailAfterHijack))
+	assert.Len(t, detailAfterHijack.Runs, 1, "userB reply must not hijack userA's channel agent thread")
+
+	// 4. Bot-loop protection: an ordinary bot posting @bettermost-agent must NOT trigger a run.
+	otherBot := th.CreateBotWithSystemAdminClient(t)
+	otherBotUser, appErr := th.App.GetUser(th.Context, otherBot.UserId)
+	require.Nil(t, appErr)
+	th.LinkUserToTeam(t, otherBotUser, th.BasicTeam)
+	_, _, err = th.SystemAdminClient.AddChannelMember(context.Background(), sharedCh.Id, otherBot.UserId)
+	require.NoError(t, err)
+	botToken, _, err := th.SystemAdminClient.CreateUserAccessToken(context.Background(), otherBot.UserId, "bot token", 0)
+	require.NoError(t, err)
+	botClient := th.CreateClient()
+	botClient.SetToken(botToken.Token)
+
+	botPost, _, err := botClient.CreatePost(context.Background(), &model.Post{
+		ChannelId: sharedCh.Id,
+		Message:   "@" + botUsername + " bot loop attempt",
+	})
+	require.NoError(t, err)
+	time.Sleep(250 * time.Millisecond)
+
+	_, err = th.Server.Store().AgentHarness().GetThreadByRootPostID(th.Context, botPost.Id)
+	assert.Error(t, err, "bot post mentioning agent bot must never create an AgentThread")
+}

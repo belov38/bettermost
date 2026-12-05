@@ -68,6 +68,7 @@ type AppHost interface {
 	GetPost(rctx request.CTX, postID string) (*model.Post, error)
 	GetReplyCount(rctx request.CTX, rootPostID string) (int64, error)
 	GetFileInfo(rctx request.CTX, fileID string) (*model.FileInfo, error)
+	CanUserInvokeChannelAgent(rctx request.CTX, userID, channelID string) (bool, error)
 }
 
 type OrchestratorConfig struct {
@@ -546,6 +547,15 @@ func (o *Orchestrator) isEnabled() bool {
 		return false
 	}
 	return model.SafeDereference(cfg.HarnessSettings.Enable)
+}
+
+func (o *Orchestrator) isChannelMentionsEnabled() bool {
+	cfg := o.host.Config()
+	if cfg == nil {
+		return false
+	}
+	return model.SafeDereference(cfg.HarnessSettings.Enable) &&
+		model.SafeDereference(cfg.HarnessSettings.EnableChannelMentions)
 }
 
 func (o *Orchestrator) isTailscaleEnabled() bool {
@@ -1581,9 +1591,10 @@ func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID strin
 
 // --- Turns, Runs, Hooks, Approvals ---
 
-// HandleUserPost is invoked asynchronously from App.CreatePost to detect both:
-// 1. First root DM messages sent by a human user directly to the trusted system AI bot (Mobile UX), and
-// 2. Follow-up replies inside an existing AgentThread DM.
+// HandleUserPost is invoked asynchronously from App.CreatePost to detect:
+// 1. First root DM messages sent by a human user directly to the trusted system AI bot (Mobile UX),
+// 2. Shared-channel (public, private, GM) @mention triggers when HarnessSettings.EnableChannelMentions is true, and
+// 3. Follow-up replies inside an existing AgentThread owned by the posting user.
 func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	if post == nil || !o.isEnabled() {
 		return
@@ -1595,19 +1606,76 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 		return
 	}
 
-	// Case 1: Root DM message directly to the trusted system AI bot -> auto-create AgentThread and start turn!
+	// Case 1: Root post (either a DM to the agent bot or a shared-channel @mention).
 	if post.RootId == "" {
-		o.handleNewDMRootPost(rctx, post)
+		ch, err := o.host.GetChannel(rctx, post.ChannelId)
+		if err != nil || ch == nil || ch.DeleteAt != 0 {
+			return
+		}
+		if ch.Type == model.ChannelTypeDirect {
+			o.handleNewDMRootPost(rctx, post, ch)
+			return
+		}
+		if isSharedChannelMentionType(ch.Type) && o.isChannelMentionsEnabled() {
+			o.handleChannelMentionPost(rctx, post, ch, post.Id)
+		}
 		return
 	}
 
-	// Case 2: Reply in an existing AgentThread.
+	// Case 2: Reply in an existing AgentThread or mid-thread @mention in a shared channel.
 	thread, err := o.store.GetThreadByRootPostID(rctx, post.RootId)
 	if err != nil {
+		var nf *store.ErrNotFound
+		if !errors.As(err, &nf) || !o.isChannelMentionsEnabled() {
+			return
+		}
+		ch, chErr := o.host.GetChannel(rctx, post.ChannelId)
+		if chErr != nil || ch == nil || ch.DeleteAt != 0 || !isSharedChannelMentionType(ch.Type) {
+			return
+		}
+		rootPost, rpErr := o.host.GetPost(rctx, post.RootId)
+		if rpErr != nil || rootPost == nil || rootPost.ChannelId != ch.Id || rootPost.DeleteAt != 0 {
+			return
+		}
+		o.handleChannelMentionPost(rctx, post, ch, post.RootId)
 		return
 	}
+
+	// Strict ownership isolation: only the owning user may continue an existing AgentThread.
 	if thread.OwnerUserId != post.UserId || thread.ChannelId != post.ChannelId || thread.ArchivedAt != 0 {
 		return
+	}
+
+	// Fail-closed bot-loop and deactivated-user protection on thread replies as well.
+	sender, uErr := o.host.GetUser(rctx, post.UserId)
+	if uErr != nil || sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+		return
+	}
+
+	prompt := post.Message
+	ch, chErr := o.host.GetChannel(rctx, post.ChannelId)
+	if chErr != nil || ch == nil || ch.DeleteAt != 0 {
+		return
+	}
+	if ch.Type != model.ChannelTypeDirect {
+		if !o.isChannelMentionsEnabled() {
+			return
+		}
+		allowed, permErr := o.host.CanUserInvokeChannelAgent(rctx, post.UserId, ch.Id)
+		if permErr != nil || !allowed {
+			return
+		}
+		if bot, botErr := o.EnsureSystemAgentBot(rctx); botErr == nil && bot != nil {
+			if post.UserId == bot.UserId {
+				return
+			}
+			if stripped, matched := extractBotMentionPrompt(post.Message, bot.Username); matched {
+				prompt = stripped
+			}
+		}
+		if strings.TrimSpace(prompt) == "" && len(post.FileIds) == 0 {
+			return
+		}
 	}
 
 	// Belt-and-suspenders dedup by TriggerPostId.
@@ -1621,11 +1689,11 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	}
 
 	if _, err := o.StartTurn(rctx, thread.Id, StartTurnRequest{
-		Prompt:        post.Message,
+		Prompt:        prompt,
 		FileIDs:       post.FileIds,
 		TriggerPostID: post.Id,
 	}); err != nil {
-		o.host.Logger().Warn("Failed to start agent turn from DM thread reply",
+		o.host.Logger().Warn("Failed to start agent turn from thread reply",
 			mlog.String("thread_id", thread.Id),
 			mlog.String("post_id", post.Id),
 			mlog.Err(err),
@@ -1633,9 +1701,17 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	}
 }
 
-func (o *Orchestrator) handleNewDMRootPost(rctx request.CTX, post *model.Post) {
-	ch, err := o.host.GetChannel(rctx, post.ChannelId)
-	if err != nil || ch == nil || ch.Type != model.ChannelTypeDirect {
+func isSharedChannelMentionType(chType model.ChannelType) bool {
+	switch chType {
+	case model.ChannelTypeOpen, model.ChannelTypePrivate, model.ChannelTypeGroup:
+		return true
+	default:
+		return false
+	}
+}
+
+func (o *Orchestrator) handleNewDMRootPost(rctx request.CTX, post *model.Post, ch *model.Channel) {
+	if ch == nil || ch.Type != model.ChannelTypeDirect {
 		return
 	}
 	bot, err := o.EnsureSystemAgentBot(rctx)
@@ -1717,6 +1793,221 @@ func (o *Orchestrator) handleNewDMRootPost(rctx request.CTX, post *model.Post) {
 			mlog.String("post_id", post.Id),
 			mlog.Err(err),
 		)
+	}
+}
+
+func (o *Orchestrator) handleChannelMentionPost(rctx request.CTX, post *model.Post, ch *model.Channel, rootPostID string) {
+	if !o.isChannelMentionsEnabled() || ch == nil || ch.DeleteAt != 0 || !isSharedChannelMentionType(ch.Type) {
+		return
+	}
+	bot, err := o.EnsureSystemAgentBot(rctx)
+	if err != nil || bot == nil || post.UserId == bot.UserId {
+		return
+	}
+	// Fail closed: reject bots, deactivated users, or lookup errors to prevent bot loops.
+	sender, uErr := o.host.GetUser(rctx, post.UserId)
+	if uErr != nil || sender == nil || sender.IsBot || sender.DeleteAt != 0 {
+		return
+	}
+
+	prompt, matched := extractBotMentionPrompt(post.Message, bot.Username)
+	if !matched {
+		return
+	}
+	if strings.TrimSpace(prompt) == "" && len(post.FileIds) == 0 {
+		return
+	}
+
+	// Verify the sender is an active channel member with permission to view and post in the channel.
+	allowed, permErr := o.host.CanUserInvokeChannelAgent(rctx, post.UserId, ch.Id)
+	if permErr != nil || !allowed {
+		return
+	}
+
+	// Strict per-user tenant isolation: always run inside the triggering sender's own environment.
+	env, err := o.GetUserEnvironment(rctx, post.UserId)
+	if err != nil {
+		o.host.Logger().Warn("Failed to ensure user environment on channel @mention post",
+			mlog.String("user_id", post.UserId),
+			mlog.String("channel_id", ch.Id),
+			mlog.Err(err),
+		)
+		return
+	}
+
+	thread, err := o.store.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:     post.UserId,
+		EnvironmentId:   env.Id,
+		ChannelId:       ch.Id,
+		RootPostId:      rootPostID,
+		BotUserId:       bot.UserId,
+		Title:           deriveFallbackTitle(prompt),
+		TitleSource:     model.AgentTitleSourceFallback,
+		DriverKind:      o.defaultDriver(),
+		RuntimeMode:     o.defaultRuntimeMode(),
+		InteractionMode: model.AgentInteractionModeDefault,
+		Cwd:             env.WorkspaceRoot,
+	})
+	if err != nil {
+		var conflict *store.ErrConflict
+		if errors.As(err, &conflict) {
+			existingThread, getErr := o.store.GetThreadByRootPostID(rctx, rootPostID)
+			if getErr != nil || existingThread.OwnerUserId != post.UserId || existingThread.ChannelId != ch.Id || existingThread.ArchivedAt != 0 {
+				return
+			}
+			runs, listErr := o.store.ListRunsByThread(rctx, existingThread.Id, 0)
+			if listErr != nil {
+				return
+			}
+			for _, r := range runs {
+				if r.TriggerPostId == post.Id {
+					return
+				}
+			}
+			thread = existingThread
+		} else {
+			o.host.Logger().Warn("Failed to save AgentThread for channel @mention post",
+				mlog.String("post_id", post.Id),
+				mlog.String("channel_id", ch.Id),
+				mlog.Err(err),
+			)
+			return
+		}
+	} else {
+		o.projector.PublishThreadUpdated(post.UserId, thread, "created")
+	}
+
+	if _, err := o.StartTurn(rctx, thread.Id, StartTurnRequest{
+		Prompt:        prompt,
+		FileIDs:       post.FileIds,
+		TriggerPostID: post.Id,
+	}); err != nil {
+		o.host.Logger().Warn("Failed to start turn for channel @mention post",
+			mlog.String("thread_id", thread.Id),
+			mlog.String("post_id", post.Id),
+			mlog.Err(err),
+		)
+	}
+}
+
+// extractBotMentionPrompt checks whether message contains a standalone @<botUsername> mention
+// outside inline/fenced code spans, and returns the cleaned prompt with mentions stripped.
+func extractBotMentionPrompt(message, botUsername string) (string, bool) {
+	botUsername = strings.TrimSpace(botUsername)
+	if botUsername == "" || message == "" {
+		return "", false
+	}
+	targetLower := strings.ToLower(botUsername)
+	targetLen := len(targetLower)
+
+	var out strings.Builder
+	out.Grow(len(message))
+
+	matched := false
+	inFence := false
+	inInlineCode := false
+	inlineTicks := 0
+
+	i := 0
+	for i < len(message) {
+		// Handle fenced code blocks (``` at start of line or anywhere).
+		if !inInlineCode && strings.HasPrefix(message[i:], "```") {
+			inFence = !inFence
+			out.WriteString("```")
+			i += 3
+			continue
+		}
+		// Handle inline code spans (`...`).
+		if !inFence && message[i] == '`' {
+			ticks := 0
+			for i+ticks < len(message) && message[i+ticks] == '`' {
+				ticks++
+			}
+			if !inInlineCode {
+				inInlineCode = true
+				inlineTicks = ticks
+			} else if ticks == inlineTicks {
+				inInlineCode = false
+				inlineTicks = 0
+			}
+			out.WriteString(message[i : i+ticks])
+			i += ticks
+			continue
+		}
+
+		if !inFence && !inInlineCode && message[i] == '@' && i+1+targetLen <= len(message) {
+			prevOK := i == 0 || isMentionLeftBoundary(message[i-1])
+			afterIdx := i + 1 + targetLen
+			nextOK := afterIdx == len(message) || isMentionRightBoundary(message[afterIdx])
+			if prevOK && nextOK && strings.EqualFold(message[i+1:afterIdx], targetLower) {
+				matched = true
+				next := afterIdx
+				// When the mention starts a segment (or is at the beginning), strip a trailing ':' or ','.
+				if strings.TrimSpace(out.String()) == "" && next < len(message) && (message[next] == ':' || message[next] == ',') {
+					next++
+				}
+				// Collapse a single space adjacent to the stripped mention without eating newlines.
+				if next < len(message) && (message[next] == ' ' || message[next] == '\t') {
+					for next < len(message) && (message[next] == ' ' || message[next] == '\t') {
+						next++
+					}
+					if out.Len() > 0 {
+						last := out.String()[out.Len()-1]
+						if last != ' ' && last != '\t' && last != '\n' && last != '\r' {
+							out.WriteByte(' ')
+						}
+					}
+				}
+				i = next
+				continue
+			}
+		}
+
+		out.WriteByte(message[i])
+		i++
+	}
+
+	if !matched {
+		return "", false
+	}
+
+	// Clean up extra spaces per line while preserving multi-line structure.
+	rawLines := strings.Split(out.String(), "\n")
+	cleanedLines := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		trimmedLine := strings.TrimSpace(line)
+		if trimmedLine == "" && len(cleanedLines) == 0 {
+			continue
+		}
+		cleanedLines = append(cleanedLines, trimmedLine)
+	}
+	for len(cleanedLines) > 0 && cleanedLines[len(cleanedLines)-1] == "" {
+		cleanedLines = cleanedLines[:len(cleanedLines)-1]
+	}
+	return strings.TrimSpace(strings.Join(cleanedLines, "\n")), true
+}
+
+func isMentionLeftBoundary(b byte) bool {
+	if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+		return false
+	}
+	switch b {
+	case '_', '-', '.', '@':
+		return false
+	default:
+		return true
+	}
+}
+
+func isMentionRightBoundary(b byte) bool {
+	if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+		return false
+	}
+	switch b {
+	case '_', '-':
+		return false
+	default:
+		return true
 	}
 }
 

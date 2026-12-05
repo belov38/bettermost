@@ -242,6 +242,41 @@ func (h *harnessAppHost) GetFileInfo(rctx request.CTX, fileID string) (*model.Fi
 	return fi, nil
 }
 
+// CanUserInvokeChannelAgent verifies that userID is a member of channelID and has
+// both read and write permissions (including ABAC) for that channel.
+func (h *harnessAppHost) CanUserInvokeChannelAgent(rctx request.CTX, userID, channelID string) (bool, error) {
+	if userID == "" || channelID == "" {
+		return false, nil
+	}
+	a := h.app()
+	ch, appErr := a.GetChannel(rctx, channelID)
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		return false, appErr
+	}
+	if ch == nil || ch.DeleteAt != 0 {
+		return false, nil
+	}
+	if _, memberErr := a.GetChannelMember(rctx, channelID, userID); memberErr != nil {
+		if memberErr.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		return false, memberErr
+	}
+	if !a.CanOwnerReadChannel(rctx, userID, ch) {
+		return false, nil
+	}
+	if ok, _ := a.HasPermissionToChannel(rctx, userID, channelID, model.PermissionCreatePost); !ok {
+		return false, nil
+	}
+	if !a.EnforceChannelWriteAccess(rctx, userID, ch) {
+		return false, nil
+	}
+	return true, nil
+}
+
 // CanOwnerReadChannel checks full channel read-content parity (PermissionReadChannelContent,
 // public-channel team rule, and ABAC HasChannelReadAccess) and additionally requires explicit
 // channel membership for Private/DM/GM channels so an AI agent never inherits system-admin

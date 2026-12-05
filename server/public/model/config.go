@@ -3150,8 +3150,9 @@ func (s *AgentsProviderSettings) SetDefaults() {
 
 // HarnessSettings configures Bettermost's native AI agent harness subsystem.
 type HarnessSettings struct {
-	Enable                        *bool                    `access:"manage_system_write,cloud_restrictable"`
-	DefaultDriver                 *string                  `access:"manage_system_write,cloud_restrictable"`
+	Enable                        *bool                     `access:"manage_system_write,cloud_restrictable"`
+	EnableChannelMentions         *bool                     `access:"manage_system_write,cloud_restrictable"`
+	DefaultDriver                 *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultRuntimeMode            *string                  `access:"manage_system_write,cloud_restrictable"`
 	DefaultIdleSuspendMinutes     *int                     `access:"manage_system_write,cloud_restrictable"`
 	RunnerWSEndpointURL           *string                  `access:"manage_system_write,cloud_restrictable"`
@@ -3195,6 +3196,9 @@ type HarnessTailscaleSettings struct {
 func (s *HarnessSettings) SetDefaults() {
 	if s.Enable == nil {
 		s.Enable = new(false)
+	}
+	if s.EnableChannelMentions == nil {
+		s.EnableChannelMentions = new(false)
 	}
 	if s.DefaultDriver == nil {
 		s.DefaultDriver = new(string(AgentDriverCodex))

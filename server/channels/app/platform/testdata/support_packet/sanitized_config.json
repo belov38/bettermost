@@ -727,6 +727,7 @@
     },
     "HarnessSettings": {
         "Enable": null,
+        "EnableChannelMentions": null,
         "DefaultDriver": null,
         "DefaultRuntimeMode": null,
         "DefaultIdleSuspendMinutes": null,
