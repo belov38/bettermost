@@ -3812,7 +3812,7 @@
     "description": "Admin console help text for the Global Relay Email Address field on the Compliance Export admin page."
   },
   "admin.complianceExport.globalRelayEmailAddress.example": {
-    "defaultMessage": "E.g.: \"globalrelay@mattermost.com\"",
+    "defaultMessage": "E.g.: \"globalrelay@bettermost.app\"",
     "description": "Placeholder in the Global Relay Email Address input showing an example email address."
   },
   "admin.complianceExport.globalRelayEmailAddress.title": {
@@ -3824,7 +3824,7 @@
     "description": "Help text under the Sender Address field in System Console > Compliance > Compliance Export, shown when the export format is GlobalRelay. 'From', 'To' and 'SMTP envelope sender' are email header/protocol terms; EML is the exported email file format."
   },
   "admin.complianceExport.globalRelaySenderAddress.example": {
-    "defaultMessage": "E.g.: \"compliance-export@mattermost.com\"",
+    "defaultMessage": "E.g.: \"compliance-export@bettermost.app\"",
     "description": "Placeholder in the GlobalRelay Sender Address input in System Console > Compliance > Compliance Export. 'E.g.:' introduces a sample value; the email address inside the quotes is literal and must not be translated."
   },
   "admin.complianceExport.globalRelaySenderAddress.title": {
@@ -4980,7 +4980,7 @@
     "description": "Radio option on the Push Notification Server admin page; TPNS (Test Push Notification Service) is an acronym to keep."
   },
   "admin.email.mtpnsHelp": {
-    "defaultMessage": "Download <linkIOS>Bettermost iOS app</linkIOS> from the App Store. Download <linkAndroid>Bettermost Android app</linkAndroid> from Google Play. Learn more about the <linkTPNS>Bettermost Test Push Notification Service</linkTPNS>.",
+    "defaultMessage": "Download <linkIOS>Bettermost iOS app</linkIOS> from iTunes. Download <linkAndroid>Bettermost Android app</linkAndroid> from Google Play. Learn more about the <linkTPNS>Bettermost Test Push Notification Service</linkTPNS>.",
     "description": "Help text under the push notification server setting when using the Test Push Notification Service; <linkIOS>, <linkAndroid> and <linkTPNS> wrap link texts."
   },
   "admin.email.pushOff": {
@@ -5132,7 +5132,7 @@
     "description": "Setting label (ends with a colon) for the email 'From' address used in notification emails."
   },
   "admin.environment.notifications.feedbackEmail.placeholder": {
-    "defaultMessage": "Ex: \"mattermost@yourcompany.com\", \"admin@yourcompany.com\"",
+    "defaultMessage": "Ex: \"bettermost@yourcompany.com\", \"admin@yourcompany.com\"",
     "description": "Placeholder example email addresses for the Notification From Address input."
   },
   "admin.environment.notifications.feedbackEmail.required": {
@@ -5204,7 +5204,7 @@
     "description": "Setting label (ends with a colon) for the Reply-To email address used in notification emails."
   },
   "admin.environment.notifications.replyToAddress.placeholder": {
-    "defaultMessage": "Ex: \"mattermost@yourcompany.com\", \"admin@yourcompany.com\"",
+    "defaultMessage": "Ex: \"bettermost@yourcompany.com\", \"admin@yourcompany.com\"",
     "description": "Placeholder example email addresses for the Notification Reply-To Address input."
   },
   "admin.environment.notifications.supportAddress.placeholder": {
@@ -5736,7 +5736,7 @@
     "description": "Admin console help text under the Discovery Endpoint field in the GitLab OpenID Connect settings."
   },
   "admin.gitlab.EnableMarkdownDesc": {
-    "defaultMessage": "1. Log in to your GitLab account and go to Profile Settings -> Applications.\n2. Enter Redirect URIs \"<loginUrlChunk>your-mattermost-url</loginUrlChunk>\" (example: http://localhost:8065/login/gitlab/complete) and \"<signupUrlChunk>your-mattermost-url</signupUrlChunk>\".\n3. Then use \"Application Secret Key\" and \"Application ID\" fields from GitLab to complete the options below.\n4. Complete the Endpoint URLs below.",
+    "defaultMessage": "1. Log in to your GitLab account and go to Profile Settings -> Applications.\n2. Enter Redirect URIs \"<loginUrlChunk>your-bettermost-url</loginUrlChunk>\" (example: http://localhost:8065/login/gitlab/complete) and \"<signupUrlChunk>your-bettermost-url</signupUrlChunk>\".\n3. Then use \"Application Secret Key\" and \"Application ID\" fields from GitLab to complete the options below.\n4. Complete the Endpoint URLs below.",
     "description": "Numbered step-by-step setup instructions shown under the GitLab option on the OAuth/OpenID admin page; loginUrlChunk and signupUrlChunk tags are replaced with URL templates at runtime, so keep the your-mattermost-url text inside them."
   },
   "admin.gitlab.siteUrl": {
@@ -7168,7 +7168,7 @@
     "description": "Admin console help text under the Discovery Endpoint field in the Google OpenID Connect settings."
   },
   "admin.google.EnableMarkdownDesc": {
-    "defaultMessage": "1. <linkLogin>Log in</linkLogin> to your Google account.\n2. Go to <linkConsole>https://console.developers.google.com</linkConsole>, click <strong>Credentials</strong> in the left hand side.\n 3. Under the <strong>Credentials</strong> header, click <strong>Create credentials</strong>, choose <strong>OAuth client ID</strong> and select <strong>Web Application</strong>.\n 4. Enter \"Bettermost - your-company-name\" as the <strong>Name</strong>.\n 5. Under <strong>Authorized redirect URIs</strong> enter <strong>\"your-mattermost-url/signup/google/complete\"</strong> (example: http://localhost:8065/signup/google/complete). Click <strong>Create</strong>.\n 6. Paste the <strong>Client ID</strong> and <strong>Client Secret</strong> to the fields below, then click <strong>Save</strong>.\n 7. Go to the <linkAPI>Google People API</linkAPI> and click <strong>Enable</strong>.",
+    "defaultMessage": "1. <linkLogin>Log in</linkLogin> to your Google account.\n2. Go to <linkConsole>https://console.developers.google.com</linkConsole>, click <strong>Credentials</strong> in the left hand side.\n 3. Under the <strong>Credentials</strong> header, click <strong>Create credentials</strong>, choose <strong>OAuth client ID</strong> and select <strong>Web Application</strong>.\n 4. Enter \"Bettermost - your-company-name\" as the <strong>Name</strong>.\n 5. Under <strong>Authorized redirect URIs</strong> enter <strong>\"your-bettermost-url/signup/google/complete\"</strong> (example: http://localhost:8065/signup/google/complete). Click <strong>Create</strong>.\n 6. Paste the <strong>Client ID</strong> and <strong>Client Secret</strong> to the fields below, then click <strong>Save</strong>.\n 7. Go to the <linkAPI>Google People API</linkAPI> and click <strong>Enable</strong>.",
     "description": "Numbered step-by-step setup instructions shown under the Google option on the OAuth/OpenID admin page; <strong> wraps UI element names in the Google console and link tags wrap clickable links."
   },
   "admin.google.tokenTitle": {
@@ -7900,7 +7900,7 @@
     "description": "Admin console help text under the Amazon S3 Bucket field on the Environment > File Storage page."
   },
   "admin.image.amazonS3BucketExample": {
-    "defaultMessage": "E.g.: \"mattermost-media\"",
+    "defaultMessage": "E.g.: \"bettermost-media\"",
     "description": "Placeholder text inside the Amazon S3 Bucket field showing an example bucket name."
   },
   "admin.image.amazonS3BucketTitle": {
@@ -8056,7 +8056,7 @@
     "description": "Admin console help text under the Azure Container field on the File Storage page; container is an Azure Blob Storage concept."
   },
   "admin.image.azureContainerExample": {
-    "defaultMessage": "E.g.: \"mattermost-media\"",
+    "defaultMessage": "E.g.: \"bettermost-media\"",
     "description": "Placeholder text inside the Azure Container field showing an example container name."
   },
   "admin.image.azureContainerTitle": {
@@ -8112,7 +8112,7 @@
     "description": "Admin console help text under the Azure Storage Account field on the File Storage page."
   },
   "admin.image.azureStorageAccountExample": {
-    "defaultMessage": "E.g.: \"mattermoststorage\"",
+    "defaultMessage": "E.g.: \"bettermoststorage\"",
     "description": "Placeholder text inside the Azure Storage Account field showing an example account name."
   },
   "admin.image.azureStorageAccountTitle": {
@@ -9568,7 +9568,7 @@
     "description": "Legal-terms sentence below the Start trial button in the System Console trial banner; <strong> wraps the button name and the link tags wrap agreement names."
   },
   "admin.license.trial-request.embargoed": {
-    "defaultMessage": "We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to legal@mattermost.com for questions around export limitations.",
+    "defaultMessage": "We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.app for questions around export limitations.",
     "description": "Error shown when a trial license request is rejected because the server is in an embargoed country; <link> wraps the documentation link text."
   },
   "admin.license.trial-request.embargoed.button": {
@@ -9748,7 +9748,7 @@
     "description": "Setting label (toggle) in the System Console enabling telemetry/error reporting to Mattermost; ends with a colon."
   },
   "admin.log.enableDiagnosticsDescription": {
-    "defaultMessage": "Enable this feature to improve the quality and performance of Bettermost by sending error reporting and diagnostic information to Mattermost, Inc. Read our <link>privacy policy</link> to learn more.",
+    "defaultMessage": "Enable this feature to improve the quality and performance of Bettermost by sending error reporting and diagnostic information to Bettermost Read our <link>privacy policy</link> to learn more.",
     "description": "Help text for the error reporting and diagnostics setting in the System Console; <link> wraps 'privacy policy'."
   },
   "admin.log.enableWebhookDebugging": {
@@ -10620,7 +10620,7 @@
     "description": "Setting label (toggle) on the Notices admin page controlling announcement notices shown to all users; ends with a colon and trailing space."
   },
   "admin.notices.enableSecurityFixAlertDescription": {
-    "defaultMessage": "When enabled, the server checks Mattermost daily for security bulletins and requests the latest Mattermost release from GitHub to report whether it is out of date. System Admins are emailed relevant bulletins when SMTP is configured. When disabled, the server makes neither request.",
+    "defaultMessage": "When enabled, the server checks Bettermost daily for security bulletins and requests the latest Bettermost release from GitHub to report whether it is out of date. System Admins are emailed relevant bulletins when SMTP is configured. When disabled, the server makes neither request.",
     "description": "Help text for the Check for Security and Release Updates setting on the System Console Notices page; Mattermost and GitHub are names and stay untranslated."
   },
   "admin.notices.enableSecurityFixAlertTitle": {
@@ -10720,7 +10720,7 @@
     "description": "Admin console help text under the Discovery Endpoint field in the Entra ID OpenID Connect settings; Entra ID is a Microsoft product name."
   },
   "admin.office365.EnableMarkdownDesc": {
-    "defaultMessage": "1. <linkLogin>Log in</linkLogin> to your Microsoft account. \n2. In Microsoft, go to <strong>Applications</strong> and <strong>App Registrations</strong> in the left pane.\n3. Select <strong>New registration</strong>, then enter \"Bettermost - your-company-name\" as the <strong>Application Name</strong>. \n4. Under <strong>Redirect URI</strong>, select <strong>Web</strong>, and enter \"your-mattermost-url/signup/office365/complete\" as the <strong>Redirect URI</strong>. Select <strong>Register</strong>.\n5. Copy the Microsoft <strong>Application (client) ID</strong> value, and paste it below as the <strong>Client ID</strong> value. \n6. Copy the Microsoft <strong>Directory (tenant) ID</strong> value, and paste it below as the <strong>Directory (tenant) ID</strong> value. \n7. In Microsoft, create a new client secret. Copy the resulting client secret value, and paste it below as the <strong>Client Secret</strong> value. Select <strong>Save</strong>.",
+    "defaultMessage": "1. <linkLogin>Log in</linkLogin> to your Microsoft account. \n2. In Microsoft, go to <strong>Applications</strong> and <strong>App Registrations</strong> in the left pane.\n3. Select <strong>New registration</strong>, then enter \"Bettermost - your-company-name\" as the <strong>Application Name</strong>. \n4. Under <strong>Redirect URI</strong>, select <strong>Web</strong>, and enter \"your-bettermost-url/signup/office365/complete\" as the <strong>Redirect URI</strong>. Select <strong>Register</strong>.\n5. Copy the Microsoft <strong>Application (client) ID</strong> value, and paste it below as the <strong>Client ID</strong> value. \n6. Copy the Microsoft <strong>Directory (tenant) ID</strong> value, and paste it below as the <strong>Directory (tenant) ID</strong> value. \n7. In Microsoft, create a new client secret. Copy the resulting client secret value, and paste it below as the <strong>Client Secret</strong> value. Select <strong>Save</strong>.",
     "description": "Numbered step-by-step setup instructions shown under the Entra ID option on the OAuth/OpenID admin page; <strong> wraps UI element names in the Microsoft portal and linkLogin wraps a sign-in link."
   },
   "admin.office365.tokenTitle": {
@@ -10808,7 +10808,7 @@
     "description": "Setting label for a text field in the OpenID Connect admin settings; the discovery document URL. Ends with a colon."
   },
   "admin.openid.EnableMarkdownDesc": {
-    "defaultMessage": "Follow provider directions for creating an OpenID Application. Most OpenID Connect providers require authorization of all redirect URIs. In the appropriate field, enter \"your-mattermost-url/signup/openid/complete\" (example: http://domain.com/signup/openid/complete)",
+    "defaultMessage": "Follow provider directions for creating an OpenID Application. Most OpenID Connect providers require authorization of all redirect URIs. In the appropriate field, enter \"your-bettermost-url/signup/openid/complete\" (example: http://domain.com/signup/openid/complete)",
     "description": "Setup instructions shown under the generic OpenID Connect provider option on the Authentication admin page; the quoted URL path is a literal template the admin must enter."
   },
   "admin.openid.gitlab": {
@@ -14064,7 +14064,7 @@
     "description": "Admin console label for the SAML setting naming the assertion attribute that designates System Admins; ends with a colon."
   },
   "admin.saml.assertionConsumerServiceURLEx": {
-    "defaultMessage": "E.g.: \"<urlChunk>your-mattermost-url</urlChunk>\"",
+    "defaultMessage": "E.g.: \"<urlChunk>your-bettermost-url</urlChunk>\"",
     "description": "Placeholder text for the SAML Service Provider Login URL input; <urlChunk> wraps text inserted into an example URL like https://<your-mattermost-url>/login/sso/saml."
   },
   "admin.saml.assertionConsumerServiceURLPopulatedDesc": {
@@ -14368,7 +14368,7 @@
     "description": "Admin console help text for the SAML Service Provider Identifier setting; 'ADFS' and 'Relying Party Identifier' are Microsoft federation terms."
   },
   "admin.saml.serviceProviderIdentifierEx": {
-    "defaultMessage": "E.g.: \"<urlChunk>your-mattermost-url</urlChunk>\"",
+    "defaultMessage": "E.g.: \"<urlChunk>your-bettermost-url</urlChunk>\"",
     "description": "Placeholder text for the SAML Service Provider Identifier input; <urlChunk> wraps text inserted into an example URL like https://<your-mattermost-url>/login/sso/saml."
   },
   "admin.saml.serviceProviderIdentifierTitle": {
@@ -15144,7 +15144,7 @@
     "description": "Admin console label for the text input holding the server's base URL; ends with a colon."
   },
   "admin.service.siteURLDescription": {
-    "defaultMessage": "The URL that users will use to access Bettermost. Standard ports, such as 80 and 443, can be omitted, but non-standard ports are required. For example: http://example.com:8065. This setting is required.\n \nBettermost may be hosted at a subpath. For example: http://example.com:8065/company/mattermost. A restart is required before the server will work correctly.",
+    "defaultMessage": "The URL that users will use to access Bettermost. Standard ports, such as 80 and 443, can be omitted, but non-standard ports are required. For example: http://example.com:8065. This setting is required.\n \nBettermost may be hosted at a subpath. For example: http://example.com:8065/company/bettermost. A restart is required before the server will work correctly.",
     "description": "Help text for the Site URL setting on the System Console Web Server page; multi-paragraph, URLs are examples."
   },
   "admin.service.siteURLExample": {
@@ -16148,7 +16148,7 @@
     "description": "Admin console help text for the Report a Problem type dropdown, shown on licensed servers; the quoted phrases are the dropdown option labels defined elsewhere."
   },
   "admin.support.reportAProblemTypeDescriptionUnlicensed": {
-    "defaultMessage": "By default, selecting \"Report a Problem\" from the help menu opens the [Bettermost troubleshooting forums](https://mattermost.com/pl/report_a_problem_unlicensed). You may provide a custom URL or email address for end user support by choosing \"Custom link\" or \"Email address\". \"Hide link\" removes the \"Report a Problem\" option from the app.",
+    "defaultMessage": "By default, selecting \"Report a Problem\" from the help menu opens the [Bettermost issue tracker](https://github.com/belov38/bettermost/issues). You may provide a custom URL or email address for end user support by choosing \"Custom link\" or \"Email address\". \"Hide link\" removes the \"Report a Problem\" option from the app.",
     "description": "Admin console help text for the Report a Problem type dropdown, shown on unlicensed servers; supports Markdown (link to the Mattermost forums); the quoted phrases are dropdown option labels."
   },
   "admin.support.reportAProblemTypeTitle": {
@@ -17580,11 +17580,11 @@
     "description": "Help text for the System Console setting controlling who users can direct message; the quoted phrases are the dropdown option labels and should match their translations."
   },
   "admin.team.restrictExample": {
-    "defaultMessage": "E.g.: \"corp.mattermost.com, mattermost.com\"",
+    "defaultMessage": "E.g.: \"corp.bettermost.app, bettermost.app\"",
     "description": "Placeholder in the restricted email domains input showing an example comma-separated domain list."
   },
   "admin.team.restrictGuestDescription": {
-    "defaultMessage": "New user accounts are restricted to the above specified email domain (e.g. \"mattermost.com\") or list of comma-separated domains (e.g. \"corp.mattermost.com, mattermost.com\"). New teams can only be created by users from the above domain(s). This setting affects email login for users. For Guest users, please add domains under Signup > Guest Access.",
+    "defaultMessage": "New user accounts are restricted to the above specified email domain (e.g. \"bettermost.app\") or list of comma-separated domains (e.g. \"corp.bettermost.app, bettermost.app\"). New teams can only be created by users from the above domain(s). This setting affects email login for users. For Guest users, please add domains under Signup > Guest Access.",
     "description": "Admin console help text for the setting restricting account creation to specific email domains; 'Signup > Guest Access' refers to another System Console page."
   },
   "admin.team.restrictTitle": {
@@ -18484,7 +18484,7 @@
     "description": "Sentence appended to the license renewal banner when renewal fails; <a> wraps 'Contact support' as a mailto link. Keep the trailing period."
   },
   "announcement_bar.warn.contact_support_text": {
-    "defaultMessage": "To renew your license, contact support at support@mattermost.com.",
+    "defaultMessage": "To renew your license, contact support at support@bettermost.app.",
     "description": "Fallback text in the license renewal announcement banner directing admins to email support."
   },
   "announcement_bar.warn.no_internet_connection": {
@@ -24656,11 +24656,11 @@
     "description": "Accessibility label for the allowed email domains setting in the team settings General tab."
   },
   "general_tab.AllowedDomainsExample": {
-    "defaultMessage": "corp.mattermost.com, mattermost.com",
+    "defaultMessage": "corp.bettermost.app, bettermost.app",
     "description": "Placeholder in the allowed email domains input showing example domain values; the domains can stay untranslated."
   },
   "general_tab.AllowedDomainsInfo": {
-    "defaultMessage": "When enabled, users can only join the team if their email matches a specific domain (e.g. \"mattermost.org\")",
+    "defaultMessage": "When enabled, users can only join the team if their email matches a specific domain (e.g. \"bettermost.app\")",
     "description": "Description under the team setting that restricts joining to specific email domains."
   },
   "general_tab.AllowedDomainsTip": {
@@ -28664,7 +28664,7 @@
     "description": "Title question on the plugin selection step of the workspace setup wizard."
   },
   "onboarding_wizard.site_url.description": {
-    "defaultMessage": "This is the URL that users will use to access Mattermost. <a>See documentation</a> for more.",
+    "defaultMessage": "This is the URL that users will use to access Bettermost. <a>See documentation</a> for more.",
     "description": "Description under the title of the Site URL step of the workspace setup wizard. <a> links to the Site URL documentation."
   },
   "onboarding_wizard.site_url.help": {
@@ -28676,7 +28676,7 @@
     "description": "Hint under the URL field on the Site URL step of the workspace setup wizard, shown while the entered host is an IP address."
   },
   "onboarding_wizard.site_url.hint_loopback": {
-    "defaultMessage": "This address only works on this computer. Other people won’t be able to reach Mattermost at it.",
+    "defaultMessage": "This address only works on this computer. Other people won’t be able to reach Bettermost at it.",
     "description": "Hint under the URL field on the Site URL step of the workspace setup wizard, shown while the entered host is localhost or another loopback address."
   },
   "onboarding_wizard.site_url.invalid": {
@@ -28696,7 +28696,7 @@
     "description": "Status under the URL field on the Site URL step of the workspace setup wizard after the server reached the entered URL."
   },
   "onboarding_wizard.site_url.test_unsuccessful": {
-    "defaultMessage": "Test unsuccessful. Mattermost couldn’t reach this URL.",
+    "defaultMessage": "Test unsuccessful. Bettermost couldn’t reach this URL.",
     "description": "Status under the URL field on the Site URL step of the workspace setup wizard after the server could not reach the entered URL."
   },
   "onboarding_wizard.site_url.testing": {

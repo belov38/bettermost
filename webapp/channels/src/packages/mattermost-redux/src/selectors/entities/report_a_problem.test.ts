@@ -106,8 +106,8 @@ describe('getReportAProblemLink', () => {
         } as unknown as GlobalState;
 
         const link = getReportAProblemLink(state);
-        expect(link).toContain('mailto:reportaproblem@mattermost.com');
-        expect(link).toContain(encodeURIComponent('Problem with Mattermost app'));
+        expect(link).toContain('mailto:support@bettermost.app');
+        expect(link).toContain(encodeURIComponent('Problem with Bettermost app'));
         expect(link).toContain(encodeURIComponent('Current User Id: user1'));
         expect(link).toContain(encodeURIComponent('Current Team Id: team1'));
         expect(link).toContain(encodeURIComponent('Server Version: 10.0.0 (Build 99999)'));
@@ -130,7 +130,7 @@ describe('getReportAProblemLink', () => {
             },
         } as unknown as GlobalState;
 
-        expect(getReportAProblemLink(state)).toContain('https://mattermost.com/pl/report_a_problem_unlicensed');
+        expect(getReportAProblemLink(state)).toContain('https://github.com/belov38/bettermost/issues');
     });
 
     it('should return the default unlicensed URL if licensed with entry SKU', () => {
@@ -150,7 +150,7 @@ describe('getReportAProblemLink', () => {
             },
         } as unknown as GlobalState;
 
-        expect(getReportAProblemLink(state)).toContain('https://mattermost.com/pl/report_a_problem_unlicensed');
+        expect(getReportAProblemLink(state)).toContain('https://github.com/belov38/bettermost/issues');
     });
 });
 
@@ -174,8 +174,8 @@ describe('getDefaultReportAProblemMailtoLink', () => {
 
     it('should include correct metadata in the email body', () => {
         const link = getDefaultReportAProblemMailtoLink(baseState);
-        expect(link).toContain('mailto:reportaproblem@mattermost.com');
-        expect(link).toContain(encodeURIComponent('Problem with Mattermost app'));
+        expect(link).toContain('mailto:support@bettermost.app');
+        expect(link).toContain(encodeURIComponent('Problem with Bettermost app'));
         expect(link).toContain(encodeURIComponent('Current User Id: user1'));
         expect(link).toContain(encodeURIComponent('Current Team Id: team1'));
         expect(link).toContain(encodeURIComponent('Server Version: 10.0.0 (Build 99999)'));

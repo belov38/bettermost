@@ -1010,7 +1010,7 @@
   "mobile.markdown.code.plusMoreLines": "+{count, number} more {count, plural, one {line} other {lines}}",
   "mobile.markdown.copy_header": "Copy header text",
   "mobile.markdown.image.too_large": "Image exceeds max dimensions of {maxWidth} by {maxHeight}:",
-  "mobile.markdown.link.call_with_mattermost": "Call with Mattermost",
+  "mobile.markdown.link.call_with_mattermost": "Call with Bettermost",
   "mobile.markdown.link.call_with_phone": "Call with phone",
   "mobile.markdown.link.copy_email": "Copy Email Address",
   "mobile.markdown.link.copy_phone": "Copy Phone Number",

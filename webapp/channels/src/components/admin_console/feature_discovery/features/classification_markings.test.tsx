@@ -38,7 +38,7 @@ describe('components/admin_console/feature_discovery/features/ClassificationMark
     it('renders the Classification Markings discovery card', () => {
         renderWithContext(<ClassificationMarkingsFeatureDiscovery/>);
 
-        expect(screen.getByText('Apply classification markings with Mattermost Enterprise Advanced')).toBeInTheDocument();
+        expect(screen.getByText('Apply classification markings with Bettermost Enterprise Advanced')).toBeInTheDocument();
         expect(screen.getByText(
             'Set up global and channel-specific classification banners with built-in presets or custom levels, ensuring that users consistently view the appropriate classification level for their workspace.',
         )).toBeInTheDocument();

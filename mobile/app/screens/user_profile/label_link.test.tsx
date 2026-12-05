@@ -344,7 +344,7 @@ describe('UserProfileLink', () => {
             expect(mockTryOpenURL).not.toHaveBeenCalled();
             const renderContent = jest.mocked(bottomSheet).mock.calls[0][0] as () => React.ReactElement;
             const sheet = renderWithIntlAndTheme(renderContent());
-            fireEvent.press(sheet.getByText('Call with Mattermost'));
+            fireEvent.press(sheet.getByText('Call with Bettermost'));
 
             await waitFor(() => expect(startPhoneCall).toHaveBeenCalledWith(expect.any(Object), 'https://server.example.com', {
                 number: '+15551234567',

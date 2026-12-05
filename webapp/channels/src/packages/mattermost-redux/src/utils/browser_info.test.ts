@@ -30,7 +30,7 @@ describe('utils/browser_info', () => {
             {
                 name: 'Mattermost Desktop App',
                 userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.6834.83 Electron/34.0.1 Safari/537.36 Mattermost/34.0.1',
-                expectedBrowser: 'Mattermost Desktop App',
+                expectedBrowser: 'Bettermost Desktop App',
                 expectedVersion: '34.0.1',
             },
             {

@@ -277,8 +277,8 @@ describe('showDeviceNotTrustedAlert', () => {
         await showDeviceNotTrustedAlert(serverUrl, undefined, 'en');
 
         expect(Alert.alert).toHaveBeenCalledWith(
-            'Blocked by Mattermost',
-            'Jailbroken or rooted devices are not trusted by Mattermost.',
+            'Blocked by Bettermost',
+            'Jailbroken or rooted devices are not trusted by Bettermost.',
             expect.any(Array),
             {cancelable: false},
         );
@@ -384,8 +384,8 @@ describe('showNotSecuredAlert', () => {
         await untilShown();
 
         expect(Alert.alert).toHaveBeenCalledWith(
-            'Blocked by Mattermost',
-            expect.stringContaining('Mattermost'),
+            'Blocked by Bettermost',
+            expect.stringContaining('Bettermost'),
             expect.any(Array),
             {cancelable: false},
         );
@@ -399,8 +399,8 @@ describe('showNotSecuredAlert', () => {
         await untilShown();
 
         expect(Alert.alert).toHaveBeenCalledWith(
-            'Blocked by Mattermost',
-            expect.stringContaining('Mattermost'),
+            'Blocked by Bettermost',
+            expect.stringContaining('Bettermost'),
             expect.any(Array),
             {cancelable: false},
         );
@@ -567,7 +567,7 @@ describe('showBiometricFailureAlert', () => {
         await untilShown();
 
         expect(Alert.alert).toHaveBeenCalledWith(
-            'Blocked by Mattermost',
+            'Blocked by Bettermost',
             'Biometric or Passcode authentication failed.',
             expect.any(Array),
             {cancelable: false},

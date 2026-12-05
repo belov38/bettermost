@@ -223,32 +223,33 @@ type ServiceInterface interface {
 }
 
 // getLicenseSkuName returns the license tier descriptor (e.g. "Professional",
-// "Entry", "E20"), stripping the "Mattermost " prefix if the license server
-// included it. Falls back to "Mattermost" when the SKU name is absent so
-// that body text like "Your {{.SkuName}} license..." still reads naturally.
+// "Entry", "E20"), stripping the "Bettermost " / "Mattermost " prefix if the
+// license server included it. Falls back to "Bettermost" when the SKU name is
+// absent so that body text like "Your {{.SkuName}} license..." still reads naturally.
 func (es *Service) getLicenseSkuName() string {
 	if license := es.license(); license != nil && license.SkuName != "" {
-		return strings.TrimPrefix(license.SkuName, "Mattermost ")
+		sku := strings.TrimPrefix(license.SkuName, "Bettermost ")
+		return strings.TrimPrefix(sku, "Mattermost ")
 	}
-	return "Mattermost"
+	return model.TeamSettingsDefaultSiteName
 }
 
-// getPrefixedLicenseSkuName returns the full product name including "Mattermost"
-// (e.g. "Mattermost Professional"), suitable for email subjects. Falls back
-// to "Mattermost" when no license exists or the SKU name is empty.
+// getPrefixedLicenseSkuName returns the full product name including "Bettermost"
+// (e.g. "Bettermost Professional"), suitable for email subjects. Falls back
+// to "Bettermost" when no license exists or the SKU name is empty.
 func (es *Service) getPrefixedLicenseSkuName() string {
 	skuName := es.getLicenseSkuName()
-	if skuName == "Mattermost" {
-		return "Mattermost"
+	if skuName == model.TeamSettingsDefaultSiteName {
+		return model.TeamSettingsDefaultSiteName
 	}
-	return "Mattermost " + skuName
+	return model.TeamSettingsDefaultSiteName + " " + skuName
 }
 
 func (es *Service) getConfigSiteName() string {
 	if siteName := *es.config().TeamSettings.SiteName; siteName != "" {
 		return siteName
 	}
-	return "Mattermost"
+	return model.TeamSettingsDefaultSiteName
 }
 
 func (es *Service) Store() store.Store {

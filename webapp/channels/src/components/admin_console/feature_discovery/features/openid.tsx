@@ -17,7 +17,7 @@ const OpenIDFeatureDiscovery: React.FC = () => {
             minimumSKURequiredForFeature={LicenseSkus.Professional}
             title={defineMessage({
                 id: 'admin.openid_feature_discovery.title',
-                defaultMessage: 'Integrate OpenID Connect with Mattermost Professional',
+                defaultMessage: 'Integrate OpenID Connect with Bettermost Professional',
             })}
             copy={defineMessage({
                 id: 'admin.openid_feature_discovery.copy',

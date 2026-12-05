@@ -240,8 +240,8 @@ describe('components/preparing_workspace/site_url', () => {
         expect(screen.queryByRole('button', {name: 'Use anyway'})).not.toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', {name: 'Continue'}));
 
-        expect(await screen.findByText('Test unsuccessful. Mattermost couldn’t reach this URL.')).toBeInTheDocument();
-        expect(screen.getByRole('status')).toHaveTextContent('Test unsuccessful. Mattermost couldn’t reach this URL.');
+        expect(await screen.findByText('Test unsuccessful. Bettermost couldn’t reach this URL.')).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Test unsuccessful. Bettermost couldn’t reach this URL.');
         expect(next).not.toHaveBeenCalled();
 
         await userEvent.click(screen.getByRole('button', {name: 'Use anyway'}));
