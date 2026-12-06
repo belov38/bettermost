@@ -46,4 +46,6 @@ export type AgentHarnessViewState = {
     threadUpdatedGenById?: Record<string, number>;
     deletedThreadIds?: Record<string, true>;
     settledThreadStatusById?: Record<string, 'idle' | 'error'>;
+    unreadThreadIds?: Record<string, true>;
+    lastRunOutcomeByThreadId?: Record<string, 'completed' | 'interrupted' | 'failed'>;
 };

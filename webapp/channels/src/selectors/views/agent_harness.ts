@@ -325,6 +325,16 @@ export function getAgentProviderForThread(
 }
 
 const EMPTY_STATUS_MAP: Record<string, AgentThreadStatus> = {};
+const EMPTY_UNREAD_MAP: Record<string, true> = {};
+const EMPTY_OUTCOME_MAP: Record<string, 'completed' | 'interrupted' | 'failed'> = {};
+
+export function getUnreadAgentThreadIds(state: GlobalState): Record<string, true> {
+    return state.views?.agentHarness?.unreadThreadIds ?? EMPTY_UNREAD_MAP;
+}
+
+export function getAgentLastRunOutcomeByThreadId(state: GlobalState): Record<string, 'completed' | 'interrupted' | 'failed'> {
+    return state.views?.agentHarness?.lastRunOutcomeByThreadId ?? EMPTY_OUTCOME_MAP;
+}
 
 export const getActiveAgentThreadStatuses = createSelector(
     'getActiveAgentThreadStatuses',

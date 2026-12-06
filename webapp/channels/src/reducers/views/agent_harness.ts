@@ -40,6 +40,8 @@ export const initialAgentHarnessState: AgentHarnessViewState = {
     threadUpdatedGenById: {},
     deletedThreadIds: {},
     settledThreadStatusById: {},
+    unreadThreadIds: {},
+    lastRunOutcomeByThreadId: {},
 };
 
 const ACTIVE_RUN_STATUS_SET = new Set(['queued', 'provisioning_environment', 'running', 'waiting_approval', 'waiting_input']);
@@ -246,11 +248,23 @@ export default function agentHarness(
                 nextSettled = {...nextSettled};
                 delete nextSettled[threadId];
             }
+            let nextUnread = state.unreadThreadIds;
+            if (nextUnread && nextUnread[threadId]) {
+                nextUnread = {...nextUnread};
+                delete nextUnread[threadId];
+            }
+            let nextOutcomes = state.lastRunOutcomeByThreadId;
+            if (nextOutcomes && nextOutcomes[threadId]) {
+                nextOutcomes = {...nextOutcomes};
+                delete nextOutcomes[threadId];
+            }
             const existingThread = state.threadsById[threadId];
             return {
                 ...state,
                 streamsByPostId: nextStreams,
                 settledThreadStatusById: nextSettled,
+                unreadThreadIds: nextUnread,
+                lastRunOutcomeByThreadId: nextOutcomes,
                 threadsById: existingThread ? {
                     ...state.threadsById,
                     [threadId]: {
@@ -388,6 +402,34 @@ export default function agentHarness(
                 nextGenById![tid] = (nextGenById![tid] ?? 0) + 1;
             }
 
+            let nextUnread = state.unreadThreadIds;
+            let nextOutcomes = state.lastRunOutcomeByThreadId;
+            for (const tid of settledThreadIds) {
+                if (nextOutcomes === state.lastRunOutcomeByThreadId) {
+                    nextOutcomes = {...state.lastRunOutcomeByThreadId};
+                }
+                nextOutcomes![tid] = settledRunStatus;
+            }
+            if (action.markUnread === true && control === 'end' && settledRunStatus === 'completed') {
+                for (const tid of settledThreadIds) {
+                    if (!nextUnread?.[tid]) {
+                        if (nextUnread === state.unreadThreadIds) {
+                            nextUnread = {...state.unreadThreadIds};
+                        }
+                        nextUnread![tid] = true;
+                    }
+                }
+            } else if (settledRunStatus === 'interrupted' || settledRunStatus === 'failed') {
+                for (const tid of settledThreadIds) {
+                    if (nextUnread?.[tid]) {
+                        if (nextUnread === state.unreadThreadIds) {
+                            nextUnread = {...state.unreadThreadIds};
+                        }
+                        delete nextUnread![tid];
+                    }
+                }
+            }
+
             return {
                 ...state,
                 streamsByPostId: nextStreams,
@@ -397,6 +439,8 @@ export default function agentHarness(
                 threadsById: nextThreads,
                 threadUpdatedGenById: nextGenById,
                 settledThreadStatusById: nextSettledById,
+                unreadThreadIds: nextUnread,
+                lastRunOutcomeByThreadId: nextOutcomes,
             };
         }
 
@@ -568,6 +612,16 @@ export default function agentHarness(
                 },
             };
         }
+
+        // Per-post run detail fetches do not carry authoritative thread-wide run ordering, so
+        // they must never set lastRunOutcomeByThreadId to a terminal outcome (only clear stale
+        // outcomes when an active run is observed). Thread-level outcomes come strictly from
+        // live WS end/cancel events or fresh AGENT_HARNESS_THREAD_DETAIL_RECEIVED snapshots.
+        let nextOutcomesForRun = state.lastRunOutcomeByThreadId;
+        if (threadId && !reconciledIsTerminal && nextOutcomesForRun?.[threadId]) {
+            nextOutcomesForRun = {...nextOutcomesForRun};
+            delete nextOutcomesForRun[threadId];
+        }
         return {
             ...state,
             streamsByPostId: nextStreams,
@@ -577,6 +631,7 @@ export default function agentHarness(
                 [reconciledRun.id]: reconciledDetail,
             },
             threadDetailsById: nextThreadDetails,
+            lastRunOutcomeByThreadId: nextOutcomesForRun,
         };
     }
 
@@ -713,6 +768,8 @@ export default function agentHarness(
         }
 
         let nextSettledStatusById = state.settledThreadStatusById;
+        let nextOutcomesForList = state.lastRunOutcomeByThreadId;
+        let nextUnreadForList = state.unreadThreadIds;
         for (const thread of threads) {
             if (!thread?.id || state.deletedThreadIds?.[thread.id]) {
                 continue;
@@ -743,6 +800,20 @@ export default function agentHarness(
                 delete nextSettledStatusById![thread.id];
             }
             threadsById[thread.id] = thread;
+            if (thread.status === 'running' || thread.status === 'waiting_approval' || thread.status === 'waiting_input') {
+                if (nextOutcomesForList?.[thread.id]) {
+                    if (nextOutcomesForList === state.lastRunOutcomeByThreadId) {
+                        nextOutcomesForList = {...state.lastRunOutcomeByThreadId};
+                    }
+                    delete nextOutcomesForList![thread.id];
+                }
+                if (nextUnreadForList?.[thread.id]) {
+                    if (nextUnreadForList === state.unreadThreadIds) {
+                        nextUnreadForList = {...state.unreadThreadIds};
+                    }
+                    delete nextUnreadForList![thread.id];
+                }
+            }
         }
 
         const nextSeqs = incomingFetchSeq === undefined ? currentSeqs : {
@@ -759,6 +830,8 @@ export default function agentHarness(
             archivedThreadsError: isArchivedBucket ? null : state.archivedThreadsError,
             threadListFetchSeqByBucket: nextSeqs,
             settledThreadStatusById: nextSettledStatusById,
+            lastRunOutcomeByThreadId: nextOutcomesForList,
+            unreadThreadIds: nextUnreadForList,
         };
     }
 
@@ -781,6 +854,8 @@ export default function agentHarness(
             delete nextSeqs[thread.id];
             const nextSettled = {...state.settledThreadStatusById};
             delete nextSettled[thread.id];
+            const nextUnread = {...state.unreadThreadIds};
+            delete nextUnread[thread.id];
             return {
                 ...state,
                 threadsById: nextThreads,
@@ -792,6 +867,7 @@ export default function agentHarness(
                     [thread.id]: true,
                 },
                 settledThreadStatusById: nextSettled,
+                unreadThreadIds: nextUnread,
             };
         }
         if (payload?.action !== 'created' && state.deletedThreadIds?.[thread.id]) {
@@ -801,6 +877,11 @@ export default function agentHarness(
         if (payload?.action === 'created' && nextDeletedIds?.[thread.id]) {
             nextDeletedIds = {...nextDeletedIds};
             delete nextDeletedIds[thread.id];
+        }
+        let nextUnreadForUpdate = state.unreadThreadIds;
+        if (thread.archived_at > 0 && nextUnreadForUpdate?.[thread.id]) {
+            nextUnreadForUpdate = {...nextUnreadForUpdate};
+            delete nextUnreadForUpdate[thread.id];
         }
         const existingDetail = state.threadDetailsById[thread.id];
         return {
@@ -818,6 +899,34 @@ export default function agentHarness(
             } : state.threadDetailsById,
             threadUpdatedGenById: nextGenById,
             deletedThreadIds: nextDeletedIds,
+            unreadThreadIds: nextUnreadForUpdate,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_THREAD_MARK_UNREAD: {
+        const threadId = (action.data as {threadId?: string} | undefined)?.threadId;
+        if (!threadId || state.deletedThreadIds?.[threadId] || state.unreadThreadIds?.[threadId]) {
+            return state;
+        }
+        return {
+            ...state,
+            unreadThreadIds: {
+                ...state.unreadThreadIds,
+                [threadId]: true,
+            },
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_THREAD_MARK_READ: {
+        const threadId = (action.data as {threadId?: string} | undefined)?.threadId;
+        if (!threadId || !state.unreadThreadIds?.[threadId]) {
+            return state;
+        }
+        const nextUnread = {...state.unreadThreadIds};
+        delete nextUnread[threadId];
+        return {
+            ...state,
+            unreadThreadIds: nextUnread,
         };
     }
 
@@ -834,8 +943,14 @@ export default function agentHarness(
         const latestFetchSeq = state.threadDetailFetchSeqById?.[threadId] ?? 0;
 
         // Ignore out-of-order responses from earlier overlapping fetches so an older snapshot
-        // cannot reopen a pending request that a newer response already reconciled away.
+        // cannot reopen a pending request, resurrect a running status, or overwrite outcomes
+        // that a newer list refresh / WS event already reconciled.
         if (incomingFetchSeq !== undefined && incomingFetchSeq < latestFetchSeq) {
+            return state;
+        }
+        const cachedThreadUpdateAt = state.threadsById[threadId]?.update_at ?? 0;
+        const detailThreadUpdateAt = detail.thread.update_at ?? 0;
+        if (cachedThreadUpdateAt > 0 && detailThreadUpdateAt > 0 && detailThreadUpdateAt < cachedThreadUpdateAt) {
             return state;
         }
         const reconcilePendingIds = Array.isArray(action.reconcilePendingIds) ?
@@ -933,17 +1048,29 @@ export default function agentHarness(
             filteredPending;
 
         let resolvedThreadStatus = detail.thread.status;
+        let nextOutcomesForDetail = state.lastRunOutcomeByThreadId;
         if (finalPending.length > 0) {
             resolvedThreadStatus = finalPending[0].kind === 'user_input' ? 'waiting_input' : 'waiting_approval';
+            if (nextOutcomesForDetail?.[threadId]) {
+                nextOutcomesForDetail = {...nextOutcomesForDetail};
+                delete nextOutcomesForDetail[threadId];
+            }
         } else if (reconciledRuns.length > 0) {
             const latestRun = [...reconciledRuns].sort((a, b) => (b.create_at ?? 0) - (a.create_at ?? 0))[0];
             if (latestRun) {
                 if (ACTIVE_RUN_STATUS_SET.has(latestRun.status)) {
                     resolvedThreadStatus = 'running';
-                } else if (latestRun.status === 'failed') {
-                    resolvedThreadStatus = 'error';
+                    if (nextOutcomesForDetail?.[threadId]) {
+                        nextOutcomesForDetail = {...nextOutcomesForDetail};
+                        delete nextOutcomesForDetail[threadId];
+                    }
                 } else {
-                    resolvedThreadStatus = 'idle';
+                    const outcome = toTerminalRunStatus(latestRun.status);
+                    nextOutcomesForDetail = {
+                        ...state.lastRunOutcomeByThreadId,
+                        [threadId]: outcome,
+                    };
+                    resolvedThreadStatus = outcome === 'failed' ? 'error' : 'idle';
                 }
             }
         }
@@ -974,6 +1101,7 @@ export default function agentHarness(
             },
             runDetailsByRunId: nextRunDetails,
             runtimeRequestsById: nextRequests,
+            lastRunOutcomeByThreadId: nextOutcomesForDetail,
         };
     }
 

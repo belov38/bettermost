@@ -29,6 +29,8 @@ import {
     fetchHarnessProviders,
     fetchHarnessThreads,
     getNewAgentThreadRoute,
+    markAgentThreadRead,
+    markAgentThreadUnread,
     openAgentThread,
     unarchiveHarnessThread,
 } from 'actions/agent_harness';
@@ -38,8 +40,10 @@ import {
     getActiveAgentThreadStatuses,
     getActivePrivateAgentThreads,
     getAgentArchivedThreadsError,
+    getAgentLastRunOutcomeByThreadId,
     getAgentThreadById,
     getArchivedPrivateAgentThreads,
+    getUnreadAgentThreadIds,
     isAgentActiveThreadsLoaded,
     isAgentArchivedThreadsLoaded,
     isAgentArchivedThreadsLoading,
@@ -57,15 +61,18 @@ import type {GlobalState} from 'types/store';
 import {
     applyManualThreadOrder,
     buildThreadOrderStorageKey,
+    buildUnreadThreadsStorageKey,
     computeVisibleActiveThreads,
     DEFAULT_VISIBLE_ACTIVE_THREADS,
     isBusyAgentThreadStatus,
     loadStoredThreadOrder,
+    loadStoredUnreadThreadIds,
     prependThreadIdToOrder,
     reconcileManualOrderAfterFullLoad,
     removeThreadIdFromOrder,
     reorderVisibleSliceInFullOrder,
     saveStoredThreadOrder,
+    saveStoredUnreadThreadIds,
 } from './sidebar_thread_order';
 
 import './agent_threads_sidebar_section.scss';
@@ -193,6 +200,7 @@ type ThreadRowProps = {
     thread: AgentThread;
     status: AgentThreadStatus;
     isSelected: boolean;
+    isUnread?: boolean;
     busy: boolean;
     draggableProvided?: DraggableProvided;
     draggableSnapshot?: DraggableStateSnapshot;
@@ -205,6 +213,7 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
     thread,
     status,
     isSelected,
+    isUnread = false,
     busy,
     draggableProvided,
     draggableSnapshot,
@@ -214,6 +223,7 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
 }) => {
     const {formatMessage} = useIntl();
     const isArchived = thread.archived_at > 0;
+    const showUnread = isUnread && !isSelected && !isArchived;
     const displayTitle = thread.title || formatMessage({
         id: 'agent_harness.sidebar.untitled_thread',
         defaultMessage: 'Untitled agent thread',
@@ -245,6 +255,8 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
             {...(draggableProvided?.draggableProps ?? {})}
             className={classNames('SidebarChannel AgentSidebarSection__item', {
                 active: isSelected,
+                unread: showUnread,
+                'AgentSidebarSection__item--unread': showUnread,
                 'AgentSidebarSection__item--archived': isArchived,
                 'AgentSidebarSection__item--dragging': isDragging,
                 'AgentSidebarSection__item--draggable': Boolean(draggableProvided),
@@ -252,7 +264,7 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
             data-testid={`agent-sidebar-thread-${thread.id}`}
         >
             {draggableProvided && !isArchived && (
-                <span
+                <div
                     {...draggableProvided.dragHandleProps}
                     className='AgentSidebarSection__dragHandle'
                     aria-label={reorderLabel}
@@ -260,7 +272,7 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
                     data-testid={`agent-sidebar-drag-handle-${thread.id}`}
                 >
                     <DragGripIcon/>
-                </span>
+                </div>
             )}
             <button
                 type='button'
@@ -279,6 +291,16 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
                         {displayTitle}
                     </span>
                 </span>
+                {showUnread && (
+                    <span
+                        className='AgentSidebarSection__unreadDot'
+                        aria-label={formatMessage({
+                            id: 'agent_harness.sidebar.completed_unread',
+                            defaultMessage: 'Completed, unread',
+                        })}
+                        data-testid={`agent-sidebar-unread-dot-${thread.id}`}
+                    />
+                )}
             </button>
             <WithTooltip
                 title={
@@ -369,12 +391,21 @@ const AgentThreadsSidebarSection: React.FC = () => {
         return '';
     }, [isOnNewAgentRoute, activeRouteThreadId, selectedPostId, activeThreads, archivedThreads]);
 
-    // Compute live status map for all active threads via memoized selector so visibility & rows stay in sync.
+    // Compute live status map, terminal outcomes & unread completed map for all active threads.
     const activeStatusById = useSelector(getActiveAgentThreadStatuses);
+    const lastOutcomeById = useSelector(getAgentLastRunOutcomeByThreadId);
+    const reduxUnreadById = useSelector(getUnreadAgentThreadIds);
+    const reduxUnreadRef = useRef(reduxUnreadById);
+    reduxUnreadRef.current = reduxUnreadById;
 
     const storageKey = useMemo(() => {
         const basePath = typeof window === 'undefined' ? '' : (window as Window & {basename?: string}).basename;
         return buildThreadOrderStorageKey(currentUserId, basePath);
+    }, [currentUserId]);
+
+    const unreadStorageKey = useMemo(() => {
+        const basePath = typeof window === 'undefined' ? '' : (window as Window & {basename?: string}).basename;
+        return buildUnreadThreadsStorageKey(currentUserId, basePath);
     }, [currentUserId]);
 
     const [collapsed, setCollapsed] = useState(false);
@@ -384,7 +415,10 @@ const AgentThreadsSidebarSection: React.FC = () => {
     const [confirmArchiveThread, setConfirmArchiveThread] = useState<AgentThread | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [manualOrder, setManualOrder] = useState<string[]>(() => loadStoredThreadOrder(storageKey).order);
+    const [storedUnreadById, setStoredUnreadById] = useState<Record<string, true>>(() => loadStoredUnreadThreadIds(unreadStorageKey));
 
+    const prevStatusByIdRef = useRef<Record<string, AgentThreadStatus>>({});
+    const pendingOutcomeThreadIdsRef = useRef<Set<string>>(new Set());
     const storageVersionRef = useRef(0);
     const dragSnapshotRef = useRef<{
         visibleIds: string[];
@@ -393,27 +427,176 @@ const AgentThreadsSidebarSection: React.FC = () => {
     const [frozenDragVisibleIds, setFrozenDragVisibleIds] = useState<string[] | null>(null);
     const lastAutoExpandedArchivedIdRef = useRef<string>('');
 
-    // Reload stored manual order whenever the active account / storageKey changes.
+    // Reload stored manual order & unread markers whenever the active account / storageKey changes.
     useEffect(() => {
         storageVersionRef.current += 1;
         setManualOrder(loadStoredThreadOrder(storageKey).order);
     }, [storageKey]);
 
-    // Sync manual thread order across same-browser tabs via window 'storage' events.
     useEffect(() => {
-        if (!storageKey || typeof window === 'undefined') {
+        pendingOutcomeThreadIdsRef.current.clear();
+        setStoredUnreadById(loadStoredUnreadThreadIds(unreadStorageKey));
+    }, [unreadStorageKey]);
+
+    const prevReduxUnreadRef = useRef<Record<string, true>>({});
+
+    // Sync newly arrived Redux unread completions into localStorage (reading fresh storage first
+    // so another tab's mark-as-read is never overwritten) and clear when a thread restarts.
+    useEffect(() => {
+        const prevRedux = prevReduxUnreadRef.current;
+        const newlyAdded: string[] = [];
+        for (const id of Object.keys(reduxUnreadById)) {
+            if (reduxUnreadById[id] && !prevRedux[id] && id !== selectedThreadId) {
+                newlyAdded.push(id);
+            }
+        }
+        prevReduxUnreadRef.current = reduxUnreadById;
+
+        const restartingIds = Object.keys(storedUnreadById).filter((id) => isBusyAgentThreadStatus(activeStatusById[id]));
+        if (newlyAdded.length === 0 && restartingIds.length === 0) {
+            return;
+        }
+
+        const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
+        let changed = false;
+        for (const id of newlyAdded) {
+            if (!fresh[id]) {
+                fresh[id] = true;
+                changed = true;
+            }
+        }
+        for (const id of restartingIds) {
+            if (fresh[id]) {
+                delete fresh[id];
+                changed = true;
+            }
+        }
+        if (changed) {
+            saveStoredUnreadThreadIds(unreadStorageKey, fresh);
+            setStoredUnreadById(fresh);
+        }
+    }, [reduxUnreadById, activeStatusById, selectedThreadId, unreadStorageKey, storedUnreadById]);
+
+    // Detect background threads transitioning from running/waiting -> idle (e.g. via poll/detail refresh)
+    // and mark them as completed-unread ONLY once a terminal 'completed' outcome is confirmed.
+    // If status flips to 'idle' before the outcome event/detail arrives, hold the thread ID in
+    // pendingOutcomeThreadIdsRef and reconcile once lastOutcomeById[id] arrives.
+    useEffect(() => {
+        const prev = prevStatusByIdRef.current;
+        const pending = pendingOutcomeThreadIdsRef.current;
+        const newlyCompleted: string[] = [];
+
+        for (const [id, nextStatus] of Object.entries(activeStatusById)) {
+            const prevStatus = prev[id];
+            const outcome = lastOutcomeById[id];
+
+            if (id === selectedThreadId || isBusyAgentThreadStatus(nextStatus)) {
+                pending.delete(id);
+                continue;
+            }
+
+            if (isBusyAgentThreadStatus(prevStatus) && nextStatus === 'idle') {
+                if (outcome === 'completed') {
+                    pending.delete(id);
+                    newlyCompleted.push(id);
+                } else if (outcome === 'interrupted' || outcome === 'failed') {
+                    pending.delete(id);
+                } else {
+                    pending.add(id);
+                }
+            } else if (pending.has(id) && nextStatus === 'idle') {
+                if (outcome === 'completed') {
+                    pending.delete(id);
+                    newlyCompleted.push(id);
+                } else if (outcome === 'interrupted' || outcome === 'failed') {
+                    pending.delete(id);
+                }
+            }
+        }
+
+        for (const id of Array.from(pending)) {
+            if (!activeStatusById[id]) {
+                pending.delete(id);
+            }
+        }
+
+        prevStatusByIdRef.current = activeStatusById;
+
+        if (newlyCompleted.length > 0) {
+            for (const id of newlyCompleted) {
+                dispatch(markAgentThreadUnread(id));
+            }
+            const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
+            let changed = false;
+            for (const id of newlyCompleted) {
+                if (!fresh[id]) {
+                    fresh[id] = true;
+                    changed = true;
+                }
+            }
+            if (changed) {
+                saveStoredUnreadThreadIds(unreadStorageKey, fresh);
+                setStoredUnreadById(fresh);
+            }
+        }
+    }, [activeStatusById, lastOutcomeById, selectedThreadId, dispatch, unreadStorageKey]);
+
+    // Clear unread indicator as soon as the user selects/views that thread.
+    useEffect(() => {
+        if (!selectedThreadId) {
+            return;
+        }
+        if (reduxUnreadById[selectedThreadId]) {
+            dispatch(markAgentThreadRead(selectedThreadId));
+        }
+        const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
+        if (fresh[selectedThreadId] || storedUnreadById[selectedThreadId]) {
+            delete fresh[selectedThreadId];
+            saveStoredUnreadThreadIds(unreadStorageKey, fresh);
+            setStoredUnreadById(fresh);
+        }
+    }, [selectedThreadId, reduxUnreadById, storedUnreadById, dispatch, unreadStorageKey]);
+
+    const effectiveUnreadById = useMemo(() => {
+        const merged: Record<string, true> = {};
+        for (const id of Object.keys(storedUnreadById)) {
+            if (storedUnreadById[id] && id !== selectedThreadId) {
+                merged[id] = true;
+            }
+        }
+        for (const id of Object.keys(reduxUnreadById)) {
+            if (reduxUnreadById[id] && id !== selectedThreadId) {
+                merged[id] = true;
+            }
+        }
+        return merged;
+    }, [storedUnreadById, reduxUnreadById, selectedThreadId]);
+
+    // Sync manual thread order and unread markers across same-browser tabs via window 'storage' events.
+    useEffect(() => {
+        if ((!storageKey && !unreadStorageKey) || typeof window === 'undefined') {
             return undefined;
         }
         const onStorage = (e: StorageEvent) => {
-            if (e.key !== storageKey) {
+            if (storageKey && e.key === storageKey) {
+                storageVersionRef.current += 1;
+                setManualOrder(loadStoredThreadOrder(storageKey).order);
                 return;
             }
-            storageVersionRef.current += 1;
-            setManualOrder(loadStoredThreadOrder(storageKey).order);
+            if (unreadStorageKey && e.key === unreadStorageKey) {
+                const latest = loadStoredUnreadThreadIds(unreadStorageKey);
+                setStoredUnreadById(latest);
+                const currentReduxUnread = reduxUnreadRef.current;
+                for (const id of Object.keys(currentReduxUnread)) {
+                    if (currentReduxUnread[id] && !latest[id]) {
+                        dispatch(markAgentThreadRead(id));
+                    }
+                }
+            }
         };
         window.addEventListener('storage', onStorage);
         return () => window.removeEventListener('storage', onStorage);
-    }, [storageKey]);
+    }, [storageKey, unreadStorageKey, dispatch]);
 
     useEffect(() => {
         if (!enabled) {
@@ -423,7 +606,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
         dispatch(fetchHarnessProviders());
     }, [dispatch, enabled]);
 
-    // Prune stale/archived IDs from manualOrder ONLY after a complete active-list reconciliation.
+    // Prune stale/archived IDs from manualOrder & unread markers ONLY after a complete active-list reconciliation.
     useEffect(() => {
         if (!activeLoaded) {
             return;
@@ -436,7 +619,28 @@ const AgentThreadsSidebarSection: React.FC = () => {
             }
             return next;
         });
-    }, [activeLoaded, activeThreads, storageKey]);
+        const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
+        const prunedFresh: Record<string, true> = {};
+        let storageChanged = false;
+        for (const id of Object.keys(fresh)) {
+            if (fresh[id] && activeIds.has(id)) {
+                prunedFresh[id] = true;
+            } else {
+                storageChanged = true;
+            }
+        }
+        if (storageChanged) {
+            saveStoredUnreadThreadIds(unreadStorageKey, prunedFresh);
+        }
+        setStoredUnreadById((prev) => {
+            const prevKeys = Object.keys(prev);
+            const nextKeys = Object.keys(prunedFresh);
+            if (prevKeys.length === nextKeys.length && nextKeys.every((id) => prev[id])) {
+                return prev;
+            }
+            return prunedFresh;
+        });
+    }, [activeLoaded, activeThreads, storageKey, unreadStorageKey]);
 
     // When navigating directly to an archived thread URL, open Archived disclosure on entry
     // and ensure archived threads are fetched.
@@ -487,9 +691,10 @@ const AgentThreadsSidebarSection: React.FC = () => {
             sectionCollapsed: collapsed,
             selectedThreadId,
             statusById: activeStatusById,
+            unreadThreadIds: effectiveUnreadById,
             limit: DEFAULT_VISIBLE_ACTIVE_THREADS,
         }),
-        [orderedActiveThreads, showAllActive, collapsed, selectedThreadId, activeStatusById],
+        [orderedActiveThreads, showAllActive, collapsed, selectedThreadId, activeStatusById, effectiveUnreadById],
     );
 
     const visibleActiveThreads = useMemo(() => {
@@ -570,8 +775,15 @@ const AgentThreadsSidebarSection: React.FC = () => {
     }, [dispatch, currentTeam?.name]);
 
     const handleOpenThread = useCallback((thread: AgentThread) => {
+        dispatch(markAgentThreadRead(thread.id));
+        const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
+        if (fresh[thread.id] || storedUnreadById[thread.id]) {
+            delete fresh[thread.id];
+            saveStoredUnreadThreadIds(unreadStorageKey, fresh);
+            setStoredUnreadById(fresh);
+        }
         dispatch(openAgentThread(thread));
-    }, [dispatch]);
+    }, [dispatch, unreadStorageKey, storedUnreadById]);
 
     const performArchiveThread = useCallback(async (threadId: string) => {
         setConfirmArchiveThread(null);
@@ -788,6 +1000,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                                     {visibleActiveThreads.map((thread, index) => {
                                         const isSelected = Boolean(selectedThreadId && selectedThreadId === thread.id);
                                         const status = activeStatusById[thread.id] ?? 'idle';
+                                        const isUnread = Boolean(effectiveUnreadById[thread.id]);
                                         return (
                                             <Draggable
                                                 key={thread.id}
@@ -799,6 +1012,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                                                         thread={thread}
                                                         status={status}
                                                         isSelected={isSelected}
+                                                        isUnread={isUnread}
                                                         busy={Boolean(busyThreads[thread.id])}
                                                         draggableProvided={draggableProvided}
                                                         draggableSnapshot={draggableSnapshot}

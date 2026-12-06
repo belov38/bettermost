@@ -5,10 +5,16 @@ import type {AgentThread, AgentThreadStatus} from '@mattermost/types/agent_harne
 
 export const DEFAULT_VISIBLE_ACTIVE_THREADS = 5;
 const STORAGE_KEY_PREFIX = 'bettermost:agent-thread-order:v1';
+const UNREAD_STORAGE_KEY_PREFIX = 'bettermost:agent-thread-unread:v1';
 
 type StoredThreadOrderPayload = {
     v: 1;
     order: string[];
+};
+
+type StoredUnreadThreadsPayload = {
+    v: 1;
+    ids: string[];
 };
 
 export function isBusyAgentThreadStatus(status: AgentThreadStatus | undefined): boolean {
@@ -22,6 +28,53 @@ export function buildThreadOrderStorageKey(userId: string, basePath?: string): s
     }
     const cleanBase = (basePath ?? '').trim().replace(/\/+$/, '') || '/';
     return `${STORAGE_KEY_PREFIX}:${cleanBase}:${cleanUser}`;
+}
+
+export function buildUnreadThreadsStorageKey(userId: string, basePath?: string): string {
+    const cleanUser = (userId || '').trim();
+    if (!cleanUser) {
+        return '';
+    }
+    const cleanBase = (basePath ?? '').trim().replace(/\/+$/, '') || '/';
+    return `${UNREAD_STORAGE_KEY_PREFIX}:${cleanBase}:${cleanUser}`;
+}
+
+export function loadStoredUnreadThreadIds(key: string): Record<string, true> {
+    if (!key || typeof window === 'undefined') {
+        return {};
+    }
+    try {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) {
+            return {};
+        }
+        const parsed = JSON.parse(raw) as Partial<StoredUnreadThreadsPayload> | null;
+        if (!parsed || typeof parsed !== 'object' || parsed.v !== 1 || !Array.isArray(parsed.ids)) {
+            return {};
+        }
+        const map: Record<string, true> = {};
+        for (const item of parsed.ids) {
+            if (typeof item === 'string' && item.trim().length > 0) {
+                map[item] = true;
+            }
+        }
+        return map;
+    } catch {
+        return {};
+    }
+}
+
+export function saveStoredUnreadThreadIds(key: string, unreadMap: Record<string, true>): void {
+    if (!key || typeof window === 'undefined') {
+        return;
+    }
+    try {
+        const ids = Object.keys(unreadMap).filter((id) => unreadMap[id]);
+        const payload: StoredUnreadThreadsPayload = {v: 1, ids};
+        window.localStorage.setItem(key, JSON.stringify(payload));
+    } catch {
+        // Ignore storage quota/availability errors for unread indicator persistence.
+    }
 }
 
 export function loadStoredThreadOrder(key: string): {order: string[]; malformed: boolean} {
@@ -143,6 +196,7 @@ export function computeVisibleActiveThreads(
         sectionCollapsed: boolean;
         selectedThreadId: string;
         statusById: Record<string, AgentThreadStatus>;
+        unreadThreadIds?: Record<string, true>;
         limit?: number;
     },
 ): {visible: AgentThread[]; hiddenCount: number; hasOverflow: boolean} {
@@ -153,7 +207,8 @@ export function computeVisibleActiveThreads(
 
     const isRequired = (thread: AgentThread): boolean => (
         Boolean(options.selectedThreadId && thread.id === options.selectedThreadId) ||
-        isBusyAgentThreadStatus(options.statusById[thread.id])
+        isBusyAgentThreadStatus(options.statusById[thread.id]) ||
+        Boolean(options.unreadThreadIds?.[thread.id])
     );
 
     if (options.sectionCollapsed) {

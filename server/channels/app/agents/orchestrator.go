@@ -2295,14 +2295,15 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		RootId:    thread.RootPostId,
 		Message:   "",
 		Props: model.StringInterface{
-			"llm_requester_user_id": thread.OwnerUserId,
-			"conversation_id":       thread.Id,
-			"harness_thread_id":        thread.Id,
-			"harness_run_id":           runID,
-			"harness_driver":           string(thread.DriverKind),
-			"harness_model":            thread.Model,
-			"harness_reasoning_effort": thread.ReasoningEffort,
-			"harness_status":           string(model.AgentRunStatusQueued),
+			"llm_requester_user_id":            thread.OwnerUserId,
+			"conversation_id":                  thread.Id,
+			"harness_thread_id":                thread.Id,
+			"harness_run_id":                   runID,
+			"harness_driver":                   string(thread.DriverKind),
+			"harness_model":                    thread.Model,
+			"harness_reasoning_effort":         thread.ReasoningEffort,
+			"harness_status":                   string(model.AgentRunStatusQueued),
+			model.PostPropsSilentNotification:  true,
 		},
 	})
 	if err != nil {

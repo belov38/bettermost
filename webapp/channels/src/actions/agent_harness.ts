@@ -51,10 +51,33 @@ export function handleAgentPostUpdateEvent(data: {
                 threadId = resolved;
             }
         }
+        let markUnread = false;
+        if (data?.control === 'end' && data?.run_status !== 'failed' && threadId) {
+            const pathname = typeof window === 'undefined' ? '' : window.location?.pathname || '';
+            const viewingThisThread = pathname.endsWith(`/agents/${threadId}`);
+            if (!viewingThisThread) {
+                markUnread = true;
+            }
+        }
         dispatch({
             type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
             data: threadId && threadId !== data?.thread_id ? {...data, thread_id: threadId} : data,
+            ...(markUnread ? {markUnread: true} : {}),
         });
+    };
+}
+
+export function markAgentThreadUnread(threadId: string) {
+    return {
+        type: ActionTypes.AGENT_HARNESS_THREAD_MARK_UNREAD,
+        data: {threadId},
+    };
+}
+
+export function markAgentThreadRead(threadId: string) {
+    return {
+        type: ActionTypes.AGENT_HARNESS_THREAD_MARK_READ,
+        data: {threadId},
     };
 }
 

@@ -189,8 +189,17 @@ func (h *harnessAppHost) CreatePost(rctx request.CTX, post *model.Post) (*model.
 	if appErr != nil {
 		return nil, appErr
 	}
+	flags := model.CreatePostFlags{
+		TriggerWebhooks: false,
+	}
+	// Honor trusted bot-originated silent_notification requests on private Agent Center DM
+	// channels through CreatePostFlags so App.CreatePost preserves silent_notification after
+	// SanitizeProps and suppresses sound/desktop/push notifications.
+	if silent, ok := post.GetProp(model.PostPropsSilentNotification).(bool); ok && silent && a.isAgentHarnessPrivateDMChannel(channel) {
+		flags.SilentNotification = true
+	}
 	// Mark rctx so App.CreatePost skips the async HandleUserPost hook for posts already managed by Orchestrator.
-	saved, _, appErr := a.CreatePost(withSkipHarnessPostHook(rctx), post, channel, model.CreatePostFlags{TriggerWebhooks: false})
+	saved, _, appErr := a.CreatePost(withSkipHarnessPostHook(rctx), post, channel, flags)
 	if appErr != nil {
 		return nil, appErr
 	}

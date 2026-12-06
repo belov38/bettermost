@@ -700,5 +700,31 @@ describe('reducers/views/agent_harness', () => {
         expect(s7.runDetailsByRunId.run_apr2.requests).toHaveLength(0);
         expect(s7.runtimeRequestsById.req_pending_run_cache).toBeUndefined();
         expect(s7.threadDetailsById.th_live.pending_requests).toHaveLength(0);
+
+        // 9. Background completion marks thread unread; mark-read or a new start clears it
+        let s8 = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_bg', thread_id: 'th_bg', run_id: 'run_bg', control: 'end', next: 'Done'},
+            markUnread: true,
+        });
+        expect(s8.unreadThreadIds?.th_bg).toBe(true);
+
+        s8 = agentHarnessReducer(s8, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_MARK_READ,
+            data: {threadId: 'th_bg'},
+        });
+        expect(s8.unreadThreadIds?.th_bg).toBeUndefined();
+
+        s8 = agentHarnessReducer(s8, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_MARK_UNREAD,
+            data: {threadId: 'th_bg'},
+        });
+        expect(s8.unreadThreadIds?.th_bg).toBe(true);
+
+        s8 = agentHarnessReducer(s8, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_bg2', thread_id: 'th_bg', run_id: 'run_bg2', control: 'start'},
+        });
+        expect(s8.unreadThreadIds?.th_bg).toBeUndefined();
     });
 });
