@@ -24,6 +24,7 @@ import {shouldShowUnreadsCategory, isCollapsedThreadsEnabled, getBool} from 'mat
 import {getCurrentTeamId} from 'mattermost-redux/selectors/entities/teams';
 import {memoizeResult} from 'mattermost-redux/utils/helpers';
 
+import {getHiddenAgentDmChannelIds} from 'selectors/views/agent_harness';
 import {filterChannelIdsForSection, getBoardChannelIds, getProductRailFilter} from 'selectors/views/product_rail';
 
 import {Preferences} from 'utils/constants';
@@ -102,11 +103,16 @@ export const getChannelsInCategoryOrder = (() => {
         getProductRailFilter,
         getBoardChannelIds,
         shouldCollapseCategoryWithUnreads,
-        (categories, channelsByCategory, currentChannelId, unreadChannelIds, showUnreadsCategory, railSection, boardChannelIds, collapseCategoryWithUnreads) => {
+        getHiddenAgentDmChannelIds,
+        (categories, channelsByCategory, currentChannelId, unreadChannelIds, showUnreadsCategory, railSection, boardChannelIds, collapseCategoryWithUnreads, hiddenAgentDmIds) => {
             return categories.map((category) => {
                 const channels = channelsByCategory[category.id];
 
                 return channels.filter((channel: Channel) => {
+                    if (hiddenAgentDmIds.has(channel.id)) {
+                        return false;
+                    }
+
                     if (railSection && boardChannelIds.has(channel.id) !== (railSection === 'boards')) {
                         return false;
                     }
@@ -145,10 +151,15 @@ export const getUnreadChannels = (() => {
         isUnreadFilterEnabled,
         getProductRailFilter,
         getBoardChannelIds,
-        (allChannels, unreadChannelIds, currentChannelId, unreadFilterEnabled, railSection, boardChannelIds) => {
+        getHiddenAgentDmChannelIds,
+        (allChannels, unreadChannelIds, currentChannelId, unreadFilterEnabled, railSection, boardChannelIds, hiddenAgentDmIds) => {
             const unreadChannels: Channel[] = [];
 
             for (const channelId of unreadChannelIds) {
+                if (hiddenAgentDmIds.has(channelId)) {
+                    continue;
+                }
+
                 const channel = allChannels[channelId];
 
                 if (channel) {
@@ -240,8 +251,10 @@ export function makeGetFilteredChannelIdsForCategory(): (state: GlobalState, cat
         (state: GlobalState) => shouldShowUnreadsCategory(state),
         getProductRailFilter,
         getBoardChannelIds,
-        (allChannelIds, unreadChannelIdsSet, showUnreadsCategory, railSection, boardChannelIds) => {
-            const channelIds = filterChannelIdsForSection(allChannelIds, railSection, boardChannelIds);
+        getHiddenAgentDmChannelIds,
+        (allChannelIds, unreadChannelIdsSet, showUnreadsCategory, railSection, boardChannelIds, hiddenAgentDmIds) => {
+            const sectionChannelIds = filterChannelIdsForSection(allChannelIds, railSection, boardChannelIds);
+            const channelIds = hiddenAgentDmIds.size > 0 ? sectionChannelIds.filter((id) => !hiddenAgentDmIds.has(id)) : sectionChannelIds;
 
             if (!showUnreadsCategory) {
                 return channelIds;
@@ -267,12 +280,14 @@ export function makeGetUnreadIdsForCategory(): (state: GlobalState, category: Ch
         (state: GlobalState) => shouldShowUnreadsCategory(state),
         getProductRailFilter,
         getBoardChannelIds,
-        (allChannelIds, unreadChannelIdsSet, showUnreadsCategory, railSection, boardChannelIds) => {
+        getHiddenAgentDmChannelIds,
+        (allChannelIds, unreadChannelIdsSet, showUnreadsCategory, railSection, boardChannelIds, hiddenAgentDmIds) => {
             if (showUnreadsCategory) {
                 return emptyList;
             }
 
-            const channelIds = filterChannelIdsForSection(allChannelIds, railSection, boardChannelIds);
+            const sectionChannelIds = filterChannelIdsForSection(allChannelIds, railSection, boardChannelIds);
+            const channelIds = hiddenAgentDmIds.size > 0 ? sectionChannelIds.filter((id) => !hiddenAgentDmIds.has(id)) : sectionChannelIds;
 
             const filtered = channelIds.filter((id) => unreadChannelIdsSet.has(id));
 

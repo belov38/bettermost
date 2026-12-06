@@ -39,6 +39,20 @@ const Recaps = makeAsyncComponent('Recaps', lazy(() => import('components/recaps
 const BoardsEmptyState = makeAsyncComponent('BoardsEmptyState', lazy(() => import('components/boards_empty_state')));
 const PermalinkView = makeAsyncComponent('PermalinkView', lazy(() => import('components/permalink_view')));
 const PlaybookRunner = makeAsyncComponent('PlaybookRunner', lazy(() => import('components/channel_layout/playbook_runner')));
+const NewAgentThreadView = makeAsyncComponent('NewAgentThreadView', lazy(() => import('components/agent_harness/center_view/new_agent_thread_view')),
+    (
+        <div className='app__content'>
+            <LoadingScreen/>
+        </div>
+    ),
+);
+const AgentThreadView = makeAsyncComponent('AgentThreadView', lazy(() => import('components/agent_harness/center_view/agent_thread_view')),
+    (
+        <div className='app__content'>
+            <LoadingScreen/>
+        </div>
+    ),
+);
 
 type Props = PropsFromRedux & OwnProps;
 
@@ -111,6 +125,15 @@ export default class CenterChannel extends React.PureComponent<Props, State> {
                                 component={GlobalThreads}
                             />
                         ) : null}
+                        <Route
+                            exact={true}
+                            path={`/:team(${TEAM_NAME_PATH_PATTERN})/agents/new`}
+                            component={NewAgentThreadView}
+                        />
+                        <Route
+                            path={`/:team(${TEAM_NAME_PATH_PATTERN})/agents/:threadId`}
+                            component={AgentThreadView}
+                        />
                         <Route
                             path={`/:team(${TEAM_NAME_PATH_PATTERN})/boards`}
                             component={BoardsEmptyState}

@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type React from 'react';
 import {connect} from 'react-redux';
 
 import type {Post} from '@mattermost/types/posts';
@@ -27,6 +28,8 @@ type OwnProps = {
     useRelativeTimestamp: boolean;
     onCardClick: (post: Post) => void;
     hideRoot?: boolean;
+    surface?: 'rhs' | 'global_threads' | 'agent_center';
+    footer?: React.ReactNode;
 };
 
 function makeMapStateToProps() {

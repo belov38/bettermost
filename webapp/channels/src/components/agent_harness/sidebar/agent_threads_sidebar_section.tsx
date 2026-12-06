@@ -2,9 +2,10 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
+import {matchPath, useLocation} from 'react-router-dom';
 
 import {
     AlertCircleOutlineIcon,
@@ -16,26 +17,28 @@ import {
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import type {AgentThread, AgentThreadStatus} from '@mattermost/types/agent_harness';
 
-import {getCurrentChannelId} from 'mattermost-redux/selectors/entities/channels';
+import {getCurrentTeam} from 'mattermost-redux/selectors/entities/teams';
 
 import {
     archiveHarnessThread,
     fetchHarnessProviders,
     fetchHarnessThreads,
+    getNewAgentThreadRoute,
     openAgentThread,
     unarchiveHarnessThread,
 } from 'actions/agent_harness';
 import {openModal} from 'actions/views/modals';
 import {getSelectedPostId} from 'selectors/rhs';
 import {
-    getActiveAgentThreads,
+    getActivePrivateAgentThreads,
     getAgentThreadStatus,
-    getArchivedAgentThreads,
+    getArchivedPrivateAgentThreads,
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
 import NewAgentThreadModal from 'components/agent_harness/new_thread_modal/new_agent_thread_modal';
 
+import {getHistory} from 'utils/browser_history';
 import {ModalIdentifiers} from 'utils/constants';
 
 import type {GlobalState} from 'types/store';
@@ -203,12 +206,31 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
 const AgentThreadsSidebarSection: React.FC = () => {
     const dispatch = useDispatch();
     const {formatMessage} = useIntl();
+    const location = useLocation();
 
     const enabled = useSelector(isAgentHarnessEnabled);
-    const activeThreads = useSelector(getActiveAgentThreads);
-    const archivedThreads = useSelector(getArchivedAgentThreads);
-    const currentChannelId = useSelector(getCurrentChannelId);
+    const activeThreads = useSelector(getActivePrivateAgentThreads);
+    const archivedThreads = useSelector(getArchivedPrivateAgentThreads);
+    const currentTeam = useSelector(getCurrentTeam);
     const selectedPostId = useSelector(getSelectedPostId);
+
+    const activeRouteThreadId = useMemo(() => {
+        const match = matchPath<{threadId?: string}>(location.pathname, {
+            path: '/:team/agents/:threadId',
+            exact: false,
+        });
+        if (!match?.params?.threadId || match.params.threadId === 'new') {
+            return '';
+        }
+        return match.params.threadId;
+    }, [location.pathname]);
+
+    const isOnNewAgentRoute = useMemo(() => {
+        return Boolean(matchPath(location.pathname, {
+            path: '/:team/agents/new',
+            exact: true,
+        }));
+    }, [location.pathname]);
 
     const [collapsed, setCollapsed] = useState(false);
     const [showArchived, setShowArchived] = useState(false);
@@ -233,12 +255,16 @@ const AgentThreadsSidebarSection: React.FC = () => {
     }, [dispatch]);
 
     const handleNewThread = useCallback(() => {
+        if (currentTeam?.name) {
+            getHistory().push(getNewAgentThreadRoute(currentTeam.name));
+            return;
+        }
         dispatch(openModal({
             modalId: ModalIdentifiers.AGENT_NEW_THREAD,
             dialogType: NewAgentThreadModal,
             dialogProps: {},
         }));
-    }, [dispatch]);
+    }, [dispatch, currentTeam?.name]);
 
     const handleOpenThread = useCallback((thread: AgentThread) => {
         dispatch(openAgentThread(thread));
@@ -351,7 +377,9 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     >
                         <button
                             type='button'
-                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
+                            className={classNames('SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn', {
+                                'AgentSidebarSection__headerBtn--active': isOnNewAgentRoute,
+                            })}
                             aria-label={formatMessage({
                                 id: 'agent_harness.sidebar.new_thread',
                                 defaultMessage: 'New Agent Thread',
@@ -407,8 +435,9 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     ) : (
                         <ul className='NavGroupContent AgentSidebarSection__list'>
                             {visibleThreads.map((thread) => {
-                                const isSelected = currentChannelId === thread.channel_id &&
-                                    (!selectedPostId || selectedPostId === thread.root_post_id);
+                                const isSelected = activeRouteThreadId ?
+                                    activeRouteThreadId === thread.id :
+                                    Boolean(selectedPostId && selectedPostId === thread.root_post_id);
                                 return (
                                     <AgentSidebarThreadRow
                                         key={thread.id}

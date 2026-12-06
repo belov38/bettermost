@@ -14,11 +14,14 @@ import type {
 } from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
+import {getCurrentTeam} from 'mattermost-redux/selectors/entities/teams';
 
 import {loadIfNecessaryAndSwitchToChannelById} from 'actions/views/channel';
-import {selectPostById} from 'actions/views/rhs';
+import {closeRightHandSide, selectPostById} from 'actions/views/rhs';
+import {getSelectedPostId} from 'selectors/rhs';
 import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
+import {getHistory} from 'utils/browser_history';
 import {ActionTypes} from 'utils/constants';
 
 import type {ActionFuncAsync, ThunkActionFunc} from 'types/store';
@@ -355,9 +358,26 @@ export function steerAgentThread(threadId: string, message: string): ActionFuncA
     };
 }
 
+export function getAgentThreadRoute(teamName: string, threadId: string): string {
+    return `/${teamName}/agents/${threadId}`;
+}
+
+export function getNewAgentThreadRoute(teamName: string): string {
+    return `/${teamName}/agents/new`;
+}
+
 export function openAgentThread(thread: AgentThread): ActionFuncAsync<boolean> {
-    return async (dispatch) => {
+    return async (dispatch, getState) => {
         try {
+            const state = getState?.();
+            const teamName = state ? getCurrentTeam(state)?.name : undefined;
+            if (teamName && thread.id) {
+                if (thread.root_post_id && state && getSelectedPostId(state) === thread.root_post_id) {
+                    dispatch(closeRightHandSide());
+                }
+                getHistory().push(getAgentThreadRoute(teamName, thread.id));
+                return {data: true};
+            }
             if (thread.channel_id) {
                 await dispatch(loadIfNecessaryAndSwitchToChannelById(thread.channel_id));
             }
@@ -408,16 +428,18 @@ export function respondHarnessRuntimeRequest(
 export function cancelAgentTurn(postId: string, threadId?: string): ActionFuncAsync<boolean> {
     return async () => {
         try {
-            if (threadId) {
+            if (postId) {
+                await Client4.stopAgentPost(postId);
+            } else if (threadId) {
                 await Client4.interruptHarnessThread(threadId);
             } else {
-                await Client4.stopAgentPost(postId);
+                return {data: false};
             }
             return {data: true};
         } catch (error) {
-            if (threadId) {
+            if (postId && threadId) {
                 try {
-                    await Client4.stopAgentPost(postId);
+                    await Client4.interruptHarnessThread(threadId);
                     return {data: true};
                 } catch (fallbackErr) {
                     return {error: fallbackErr};

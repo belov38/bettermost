@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useContext, useEffect, useMemo, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
@@ -37,6 +37,7 @@ import {
     makeGetRuntimeRequestsForRun,
 } from 'selectors/views/agent_harness';
 
+import {AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
 import ExternalLink from 'components/external_link';
 import PostMarkdown from 'components/post_markdown';
 
@@ -447,6 +448,7 @@ const AgentPost: React.FC<Props> = ({
     const persistedStatus = asString(postProps.harness_status) as AgentRunStatus | '';
 
     const getRequestsForRun = useMemo(() => makeGetRuntimeRequestsForRun(), []);
+    const {hideExecutionControls} = useContext(AgentThreadSurfaceContext);
     const stream = useSelector((state: GlobalState) => getAgentPostStream(state, post.id));
     const runDetail = useSelector((state: GlobalState) => getAgentRunDetail(state, runId));
     const liveRequests = useSelector((state: GlobalState) => getRequestsForRun(state, runId));
@@ -640,7 +642,7 @@ const AgentPost: React.FC<Props> = ({
                     )}
                 </div>
 
-                {isActive && !disableInteractions && (
+                {isActive && !disableInteractions && !hideExecutionControls && (
                     <div className='AgentPost__headerActions'>
                         {supportsSteer && (
                             <button
@@ -677,7 +679,7 @@ const AgentPost: React.FC<Props> = ({
                 )}
             </div>
 
-            {isActive && !disableInteractions && supportsSteer && steerOpen && (
+            {isActive && !disableInteractions && !hideExecutionControls && supportsSteer && steerOpen && (
                 <form
                     className='AgentPost__steerForm'
                     onSubmit={handleSteerSubmit}

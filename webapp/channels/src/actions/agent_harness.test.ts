@@ -109,14 +109,14 @@ describe('actions/agent_harness', () => {
         });
     });
 
-    test('cancelAgentTurn calls interruptHarnessThread and falls back to stopAgentPost', async () => {
-        const intSpy = jest.spyOn(Client4, 'interruptHarnessThread').mockRejectedValueOnce(new Error('not found'));
-        const stopSpy = jest.spyOn(Client4, 'stopAgentPost').mockResolvedValueOnce(undefined);
+    test('cancelAgentTurn prefers targeted stopAgentPost and falls back to interruptHarnessThread', async () => {
+        const stopSpy = jest.spyOn(Client4, 'stopAgentPost').mockRejectedValueOnce(new Error('not found'));
+        const intSpy = jest.spyOn(Client4, 'interruptHarnessThread').mockResolvedValueOnce(undefined);
 
         const res = await cancelAgentTurn('post1', 'th1')(jest.fn(), jest.fn() as any, undefined);
         expect(res.data).toBe(true);
-        expect(intSpy).toHaveBeenCalledWith('th1');
         expect(stopSpy).toHaveBeenCalledWith('post1');
+        expect(intSpy).toHaveBeenCalledWith('th1');
     });
 
     test('createHarnessThread, archiveHarnessThread, unarchiveHarnessThread dispatch thread updates', async () => {

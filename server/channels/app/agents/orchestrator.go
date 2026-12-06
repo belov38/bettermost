@@ -1290,12 +1290,17 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		return nil, nil, appErr
 	}
 
-	rootMsg := strings.TrimSpace(req.InitialPrompt)
+	initialPrompt := strings.TrimSpace(req.InitialPrompt)
+	rootMsg := initialPrompt
+	var rootProps model.StringInterface
 	if rootMsg == "" {
 		if strings.TrimSpace(req.Title) != "" {
 			rootMsg = strings.TrimSpace(req.Title)
 		} else {
 			rootMsg = "New agent thread"
+		}
+		rootProps = model.StringInterface{
+			"harness_synthetic_root": true,
 		}
 	}
 
@@ -1304,6 +1309,7 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		ChannelId: dmChannel.Id,
 		Message:   rootMsg,
 		FileIds:   req.FileIDs,
+		Props:     rootProps,
 	})
 	if err != nil {
 		return nil, nil, err
