@@ -67,8 +67,9 @@ export interface ClaudeQueryInvocation {
 
 export type ClaudeQueryHandle = Pick<
   ClaudeSdkQuery,
-  typeof Symbol.asyncIterator | "interrupt" | "close"
+  typeof Symbol.asyncIterator | "close"
 > & {
+  interrupt(): Promise<unknown>;
   readonly initializationResult?: () => Promise<unknown>;
 };
 
