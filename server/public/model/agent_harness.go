@@ -344,11 +344,23 @@ type ProviderCapabilities struct {
 
 // AgentProviderModel describes a selectable model exposed by a harness provider.
 type AgentProviderModel struct {
-	ID                string `json:"id"`
-	DisplayName       string `json:"display_name"`
-	ContextWindow     int    `json:"context_window,omitempty"`
-	SupportsReasoning bool   `json:"supports_reasoning,omitempty"`
-	IsDefault         bool   `json:"is_default,omitempty"`
+	ID                string   `json:"id"`
+	DisplayName       string   `json:"display_name"`
+	ContextWindow     int      `json:"context_window,omitempty"`
+	SupportsReasoning bool     `json:"supports_reasoning,omitempty"`
+	SupportedEfforts  []string `json:"supported_efforts,omitempty"`
+	DefaultEffort     string   `json:"default_effort,omitempty"`
+	IsDefault         bool     `json:"is_default,omitempty"`
+}
+
+// IsValidAgentReasoningEffort validates an optional reasoning effort level.
+func IsValidAgentReasoningEffort(raw string) bool {
+	switch raw {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return true
+	default:
+		return false
+	}
 }
 
 // AgentTokenUsage aggregates token consumption for a run or thread.
@@ -561,9 +573,11 @@ type AgentThread struct {
 	ProviderInstanceId string               `json:"provider_instance_id,omitempty"`
 	NativeThreadId     string               `json:"native_thread_id,omitempty"`
 	Model              string               `json:"model,omitempty"`
+	ReasoningEffort    string               `json:"reasoning_effort,omitempty"`
 	RuntimeMode        AgentRuntimeMode     `json:"runtime_mode"`
 	InteractionMode    AgentInteractionMode `json:"interaction_mode"`
 	Cwd                string               `json:"cwd,omitempty"`
+	Status             string               `json:"status,omitempty"`
 	TokenUsage         AgentTokenUsage      `json:"token_usage"`
 	ArchivedAt         int64                `json:"archived_at"`
 	CreateAt           int64                `json:"create_at"`
@@ -586,7 +600,7 @@ func (t *AgentThread) PreSave() {
 		t.TitleSource = AgentTitleSourceFallback
 	}
 	if t.RuntimeMode == "" {
-		t.RuntimeMode = AgentRuntimeModeApprovalRequired
+		t.RuntimeMode = AgentRuntimeModeFullAccess
 	}
 	if t.InteractionMode == "" {
 		t.InteractionMode = AgentInteractionModeDefault
@@ -639,6 +653,9 @@ func (t *AgentThread) IsValid() *AppError {
 	}
 	if utf8.RuneCountInString(t.Model) > AgentModelNameMaxRunes {
 		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.model.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidAgentReasoningEffort(t.ReasoningEffort) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.reasoning_effort.app_error", nil, "", http.StatusBadRequest)
 	}
 	if !t.RuntimeMode.IsValid() {
 		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.runtime_mode.app_error", nil, "", http.StatusBadRequest)

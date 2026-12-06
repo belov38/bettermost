@@ -375,14 +375,27 @@ func (a *App) getPushNotificationMessage(contentsConfig, postMessage string, exp
 }
 
 func (a *App) getUserBadgeCount(userID string, isCRTEnabled bool) (int, *model.AppError) {
-	unreadCount, err := a.Srv().Store().User().GetUnreadCount(userID, isCRTEnabled)
+	agentDMChannelID := a.agentHarnessPrivateDMChannelID(userID)
+	var (
+		unreadCount int64
+		err         error
+	)
+	if agentDMChannelID != "" {
+		unreadCount, err = a.Srv().Store().User().GetUnreadCountExcludingChannels(userID, isCRTEnabled, []string{agentDMChannelID})
+	} else {
+		unreadCount, err = a.Srv().Store().User().GetUnreadCount(userID, isCRTEnabled)
+	}
 	if err != nil {
 		return 0, model.NewAppError("getUserBadgeCount", "app.user.get_unread_count.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 	badgeCount := int(unreadCount)
 
 	if isCRTEnabled {
-		threadUnreadMentions, err := a.Srv().Store().Thread().GetTotalUnreadMentions(userID, "", model.GetUserThreadsOpts{})
+		opts := model.GetUserThreadsOpts{}
+		if agentDMChannelID != "" {
+			opts.ExcludeChannelIds = []string{agentDMChannelID}
+		}
+		threadUnreadMentions, err := a.Srv().Store().Thread().GetTotalUnreadMentions(userID, "", opts)
 		if err != nil {
 			return 0, model.NewAppError("getUserBadgeCount", "app.user.get_thread_count_for_user.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}

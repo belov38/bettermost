@@ -21,6 +21,8 @@ export type AgentRuntimeMode = 'approval-required' | 'auto-accept-edits' | 'auto
 
 export type AgentInteractionMode = 'default' | 'plan';
 
+export type AgentReasoningEffort = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+
 export type AgentRunStatus =
     | 'queued' |
     'provisioning_environment' |
@@ -71,6 +73,8 @@ export type AgentProviderModel = {
     display_name: string;
     context_window?: number;
     supports_reasoning?: boolean;
+    supported_efforts?: string[];
+    default_effort?: string;
     is_default?: boolean;
 };
 
@@ -130,9 +134,11 @@ export type AgentThread = {
     provider_instance_id?: string;
     native_thread_id?: string;
     model?: string;
+    reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
     cwd?: string;
+    status?: AgentThreadStatus;
     token_usage?: AgentTokenUsage;
     archived_at: number;
     create_at: number;
@@ -226,6 +232,7 @@ export type AgentThreadPatch = {
     driver_kind?: AgentDriverKind;
     provider_instance_id?: string;
     model?: string;
+    reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
 };
@@ -235,6 +242,7 @@ export type AgentThreadCreateRequest = {
     driver_kind?: AgentDriverKind;
     provider_instance_id?: string;
     model?: string;
+    reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
     cwd?: string;

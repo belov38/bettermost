@@ -5,10 +5,12 @@ import type {AgentProviderInstance, AgentThread} from '@mattermost/types/agent_h
 
 import {
     getActiveAgentThreads,
+    getActivePrivateAgentThreads,
     getAgentProviderForThread,
     getAgentThreadForContext,
     getAgentThreadStatus,
     getArchivedAgentThreads,
+    getHiddenAgentDmChannelIds,
     isAgentHarnessEnabled,
     isAgentThreadRunning,
 } from 'selectors/views/agent_harness';
@@ -70,6 +72,7 @@ describe('selectors/views/agent_harness', () => {
         expect(getArchivedAgentThreads(state).map((t) => t.id)).toEqual(['th_3']);
 
         expect(getAgentThreadForContext(state, 'ch_1', 'rp_1')?.id).toBe('th_1');
+        expect(getAgentThreadForContext(state, 'ch_1', 'rp_unrelated')).toBeUndefined();
         expect(getAgentThreadForContext(state, 'ch_1')?.id).toBe('th_2');
         expect(getAgentThreadForContext(state, 'ch_2')?.id).toBe('th_3');
         expect(getAgentThreadForContext(state, 'ch_other')).toBeUndefined();
@@ -174,5 +177,90 @@ describe('selectors/views/agent_harness', () => {
 
         expect(getAgentProviderForThread(state, {driver_kind: 'codex'})?.id).toBe('prov_codex');
         expect(getAgentProviderForThread(state, {driver_kind: 'claude'})).toBeUndefined();
+    });
+
+    test('filters private-only agent threads and hides @bettermost-agent DM in sidebar when enabled', () => {
+        const dmThread = makeThread({id: 'th_dm', channel_id: 'ch_dm', bot_user_id: 'bot_agent', update_at: 200});
+        const pubThread = makeThread({id: 'th_pub', channel_id: 'ch_pub', bot_user_id: 'bot_agent', update_at: 300});
+
+        const state = {
+            entities: {
+                general: {config: {EnableAgentHarness: 'true'}},
+                users: {
+                    profiles: {
+                        bot_agent: {id: 'bot_agent', username: 'bettermost-agent', is_bot: true},
+                        user_bob: {id: 'user_bob', username: 'bob', is_bot: false},
+                    },
+                },
+                channels: {
+                    channels: {
+                        ch_dm: {id: 'ch_dm', type: 'D', name: 'bot_agent__user_1'},
+                        ch_bob: {id: 'ch_bob', type: 'D', name: 'user_1__user_bob'},
+                        ch_pub: {id: 'ch_pub', type: 'O', name: 'build'},
+                    },
+                },
+            },
+            views: {
+                agentHarness: {
+                    threadsById: {th_dm: dmThread, th_pub: pubThread},
+                },
+            },
+        } as unknown as GlobalState;
+
+        expect(getActivePrivateAgentThreads(state).map((t) => t.id)).toEqual(['th_dm']);
+        const hidden = getHiddenAgentDmChannelIds(state);
+        expect(hidden.has('ch_dm')).toBe(true);
+        expect(hidden.has('ch_bob')).toBe(false);
+        expect(hidden.has('ch_pub')).toBe(false);
+    });
+
+    test('getAgentThreadStatus uses server cold-load status fallback and prefers terminal threadDetail run over stale runDetailsByRunId', () => {
+        const coldBusyThread = makeThread({id: 'th_cold', status: 'waiting_approval'});
+        const settledThread = makeThread({id: 'th_done', status: 'idle'});
+        const state = {
+            views: {
+                agentHarness: {
+                    threadsById: {
+                        th_cold: coldBusyThread,
+                        th_done: settledThread,
+                    },
+                    runDetailsByRunId: {
+                        run_1: {
+                            run: {
+                                id: 'run_1',
+                                agent_thread_id: 'th_done',
+                                driver_kind: 'claude',
+                                status: 'running',
+                                started_at: 100,
+                                completed_at: 0,
+                                create_at: 100,
+                            },
+                            items: [],
+                            requests: [],
+                        },
+                    },
+                    threadDetailsById: {
+                        th_done: {
+                            thread: settledThread,
+                            runs: [{
+                                id: 'run_1',
+                                agent_thread_id: 'th_done',
+                                driver_kind: 'claude',
+                                status: 'completed',
+                                started_at: 100,
+                                completed_at: 200,
+                                create_at: 100,
+                            }],
+                            pending_requests: [],
+                        },
+                    },
+                    runtimeRequestsById: {},
+                    streamsByPostId: {},
+                },
+            },
+        } as unknown as GlobalState;
+
+        expect(getAgentThreadStatus(state, 'th_cold')).toBe('waiting_approval');
+        expect(getAgentThreadStatus(state, 'th_done')).toBe('idle');
     });
 });

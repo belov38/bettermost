@@ -273,6 +273,10 @@ function shouldSkipNotification(
         return {status: 'not_sent', reason: 'silent_notification'};
     }
 
+    if (String(post.type) === 'custom_llmbot' && Boolean(post.props?.harness_thread_id) && channel.type === Constants.DM_CHANNEL) {
+        return {status: 'not_sent', reason: 'agent_harness_private_dm'};
+    }
+
     if (!member) {
         return {status: 'error', reason: 'no_member'};
     }

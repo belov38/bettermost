@@ -65,7 +65,7 @@ function requireDriverKind(obj: Record<string, unknown>, field = "driver_kind"):
 }
 
 function parseRuntimeMode(obj: Record<string, unknown>): AgentRuntimeMode {
-  const raw = optionalString(obj, "runtime_mode") ?? "approval-required";
+  const raw = optionalString(obj, "runtime_mode") ?? "full-access";
   if (!VALID_RUNTIME_MODES.has(raw)) {
     throw new Error(`Protocol validation error: invalid runtime_mode "${raw}"`);
   }
@@ -247,6 +247,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
         ...(optionalString(payload, "model") ? { model: optionalString(payload, "model") } : {}),
+        ...(optionalString(payload, "reasoning_effort")
+          ? { reasoning_effort: optionalString(payload, "reasoning_effort") }
+          : {}),
         runtime_mode: parseRuntimeMode(payload),
         interaction_mode: parseInteractionMode(payload),
         ...(optionalString(payload, "cwd") !== undefined

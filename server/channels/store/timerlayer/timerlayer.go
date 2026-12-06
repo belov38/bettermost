@@ -16245,6 +16245,22 @@ func (s *TimerLayerUserStore) GetUnreadCount(userID string, isCRTEnabled bool) (
 	return result, err
 }
 
+func (s *TimerLayerUserStore) GetUnreadCountExcludingChannels(userID string, isCRTEnabled bool, excludeChannelIDs []string) (int64, error) {
+	start := time.Now()
+
+	result, err := s.UserStore.GetUnreadCountExcludingChannels(userID, isCRTEnabled, excludeChannelIDs)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("UserStore.GetUnreadCountExcludingChannels", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerUserStore) GetUnreadCountForChannel(userID string, channelID string) (int64, error) {
 	start := time.Now()
 

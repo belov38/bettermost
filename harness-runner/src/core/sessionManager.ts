@@ -388,6 +388,7 @@ export class SessionManager {
             threadId: p.thread_id,
             ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
             ...(p.model ? { model: p.model } : {}),
+            ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
             runtimeMode: p.runtime_mode,
             interactionMode: p.interaction_mode,
             cwd: resolvedCwd,

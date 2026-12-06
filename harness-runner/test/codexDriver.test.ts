@@ -556,12 +556,13 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
       false,
     );
 
-    // 4. Plan mode without explicit model resolves default model from model/list
+    // 4. Plan mode without explicit model resolves default model from model/list and forwards selected reasoningEffort
     await driver.startTurn({
       runId: "run_plan_default",
       threadId: "th_plan_default",
       runtimeMode: "auto",
       interactionMode: "plan",
+      reasoningEffort: "high",
       cwd: tmpDir,
       prompt: "[SCENARIO:PLAN_DEFAULT_MODEL]",
     });
@@ -570,7 +571,7 @@ describe("CodexDriver (against mock codex app-server child process)", () => {
       .filter((e) => e.run_id === "run_plan_default" && e.kind === "text.delta")
       .map((e) => String(e.data.delta))
       .join("");
-    expect(planText).toBe("PLAN_MODEL:gpt-5-codex");
+    expect(planText).toBe("PLAN_MODEL:gpt-5-codex|EFFORT:high|COLLAB_EFFORT:high");
 
     // 5. Transient thread/resume error (rate limit) without handoff must fail rather than reset context
     await expect(

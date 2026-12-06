@@ -321,7 +321,7 @@ func TestAgentThreadPreSaveAndIsValid(t *testing.T) {
 		th := validThread()
 		require.Nil(t, th.IsValid())
 		assert.Equal(t, AgentTitleSourceFallback, th.TitleSource)
-		assert.Equal(t, AgentRuntimeModeApprovalRequired, th.RuntimeMode)
+		assert.Equal(t, AgentRuntimeModeFullAccess, th.RuntimeMode)
 		assert.Equal(t, AgentInteractionModeDefault, th.InteractionMode)
 	})
 
@@ -694,4 +694,35 @@ func TestAgentSchedulePreSaveAndIsValid(t *testing.T) {
 			assert.Equal(t, tc.errID, err.Id)
 		})
 	}
+}
+
+func TestIsValidAgentReasoningEffort(t *testing.T) {
+	for _, v := range []string{"", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"} {
+		assert.True(t, IsValidAgentReasoningEffort(v), "expected valid effort: %q", v)
+	}
+	for _, v := range []string{"super", "LOW", " extreme", "bogus"} {
+		assert.False(t, IsValidAgentReasoningEffort(v), "expected invalid effort: %q", v)
+	}
+
+	th := &AgentThread{
+		Id:            NewId(),
+		OwnerUserId:   NewId(),
+		BotUserId:     NewId(),
+		EnvironmentId: NewId(),
+		ChannelId:     NewId(),
+		RootPostId:    NewId(),
+		DriverKind:    AgentDriverCodex,
+		RuntimeMode:   AgentRuntimeModeFullAccess,
+		TitleSource:   AgentTitleSourceFallback,
+		CreateAt:      GetMillis(),
+		UpdateAt:      GetMillis(),
+	}
+	th.PreSave()
+	th.ReasoningEffort = "ultra"
+	require.Nil(t, th.IsValid())
+
+	th.ReasoningEffort = "invalid"
+	err := th.IsValid()
+	require.NotNil(t, err)
+	assert.Equal(t, "model.agent_thread.is_valid.reasoning_effort.app_error", err.Id)
 }

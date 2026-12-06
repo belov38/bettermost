@@ -46,6 +46,8 @@ type Props = {
     inputPlaceholder?: string;
     measureRhsOpened: () => void;
     isChannelAutotranslated: boolean;
+    surface?: 'rhs' | 'global_threads' | 'agent_center';
+    footer?: React.ReactNode;
 };
 
 type State = {
@@ -131,7 +133,9 @@ class ThreadViewerVirtualized extends PureComponent<Props, State> {
     componentDidMount() {
         this.mounted = true;
 
-        this.props.measureRhsOpened();
+        if (this.props.surface !== 'agent_center') {
+            this.props.measureRhsOpened();
+        }
     }
 
     componentWillUnmount() {
@@ -415,19 +419,22 @@ class ThreadViewerVirtualized extends PureComponent<Props, State> {
 
     render() {
         const {topRhsPostId} = this.state;
+        const isAgentCenter = this.props.surface === 'agent_center';
 
         return (
             <div className='virtual-list__ctr'>
                 {this.props.isMobileView && topRhsPostId && !this.props.useRelativeTimestamp && (
                     <FloatingTimestamp
-                        isRhsPost={true}
+                        isRhsPost={!isAgentCenter}
                         isScrolling={this.state.isScrolling}
                         postId={topRhsPostId}
                     />
                 )}
                 <div
-                    role='application'
-                    aria-label={Utils.localizeMessage({id: 'accessibility.sections.rhsContent', defaultMessage: 'message details complementary region'})}
+                    role={isAgentCenter ? 'region' : 'application'}
+                    aria-label={isAgentCenter ?
+                        Utils.localizeMessage({id: 'agent_harness.center_view.transcript_region', defaultMessage: 'Agent thread conversation'}) :
+                        Utils.localizeMessage({id: 'accessibility.sections.rhsContent', defaultMessage: 'message details complementary region'})}
                     className='post-right__content a11y__region'
                     style={{height: '100%', position: 'relative'}}
                     data-a11y-sort-order='3'
@@ -438,7 +445,7 @@ class ThreadViewerVirtualized extends PureComponent<Props, State> {
                         {({width, height}) => (
                             <>
                                 <DynamicVirtualizedList
-                                    id='threadViewerScrollContainer'
+                                    id={isAgentCenter ? 'agentThreadViewerScrollContainer' : 'threadViewerScrollContainer'}
                                     canLoadMorePosts={this.canLoadMorePosts}
                                     height={height}
                                     initRangeToRender={this.initRangeToRender}
@@ -454,7 +461,7 @@ class ThreadViewerVirtualized extends PureComponent<Props, State> {
                                     ref={this.listRef}
                                     style={virtListStyles}
                                     width={width}
-                                    className={'post-list__dynamic--RHS'}
+                                    className={isAgentCenter ? 'post-list__dynamic--agentCenter' : 'post-list__dynamic--RHS'}
                                     correctScrollToBottom={true}
                                 >
                                     {this.renderRow}
@@ -464,12 +471,14 @@ class ThreadViewerVirtualized extends PureComponent<Props, State> {
                         )}
                     </AutoSizer>
                 </div>
-                <CreateComment
-                    placeholder={this.props.inputPlaceholder}
-                    isThreadView={this.props.isThreadView}
-                    teammate={this.props.directTeammate}
-                    threadId={this.props.selected.id}
-                />
+                {this.props.footer === undefined ? (
+                    <CreateComment
+                        placeholder={this.props.inputPlaceholder}
+                        isThreadView={this.props.isThreadView}
+                        teammate={this.props.directTeammate}
+                        threadId={this.props.selected.id}
+                    />
+                ) : this.props.footer}
             </div>
         );
     }

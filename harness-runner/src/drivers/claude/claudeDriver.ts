@@ -229,6 +229,7 @@ interface ActiveClaudeTurn {
   loopPromise?: Promise<void>;
   readonly streamingBlocks: Map<number, StreamingBlockState>;
   readonly seenToolNames: Map<string, string>;
+  readonly seenToolArgs: Map<string, unknown>;
   readonly emittedAssistantTextIds: Set<string>;
 }
 
@@ -523,14 +524,25 @@ function parseClaudeInitModels(rawModels: unknown): AgentProviderModel[] {
         label = lead;
       }
     }
+    const rawSupportedEfforts = Array.isArray(entry.supportedEffortLevels)
+      ? entry.supportedEffortLevels.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
     const supportsReasoning =
       entry.supportsAdaptiveThinking === true ||
       entry.supportsEffort === true ||
+      rawSupportedEfforts.length > 0 ||
       entry.supportsThinkingOff === false;
+    const supportedEfforts =
+      rawSupportedEfforts.length > 0
+        ? rawSupportedEfforts
+        : entry.supportsEffort === true || entry.supportsAdaptiveThinking === true
+          ? ["low", "medium", "high", "max"]
+          : [];
     models.push({
       id,
       display_name: label,
       supports_reasoning: supportsReasoning,
+      ...(supportedEfforts.length > 0 ? { supported_efforts: supportedEfforts } : {}),
     });
   }
   return models;
@@ -724,6 +736,7 @@ export class ClaudeDriver implements HarnessDriver {
       inputQueue: new AsyncPushQueue<SDKUserMessage>(),
       streamingBlocks: new Map(),
       seenToolNames: new Map(),
+      seenToolArgs: new Map(),
       emittedAssistantTextIds: new Set(),
     };
 
@@ -931,6 +944,16 @@ export class ClaudeDriver implements HarnessDriver {
           ? { allowDangerouslySkipPermissions: true }
           : {}),
         ...(params.model ? { model: params.model } : {}),
+        ...(params.reasoningEffort &&
+        (params.reasoningEffort === "low" ||
+          params.reasoningEffort === "medium" ||
+          params.reasoningEffort === "high" ||
+          params.reasoningEffort === "xhigh" ||
+          params.reasoningEffort === "max")
+          ? { effort: params.reasoningEffort }
+          : params.reasoningEffort === "minimal"
+            ? { effort: "low" as const }
+            : {}),
         ...(attemptResume && params.nativeThreadId ? { resume: params.nativeThreadId } : {}),
         ...(params.mcp
           ? {
@@ -1463,6 +1486,8 @@ export class ClaudeDriver implements HarnessDriver {
           } catch {
             parsedArgs = blockState.jsonInput;
           }
+          const redactedArgs = redactObject(parsedArgs);
+          ctx.seenToolArgs.set(blockState.id, redactedArgs);
           this.emit({
             kind: "item.upsert",
             thread_id: ctx.threadId,
@@ -1475,7 +1500,7 @@ export class ClaudeDriver implements HarnessDriver {
               title: blockState.name ?? "tool",
               payload: {
                 tool_name: blockState.name ?? "tool",
-                arguments: redactObject(parsedArgs),
+                arguments: redactedArgs,
               },
             },
           });
@@ -1503,7 +1528,9 @@ export class ClaudeDriver implements HarnessDriver {
         const toolId = asString(block.id);
         const toolName = asString(block.name) ?? "tool";
         if (!toolId) continue;
+        const redactedArgs = redactObject(block.input ?? {});
         ctx.seenToolNames.set(toolId, toolName);
+        ctx.seenToolArgs.set(toolId, redactedArgs);
         ctx.hasStreamedOutput = true;
         this.emit({
           kind: "item.upsert",
@@ -1517,7 +1544,7 @@ export class ClaudeDriver implements HarnessDriver {
             title: toolName,
             payload: {
               tool_name: toolName,
-              arguments: redactObject(block.input ?? {}),
+              arguments: redactedArgs,
             },
           },
         });
@@ -1554,6 +1581,7 @@ export class ClaudeDriver implements HarnessDriver {
       const toolUseId = asString(block.tool_use_id);
       if (!toolUseId) continue;
       const toolName = ctx.seenToolNames.get(toolUseId) ?? "tool";
+      const toolArgs = ctx.seenToolArgs.get(toolUseId);
       const isError = block.is_error === true;
       const status: AgentTurnItemStatus = isError ? "failed" : "completed";
       const resultBody =
@@ -1571,6 +1599,7 @@ export class ClaudeDriver implements HarnessDriver {
           title: toolName,
           payload: {
             tool_name: toolName,
+            ...(toolArgs !== undefined ? { arguments: toolArgs } : {}),
             result: redactObject(resultBody),
             ...(isError ? { is_error: true } : {}),
           },

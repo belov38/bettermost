@@ -98,6 +98,7 @@ type CreateThreadRequest struct {
 	DriverKind         model.AgentDriverKind      `json:"driver_kind,omitempty"`
 	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
 	Model              string                     `json:"model,omitempty"`
+	ReasoningEffort    string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode        model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
 	InteractionMode    model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	Cwd                string                     `json:"cwd,omitempty"`
@@ -110,6 +111,7 @@ type UpdateThreadRequest struct {
 	DriverKind         *model.AgentDriverKind      `json:"driver_kind,omitempty"`
 	ProviderInstanceID *string                     `json:"provider_instance_id,omitempty"`
 	Model              *string                     `json:"model,omitempty"`
+	ReasoningEffort    *string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode        *model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
 	InteractionMode    *model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	Cwd                *string                     `json:"cwd,omitempty"`
@@ -120,6 +122,7 @@ type StartTurnRequest struct {
 	FileIDs               []string                   `json:"file_ids,omitempty"`
 	DriverKind            model.AgentDriverKind      `json:"driver_kind,omitempty"`
 	Model                 string                     `json:"model,omitempty"`
+	ReasoningEffort       string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode           model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
 	InteractionMode       model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	TriggerPostID         string                     `json:"-"`
@@ -591,7 +594,7 @@ func (o *Orchestrator) defaultRuntimeMode() model.AgentRuntimeMode {
 			return m
 		}
 	}
-	return model.AgentRuntimeModeApprovalRequired
+	return model.AgentRuntimeModeFullAccess
 }
 
 func (o *Orchestrator) defaultIdleSuspendMinutes() int {
@@ -1279,6 +1282,7 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		DriverKind:         driver,
 		ProviderInstanceId: req.ProviderInstanceID,
 		Model:              req.Model,
+		ReasoningEffort:    strings.TrimSpace(req.ReasoningEffort),
 		RuntimeMode:        runtimeMode,
 		InteractionMode:    interactionMode,
 		Cwd:                cwd,
@@ -1289,13 +1293,19 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 	if appErr := validationCopy.IsValid(); appErr != nil {
 		return nil, nil, appErr
 	}
+	o.reconcileThreadReasoningEffort(rctx, draft)
 
-	rootMsg := strings.TrimSpace(req.InitialPrompt)
+	initialPrompt := strings.TrimSpace(req.InitialPrompt)
+	rootMsg := initialPrompt
+	var rootProps model.StringInterface
 	if rootMsg == "" {
 		if strings.TrimSpace(req.Title) != "" {
 			rootMsg = strings.TrimSpace(req.Title)
 		} else {
 			rootMsg = "New agent thread"
+		}
+		rootProps = model.StringInterface{
+			"harness_synthetic_root": true,
 		}
 	}
 
@@ -1304,6 +1314,7 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		ChannelId: dmChannel.Id,
 		Message:   rootMsg,
 		FileIds:   req.FileIDs,
+		Props:     rootProps,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1395,12 +1406,27 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 		thread.DriverKind = *patch.DriverKind
 		thread.NativeThreadId = ""
 		driverSwitched = true
+		if patch.ReasoningEffort == nil {
+			thread.ReasoningEffort = ""
+		}
 	}
 	if patch.ProviderInstanceID != nil {
 		thread.ProviderInstanceId = *patch.ProviderInstanceID
 	}
-	if patch.Model != nil {
+	modelChanged := false
+	if patch.Model != nil && *patch.Model != thread.Model {
 		thread.Model = *patch.Model
+		modelChanged = true
+	}
+	if patch.ReasoningEffort != nil {
+		trimmedEffort := strings.TrimSpace(*patch.ReasoningEffort)
+		if !model.IsValidAgentReasoningEffort(trimmedEffort) {
+			return nil, store.NewErrInvalidInput("AgentThread", "reasoning_effort", trimmedEffort)
+		}
+		thread.ReasoningEffort = trimmedEffort
+	}
+	if driverSwitched || modelChanged || patch.ProviderInstanceID != nil || patch.ReasoningEffort != nil {
+		o.reconcileThreadReasoningEffort(masterCtx, thread)
 	}
 	if patch.RuntimeMode != nil && *patch.RuntimeMode != "" {
 		thread.RuntimeMode = *patch.RuntimeMode
@@ -1430,6 +1456,70 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 	}
 	o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
 	return updated, nil
+}
+
+// reconcileThreadReasoningEffort clears thread.ReasoningEffort when the selected driver
+// or resolved provider model does not support it.
+func (o *Orchestrator) reconcileThreadReasoningEffort(rctx request.CTX, thread *model.AgentThread) {
+	if thread == nil || thread.ReasoningEffort == "" {
+		return
+	}
+	if thread.DriverKind == model.AgentDriverOpenCode {
+		thread.ReasoningEffort = ""
+		return
+	}
+	if thread.EnvironmentId == "" {
+		return
+	}
+	providers, err := o.store.ListProviderInstancesByEnv(rctx, thread.EnvironmentId)
+	if err != nil || len(providers) == 0 {
+		return
+	}
+	var matched *model.AgentProviderInstance
+	if thread.ProviderInstanceId != "" {
+		for _, p := range providers {
+			if p.Id == thread.ProviderInstanceId {
+				matched = p
+				break
+			}
+		}
+	}
+	if matched == nil {
+		for _, p := range providers {
+			if p.DriverKind == thread.DriverKind {
+				matched = p
+				break
+			}
+		}
+	}
+	if matched == nil || len(matched.Models) == 0 {
+		return
+	}
+	var selectedModel *model.AgentProviderModel
+	if thread.Model != "" {
+		for i := range matched.Models {
+			if matched.Models[i].ID == thread.Model {
+				selectedModel = &matched.Models[i]
+				break
+			}
+		}
+	} else {
+		for i := range matched.Models {
+			if matched.Models[i].IsDefault {
+				selectedModel = &matched.Models[i]
+				break
+			}
+		}
+		if selectedModel == nil {
+			selectedModel = &matched.Models[0]
+		}
+	}
+	if selectedModel == nil {
+		return
+	}
+	if len(selectedModel.SupportedEfforts) == 0 || !slices.Contains(selectedModel.SupportedEfforts, thread.ReasoningEffort) {
+		thread.ReasoningEffort = ""
+	}
 }
 
 func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
@@ -2091,17 +2181,37 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	}
 
 	// Apply per-turn overrides if supplied.
+	trimmedEffort := strings.TrimSpace(req.ReasoningEffort)
+	if trimmedEffort != "" && !model.IsValidAgentReasoningEffort(trimmedEffort) {
+		return nil, store.NewErrInvalidInput("AgentThread", "reasoning_effort", trimmedEffort)
+	}
 	threadDirty := false
 	driverSwitched := false
+	modelChanged := false
 	if req.DriverKind != "" && req.DriverKind != thread.DriverKind {
 		thread.DriverKind = req.DriverKind
 		thread.NativeThreadId = ""
 		driverSwitched = true
 		threadDirty = true
+		if trimmedEffort == "" && thread.ReasoningEffort != "" {
+			thread.ReasoningEffort = ""
+		}
 	}
 	if req.Model != "" && req.Model != thread.Model {
 		thread.Model = req.Model
+		modelChanged = true
 		threadDirty = true
+	}
+	if trimmedEffort != "" && trimmedEffort != thread.ReasoningEffort {
+		thread.ReasoningEffort = trimmedEffort
+		threadDirty = true
+	}
+	if driverSwitched || modelChanged || trimmedEffort != "" {
+		prevEffort := thread.ReasoningEffort
+		o.reconcileThreadReasoningEffort(masterCtx, thread)
+		if thread.ReasoningEffort != prevEffort {
+			threadDirty = true
+		}
 	}
 	if req.RuntimeMode != "" && req.RuntimeMode != thread.RuntimeMode {
 		thread.RuntimeMode = req.RuntimeMode
@@ -2185,13 +2295,15 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		RootId:    thread.RootPostId,
 		Message:   "",
 		Props: model.StringInterface{
-			"llm_requester_user_id": thread.OwnerUserId,
-			"conversation_id":       thread.Id,
-			"harness_thread_id":     thread.Id,
-			"harness_run_id":        runID,
-			"harness_driver":        string(thread.DriverKind),
-			"harness_model":         thread.Model,
-			"harness_status":        string(model.AgentRunStatusQueued),
+			"llm_requester_user_id":            thread.OwnerUserId,
+			"conversation_id":                  thread.Id,
+			"harness_thread_id":                thread.Id,
+			"harness_run_id":                   runID,
+			"harness_driver":                   string(thread.DriverKind),
+			"harness_model":                    thread.Model,
+			"harness_reasoning_effort":         thread.ReasoningEffort,
+			"harness_status":                   string(model.AgentRunStatusQueued),
+			model.PostPropsSilentNotification:  true,
 		},
 	})
 	if err != nil {
@@ -2225,11 +2337,13 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 	unlockEnv()
 
-	// Retain prompt until EventRunStarted or untrackRun so a dropped server.start_turn can be re-dispatched on reconnect.
+	// Retain prompt & effort until EventRunStarted or untrackRun so a queued/dropped server.start_turn
+	// preserves its own reasoning effort even if later turns update the thread.
 	o.mu.Lock()
 	o.queuedRunPrompt[run.Id] = StartTurnRequest{
-		Prompt:        req.Prompt,
-		TriggerPostID: triggerPostID,
+		Prompt:          req.Prompt,
+		TriggerPostID:   triggerPostID,
+		ReasoningEffort: thread.ReasoningEffort,
 	}
 	o.mu.Unlock()
 
@@ -2375,6 +2489,28 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	effectiveEffort := thread.ReasoningEffort
+	o.mu.Lock()
+	queuedReq, hasQueued := o.queuedRunPrompt[run.Id]
+	o.mu.Unlock()
+	if hasQueued {
+		effectiveEffort = queuedReq.ReasoningEffort
+	} else if run.ResponsePostId != "" && o.host != nil {
+		respPost, postErr := o.host.GetPost(rctx, run.ResponsePostId)
+		if postErr != nil {
+			var notFound *store.ErrNotFound
+			if !errors.As(postErr, &notFound) {
+				// Transient lookup failure during restart recovery: fail dispatch so drainQueuedRuns
+				// retries instead of falling back to the thread's newer reasoning_effort.
+				return 0, postErr
+			}
+		} else if respPost != nil {
+			if rawEffort, ok := respPost.Props["harness_reasoning_effort"].(string); ok {
+				effectiveEffort = rawEffort
+			}
+		}
+	}
+
 	payload := ServerStartTurnPayload{
 		RunID:              run.Id,
 		ThreadID:           thread.Id,
@@ -2382,6 +2518,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		ProviderInstanceID: thread.ProviderInstanceId,
 		NativeThreadID:     nativeThreadID,
 		Model:              run.Model,
+		ReasoningEffort:    effectiveEffort,
 		RuntimeMode:        thread.RuntimeMode,
 		InteractionMode:    thread.InteractionMode,
 		Cwd:                effectiveCwd,
@@ -3679,10 +3816,41 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 
 		gen, err := o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
 		if err != nil {
-			if hasQueued || prompt != "" {
+			if hasQueued {
 				o.mu.Lock()
-				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
+				o.queuedRunPrompt[r.Id] = StartTurnRequest{
+					Prompt:          prompt,
+					TriggerPostID:   r.TriggerPostId,
+					ReasoningEffort: queuedReq.ReasoningEffort,
+				}
 				o.mu.Unlock()
+			} else if prompt != "" {
+				// Only cache recovered metadata if we successfully resolved the run's persisted effort;
+				// on a transient GetPost error, leave queuedRunPrompt unset so the next retry re-reads it.
+				canCache := true
+				retainedEffort := thread.ReasoningEffort
+				if r.ResponsePostId != "" && o.host != nil {
+					respPost, postErr := o.host.GetPost(masterCtx, r.ResponsePostId)
+					if postErr != nil {
+						var notFound *store.ErrNotFound
+						if !errors.As(postErr, &notFound) {
+							canCache = false
+						}
+					} else if respPost != nil {
+						if rawEffort, ok := respPost.Props["harness_reasoning_effort"].(string); ok {
+							retainedEffort = rawEffort
+						}
+					}
+				}
+				if canCache {
+					o.mu.Lock()
+					o.queuedRunPrompt[r.Id] = StartTurnRequest{
+						Prompt:          prompt,
+						TriggerPostID:   r.TriggerPostId,
+						ReasoningEffort: retainedEffort,
+					}
+					o.mu.Unlock()
+				}
 			}
 			if errors.Is(err, ErrRunnerNotConnected) {
 				if o.provisioner.Kind() != model.AgentProvisionerExternal {

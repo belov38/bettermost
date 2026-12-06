@@ -3162,3 +3162,149 @@ func TestRunnerHelloAdoptsExternalWorkspaceRoot(t *testing.T) {
 	assert.Equal(t, "/home/user/workspace", got.WorkspaceRoot)
 	assert.Equal(t, "External", got.Name)
 }
+
+func TestOrchestratorReasoningEffortReconciliationAndTurnOverride(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+		{
+			Id:            model.NewId(),
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverClaude,
+			InstanceKey:   "claude-default",
+			DisplayName:   "Claude",
+			AuthStatus:    model.AgentAuthStatusAuthenticated,
+			Models: []model.AgentProviderModel{
+				{ID: "opus", DisplayName: "Opus", SupportsReasoning: true, SupportedEfforts: []string{"low", "medium", "high", "max"}, IsDefault: true},
+				{ID: "sonnet-limited", DisplayName: "Sonnet", SupportsReasoning: true, SupportedEfforts: []string{"low", "medium"}},
+				{ID: "haiku-none", DisplayName: "Haiku", SupportsReasoning: false},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Create thread with max effort on opus -> preserved.
+	th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:      model.AgentDriverClaude,
+		Model:           "opus",
+		ReasoningEffort: "max",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "max", th.ReasoningEffort)
+
+	// 2. PATCH model to sonnet-limited (doesn't support "max") -> reconciles effort to "".
+	limitedModel := "sonnet-limited"
+	updated, err := orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{Model: &limitedModel})
+	require.NoError(t, err)
+	assert.Equal(t, "sonnet-limited", updated.Model)
+	assert.Equal(t, "", updated.ReasoningEffort)
+
+	// 3. PATCH effort to "low", then switch driver to codex without explicit effort -> clears effort.
+	low := "low"
+	updated, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{ReasoningEffort: &low})
+	require.NoError(t, err)
+	assert.Equal(t, "low", updated.ReasoningEffort)
+
+	codexDriver := model.AgentDriverCodex
+	updated, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{DriverKind: &codexDriver})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentDriverCodex, updated.DriverKind)
+	assert.Equal(t, "", updated.ReasoningEffort)
+
+	// 4. StartTurn honors explicit ReasoningEffort override and rejects invalid effort.
+	_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+		Prompt:          "bad effort",
+		ReasoningEffort: "turbo",
+	})
+	require.Error(t, err)
+
+	_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+		Prompt:          "use high effort",
+		ReasoningEffort: "high",
+	})
+	require.NoError(t, err)
+	gotThread, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "high", gotThread.ReasoningEffort)
+
+	// 5. Switching to OpenCode always clears effort.
+	openCodeDriver := model.AgentDriverOpenCode
+	updated, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{DriverKind: &openCodeDriver})
+	require.NoError(t, err)
+	assert.Equal(t, "", updated.ReasoningEffort)
+
+	// 6. Queued turns while runner is disconnected preserve their own per-turn reasoning effort on reconnect.
+	env2, rawToken2, err := orch.EnsureUserEnvironment(rctx, model.NewId())
+	require.NoError(t, err)
+	require.NotEmpty(t, rawToken2)
+
+	thQ, _, err := orch.CreateThread(rctx, env2.OwnerUserId, CreateThreadRequest{
+		DriverKind: model.AgentDriverClaude,
+		Model:      "opus",
+	})
+	require.NoError(t, err)
+
+	qRun1, err := orch.StartTurn(rctx, thQ.Id, StartTurnRequest{
+		Prompt:          "first low turn",
+		ReasoningEffort: "low",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, qRun1.Status)
+
+	qRun2, err := orch.StartTurn(rctx, thQ.Id, StartTurnRequest{
+		Prompt:          "second high turn",
+		ReasoningEffort: "high",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, qRun2.Status)
+
+	conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken2, env2.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models: []model.AgentProviderModel{
+				{ID: "opus", DisplayName: "Opus", SupportsReasoning: true, SupportedEfforts: []string{"low", "medium", "high"}, IsDefault: true},
+			},
+			Capabilities: model.ProviderCapabilities{
+				SupportsSteer:     false,
+				SupportsInterrupt: true,
+			},
+		},
+	})
+
+	dispatchedEffort := make(map[string]string)
+
+	cmd1 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var payload1 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd1.Payload, &payload1))
+	dispatchedEffort[payload1.RunID] = payload1.ReasoningEffort
+
+	startRaw1, _ := json.Marshal(RunnerEventPayload{Kind: EventRunStarted, ThreadID: thQ.Id, RunID: payload1.RunID, Data: json.RawMessage(`{}`)})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 1, Payload: startRaw1}))
+	doneRaw1, _ := json.Marshal(RunnerEventPayload{Kind: EventRunCompleted, ThreadID: thQ.Id, RunID: payload1.RunID, Data: json.RawMessage(`{}`)})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 2, Payload: doneRaw1}))
+
+	cmd2 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var payload2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd2.Payload, &payload2))
+	dispatchedEffort[payload2.RunID] = payload2.ReasoningEffort
+
+	assert.Equal(t, "low", dispatchedEffort[qRun1.Id])
+	assert.Equal(t, "high", dispatchedEffort[qRun2.Id])
+}

@@ -243,12 +243,13 @@ func (a *App) SendNotifications(rctx request.CTX, post *model.Post, team *model.
 			}
 		}
 
+		isAgentPrivateDM := a.isAgentHarnessPrivateDMChannel(channel)
 		mentionedUsersList = make(model.StringArray, 0, len(mentions.Mentions))
 		mentionAutofollowChans := []chan *model.AppError{}
 		threadParticipants := map[string]bool{post.UserId: true}
 		membershipsMutex := &sync.Mutex{}
 		followersMutex := &sync.Mutex{}
-		if *a.Config().ServiceSettings.ThreadAutoFollow && post.RootId != "" {
+		if *a.Config().ServiceSettings.ThreadAutoFollow && post.RootId != "" && !isAgentPrivateDM {
 			var rootMentions *MentionResults
 			if parentPostList != nil {
 				rootPost := parentPostList.Posts[parentPostList.Order[0]]
@@ -771,8 +772,9 @@ func (a *App) SendNotifications(rctx request.CTX, post *model.Post, team *model.
 		return nil, appErr
 	}
 
-	// If this is a reply in a thread, notify participants
-	if !suppressNotifications && isCRTAllowed && post.RootId != "" {
+	// If this is a reply in a thread, notify participants (skip private agent DM threads so
+	// Global Threads stays strictly for human conversations).
+	if !suppressNotifications && isCRTAllowed && post.RootId != "" && !a.isAgentHarnessPrivateDMChannel(channel) {
 		for uid := range followers {
 			if profileMap[uid] == nil {
 				// A follower can be absent from the profile map for several valid reasons: they're a
@@ -1040,7 +1042,7 @@ func (a *App) RemoveNotifications(rctx request.CTX, post *model.Post, channel *m
 				return err
 			}
 
-			if userThread != nil {
+			if userThread != nil && !a.isAgentHarnessPrivateDMChannel(channel) {
 				previousUnreadMentions := int64(0)
 				previousUnreadReplies := int64(0)
 

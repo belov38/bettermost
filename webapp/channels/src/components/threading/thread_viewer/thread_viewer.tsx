@@ -11,6 +11,7 @@ import type {UserThread} from '@mattermost/types/threads';
 
 import type {ActionResult} from 'mattermost-redux/types/actions';
 
+import {AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
 import AgentThreadControls from 'components/agent_harness/thread_controls/agent_thread_controls';
 import ChannelBanner from 'components/channel_banner/channel_banner';
 import deferComponentRender from 'components/deferComponentRender';
@@ -60,6 +61,19 @@ export type Props = Attrs & {
     /** When set, the list shows replies only. The root post stays selected so the thread still loads. */
     hideRoot?: boolean;
     lastUpdateAt: number;
+    surface?: 'rhs' | 'global_threads' | 'agent_center';
+    footer?: React.ReactNode;
+};
+
+const AGENT_CENTER_SURFACE_VALUE = {
+    hideExecutionControls: true,
+    dockPendingRequests: true,
+    minimalPostChrome: true,
+};
+const DEFAULT_SURFACE_VALUE = {
+    hideExecutionControls: false,
+    dockPendingRequests: false,
+    minimalPostChrome: false,
 };
 
 type State = {
@@ -237,21 +251,31 @@ export default class ThreadViewer extends React.PureComponent<Props, State> {
             );
         }
 
+        const isAgentCenter = this.props.surface === 'agent_center';
+
         return (
-            <>
-                <div className={classNames('ThreadViewer', this.props.className)}>
-                    <ChannelBanner channelId={this.props.channel?.id || ''}/>
-                    <AgentThreadControls
-                        channelId={this.props.channel.id}
-                        rootPostId={this.props.selected.id}
-                        compact={true}
-                    />
+            <AgentThreadSurfaceContext.Provider value={isAgentCenter ? AGENT_CENTER_SURFACE_VALUE : DEFAULT_SURFACE_VALUE}>
+                <div
+                    className={classNames('ThreadViewer', this.props.className, {
+                        'ThreadViewer--agentCenter': isAgentCenter,
+                    })}
+                >
+                    {!isAgentCenter && <ChannelBanner channelId={this.props.channel?.id || ''}/>}
+                    {!isAgentCenter && (
+                        <AgentThreadControls
+                            channelId={this.props.channel.id}
+                            rootPostId={this.props.selected.id}
+                            compact={true}
+                        />
+                    )}
                     <div className='post-right-comments-container'>
                         <>
-                            <FileUploadOverlay
-                                overlayType='right'
-                                id={DropOverlayIdThreads}
-                            />
+                            {!isAgentCenter && (
+                                <FileUploadOverlay
+                                    overlayType='right'
+                                    id={DropOverlayIdThreads}
+                                />
+                            )}
                             {this.props.selected && (
                                 <DeferredThreadViewerVirt
                                     inputPlaceholder={this.props.inputPlaceholder}
@@ -265,12 +289,14 @@ export default class ThreadViewer extends React.PureComponent<Props, State> {
                                     highlightedPostId={this.props.highlightedPostId}
                                     selectedPostFocusedAt={this.props.selectedPostFocusedAt}
                                     isThreadView={Boolean(this.props.isCollapsedThreadsEnabled && this.props.isThreadView)}
+                                    surface={this.props.surface}
+                                    footer={this.props.footer}
                                 />
                             )}
                         </>
                     </div>
                 </div>
-            </>
+            </AgentThreadSurfaceContext.Provider>
         );
     }
 }

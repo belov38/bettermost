@@ -155,8 +155,18 @@ describe("ClaudeDriver", () => {
     expect(authApi.status).toBe("ready");
     expect(authApi.authStatus).toBe("authenticated");
     expect(authApi.models).toEqual([
-      { id: "opus", display_name: "Opus 5.5", supports_reasoning: true },
-      { id: "sonnet", display_name: "Sonnet 5.5", supports_reasoning: true },
+      {
+        id: "opus",
+        display_name: "Opus 5.5",
+        supports_reasoning: true,
+        supported_efforts: ["low", "medium", "high", "max"],
+      },
+      {
+        id: "sonnet",
+        display_name: "Sonnet 5.5",
+        supports_reasoning: true,
+        supported_efforts: ["low", "medium", "high", "max"],
+      },
     ]);
 
     // settings.json env.ANTHROPIC_AUTH_TOKEN inside CLAUDE_CONFIG_DIR marks authenticated

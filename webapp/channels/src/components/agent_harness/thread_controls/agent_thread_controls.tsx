@@ -11,7 +11,7 @@ import {
     RobotHappyIcon,
     SendIcon,
 } from '@mattermost/compass-icons/components';
-import type {AgentDriverKind, AgentRuntimeMode} from '@mattermost/types/agent_harness';
+import type {AgentDriverKind, AgentRuntimeMode, AgentThreadPatch} from '@mattermost/types/agent_harness';
 
 import {getChannel} from 'mattermost-redux/selectors/entities/channels';
 
@@ -31,6 +31,8 @@ import {
     isAgentHarnessEnabled,
     isAgentThreadRunning,
 } from 'selectors/views/agent_harness';
+
+import {getSupportedReasoningEfforts} from 'components/agent_harness/composer/agent_composer';
 
 import Constants from 'utils/constants';
 
@@ -148,6 +150,7 @@ const AgentThreadControls: React.FC<Props> = ({
                 driver_kind: provider.driver_kind,
                 provider_instance_id: provider.id,
                 model: '',
+                reasoning_effort: '',
             });
             return;
         }
@@ -155,11 +158,20 @@ const AgentThreadControls: React.FC<Props> = ({
             driver_kind: value as AgentDriverKind,
             provider_instance_id: '',
             model: '',
+            reasoning_effort: '',
         });
     };
 
     const handleModelChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        patchThread({model: e.target.value});
+        const nextModel = e.target.value;
+        const patch: AgentThreadPatch = {model: nextModel};
+        if (thread.reasoning_effort) {
+            const supported = getSupportedReasoningEfforts(thread.driver_kind, matchedProvider, nextModel);
+            if (!supported.includes(thread.reasoning_effort)) {
+                patch.reasoning_effort = '';
+            }
+        }
+        patchThread(patch);
     };
 
     const handleRuntimeModeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -340,7 +352,7 @@ const AgentThreadControls: React.FC<Props> = ({
 
                     <select
                         className='AgentThreadControls__select'
-                        value={thread.runtime_mode || 'auto'}
+                        value={thread.runtime_mode || 'full-access'}
                         onChange={handleRuntimeModeChange}
                         disabled={saving || isArchived}
                         aria-label={formatMessage({

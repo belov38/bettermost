@@ -109,14 +109,14 @@ describe('actions/agent_harness', () => {
         });
     });
 
-    test('cancelAgentTurn calls interruptHarnessThread and falls back to stopAgentPost', async () => {
-        const intSpy = jest.spyOn(Client4, 'interruptHarnessThread').mockRejectedValueOnce(new Error('not found'));
-        const stopSpy = jest.spyOn(Client4, 'stopAgentPost').mockResolvedValueOnce(undefined);
+    test('cancelAgentTurn prefers targeted stopAgentPost and falls back to interruptHarnessThread', async () => {
+        const stopSpy = jest.spyOn(Client4, 'stopAgentPost').mockRejectedValueOnce(new Error('not found'));
+        const intSpy = jest.spyOn(Client4, 'interruptHarnessThread').mockResolvedValueOnce(undefined);
 
         const res = await cancelAgentTurn('post1', 'th1')(jest.fn(), jest.fn() as any, undefined);
         expect(res.data).toBe(true);
-        expect(intSpy).toHaveBeenCalledWith('th1');
         expect(stopSpy).toHaveBeenCalledWith('post1');
+        expect(intSpy).toHaveBeenCalledWith('th1');
     });
 
     test('createHarnessThread, archiveHarnessThread, unarchiveHarnessThread dispatch thread updates', async () => {
@@ -164,12 +164,33 @@ describe('actions/agent_harness', () => {
         const steerSpy = jest.spyOn(Client4, 'steerHarnessThread').mockResolvedValue(undefined);
         const dispatch = jest.fn();
 
-        const detailRes = await fetchHarnessThreadDetail('th1')(dispatch, jest.fn() as any, undefined);
+        const getState = jest.fn().mockReturnValue({
+            views: {
+                agentHarness: {
+                    runtimeRequestsById: {
+                        req_1: {
+                            id: 'req_1',
+                            agent_thread_id: 'th1',
+                            status: 'pending',
+                        },
+                        req_other: {
+                            id: 'req_other',
+                            agent_thread_id: 'th2',
+                            status: 'pending',
+                        },
+                    },
+                },
+            },
+        });
+
+        const detailRes = await fetchHarnessThreadDetail('th1')(dispatch, getState as any, undefined);
         expect(getSpy).toHaveBeenCalledWith('th1');
         expect(detailRes.data).toEqual(detail);
         expect(dispatch).toHaveBeenCalledWith({
             type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
             data: detail,
+            reconcilePendingIds: ['req_1'],
+            fetchSeq: expect.any(Number),
         });
 
         const steerRes = await steerAgentThread('th1', 'Focus on tests')(dispatch, jest.fn() as any, undefined);

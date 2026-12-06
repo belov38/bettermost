@@ -5530,7 +5530,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	require.Equal(t, "2000m", *c.HarnessSettings.DockerCPULimit)
 	require.Equal(t, "4Gi", *c.HarnessSettings.DockerMemoryLimit)
 	require.Equal(t, string(AgentDriverCodex), *c.HarnessSettings.DefaultDriver)
-	require.Equal(t, string(AgentRuntimeModeApprovalRequired), *c.HarnessSettings.DefaultRuntimeMode)
+	require.Equal(t, string(AgentRuntimeModeFullAccess), *c.HarnessSettings.DefaultRuntimeMode)
 	require.Equal(t, AgentEnvDefaultIdleSuspendMinutes, *c.HarnessSettings.DefaultIdleSuspendMinutes)
 	require.Equal(t, 90, *c.HarnessSettings.RunnerHeartbeatTimeoutSeconds)
 	require.Equal(t, 120, *c.HarnessSettings.WakeTimeoutSeconds)

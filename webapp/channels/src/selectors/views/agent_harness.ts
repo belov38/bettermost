@@ -4,18 +4,27 @@
 import type {
     AgentEnvironment,
     AgentProviderInstance,
+    AgentRun,
     AgentRunDetail,
+    AgentRuntimeMode,
     AgentRuntimeRequest,
     AgentThread,
     AgentThreadDetail,
     AgentThreadStatus,
 } from '@mattermost/types/agent_harness';
+import type {Channel} from '@mattermost/types/channels';
 
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 
 import type {GlobalState} from 'types/store';
 import type {AgentPostStreamState} from 'types/store/agent_harness';
+
+const SYSTEM_AGENT_BOT_USERNAME = 'bettermost-agent';
+const EMPTY_STRING_SET = new Set<string>();
+
+const getAllChannelsSafe = (state: GlobalState) => state.entities?.channels?.channels;
+const getUsersSafe = (state: GlobalState) => state.entities?.users?.profiles;
 
 const ACTIVE_RUN_STATUSES = new Set<string>([
     'queued',
@@ -31,7 +40,7 @@ const EMPTY_REQUESTS: AgentRuntimeRequest[] = [];
 const EMPTY_THREADS: AgentThread[] = [];
 
 export function isAgentHarnessEnabled(state: GlobalState): boolean {
-    return getConfig(state)?.EnableAgentHarness === 'true';
+    return state.entities?.general?.config?.EnableAgentHarness === 'true';
 }
 
 export function getAgentPostStream(state: GlobalState, postId: string): AgentPostStreamState | undefined {
@@ -121,6 +130,140 @@ export const getArchivedAgentThreads = createSelector(
     },
 );
 
+function isPrivateAgentThread(
+    thread: AgentThread,
+    channelsById: Record<string, Channel> | undefined,
+): boolean {
+    if (!thread.channel_id || !channelsById) {
+        return true;
+    }
+    const ch = channelsById[thread.channel_id];
+    if (!ch) {
+        return true;
+    }
+    return ch.type === 'D';
+}
+
+export const getPrivateAgentThreads = createSelector(
+    'getPrivateAgentThreads',
+    getAgentThreads,
+    getAllChannelsSafe,
+    (threads, channelsById): AgentThread[] => {
+        if (threads.length === 0) {
+            return EMPTY_THREADS;
+        }
+        const matched = threads.filter((t) => isPrivateAgentThread(t, channelsById));
+        return matched.length > 0 ? matched : EMPTY_THREADS;
+    },
+);
+
+export const getActivePrivateAgentThreads = createSelector(
+    'getActivePrivateAgentThreads',
+    getPrivateAgentThreads,
+    (threads): AgentThread[] => {
+        const active = threads.
+            filter((t) => !t.archived_at && !t.delete_at).
+            sort((a, b) => {
+                const diff = (b.update_at || b.create_at) - (a.update_at || a.create_at);
+                if (diff !== 0) {
+                    return diff;
+                }
+                return b.id.localeCompare(a.id);
+            });
+        return active.length > 0 ? active : EMPTY_THREADS;
+    },
+);
+
+export const getArchivedPrivateAgentThreads = createSelector(
+    'getArchivedPrivateAgentThreads',
+    getPrivateAgentThreads,
+    (threads): AgentThread[] => {
+        const archived = threads.
+            filter((t) => t.archived_at > 0 && !t.delete_at).
+            sort((a, b) => {
+                const diff = b.archived_at - a.archived_at;
+                if (diff !== 0) {
+                    return diff;
+                }
+                return b.id.localeCompare(a.id);
+            });
+        return archived.length > 0 ? archived : EMPTY_THREADS;
+    },
+);
+
+export function isAgentActiveThreadsLoaded(state: GlobalState): boolean {
+    return Boolean(state.views?.agentHarness?.activeThreadsLoaded);
+}
+
+export function isAgentArchivedThreadsLoaded(state: GlobalState): boolean {
+    return Boolean(state.views?.agentHarness?.archivedThreadsLoaded);
+}
+
+export function isAgentArchivedThreadsLoading(state: GlobalState): boolean {
+    return Boolean(state.views?.agentHarness?.archivedThreadsLoading);
+}
+
+export function getAgentArchivedThreadsError(state: GlobalState): string | null {
+    return state.views?.agentHarness?.archivedThreadsError ?? null;
+}
+
+export const getSystemAgentBotUserId = createSelector(
+    'getSystemAgentBotUserId',
+    getUsersSafe,
+    getAgentThreads,
+    (users, threads): string => {
+        if (users) {
+            for (const user of Object.values(users)) {
+                if (user?.is_bot && user.username === SYSTEM_AGENT_BOT_USERNAME) {
+                    return user.id;
+                }
+            }
+        }
+        for (const thread of threads) {
+            if (thread.bot_user_id) {
+                return thread.bot_user_id;
+            }
+        }
+        return '';
+    },
+);
+
+export const getHiddenAgentDmChannelIds = createSelector(
+    'getHiddenAgentDmChannelIds',
+    isAgentHarnessEnabled,
+    getAllChannelsSafe,
+    getSystemAgentBotUserId,
+    getAgentThreads,
+    (enabled, channelsById, botUserId, threads): Set<string> => {
+        if (!enabled || !channelsById) {
+            return EMPTY_STRING_SET;
+        }
+        const botIds = new Set<string>();
+        if (botUserId) {
+            botIds.add(botUserId);
+        }
+        for (const thread of threads) {
+            if (thread.bot_user_id) {
+                botIds.add(thread.bot_user_id);
+            }
+        }
+        if (botIds.size === 0) {
+            return EMPTY_STRING_SET;
+        }
+        const hidden = new Set<string>();
+        for (const channel of Object.values(channelsById)) {
+            if (!channel || channel.type !== 'D') {
+                continue;
+            }
+            const parts = channel.name.split('__');
+            if (parts.length === 2 && (botIds.has(parts[0]) || botIds.has(parts[1]))) {
+                hidden.add(channel.id);
+            }
+        }
+        return hidden.size > 0 ? hidden : EMPTY_STRING_SET;
+    },
+);
+
 export function getAgentThreadById(state: GlobalState, threadId: string): AgentThread | undefined {
     if (!threadId) {
         return undefined;
@@ -145,10 +288,11 @@ export function getAgentThreadForContext(
         return undefined;
     }
     if (rootPostId) {
-        const byRoot = threads.find((t) => t.root_post_id === rootPostId && !t.delete_at);
-        if (byRoot) {
-            return byRoot;
-        }
+        return threads.find((t) =>
+            t.root_post_id === rootPostId &&
+            (!channelId || t.channel_id === channelId) &&
+            !t.delete_at,
+        );
     }
     if (!channelId) {
         return undefined;
@@ -180,6 +324,206 @@ export function getAgentProviderForThread(
     return providers.find((p) => p.driver_kind === thread.driver_kind);
 }
 
+const EMPTY_STATUS_MAP: Record<string, AgentThreadStatus> = {};
+const EMPTY_UNREAD_MAP: Record<string, true> = {};
+const EMPTY_OUTCOME_MAP: Record<string, 'completed' | 'interrupted' | 'failed'> = {};
+
+export function getUnreadAgentThreadIds(state: GlobalState): Record<string, true> {
+    return state.views?.agentHarness?.unreadThreadIds ?? EMPTY_UNREAD_MAP;
+}
+
+export function getAgentLastRunOutcomeByThreadId(state: GlobalState): Record<string, 'completed' | 'interrupted' | 'failed'> {
+    return state.views?.agentHarness?.lastRunOutcomeByThreadId ?? EMPTY_OUTCOME_MAP;
+}
+
+export const getActiveAgentThreadStatuses = createSelector(
+    'getActiveAgentThreadStatuses',
+    getActivePrivateAgentThreads,
+    (state: GlobalState) => state.views?.agentHarness?.runtimeRequestsById,
+    (state: GlobalState) => state.views?.agentHarness?.streamsByPostId,
+    (state: GlobalState) => state.views?.agentHarness?.runDetailsByRunId,
+    (state: GlobalState) => state.views?.agentHarness?.threadDetailsById,
+    (state: GlobalState) => state.entities?.posts?.posts,
+    (activeThreads, runtimeRequestsById, streamsByPostId, runDetailsByRunId, threadDetailsById, postsById): Record<string, AgentThreadStatus> => {
+        if (activeThreads.length === 0) {
+            return EMPTY_STATUS_MAP;
+        }
+
+        // Pre-index live caches by threadId once in O(R + S + P) so status resolution stays O(1) per thread
+        // even with thousands of threads during high-frequency streaming updates.
+        const pendingStatusByThreadId = new Map<string, AgentThreadStatus>();
+        for (const req of Object.values(runtimeRequestsById ?? {})) {
+            if (req?.agent_thread_id && req.status === 'pending' && !pendingStatusByThreadId.has(req.agent_thread_id)) {
+                pendingStatusByThreadId.set(
+                    req.agent_thread_id,
+                    req.kind === 'user_input' ? 'waiting_input' : 'waiting_approval',
+                );
+            }
+        }
+
+        const runDetailsByThreadId = new Map<string, AgentRun[]>();
+        for (const detail of Object.values(runDetailsByRunId ?? {})) {
+            const r = detail?.run;
+            if (!r?.id || !r.agent_thread_id) {
+                continue;
+            }
+            const bucket = runDetailsByThreadId.get(r.agent_thread_id);
+            if (bucket) {
+                bucket.push(r);
+            } else {
+                runDetailsByThreadId.set(r.agent_thread_id, [r]);
+            }
+        }
+
+        const streams = streamsByPostId ?? {};
+        const posts = postsById ?? {};
+        const activeStreamPostIdsByThreadId = new Map<string, string[]>();
+        for (const [postId, stream] of Object.entries(streams)) {
+            if (!stream?.isStreaming || stream.terminalStatus) {
+                continue;
+            }
+            const post = posts[postId];
+            const postThreadId = stream.threadId ||
+                (post?.props as Record<string, unknown> | undefined)?.harness_thread_id ||
+                (post?.props as Record<string, unknown> | undefined)?.conversation_id;
+            if (typeof postThreadId !== 'string' || !postThreadId) {
+                continue;
+            }
+            const bucket = activeStreamPostIdsByThreadId.get(postThreadId);
+            if (bucket) {
+                bucket.push(postId);
+            } else {
+                activeStreamPostIdsByThreadId.set(postThreadId, [postId]);
+            }
+        }
+
+        const detailsById = threadDetailsById ?? {};
+        const map: Record<string, AgentThreadStatus> = {};
+
+        for (const thread of activeThreads) {
+            const threadId = thread.id;
+
+            // 1. Pending runtime requests
+            const pendingStatus = pendingStatusByThreadId.get(threadId);
+            if (pendingStatus) {
+                map[threadId] = pendingStatus;
+                continue;
+            }
+
+            const threadDetail = detailsById[threadId];
+            const cachedRunList = runDetailsByThreadId.get(threadId);
+            const activeStreamPostIds = activeStreamPostIdsByThreadId.get(threadId);
+
+            // Fast path: no cached details, runs, or active streams for this thread
+            if (!threadDetail && !cachedRunList && !activeStreamPostIds) {
+                const listStatus = thread.status;
+                if (
+                    listStatus === 'running' ||
+                    listStatus === 'waiting_approval' ||
+                    listStatus === 'waiting_input' ||
+                    listStatus === 'error'
+                ) {
+                    map[threadId] = listStatus;
+                } else {
+                    map[threadId] = 'idle';
+                }
+                continue;
+            }
+
+            // 2. Merge cached runs for this thread
+            const runsById = new Map<string, AgentRun>();
+            for (const r of threadDetail?.runs ?? []) {
+                if (r?.id) {
+                    runsById.set(r.id, r);
+                }
+            }
+            if (cachedRunList) {
+                for (const r of cachedRunList) {
+                    const existing = runsById.get(r.id);
+                    if (!existing) {
+                        runsById.set(r.id, r);
+                        continue;
+                    }
+                    const existingTerminal = !ACTIVE_RUN_STATUSES.has(existing.status);
+                    const incomingTerminal = !ACTIVE_RUN_STATUSES.has(r.status);
+                    if (incomingTerminal && !existingTerminal) {
+                        runsById.set(r.id, r);
+                    } else if (incomingTerminal === existingTerminal && (r.completed_at ?? 0) > (existing.completed_at ?? 0)) {
+                        runsById.set(r.id, r);
+                    }
+                }
+            }
+
+            // 3. Active streams not already backed by a terminal run
+            if (activeStreamPostIds) {
+                const terminalPostIds = new Set<string>();
+                for (const r of runsById.values()) {
+                    if (r.response_post_id && !ACTIVE_RUN_STATUSES.has(r.status)) {
+                        terminalPostIds.add(r.response_post_id);
+                    }
+                }
+                if (activeStreamPostIds.some((pid) => !terminalPostIds.has(pid))) {
+                    map[threadId] = 'running';
+                    continue;
+                }
+            }
+
+            // 4. Thread detail pending requests
+            if (threadDetail?.pending_requests?.some((r) => r.status === 'pending')) {
+                const firstPending = threadDetail.pending_requests.find((r) => r.status === 'pending');
+                map[threadId] = firstPending?.kind === 'user_input' ? 'waiting_input' : 'waiting_approval';
+                continue;
+            }
+
+            // 5. Latest run status
+            if (runsById.size > 0) {
+                let latestRun: AgentRun | undefined;
+                for (const r of runsById.values()) {
+                    if (!latestRun || (r.create_at ?? 0) > (latestRun.create_at ?? 0)) {
+                        latestRun = r;
+                    }
+                }
+                if (latestRun) {
+                    const latestIsActive = ACTIVE_RUN_STATUSES.has(latestRun.status);
+                    if (
+                        latestIsActive &&
+                        latestRun.response_post_id &&
+                        streams[latestRun.response_post_id]?.isStreaming &&
+                        !streams[latestRun.response_post_id]?.terminalStatus
+                    ) {
+                        map[threadId] = 'running';
+                    } else if (latestRun.status === 'waiting_approval') {
+                        map[threadId] = 'waiting_approval';
+                    } else if (latestRun.status === 'waiting_input') {
+                        map[threadId] = 'waiting_input';
+                    } else if (latestIsActive) {
+                        map[threadId] = 'running';
+                    } else if (latestRun.status === 'failed') {
+                        map[threadId] = 'error';
+                    } else {
+                        map[threadId] = 'idle';
+                    }
+                    continue;
+                }
+            }
+
+            const listStatus = thread.status;
+            if (
+                listStatus === 'running' ||
+                listStatus === 'waiting_approval' ||
+                listStatus === 'waiting_input' ||
+                listStatus === 'error'
+            ) {
+                map[threadId] = listStatus;
+            } else {
+                map[threadId] = 'idle';
+            }
+        }
+
+        return map;
+    },
+);
+
 export function getAgentThreadStatus(state: GlobalState, threadId: string): AgentThreadStatus {
     if (!threadId) {
         return 'idle';
@@ -197,8 +541,153 @@ export function getAgentThreadStatus(state: GlobalState, threadId: string): Agen
         }
     }
 
-    // 2. Active streams linked to posts belonging to this thread
+    // 2. Merge cached runDetails + threadDetail runs by run ID, preferring terminal/fresher status
+    // so a stale runDetailsByRunId entry can never shadow a completed threadDetail run.
+    const runsById = new Map<string, AgentRun>();
+    const threadDetail = harness.threadDetailsById?.[threadId];
+    for (const r of threadDetail?.runs ?? []) {
+        if (r?.id) {
+            runsById.set(r.id, r);
+        }
+    }
+    for (const d of Object.values(harness.runDetailsByRunId ?? {})) {
+        const r = d?.run;
+        if (!r?.id || r.agent_thread_id !== threadId) {
+            continue;
+        }
+        const existing = runsById.get(r.id);
+        if (!existing) {
+            runsById.set(r.id, r);
+            continue;
+        }
+        const existingTerminal = !ACTIVE_RUN_STATUSES.has(existing.status);
+        const incomingTerminal = !ACTIVE_RUN_STATUSES.has(r.status);
+        if (incomingTerminal && !existingTerminal) {
+            runsById.set(r.id, r);
+        } else if (incomingTerminal === existingTerminal && (r.completed_at ?? 0) > (existing.completed_at ?? 0)) {
+            runsById.set(r.id, r);
+        }
+    }
+
+    const terminalResponsePostIds = new Set<string>();
+    for (const r of runsById.values()) {
+        if (r.response_post_id && !ACTIVE_RUN_STATUSES.has(r.status)) {
+            terminalResponsePostIds.add(r.response_post_id);
+        }
+    }
+
+    // 3. Active streams linked to posts belonging to this thread (ignoring any post whose run is already terminal)
     const streams = harness.streamsByPostId ?? {};
+    const postsById = state.entities?.posts?.posts ?? {};
+    for (const [postId, stream] of Object.entries(streams)) {
+        if (!stream?.isStreaming || stream.terminalStatus || terminalResponsePostIds.has(postId)) {
+            continue;
+        }
+        const post = postsById[postId];
+        const postThreadId = stream.threadId ||
+            (post?.props as Record<string, unknown> | undefined)?.harness_thread_id ||
+            (post?.props as Record<string, unknown> | undefined)?.conversation_id;
+        if (postThreadId === threadId) {
+            return 'running';
+        }
+    }
+
+    // 4. Thread detail pending requests
+    if (threadDetail?.pending_requests?.some((r) => r.status === 'pending')) {
+        const firstPending = threadDetail.pending_requests.find((r) => r.status === 'pending');
+        return firstPending?.kind === 'user_input' ? 'waiting_input' : 'waiting_approval';
+    }
+
+    const sortedRuns = Array.from(runsById.values()).sort((a, b) => (b.create_at ?? 0) - (a.create_at ?? 0));
+    const latestRun = sortedRuns[0];
+    if (latestRun) {
+        const latestIsActive = ACTIVE_RUN_STATUSES.has(latestRun.status);
+        if (
+            latestIsActive &&
+            latestRun.response_post_id &&
+            streams[latestRun.response_post_id]?.isStreaming &&
+            !streams[latestRun.response_post_id]?.terminalStatus
+        ) {
+            return 'running';
+        }
+        if (latestRun.status === 'waiting_approval') {
+            return 'waiting_approval';
+        }
+        if (latestRun.status === 'waiting_input') {
+            return 'waiting_input';
+        }
+        if (latestIsActive) {
+            return 'running';
+        }
+        if (latestRun.status === 'failed') {
+            return 'error';
+        }
+        return 'idle';
+    }
+
+    // 5. Cold-load fallback: use server-computed status returned with the thread list row
+    // when neither threadDetail nor runDetails has been fetched yet for this thread.
+    const listStatus = harness.threadsById?.[threadId]?.status;
+    if (
+        !threadDetail &&
+        listStatus &&
+        (listStatus === 'running' || listStatus === 'waiting_approval' || listStatus === 'waiting_input' || listStatus === 'error')
+    ) {
+        return listStatus;
+    }
+
+    return 'idle';
+}
+
+export function isAgentThreadRunning(state: GlobalState, threadId: string): boolean {
+    const status = getAgentThreadStatus(state, threadId);
+    return status === 'running' || status === 'waiting_approval' || status === 'waiting_input';
+}
+
+export function getAgentThreadActiveRun(state: GlobalState, threadId: string): AgentRun | undefined {
+    if (!threadId) {
+        return undefined;
+    }
+    const harness = state.views?.agentHarness;
+    if (!harness) {
+        return undefined;
+    }
+    const candidates: AgentRun[] = [];
+    const seen = new Set<string>();
+    const threadDetail = harness.threadDetailsById?.[threadId];
+    for (const run of threadDetail?.runs ?? []) {
+        if (run?.id && !seen.has(run.id)) {
+            seen.add(run.id);
+            candidates.push(run);
+        }
+    }
+    for (const detail of Object.values(harness.runDetailsByRunId ?? {})) {
+        const run = detail?.run;
+        if (run?.id && run.agent_thread_id === threadId && !seen.has(run.id)) {
+            seen.add(run.id);
+            candidates.push(run);
+        }
+    }
+    candidates.sort((a, b) => (b.create_at ?? 0) - (a.create_at ?? 0));
+
+    const streams = harness.streamsByPostId ?? {};
+    const streamingRun = candidates.find((r) => Boolean(r.response_post_id && streams[r.response_post_id]?.isStreaming));
+    if (streamingRun) {
+        return streamingRun;
+    }
+    return candidates.find((r) => ACTIVE_RUN_STATUSES.has(r.status));
+}
+
+export function getAgentThreadActiveStreamPostId(state: GlobalState, threadId: string): string {
+    if (!threadId) {
+        return '';
+    }
+    const activeRun = getAgentThreadActiveRun(state, threadId);
+    if (activeRun?.response_post_id) {
+        return activeRun.response_post_id;
+    }
+    const harness = state.views?.agentHarness;
+    const streams = harness?.streamsByPostId ?? {};
     const postsById = state.entities?.posts?.posts ?? {};
     for (const [postId, stream] of Object.entries(streams)) {
         if (!stream?.isStreaming) {
@@ -208,45 +697,82 @@ export function getAgentThreadStatus(state: GlobalState, threadId: string): Agen
         const postThreadId = (post?.props as Record<string, unknown> | undefined)?.harness_thread_id ||
             (post?.props as Record<string, unknown> | undefined)?.conversation_id;
         if (postThreadId === threadId) {
-            return 'running';
+            return postId;
         }
     }
-
-    // 3. Cached run details for this thread
-    const runDetails = Object.values(harness.runDetailsByRunId ?? {}).
-        filter((d) => d?.run?.agent_thread_id === threadId).
-        sort((a, b) => (b.run.create_at ?? 0) - (a.run.create_at ?? 0));
-
-    // 4. Thread detail (runs + pending_requests)
-    const threadDetail = harness.threadDetailsById?.[threadId];
-    if (threadDetail?.pending_requests?.some((r) => r.status === 'pending')) {
-        const firstPending = threadDetail.pending_requests.find((r) => r.status === 'pending');
-        return firstPending?.kind === 'user_input' ? 'waiting_input' : 'waiting_approval';
-    }
-
-    const latestRun = runDetails[0]?.run ?? threadDetail?.runs?.[0];
-    if (latestRun) {
-        if (latestRun.response_post_id && streams[latestRun.response_post_id]?.isStreaming) {
-            return 'running';
-        }
-        if (latestRun.status === 'waiting_approval') {
-            return 'waiting_approval';
-        }
-        if (latestRun.status === 'waiting_input') {
-            return 'waiting_input';
-        }
-        if (ACTIVE_RUN_STATUSES.has(latestRun.status)) {
-            return 'running';
-        }
-        if (latestRun.status === 'failed') {
-            return 'error';
-        }
-    }
-
-    return 'idle';
+    return '';
 }
 
-export function isAgentThreadRunning(state: GlobalState, threadId: string): boolean {
-    const status = getAgentThreadStatus(state, threadId);
-    return status === 'running' || status === 'waiting_approval' || status === 'waiting_input';
+export function getAgentHarnessDefaultRuntimeMode(state: GlobalState): AgentRuntimeMode {
+    const raw = (getConfig(state) as Record<string, string | undefined>)?.AgentHarnessDefaultRuntimeMode;
+    if (raw === 'approval-required' || raw === 'auto-accept-edits' || raw === 'auto' || raw === 'full-access') {
+        return raw;
+    }
+    return 'full-access';
+}
+
+export function makeGetAgentThreadPendingRequests() {
+    return createSelector(
+        'makeGetAgentThreadPendingRequests',
+        (state: GlobalState) => state.views?.agentHarness?.runtimeRequestsById,
+        (state: GlobalState, threadId: string) => (threadId ? state.views?.agentHarness?.threadDetailsById?.[threadId]?.pending_requests : undefined),
+        (_state: GlobalState, threadId: string) => threadId,
+        (runtimeRequestsById, detailPending, threadId): AgentRuntimeRequest[] => {
+            if (!threadId) {
+                return EMPTY_REQUESTS;
+            }
+            const merged = new Map<string, AgentRuntimeRequest>();
+            for (const req of detailPending ?? []) {
+                if (req.status === 'pending') {
+                    merged.set(req.id, req);
+                }
+            }
+            for (const req of Object.values(runtimeRequestsById ?? {})) {
+                if (req.agent_thread_id === threadId) {
+                    if (req.status === 'pending') {
+                        merged.set(req.id, req);
+                    } else {
+                        merged.delete(req.id);
+                    }
+                }
+            }
+            if (merged.size === 0) {
+                return EMPTY_REQUESTS;
+            }
+            return Array.from(merged.values()).sort((a, b) => a.create_at - b.create_at);
+        },
+    );
+}
+
+export function getAgentThreadPendingRequests(state: GlobalState, threadId: string): AgentRuntimeRequest[] {
+    if (!threadId) {
+        return EMPTY_REQUESTS;
+    }
+    const harness = state.views?.agentHarness;
+    if (!harness) {
+        return EMPTY_REQUESTS;
+    }
+    const merged = new Map<string, AgentRuntimeRequest>();
+    for (const req of harness.threadDetailsById?.[threadId]?.pending_requests ?? []) {
+        if (req.status === 'pending') {
+            merged.set(req.id, req);
+        }
+    }
+    for (const req of Object.values(harness.runtimeRequestsById ?? {})) {
+        if (req.agent_thread_id === threadId) {
+            if (req.status === 'pending') {
+                merged.set(req.id, req);
+            } else {
+                merged.delete(req.id);
+            }
+        }
+    }
+    if (merged.size === 0) {
+        return EMPTY_REQUESTS;
+    }
+    return Array.from(merged.values()).sort((a, b) => a.create_at - b.create_at);
+}
+
+export function getAgentThreadPendingRequest(state: GlobalState, threadId: string): AgentRuntimeRequest | undefined {
+    return getAgentThreadPendingRequests(state, threadId)[0];
 }
