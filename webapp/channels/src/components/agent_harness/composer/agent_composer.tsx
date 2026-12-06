@@ -19,6 +19,7 @@ import {
 import type {
     AgentDriverKind,
     AgentProviderInstance,
+    AgentReasoningEffort,
     AgentRuntimeMode,
 } from '@mattermost/types/agent_harness';
 
@@ -45,9 +46,11 @@ export type Props = {
     driverKind: AgentDriverKind;
     providerInstanceId?: string;
     model: string;
+    reasoningEffort?: AgentReasoningEffort;
     runtimeMode: AgentRuntimeMode | '';
     onProviderChange: (next: {driverKind: AgentDriverKind; providerInstanceId: string}) => void;
     onModelChange: (model: string) => void;
+    onReasoningEffortChange?: (effort: AgentReasoningEffort) => void;
     onRuntimeModeChange: (mode: AgentRuntimeMode) => void;
     settingsLocked?: boolean;
     isRunning?: boolean;
@@ -73,6 +76,35 @@ export type Props = {
 };
 
 const ALL_DRIVER_KINDS: AgentDriverKind[] = ['claude', 'codex', 'opencode'];
+const DEFAULT_EFFORTS_BY_DRIVER: Record<AgentDriverKind, AgentReasoningEffort[]> = {
+    claude: ['low', 'medium', 'high', 'max'],
+    codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+    opencode: [],
+};
+
+export function getSupportedReasoningEfforts(
+    driverKind: AgentDriverKind,
+    provider: AgentProviderInstance | undefined,
+    modelId: string,
+): AgentReasoningEffort[] {
+    if (driverKind === 'opencode') {
+        return [];
+    }
+    const models = provider?.models ?? [];
+    const selectedModel = modelId ?
+        models.find((m) => m.id === modelId) :
+        (models.find((m) => m.is_default) ?? models[0]);
+
+    if (selectedModel) {
+        const reported = selectedModel.supported_efforts;
+        return reported && reported.length > 0 ? (reported as AgentReasoningEffort[]) : [];
+    }
+
+    if (models.length === 0 && (driverKind === 'claude' || driverKind === 'codex')) {
+        return DEFAULT_EFFORTS_BY_DRIVER[driverKind];
+    }
+    return [];
+}
 const ORDERED_RUNTIME_MODES: AgentRuntimeMode[] = [
     'full-access',
     'auto',
@@ -157,9 +189,11 @@ const AgentComposer: React.FC<Props> = ({
     driverKind,
     providerInstanceId,
     model,
+    reasoningEffort = '',
     runtimeMode,
     onProviderChange,
     onModelChange,
+    onReasoningEffortChange,
     onRuntimeModeChange,
     settingsLocked = false,
     isRunning = false,
@@ -450,6 +484,58 @@ const AgentComposer: React.FC<Props> = ({
     });
     const singleProviderStatic = providers.length === 1 && Boolean(activeProvider);
 
+    const selectedModelObj = useMemo(() => {
+        const models = activeProvider?.models ?? [];
+        if (model) {
+            return models.find((m) => m.id === model);
+        }
+        return models.find((m) => m.is_default) ?? models[0];
+    }, [activeProvider, model]);
+
+    const availableEfforts = useMemo<AgentReasoningEffort[]>(
+        () => getSupportedReasoningEfforts(effectiveDriverKind, activeProvider, model),
+        [effectiveDriverKind, activeProvider, model],
+    );
+
+    const effortLabel = useCallback((effort: AgentReasoningEffort): string => {
+        switch (effort) {
+        case '':
+            return formatMessage({id: 'agent_harness.effort.default', defaultMessage: 'Default effort'});
+        case 'none':
+            return formatMessage({id: 'agent_harness.effort.none', defaultMessage: 'None'});
+        case 'minimal':
+            return formatMessage({id: 'agent_harness.effort.minimal', defaultMessage: 'Minimal'});
+        case 'low':
+            return formatMessage({id: 'agent_harness.effort.low', defaultMessage: 'Low'});
+        case 'medium':
+            return formatMessage({id: 'agent_harness.effort.medium', defaultMessage: 'Medium'});
+        case 'high':
+            return formatMessage({id: 'agent_harness.effort.high', defaultMessage: 'High'});
+        case 'xhigh':
+            return formatMessage({id: 'agent_harness.effort.xhigh', defaultMessage: 'Extra high'});
+        case 'max':
+            return formatMessage({id: 'agent_harness.effort.max', defaultMessage: 'Max'});
+        case 'ultra':
+            return formatMessage({id: 'agent_harness.effort.ultra', defaultMessage: 'Ultra'});
+        default:
+            return effort;
+        }
+    }, [formatMessage]);
+
+    const effectiveEffortValue: AgentReasoningEffort = (reasoningEffort && availableEfforts.includes(reasoningEffort)) ?
+        reasoningEffort :
+        '';
+
+    const selectedEffortDisplay = useMemo(() => {
+        if (effectiveEffortValue) {
+            return effortLabel(effectiveEffortValue);
+        }
+        if (selectedModelObj?.default_effort) {
+            return effortLabel(selectedModelObj.default_effort as AgentReasoningEffort);
+        }
+        return formatMessage({id: 'agent_harness.effort.short_default', defaultMessage: 'Effort'});
+    }, [effectiveEffortValue, selectedModelObj, effortLabel, formatMessage]);
+
     const selectedModelDisplay = useMemo(() => {
         if (!model) {
             return defaultModelLabel;
@@ -553,6 +639,37 @@ const AgentComposer: React.FC<Props> = ({
                     )}
                 </select>
             </label>
+
+            {availableEfforts.length > 0 && onReasoningEffortChange && (
+                <label className='AgentComposer__control AgentComposer__selectWrap'>
+                    <span className='AgentComposer__controlLabel'>{selectedEffortDisplay}</span>
+                    <ChevronDownIcon
+                        size={13}
+                        className='AgentComposer__chevron'
+                    />
+                    <select
+                        className='AgentComposer__selectOverlay'
+                        value={effectiveEffortValue}
+                        onChange={(e) => onReasoningEffortChange(e.target.value as AgentReasoningEffort)}
+                        disabled={disabled || settingsLocked}
+                        aria-label={formatMessage({
+                            id: 'agent_harness.composer.effort_label',
+                            defaultMessage: 'Reasoning effort',
+                        })}
+                        data-testid={`${testIdPrefix}-effort`}
+                    >
+                        <option value=''>{effortLabel('')}</option>
+                        {availableEfforts.map((eff) => (
+                            <option
+                                key={eff}
+                                value={eff}
+                            >
+                                {effortLabel(eff)}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            )}
 
             {!stacked && (
                 <span
@@ -798,6 +915,12 @@ const AgentComposer: React.FC<Props> = ({
                                             <span>{providerDisplayName}</span>
                                             <span className='AgentComposer__dotSep'>{'·'}</span>
                                             <span>{selectedModelDisplay}</span>
+                                            {effectiveEffortValue && (
+                                                <>
+                                                    <span className='AgentComposer__dotSep'>{'·'}</span>
+                                                    <span>{effortLabel(effectiveEffortValue)}</span>
+                                                </>
+                                            )}
                                         </span>
                                         <span
                                             className='AgentComposer__control AgentComposer__control--locked'

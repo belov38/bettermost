@@ -437,4 +437,84 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             answers: {branch: {answers: ['release/v2']}},
         });
     });
+
+    test('hides effort selector for OpenCode and for known models without supported_efforts', () => {
+        const onChange = jest.fn();
+        const onSubmit = jest.fn();
+        const onReasoningEffortChange = jest.fn();
+
+        const openCodeProv: AgentProviderInstance = {
+            ...claudeProvider,
+            id: 'prov_oc',
+            driver_kind: 'opencode',
+            display_name: 'OpenCode',
+            models: [{id: 'oc-1', display_name: 'OC 1', supports_reasoning: true, is_default: true}],
+        };
+        const mixedClaudeProv: AgentProviderInstance = {
+            ...claudeProvider,
+            id: 'prov_cl',
+            models: [
+                {id: 'haiku-no-effort', display_name: 'Haiku', supports_reasoning: false, is_default: true},
+                {id: 'opus-effort', display_name: 'Opus', supports_reasoning: true, supported_efforts: ['low', 'high']},
+            ],
+        };
+
+        const noop = jest.fn();
+        const {rerender} = renderWithContext(
+            <AgentComposer
+                value=''
+                onChange={onChange}
+                onSubmit={onSubmit}
+                driverKind='opencode'
+                providerInstanceId='prov_oc'
+                providers={[openCodeProv]}
+                model='oc-1'
+                reasoningEffort=''
+                onProviderChange={noop}
+                onModelChange={noop}
+                onReasoningEffortChange={onReasoningEffortChange}
+                onRuntimeModeChange={noop}
+                runtimeMode='full-access'
+            />,
+        );
+        expect(screen.queryByTestId('agent-composer-effort')).not.toBeInTheDocument();
+
+        rerender(
+            <AgentComposer
+                value=''
+                onChange={onChange}
+                onSubmit={onSubmit}
+                driverKind='claude'
+                providerInstanceId='prov_cl'
+                providers={[mixedClaudeProv]}
+                model='haiku-no-effort'
+                reasoningEffort=''
+                onProviderChange={noop}
+                onModelChange={noop}
+                onReasoningEffortChange={onReasoningEffortChange}
+                onRuntimeModeChange={noop}
+                runtimeMode='full-access'
+            />,
+        );
+        expect(screen.queryByTestId('agent-composer-effort')).not.toBeInTheDocument();
+
+        rerender(
+            <AgentComposer
+                value=''
+                onChange={onChange}
+                onSubmit={onSubmit}
+                driverKind='claude'
+                providerInstanceId='prov_cl'
+                providers={[mixedClaudeProv]}
+                model='opus-effort'
+                reasoningEffort='high'
+                onProviderChange={noop}
+                onModelChange={noop}
+                onReasoningEffortChange={onReasoningEffortChange}
+                onRuntimeModeChange={noop}
+                runtimeMode='full-access'
+            />,
+        );
+        expect(screen.getByTestId('agent-composer-effort')).toHaveValue('high');
+    });
 });

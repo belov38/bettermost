@@ -524,14 +524,25 @@ function parseClaudeInitModels(rawModels: unknown): AgentProviderModel[] {
         label = lead;
       }
     }
+    const rawSupportedEfforts = Array.isArray(entry.supportedEffortLevels)
+      ? entry.supportedEffortLevels.filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      : [];
     const supportsReasoning =
       entry.supportsAdaptiveThinking === true ||
       entry.supportsEffort === true ||
+      rawSupportedEfforts.length > 0 ||
       entry.supportsThinkingOff === false;
+    const supportedEfforts =
+      rawSupportedEfforts.length > 0
+        ? rawSupportedEfforts
+        : entry.supportsEffort === true || entry.supportsAdaptiveThinking === true
+          ? ["low", "medium", "high", "max"]
+          : [];
     models.push({
       id,
       display_name: label,
       supports_reasoning: supportsReasoning,
+      ...(supportedEfforts.length > 0 ? { supported_efforts: supportedEfforts } : {}),
     });
   }
   return models;
@@ -933,6 +944,16 @@ export class ClaudeDriver implements HarnessDriver {
           ? { allowDangerouslySkipPermissions: true }
           : {}),
         ...(params.model ? { model: params.model } : {}),
+        ...(params.reasoningEffort &&
+        (params.reasoningEffort === "low" ||
+          params.reasoningEffort === "medium" ||
+          params.reasoningEffort === "high" ||
+          params.reasoningEffort === "xhigh" ||
+          params.reasoningEffort === "max")
+          ? { effort: params.reasoningEffort }
+          : params.reasoningEffort === "minimal"
+            ? { effort: "low" as const }
+            : {}),
         ...(attemptResume && params.nativeThreadId ? { resume: params.nativeThreadId } : {}),
         ...(params.mcp
           ? {

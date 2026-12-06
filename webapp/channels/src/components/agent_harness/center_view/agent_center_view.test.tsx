@@ -53,8 +53,8 @@ const mockProvider: AgentProviderInstance = {
         interaction_modes: ['default', 'plan'],
     },
     models: [
-        {id: 'opus', display_name: 'Opus 5.5'},
-        {id: 'sonnet', display_name: 'Sonnet 5.5'},
+        {id: 'opus', display_name: 'Opus 5.5', supports_reasoning: true, supported_efforts: ['low', 'medium', 'high', 'max'], is_default: true},
+        {id: 'sonnet', display_name: 'Sonnet 5.5', supports_reasoning: true, supported_efforts: ['low', 'medium', 'high']},
     ],
     update_at: 2000,
 };
@@ -124,8 +124,12 @@ describe('components/agent_harness/center_view', () => {
         expect(screen.getByTestId('new-agent-thread-view')).toBeInTheDocument();
         expect(screen.getByTestId('new-agent-thread-cwd-mode')).toHaveValue('default');
         expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('full-access');
+        expect(screen.getByTestId('new-agent-composer-effort')).toBeInTheDocument();
         expect(screen.queryByTestId('new-agent-composer-plan-toggle')).not.toBeInTheDocument();
 
+        fireEvent.change(screen.getByTestId('new-agent-composer-effort'), {
+            target: {value: 'high'},
+        });
         fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
             target: {value: 'Check runner_gateway.go'},
         });
@@ -135,6 +139,7 @@ describe('components/agent_harness/center_view', () => {
             expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
                 driver_kind: 'claude',
                 provider_instance_id: 'prov_claude',
+                reasoning_effort: 'high',
                 runtime_mode: 'full-access',
                 initial_prompt: 'Check runner_gateway.go',
                 cwd: undefined,

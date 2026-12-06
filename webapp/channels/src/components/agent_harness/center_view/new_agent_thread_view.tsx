@@ -9,6 +9,7 @@ import {useParams} from 'react-router-dom';
 import {FolderOutlineIcon} from '@mattermost/compass-icons/components';
 import type {
     AgentDriverKind,
+    AgentReasoningEffort,
     AgentRuntimeMode,
 } from '@mattermost/types/agent_harness';
 
@@ -33,7 +34,7 @@ import {
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
-import AgentComposer, {type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
+import AgentComposer, {getSupportedReasoningEfforts, type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
@@ -85,6 +86,7 @@ const NewAgentThreadView: React.FC = () => {
     const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind>('claude');
     const [selectedProviderId, setSelectedProviderId] = useState<string>('');
     const [selectedModel, setSelectedModel] = useState<string>('');
+    const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<AgentReasoningEffort>('');
     const [selectedRuntimeMode, setSelectedRuntimeMode] = useState<AgentRuntimeMode | null>(null);
     const [cwdMode, setCwdMode] = useState<'default' | 'custom'>('default');
     const [customCwd, setCustomCwd] = useState('');
@@ -145,10 +147,21 @@ const NewAgentThreadView: React.FC = () => {
         cachedNewThreadDraft = next;
     }, []);
 
+    const handleModelChange = useCallback((nextModel: string) => {
+        setSelectedModel(nextModel);
+        if (selectedReasoningEffort) {
+            const supported = getSupportedReasoningEfforts(activeProvider?.driver_kind || selectedDriver, activeProvider, nextModel);
+            if (!supported.includes(selectedReasoningEffort)) {
+                setSelectedReasoningEffort('');
+            }
+        }
+    }, [activeProvider, selectedDriver, selectedReasoningEffort]);
+
     const handleProviderChange = useCallback((next: {driverKind: AgentDriverKind; providerInstanceId: string}) => {
         setSelectedDriver(next.driverKind);
         setSelectedProviderId(next.providerInstanceId);
         setSelectedModel('');
+        setSelectedReasoningEffort('');
         const matched = providers.find((p) => p.id === next.providerInstanceId || p.driver_kind === next.driverKind);
         const modes = matched?.capabilities?.runtime_modes;
         if (selectedRuntimeMode && modes && modes.length > 0 && !modes.includes(selectedRuntimeMode)) {
@@ -242,12 +255,19 @@ const NewAgentThreadView: React.FC = () => {
         setSubmitting(true);
         setErrorText(null);
 
+        const effectiveDriver = activeProvider?.driver_kind || selectedDriver;
+        const supportedEfforts = getSupportedReasoningEfforts(effectiveDriver, activeProvider, selectedModel);
+        const effectiveEffort = selectedReasoningEffort && supportedEfforts.includes(selectedReasoningEffort) ?
+            selectedReasoningEffort :
+            undefined;
+
         // Always send the exact resolvedRuntimeMode displayed in the composer so server config changes
         // between form render and submission cannot silently alter the user's visible access level.
         const res = await dispatch(createHarnessThread({
-            driver_kind: activeProvider?.driver_kind || selectedDriver,
+            driver_kind: effectiveDriver,
             provider_instance_id: activeProvider?.id || selectedProviderId || undefined,
             model: selectedModel || undefined,
+            reasoning_effort: effectiveEffort,
             runtime_mode: resolvedRuntimeMode,
             cwd: trimmedCustomCwd || undefined,
             initial_prompt: prompt,
@@ -283,6 +303,7 @@ const NewAgentThreadView: React.FC = () => {
         selectedDriver,
         selectedProviderId,
         selectedModel,
+        selectedReasoningEffort,
         resolvedRuntimeMode,
         formatMessage,
         handleDraftChange,
@@ -494,9 +515,11 @@ const NewAgentThreadView: React.FC = () => {
                         driverKind={currentDriverKind}
                         providerInstanceId={activeProvider?.id || selectedProviderId}
                         model={selectedModel}
+                        reasoningEffort={selectedReasoningEffort}
                         runtimeMode={resolvedRuntimeMode}
                         onProviderChange={handleProviderChange}
-                        onModelChange={setSelectedModel}
+                        onModelChange={handleModelChange}
+                        onReasoningEffortChange={setSelectedReasoningEffort}
                         onRuntimeModeChange={setSelectedRuntimeMode}
                         isSubmitting={submitting}
                         onSubmit={handleSubmit}

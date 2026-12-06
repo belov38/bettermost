@@ -1583,6 +1583,10 @@ func (us SqlUserStore) AnalyticsActiveCountForPeriod(startTime int64, endTime in
 }
 
 func (us SqlUserStore) GetUnreadCount(userId string, isCRTEnabled bool) (int64, error) {
+	return us.GetUnreadCountExcludingChannels(userId, isCRTEnabled, nil)
+}
+
+func (us SqlUserStore) GetUnreadCountExcludingChannels(userId string, isCRTEnabled bool, excludeChannelIDs []string) (int64, error) {
 	mentionCountColumn := "cm.MentionCount"
 	if isCRTEnabled {
 		mentionCountColumn = "cm.MentionCountRoot"
@@ -1599,9 +1603,25 @@ func (us SqlUserStore) GetUnreadCount(userId string, isCRTEnabled bool) (int64, 
 			AND c.DeleteAt = 0
 		WHERE c.Type ` + typeClause + `
 	`
+	args := append([]any{userId}, typeArgs...)
+
+	var filteredExclude []string
+	for _, id := range excludeChannelIDs {
+		if id != "" {
+			filteredExclude = append(filteredExclude, id)
+		}
+	}
+	if len(filteredExclude) > 0 {
+		placeholders := strings.Repeat("?,", len(filteredExclude))
+		placeholders = placeholders[:len(placeholders)-1]
+		query += ` AND c.Id NOT IN (` + placeholders + `)`
+		for _, id := range filteredExclude {
+			args = append(args, id)
+		}
+	}
 
 	var count int64
-	err := us.GetReplica().Get(&count, query, append([]any{userId}, typeArgs...)...)
+	err := us.GetReplica().Get(&count, query, args...)
 	if err != nil {
 		return count, errors.Wrapf(err, "failed to count unread Channels for userId=%s", userId)
 	}

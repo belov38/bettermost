@@ -235,13 +235,14 @@ describe('components/agent_harness/thread_controls/AgentThreadControls', () => {
             expect(interruptSpy).toHaveBeenCalledWith('th_1');
         });
 
-        // Change provider to Claude -> resets model to provider default ('')
+        // Change provider to Claude -> resets model to provider default ('') and clears reasoning effort
         await userEvent.selectOptions(screen.getByTestId('agent-thread-controls-provider'), 'prov_claude');
         await waitFor(() => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {
                 driver_kind: 'claude',
                 provider_instance_id: 'prov_claude',
                 model: '',
+                reasoning_effort: '',
             });
         });
     });

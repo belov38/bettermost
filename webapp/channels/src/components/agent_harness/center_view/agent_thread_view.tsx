@@ -19,6 +19,7 @@ import {
 } from '@mattermost/compass-icons/components';
 import type {
     AgentDriverKind,
+    AgentReasoningEffort,
     AgentRuntimeMode,
     AgentThreadPatch,
 } from '@mattermost/types/agent_harness';
@@ -61,7 +62,7 @@ import {
     makeGetAgentThreadPendingRequests,
 } from 'selectors/views/agent_harness';
 
-import AgentComposer, {type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
+import AgentComposer, {getSupportedReasoningEfforts, type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
 import AgentPendingRequestDrawer from 'components/agent_harness/composer/agent_pending_request_drawer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
@@ -312,6 +313,7 @@ const AgentThreadView: React.FC = () => {
             driver_kind: next.driverKind,
             provider_instance_id: next.providerInstanceId,
             model: '',
+            reasoning_effort: '',
         };
         const modes = matched?.capabilities?.runtime_modes;
         if (modes && modes.length > 0 && thread.runtime_mode && !modes.includes(thread.runtime_mode)) {
@@ -324,7 +326,21 @@ const AgentThreadView: React.FC = () => {
     }, [providers, thread, patchThread]);
 
     const handleModelChange = useCallback((model: string) => {
-        patchThread({model});
+        if (!thread) {
+            return;
+        }
+        const patch: AgentThreadPatch = {model};
+        if (thread.reasoning_effort) {
+            const supported = getSupportedReasoningEfforts(thread.driver_kind, matchedProvider, model);
+            if (!supported.includes(thread.reasoning_effort)) {
+                patch.reasoning_effort = '';
+            }
+        }
+        patchThread(patch);
+    }, [matchedProvider, thread, patchThread]);
+
+    const handleReasoningEffortChange = useCallback((effort: AgentReasoningEffort) => {
+        patchThread({reasoning_effort: effort});
     }, [patchThread]);
 
     const handleRuntimeModeChange = useCallback((mode: AgentRuntimeMode) => {
@@ -885,9 +901,11 @@ const AgentThreadView: React.FC = () => {
                 driverKind={thread.driver_kind}
                 providerInstanceId={thread.provider_instance_id}
                 model={thread.model || ''}
+                reasoningEffort={thread.reasoning_effort || ''}
                 runtimeMode={thread.runtime_mode || 'full-access'}
                 onProviderChange={handleProviderChange}
                 onModelChange={handleModelChange}
+                onReasoningEffortChange={handleReasoningEffortChange}
                 onRuntimeModeChange={handleRuntimeModeChange}
                 settingsLocked={isRunning || savingSettings}
                 isRunning={isRunning}

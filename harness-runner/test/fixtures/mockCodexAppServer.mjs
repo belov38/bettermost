@@ -330,9 +330,16 @@ rl.on("line", (line) => {
 
         if (promptText.includes("[SCENARIO:PLAN_DEFAULT_MODEL]")) {
           const planModel = params.collaborationMode?.settings?.model || "MISSING";
+          const planEffort = params.collaborationMode?.settings?.reasoning_effort || "MISSING";
+          const topEffort = params.effort || "NONE";
           send({
             method: "item/agentMessage/delta",
-            params: { threadId, turnId, itemId: "msg_plan", delta: `PLAN_MODEL:${planModel}` },
+            params: {
+              threadId,
+              turnId,
+              itemId: "msg_plan",
+              delta: `PLAN_MODEL:${planModel}|EFFORT:${topEffort}|COLLAB_EFFORT:${planEffort}`,
+            },
           });
           send({
             method: "turn/completed",

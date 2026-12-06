@@ -3128,13 +3128,18 @@ func (a *App) GetThreadsForUser(rctx request.CTX, userID, teamID string, options
 		options.IncludeIsUrgent = true
 	}
 
+	agentDMChannelID := a.agentHarnessPrivateDMChannelID(userID)
+	if agentDMChannelID != "" {
+		options.ExcludeChannelIds = append(options.ExcludeChannelIds, agentDMChannelID)
+	}
+
 	if !options.ThreadsOnly {
 		// The page below drops threads in denied channels, so the totals must too.
 		denied, err := a.channelReadAccessDeniedChannelIDs(rctx, userID)
 		if err != nil {
 			return nil, model.AsAppError(err)
 		}
-		options.ExcludeChannelIds = denied
+		options.ExcludeChannelIds = append(options.ExcludeChannelIds, denied...)
 
 		eg.Go(func() error {
 			totalUnreadThreads, err := a.Srv().Store().Thread().GetTotalUnreadThreads(userID, teamID, options)

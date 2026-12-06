@@ -28,6 +28,9 @@ import type {ActionFuncAsync, ThunkActionFunc} from 'types/store';
 
 export function handleAgentPostUpdateEvent(data: {
     post_id?: string;
+    thread_id?: string;
+    run_id?: string;
+    run_status?: string;
     next?: string;
     control?: string;
     reasoning?: string;
@@ -35,12 +38,22 @@ export function handleAgentPostUpdateEvent(data: {
     annotations?: string;
 }): ThunkActionFunc<void> {
     return (dispatch, getState) => {
-        if (!isAgentHarnessEnabled(getState())) {
+        const state = getState();
+        if (!isAgentHarnessEnabled(state)) {
             return;
+        }
+        let threadId = data?.thread_id;
+        if (!threadId && data?.post_id) {
+            const post = state?.entities?.posts?.posts?.[data.post_id];
+            const props = post?.props as Record<string, unknown> | undefined;
+            const resolved = props?.harness_thread_id || props?.conversation_id;
+            if (typeof resolved === 'string' && resolved) {
+                threadId = resolved;
+            }
         }
         dispatch({
             type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
-            data,
+            data: threadId && threadId !== data?.thread_id ? {...data, thread_id: threadId} : data,
         });
     };
 }
@@ -83,10 +96,17 @@ export function handleAgentEnvironmentStatusUpdatedEvent(data: {
         if (!isAgentHarnessEnabled(getState())) {
             return;
         }
+        const prevStatus = getState().views?.agentHarness?.environment?.status;
         dispatch({
             type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
             data,
         });
+        if (data?.status === 'ready' && prevStatus && prevStatus !== 'ready') {
+            dispatch(fetchHarnessThreads(false));
+            if (getState().views?.agentHarness?.archivedThreadsLoaded) {
+                dispatch(fetchHarnessThreads(true));
+            }
+        }
     };
 }
 
@@ -257,18 +277,96 @@ export function probeHarnessProviders(drivers?: string[]): ActionFuncAsync<boole
     };
 }
 
+const THREAD_LIST_PAGE_SIZE = 200;
+
+let threadListFetchSeq = 0;
+const inFlightThreadListByBucket: Partial<Record<'active' | 'archived', Promise<{data?: AgentThread[]; error?: unknown}>>> = {};
+
 export function fetchHarnessThreads(archived = false): ActionFuncAsync<AgentThread[]> {
-    return async (dispatch) => {
-        try {
-            const threads = await Client4.listHarnessThreads(archived);
-            dispatch({
-                type: ActionTypes.AGENT_HARNESS_THREADS_RECEIVED,
-                data: threads ?? [],
-            });
-            return {data: threads ?? []};
-        } catch (error) {
-            return {error};
+    return async (dispatch, getState) => {
+        const bucket: 'active' | 'archived' = archived ? 'archived' : 'active';
+        const existingInFlight = inFlightThreadListByBucket[bucket];
+        if (existingInFlight) {
+            return existingInFlight;
         }
+
+        const fetchSeq = ++threadListFetchSeq;
+        const harnessState = getState?.()?.views?.agentHarness;
+        const threadsById = harnessState?.threadsById ?? {};
+        const mutationGenById = harnessState?.threadUpdatedGenById ?? {};
+        const reconcileBucketIds: string[] = [];
+        const reconcileBucketGenById: Record<string, number> = {...mutationGenById};
+        for (const thread of Object.values(threadsById)) {
+            if (!thread?.id || thread.delete_at) {
+                continue;
+            }
+            const isArchivedThread = thread.archived_at > 0;
+            if (isArchivedThread === archived) {
+                reconcileBucketIds.push(thread.id);
+            }
+        }
+
+        dispatch({
+            type: ActionTypes.AGENT_HARNESS_THREADS_LOADING,
+            data: {archived},
+        });
+
+        const task = (async (): Promise<{data?: AgentThread[]; error?: unknown}> => {
+            try {
+                const allThreads: AgentThread[] = [];
+                const seenIds = new Set<string>();
+                let complete = false;
+
+                for (let page = 0; ; page++) {
+                    // eslint-disable-next-line no-await-in-loop
+                    const batch = await Client4.listHarnessThreads(archived, page, THREAD_LIST_PAGE_SIZE);
+                    const rows = Array.isArray(batch) ? batch : [];
+                    let addedThisPage = 0;
+                    for (const row of rows) {
+                        if (row?.id && !seenIds.has(row.id)) {
+                            seenIds.add(row.id);
+                            allThreads.push(row);
+                            addedThisPage += 1;
+                        }
+                    }
+                    if (rows.length < THREAD_LIST_PAGE_SIZE) {
+                        complete = true;
+                        break;
+                    }
+                    if (addedThisPage === 0) {
+                        break;
+                    }
+                }
+
+                dispatch({
+                    type: ActionTypes.AGENT_HARNESS_THREADS_RECEIVED,
+                    data: allThreads,
+                    archived,
+                    reconcileBucketIds,
+                    reconcileBucketGenById,
+                    fetchSeq,
+                    complete,
+                });
+                return {data: allThreads};
+            } catch (error) {
+                dispatch({
+                    type: ActionTypes.AGENT_HARNESS_THREADS_ERROR,
+                    data: {
+                        archived,
+                        error: (error as {message?: string})?.message || 'Failed to load agent threads.',
+                    },
+                });
+                return {error};
+            }
+        })();
+
+        inFlightThreadListByBucket[bucket] = task;
+        task.finally(() => {
+            if (inFlightThreadListByBucket[bucket] === task) {
+                delete inFlightThreadListByBucket[bucket];
+            }
+        });
+        return task;
     };
 }
 

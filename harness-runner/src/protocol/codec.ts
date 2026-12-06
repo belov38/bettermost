@@ -247,6 +247,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
         ...(optionalString(payload, "model") ? { model: optionalString(payload, "model") } : {}),
+        ...(optionalString(payload, "reasoning_effort")
+          ? { reasoning_effort: optionalString(payload, "reasoning_effort") }
+          : {}),
         runtime_mode: parseRuntimeMode(payload),
         interaction_mode: parseInteractionMode(payload),
         ...(optionalString(payload, "cwd") !== undefined

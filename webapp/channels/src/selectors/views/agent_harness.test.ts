@@ -213,4 +213,54 @@ describe('selectors/views/agent_harness', () => {
         expect(hidden.has('ch_bob')).toBe(false);
         expect(hidden.has('ch_pub')).toBe(false);
     });
+
+    test('getAgentThreadStatus uses server cold-load status fallback and prefers terminal threadDetail run over stale runDetailsByRunId', () => {
+        const coldBusyThread = makeThread({id: 'th_cold', status: 'waiting_approval'});
+        const settledThread = makeThread({id: 'th_done', status: 'idle'});
+        const state = {
+            views: {
+                agentHarness: {
+                    threadsById: {
+                        th_cold: coldBusyThread,
+                        th_done: settledThread,
+                    },
+                    runDetailsByRunId: {
+                        run_1: {
+                            run: {
+                                id: 'run_1',
+                                agent_thread_id: 'th_done',
+                                driver_kind: 'claude',
+                                status: 'running',
+                                started_at: 100,
+                                completed_at: 0,
+                                create_at: 100,
+                            },
+                            items: [],
+                            requests: [],
+                        },
+                    },
+                    threadDetailsById: {
+                        th_done: {
+                            thread: settledThread,
+                            runs: [{
+                                id: 'run_1',
+                                agent_thread_id: 'th_done',
+                                driver_kind: 'claude',
+                                status: 'completed',
+                                started_at: 100,
+                                completed_at: 200,
+                                create_at: 100,
+                            }],
+                            pending_requests: [],
+                        },
+                    },
+                    runtimeRequestsById: {},
+                    streamsByPostId: {},
+                },
+            },
+        } as unknown as GlobalState;
+
+        expect(getAgentThreadStatus(state, 'th_cold')).toBe('waiting_approval');
+        expect(getAgentThreadStatus(state, 'th_done')).toBe('idle');
+    });
 });

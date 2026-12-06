@@ -55,6 +55,8 @@ export interface AgentProviderModel {
   readonly display_name: string;
   readonly context_window?: number;
   readonly supports_reasoning?: boolean;
+  readonly supported_efforts?: ReadonlyArray<string>;
+  readonly default_effort?: string;
   readonly is_default?: boolean;
 }
 
@@ -186,6 +188,7 @@ export interface ServerStartTurnPayload {
   readonly provider_instance_id?: string;
   readonly native_thread_id?: string;
   readonly model?: string;
+  readonly reasoning_effort?: string;
   readonly runtime_mode: AgentRuntimeMode;
   readonly interaction_mode: AgentInteractionMode;
   readonly cwd?: string;

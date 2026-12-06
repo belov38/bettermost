@@ -94,6 +94,7 @@ describe("protocol codec", () => {
           driver_kind: "codex",
           provider_instance_id: "pi_1",
           model: "gpt-5-codex",
+          reasoning_effort: "high",
           runtime_mode: "auto-accept-edits",
           interaction_mode: "plan",
           cwd: "repo",
@@ -114,6 +115,7 @@ describe("protocol codec", () => {
     );
     expect(startTurn.type).toBe("server.start_turn");
     if (startTurn.type === "server.start_turn") {
+      expect(startTurn.payload.reasoning_effort).toBe("high");
       expect(startTurn.payload.handoff?.reason).toBe("driver_switch");
       expect(startTurn.payload.interaction_mode).toBe("plan");
       expect(startTurn.payload.attachments).toEqual([

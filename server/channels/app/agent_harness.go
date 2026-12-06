@@ -858,3 +858,49 @@ func (a *App) AgentHarnessMCP() *agents.MCPServer {
 func (ch *Channels) SetNativeAgentsPluginHandler(h http.Handler) {
 	ch.nativeAgentsPluginHandler = h
 }
+
+func (a *App) agentHarnessSystemBotUserID() string {
+	// Resolve the persisted system agent bot ID regardless of whether HarnessSettings.Enable
+	// is currently toggled on, so historical private agent DM threads remain excluded from
+	// human Global Threads and unread totals even if the harness is disabled.
+	sysRow, err := a.Srv().Store().System().GetByName(agentHarnessSystemBotIDKey)
+	if err != nil || sysRow == nil {
+		return ""
+	}
+	return sysRow.Value
+}
+
+// isAgentHarnessPrivateDMChannel reports whether channel is a 1:1 DM with the system agent bot
+// used to anchor private Agent Center threads (kept separate from human Global Threads).
+func (a *App) isAgentHarnessPrivateDMChannel(channel *model.Channel) bool {
+	if channel == nil || channel.Type != model.ChannelTypeDirect {
+		return false
+	}
+	botUserID := a.agentHarnessSystemBotUserID()
+	if botUserID == "" {
+		return false
+	}
+	u1, u2, ok := strings.Cut(channel.Name, "__")
+	if !ok {
+		return false
+	}
+	return u1 == botUserID || u2 == botUserID
+}
+
+// agentHarnessPrivateDMChannelID returns the channel ID of userID's private DM with the system
+// agent bot, or "" if agent harness is disabled or no such DM channel exists yet.
+func (a *App) agentHarnessPrivateDMChannelID(userID string) string {
+	if userID == "" {
+		return ""
+	}
+	botUserID := a.agentHarnessSystemBotUserID()
+	if botUserID == "" || botUserID == userID {
+		return ""
+	}
+	dmName := model.GetDMNameFromIds(userID, botUserID)
+	ch, err := a.Srv().Store().Channel().GetByName("", dmName, true)
+	if err != nil || ch == nil {
+		return ""
+	}
+	return ch.Id
+}

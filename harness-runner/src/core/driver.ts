@@ -46,6 +46,7 @@ export interface StartTurnParams {
   readonly threadId: string;
   readonly nativeThreadId?: string;
   readonly model?: string;
+  readonly reasoningEffort?: string;
   readonly runtimeMode: AgentRuntimeMode;
   readonly interactionMode: AgentInteractionMode;
   readonly cwd: string;

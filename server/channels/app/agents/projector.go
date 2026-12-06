@@ -233,10 +233,17 @@ func (p *Projector) HandleRunStarted(meta RunProjectionMeta) {
 	p.getOrCreateLocked(meta)
 	p.mu.Unlock()
 
-	p.publishPostUpdate(meta.OwnerUserID, map[string]any{
+	payload := map[string]any{
 		"post_id": meta.ResponsePostID,
 		"control": "start",
-	})
+	}
+	if meta.ThreadID != "" {
+		payload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		payload["run_id"] = meta.RunID
+	}
+	p.publishPostUpdate(meta.OwnerUserID, payload)
 }
 
 func (p *Projector) HandleReasoningDelta(meta RunProjectionMeta, delta string) {
@@ -499,11 +506,21 @@ func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.Agen
 	if status == model.AgentRunStatusInterrupted {
 		control = "cancel"
 	}
-	p.publishPostUpdate(meta.OwnerUserID, map[string]any{
+	payload := map[string]any{
 		"post_id": meta.ResponsePostID,
 		"next":    fullText,
 		"control": control,
-	})
+	}
+	if meta.ThreadID != "" {
+		payload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		payload["run_id"] = meta.RunID
+	}
+	if status != "" {
+		payload["run_status"] = string(status)
+	}
+	p.publishPostUpdate(meta.OwnerUserID, payload)
 
 	if p.publisher != nil && meta.OwnerUserID != "" && meta.ThreadID != "" {
 		convEvt := model.NewWebSocketEvent(model.WebsocketEventAgentsConversationUpdated, "", "", meta.OwnerUserID, nil, "")

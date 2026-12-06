@@ -623,11 +623,13 @@ export class CodexDriver implements HarnessDriver {
       }
 
       const policy = mapRuntimeMode(params.runtimeMode);
+      const normalizedEffort = params.reasoningEffort?.trim() || undefined;
       const turnParams: Record<string, unknown> = {
         threadId: nativeThreadId,
         input: [{ type: "text", text: effectivePrompt }],
         cwd: params.cwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(normalizedEffort ? { effort: normalizedEffort } : {}),
         summary: "detailed",
         approvalPolicy: policy.approvalPolicy,
         approvalsReviewer: policy.approvalsReviewer,
@@ -642,7 +644,7 @@ export class CodexDriver implements HarnessDriver {
           mode: "plan",
           settings: {
             model: effectiveModel,
-            reasoning_effort: "medium",
+            reasoning_effort: normalizedEffort ?? "medium",
           },
         };
       }
@@ -1118,9 +1120,17 @@ export class CodexDriver implements HarnessDriver {
         const displayName = asString(item.displayName) ?? id;
         const contextWindow =
           typeof item.contextWindow === "number" ? item.contextWindow : undefined;
-        const supportedEfforts = Array.isArray(item.supportedReasoningEfforts)
+        const rawSupportedEfforts = Array.isArray(item.supportedReasoningEfforts)
           ? item.supportedReasoningEfforts
           : [];
+        const supportedEfforts = rawSupportedEfforts
+          .map((e) => {
+            if (typeof e === "string") return e.trim();
+            if (isRecord(e)) return asString(e.reasoningEffort) ?? asString(e.effort) ?? "";
+            return "";
+          })
+          .filter((e) => e.length > 0);
+        const defaultEffort = asString(item.defaultReasoningEffort);
         const supportsReasoning = supportedEfforts.length > 0;
         const isDefault = Boolean(item.isDefault);
         models.push({
@@ -1128,6 +1138,8 @@ export class CodexDriver implements HarnessDriver {
           display_name: displayName,
           ...(contextWindow !== undefined ? { context_window: contextWindow } : {}),
           ...(supportsReasoning ? { supports_reasoning: true } : {}),
+          ...(supportedEfforts.length > 0 ? { supported_efforts: supportedEfforts } : {}),
+          ...(defaultEffort ? { default_effort: defaultEffort } : {}),
           ...(isDefault ? { is_default: true } : {}),
         });
       }

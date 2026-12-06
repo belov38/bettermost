@@ -21,6 +21,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/i18n"
 	"github.com/mattermost/mattermost/server/v8/channels/app/platform"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 	"github.com/mattermost/mattermost/server/v8/channels/store/storetest/mocks"
 	"github.com/mattermost/mattermost/server/v8/channels/testlib"
 	"github.com/mattermost/mattermost/server/v8/config"
@@ -1626,13 +1627,26 @@ func TestUpdateMobileAppBadgeSync(t *testing.T) {
 	mockStore := th.App.Srv().Store().(*mocks.Store)
 	mockUserStore := mocks.UserStore{}
 	mockUserStore.On("Count", mock.Anything).Return(int64(10), nil)
-	mockUserStore.On("GetUnreadCount", mock.AnythingOfType("string"), mock.AnythingOfType("bool")).Return(int64(1), nil)
+	mockUserStore.On("GetUnreadCount", "user1", false).Return(int64(1), nil)
+	mockUserStore.On("GetUnreadCountExcludingChannels", "user1", false, []string{"agent_dm_ch"}).Return(int64(3), nil)
+	mockUserStore.On("GetUnreadCountExcludingChannels", "user1", true, []string{"agent_dm_ch"}).Return(int64(2), nil)
 	mockPostStore := mocks.PostStore{}
 	mockPostStore.On("GetMaxPostSize").Return(model.PostMessageMaxBytesV2, nil)
 	mockSystemStore := mocks.SystemStore{}
 	mockSystemStore.On("GetByName", "UpgradedFromTE").Return(&model.System{Name: "UpgradedFromTE", Value: "false"}, nil)
 	mockSystemStore.On("GetByName", "InstallationDate").Return(&model.System{Name: "InstallationDate", Value: "10"}, nil)
 	mockSystemStore.On("GetByName", "FirstServerRunTimestamp").Return(&model.System{Name: "FirstServerRunTimestamp", Value: "10"}, nil)
+	mockSystemStore.On("GetByName", agentHarnessSystemBotIDKey).Return(&model.System{Name: agentHarnessSystemBotIDKey, Value: ""}, nil).Once()
+	mockSystemStore.On("GetByName", agentHarnessSystemBotIDKey).Return(&model.System{Name: agentHarnessSystemBotIDKey, Value: "agent_bot_id"}, nil)
+
+	mockChannelStore := mocks.ChannelStore{}
+	mockChannelStore.On("GetByName", "", model.GetDMNameFromIds("user1", "agent_bot_id"), true).Return(&model.Channel{Id: "agent_dm_ch"}, nil)
+
+	mockThreadStore := mocks.ThreadStore{}
+	mockThreadStore.On("GetTotalUnreadMentions", "user1", "", model.GetUserThreadsOpts{ExcludeChannelIds: []string{"agent_dm_ch"}}).Return(int64(4), nil)
+
+	mockPreferenceStore := mocks.PreferenceStore{}
+	mockPreferenceStore.On("Get", "user1", model.PreferenceCategoryDisplaySettings, model.PreferenceNameCollapsedThreadsEnabled).Return(model.Preference{}, store.NewErrNotFound("Preference", ""))
 
 	diagnosticID := model.NewId()
 	mockSystemStore.On("Get").Return(model.StringMap{model.SystemServerId: diagnosticID}, nil)
@@ -1644,6 +1658,9 @@ func TestUpdateMobileAppBadgeSync(t *testing.T) {
 	mockStore.On("User").Return(&mockUserStore)
 	mockStore.On("Post").Return(&mockPostStore)
 	mockStore.On("System").Return(&mockSystemStore)
+	mockStore.On("Channel").Return(&mockChannelStore)
+	mockStore.On("Thread").Return(&mockThreadStore)
+	mockStore.On("Preference").Return(&mockPreferenceStore)
 	mockStore.On("Session").Return(&mockSessionStore)
 	mockStore.On("GetDBSchemaVersion").Return(1, nil)
 
@@ -1654,13 +1671,29 @@ func TestUpdateMobileAppBadgeSync(t *testing.T) {
 
 	err := th.App.updateMobileAppBadgeSync(th.Context, "user1")
 	require.Nil(t, err)
-	// Server side verification.
-	// We verify that 2 requests have been sent, and also check the message contents.
+	// Server side verification (no agent bot persisted yet -> base GetUnreadCount = 1).
 	require.Equal(t, 2, handler.numReqs())
 	assert.Equal(t, 1, handler.notifications()[0].ContentAvailable)
 	assert.Equal(t, model.PushTypeUpdateBadge, handler.notifications()[0].Type)
+	assert.Equal(t, 1, handler.notifications()[0].Badge)
 	assert.Equal(t, 1, handler.notifications()[1].ContentAvailable)
 	assert.Equal(t, model.PushTypeUpdateBadge, handler.notifications()[1].Type)
+	assert.Equal(t, 1, handler.notifications()[1].Badge)
+
+	// With private agent DM channel present and CRT disabled -> excludes agent DM in base aggregate query (badge = 3).
+	badgeNoCRT, appErr := th.App.getUserBadgeCount("user1", false)
+	require.Nil(t, appErr)
+	assert.Equal(t, 3, badgeNoCRT)
+
+	// With CRT enabled -> excludes agent DM from both base root count (2) and thread mentions (4) -> badge = 6.
+	badgeCRT, appErr := th.App.getUserBadgeCount("user1", true)
+	require.Nil(t, appErr)
+	assert.Equal(t, 6, badgeCRT)
+
+	mockUserStore.AssertCalled(t, "GetUnreadCount", "user1", false)
+	mockUserStore.AssertCalled(t, "GetUnreadCountExcludingChannels", "user1", false, []string{"agent_dm_ch"})
+	mockUserStore.AssertCalled(t, "GetUnreadCountExcludingChannels", "user1", true, []string{"agent_dm_ch"})
+	mockThreadStore.AssertExpectations(t)
 }
 
 func TestSendTestPushNotification(t *testing.T) {

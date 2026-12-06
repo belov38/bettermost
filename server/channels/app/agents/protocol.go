@@ -232,6 +232,7 @@ type ServerStartTurnPayload struct {
 	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
 	NativeThreadID     string                     `json:"native_thread_id,omitempty"`
 	Model              string                     `json:"model,omitempty"`
+	ReasoningEffort    string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode        model.AgentRuntimeMode     `json:"runtime_mode"`
 	InteractionMode    model.AgentInteractionMode `json:"interaction_mode"`
 	Cwd                string                     `json:"cwd,omitempty"`
