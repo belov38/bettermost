@@ -30,6 +30,7 @@ export const initialAgentHarnessState: AgentHarnessViewState = {
     secretsSupported: true,
     threadsById: {},
     threadDetailsById: {},
+    threadDetailFetchSeqById: {},
 };
 
 function parseJsonArray<T>(raw: unknown): T[] | undefined {
@@ -370,10 +371,13 @@ export default function agentHarness(
             delete nextThreads[thread.id];
             const nextDetails = {...state.threadDetailsById};
             delete nextDetails[thread.id];
+            const nextSeqs = {...state.threadDetailFetchSeqById};
+            delete nextSeqs[thread.id];
             return {
                 ...state,
                 threadsById: nextThreads,
                 threadDetailsById: nextDetails,
+                threadDetailFetchSeqById: nextSeqs,
             };
         }
         const existingDetail = state.threadDetailsById[thread.id];
@@ -398,21 +402,71 @@ export default function agentHarness(
         if (!detail?.thread?.id) {
             return state;
         }
-        const nextRequests = {...state.runtimeRequestsById};
+        const threadId = detail.thread.id;
+        const incomingFetchSeq = typeof action.fetchSeq === 'number' ? action.fetchSeq : undefined;
+        const latestFetchSeq = state.threadDetailFetchSeqById?.[threadId] ?? 0;
+
+        // Ignore out-of-order responses from earlier overlapping fetches so an older snapshot
+        // cannot reopen a pending request that a newer response already reconciled away.
+        if (incomingFetchSeq !== undefined && incomingFetchSeq < latestFetchSeq) {
+            return state;
+        }
+        const reconcilePendingIds = Array.isArray(action.reconcilePendingIds) ?
+            new Set<string>(action.reconcilePendingIds as string[]) :
+            null;
+        const authoritativePendingIds = new Set<string>();
         for (const req of detail.pending_requests ?? []) {
-            if (req?.id) {
-                nextRequests[req.id] = req;
+            if (req?.id && req.status === 'pending') {
+                authoritativePendingIds.add(req.id);
+            }
+        }
+        const nextRequests: Record<string, AgentRuntimeRequest> = {};
+        for (const [id, existing] of Object.entries(state.runtimeRequestsById)) {
+            // Only prune cached pending requests that were already known when this fetch started,
+            // so WebSocket request-open events arriving during the fetch are never dropped.
+            if (
+                reconcilePendingIds &&
+                existing.agent_thread_id === threadId &&
+                existing.status === 'pending' &&
+                reconcilePendingIds.has(id) &&
+                !authoritativePendingIds.has(id)
+            ) {
+                continue;
+            }
+            nextRequests[id] = existing;
+        }
+        const filteredPending: AgentRuntimeRequest[] = [];
+        for (const req of detail.pending_requests ?? []) {
+            if (!req?.id) {
+                continue;
+            }
+            const existing = nextRequests[req.id];
+
+            // Do not revert a request already resolved via WebSocket back to pending from an older snapshot.
+            if (existing && existing.status !== 'pending' && req.status === 'pending') {
+                continue;
+            }
+            nextRequests[req.id] = req;
+            if (req.status === 'pending') {
+                filteredPending.push(req);
             }
         }
         return {
             ...state,
             threadsById: {
                 ...state.threadsById,
-                [detail.thread.id]: detail.thread,
+                [threadId]: detail.thread,
             },
             threadDetailsById: {
                 ...state.threadDetailsById,
-                [detail.thread.id]: detail,
+                [threadId]: {
+                    ...detail,
+                    pending_requests: filteredPending,
+                },
+            },
+            threadDetailFetchSeqById: incomingFetchSeq === undefined ? state.threadDetailFetchSeqById : {
+                ...state.threadDetailFetchSeqById,
+                [threadId]: incomingFetchSeq,
             },
             runtimeRequestsById: nextRequests,
         };

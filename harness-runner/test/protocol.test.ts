@@ -240,4 +240,25 @@ describe("protocol codec", () => {
       ),
     ).toThrow(/status/);
   });
+
+  it("defaults omitted runtime_mode to full-access on server.start_turn", () => {
+    const decoded = decodeServerFrame(
+      JSON.stringify({
+        id: "srv_default_mode",
+        type: "server.start_turn",
+        ts: 1733270000400,
+        payload: {
+          run_id: "run_default",
+          thread_id: "th_default",
+          driver_kind: "claude",
+          prompt: "Summarize workspace",
+        },
+      }),
+    );
+    expect(decoded.type).toBe("server.start_turn");
+    if (decoded.type === "server.start_turn") {
+      expect(decoded.payload.runtime_mode).toBe("full-access");
+      expect(decoded.payload.interaction_mode).toBe("default");
+    }
+  });
 });

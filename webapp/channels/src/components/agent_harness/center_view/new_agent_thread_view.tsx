@@ -6,10 +6,9 @@ import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 import {useParams} from 'react-router-dom';
 
-import {FolderOutlineIcon, RobotHappyIcon} from '@mattermost/compass-icons/components';
+import {FolderOutlineIcon} from '@mattermost/compass-icons/components';
 import type {
     AgentDriverKind,
-    AgentInteractionMode,
     AgentRuntimeMode,
 } from '@mattermost/types/agent_harness';
 
@@ -28,6 +27,7 @@ import {
 import {openModal} from 'actions/views/modals';
 import {
     getAgentEnvironment,
+    getAgentHarnessDefaultRuntimeMode,
     getAgentProviders,
     getSystemAgentBotUserId,
     isAgentHarnessEnabled,
@@ -35,6 +35,7 @@ import {
 
 import AgentComposer, {type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
+import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
 import {getHistory} from 'utils/browser_history';
 import {ModalIdentifiers, Preferences} from 'utils/constants';
@@ -50,19 +51,19 @@ let cachedNewThreadDraft = '';
 
 const QUICK_PROMPTS = [
     {
+        id: 'agent_harness.new_view.quick_summary',
+        defaultMessage: 'Summarize this workspace',
+        prompt: 'Give me a concise executive summary of what is in this workspace and highlight anything that needs attention.',
+    },
+    {
+        id: 'agent_harness.new_view.quick_status',
+        defaultMessage: 'Draft a status update',
+        prompt: 'Review the latest changes and draft a clear, concise status update I can share with the team.',
+    },
+    {
         id: 'agent_harness.new_view.quick_review',
-        defaultMessage: 'Review recent PR diff',
-        prompt: 'Review the latest changes in this workspace and flag any bugs, edge cases, or missing tests.',
-    },
-    {
-        id: 'agent_harness.new_view.quick_ci',
-        defaultMessage: 'Debug failing tests',
-        prompt: 'Run the test suite, identify any failures, and explain the root cause before making edits.',
-    },
-    {
-        id: 'agent_harness.new_view.quick_plan',
-        defaultMessage: 'Plan a refactor',
-        prompt: 'Analyze the architecture of this repository and propose a clean step-by-step refactoring plan.',
+        defaultMessage: 'Review recent changes',
+        prompt: 'Review the latest changes in this workspace and flag any risks, edge cases, or open questions.',
     },
 ];
 
@@ -77,14 +78,14 @@ const NewAgentThreadView: React.FC = () => {
     const sendOnCtrlEnter = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_ADVANCED_SETTINGS, 'send_on_ctrl_enter'));
     const providers = useSelector(getAgentProviders);
     const environment = useSelector(getAgentEnvironment);
+    const serverDefaultRuntimeMode = useSelector(getAgentHarnessDefaultRuntimeMode);
 
     const [draft, setDraft] = useState(() => cachedNewThreadDraft);
     const [attachments, setAttachments] = useState<AgentComposerAttachment[]>([]);
     const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind>('claude');
     const [selectedProviderId, setSelectedProviderId] = useState<string>('');
     const [selectedModel, setSelectedModel] = useState<string>('');
-    const [runtimeMode, setRuntimeMode] = useState<AgentRuntimeMode | ''>('');
-    const [interactionMode, setInteractionMode] = useState<AgentInteractionMode>('default');
+    const [selectedRuntimeMode, setSelectedRuntimeMode] = useState<AgentRuntimeMode | null>(null);
     const [cwdMode, setCwdMode] = useState<'default' | 'custom'>('default');
     const [customCwd, setCustomCwd] = useState('');
     const [submitting, setSubmitting] = useState(false);
@@ -124,6 +125,21 @@ const NewAgentThreadView: React.FC = () => {
         return providers.find((p) => p.driver_kind === selectedDriver) ?? providers[0];
     }, [providers, selectedProviderId, selectedDriver]);
 
+    const resolvedRuntimeMode = useMemo<AgentRuntimeMode>(() => {
+        const supported = activeProvider?.capabilities?.runtime_modes;
+        const hasSupportedList = Boolean(supported && supported.length > 0);
+        if (selectedRuntimeMode && (!hasSupportedList || supported!.includes(selectedRuntimeMode))) {
+            return selectedRuntimeMode;
+        }
+        if (!hasSupportedList || supported!.includes(serverDefaultRuntimeMode)) {
+            return serverDefaultRuntimeMode;
+        }
+        if (supported!.includes('full-access')) {
+            return 'full-access';
+        }
+        return supported![0];
+    }, [activeProvider, selectedRuntimeMode, serverDefaultRuntimeMode]);
+
     const handleDraftChange = useCallback((next: string) => {
         setDraft(next);
         cachedNewThreadDraft = next;
@@ -135,13 +151,10 @@ const NewAgentThreadView: React.FC = () => {
         setSelectedModel('');
         const matched = providers.find((p) => p.id === next.providerInstanceId || p.driver_kind === next.driverKind);
         const modes = matched?.capabilities?.runtime_modes;
-        if (modes && modes.length > 0 && runtimeMode && !modes.includes(runtimeMode)) {
-            setRuntimeMode('');
+        if (selectedRuntimeMode && modes && modes.length > 0 && !modes.includes(selectedRuntimeMode)) {
+            setSelectedRuntimeMode(null);
         }
-        if (matched && !matched.capabilities?.supports_plan_mode && interactionMode === 'plan') {
-            setInteractionMode('default');
-        }
-    }, [providers, runtimeMode, interactionMode]);
+    }, [providers, selectedRuntimeMode]);
 
     // Quietly resolve/create the bot DM channel (without navigating) when uploading first-message files.
     const resolveBotDmChannelId = useCallback(async (): Promise<string> => {
@@ -229,12 +242,13 @@ const NewAgentThreadView: React.FC = () => {
         setSubmitting(true);
         setErrorText(null);
 
+        // Always send the exact resolvedRuntimeMode displayed in the composer so server config changes
+        // between form render and submission cannot silently alter the user's visible access level.
         const res = await dispatch(createHarnessThread({
             driver_kind: activeProvider?.driver_kind || selectedDriver,
             provider_instance_id: activeProvider?.id || selectedProviderId || undefined,
             model: selectedModel || undefined,
-            runtime_mode: runtimeMode || undefined,
-            interaction_mode: interactionMode === 'default' ? undefined : interactionMode,
+            runtime_mode: resolvedRuntimeMode,
             cwd: trimmedCustomCwd || undefined,
             initial_prompt: prompt,
             file_ids: readyFileIds.length > 0 ? readyFileIds : undefined,
@@ -269,8 +283,7 @@ const NewAgentThreadView: React.FC = () => {
         selectedDriver,
         selectedProviderId,
         selectedModel,
-        runtimeMode,
-        interactionMode,
+        resolvedRuntimeMode,
         formatMessage,
         handleDraftChange,
         team,
@@ -292,14 +305,14 @@ const NewAgentThreadView: React.FC = () => {
     }
 
     const envRoot = environment?.workspace_root || '';
-    const effectiveWorkspaceLabel = (cwdMode === 'custom' && customCwd.trim()) ? customCwd.trim() : (envRoot || '/workspace');
     const runnerReady = environment?.status === 'ready';
+    const currentDriverKind = activeProvider?.driver_kind || selectedDriver;
 
     const banner = (() => {
         if (environment && (environment.status === 'suspended' || environment.status === 'degraded' || environment.status === 'error')) {
             return (
                 <div className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'>
-                    <span>
+                    <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
                             id='agent_harness.center_view.runner_disconnected'
                             defaultMessage='Agent runner is not connected.'
@@ -321,7 +334,7 @@ const NewAgentThreadView: React.FC = () => {
         if (activeProvider?.auth_status === 'unauthenticated') {
             return (
                 <div className='AgentCenterView__bannerStrip'>
-                    <span>
+                    <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
                             id='agent_harness.center_view.provider_unauth'
                             defaultMessage='{provider} is not authenticated yet.'
@@ -352,7 +365,10 @@ const NewAgentThreadView: React.FC = () => {
             <header className='AgentCenterView__header'>
                 <div className='AgentCenterView__headerLeft'>
                     <span className='AgentCenterView__botBadge'>
-                        <RobotHappyIcon size={17}/>
+                        <AgentProviderIcon
+                            driverKind={currentDriverKind}
+                            size={17}
+                        />
                     </span>
                     <span className='AgentCenterView__titleText'>
                         <FormattedMessage
@@ -390,7 +406,10 @@ const NewAgentThreadView: React.FC = () => {
                 <div className='NewAgentThreadView__box'>
                     <div className='NewAgentThreadView__hero'>
                         <div className='NewAgentThreadView__heroIcon'>
-                            <RobotHappyIcon size={26}/>
+                            <AgentProviderIcon
+                                driverKind={currentDriverKind}
+                                size={26}
+                            />
                         </div>
                         <h1>
                             <FormattedMessage
@@ -401,7 +420,7 @@ const NewAgentThreadView: React.FC = () => {
                         <p>
                             <FormattedMessage
                                 id='agent_harness.new_view.hero_subtitle'
-                                defaultMessage='Private thread · Only you and the agent · Working directory is fixed once started'
+                                defaultMessage='Private thread · Only you and the agent'
                             />
                         </p>
                     </div>
@@ -472,16 +491,13 @@ const NewAgentThreadView: React.FC = () => {
                             defaultMessage: 'Describe what you want the agent to work on...',
                         })}
                         providers={providers}
-                        driverKind={activeProvider?.driver_kind || selectedDriver}
+                        driverKind={currentDriverKind}
                         providerInstanceId={activeProvider?.id || selectedProviderId}
                         model={selectedModel}
-                        runtimeMode={runtimeMode}
-                        interactionMode={interactionMode}
-                        allowServerDefaultRuntimeMode={true}
+                        runtimeMode={resolvedRuntimeMode}
                         onProviderChange={handleProviderChange}
                         onModelChange={setSelectedModel}
-                        onRuntimeModeChange={setRuntimeMode}
-                        onInteractionModeChange={setInteractionMode}
+                        onRuntimeModeChange={setSelectedRuntimeMode}
                         isSubmitting={submitting}
                         onSubmit={handleSubmit}
                         attachments={attachments}
@@ -489,7 +505,6 @@ const NewAgentThreadView: React.FC = () => {
                         onRemoveAttachment={handleRemoveAttachment}
                         banner={banner}
                         errorText={errorText}
-                        workspaceLabel={effectiveWorkspaceLabel}
                         sendOnCtrlEnter={sendOnCtrlEnter}
                         allowEmptyWithAttachments={false}
                         testIdPrefix='new-agent-composer'

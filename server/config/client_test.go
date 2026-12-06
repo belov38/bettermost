@@ -171,6 +171,7 @@ func TestGetClientConfig(t *testing.T) {
 			map[string]string{
 				"EnableAgentHarness":                "true",
 				"EnableAgentHarnessChannelMentions": "false",
+				"AgentHarnessDefaultRuntimeMode":    "full-access",
 			},
 			nil,
 		},

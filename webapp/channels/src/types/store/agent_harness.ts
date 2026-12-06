@@ -34,4 +34,5 @@ export type AgentHarnessViewState = {
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;
     threadDetailsById: Record<string, AgentThreadDetail>;
+    threadDetailFetchSeqById?: Record<string, number>;
 };

@@ -123,6 +123,8 @@ describe('components/agent_harness/center_view', () => {
 
         expect(screen.getByTestId('new-agent-thread-view')).toBeInTheDocument();
         expect(screen.getByTestId('new-agent-thread-cwd-mode')).toHaveValue('default');
+        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('full-access');
+        expect(screen.queryByTestId('new-agent-composer-plan-toggle')).not.toBeInTheDocument();
 
         fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
             target: {value: 'Check runner_gateway.go'},
@@ -133,11 +135,118 @@ describe('components/agent_harness/center_view', () => {
             expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
                 driver_kind: 'claude',
                 provider_instance_id: 'prov_claude',
+                runtime_mode: 'full-access',
                 initial_prompt: 'Check runner_gateway.go',
                 cwd: undefined,
             }));
         });
         expect(replaceSpy).toHaveBeenCalledWith('/bettermost/agents/th_1');
+    });
+
+    test('NewAgentThreadView explicitly sends server default runtime_mode even when untouched', async () => {
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        const createSpy = jest.spyOn(Client4, 'createHarnessThread').mockResolvedValue(baseThread);
+        jest.spyOn(getHistory(), 'replace').mockImplementation(() => {});
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                <Route
+                    path='/:team/agents/new'
+                    component={NewAgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true', AgentHarnessDefaultRuntimeMode: 'approval-required'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                },
+                views: {
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [mockProvider],
+                        threadsById: {},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('approval-required');
+        fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
+            target: {value: 'Run supervised check'},
+        });
+        fireEvent.click(screen.getByTestId('new-agent-composer-send-btn'));
+
+        await waitFor(() => {
+            expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
+                runtime_mode: 'approval-required',
+                initial_prompt: 'Run supervised check',
+            }));
+        });
+    });
+
+    test('NewAgentThreadView sends supported fallback runtime_mode when provider lacks server default', async () => {
+        const supervisedOnlyProvider: AgentProviderInstance = {
+            ...mockProvider,
+            id: 'prov_restricted',
+            capabilities: {
+                ...mockProvider.capabilities,
+                runtime_modes: ['approval-required', 'auto'],
+            },
+        };
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([supervisedOnlyProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        const createSpy = jest.spyOn(Client4, 'createHarnessThread').mockResolvedValue(baseThread);
+        jest.spyOn(getHistory(), 'replace').mockImplementation(() => {});
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                <Route
+                    path='/:team/agents/new'
+                    component={NewAgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true', AgentHarnessDefaultRuntimeMode: 'full-access'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                },
+                views: {
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [supervisedOnlyProvider],
+                        threadsById: {},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('approval-required');
+        fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
+            target: {value: 'Run check'},
+        });
+        fireEvent.click(screen.getByTestId('new-agent-composer-send-btn'));
+
+        await waitFor(() => {
+            expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
+                runtime_mode: 'approval-required',
+                initial_prompt: 'Run check',
+            }));
+        });
     });
 
     test('AgentThreadView renders header with read-only cwd chip, archived footer, and overflow menu', async () => {

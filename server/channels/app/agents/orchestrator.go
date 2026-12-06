@@ -591,7 +591,7 @@ func (o *Orchestrator) defaultRuntimeMode() model.AgentRuntimeMode {
 			return m
 		}
 	}
-	return model.AgentRuntimeModeApprovalRequired
+	return model.AgentRuntimeModeFullAccess
 }
 
 func (o *Orchestrator) defaultIdleSuspendMinutes() int {

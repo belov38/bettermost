@@ -1769,14 +1769,21 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 		return nil, err
 	}
 
-	// Scope ID-based upserts to the same runid and preserve any existing non-empty nativeitemid.
+	// Scope ID-based upserts to the same runid and preserve any existing non-empty nativeitemid
+	// and earlier payload fields (such as tool arguments emitted at start) when merging JSON objects.
+	mergedPayloadExpr := `CASE
+			WHEN jsonb_typeof(agentturnitems.payload) = 'object' AND jsonb_typeof(EXCLUDED.payload) = 'object'
+			THEN agentturnitems.payload || EXCLUDED.payload
+			ELSE EXCLUDED.payload
+		END`
+
 	conflictClause := `ON CONFLICT (id) DO UPDATE SET
 		ordinal = EXCLUDED.ordinal,
 		nativeitemid = COALESCE(NULLIF(agentturnitems.nativeitemid, ''), EXCLUDED.nativeitemid),
 		kind = EXCLUDED.kind,
 		status = EXCLUDED.status,
 		title = EXCLUDED.title,
-		payload = EXCLUDED.payload,
+		payload = ` + mergedPayloadExpr + `,
 		updateat = EXCLUDED.updateat
 		WHERE agentturnitems.runid = EXCLUDED.runid
 		RETURNING id, nativeitemid, createat, updateat`
@@ -1787,7 +1794,7 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 			kind = EXCLUDED.kind,
 			status = EXCLUDED.status,
 			title = EXCLUDED.title,
-			payload = EXCLUDED.payload,
+			payload = ` + mergedPayloadExpr + `,
 			updateat = EXCLUDED.updateat
 			RETURNING id, nativeitemid, createat, updateat`
 	}

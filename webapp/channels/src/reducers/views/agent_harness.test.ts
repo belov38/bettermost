@@ -196,6 +196,133 @@ describe('reducers/views/agent_harness', () => {
         });
         expect(state.threadDetailsById.th1.pending_requests).toHaveLength(0);
 
+        // Reconciles stale pending request known before fetch began while preserving
+        // a newly opened WS request, another thread's request, and a mid-fetch WS resolution.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: {
+                id: 'req_stale',
+                run_id: 'run_t1',
+                agent_thread_id: 'th1',
+                kind: 'approval',
+                status: 'pending',
+                create_at: 30,
+                resolved_at: 0,
+            },
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: {
+                id: 'req_other_thread',
+                run_id: 'run_other',
+                agent_thread_id: 'th2',
+                kind: 'approval',
+                status: 'pending',
+                create_at: 31,
+                resolved_at: 0,
+            },
+        });
+
+        // Opened via WebSocket AFTER fetch started (not present in reconcilePendingIds)
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: {
+                id: 'req_opened_during_fetch',
+                run_id: 'run_t1',
+                agent_thread_id: 'th1',
+                kind: 'approval',
+                status: 'pending',
+                create_at: 35,
+                resolved_at: 0,
+            },
+        });
+
+        // Resolved via WebSocket during fetch while server snapshot still reports it pending
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: {
+                id: 'req_resolved_during_fetch',
+                run_id: 'run_t1',
+                agent_thread_id: 'th1',
+                kind: 'approval',
+                status: 'approved',
+                create_at: 32,
+                resolved_at: 36,
+            },
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+            reconcilePendingIds: ['req_stale'],
+            data: {
+                thread,
+                runs: [],
+                pending_requests: [
+                    {
+                        id: 'req_live',
+                        run_id: 'run_t1',
+                        agent_thread_id: 'th1',
+                        kind: 'approval',
+                        status: 'pending',
+                        create_at: 40,
+                        resolved_at: 0,
+                    },
+                    {
+                        id: 'req_resolved_during_fetch',
+                        run_id: 'run_t1',
+                        agent_thread_id: 'th1',
+                        kind: 'approval',
+                        status: 'pending',
+                        create_at: 32,
+                        resolved_at: 0,
+                    },
+                ],
+            },
+        });
+        expect(state.runtimeRequestsById.req_stale).toBeUndefined();
+        expect(state.runtimeRequestsById.req_live.status).toBe('pending');
+        expect(state.runtimeRequestsById.req_opened_during_fetch.status).toBe('pending');
+        expect(state.runtimeRequestsById.req_resolved_during_fetch.status).toBe('approved');
+        expect(state.threadDetailsById.th1.pending_requests.map((r) => r.id)).toEqual(['req_live']);
+        expect(state.runtimeRequestsById.req_other_thread.status).toBe('pending');
+
+        // Overlapping refreshes delivered in reverse order: newer fetchSeq=2 removes req_live,
+        // then older fetchSeq=1 (still listing req_live as pending) is ignored and cannot reopen it.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+            fetchSeq: 2,
+            reconcilePendingIds: ['req_live'],
+            data: {
+                thread,
+                runs: [],
+                pending_requests: [],
+            },
+        });
+        expect(state.runtimeRequestsById.req_live).toBeUndefined();
+        expect(state.threadDetailsById.th1.pending_requests).toHaveLength(0);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+            fetchSeq: 1,
+            reconcilePendingIds: ['req_live'],
+            data: {
+                thread,
+                runs: [],
+                pending_requests: [
+                    {
+                        id: 'req_live',
+                        run_id: 'run_t1',
+                        agent_thread_id: 'th1',
+                        kind: 'approval',
+                        status: 'pending',
+                        create_at: 40,
+                        resolved_at: 0,
+                    },
+                ],
+            },
+        });
+        expect(state.runtimeRequestsById.req_live).toBeUndefined();
+        expect(state.threadDetailsById.th1.pending_requests).toHaveLength(0);
+
         state = agentHarnessReducer(state, {
             type: ActionTypes.AGENT_HARNESS_THREAD_UPDATED,
             data: {thread, action: 'deleted'},

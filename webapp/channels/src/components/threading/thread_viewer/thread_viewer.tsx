@@ -65,8 +65,16 @@ export type Props = Attrs & {
     footer?: React.ReactNode;
 };
 
-const AGENT_CENTER_SURFACE_VALUE = {hideExecutionControls: true};
-const DEFAULT_SURFACE_VALUE = {hideExecutionControls: false};
+const AGENT_CENTER_SURFACE_VALUE = {
+    hideExecutionControls: true,
+    dockPendingRequests: true,
+    minimalPostChrome: true,
+};
+const DEFAULT_SURFACE_VALUE = {
+    hideExecutionControls: false,
+    dockPendingRequests: false,
+    minimalPostChrome: false,
+};
 
 type State = {
     isLoading: boolean;

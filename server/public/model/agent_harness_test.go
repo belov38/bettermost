@@ -321,7 +321,7 @@ func TestAgentThreadPreSaveAndIsValid(t *testing.T) {
 		th := validThread()
 		require.Nil(t, th.IsValid())
 		assert.Equal(t, AgentTitleSourceFallback, th.TitleSource)
-		assert.Equal(t, AgentRuntimeModeApprovalRequired, th.RuntimeMode)
+		assert.Equal(t, AgentRuntimeModeFullAccess, th.RuntimeMode)
 		assert.Equal(t, AgentInteractionModeDefault, th.InteractionMode)
 	})
 

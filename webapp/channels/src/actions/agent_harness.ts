@@ -287,13 +287,26 @@ export function updateHarnessThread(threadId: string, patch: AgentThreadPatch): 
     };
 }
 
+let threadDetailFetchSeq = 0;
+
 export function fetchHarnessThreadDetail(threadId: string): ActionFuncAsync<AgentThreadDetail> {
-    return async (dispatch) => {
+    return async (dispatch, getState) => {
+        const fetchSeq = ++threadDetailFetchSeq;
+
+        // Snapshot pending request IDs known for this thread before the fetch starts so
+        // reconciliation only drops requests that were already cached before this refresh
+        // and preserves any new requests opened via WebSocket while the fetch is in flight.
+        const runtimeRequestsById = getState?.()?.views?.agentHarness?.runtimeRequestsById ?? {};
+        const reconcilePendingIds = Object.values(runtimeRequestsById).
+            filter((req) => req?.agent_thread_id === threadId && req.status === 'pending').
+            map((req) => req.id);
         try {
             const detail = await Client4.getHarnessThread(threadId);
             dispatch({
                 type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
                 data: detail,
+                reconcilePendingIds,
+                fetchSeq,
             });
             return {data: detail};
         } catch (error) {

@@ -37,6 +37,7 @@ import {
 } from 'selectors/views/agent_harness';
 
 import NewAgentThreadModal from 'components/agent_harness/new_thread_modal/new_agent_thread_modal';
+import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
 import {getHistory} from 'utils/browser_history';
 import {ModalIdentifiers} from 'utils/constants';
@@ -54,9 +55,10 @@ type ThreadRowProps = {
     onUnarchive: (threadId: string) => void;
 };
 
-const ThreadStatusIndicator: React.FC<{threadId: string; status: AgentThreadStatus}> = ({
+const ThreadStatusIndicator: React.FC<{threadId: string; status: AgentThreadStatus; driverKind?: string}> = ({
     threadId,
     status,
+    driverKind,
 }) => {
     const {formatMessage} = useIntl();
 
@@ -113,10 +115,17 @@ const ThreadStatusIndicator: React.FC<{threadId: string; status: AgentThreadStat
             aria-label={formatMessage({id: 'agent_harness.sidebar.status.idle', defaultMessage: 'Idle'})}
             data-testid={`agent-sidebar-status-idle-${threadId}`}
         >
-            <span
-                className='AgentSidebarSection__idleDot'
-                aria-hidden='true'
-            />
+            {driverKind ? (
+                <AgentProviderIcon
+                    driverKind={driverKind}
+                    size={13}
+                />
+            ) : (
+                <span
+                    className='AgentSidebarSection__idleDot'
+                    aria-hidden='true'
+                />
+            )}
         </span>
     );
 };
@@ -166,6 +175,7 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
                 <ThreadStatusIndicator
                     threadId={thread.id}
                     status={status}
+                    driverKind={thread.driver_kind}
                 />
                 <span className='SidebarChannelLinkLabel_wrapper AgentSidebarSection__labelWrap'>
                     <span className='SidebarChannelLinkLabel AgentSidebarSection__label'>

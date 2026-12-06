@@ -6,23 +6,23 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 
 import {
-    AlertOutlineIcon,
     ArrowUpIcon,
     ChevronDownIcon,
     CloseIcon,
+    CreationOutlineIcon,
     LockOutlineIcon,
     PaperclipIcon,
-    PlaylistCheckIcon,
+    PencilOutlineIcon,
     SendIcon,
-    ShieldOutlineIcon,
     TuneIcon,
 } from '@mattermost/compass-icons/components';
 import type {
     AgentDriverKind,
-    AgentInteractionMode,
     AgentProviderInstance,
     AgentRuntimeMode,
 } from '@mattermost/types/agent_harness';
+
+import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
 import './agent_composer.scss';
 
@@ -46,12 +46,9 @@ export type Props = {
     providerInstanceId?: string;
     model: string;
     runtimeMode: AgentRuntimeMode | '';
-    interactionMode: AgentInteractionMode;
-    allowServerDefaultRuntimeMode?: boolean;
     onProviderChange: (next: {driverKind: AgentDriverKind; providerInstanceId: string}) => void;
     onModelChange: (model: string) => void;
-    onRuntimeModeChange: (mode: AgentRuntimeMode | '') => void;
-    onInteractionModeChange: (mode: AgentInteractionMode) => void;
+    onRuntimeModeChange: (mode: AgentRuntimeMode) => void;
     settingsLocked?: boolean;
     isRunning?: boolean;
     isStopping?: boolean;
@@ -64,25 +61,25 @@ export type Props = {
     attachments?: AgentComposerAttachment[];
     onAddFiles?: (files: File[]) => void;
     onRemoveAttachment?: (id: string) => void;
+    pendingRequestDrawer?: React.ReactNode;
     banner?: React.ReactNode;
     footnoteLeft?: React.ReactNode;
     footnoteRight?: React.ReactNode;
     errorText?: string | null;
     feedbackText?: string | null;
-    workspaceLabel?: string;
     sendOnCtrlEnter?: boolean;
     allowEmptyWithAttachments?: boolean;
     testIdPrefix?: string;
 };
 
-const ALL_DRIVER_KINDS: AgentDriverKind[] = ['codex', 'claude', 'opencode'];
-const DEFAULT_RUNTIME_MODES: AgentRuntimeMode[] = [
-    'approval-required',
-    'auto-accept-edits',
-    'auto',
+const ALL_DRIVER_KINDS: AgentDriverKind[] = ['claude', 'codex', 'opencode'];
+const ORDERED_RUNTIME_MODES: AgentRuntimeMode[] = [
     'full-access',
+    'auto',
+    'auto-accept-edits',
+    'approval-required',
 ];
-const NARROW_PANE_BREAKPOINT = 560;
+const NARROW_PANE_BREAKPOINT = 520;
 const MAX_TEXTAREA_HEIGHT = 220;
 
 function formatFileSize(bytes?: number): string {
@@ -98,6 +95,58 @@ function formatFileSize(bytes?: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const RuntimeModeIcon: React.FC<{mode: AgentRuntimeMode; size?: number}> = ({mode, size = 14}) => {
+    switch (mode) {
+    case 'full-access':
+        return (
+            <svg
+                width={size}
+                height={size}
+                viewBox='0 0 24 24'
+                fill='none'
+                stroke='currentColor'
+                strokeWidth='2'
+                strokeLinecap='round'
+                strokeLinejoin='round'
+                aria-hidden='true'
+                className='AgentComposer__modeIcon'
+            >
+                <rect
+                    width='18'
+                    height='11'
+                    x='3'
+                    y='11'
+                    rx='2'
+                    ry='2'
+                />
+                <path d='M7 11V7a5 5 0 0 1 9.9-1'/>
+            </svg>
+        );
+    case 'auto':
+        return (
+            <CreationOutlineIcon
+                size={size}
+                className='AgentComposer__modeIcon'
+            />
+        );
+    case 'auto-accept-edits':
+        return (
+            <PencilOutlineIcon
+                size={size}
+                className='AgentComposer__modeIcon'
+            />
+        );
+    case 'approval-required':
+    default:
+        return (
+            <LockOutlineIcon
+                size={size}
+                className='AgentComposer__modeIcon'
+            />
+        );
+    }
+};
+
 const AgentComposer: React.FC<Props> = ({
     value,
     onChange,
@@ -109,12 +158,9 @@ const AgentComposer: React.FC<Props> = ({
     providerInstanceId,
     model,
     runtimeMode,
-    interactionMode,
-    allowServerDefaultRuntimeMode = false,
     onProviderChange,
     onModelChange,
     onRuntimeModeChange,
-    onInteractionModeChange,
     settingsLocked = false,
     isRunning = false,
     isStopping = false,
@@ -127,12 +173,12 @@ const AgentComposer: React.FC<Props> = ({
     attachments = [],
     onAddFiles,
     onRemoveAttachment,
+    pendingRequestDrawer,
     banner,
     footnoteLeft,
     footnoteRight,
     errorText,
     feedbackText,
-    workspaceLabel,
     sendOnCtrlEnter = false,
     allowEmptyWithAttachments = false,
     testIdPrefix = 'agent-composer',
@@ -142,12 +188,12 @@ const AgentComposer: React.FC<Props> = ({
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
     const fileInputRef = useRef<HTMLInputElement | null>(null);
     const settingsBtnRef = useRef<HTMLButtonElement | null>(null);
+    const settingsPopoverRef = useRef<HTMLDivElement | null>(null);
 
     const [isFocused, setIsFocused] = useState(false);
     const [isDragOver, setIsDragOver] = useState(false);
     const [isNarrowPane, setIsNarrowPane] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
-    const [pendingFullAccess, setPendingFullAccess] = useState(false);
 
     const activeProvider = useMemo(() => {
         if (providerInstanceId) {
@@ -159,22 +205,35 @@ const AgentComposer: React.FC<Props> = ({
         return providers.find((p) => p.driver_kind === driverKind) ?? providers[0];
     }, [providers, providerInstanceId, driverKind]);
 
+    const effectiveDriverKind: AgentDriverKind = activeProvider?.driver_kind || driverKind;
+
     const availableRuntimeModes = useMemo<AgentRuntimeMode[]>(() => {
         const reported = activeProvider?.capabilities?.runtime_modes;
         if (reported && reported.length > 0) {
-            return reported;
+            const reportedSet = new Set(reported);
+            const ordered = ORDERED_RUNTIME_MODES.filter((m) => reportedSet.has(m));
+            for (const m of reported) {
+                if (!ordered.includes(m)) {
+                    ordered.push(m);
+                }
+            }
+            return ordered;
         }
-        return DEFAULT_RUNTIME_MODES;
+        return ORDERED_RUNTIME_MODES;
     }, [activeProvider]);
 
-    const supportsPlanMode = Boolean(activeProvider?.capabilities?.supports_plan_mode);
-    const isPlanActive = interactionMode === 'plan';
-    const isFullAccess = runtimeMode === 'full-access';
-    const providerDisplayName = activeProvider?.display_name || driverKind;
-    const providerAuthStatus = activeProvider?.auth_status;
-    const providerStatus = activeProvider?.status;
+    const effectiveRuntimeMode: AgentRuntimeMode = useMemo(() => {
+        if (runtimeMode && availableRuntimeModes.includes(runtimeMode)) {
+            return runtimeMode;
+        }
+        if (availableRuntimeModes.includes('full-access')) {
+            return 'full-access';
+        }
+        return availableRuntimeModes[0] || 'full-access';
+    }, [runtimeMode, availableRuntimeModes]);
 
-    // Container-width responsive detection (desktop split panes / zoom can be narrower than phones).
+    const providerDisplayName = activeProvider?.display_name || getAgentDriverDisplayName(effectiveDriverKind);
+
     useEffect(() => {
         const el = cardRef.current;
         if (!el || typeof ResizeObserver === 'undefined') {
@@ -195,7 +254,6 @@ const AgentComposer: React.FC<Props> = ({
         return () => ro.disconnect();
     }, []);
 
-    // Auto-grow textarea height smoothly without covering transcript.
     useEffect(() => {
         const ta = textareaRef.current;
         if (!ta) {
@@ -203,27 +261,60 @@ const AgentComposer: React.FC<Props> = ({
         }
         ta.style.height = 'auto';
         const nextHeight = Math.min(ta.scrollHeight, MAX_TEXTAREA_HEIGHT);
-        ta.style.height = `${Math.max(44, nextHeight)}px`;
+        ta.style.height = `${Math.max(40, nextHeight)}px`;
     }, [value]);
 
-    // Close popovers when Escape is pressed or settings lock during active run.
     useEffect(() => {
         if (settingsLocked) {
             setSettingsOpen(false);
-            setPendingFullAccess(false);
         }
     }, [settingsLocked]);
 
+    // Move keyboard focus into the narrow settings popover on open and handle outside Escape/click.
+    useEffect(() => {
+        if (!isNarrowPane || !settingsOpen || settingsLocked) {
+            return undefined;
+        }
+        const popover = settingsPopoverRef.current;
+        if (popover) {
+            const firstFocusable = popover.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)');
+            firstFocusable?.focus();
+        }
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                setSettingsOpen(false);
+                settingsBtnRef.current?.focus();
+            }
+        };
+        const onMouseDown = (e: MouseEvent) => {
+            const target = e.target as Node | null;
+            if (
+                target &&
+                !settingsPopoverRef.current?.contains(target) &&
+                !settingsBtnRef.current?.contains(target)
+            ) {
+                setSettingsOpen(false);
+            }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('mousedown', onMouseDown);
+        return () => {
+            document.removeEventListener('keydown', onKeyDown);
+            document.removeEventListener('mousedown', onMouseDown);
+        };
+    }, [isNarrowPane, settingsOpen, settingsLocked]);
+
     const runtimeModeLabel = useCallback((mode: AgentRuntimeMode): string => {
         switch (mode) {
-        case 'approval-required':
-            return formatMessage({id: 'agent_harness.runtime_mode.approval_required', defaultMessage: 'Approval required'});
-        case 'auto-accept-edits':
-            return formatMessage({id: 'agent_harness.runtime_mode.auto_accept_edits', defaultMessage: 'Auto-accept edits'});
-        case 'auto':
-            return formatMessage({id: 'agent_harness.runtime_mode.auto', defaultMessage: 'Auto'});
         case 'full-access':
             return formatMessage({id: 'agent_harness.runtime_mode.full_access', defaultMessage: 'Full access'});
+        case 'auto':
+            return formatMessage({id: 'agent_harness.runtime_mode.auto', defaultMessage: 'Auto'});
+        case 'auto-accept-edits':
+            return formatMessage({id: 'agent_harness.runtime_mode.auto_accept_edits', defaultMessage: 'Auto-accept edits'});
+        case 'approval-required':
+            return formatMessage({id: 'agent_harness.runtime_mode.supervised', defaultMessage: 'Supervised'});
         default:
             return mode;
         }
@@ -245,8 +336,6 @@ const AgentComposer: React.FC<Props> = ({
             return;
         }
         if (isRunning) {
-            // While running, Enter inserts a newline so a finished run never silently changes Enter's meaning.
-            // Cmd/Ctrl+Enter explicitly triggers Steer when supported.
             if ((e.metaKey || e.ctrlKey) && canSteerNow && onSteer) {
                 e.preventDefault();
                 onSteer();
@@ -279,22 +368,10 @@ const AgentComposer: React.FC<Props> = ({
     };
 
     const handleRuntimeSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const nextMode = e.target.value as AgentRuntimeMode | '';
-        if (nextMode === 'full-access' && runtimeMode !== 'full-access') {
-            setPendingFullAccess(true);
-            return;
+        const nextMode = e.target.value as AgentRuntimeMode;
+        if (nextMode) {
+            onRuntimeModeChange(nextMode);
         }
-        setPendingFullAccess(false);
-        onRuntimeModeChange(nextMode);
-    };
-
-    const confirmFullAccess = () => {
-        setPendingFullAccess(false);
-        onRuntimeModeChange('full-access');
-    };
-
-    const cancelFullAccess = () => {
-        setPendingFullAccess(false);
     };
 
     const handleAttachClick = () => {
@@ -354,33 +431,24 @@ const AgentComposer: React.FC<Props> = ({
 
     let defaultPlaceholder = formatMessage({
         id: 'agent_harness.composer.placeholder',
-        defaultMessage: 'Message {provider}...',
+        defaultMessage: 'Ask {provider} anything...',
     }, {provider: providerDisplayName});
     if (isRunning) {
         defaultPlaceholder = supportsSteer ? formatMessage({
             id: 'agent_harness.composer.steer_placeholder',
-            defaultMessage: 'Write a follow-up instruction to steer {provider}...',
+            defaultMessage: 'Send a follow-up to steer {provider}...',
         }, {provider: providerDisplayName}) : formatMessage({
             id: 'agent_harness.composer.working_placeholder',
-            defaultMessage: '{provider} is working... Draft your next message here',
+            defaultMessage: '{provider} is working... Draft your next message',
         }, {provider: providerDisplayName});
     }
 
     const providerSelectValue = activeProvider ? activeProvider.id : driverKind;
     const defaultModelLabel = formatMessage({
-        id: 'agent_harness.composer.provider_default_model',
-        defaultMessage: 'Provider default',
-    });
-    const serverDefaultModeLabel = formatMessage({
-        id: 'agent_harness.composer.server_default_mode',
-        defaultMessage: 'Server default',
+        id: 'agent_harness.composer.default_model',
+        defaultMessage: 'Default model',
     });
     const singleProviderStatic = providers.length === 1 && Boolean(activeProvider);
-
-    const statusDotClass = classNames('AgentComposer__statusDot', {
-        'AgentComposer__statusDot--ready': providerStatus === 'ready' && providerAuthStatus !== 'unauthenticated',
-        'AgentComposer__statusDot--warn': providerAuthStatus === 'unauthenticated' || providerStatus === 'error',
-    });
 
     const selectedModelDisplay = useMemo(() => {
         if (!model) {
@@ -398,17 +466,30 @@ const AgentComposer: React.FC<Props> = ({
         >
             {singleProviderStatic && activeProvider ? (
                 <span
-                    className='AgentComposer__pill AgentComposer__pill--static'
+                    className='AgentComposer__control AgentComposer__control--static'
                     data-testid={`${testIdPrefix}-provider-static`}
                 >
-                    <span className={statusDotClass}/>
-                    <span>{providerDisplayName}</span>
+                    <AgentProviderIcon
+                        driverKind={effectiveDriverKind}
+                        size={15}
+                        className='AgentComposer__providerIcon'
+                    />
+                    <span className='AgentComposer__controlLabel'>{providerDisplayName}</span>
                 </span>
             ) : (
-                <label className='AgentComposer__selectWrap'>
-                    <span className={statusDotClass}/>
+                <label className='AgentComposer__control AgentComposer__selectWrap'>
+                    <AgentProviderIcon
+                        driverKind={effectiveDriverKind}
+                        size={15}
+                        className='AgentComposer__providerIcon'
+                    />
+                    <span className='AgentComposer__controlLabel'>{providerDisplayName}</span>
+                    <ChevronDownIcon
+                        size={13}
+                        className='AgentComposer__chevron'
+                    />
                     <select
-                        className='AgentComposer__select'
+                        className='AgentComposer__selectOverlay'
                         value={providerSelectValue}
                         onChange={handleProviderSelect}
                         disabled={disabled || settingsLocked}
@@ -424,7 +505,7 @@ const AgentComposer: React.FC<Props> = ({
                                     key={prov.id}
                                     value={prov.id}
                                 >
-                                    {prov.display_name || prov.driver_kind}
+                                    {prov.display_name || getAgentDriverDisplayName(prov.driver_kind)}
                                 </option>
                             ))
                         ) : (
@@ -433,21 +514,22 @@ const AgentComposer: React.FC<Props> = ({
                                     key={kind}
                                     value={kind}
                                 >
-                                    {kind}
+                                    {getAgentDriverDisplayName(kind)}
                                 </option>
                             ))
                         )}
                     </select>
-                    <ChevronDownIcon
-                        size={13}
-                        className='AgentComposer__chevron'
-                    />
                 </label>
             )}
 
-            <label className='AgentComposer__selectWrap'>
+            <label className='AgentComposer__control AgentComposer__selectWrap'>
+                <span className='AgentComposer__controlLabel'>{selectedModelDisplay}</span>
+                <ChevronDownIcon
+                    size={13}
+                    className='AgentComposer__chevron'
+                />
                 <select
-                    className='AgentComposer__select'
+                    className='AgentComposer__selectOverlay'
                     value={model}
                     onChange={(e) => onModelChange(e.target.value)}
                     disabled={disabled || settingsLocked}
@@ -470,31 +552,28 @@ const AgentComposer: React.FC<Props> = ({
                         <option value={model}>{model}</option>
                     )}
                 </select>
+            </label>
+
+            {!stacked && (
+                <span
+                    className='AgentComposer__divider'
+                    aria-hidden='true'
+                />
+            )}
+
+            <label className='AgentComposer__control AgentComposer__selectWrap'>
+                <RuntimeModeIcon
+                    mode={effectiveRuntimeMode}
+                    size={14}
+                />
+                <span className='AgentComposer__controlLabel'>{runtimeModeLabel(effectiveRuntimeMode)}</span>
                 <ChevronDownIcon
                     size={13}
                     className='AgentComposer__chevron'
                 />
-            </label>
-
-            <label
-                className={classNames('AgentComposer__selectWrap', {
-                    'AgentComposer__selectWrap--fullAccess': isFullAccess,
-                })}
-            >
-                {isFullAccess ? (
-                    <AlertOutlineIcon
-                        size={13}
-                        className='AgentComposer__modeIcon'
-                    />
-                ) : (
-                    <ShieldOutlineIcon
-                        size={13}
-                        className='AgentComposer__modeIcon'
-                    />
-                )}
                 <select
-                    className='AgentComposer__select'
-                    value={runtimeMode}
+                    className='AgentComposer__selectOverlay'
+                    value={effectiveRuntimeMode}
                     onChange={handleRuntimeSelect}
                     disabled={disabled || settingsLocked}
                     aria-label={formatMessage({
@@ -503,9 +582,6 @@ const AgentComposer: React.FC<Props> = ({
                     })}
                     data-testid={`${testIdPrefix}-runtime-mode`}
                 >
-                    {allowServerDefaultRuntimeMode && (
-                        <option value=''>{serverDefaultModeLabel}</option>
-                    )}
                     {availableRuntimeModes.map((mode) => (
                         <option
                             key={mode}
@@ -515,30 +591,7 @@ const AgentComposer: React.FC<Props> = ({
                         </option>
                     ))}
                 </select>
-                <ChevronDownIcon
-                    size={13}
-                    className='AgentComposer__chevron'
-                />
             </label>
-
-            {supportsPlanMode && (
-                <button
-                    type='button'
-                    className={classNames('AgentComposer__pill AgentComposer__planBtn', {
-                        'AgentComposer__planBtn--active': isPlanActive,
-                    })}
-                    aria-pressed={isPlanActive}
-                    disabled={disabled || settingsLocked}
-                    onClick={() => onInteractionModeChange(isPlanActive ? 'default' : 'plan')}
-                    data-testid={`${testIdPrefix}-plan-toggle`}
-                >
-                    <PlaylistCheckIcon size={13}/>
-                    <FormattedMessage
-                        id='agent_harness.composer.plan'
-                        defaultMessage='Plan'
-                    />
-                </button>
-            )}
         </div>
     );
 
@@ -553,74 +606,15 @@ const AgentComposer: React.FC<Props> = ({
                 </div>
             )}
 
-            {pendingFullAccess && (
-                <div
-                    className='AgentComposer__confirmPopover'
-                    role='dialog'
-                    aria-label={formatMessage({
-                        id: 'agent_harness.composer.full_access_dialog_label',
-                        defaultMessage: 'Confirm Full access mode',
-                    })}
-                    data-testid={`${testIdPrefix}-full-access-confirm`}
-                >
-                    <div className='AgentComposer__confirmTitle'>
-                        <AlertOutlineIcon size={15}/>
-                        <FormattedMessage
-                            id='agent_harness.composer.full_access_title'
-                            defaultMessage='Switch to Full access?'
-                        />
-                    </div>
-                    <p className='AgentComposer__confirmBody'>
-                        <FormattedMessage
-                            id='agent_harness.composer.full_access_body'
-                            defaultMessage='{provider} will run commands and edit files inside {workspace} without asking for per-action approval.'
-                            values={{
-                                provider: <strong>{providerDisplayName}</strong>,
-                                workspace: <code>{workspaceLabel || '/workspace'}</code>,
-                            }}
-                        />
-                    </p>
-                    <div className='AgentComposer__confirmActions'>
-                        <button
-                            type='button'
-                            className='btn btn-tertiary btn-xs'
-                            onClick={cancelFullAccess}
-                            data-testid={`${testIdPrefix}-full-access-cancel`}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.composer.cancel'
-                                defaultMessage='Cancel'
-                            />
-                        </button>
-                        <button
-                            type='button'
-                            className='btn btn-xs AgentComposer__confirmDangerBtn'
-                            onClick={confirmFullAccess}
-                            data-testid={`${testIdPrefix}-full-access-apply`}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.composer.full_access_apply'
-                                defaultMessage='Enable Full access'
-                            />
-                        </button>
-                    </div>
-                </div>
-            )}
-
             {isNarrowPane && settingsOpen && !settingsLocked && (
                 <div
+                    ref={settingsPopoverRef}
                     className='AgentComposer__settingsPopover'
                     role='dialog'
                     aria-label={formatMessage({
                         id: 'agent_harness.composer.settings_popover',
                         defaultMessage: 'Agent execution settings',
                     })}
-                    onKeyDown={(e) => {
-                        if (e.key === 'Escape') {
-                            setSettingsOpen(false);
-                            settingsBtnRef.current?.focus();
-                        }
-                    }}
                     data-testid={`${testIdPrefix}-settings-popover`}
                 >
                     <div className='AgentComposer__settingsPopoverHdr'>
@@ -649,12 +643,19 @@ const AgentComposer: React.FC<Props> = ({
                 </div>
             )}
 
+            {pendingRequestDrawer && (
+                <div className='AgentComposer__drawer'>
+                    {pendingRequestDrawer}
+                </div>
+            )}
+
             <div
                 ref={cardRef}
                 className={classNames('AgentComposer__card', {
                     'AgentComposer__card--focused': isFocused,
                     'AgentComposer__card--dragOver': isDragOver,
                     'AgentComposer__card--narrow': isNarrowPane,
+                    'AgentComposer__card--withDrawer': Boolean(pendingRequestDrawer),
                 })}
                 onDrop={handleDrop}
                 onDragOver={handleDragOver}
@@ -782,30 +783,32 @@ const AgentComposer: React.FC<Props> = ({
                                 return (
                                     <div className='AgentComposer__lockedRow'>
                                         <span
-                                            className='AgentComposer__pill AgentComposer__pill--locked'
+                                            className='AgentComposer__control AgentComposer__control--locked'
                                             title={formatMessage({
                                                 id: 'agent_harness.composer.settings_locked',
                                                 defaultMessage: 'Execution settings are locked while a run is active.',
                                             })}
                                             data-testid={`${testIdPrefix}-locked-summary`}
                                         >
-                                            <LockOutlineIcon size={12}/>
+                                            <AgentProviderIcon
+                                                driverKind={effectiveDriverKind}
+                                                size={14}
+                                                className='AgentComposer__providerIcon'
+                                            />
                                             <span>{providerDisplayName}</span>
                                             <span className='AgentComposer__dotSep'>{'·'}</span>
                                             <span>{selectedModelDisplay}</span>
                                         </span>
-                                        {isFullAccess && (
-                                            <span
-                                                className='AgentComposer__pill AgentComposer__pill--fullAccess'
-                                                data-testid={`${testIdPrefix}-full-access-badge`}
-                                            >
-                                                <AlertOutlineIcon size={13}/>
-                                                <FormattedMessage
-                                                    id='agent_harness.runtime_mode.full_access'
-                                                    defaultMessage='Full access'
-                                                />
-                                            </span>
-                                        )}
+                                        <span
+                                            className='AgentComposer__control AgentComposer__control--locked'
+                                            data-testid={`${testIdPrefix}-runtime-badge`}
+                                        >
+                                            <RuntimeModeIcon
+                                                mode={effectiveRuntimeMode}
+                                                size={13}
+                                            />
+                                            <span>{runtimeModeLabel(effectiveRuntimeMode)}</span>
+                                        </span>
                                     </div>
                                 );
                             }
@@ -815,32 +818,20 @@ const AgentComposer: React.FC<Props> = ({
                                         <button
                                             ref={settingsBtnRef}
                                             type='button'
-                                            className='AgentComposer__pill AgentComposer__pill--soft'
+                                            className='AgentComposer__control'
                                             aria-expanded={settingsOpen}
                                             onClick={() => setSettingsOpen((prev) => !prev)}
                                             data-testid={`${testIdPrefix}-settings-trigger`}
                                         >
-                                            <TuneIcon size={13}/>
-                                            <span>{providerDisplayName}</span>
-                                            <span className='AgentComposer__dotSep'>{'·'}</span>
-                                            <FormattedMessage
-                                                id='agent_harness.composer.settings'
-                                                defaultMessage='Settings'
+                                            <AgentProviderIcon
+                                                driverKind={effectiveDriverKind}
+                                                size={14}
+                                                className='AgentComposer__providerIcon'
                                             />
+                                            <span>{providerDisplayName}</span>
+                                            <TuneIcon size={13}/>
                                             <ChevronDownIcon size={13}/>
                                         </button>
-                                        {isFullAccess && (
-                                            <span
-                                                className='AgentComposer__pill AgentComposer__pill--fullAccess'
-                                                data-testid={`${testIdPrefix}-full-access-badge`}
-                                            >
-                                                <AlertOutlineIcon size={13}/>
-                                                <FormattedMessage
-                                                    id='agent_harness.runtime_mode.full_access'
-                                                    defaultMessage='Full access'
-                                                />
-                                            </span>
-                                        )}
                                     </div>
                                 );
                             }
@@ -859,7 +850,7 @@ const AgentComposer: React.FC<Props> = ({
                                         onClick={onSteer}
                                         title={formatMessage({
                                             id: 'agent_harness.composer.steer_tooltip',
-                                            defaultMessage: 'Send text instruction to current run (Cmd/Ctrl+Enter)',
+                                            defaultMessage: 'Send follow-up instruction to current run (Cmd/Ctrl+Enter)',
                                         })}
                                         data-testid={`${testIdPrefix}-steer-btn`}
                                     >
@@ -876,23 +867,19 @@ const AgentComposer: React.FC<Props> = ({
                                         className='AgentComposer__stopBtn'
                                         disabled={isStopping}
                                         onClick={onStop}
+                                        aria-label={isStopping ?
+                                            formatMessage({id: 'agent_harness.composer.stopping', defaultMessage: 'Stopping...'}) :
+                                            formatMessage({id: 'agent_harness.composer.stop', defaultMessage: 'Stop generation'})}
+                                        title={formatMessage({
+                                            id: 'agent_harness.composer.stop',
+                                            defaultMessage: 'Stop generation',
+                                        })}
                                         data-testid={`${testIdPrefix}-stop-btn`}
                                     >
                                         <span
                                             className='AgentComposer__stopSquare'
                                             aria-hidden='true'
                                         />
-                                        {isStopping ? (
-                                            <FormattedMessage
-                                                id='agent_harness.composer.stopping'
-                                                defaultMessage='Stopping...'
-                                            />
-                                        ) : (
-                                            <FormattedMessage
-                                                id='agent_harness.composer.stop'
-                                                defaultMessage='Stop'
-                                            />
-                                        )}
                                     </button>
                                 )}
                             </>
@@ -911,7 +898,7 @@ const AgentComposer: React.FC<Props> = ({
                                     formatMessage({id: 'agent_harness.composer.send_enter', defaultMessage: 'Send (Enter)'})}
                                 data-testid={`${testIdPrefix}-send-btn`}
                             >
-                                <ArrowUpIcon size={18}/>
+                                <ArrowUpIcon size={17}/>
                             </button>
                         )}
                     </div>

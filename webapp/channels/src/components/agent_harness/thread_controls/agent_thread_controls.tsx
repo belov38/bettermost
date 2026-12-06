@@ -340,7 +340,7 @@ const AgentThreadControls: React.FC<Props> = ({
 
                     <select
                         className='AgentThreadControls__select'
-                        value={thread.runtime_mode || 'auto'}
+                        value={thread.runtime_mode || 'full-access'}
                         onChange={handleRuntimeModeChange}
                         disabled={saving || isArchived}
                         aria-label={formatMessage({

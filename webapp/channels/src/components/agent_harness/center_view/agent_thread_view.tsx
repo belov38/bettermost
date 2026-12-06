@@ -19,7 +19,6 @@ import {
 } from '@mattermost/compass-icons/components';
 import type {
     AgentDriverKind,
-    AgentInteractionMode,
     AgentRuntimeMode,
     AgentThreadPatch,
 } from '@mattermost/types/agent_harness';
@@ -41,6 +40,7 @@ import {
     fetchHarnessThreadDetail,
     getAgentThreadRoute,
     getNewAgentThreadRoute,
+    respondHarnessRuntimeRequest,
     steerAgentThread,
     unarchiveHarnessThread,
     updateHarnessThread,
@@ -55,14 +55,16 @@ import {
     getAgentThreadActiveRun,
     getAgentThreadActiveStreamPostId,
     getAgentThreadById,
-    getAgentThreadPendingRequest,
     getAgentThreadStatus,
     isAgentHarnessEnabled,
     isAgentThreadRunning,
+    makeGetAgentThreadPendingRequests,
 } from 'selectors/views/agent_harness';
 
 import AgentComposer, {type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
+import AgentPendingRequestDrawer from 'components/agent_harness/composer/agent_pending_request_drawer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
+import AgentProviderIcon from 'components/agent_harness/provider_icon';
 import LoadingScreen from 'components/loading_screen';
 import ThreadViewer from 'components/threading/thread_viewer';
 
@@ -115,8 +117,9 @@ const AgentThreadView: React.FC = () => {
     const status = useSelector((state: GlobalState) => (thread ? getAgentThreadStatus(state, thread.id) : 'idle'));
     const isRunning = useSelector((state: GlobalState) => (thread ? isAgentThreadRunning(state, thread.id) : false));
     const activeRun = useSelector((state: GlobalState) => (thread ? getAgentThreadActiveRun(state, thread.id) : undefined));
+    const getPendingRequests = useMemo(() => makeGetAgentThreadPendingRequests(), []);
     const activeStreamPostId = useSelector((state: GlobalState) => (thread ? getAgentThreadActiveStreamPostId(state, thread.id) : ''));
-    const pendingRequest = useSelector((state: GlobalState) => (thread ? getAgentThreadPendingRequest(state, thread.id) : undefined));
+    const pendingRequests = useSelector((state: GlobalState) => getPendingRequests(state, thread?.id || ''));
     const channel = useSelector((state: GlobalState) => (thread?.channel_id ? getChannelSelector(state, thread.channel_id) : undefined));
     const rootPost = useSelector((state: GlobalState) => (thread?.root_post_id ? getPost(state, thread.root_post_id) : undefined));
     const selectedRhsPostId = useSelector(getSelectedPostId);
@@ -131,6 +134,28 @@ const AgentThreadView: React.FC = () => {
     const [stopping, setStopping] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
     const [feedbackText, setFeedbackText] = useState<string | null>(null);
+    const [pinnedPendingRequestId, setPinnedPendingRequestId] = useState<string>('');
+
+    // Keep the active pending request pinned until it resolves so an older hydrated request never hijacks mid-answer.
+    const pendingRequest = useMemo(() => {
+        if (pendingRequests.length === 0) {
+            return undefined;
+        }
+        if (pinnedPendingRequestId) {
+            const pinned = pendingRequests.find((req) => req.id === pinnedPendingRequestId);
+            if (pinned) {
+                return pinned;
+            }
+        }
+        return pendingRequests[0];
+    }, [pendingRequests, pinnedPendingRequestId]);
+
+    useEffect(() => {
+        const nextId = pendingRequest?.id || '';
+        if (nextId !== pinnedPendingRequestId) {
+            setPinnedPendingRequestId(nextId);
+        }
+    }, [pendingRequest?.id, pinnedPendingRequestId]);
 
     const [editingTitle, setEditingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState('');
@@ -138,8 +163,6 @@ const AgentThreadView: React.FC = () => {
     const [confirmArchiveRunning, setConfirmArchiveRunning] = useState(false);
     const [archiveBusy, setArchiveBusy] = useState(false);
     const [copiedLink, setCopiedLink] = useState(false);
-    const [jumpPostId, setJumpPostId] = useState<string | undefined>(undefined);
-    const [jumpFocusedAt, setJumpFocusedAt] = useState<number | undefined>(undefined);
 
     const pendingPatchPromiseRef = useRef<Promise<void>>(Promise.resolve());
     const menuRef = useRef<HTMLDivElement | null>(null);
@@ -155,8 +178,6 @@ const AgentThreadView: React.FC = () => {
         setMenuOpen(false);
         setConfirmArchiveRunning(false);
         setStopping(false);
-        setJumpPostId(undefined);
-        setJumpFocusedAt(undefined);
     }, [threadId]);
 
     const handleDraftChange = useCallback((next: string) => {
@@ -294,9 +315,9 @@ const AgentThreadView: React.FC = () => {
         };
         const modes = matched?.capabilities?.runtime_modes;
         if (modes && modes.length > 0 && thread.runtime_mode && !modes.includes(thread.runtime_mode)) {
-            patch.runtime_mode = modes[0];
+            patch.runtime_mode = modes.includes('full-access') ? 'full-access' : modes[0];
         }
-        if (matched && !matched.capabilities?.supports_plan_mode && thread.interaction_mode === 'plan') {
+        if (thread.interaction_mode === 'plan') {
             patch.interaction_mode = 'default';
         }
         patchThread(patch);
@@ -306,16 +327,35 @@ const AgentThreadView: React.FC = () => {
         patchThread({model});
     }, [patchThread]);
 
-    const handleRuntimeModeChange = useCallback((mode: AgentRuntimeMode | '') => {
-        if (!mode) {
-            return;
-        }
+    const handleRuntimeModeChange = useCallback((mode: AgentRuntimeMode) => {
         patchThread({runtime_mode: mode});
     }, [patchThread]);
 
-    const handleInteractionModeChange = useCallback((mode: AgentInteractionMode) => {
-        patchThread({interaction_mode: mode});
-    }, [patchThread]);
+    const handleRespondPendingRequest = useCallback(async (
+        requestId: string,
+        nextStatus: 'approved' | 'rejected' | 'answered',
+        response?: Record<string, unknown>,
+    ): Promise<string | null> => {
+        const res = await dispatch(respondHarnessRuntimeRequest(requestId, nextStatus, response));
+        if (res.error) {
+            const errObj = res.error as {message?: string; status_code?: number; statusCode?: number};
+            const statusCode = errObj.status_code ?? errObj.statusCode;
+            const errMsg = errObj.message || '';
+            const isAlreadyClosed = statusCode === 409 ||
+                statusCode === 404 ||
+                statusCode === 410 ||
+                (/already|not pending|resolved|closed|not found/i).test(errMsg);
+            if (isAlreadyClosed && threadId) {
+                await dispatch(fetchHarnessThreadDetail(threadId));
+                return null;
+            }
+            return errMsg || formatMessage({
+                id: 'agent_harness.request.error',
+                defaultMessage: 'Failed to send response.',
+            });
+        }
+        return null;
+    }, [dispatch, formatMessage, threadId]);
 
     const handleAddFiles = useCallback(async (files: File[]) => {
         if (!thread?.channel_id) {
@@ -369,6 +409,22 @@ const AgentThreadView: React.FC = () => {
         setSubmitting(true);
         setErrorText(null);
         setFeedbackText(null);
+
+        // Ensure any legacy plan-mode thread reverts to default execution before sending.
+        if (thread.interaction_mode === 'plan') {
+            const resetRes = await dispatch(updateHarnessThread(thread.id, {interaction_mode: 'default'}));
+            if (resetRes.error) {
+                setSubmitting(false);
+                setErrorText(
+                    (resetRes.error as {message?: string})?.message ||
+                    formatMessage({
+                        id: 'agent_harness.center_view.plan_reset_error',
+                        defaultMessage: 'Could not switch this thread out of Plan mode. Please try sending again.',
+                    }),
+                );
+                return;
+            }
+        }
 
         // Ensure any in-flight provider/model/mode patch completes before sending.
         await pendingPatchPromiseRef.current;
@@ -537,14 +593,6 @@ const AgentThreadView: React.FC = () => {
         setEditingTitle(false);
     };
 
-    const handleJumpToPending = () => {
-        const target = activeRun?.response_post_id || activeStreamPostId;
-        if (target) {
-            setJumpPostId(target);
-            setJumpFocusedAt(Date.now());
-        }
-    };
-
     const handleRetryLoad = () => {
         if (!threadId) {
             return;
@@ -708,47 +756,13 @@ const AgentThreadView: React.FC = () => {
     }
 
     const composerBanner = (() => {
-        if (pendingRequest) {
-            return (
-                <div
-                    className='AgentCenterView__bannerStrip'
-                    data-testid='agent-center-pending-banner'
-                >
-                    <span>
-                        <AlertOutlineIcon size={14}/>{' '}
-                        {pendingRequest.kind === 'user_input' ? (
-                            <FormattedMessage
-                                id='agent_harness.center_view.waiting_input_banner'
-                                defaultMessage='Waiting for your input'
-                            />
-                        ) : (
-                            <FormattedMessage
-                                id='agent_harness.center_view.waiting_approval_banner'
-                                defaultMessage='Waiting for your approval'
-                            />
-                        )}
-                    </span>
-                    <button
-                        type='button'
-                        className='AgentCenterView__bannerBtn'
-                        onClick={handleJumpToPending}
-                        data-testid='agent-center-jump-pending-btn'
-                    >
-                        <FormattedMessage
-                            id='agent_harness.center_view.jump_to_card'
-                            defaultMessage='Jump to card'
-                        />
-                    </button>
-                </div>
-            );
-        }
         if (environment && (environment.status === 'suspended' || environment.status === 'degraded' || environment.status === 'error')) {
             return (
                 <div
                     className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
                     data-testid='agent-center-runner-banner'
                 >
-                    <span>
+                    <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
                             id='agent_harness.center_view.runner_disconnected'
                             defaultMessage='Agent runner is not connected.'
@@ -773,7 +787,7 @@ const AgentThreadView: React.FC = () => {
                     className='AgentCenterView__bannerStrip'
                     data-testid='agent-center-unauth-banner'
                 >
-                    <span>
+                    <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
                             id='agent_harness.center_view.provider_unauth'
                             defaultMessage='{provider} is not authenticated yet.'
@@ -795,6 +809,14 @@ const AgentThreadView: React.FC = () => {
         }
         return null;
     })();
+
+    const pendingRequestDrawer = pendingRequest ? (
+        <AgentPendingRequestDrawer
+            request={pendingRequest}
+            pendingCount={pendingRequests.length}
+            onRespond={handleRespondPendingRequest}
+        />
+    ) : null;
 
     const idleEnterHint = sendOnCtrlEnter ? (
         <FormattedMessage
@@ -863,12 +885,10 @@ const AgentThreadView: React.FC = () => {
                 driverKind={thread.driver_kind}
                 providerInstanceId={thread.provider_instance_id}
                 model={thread.model || ''}
-                runtimeMode={thread.runtime_mode || 'auto'}
-                interactionMode={thread.interaction_mode || 'default'}
+                runtimeMode={thread.runtime_mode || 'full-access'}
                 onProviderChange={handleProviderChange}
                 onModelChange={handleModelChange}
                 onRuntimeModeChange={handleRuntimeModeChange}
-                onInteractionModeChange={handleInteractionModeChange}
                 settingsLocked={isRunning || savingSettings}
                 isRunning={isRunning}
                 isStopping={stopping}
@@ -881,10 +901,10 @@ const AgentThreadView: React.FC = () => {
                 attachments={attachments}
                 onAddFiles={handleAddFiles}
                 onRemoveAttachment={handleRemoveAttachment}
+                pendingRequestDrawer={pendingRequestDrawer}
                 banner={composerBanner}
                 errorText={errorText}
                 feedbackText={feedbackText}
-                workspaceLabel={thread.cwd || environment?.workspace_root}
                 sendOnCtrlEnter={sendOnCtrlEnter}
                 allowEmptyWithAttachments={true}
                 footnoteLeft={
@@ -924,7 +944,10 @@ const AgentThreadView: React.FC = () => {
             <header className='AgentCenterView__header'>
                 <div className='AgentCenterView__headerLeft'>
                     <span className='AgentCenterView__botBadge'>
-                        <RobotHappyIcon size={17}/>
+                        <AgentProviderIcon
+                            driverKind={thread.driver_kind}
+                            size={17}
+                        />
                     </span>
                     {editingTitle ? (
                         <form
@@ -1162,8 +1185,6 @@ const AgentThreadView: React.FC = () => {
                         isThreadView={true}
                         surface='agent_center'
                         hideRoot={isSyntheticRoot}
-                        highlightedPostId={jumpPostId}
-                        selectedPostFocusedAt={jumpFocusedAt}
                         footer={composerFooter}
                     />
                 ) : (

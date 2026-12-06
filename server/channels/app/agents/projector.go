@@ -908,7 +908,9 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 			Selected []string `json:"selected"`
 			Custom   string   `json:"custom"`
 			Answers  map[string]struct {
-				Answers []string `json:"answers"`
+				Answers  []string `json:"answers"`
+				Selected []string `json:"selected"`
+				Custom   string   `json:"custom"`
 			} `json:"answers"`
 		}
 		if req.Status == model.AgentRuntimeRequestStatusAnswered && len(req.Response) > 0 {
@@ -968,20 +970,29 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 						}
 					}
 					custom = strings.TrimSpace(ansResp.Custom)
-				} else if qAns, ok := ansResp.Answers[q.ID]; ok && len(qAns.Answers) > 0 {
-					var customParts []string
-					for _, rawVal := range qAns.Answers {
-						val := strings.TrimSpace(rawVal)
-						if val == "" {
-							continue
+				} else if qAns, ok := ansResp.Answers[q.ID]; ok {
+					if len(qAns.Answers) > 0 {
+						var customParts []string
+						for _, rawVal := range qAns.Answers {
+							val := strings.TrimSpace(rawVal)
+							if val == "" {
+								continue
+							}
+							if _, isOpt := optionLabels[val]; isOpt {
+								selected = append(selected, val)
+							} else {
+								customParts = append(customParts, val)
+							}
 						}
-						if _, isOpt := optionLabels[val]; isOpt {
-							selected = append(selected, val)
-						} else {
-							customParts = append(customParts, val)
+						custom = strings.Join(customParts, ", ")
+					} else if len(qAns.Selected) > 0 || strings.TrimSpace(qAns.Custom) != "" {
+						for _, s := range qAns.Selected {
+							if trimmed := strings.TrimSpace(s); trimmed != "" {
+								selected = append(selected, trimmed)
+							}
 						}
+						custom = strings.TrimSpace(qAns.Custom)
 					}
-					custom = strings.Join(customParts, ", ")
 				}
 
 				if len(selected) > 0 || custom != "" {
@@ -1045,11 +1056,52 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 			var ansResp struct {
 				Selected []string `json:"selected"`
 				Custom   string   `json:"custom"`
+				Answer   string   `json:"answer"`
+				Answers  map[string]struct {
+					Answers  []string `json:"answers"`
+					Selected []string `json:"selected"`
+					Custom   string   `json:"custom"`
+				} `json:"answers"`
 			}
 			if json.Unmarshal(req.Response, &ansResp) == nil {
+				selected := ansResp.Selected
+				custom := strings.TrimSpace(ansResp.Custom)
+				if custom == "" && strings.TrimSpace(ansResp.Answer) != "" {
+					custom = strings.TrimSpace(ansResp.Answer)
+				}
+				if len(selected) == 0 && custom == "" && len(ansResp.Answers) > 0 {
+					optionLabels := make(map[string]struct{}, len(payload.Options))
+					for _, o := range payload.Options {
+						if o.Label != "" {
+							optionLabels[o.Label] = struct{}{}
+						}
+					}
+					for _, qAns := range ansResp.Answers {
+						for _, rawVal := range qAns.Answers {
+							val := strings.TrimSpace(rawVal)
+							if val == "" {
+								continue
+							}
+							if _, isOpt := optionLabels[val]; isOpt {
+								selected = append(selected, val)
+							} else if custom == "" {
+								custom = val
+							} else {
+								custom = custom + ", " + val
+							}
+						}
+						if len(qAns.Selected) > 0 {
+							selected = append(selected, qAns.Selected...)
+						}
+						if strings.TrimSpace(qAns.Custom) != "" && custom == "" {
+							custom = strings.TrimSpace(qAns.Custom)
+						}
+						break
+					}
+				}
 				if raw, err := json.Marshal(map[string]any{
-					"selected": ansResp.Selected,
-					"custom":   ansResp.Custom,
+					"selected": selected,
+					"custom":   custom,
 				}); err == nil {
 					resultStr = string(raw)
 				}

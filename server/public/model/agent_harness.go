@@ -586,7 +586,7 @@ func (t *AgentThread) PreSave() {
 		t.TitleSource = AgentTitleSourceFallback
 	}
 	if t.RuntimeMode == "" {
-		t.RuntimeMode = AgentRuntimeModeApprovalRequired
+		t.RuntimeMode = AgentRuntimeModeFullAccess
 	}
 	if t.InteractionMode == "" {
 		t.InteractionMode = AgentInteractionModeDefault

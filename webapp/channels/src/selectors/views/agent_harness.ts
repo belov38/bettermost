@@ -6,6 +6,7 @@ import type {
     AgentProviderInstance,
     AgentRun,
     AgentRunDetail,
+    AgentRuntimeMode,
     AgentRuntimeRequest,
     AgentThread,
     AgentThreadDetail,
@@ -14,6 +15,7 @@ import type {
 import type {Channel} from '@mattermost/types/channels';
 
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
+import {getConfig} from 'mattermost-redux/selectors/entities/general';
 
 import type {GlobalState} from 'types/store';
 import type {AgentPostStreamState} from 'types/store/agent_harness';
@@ -420,22 +422,76 @@ export function getAgentThreadActiveStreamPostId(state: GlobalState, threadId: s
     return '';
 }
 
-export function getAgentThreadPendingRequest(state: GlobalState, threadId: string): AgentRuntimeRequest | undefined {
+export function getAgentHarnessDefaultRuntimeMode(state: GlobalState): AgentRuntimeMode {
+    const raw = (getConfig(state) as Record<string, string | undefined>)?.AgentHarnessDefaultRuntimeMode;
+    if (raw === 'approval-required' || raw === 'auto-accept-edits' || raw === 'auto' || raw === 'full-access') {
+        return raw;
+    }
+    return 'full-access';
+}
+
+export function makeGetAgentThreadPendingRequests() {
+    return createSelector(
+        'makeGetAgentThreadPendingRequests',
+        (state: GlobalState) => state.views?.agentHarness?.runtimeRequestsById,
+        (state: GlobalState, threadId: string) => (threadId ? state.views?.agentHarness?.threadDetailsById?.[threadId]?.pending_requests : undefined),
+        (_state: GlobalState, threadId: string) => threadId,
+        (runtimeRequestsById, detailPending, threadId): AgentRuntimeRequest[] => {
+            if (!threadId) {
+                return EMPTY_REQUESTS;
+            }
+            const merged = new Map<string, AgentRuntimeRequest>();
+            for (const req of detailPending ?? []) {
+                if (req.status === 'pending') {
+                    merged.set(req.id, req);
+                }
+            }
+            for (const req of Object.values(runtimeRequestsById ?? {})) {
+                if (req.agent_thread_id === threadId) {
+                    if (req.status === 'pending') {
+                        merged.set(req.id, req);
+                    } else {
+                        merged.delete(req.id);
+                    }
+                }
+            }
+            if (merged.size === 0) {
+                return EMPTY_REQUESTS;
+            }
+            return Array.from(merged.values()).sort((a, b) => a.create_at - b.create_at);
+        },
+    );
+}
+
+export function getAgentThreadPendingRequests(state: GlobalState, threadId: string): AgentRuntimeRequest[] {
     if (!threadId) {
-        return undefined;
+        return EMPTY_REQUESTS;
     }
     const harness = state.views?.agentHarness;
     if (!harness) {
-        return undefined;
+        return EMPTY_REQUESTS;
     }
-    const byId = Object.values(harness.runtimeRequestsById ?? {}).
-        filter((req) => req.agent_thread_id === threadId && req.status === 'pending').
-        sort((a, b) => a.create_at - b.create_at);
-    if (byId.length > 0) {
-        return byId[0];
+    const merged = new Map<string, AgentRuntimeRequest>();
+    for (const req of harness.threadDetailsById?.[threadId]?.pending_requests ?? []) {
+        if (req.status === 'pending') {
+            merged.set(req.id, req);
+        }
     }
-    const fromDetail = (harness.threadDetailsById?.[threadId]?.pending_requests ?? []).
-        filter((req) => req.status === 'pending').
-        sort((a, b) => a.create_at - b.create_at);
-    return fromDetail[0];
+    for (const req of Object.values(harness.runtimeRequestsById ?? {})) {
+        if (req.agent_thread_id === threadId) {
+            if (req.status === 'pending') {
+                merged.set(req.id, req);
+            } else {
+                merged.delete(req.id);
+            }
+        }
+    }
+    if (merged.size === 0) {
+        return EMPTY_REQUESTS;
+    }
+    return Array.from(merged.values()).sort((a, b) => a.create_at - b.create_at);
+}
+
+export function getAgentThreadPendingRequest(state: GlobalState, threadId: string): AgentRuntimeRequest | undefined {
+    return getAgentThreadPendingRequests(state, threadId)[0];
 }

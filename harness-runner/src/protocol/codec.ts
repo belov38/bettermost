@@ -65,7 +65,7 @@ function requireDriverKind(obj: Record<string, unknown>, field = "driver_kind"):
 }
 
 function parseRuntimeMode(obj: Record<string, unknown>): AgentRuntimeMode {
-  const raw = optionalString(obj, "runtime_mode") ?? "approval-required";
+  const raw = optionalString(obj, "runtime_mode") ?? "full-access";
   if (!VALID_RUNTIME_MODES.has(raw)) {
     throw new Error(`Protocol validation error: invalid runtime_mode "${raw}"`);
   }

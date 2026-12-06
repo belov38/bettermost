@@ -3228,7 +3228,7 @@ func (s *HarnessSettings) SetDefaults() {
 		s.DefaultDriver = new(string(AgentDriverCodex))
 	}
 	if s.DefaultRuntimeMode == nil {
-		s.DefaultRuntimeMode = new(string(AgentRuntimeModeApprovalRequired))
+		s.DefaultRuntimeMode = new(string(AgentRuntimeModeFullAccess))
 	}
 	if s.DefaultIdleSuspendMinutes == nil {
 		s.DefaultIdleSuspendMinutes = new(AgentEnvDefaultIdleSuspendMinutes)

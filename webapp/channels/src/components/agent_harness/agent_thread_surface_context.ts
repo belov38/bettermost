@@ -5,8 +5,12 @@ import React from 'react';
 
 export type AgentThreadSurfaceContextValue = {
     hideExecutionControls: boolean;
+    dockPendingRequests: boolean;
+    minimalPostChrome: boolean;
 };
 
 export const AgentThreadSurfaceContext = React.createContext<AgentThreadSurfaceContextValue>({
     hideExecutionControls: false,
+    dockPendingRequests: false,
+    minimalPostChrome: false,
 });
