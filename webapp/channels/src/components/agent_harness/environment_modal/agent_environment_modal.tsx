@@ -232,6 +232,15 @@ const AgentEnvironmentModal: React.FC<Props> = ({onExited}) => {
         );
     };
 
+    const probeTimerRef = React.useRef<number | null>(null);
+    useEffect(() => {
+        return () => {
+            if (probeTimerRef.current !== null) {
+                window.clearTimeout(probeTimerRef.current);
+            }
+        };
+    }, []);
+
     const handleProbeProviders = async () => {
         const ok = await runAction(
             'probe',
@@ -239,7 +248,14 @@ const AgentEnvironmentModal: React.FC<Props> = ({onExited}) => {
             formatMessage({id: 'agent_harness.providers.probe_requested', defaultMessage: 'Provider re-probe requested.'}),
         );
         if (ok) {
-            dispatch(fetchHarnessProviders());
+            // Live results arrive via the providers.probed WS event; bounded fallback refetch covers missed events.
+            if (probeTimerRef.current !== null) {
+                window.clearTimeout(probeTimerRef.current);
+            }
+            probeTimerRef.current = window.setTimeout(() => {
+                probeTimerRef.current = null;
+                dispatch(fetchHarnessProviders());
+            }, 3500);
         }
     };
 
@@ -257,11 +273,13 @@ const AgentEnvironmentModal: React.FC<Props> = ({onExited}) => {
         if (!selectedThreadId) {
             return;
         }
+        const matchedProvider = providers.find((p) => p.driver_kind === selectedDriver);
         runAction(
             'thread-update',
             () => dispatch(updateHarnessThread(selectedThreadId, {
                 driver_kind: selectedDriver,
-                model: selectedModel || undefined,
+                provider_instance_id: matchedProvider?.id ?? '',
+                model: selectedModel,
                 runtime_mode: selectedRuntimeMode,
             })),
             formatMessage({id: 'agent_harness.providers.thread_updated', defaultMessage: 'Thread agent settings updated.'}),

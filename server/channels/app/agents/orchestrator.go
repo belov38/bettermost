@@ -25,6 +25,7 @@ var (
 	ErrNoActiveRun          = errors.New("no active run on thread")
 	ErrSteerNotSupported    = errors.New("active provider does not support steering")
 	ErrThreadArchived       = errors.New("agent thread is archived")
+	ErrThreadCwdImmutable   = errors.New("working directory cannot be changed after thread creation")
 	ErrInvalidRuntimeStatus = errors.New("invalid runtime request resolution status")
 	ErrSystemBotCollision   = errors.New("agent system bot username collision")
 	ErrProvisionerMismatch  = errors.New("environment provisioner kind does not match active provisioner")
@@ -1408,15 +1409,16 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 		thread.InteractionMode = *patch.InteractionMode
 	}
 	if patch.Cwd != nil {
-		cwd := strings.TrimSpace(*patch.Cwd)
-		if cwd != "" {
-			validatedCwd, cwdErr := o.validateThreadCwd(cwd)
-			if cwdErr != nil {
-				return nil, cwdErr
+		requestedCwd := strings.TrimSpace(*patch.Cwd)
+		currentCwd := strings.TrimSpace(thread.Cwd)
+		if requestedCwd != "" {
+			if normalized, cwdErr := o.validateThreadCwd(requestedCwd); cwdErr == nil {
+				requestedCwd = normalized
 			}
-			cwd = validatedCwd
 		}
-		thread.Cwd = cwd
+		if requestedCwd != currentCwd {
+			return nil, ErrThreadCwdImmutable
+		}
 	}
 
 	updated, err := o.store.UpdateThread(masterCtx, thread)
@@ -2355,6 +2357,24 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		mcpURL = apiBaseURL + "/harness/mcp"
 	}
 
+	// Repair external threads that were created with the obsolete default "/workspace"
+	// before the external runner's first runner.hello reported its true workspace_root.
+	effectiveCwd := thread.Cwd
+	if strings.TrimSpace(effectiveCwd) == "/workspace" && thread.NativeThreadId == "" {
+		if env, envErr := o.store.GetEnvironment(store.RequestContextWithMaster(rctx), thread.EnvironmentId); envErr == nil && env != nil {
+			envRoot := strings.TrimSpace(env.WorkspaceRoot)
+			if !isManagedProvisionerKind(env.ProvisionerKind) && envRoot != "" && envRoot != "/workspace" {
+				effectiveCwd = envRoot
+				repaired := thread.Clone()
+				repaired.Cwd = envRoot
+				if updatedThread, updErr := o.store.UpdateThread(store.RequestContextWithMaster(rctx), repaired); updErr == nil && updatedThread != nil {
+					thread = updatedThread
+					o.projector.PublishThreadUpdated(updatedThread.OwnerUserId, updatedThread, "updated")
+				}
+			}
+		}
+	}
+
 	payload := ServerStartTurnPayload{
 		RunID:              run.Id,
 		ThreadID:           thread.Id,
@@ -2364,7 +2384,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		Model:              run.Model,
 		RuntimeMode:        thread.RuntimeMode,
 		InteractionMode:    thread.InteractionMode,
-		Cwd:                thread.Cwd,
+		Cwd:                effectiveCwd,
 		Prompt:             prompt,
 		Attachments:        attachments,
 		Handoff:            handoff,
@@ -4113,8 +4133,12 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 // without ever leaking internal runner filesystem paths or host details.
 func sanitizeRunErrorMessage(errorCode string) string {
 	switch errorCode {
+	case "invalid_workspace_cwd":
+		return "The runner can't use this thread's working directory. Start a new thread and choose a folder inside the runner workspace."
 	case "workspace_error":
 		return "A workspace configuration error occurred while running the agent."
+	case "auth_error", "unauthenticated":
+		return "The agent provider is not authenticated. Open AI Agent Environment to check credentials."
 	case "driver_error":
 		return "The agent provider encountered an error while processing the turn."
 	case "runner_disconnected":

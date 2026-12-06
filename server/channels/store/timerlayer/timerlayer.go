@@ -1571,6 +1571,22 @@ func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, 
 	return err
 }
 
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.UpdateEnvironmentWorkspaceRoot(rctx, id, workspaceRoot, updateAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentWorkspaceRoot", success, elapsed)
+	}
+	return err
+}
+
 func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
 	start := time.Now()
 

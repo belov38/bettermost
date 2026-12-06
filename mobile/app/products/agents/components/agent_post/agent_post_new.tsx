@@ -465,6 +465,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
     ]);
 
     const isHarnessRunActive = isHarnessPost && ACTIVE_HARNESS_RUN_STATUSES.has(harnessEffectiveStatus);
+    const harnessErrorText = asString(postProps.agent_error) || asString(harnessRunDetail?.run?.error_message);
 
     const noRegenProp = postProps.no_regen;
     const noRegen = noRegenProp === true || noRegenProp === 'true';
@@ -550,6 +551,14 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                         </View>
                     )}
                 </View>
+            )}
+            {isHarnessPost && harnessEffectiveStatus === 'failed' && Boolean(harnessErrorText) && post.message.trim() !== harnessErrorText.trim() && (
+                <Text
+                    style={styles.precontentText}
+                    testID={`agents.harness.post_error.${post.id}`}
+                >
+                    {harnessErrorText}
+                </Text>
             )}
             {conversationError && !isGenerating && !conversationLoading ? (
                 <FormattedText

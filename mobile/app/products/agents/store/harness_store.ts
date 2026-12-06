@@ -83,6 +83,7 @@ class HarnessStoreSingleton {
                 ...current.environment,
                 status: data.status ?? current.environment.status,
                 last_heartbeat_at: data.last_heartbeat_at ?? current.environment.last_heartbeat_at,
+                workspace_root: data.workspace_root || current.environment.workspace_root,
             } :current.environment;
 
         subject.next({

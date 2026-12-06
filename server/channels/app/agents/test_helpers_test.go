@@ -6,6 +6,7 @@ package agents
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -143,6 +144,20 @@ func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, stat
 		existing.LastHeartbeatAt = heartbeatAt
 	}
 	existing.UpdateAt = model.GetMillis()
+	return nil
+}
+
+func (m *memHarnessStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, id string, workspaceRoot string, updateAt int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[id]
+	if !ok || existing.DeleteAt != 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	existing.WorkspaceRoot = strings.TrimSpace(workspaceRoot)
+	if updateAt > existing.UpdateAt {
+		existing.UpdateAt = updateAt
+	}
 	return nil
 }
 

@@ -217,15 +217,9 @@ describe('components/agent_harness/thread_controls/AgentThreadControls', () => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {runtime_mode: 'full-access'});
         });
 
-        // Edit cwd inline
-        await userEvent.click(screen.getByTestId('agent-thread-controls-cwd-btn'));
-        const cwdInput = screen.getByTestId('agent-thread-controls-cwd-input');
-        await userEvent.clear(cwdInput);
-        await userEvent.type(cwdInput, '/workspace/services');
-        await userEvent.click(screen.getByTestId('agent-thread-controls-cwd-save'));
-        await waitFor(() => {
-            expect(updateSpy).toHaveBeenCalledWith('th_1', {cwd: '/workspace/services'});
-        });
+        // Working directory is read-only after thread creation (immutable project binding)
+        expect(screen.getByTestId('agent-thread-controls-cwd-badge')).toHaveTextContent('/workspace/api');
+        expect(screen.queryByTestId('agent-thread-controls-cwd-btn')).not.toBeInTheDocument();
 
         // Mid-turn steer while running
         await userEvent.type(screen.getByTestId('agent-thread-controls-steer-input'), 'Add error handling tests');
@@ -241,13 +235,13 @@ describe('components/agent_harness/thread_controls/AgentThreadControls', () => {
             expect(interruptSpy).toHaveBeenCalledWith('th_1');
         });
 
-        // Change provider to Claude
+        // Change provider to Claude -> resets model to provider default ('')
         await userEvent.selectOptions(screen.getByTestId('agent-thread-controls-provider'), 'prov_claude');
         await waitFor(() => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {
                 driver_kind: 'claude',
                 provider_instance_id: 'prov_claude',
-                model: 'claude-sonnet-4-5',
+                model: '',
             });
         });
     });

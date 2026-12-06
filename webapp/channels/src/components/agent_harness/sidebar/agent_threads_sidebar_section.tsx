@@ -244,17 +244,39 @@ const AgentThreadsSidebarSection: React.FC = () => {
         dispatch(openAgentThread(thread));
     }, [dispatch]);
 
+    const [actionError, setActionError] = useState<string | null>(null);
+
     const handleArchiveThread = useCallback(async (threadId: string) => {
+        setActionError(null);
         setBusyThreads((prev) => ({...prev, [threadId]: true}));
-        await dispatch(archiveHarnessThread(threadId));
+        const res = await dispatch(archiveHarnessThread(threadId));
         setBusyThreads((prev) => ({...prev, [threadId]: false}));
-    }, [dispatch]);
+        if (res.error) {
+            setActionError(
+                (res.error as {message?: string})?.message ||
+                formatMessage({
+                    id: 'agent_harness.sidebar.archive_error',
+                    defaultMessage: 'Failed to archive agent thread.',
+                }),
+            );
+        }
+    }, [dispatch, formatMessage]);
 
     const handleUnarchiveThread = useCallback(async (threadId: string) => {
+        setActionError(null);
         setBusyThreads((prev) => ({...prev, [threadId]: true}));
-        await dispatch(unarchiveHarnessThread(threadId));
+        const res = await dispatch(unarchiveHarnessThread(threadId));
         setBusyThreads((prev) => ({...prev, [threadId]: false}));
-    }, [dispatch]);
+        if (res.error) {
+            setActionError(
+                (res.error as {message?: string})?.message ||
+                formatMessage({
+                    id: 'agent_harness.sidebar.unarchive_error',
+                    defaultMessage: 'Failed to restore agent thread.',
+                }),
+            );
+        }
+    }, [dispatch, formatMessage]);
 
     if (!enabled) {
         return null;
@@ -345,6 +367,15 @@ const AgentThreadsSidebarSection: React.FC = () => {
 
             {!collapsed && (
                 <div className='SidebarChannelGroup_content'>
+                    {actionError && (
+                        <div
+                            className='AgentSidebarSection__error'
+                            role='alert'
+                            data-testid='agent-sidebar-action-error'
+                        >
+                            {actionError}
+                        </div>
+                    )}
                     {showArchived && (
                         <div
                             className='AgentSidebarSection__subHeader'

@@ -1840,6 +1840,27 @@ func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, 
 
 }
 
+func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.UpdateEnvironmentWorkspaceRoot(rctx, id, workspaceRoot, updateAt)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
 
 	tries := 0

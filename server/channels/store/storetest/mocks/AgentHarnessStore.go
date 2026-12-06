@@ -1241,6 +1241,24 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string
 	return r0
 }
 
+// UpdateEnvironmentWorkspaceRoot provides a mock function with given fields: rctx, id, workspaceRoot, updateAt
+func (_m *AgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
+	ret := _m.Called(rctx, id, workspaceRoot, updateAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateEnvironmentWorkspaceRoot")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) error); ok {
+		r0 = rf(rctx, id, workspaceRoot, updateAt)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
 // UpdateEnvironmentStatusIfNodeMatches provides a mock function with given fields: rctx, envID, expectedNodeID, status, heartbeatAt
 func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, status, heartbeatAt)

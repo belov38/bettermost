@@ -50,6 +50,15 @@ func (s *stubStore) GetEnvironmentByTokenHash(_ request.CTX, tokenHash string) (
 	return nil, store.NewErrNotFound("AgentEnvironment", "token")
 }
 
+func (s *stubStore) GetEnvironment(_ request.CTX, id string) (*model.AgentEnvironment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env != nil && s.env.Id == id {
+		return s.env.Clone(), nil
+	}
+	return nil, store.NewErrNotFound("AgentEnvironment", id)
+}
+
 func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status model.AgentEnvironmentStatus, nodeID string, hb int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -58,6 +67,13 @@ func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status mode
 	if hb > 0 {
 		s.env.LastHeartbeatAt = hb
 	}
+	return nil
+}
+
+func (s *stubStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, _ string, workspaceRoot string, _ int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.env.WorkspaceRoot = workspaceRoot
 	return nil
 }
 

@@ -5,7 +5,7 @@ import React, {useEffect, useMemo, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
-import {RobotHappyIcon} from '@mattermost/compass-icons/components';
+import {ChevronDownIcon, ChevronRightIcon, RobotHappyIcon} from '@mattermost/compass-icons/components';
 import {Button} from '@mattermost/compass-ui/components/button';
 import {GenericModal} from '@mattermost/components';
 import type {
@@ -13,9 +13,6 @@ import type {
     AgentRuntimeMode,
     AgentThreadCreateRequest,
 } from '@mattermost/types/agent_harness';
-
-import {getAgents} from 'mattermost-redux/actions/agents';
-import {getAgents as getAgentsSelector} from 'mattermost-redux/selectors/entities/agents';
 
 import {
     createHarnessThread,
@@ -29,7 +26,7 @@ import {
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
-import type {DispatchFunc, GlobalState} from 'types/store';
+import type {DispatchFunc} from 'types/store';
 
 import './new_agent_thread_modal.scss';
 
@@ -37,7 +34,9 @@ export type Props = {
     onExited: () => void;
 };
 
-const ALL_DRIVER_KINDS: AgentDriverKind[] = ['codex', 'claude', 'opencode'];
+const FORM_ID = 'newAgentThreadForm';
+
+const ALL_DRIVER_KINDS: AgentDriverKind[] = ['claude', 'codex', 'opencode'];
 
 const ALL_RUNTIME_MODES: AgentRuntimeMode[] = [
     'approval-required',
@@ -53,17 +52,15 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
     const enabled = useSelector(isAgentHarnessEnabled);
     const providers = useSelector(getAgentProviders);
     const environment = useSelector(getAgentEnvironment);
-    const rawAgents = useSelector((state: GlobalState) => getAgentsSelector(state));
-    const agents = useMemo(() => (Array.isArray(rawAgents) ? rawAgents : []), [rawAgents]);
 
-    const [selectedBotId, setSelectedBotId] = useState<string>('');
-    const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind>('codex');
+    const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind | ''>('');
     const [selectedProviderId, setSelectedProviderId] = useState<string>('');
     const [selectedModel, setSelectedModel] = useState<string>('');
-    const [runtimeMode, setRuntimeMode] = useState<AgentRuntimeMode>('auto');
+    const [runtimeMode, setRuntimeMode] = useState<AgentRuntimeMode | ''>('');
     const [cwd, setCwd] = useState<string>('');
     const [title, setTitle] = useState<string>('');
     const [initialPrompt, setInitialPrompt] = useState<string>('');
+    const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
     const [didInitProvider, setDidInitProvider] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -74,20 +71,21 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         }
         dispatch(fetchHarnessProviders());
         dispatch(fetchHarnessEnvironment());
-        dispatch(getAgents());
     }, [dispatch, enabled]);
 
-    // Sync default provider/model once providers arrive (during render per React guidance).
+    // Pick the first ready provider once providers load, leaving model and runtimeMode
+    // empty so the thread inherits provider/server defaults unless explicitly overridden.
     if (!didInitProvider && providers.length > 0) {
         const preferred = providers.find((p) => p.enabled && p.status === 'ready') ?? providers[0];
-        const defaultModel = preferred.models?.find((m) => m.is_default)?.id ?? preferred.models?.[0]?.id ?? '';
         setDidInitProvider(true);
         setSelectedDriver(preferred.driver_kind);
         setSelectedProviderId(preferred.id);
-        setSelectedModel(defaultModel);
     }
 
-    const effectiveBotId = selectedBotId || (agents.find((a) => a.is_default)?.id ?? agents[0]?.id ?? '');
+    const readyProviders = useMemo(
+        () => providers.filter((p) => p.enabled && p.status === 'ready'),
+        [providers],
+    );
 
     const activeProvider = useMemo(() => {
         if (selectedProviderId) {
@@ -96,8 +94,11 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                 return byId;
             }
         }
-        return providers.find((p) => p.driver_kind === selectedDriver);
-    }, [providers, selectedProviderId, selectedDriver]);
+        if (selectedDriver) {
+            return providers.find((p) => p.driver_kind === selectedDriver);
+        }
+        return readyProviders[0] ?? providers[0];
+    }, [providers, readyProviders, selectedProviderId, selectedDriver]);
 
     const availableRuntimeModes = useMemo<AgentRuntimeMode[]>(() => {
         const supported = activeProvider?.capabilities?.runtime_modes;
@@ -116,11 +117,10 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         if (matchedProvider) {
             setSelectedDriver(matchedProvider.driver_kind);
             setSelectedProviderId(matchedProvider.id);
-            const defModel = matchedProvider.models?.find((m) => m.is_default)?.id ?? matchedProvider.models?.[0]?.id ?? '';
-            setSelectedModel(defModel);
+            setSelectedModel('');
             const supportedModes = matchedProvider.capabilities?.runtime_modes;
-            if (supportedModes && supportedModes.length > 0 && !supportedModes.includes(runtimeMode)) {
-                setRuntimeMode(supportedModes[0]);
+            if (runtimeMode && supportedModes && supportedModes.length > 0 && !supportedModes.includes(runtimeMode)) {
+                setRuntimeMode('');
             }
         } else {
             setSelectedDriver(value as AgentDriverKind);
@@ -129,20 +129,25 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         }
     };
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
+    const submitThread = async () => {
+        if (submitting) {
+            return;
+        }
         setSubmitting(true);
         setErrorMessage(null);
 
-        const req: AgentThreadCreateRequest = {
-            driver_kind: selectedDriver,
-            runtime_mode: runtimeMode,
-        };
+        const req: AgentThreadCreateRequest = {};
+        if (selectedDriver) {
+            req.driver_kind = selectedDriver;
+        }
         if (selectedProviderId) {
             req.provider_instance_id = selectedProviderId;
         }
         if (selectedModel) {
             req.model = selectedModel;
+        }
+        if (runtimeMode) {
+            req.runtime_mode = runtimeMode;
         }
         const trimmedCwd = cwd.trim();
         if (trimmedCwd) {
@@ -175,6 +180,18 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         onExited();
     };
 
+    const handleSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        submitThread();
+    };
+
+    const handlePromptKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            submitThread();
+        }
+    };
+
     const runtimeModeLabel = (mode: AgentRuntimeMode): string => {
         switch (mode) {
         case 'approval-required':
@@ -190,13 +207,56 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         }
     };
 
-    const providerSelectValue = activeProvider ? activeProvider.id : selectedDriver;
+    const providerSelectValue = activeProvider ? activeProvider.id : (selectedDriver || ALL_DRIVER_KINDS[0]);
     const defaultModelLabel = formatMessage({
-        id: 'agent_harness.new_thread.default_model',
-        defaultMessage: 'Default model',
+        id: 'agent_harness.new_thread.provider_default_model',
+        defaultMessage: 'Provider default',
+    });
+    const serverDefaultModeLabel = formatMessage({
+        id: 'agent_harness.new_thread.server_default_mode',
+        defaultMessage: 'Server default',
     });
     const cwdPlaceholder = environment?.workspace_root || '/workspace';
     const formatProviderOption = (name: string, status: string) => `${name} (${status})`;
+    const showSingleProviderIdentity = providers.length === 1 && Boolean(activeProvider);
+
+    const footerContent = (
+        <div className='NewAgentThreadModal__footer'>
+            <Button
+                type='button'
+                emphasis='tertiary'
+                size='medium'
+                onClick={onExited}
+                disabled={submitting}
+                data-testid='new-agent-thread-cancel-btn'
+            >
+                <FormattedMessage
+                    id='agent_harness.new_thread.cancel'
+                    defaultMessage='Cancel'
+                />
+            </Button>
+            <Button
+                type='submit'
+                form={FORM_ID}
+                emphasis='primary'
+                size='medium'
+                disabled={submitting}
+                data-testid='new-agent-thread-submit-btn'
+            >
+                {submitting ? (
+                    <FormattedMessage
+                        id='agent_harness.new_thread.creating'
+                        defaultMessage='Creating...'
+                    />
+                ) : (
+                    <FormattedMessage
+                        id='agent_harness.new_thread.create'
+                        defaultMessage='Start Thread'
+                    />
+                )}
+            </Button>
+        </div>
+    );
 
     return (
         <GenericModal
@@ -211,10 +271,14 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                     />
                 </span>
             }
+            footerContent={footerContent}
             onExited={onExited}
             compassDesign={true}
+            autoCloseOnConfirmButton={false}
+            enforceFocus={true}
         >
             <form
+                id={FORM_ID}
                 className='NewAgentThreadModal__form'
                 onSubmit={handleSubmit}
                 data-testid='new-agent-thread-modal'
@@ -229,38 +293,49 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                     </div>
                 )}
 
-                {agents.length > 0 && (
-                    <div className='NewAgentThreadModal__field'>
-                        <label
-                            htmlFor='newAgentThreadBot'
-                            className='NewAgentThreadModal__label'
-                        >
-                            <FormattedMessage
-                                id='agent_harness.new_thread.agent_bot'
-                                defaultMessage='Agent'
-                            />
-                        </label>
-                        <select
-                            id='newAgentThreadBot'
-                            className='form-control'
-                            value={effectiveBotId}
-                            onChange={(e) => setSelectedBotId(e.target.value)}
-                            disabled={submitting}
-                            data-testid='new-agent-thread-bot-select'
-                        >
-                            {agents.map((bot) => (
-                                <option
-                                    key={bot.id}
-                                    value={bot.id}
-                                >
-                                    {bot.displayName || bot.username}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                )}
+                <div className='NewAgentThreadModal__field'>
+                    <label
+                        htmlFor='newAgentThreadPrompt'
+                        className='NewAgentThreadModal__label'
+                    >
+                        <FormattedMessage
+                            id='agent_harness.new_thread.first_message'
+                            defaultMessage='First message (optional)'
+                        />
+                    </label>
+                    <textarea
+                        id='newAgentThreadPrompt'
+                        className='form-control NewAgentThreadModal__textarea'
+                        rows={4}
+                        autoFocus={true}
+                        value={initialPrompt}
+                        onChange={(e) => setInitialPrompt(e.target.value)}
+                        onKeyDown={handlePromptKeyDown}
+                        placeholder={formatMessage({
+                            id: 'agent_harness.new_thread.prompt_placeholder',
+                            defaultMessage: 'Describe what you want the agent to work on...',
+                        })}
+                        disabled={submitting}
+                        data-testid='new-agent-thread-prompt-input'
+                    />
+                </div>
 
-                <div className='NewAgentThreadModal__row'>
+                {showSingleProviderIdentity && activeProvider ? (
+                    <div
+                        className='NewAgentThreadModal__providerIdentity'
+                        data-testid='new-agent-thread-provider-identity'
+                    >
+                        <span className='NewAgentThreadModal__label'>
+                            <FormattedMessage
+                                id='agent_harness.new_thread.provider'
+                                defaultMessage='Provider'
+                            />
+                        </span>
+                        <span className='NewAgentThreadModal__providerPill'>
+                            {formatProviderOption(activeProvider.display_name || activeProvider.driver_kind, activeProvider.status)}
+                        </span>
+                    </div>
+                ) : (
                     <div className='NewAgentThreadModal__field'>
                         <label
                             htmlFor='newAgentThreadProvider'
@@ -300,176 +375,144 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                             )}
                         </select>
                     </div>
+                )}
 
-                    <div className='NewAgentThreadModal__field'>
-                        <label
-                            htmlFor='newAgentThreadModel'
-                            className='NewAgentThreadModal__label'
-                        >
-                            <FormattedMessage
-                                id='agent_harness.new_thread.model'
-                                defaultMessage='Model'
-                            />
-                        </label>
-                        <select
-                            id='newAgentThreadModel'
-                            className='form-control'
-                            value={selectedModel}
-                            onChange={(e) => setSelectedModel(e.target.value)}
-                            disabled={submitting}
-                            data-testid='new-agent-thread-model-select'
-                        >
-                            <option value=''>
-                                {defaultModelLabel}
-                            </option>
-                            {(activeProvider?.models ?? []).map((m) => (
-                                <option
-                                    key={m.id}
-                                    value={m.id}
-                                >
-                                    {m.display_name || m.id}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-                </div>
-
-                <div className='NewAgentThreadModal__row'>
-                    <div className='NewAgentThreadModal__field'>
-                        <label
-                            htmlFor='newAgentThreadRuntimeMode'
-                            className='NewAgentThreadModal__label'
-                        >
-                            <FormattedMessage
-                                id='agent_harness.new_thread.runtime_mode'
-                                defaultMessage='Runtime Mode'
-                            />
-                        </label>
-                        <select
-                            id='newAgentThreadRuntimeMode'
-                            className='form-control'
-                            value={runtimeMode}
-                            onChange={(e) => setRuntimeMode(e.target.value as AgentRuntimeMode)}
-                            disabled={submitting}
-                            data-testid='new-agent-thread-runtime-mode-select'
-                        >
-                            {availableRuntimeModes.map((mode) => (
-                                <option
-                                    key={mode}
-                                    value={mode}
-                                >
-                                    {runtimeModeLabel(mode)}
-                                </option>
-                            ))}
-                        </select>
-                    </div>
-
-                    <div className='NewAgentThreadModal__field'>
-                        <label
-                            htmlFor='newAgentThreadCwd'
-                            className='NewAgentThreadModal__label'
-                        >
-                            <FormattedMessage
-                                id='agent_harness.new_thread.cwd'
-                                defaultMessage='Working Directory (optional)'
-                            />
-                        </label>
-                        <input
-                            id='newAgentThreadCwd'
-                            type='text'
-                            className='form-control'
-                            value={cwd}
-                            onChange={(e) => setCwd(e.target.value)}
-                            placeholder={cwdPlaceholder}
-                            disabled={submitting}
-                            data-testid='new-agent-thread-cwd-input'
-                        />
-                    </div>
-                </div>
-
-                <div className='NewAgentThreadModal__field'>
-                    <label
-                        htmlFor='newAgentThreadTitle'
-                        className='NewAgentThreadModal__label'
-                    >
-                        <FormattedMessage
-                            id='agent_harness.new_thread.thread_title'
-                            defaultMessage='Title (optional)'
-                        />
-                    </label>
-                    <input
-                        id='newAgentThreadTitle'
-                        type='text'
-                        className='form-control'
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                        placeholder={formatMessage({
-                            id: 'agent_harness.new_thread.title_placeholder',
-                            defaultMessage: 'e.g. Fix checkout tests',
-                        })}
-                        disabled={submitting}
-                        data-testid='new-agent-thread-title-input'
-                    />
-                </div>
-
-                <div className='NewAgentThreadModal__field'>
-                    <label
-                        htmlFor='newAgentThreadPrompt'
-                        className='NewAgentThreadModal__label'
-                    >
-                        <FormattedMessage
-                            id='agent_harness.new_thread.initial_prompt'
-                            defaultMessage='Initial Prompt (optional)'
-                        />
-                    </label>
-                    <textarea
-                        id='newAgentThreadPrompt'
-                        className='form-control NewAgentThreadModal__textarea'
-                        rows={4}
-                        value={initialPrompt}
-                        onChange={(e) => setInitialPrompt(e.target.value)}
-                        placeholder={formatMessage({
-                            id: 'agent_harness.new_thread.prompt_placeholder',
-                            defaultMessage: 'Describe what you want the agent to work on...',
-                        })}
-                        disabled={submitting}
-                        data-testid='new-agent-thread-prompt-input'
-                    />
-                </div>
-
-                <div className='NewAgentThreadModal__footer'>
-                    <Button
+                <div className='NewAgentThreadModal__advanced'>
+                    <button
                         type='button'
-                        emphasis='tertiary'
-                        size='medium'
-                        onClick={onExited}
-                        disabled={submitting}
-                        data-testid='new-agent-thread-cancel-btn'
+                        className='NewAgentThreadModal__advancedToggle'
+                        aria-expanded={advancedOpen}
+                        aria-controls='newAgentThreadAdvancedPanel'
+                        onClick={() => setAdvancedOpen((open) => !open)}
+                        data-testid='new-agent-thread-advanced-toggle'
                     >
+                        {advancedOpen ? <ChevronDownIcon size={16}/> : <ChevronRightIcon size={16}/>}
                         <FormattedMessage
-                            id='agent_harness.new_thread.cancel'
-                            defaultMessage='Cancel'
+                            id='agent_harness.new_thread.advanced_options'
+                            defaultMessage='Advanced options'
                         />
-                    </Button>
-                    <Button
-                        type='submit'
-                        emphasis='primary'
-                        size='medium'
-                        disabled={submitting}
-                        data-testid='new-agent-thread-submit-btn'
-                    >
-                        {submitting ? (
-                            <FormattedMessage
-                                id='agent_harness.new_thread.creating'
-                                defaultMessage='Creating...'
-                            />
-                        ) : (
-                            <FormattedMessage
-                                id='agent_harness.new_thread.create'
-                                defaultMessage='Start Thread'
-                            />
-                        )}
-                    </Button>
+                    </button>
+
+                    {advancedOpen && (
+                        <div
+                            id='newAgentThreadAdvancedPanel'
+                            className='NewAgentThreadModal__advancedPanel'
+                            data-testid='new-agent-thread-advanced-panel'
+                        >
+                            <div className='NewAgentThreadModal__row'>
+                                <div className='NewAgentThreadModal__field'>
+                                    <label
+                                        htmlFor='newAgentThreadModel'
+                                        className='NewAgentThreadModal__label'
+                                    >
+                                        <FormattedMessage
+                                            id='agent_harness.new_thread.model'
+                                            defaultMessage='Model'
+                                        />
+                                    </label>
+                                    <select
+                                        id='newAgentThreadModel'
+                                        className='form-control'
+                                        value={selectedModel}
+                                        onChange={(e) => setSelectedModel(e.target.value)}
+                                        disabled={submitting}
+                                        data-testid='new-agent-thread-model-select'
+                                    >
+                                        <option value=''>
+                                            {defaultModelLabel}
+                                        </option>
+                                        {(activeProvider?.models ?? []).map((m) => (
+                                            <option
+                                                key={m.id}
+                                                value={m.id}
+                                            >
+                                                {m.display_name || m.id}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div className='NewAgentThreadModal__field'>
+                                    <label
+                                        htmlFor='newAgentThreadRuntimeMode'
+                                        className='NewAgentThreadModal__label'
+                                    >
+                                        <FormattedMessage
+                                            id='agent_harness.new_thread.runtime_mode'
+                                            defaultMessage='Runtime Mode'
+                                        />
+                                    </label>
+                                    <select
+                                        id='newAgentThreadRuntimeMode'
+                                        className='form-control'
+                                        value={runtimeMode}
+                                        onChange={(e) => setRuntimeMode(e.target.value as AgentRuntimeMode | '')}
+                                        disabled={submitting}
+                                        data-testid='new-agent-thread-runtime-mode-select'
+                                    >
+                                        <option value=''>
+                                            {serverDefaultModeLabel}
+                                        </option>
+                                        {availableRuntimeModes.map((mode) => (
+                                            <option
+                                                key={mode}
+                                                value={mode}
+                                            >
+                                                {runtimeModeLabel(mode)}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div className='NewAgentThreadModal__field'>
+                                <label
+                                    htmlFor='newAgentThreadCwd'
+                                    className='NewAgentThreadModal__label'
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.new_thread.cwd'
+                                        defaultMessage='Working Directory (optional)'
+                                    />
+                                </label>
+                                <input
+                                    id='newAgentThreadCwd'
+                                    type='text'
+                                    className='form-control'
+                                    value={cwd}
+                                    onChange={(e) => setCwd(e.target.value)}
+                                    placeholder={cwdPlaceholder}
+                                    disabled={submitting}
+                                    data-testid='new-agent-thread-cwd-input'
+                                />
+                            </div>
+
+                            <div className='NewAgentThreadModal__field'>
+                                <label
+                                    htmlFor='newAgentThreadTitle'
+                                    className='NewAgentThreadModal__label'
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.new_thread.thread_title'
+                                        defaultMessage='Title (optional)'
+                                    />
+                                </label>
+                                <input
+                                    id='newAgentThreadTitle'
+                                    type='text'
+                                    className='form-control'
+                                    value={title}
+                                    onChange={(e) => setTitle(e.target.value)}
+                                    placeholder={formatMessage({
+                                        id: 'agent_harness.new_thread.title_placeholder',
+                                        defaultMessage: 'e.g. Fix checkout tests',
+                                    })}
+                                    disabled={submitting}
+                                    data-testid='new-agent-thread-title-input'
+                                />
+                            </div>
+                        </div>
+                    )}
                 </div>
             </form>
         </GenericModal>

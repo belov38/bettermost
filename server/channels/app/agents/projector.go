@@ -451,6 +451,9 @@ func (p *Projector) PersistRunTerminal(
 	props := model.StringInterface{
 		"harness_status": string(status),
 	}
+	if status == model.AgentRunStatusFailed && safeErrorMessage != "" {
+		props["agent_error"] = safeErrorMessage
+	}
 	if reasoning != "" {
 		props["reasoning_summary"] = reasoning
 	}

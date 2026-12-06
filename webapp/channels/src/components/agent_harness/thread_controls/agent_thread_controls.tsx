@@ -7,10 +7,7 @@ import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
 import {
-    CheckIcon,
-    CloseIcon,
     FolderOutlineIcon,
-    PencilOutlineIcon,
     RobotHappyIcon,
     SendIcon,
 } from '@mattermost/compass-icons/components';
@@ -81,8 +78,6 @@ const AgentThreadControls: React.FC<Props> = ({
         thread ? isAgentThreadRunning(state, thread.id) : false
     ));
 
-    const [editingCwd, setEditingCwd] = useState(false);
-    const [cwdDraft, setCwdDraft] = useState('');
     const [steerText, setSteerText] = useState('');
     const [saving, setSaving] = useState(false);
     const [steering, setSteering] = useState(false);
@@ -94,8 +89,6 @@ const AgentThreadControls: React.FC<Props> = ({
     // Reset transient inline UI when switching to another thread (during render per React guidance).
     if (thread?.id !== prevThreadId) {
         setPrevThreadId(thread?.id);
-        setEditingCwd(false);
-        setCwdDraft('');
         setSteerText('');
         setErrorText(null);
         setFeedbackText(null);
@@ -151,16 +144,16 @@ const AgentThreadControls: React.FC<Props> = ({
         const value = e.target.value;
         const provider = providers.find((p) => p.id === value || p.driver_kind === value);
         if (provider) {
-            const defModel = provider.models?.find((m) => m.is_default)?.id ?? provider.models?.[0]?.id ?? '';
             patchThread({
                 driver_kind: provider.driver_kind,
                 provider_instance_id: provider.id,
-                model: defModel,
+                model: '',
             });
             return;
         }
         patchThread({
             driver_kind: value as AgentDriverKind,
+            provider_instance_id: '',
             model: '',
         });
     };
@@ -171,18 +164,6 @@ const AgentThreadControls: React.FC<Props> = ({
 
     const handleRuntimeModeChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         patchThread({runtime_mode: e.target.value as AgentRuntimeMode});
-    };
-
-    const handleStartEditCwd = () => {
-        setCwdDraft(thread.cwd || '');
-        setEditingCwd(true);
-        setErrorText(null);
-    };
-
-    const handleSaveCwd = async (e: React.FormEvent) => {
-        e.preventDefault();
-        await patchThread({cwd: cwdDraft.trim()});
-        setEditingCwd(false);
     };
 
     const handleUnarchive = async () => {
@@ -247,11 +228,14 @@ const AgentThreadControls: React.FC<Props> = ({
 
     const providerValue = matchedProvider ? matchedProvider.id : thread.driver_kind;
     const defaultModelLabel = formatMessage({
-        id: 'agent_harness.thread_controls.default_model',
-        defaultMessage: 'Default model',
+        id: 'agent_harness.thread_controls.provider_default_model',
+        defaultMessage: 'Provider default',
     });
-    const defaultCwdPath = '/workspace';
-    const displayCwd = thread.cwd || defaultCwdPath;
+    const fallbackWorkspaceLabel = formatMessage({
+        id: 'agent_harness.thread_controls.thread_workspace',
+        defaultMessage: 'Thread workspace',
+    });
+    const displayCwd = thread.cwd || fallbackWorkspaceLabel;
 
     return (
         <div
@@ -375,66 +359,16 @@ const AgentThreadControls: React.FC<Props> = ({
                         ))}
                     </select>
 
-                    {editingCwd ? (
-                        <form
-                            className='AgentThreadControls__cwdForm'
-                            onSubmit={handleSaveCwd}
-                            data-testid='agent-thread-controls-cwd-form'
-                        >
-                            <input
-                                type='text'
-                                className='AgentThreadControls__cwdInput'
-                                value={cwdDraft}
-                                onChange={(e) => setCwdDraft(e.target.value)}
-                                placeholder={defaultCwdPath}
-                                aria-label={formatMessage({
-                                    id: 'agent_harness.thread_controls.cwd_input',
-                                    defaultMessage: 'Working directory',
-                                })}
-                                disabled={saving}
-                                data-testid='agent-thread-controls-cwd-input'
-                            />
-                            <button
-                                type='submit'
-                                className='AgentThreadControls__iconBtn'
-                                disabled={saving}
-                                aria-label={formatMessage({
-                                    id: 'agent_harness.thread_controls.save_cwd',
-                                    defaultMessage: 'Save working directory',
-                                })}
-                                data-testid='agent-thread-controls-cwd-save'
-                            >
-                                <CheckIcon size={14}/>
-                            </button>
-                            <button
-                                type='button'
-                                className='AgentThreadControls__iconBtn'
-                                onClick={() => setEditingCwd(false)}
-                                aria-label={formatMessage({
-                                    id: 'agent_harness.thread_controls.cancel_cwd',
-                                    defaultMessage: 'Cancel editing working directory',
-                                })}
-                                data-testid='agent-thread-controls-cwd-cancel'
-                            >
-                                <CloseIcon size={14}/>
-                            </button>
-                        </form>
-                    ) : (
-                        <button
-                            type='button'
-                            className='AgentThreadControls__cwdChip'
-                            onClick={handleStartEditCwd}
-                            disabled={saving || isArchived}
-                            title={thread.cwd || formatMessage({id: 'agent_harness.thread_controls.set_cwd', defaultMessage: 'Set working directory'})}
-                            data-testid='agent-thread-controls-cwd-btn'
-                        >
-                            <FolderOutlineIcon size={13}/>
-                            <span className='AgentThreadControls__cwdText'>
-                                {displayCwd}
-                            </span>
-                            <PencilOutlineIcon size={12}/>
-                        </button>
-                    )}
+                    <span
+                        className='AgentThreadControls__cwdChip AgentThreadControls__cwdChip--readonly'
+                        title={thread.cwd || fallbackWorkspaceLabel}
+                        data-testid='agent-thread-controls-cwd-badge'
+                    >
+                        <FolderOutlineIcon size={13}/>
+                        <span className='AgentThreadControls__cwdText'>
+                            {displayCwd}
+                        </span>
+                    </span>
                 </div>
             </div>
 
