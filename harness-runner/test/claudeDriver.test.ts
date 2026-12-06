@@ -113,12 +113,17 @@ describe("ClaudeDriver", () => {
       workspaceRoot: tmpDir,
       baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
       probeCliVersionFn: async () => "2.1.10",
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {},
+        close() {},
+      }),
     });
     const unauth = await unauthDriver.probe();
     expect(unauth.status).toBe("ready");
     expect(unauth.version).toBe("2.1.10");
     expect(unauth.authStatus).toBe("unauthenticated");
-    expect(unauth.models.length).toBeGreaterThan(0);
+    expect(unauth.models).toEqual([]);
 
     const apiKeyDriver = new ClaudeDriver({
       binaryPath: "claude",
@@ -130,10 +135,52 @@ describe("ClaudeDriver", () => {
         ANTHROPIC_API_KEY: "sk-ant-test",
       },
       probeCliVersionFn: async () => "2.1.10",
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {},
+        close() {},
+        async initializationResult() {
+          return {
+            account: { tokenSource: "ANTHROPIC_API_KEY" },
+            models: [
+              { value: "default", displayName: "Default (recommended)", description: "Use the default model" },
+              { value: "opus", displayName: "Opus", description: "Opus 5.5 · Best for complex tasks", supportsAdaptiveThinking: true },
+              { value: "sonnet", displayName: "Sonnet", description: "Sonnet 5.5 · Efficient for routine tasks", supportsEffort: true },
+            ],
+          };
+        },
+      }),
     });
     const authApi = await apiKeyDriver.probe();
     expect(authApi.status).toBe("ready");
     expect(authApi.authStatus).toBe("authenticated");
+    expect(authApi.models).toEqual([
+      { id: "opus", display_name: "Opus 5.5", supports_reasoning: true },
+      { id: "sonnet", display_name: "Sonnet 5.5", supports_reasoning: true },
+    ]);
+
+    // settings.json env.ANTHROPIC_AUTH_TOKEN inside CLAUDE_CONFIG_DIR marks authenticated
+    const settingsDir = path.join(tmpDir, "claude-settings-auth");
+    await fs.mkdir(settingsDir, { recursive: true });
+    await fs.writeFile(
+      path.join(settingsDir, "settings.json"),
+      JSON.stringify({ env: { ANTHROPIC_BASE_URL: "https://proxy.example", ANTHROPIC_AUTH_TOKEN: "tok-proxy" } }),
+      "utf8",
+    );
+    const settingsAuthDriver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: settingsDir,
+      workspaceRoot: tmpDir,
+      baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
+      probeCliVersionFn: async () => "2.1.10",
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {},
+        close() {},
+      }),
+    });
+    const authFromSettings = await settingsAuthDriver.probe();
+    expect(authFromSettings.authStatus).toBe("authenticated");
 
     // Credentials file inside CLAUDE_CONFIG_DIR also marks authenticated
     const credDir = path.join(tmpDir, "claude-oauth");
@@ -149,6 +196,11 @@ describe("ClaudeDriver", () => {
       workspaceRoot: tmpDir,
       baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
       probeCliVersionFn: async () => "2.1.10",
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {},
+        close() {},
+      }),
     });
     const authOauth = await oauthDriver.probe();
     expect(authOauth.authStatus).toBe("authenticated");
@@ -164,6 +216,11 @@ describe("ClaudeDriver", () => {
         CLAUDE_CODE_OAUTH_TOKEN: "oauth-tok-123",
       },
       probeCliVersionFn: async () => "2.1.10",
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {},
+        close() {},
+      }),
     });
     const authOauthEnv = await oauthEnvDriver.probe();
     expect(authOauthEnv.authStatus).toBe("authenticated");

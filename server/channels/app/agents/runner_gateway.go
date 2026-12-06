@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -824,6 +825,25 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		return
 	}
 
+	effectiveWorkspaceRoot := ""
+	if env, envErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); envErr == nil && env != nil {
+		effectiveWorkspaceRoot = strings.TrimSpace(env.WorkspaceRoot)
+		if !isManagedProvisionerKind(env.ProvisionerKind) {
+			if reportedRoot, ok := validateReportedExternalWorkspaceRoot(hello.WorkspaceRoot); ok {
+				if shouldAdoptReportedWorkspaceRoot(effectiveWorkspaceRoot, reportedRoot) {
+					if wsErr := g.cfg.Store.UpdateEnvironmentWorkspaceRoot(rctx, conn.envID, reportedRoot, now); wsErr != nil {
+						g.logger().Warn("Failed to persist reported external workspace_root on runner.hello",
+							mlog.String("env_id", conn.envID),
+							mlog.Err(wsErr),
+						)
+					} else {
+						effectiveWorkspaceRoot = reportedRoot
+					}
+				}
+			}
+		}
+	}
+
 	if hello.Providers != nil {
 		if err := g.cfg.Store.UpsertProviderInstancesForEnv(rctx, conn.envID, hello.Providers); err != nil {
 			g.logger().Error("Failed to upsert provider instances on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
@@ -871,7 +891,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	})
 
 	providers, _ := g.cfg.Store.ListProviderInstancesByEnv(rctx, conn.envID)
-	g.publishEnvironmentStatus(conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers)
+	g.publishEnvironmentStatusWithWorkspaceRoot(conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers, effectiveWorkspaceRoot)
 
 	g.mu.Lock()
 	onReady := g.cfg.OnRunnerReady
@@ -1185,6 +1205,17 @@ func (g *RunnerGateway) publishEnvironmentStatus(
 	lastHeartbeatAt int64,
 	providers []*model.AgentProviderInstance,
 ) {
+	g.publishEnvironmentStatusWithWorkspaceRoot(ownerUserID, envID, status, lastHeartbeatAt, providers, "")
+}
+
+func (g *RunnerGateway) publishEnvironmentStatusWithWorkspaceRoot(
+	ownerUserID string,
+	envID string,
+	status model.AgentEnvironmentStatus,
+	lastHeartbeatAt int64,
+	providers []*model.AgentProviderInstance,
+	workspaceRoot string,
+) {
 	if g.cfg.Publisher == nil || ownerUserID == "" {
 		return
 	}
@@ -1192,10 +1223,59 @@ func (g *RunnerGateway) publishEnvironmentStatus(
 	evt.Add("environment_id", envID)
 	evt.Add("status", string(status))
 	evt.Add("last_heartbeat_at", lastHeartbeatAt)
+	if workspaceRoot != "" {
+		evt.Add("workspace_root", workspaceRoot)
+	}
 	if providers != nil {
 		evt.Add("providers", providers)
 	}
 	g.cfg.Publisher.Publish(evt)
+}
+
+func validateReportedExternalWorkspaceRoot(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > model.AgentEnvWorkspaceRootMaxRunes {
+		return "", false
+	}
+	for i := 0; i < len(trimmed); i++ {
+		if trimmed[i] < 0x20 || trimmed[i] == 0x7f {
+			return "", false
+		}
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	isAbsUnix := strings.HasPrefix(normalized, "/")
+	isAbsWin := len(normalized) >= 3 &&
+		((normalized[0] >= 'A' && normalized[0] <= 'Z') || (normalized[0] >= 'a' && normalized[0] <= 'z')) &&
+		normalized[1] == ':' && normalized[2] == '/'
+	if !isAbsUnix && !isAbsWin {
+		return "", false
+	}
+	for _, seg := range strings.Split(normalized, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	if len(trimmed) > 1 {
+		trimmed = strings.TrimRight(trimmed, "/\\")
+		if isAbsWin && len(trimmed) == 2 && trimmed[1] == ':' {
+			trimmed += "/"
+		}
+	}
+	return trimmed, true
+}
+
+func shouldAdoptReportedWorkspaceRoot(current, reported string) bool {
+	cur := strings.TrimSpace(current)
+	if cur == "" || cur == "/workspace" {
+		return cur != reported
+	}
+	// Preserve an explicit user-configured subfolder beneath the reported runner boundary.
+	curNorm := strings.TrimRight(strings.ReplaceAll(cur, "\\", "/"), "/")
+	repNorm := strings.TrimRight(strings.ReplaceAll(reported, "\\", "/"), "/")
+	if curNorm == repNorm || strings.HasPrefix(curNorm, repNorm+"/") {
+		return false
+	}
+	return true
 }
 
 // ExtractBearerToken parses an HTTP Authorization Bearer header.

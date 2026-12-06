@@ -167,15 +167,24 @@ describe('components/agent_harness/new_thread_modal/NewAgentThreadModal', () => 
             expect(screen.getByTestId('new-agent-thread-provider-select')).toHaveValue('prov_codex');
         });
 
-        // Switch provider to Claude, verify default model updates
-        await userEvent.selectOptions(screen.getByTestId('new-agent-thread-provider-select'), 'prov_claude');
-        expect(screen.getByTestId('new-agent-thread-model-select')).toHaveValue('claude-sonnet-4-5');
+        // Dead Agent selector is removed; Advanced options start collapsed
+        expect(screen.queryByTestId('new-agent-thread-bot-select')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('new-agent-thread-advanced-panel')).not.toBeInTheDocument();
 
-        // Select runtime mode, enter cwd, title, and initial prompt
+        // Enter initial prompt directly in the primary composer
+        await userEvent.type(screen.getByTestId('new-agent-thread-prompt-input'), 'Investigate failing OAuth callback');
+
+        // Switch provider to Claude, open Advanced options, verify Provider default model & Server default runtime mode
+        await userEvent.selectOptions(screen.getByTestId('new-agent-thread-provider-select'), 'prov_claude');
+        await userEvent.click(screen.getByTestId('new-agent-thread-advanced-toggle'));
+        expect(screen.getByTestId('new-agent-thread-model-select')).toHaveValue('');
+        expect(screen.getByTestId('new-agent-thread-runtime-mode-select')).toHaveValue('');
+
+        // Override model, runtime mode, cwd, and title inside Advanced options
+        await userEvent.selectOptions(screen.getByTestId('new-agent-thread-model-select'), 'claude-sonnet-4-5');
         await userEvent.selectOptions(screen.getByTestId('new-agent-thread-runtime-mode-select'), 'approval-required');
         await userEvent.type(screen.getByTestId('new-agent-thread-cwd-input'), '/workspace/app');
         await userEvent.type(screen.getByTestId('new-agent-thread-title-input'), 'Fix login bug');
-        await userEvent.type(screen.getByTestId('new-agent-thread-prompt-input'), 'Investigate failing OAuth callback');
 
         await userEvent.click(screen.getByTestId('new-agent-thread-submit-btn'));
 

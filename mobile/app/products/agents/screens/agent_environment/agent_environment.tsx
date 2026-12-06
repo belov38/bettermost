@@ -435,7 +435,8 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
     const [showArchived, setShowArchived] = useState(false);
     const [newThreadTitle, setNewThreadTitle] = useState('');
     const [newThreadPrompt, setNewThreadPrompt] = useState('');
-    const [newThreadDriver, setNewThreadDriver] = useState<AgentDriverKind>('codex');
+    const [newThreadCwd, setNewThreadCwd] = useState('');
+    const [newThreadDriver, setNewThreadDriver] = useState<AgentDriverKind | ''>('');
 
     const exit = useCallback(() => {
         navigateBack();
@@ -573,6 +574,15 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         );
     }, [runAction, serverUrl, intl]);
 
+    const probeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+    useEffect(() => {
+        return () => {
+            if (probeTimerRef.current) {
+                clearTimeout(probeTimerRef.current);
+            }
+        };
+    }, []);
+
     const handleProbeProviders = useCallback(async () => {
         const ok = await runAction(
             'probe',
@@ -580,19 +590,32 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
             intl.formatMessage({id: 'agents.harness.providers.probe_requested', defaultMessage: 'Provider re-probe requested.'}),
         );
         if (ok) {
-            fetchHarnessProviders(serverUrl);
+            if (probeTimerRef.current) {
+                clearTimeout(probeTimerRef.current);
+            }
+            probeTimerRef.current = setTimeout(() => {
+                probeTimerRef.current = null;
+                fetchHarnessProviders(serverUrl);
+            }, 3500);
         }
     }, [runAction, serverUrl, intl]);
+
+    const effectiveNewThreadDriver = newThreadDriver ||
+        providers.find((p) => p.enabled && p.status === 'ready')?.driver_kind ||
+        providers[0]?.driver_kind ||
+        '';
 
     const handleCreateThread = useCallback(async () => {
         const title = newThreadTitle.trim();
         const prompt = newThreadPrompt.trim();
+        const cwd = newThreadCwd.trim();
         setBusyAction('thread-create');
         setErrorMessage(null);
         setStatusMessage(null);
         const res = await createHarnessThread(serverUrl, {
             ...(title ? {title} : {}),
-            driver_kind: newThreadDriver,
+            ...(effectiveNewThreadDriver ? {driver_kind: effectiveNewThreadDriver} : {}),
+            ...(cwd ? {cwd} : {}),
             ...(prompt ? {initial_prompt: prompt} : {}),
         });
         setBusyAction(null);
@@ -602,12 +625,13 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
         }
         setNewThreadTitle('');
         setNewThreadPrompt('');
+        setNewThreadCwd('');
         setShowArchived(false);
         setStatusMessage(intl.formatMessage({
             id: 'agents.harness.threads.created',
             defaultMessage: 'Agent thread created.',
         }));
-    }, [newThreadTitle, newThreadPrompt, newThreadDriver, serverUrl, intl]);
+    }, [newThreadTitle, newThreadPrompt, newThreadCwd, effectiveNewThreadDriver, serverUrl, intl]);
 
     const handleToggleArchiveThread = useCallback((thread: AgentThread) => {
         if (thread.archived_at > 0) {
@@ -1214,8 +1238,8 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         style={styles.sectionTitle}
                                     />
                                     <View style={styles.chipWrap}>
-                                        {DRIVERS.map((driver) => {
-                                            const active = newThreadDriver === driver;
+                                        {(providers.length > 0 ? providers.map((p) => p.driver_kind) : DRIVERS).filter((d, i, arr) => arr.indexOf(d) === i).map((driver) => {
+                                            const active = effectiveNewThreadDriver === driver;
                                             return (
                                                 <Pressable
                                                     key={driver}
@@ -1232,17 +1256,6 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                     </View>
                                     <TextInput
                                         style={styles.input}
-                                        value={newThreadTitle}
-                                        onChangeText={setNewThreadTitle}
-                                        placeholder={intl.formatMessage({
-                                            id: 'agents.harness.threads.title_placeholder',
-                                            defaultMessage: 'Optional thread title',
-                                        })}
-                                        placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
-                                        testID='agent_environment.threads.title_input'
-                                    />
-                                    <TextInput
-                                        style={styles.input}
                                         value={newThreadPrompt}
                                         onChangeText={setNewThreadPrompt}
                                         placeholder={intl.formatMessage({
@@ -1251,6 +1264,27 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         })}
                                         placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
                                         testID='agent_environment.threads.prompt_input'
+                                    />
+                                    <TextInput
+                                        style={styles.input}
+                                        value={newThreadCwd}
+                                        onChangeText={setNewThreadCwd}
+                                        autoCapitalize='none'
+                                        autoCorrect={false}
+                                        placeholder={environment?.workspace_root || '/workspace'}
+                                        placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
+                                        testID='agent_environment.threads.cwd_input'
+                                    />
+                                    <TextInput
+                                        style={styles.input}
+                                        value={newThreadTitle}
+                                        onChangeText={setNewThreadTitle}
+                                        placeholder={intl.formatMessage({
+                                            id: 'agents.harness.threads.title_placeholder',
+                                            defaultMessage: 'Optional thread title',
+                                        })}
+                                        placeholderTextColor={changeOpacity(theme.centerChannelColor, 0.48)}
+                                        testID='agent_environment.threads.title_input'
                                     />
                                     <Pressable
                                         disabled={busyAction !== null}

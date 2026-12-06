@@ -107,6 +107,16 @@
             opacity: 0.6;
             cursor: default;
         }
+
+        &--readonly {
+            cursor: default;
+            background: rgba(var(--center-channel-color-rgb), 0.04);
+
+            &:hover {
+                border-color: rgba(var(--center-channel-color-rgb), 0.16);
+                color: rgba(var(--center-channel-color-rgb), 0.78);
+            }
+        }
     }
 
     &__cwdText {

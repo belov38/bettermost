@@ -440,6 +440,11 @@
     "description": "API error returned when a user sends a mid-turn steer request to a thread whose active harness provider does not support steering."
   },
   {
+    "id": "api.agent_harness.thread_cwd_immutable.app_error",
+    "translation": "Working directory cannot be changed after a thread is created. Start a new thread to work in another folder.",
+    "description": "API error returned when a user attempts to change the working directory of an existing agent thread."
+  },
+  {
     "id": "api.agent_harness.system_bot_collision.app_error",
     "translation": "Unable to initialize the system AI agent bot because the configured username is already in use.",
     "description": "Server error returned when the native AI agent harness cannot create its trusted system bot because an untrusted user or bot already occupies HarnessSettings.SystemBotUsername."

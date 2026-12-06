@@ -215,7 +215,6 @@ export type AgentThreadPatch = {
     model?: string;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
-    cwd?: string;
 };
 
 export type AgentCreateThreadRequest = {
@@ -251,6 +250,7 @@ export type AgentEnvironmentStatusUpdatedEventData = {
     environment_id?: string;
     status?: AgentEnvironmentStatus;
     last_heartbeat_at?: number;
+    workspace_root?: string;
     providers?: AgentProviderInstance[];
 };
 

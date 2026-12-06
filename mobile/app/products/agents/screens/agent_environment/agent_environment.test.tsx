@@ -134,8 +134,15 @@ describe('AgentEnvironmentScreen', () => {
             return {data: sampleEnv};
         });
         jest.mocked(fetchHarnessProviders).mockImplementation(async () => {
-            harnessStore.setProviders(SERVER_URL, [sampleProvider]);
-            return {data: [sampleProvider]};
+            const claudeProvider: AgentProviderInstance = {
+                ...sampleProvider,
+                id: 'prov2',
+                driver_kind: 'claude',
+                display_name: 'Claude Code',
+                models: [{id: 'opus', display_name: 'Opus 5.5'}],
+            };
+            harnessStore.setProviders(SERVER_URL, [sampleProvider, claudeProvider]);
+            return {data: [sampleProvider, claudeProvider]};
         });
         jest.mocked(fetchHarnessSecretKeys).mockImplementation(async () => {
             harnessStore.setSecretKeys(SERVER_URL, ['OPENAI_API_KEY']);

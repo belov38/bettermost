@@ -21,6 +21,7 @@ import {
 import type { ProcessLedger, TrackedProcessHandle } from "../../core/processLedger.js";
 import { redactSecrets } from "../../core/redact.js";
 import type {
+  AgentProviderAuthStatus,
   AgentProviderModel,
   AgentRuntimeMode,
   AgentTokenUsage,
@@ -431,6 +432,8 @@ export class CodexDriver implements HarnessDriver {
       version = await this.probeCliVersion();
     }
 
+    let authStatus: AgentProviderAuthStatus = "unknown";
+    let accountFailed = false;
     try {
       const accountRes = (await rpc.request(
         "account/read",
@@ -439,40 +442,31 @@ export class CodexDriver implements HarnessDriver {
       )) as Record<string, unknown>;
       const account = accountRes?.account;
       const requiresAuth = Boolean(accountRes?.requiresOpenaiAuth);
-
-      if (!account && requiresAuth) {
-        return {
-          driverKind: "codex",
-          instanceKey: "default",
-          displayName: "Codex",
-          enabled: true,
-          status: "ready",
-          ...(version ? { version } : {}),
-          authStatus: "unauthenticated",
-          capabilities: this.capabilities,
-          models: [],
-          updatedAt: Date.now(),
-        };
+      if (account) {
+        authStatus = "authenticated";
+      } else if (requiresAuth) {
+        authStatus = "unauthenticated";
       }
-
-      const models = await this.listAllModels(rpc);
-      this.rememberDefaultModel(models);
-      return {
-        driverKind: "codex",
-        instanceKey: "default",
-        displayName: "Codex",
-        enabled: true,
-        status: "ready",
-        ...(version ? { version } : {}),
-        authStatus: account ? "authenticated" : "unknown",
-        capabilities: this.capabilities,
-        models,
-        updatedAt: Date.now(),
-      };
     } catch (err) {
-      this.log?.("warn", "Codex probe RPC failed", {
+      accountFailed = true;
+      this.log?.("warn", "Codex account/read probe failed", {
         error: redactSecrets(err instanceof Error ? err.message : String(err)),
       });
+    }
+
+    let models: AgentProviderModel[] = [];
+    let modelsFailed = false;
+    try {
+      models = await this.listAllModels(rpc);
+      this.rememberDefaultModel(models);
+    } catch (err) {
+      modelsFailed = true;
+      this.log?.("warn", "Codex model/list probe failed", {
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+    }
+
+    if (accountFailed && modelsFailed) {
       return {
         driverKind: "codex",
         instanceKey: "default",
@@ -486,6 +480,19 @@ export class CodexDriver implements HarnessDriver {
         updatedAt: Date.now(),
       };
     }
+
+    return {
+      driverKind: "codex",
+      instanceKey: "default",
+      displayName: "Codex",
+      enabled: true,
+      status: "ready",
+      ...(version ? { version } : {}),
+      authStatus,
+      capabilities: this.capabilities,
+      models,
+      updatedAt: Date.now(),
+    };
   }
 
   async startTurn(

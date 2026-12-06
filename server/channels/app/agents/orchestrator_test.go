@@ -3089,16 +3089,21 @@ func TestOrchestratorThreadCwdValidation(t *testing.T) {
 
 	badTraversal := "/workspace/../../etc/passwd"
 	_, err = orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &badTraversal})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrThreadCwdImmutable)
 
 	badOutside := "/etc/passwd"
 	_, err = orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &badOutside})
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrThreadCwdImmutable)
 
-	validSub := "/workspace/service-b"
-	updated, err := orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &validSub})
+	// Changing cwd after thread creation is rejected; passing identical cwd is a compatibility no-op.
+	otherSub := "/workspace/service-b"
+	_, err = orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &otherSub})
+	require.ErrorIs(t, err, ErrThreadCwdImmutable)
+
+	sameSub := "/workspace/service-a/"
+	updated, err := orch.UpdateThread(rctx, thread.Id, UpdateThreadRequest{Cwd: &sameSub})
 	require.NoError(t, err)
-	assert.Equal(t, "/workspace/service-b", updated.Cwd)
+	assert.Equal(t, "/workspace/service-a", updated.Cwd)
 
 	// External (BYO) provisioner: still rejects '..' path traversal and control bytes.
 	extOrch := NewOrchestrator(OrchestratorConfig{
@@ -3113,4 +3118,47 @@ func TestOrchestratorThreadCwdValidation(t *testing.T) {
 		Cwd:   "/Users/dev/../etc/passwd",
 	})
 	require.Error(t, err)
+
+	// Actionable error message for runner invalid_workspace_cwd error code.
+	assert.Contains(t, sanitizeRunErrorMessage("invalid_workspace_cwd"), "working directory")
+	assert.Contains(t, sanitizeRunErrorMessage("auth_error"), "not authenticated")
+}
+
+func TestRunnerHelloAdoptsExternalWorkspaceRoot(t *testing.T) {
+	st := newMemHarnessStore()
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		NodeID: "node-1",
+	})
+	defer gw.Shutdown()
+
+	rctx := request.EmptyContext(nil)
+	userID := model.NewId()
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "External",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   HashToken("bmr_test_root_sync"),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+
+	// First hello reports /home/user/workspace -> replaces default /workspace.
+	assert.True(t, shouldAdoptReportedWorkspaceRoot("/workspace", "/home/user/workspace"))
+	// Subfolder beneath reported root is preserved across reconnects.
+	assert.False(t, shouldAdoptReportedWorkspaceRoot("/home/user/workspace/my-project", "/home/user/workspace"))
+	// Invalid/traversal reported roots are rejected.
+	_, ok := validateReportedExternalWorkspaceRoot("/home/user/../etc")
+	assert.False(t, ok)
+	root, ok := validateReportedExternalWorkspaceRoot("/home/user/workspace/")
+	assert.True(t, ok)
+	assert.Equal(t, "/home/user/workspace", root)
+
+	// Narrow store update preserves other fields and updates workspace_root.
+	require.NoError(t, st.UpdateEnvironmentWorkspaceRoot(rctx, env.Id, root, model.GetMillis()))
+	got, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "/home/user/workspace", got.WorkspaceRoot)
+	assert.Equal(t, "External", got.Name)
 }

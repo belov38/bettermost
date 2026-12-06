@@ -485,6 +485,8 @@ const AgentPost: React.FC<Props> = ({
         stream.text :
         post.message;
 
+    const agentErrorText = asString(postProps.agent_error) || asString(runDetail?.run?.error_message);
+
     const reasoningText = useMemo(() => {
         if (stream?.reasoning) {
             return stream.reasoning;
@@ -737,6 +739,16 @@ const AgentPost: React.FC<Props> = ({
                     data-testid={`agent-post-steer-feedback-${post.id}`}
                 >
                     {steerFeedback}
+                </div>
+            )}
+
+            {effectiveStatus === 'failed' && agentErrorText && effectiveText.trim() !== agentErrorText.trim() && (
+                <div
+                    className='AgentPost__errorText'
+                    role='alert'
+                    data-testid={`agent-post-run-error-${post.id}`}
+                >
+                    {agentErrorText}
                 </div>
             )}
 

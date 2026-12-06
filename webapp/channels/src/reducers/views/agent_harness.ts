@@ -289,6 +289,7 @@ export default function agentHarness(
             environment_id?: string;
             status?: AgentEnvironmentStatus;
             last_heartbeat_at?: number;
+            workspace_root?: string;
             providers?: AgentProviderInstance[];
         } | undefined;
         if (!data) {
@@ -300,6 +301,7 @@ export default function agentHarness(
                     ...state.environment,
                     status: data.status ?? state.environment.status,
                     last_heartbeat_at: data.last_heartbeat_at ?? state.environment.last_heartbeat_at,
+                    workspace_root: data.workspace_root || state.environment.workspace_root,
                 } :
                 state.environment;
         return {

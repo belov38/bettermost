@@ -6,6 +6,7 @@ package sqlstore
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 
 	sq "github.com/mattermost/squirrel"
@@ -560,6 +561,35 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id stri
 	n, err := res.RowsAffected()
 	if err != nil {
 		return errors.Wrap(err, "failed to read RowsAffected on AgentEnvironment status update")
+	}
+	if n == 0 {
+		return store.NewErrNotFound("AgentEnvironment", id)
+	}
+	return nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
+	trimmed := strings.TrimSpace(workspaceRoot)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > model.AgentEnvWorkspaceRootMaxRunes {
+		return store.NewErrInvalidInput("AgentEnvironment", "WorkspaceRoot", workspaceRoot)
+	}
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("workspaceroot", trimmed).
+		Set("updateat", sq.Expr("GREATEST(updateat, ?)", updateAt)).
+		Where(sq.Eq{"id": id, "deleteat": 0})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return errors.Wrapf(err, "failed to update AgentEnvironment workspace_root id=%s", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return errors.Wrap(err, "failed to read RowsAffected on AgentEnvironment workspace_root update")
 	}
 	if n == 0 {
 		return store.NewErrNotFound("AgentEnvironment", id)

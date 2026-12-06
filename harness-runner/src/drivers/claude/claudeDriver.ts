@@ -58,27 +58,7 @@ export const CLAUDE_DRIVER_CAPABILITIES: DriverCapabilities = {
   interactionModes: ["default", "plan"],
 };
 
-const DEFAULT_CLAUDE_MODELS: ReadonlyArray<AgentProviderModel> = [
-  {
-    id: "claude-sonnet-4-5",
-    display_name: "Claude Sonnet 4.5",
-    context_window: 200_000,
-    supports_reasoning: true,
-    is_default: true,
-  },
-  {
-    id: "claude-opus-4-5",
-    display_name: "Claude Opus 4.5",
-    context_window: 200_000,
-    supports_reasoning: true,
-  },
-  {
-    id: "claude-haiku-4-5",
-    display_name: "Claude Haiku 4.5",
-    context_window: 200_000,
-    supports_reasoning: true,
-  },
-];
+const CLAUDE_PROBE_INIT_TIMEOUT_MS = 8_000;
 
 export interface ClaudeQueryInvocation {
   readonly prompt: string | AsyncIterable<SDKUserMessage>;
@@ -87,8 +67,11 @@ export interface ClaudeQueryInvocation {
 
 export type ClaudeQueryHandle = Pick<
   ClaudeSdkQuery,
-  typeof Symbol.asyncIterator | "interrupt" | "close"
->;
+  typeof Symbol.asyncIterator | "close"
+> & {
+  interrupt(): Promise<unknown>;
+  readonly initializationResult?: () => Promise<unknown>;
+};
 
 export type ClaudeQueryFn = (params: ClaudeQueryInvocation) => ClaudeQueryHandle;
 
@@ -466,8 +449,17 @@ async function hasConfigDirCredentials(configDir: string): Promise<boolean> {
   for (const name of credentialFiles) {
     try {
       const content = await fs.readFile(path.join(configDir, name), "utf8");
-      if (content.trim().length > 2) {
-        return true;
+      const trimmed = content.trim();
+      if (trimmed.length > 2) {
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          if (isRecord(parsed) && Object.keys(parsed).length > 0) {
+            return true;
+          }
+        } catch {
+          // Non-JSON credential file with non-trivial content
+          return true;
+        }
       }
     } catch {
       // ignore missing file
@@ -484,7 +476,64 @@ async function hasConfigDirCredentials(configDir: string): Promise<boolean> {
     // ignore missing or unparseable file
   }
 
+  // Claude Code settings.json can configure auth via env (e.g. ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY).
+  try {
+    const raw = await fs.readFile(path.join(configDir, "settings.json"), "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const envBlock = isRecord(parsed.env) ? parsed.env : undefined;
+    if (
+      envBlock &&
+      (asString(envBlock.ANTHROPIC_AUTH_TOKEN) ||
+        asString(envBlock.ANTHROPIC_API_KEY) ||
+        asString(envBlock.CLAUDE_CODE_OAUTH_TOKEN) ||
+        envBlock.CLAUDE_CODE_USE_BEDROCK === "1" ||
+        envBlock.CLAUDE_CODE_USE_VERTEX === "1" ||
+        envBlock.CLAUDE_CODE_USE_FOUNDRY === "1")
+    ) {
+      return true;
+    }
+  } catch {
+    // ignore missing or unparseable settings.json
+  }
+
   return false;
+}
+
+function parseClaudeInitModels(rawModels: unknown): AgentProviderModel[] {
+  if (!Array.isArray(rawModels)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const models: AgentProviderModel[] = [];
+  for (const entry of rawModels) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    const id = asString(entry.value);
+    if (!id || id === "default" || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    const displayName = asString(entry.displayName) ?? id;
+    const description = asString(entry.description);
+    let label = displayName;
+    if (description) {
+      const lead = description.split("·")[0]?.trim();
+      if (lead && lead.length <= 40 && !lead.toLowerCase().startsWith("use the default")) {
+        label = lead;
+      }
+    }
+    const supportsReasoning =
+      entry.supportsAdaptiveThinking === true ||
+      entry.supportsEffort === true ||
+      entry.supportsThinkingOff === false;
+    models.push({
+      id,
+      display_name: label,
+      supports_reasoning: supportsReasoning,
+    });
+  }
+  return models;
 }
 
 export class ClaudeDriver implements HarnessDriver {
@@ -557,7 +606,8 @@ export class ClaudeDriver implements HarnessDriver {
       };
     }
 
-    const authStatus = await this.detectAuthStatus(childEnv);
+    const initProbe = await this.probeSdkInitialization(childEnv);
+    const authStatus = initProbe.authStatus ?? (await this.detectAuthStatus(childEnv));
     return {
       driverKind: "claude",
       instanceKey: "default",
@@ -567,9 +617,89 @@ export class ClaudeDriver implements HarnessDriver {
       version,
       authStatus,
       capabilities: this.capabilities,
-      models: DEFAULT_CLAUDE_MODELS,
+      models: initProbe.models,
       updatedAt: Date.now(),
     };
+  }
+
+  private async probeSdkInitialization(
+    childEnv: NodeJS.ProcessEnv,
+  ): Promise<{ readonly models: AgentProviderModel[]; readonly authStatus?: AgentProviderAuthStatus }> {
+    const abortController = new AbortController();
+    const idlePrompt: AsyncIterable<SDKUserMessage> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: () =>
+            new Promise<IteratorResult<SDKUserMessage>>((resolve) => {
+              if (abortController.signal.aborted) {
+                resolve({ done: true, value: undefined });
+                return;
+              }
+              abortController.signal.addEventListener(
+                "abort",
+                () => resolve({ done: true, value: undefined }),
+                { once: true },
+              );
+            }),
+        };
+      },
+    };
+
+    let handle: ClaudeQueryHandle | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      handle = this.queryFn({
+        prompt: idlePrompt,
+        options: {
+          cwd: this.workspaceRoot,
+          pathToClaudeCodeExecutable: this.binaryPath,
+          permissionMode: "default",
+          env: childEnv,
+          abortController,
+        },
+      });
+      if (typeof handle.initializationResult !== "function") {
+        return { models: [] };
+      }
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("Claude SDK initialization probe timed out")),
+          CLAUDE_PROBE_INIT_TIMEOUT_MS,
+        );
+      });
+      const initRaw = await Promise.race([handle.initializationResult(), timeoutPromise]);
+      if (!isRecord(initRaw)) {
+        return { models: [] };
+      }
+      const models = parseClaudeInitModels(initRaw.models);
+      let authStatus: AgentProviderAuthStatus | undefined;
+      if (isRecord(initRaw.account)) {
+        const hasAccountAuth = Boolean(
+          asString(initRaw.account.tokenSource) ||
+            asString(initRaw.account.email) ||
+            asString(initRaw.account.subscriptionType),
+        );
+        if (hasAccountAuth) {
+          authStatus = "authenticated";
+        }
+      }
+      return { models, ...(authStatus ? { authStatus } : {}) };
+    } catch (err) {
+      this.log?.("debug", "Claude SDK initialization probe did not return models; using provider default", {
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+      return { models: [] };
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      abortController.abort();
+      try {
+        handle?.close();
+      } catch {
+        // ignore close errors
+      }
+    }
   }
 
   async startTurn(

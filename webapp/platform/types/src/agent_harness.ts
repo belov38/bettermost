@@ -228,7 +228,6 @@ export type AgentThreadPatch = {
     model?: string;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
-    cwd?: string;
 };
 
 export type AgentThreadCreateRequest = {

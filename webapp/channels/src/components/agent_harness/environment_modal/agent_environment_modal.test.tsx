@@ -181,6 +181,7 @@ describe('components/agent_harness/AgentEnvironmentModal & HeaderButton', () => 
         await waitFor(() => {
             expect(updateThreadSpy).toHaveBeenCalledWith('th_1', {
                 driver_kind: 'claude',
+                provider_instance_id: 'prov_2',
                 model: 'claude-sonnet-4-5',
                 runtime_mode: 'auto',
             });
