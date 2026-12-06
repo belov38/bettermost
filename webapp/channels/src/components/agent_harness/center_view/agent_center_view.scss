@@ -324,7 +324,9 @@
         }
 
         .date-separator,
-        .new-separator {
+        .new-separator,
+        .Separator,
+        .basic-separator {
             max-width: 820px;
             margin-right: auto;
             margin-left: auto;
@@ -551,6 +553,10 @@
 }
 
 @media screen and (max-width: 768px) {
+    .AgentCenterView {
+        padding-top: 50px;
+    }
+
     .AgentCenterView__header {
         padding: 0 12px;
     }

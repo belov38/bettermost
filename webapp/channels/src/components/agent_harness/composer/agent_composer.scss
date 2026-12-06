@@ -202,8 +202,8 @@
     }
 }
 
-.AgentComposer__fileInput {
-    display: none;
+input.AgentComposer__fileInput {
+    display: none !important;
 }
 
 .AgentComposer__bar {
