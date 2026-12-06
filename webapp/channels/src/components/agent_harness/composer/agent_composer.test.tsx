@@ -70,8 +70,10 @@ describe('components/agent_harness/composer/AgentComposer', () => {
 
         expect(container.querySelector('[data-provider-icon="claude"]')).toBeInTheDocument();
         expect(screen.getByTestId('agent-composer-provider')).toBeInTheDocument();
-        expect(screen.getByTestId('agent-composer-model')).toHaveValue('opus');
-        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveValue('full-access');
+        expect(screen.getByTestId('agent-composer-model')).toHaveAttribute('data-value', 'opus');
+        expect(screen.getByTestId('agent-composer-model')).toHaveTextContent('Opus 5.5');
+        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
+        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveTextContent('Full access');
 
         // Plan mode toggle and Mattermost formatting buttons are absent
         expect(screen.queryByTestId('agent-composer-plan-toggle')).not.toBeInTheDocument();
@@ -83,7 +85,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(onSubmit).toHaveBeenCalledTimes(1);
     });
 
-    test('defaults empty runtimeMode to full-access and switches runtime mode directly without blocking dialog', () => {
+    test('defaults empty runtimeMode to full-access and switches runtime mode directly via custom listbox', () => {
         const onRuntimeModeChange = jest.fn();
 
         renderWithContext(
@@ -104,12 +106,14 @@ describe('components/agent_harness/composer/AgentComposer', () => {
 
         // Single provider renders static harness identity instead of redundant dropdown
         expect(screen.getByTestId('agent-composer-provider-static')).toBeInTheDocument();
-        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveValue('full-access');
+        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
 
-        fireEvent.change(screen.getByTestId('agent-composer-runtime-mode'), {target: {value: 'approval-required'}});
+        fireEvent.click(screen.getByTestId('agent-composer-runtime-mode'));
+        fireEvent.click(screen.getByTestId('agent-composer-runtime-mode-option-approval-required'));
         expect(onRuntimeModeChange).toHaveBeenCalledWith('approval-required');
 
-        fireEvent.change(screen.getByTestId('agent-composer-runtime-mode'), {target: {value: 'full-access'}});
+        fireEvent.click(screen.getByTestId('agent-composer-runtime-mode'));
+        fireEvent.click(screen.getByTestId('agent-composer-runtime-mode-option-full-access'));
         expect(onRuntimeModeChange).toHaveBeenCalledWith('full-access');
     });
 
@@ -515,6 +519,200 @@ describe('components/agent_harness/composer/AgentComposer', () => {
                 runtimeMode='full-access'
             />,
         );
-        expect(screen.getByTestId('agent-composer-effort')).toHaveValue('high');
+        expect(screen.getByTestId('agent-composer-effort')).toHaveAttribute('data-value', 'high');
+        expect(screen.getByTestId('agent-composer-effort')).toHaveTextContent('High');
+    });
+
+    test('resolves concrete models without synthetic Default model, preserves legacy IDs, and supports Auto vs concrete effort with ARIA listbox keyboard nav', () => {
+        const onModelChange = jest.fn();
+        const onEffortChange = jest.fn();
+
+        const claudeWithEfforts: AgentProviderInstance = {
+            ...claudeProvider,
+            models: [
+                {id: 'opus', display_name: 'Opus 5.5', supports_reasoning: true, supported_efforts: ['low', 'medium', 'high', 'max']},
+                {id: 'sonnet', display_name: 'Sonnet 5.5', supports_reasoning: true, supported_efforts: ['low', 'medium', 'high']},
+            ],
+        };
+        const codexWithDefault: AgentProviderInstance = {
+            ...codexProvider,
+            models: [
+                {id: 'gpt-6.2-sol', display_name: 'GPT-6.2-Sol', is_default: true, supports_reasoning: true, supported_efforts: ['low', 'medium', 'high'], default_effort: 'low'},
+                {id: 'gpt-6.2-astra', display_name: 'GPT-6.2-Astra', supports_reasoning: true, supported_efforts: ['low', 'medium', 'high'], default_effort: 'high'},
+            ],
+        };
+        const emptyCatalogProv: AgentProviderInstance = {
+            ...claudeProvider,
+            id: 'prov_empty',
+            models: [],
+        };
+
+        const {rerender} = renderWithContext(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[claudeWithEfforts, codexWithDefault]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model=''
+                reasoningEffort=''
+                runtimeMode='full-access'
+                onProviderChange={jest.fn()}
+                onModelChange={onModelChange}
+                onReasoningEffortChange={onEffortChange}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+
+        // Empty model resolves to concrete first model ("Opus 5.5"), NOT "Default model"
+        const modelTrigger = screen.getByTestId('agent-composer-model');
+        expect(modelTrigger).toHaveTextContent('Opus 5.5');
+        expect(modelTrigger).toHaveAttribute('data-value', 'opus');
+        expect(modelTrigger).toHaveAttribute('aria-haspopup', 'listbox');
+        expect(modelTrigger).toHaveAttribute('aria-expanded', 'false');
+
+        // Open via keyboard, navigate Down to Sonnet 5.5, and commit via Enter
+        fireEvent.keyDown(modelTrigger, {key: 'ArrowDown'});
+        expect(modelTrigger).toHaveAttribute('aria-expanded', 'true');
+        const listbox = screen.getByTestId('agent-composer-model-listbox');
+        expect(listbox).toBeInTheDocument();
+        expect(listbox).not.toHaveTextContent('Default model');
+        expect(screen.getByTestId('agent-composer-model-option-opus')).toHaveAttribute('aria-selected', 'true');
+
+        fireEvent.keyDown(listbox, {key: 'ArrowDown'});
+
+        // Moving keyboard focus leaves committed aria-selected on opus until commit
+        expect(screen.getByTestId('agent-composer-model-option-opus')).toHaveAttribute('aria-selected', 'true');
+        fireEvent.keyDown(listbox, {key: 'Enter'});
+        expect(onModelChange).toHaveBeenCalledWith('sonnet');
+        expect(screen.queryByTestId('agent-composer-model-listbox')).not.toBeInTheDocument();
+
+        // Claude without default_effort shows "Auto effort" first in menu
+        const effortTrigger = screen.getByTestId('agent-composer-effort');
+        expect(effortTrigger).toHaveTextContent('Auto effort');
+        fireEvent.click(effortTrigger);
+        const effortOptions = screen.getAllByRole('option');
+        expect(effortOptions[0]).toHaveTextContent('Auto effort');
+        expect(effortOptions[0]).toHaveAttribute('aria-selected', 'true');
+        fireEvent.keyDown(screen.getByTestId('agent-composer-effort-listbox'), {key: 'Escape'});
+        expect(screen.queryByTestId('agent-composer-effort-listbox')).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(effortTrigger);
+
+        // Codex with concrete default_effort shows "Low" and omits Auto effort
+        rerender(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[claudeWithEfforts, codexWithDefault]}
+                driverKind='codex'
+                providerInstanceId='prov_codex'
+                model=''
+                reasoningEffort=''
+                runtimeMode='full-access'
+                onProviderChange={jest.fn()}
+                onModelChange={onModelChange}
+                onReasoningEffortChange={onEffortChange}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-composer-model')).toHaveTextContent('GPT-6.2-Sol');
+        expect(screen.getByTestId('agent-composer-effort')).toHaveTextContent('Low');
+        fireEvent.click(screen.getByTestId('agent-composer-effort'));
+        expect(screen.getByTestId('agent-composer-effort-listbox')).not.toHaveTextContent('Auto effort');
+        expect(screen.getByTestId('agent-composer-effort-option-low')).toHaveAttribute('aria-selected', 'true');
+
+        // Legacy explicit model missing from catalog is preserved and checked
+        rerender(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[claudeWithEfforts]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model='claude-legacy-3'
+                reasoningEffort=''
+                runtimeMode='full-access'
+                onProviderChange={jest.fn()}
+                onModelChange={onModelChange}
+                onReasoningEffortChange={onEffortChange}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-composer-model')).toHaveTextContent('claude-legacy-3');
+        fireEvent.click(screen.getByTestId('agent-composer-model'));
+        expect(screen.getByTestId('agent-composer-model-option-claude-legacy-3')).toHaveAttribute('aria-selected', 'true');
+
+        // Empty catalog with empty model renders static "Default model"
+        rerender(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[emptyCatalogProv]}
+                driverKind='claude'
+                providerInstanceId='prov_empty'
+                model=''
+                reasoningEffort=''
+                runtimeMode='full-access'
+                onProviderChange={jest.fn()}
+                onModelChange={onModelChange}
+                onReasoningEffortChange={onEffortChange}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-composer-model-static')).toHaveTextContent('Default model');
+    });
+
+    test('confirming the checked provider is a no-op and settingsBusy preserves trigger focus without unmounting', () => {
+        const onProviderChange = jest.fn();
+        const {rerender} = renderWithContext(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[claudeProvider, codexProvider]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model='sonnet'
+                reasoningEffort='high'
+                runtimeMode='full-access'
+                onProviderChange={onProviderChange}
+                onModelChange={jest.fn()}
+                onReasoningEffortChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+
+        const providerTrigger = screen.getByTestId('agent-composer-provider');
+        fireEvent.keyDown(providerTrigger, {key: 'Enter'});
+        const listbox = screen.getByTestId('agent-composer-provider-listbox');
+        fireEvent.keyDown(listbox, {key: 'Enter'});
+        expect(onProviderChange).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(providerTrigger);
+
+        // settingsBusy keeps the focused trigger mounted with aria-disabled instead of unmounting to locked summary
+        rerender(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[claudeProvider, codexProvider]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model='sonnet'
+                reasoningEffort='high'
+                runtimeMode='full-access'
+                settingsBusy={true}
+                onProviderChange={onProviderChange}
+                onModelChange={jest.fn()}
+                onReasoningEffortChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-composer-provider')).toHaveAttribute('aria-disabled', 'true');
+        expect(document.activeElement).toBe(providerTrigger);
     });
 });

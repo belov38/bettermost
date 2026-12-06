@@ -19,11 +19,14 @@ import {
 import type {
     AgentDriverKind,
     AgentProviderInstance,
+    AgentProviderModel,
     AgentReasoningEffort,
     AgentRuntimeMode,
 } from '@mattermost/types/agent_harness';
 
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
+
+import ComposerSelect, {type ComposerSelectOption} from './composer_select';
 
 import './agent_composer.scss';
 
@@ -53,6 +56,7 @@ export type Props = {
     onReasoningEffortChange?: (effort: AgentReasoningEffort) => void;
     onRuntimeModeChange: (mode: AgentRuntimeMode) => void;
     settingsLocked?: boolean;
+    settingsBusy?: boolean;
     isRunning?: boolean;
     isStopping?: boolean;
     isSubmitting?: boolean;
@@ -82,6 +86,68 @@ const DEFAULT_EFFORTS_BY_DRIVER: Record<AgentDriverKind, AgentReasoningEffort[]>
     opencode: [],
 };
 
+export type ResolvedConcreteModel = {
+    id: string;
+    displayName: string;
+    isEmptyCatalogFallback: boolean;
+    isLegacy: boolean;
+};
+
+export function getDeduplicatedProviderModels(provider: AgentProviderInstance | undefined): AgentProviderModel[] {
+    const raw = provider?.models ?? [];
+    const seen = new Set<string>();
+    const deduped: AgentProviderModel[] = [];
+    for (const item of raw) {
+        if (!item?.id || seen.has(item.id)) {
+            continue;
+        }
+        seen.add(item.id);
+        deduped.push(item);
+    }
+    return deduped;
+}
+
+export function resolveConcreteModel(
+    provider: AgentProviderInstance | undefined,
+    explicitModel: string,
+): ResolvedConcreteModel {
+    const models = getDeduplicatedProviderModels(provider);
+    if (explicitModel) {
+        const matched = models.find((m) => m.id === explicitModel);
+        if (matched) {
+            return {
+                id: matched.id,
+                displayName: matched.display_name || matched.id,
+                isEmptyCatalogFallback: false,
+                isLegacy: false,
+            };
+        }
+        return {
+            id: explicitModel,
+            displayName: explicitModel,
+            isEmptyCatalogFallback: false,
+            isLegacy: true,
+        };
+    }
+
+    const defaultModel = models.find((m) => m.is_default) ?? models[0];
+    if (defaultModel) {
+        return {
+            id: defaultModel.id,
+            displayName: defaultModel.display_name || defaultModel.id,
+            isEmptyCatalogFallback: false,
+            isLegacy: false,
+        };
+    }
+
+    return {
+        id: '',
+        displayName: '',
+        isEmptyCatalogFallback: true,
+        isLegacy: false,
+    };
+}
+
 export function getSupportedReasoningEfforts(
     driverKind: AgentDriverKind,
     provider: AgentProviderInstance | undefined,
@@ -90,20 +156,51 @@ export function getSupportedReasoningEfforts(
     if (driverKind === 'opencode') {
         return [];
     }
-    const models = provider?.models ?? [];
-    const selectedModel = modelId ?
-        models.find((m) => m.id === modelId) :
+    const models = getDeduplicatedProviderModels(provider);
+    const resolved = resolveConcreteModel(provider, modelId);
+    const selectedModel = resolved.id ?
+        models.find((m) => m.id === resolved.id) :
         (models.find((m) => m.is_default) ?? models[0]);
 
     if (selectedModel) {
         const reported = selectedModel.supported_efforts;
-        return reported && reported.length > 0 ? (reported as AgentReasoningEffort[]) : [];
+        if (!reported || reported.length === 0) {
+            return [];
+        }
+        const seen = new Set<string>();
+        const deduped: AgentReasoningEffort[] = [];
+        for (const eff of reported) {
+            if (eff && !seen.has(eff)) {
+                seen.add(eff);
+                deduped.push(eff as AgentReasoningEffort);
+            }
+        }
+        return deduped;
     }
 
     if (models.length === 0 && (driverKind === 'claude' || driverKind === 'codex')) {
         return DEFAULT_EFFORTS_BY_DRIVER[driverKind];
     }
     return [];
+}
+
+export function resolveConcreteDefaultEffort(
+    driverKind: AgentDriverKind,
+    provider: AgentProviderInstance | undefined,
+    modelId: string,
+): AgentReasoningEffort {
+    const supported = getSupportedReasoningEfforts(driverKind, provider, modelId);
+    if (supported.length === 0) {
+        return '';
+    }
+    const models = getDeduplicatedProviderModels(provider);
+    const resolved = resolveConcreteModel(provider, modelId);
+    const selectedModel = resolved.id ? models.find((m) => m.id === resolved.id) : undefined;
+    const rawDefault = (selectedModel?.default_effort || '') as AgentReasoningEffort;
+    if (rawDefault && supported.includes(rawDefault)) {
+        return rawDefault;
+    }
+    return '';
 }
 const ORDERED_RUNTIME_MODES: AgentRuntimeMode[] = [
     'full-access',
@@ -196,6 +293,7 @@ const AgentComposer: React.FC<Props> = ({
     onReasoningEffortChange,
     onRuntimeModeChange,
     settingsLocked = false,
+    settingsBusy = false,
     isRunning = false,
     isStopping = false,
     isSubmitting = false,
@@ -228,6 +326,9 @@ const AgentComposer: React.FC<Props> = ({
     const [isDragOver, setIsDragOver] = useState(false);
     const [isNarrowPane, setIsNarrowPane] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    const [openMenuId, setOpenMenuId] = useState<'provider' | 'model' | 'effort' | 'runtime' | null>(null);
+    const openMenuIdRef = useRef(openMenuId);
+    openMenuIdRef.current = openMenuId;
 
     const activeProvider = useMemo(() => {
         if (providerInstanceId) {
@@ -299,10 +400,17 @@ const AgentComposer: React.FC<Props> = ({
     }, [value]);
 
     useEffect(() => {
-        if (settingsLocked) {
+        if (settingsLocked || disabled) {
             setSettingsOpen(false);
+            setOpenMenuId(null);
         }
-    }, [settingsLocked]);
+    }, [settingsLocked, disabled]);
+
+    useEffect(() => {
+        if (isNarrowPane && !settingsOpen) {
+            setOpenMenuId(null);
+        }
+    }, [isNarrowPane, settingsOpen]);
 
     // Move keyboard focus into the narrow settings popover on open and handle outside Escape/click.
     useEffect(() => {
@@ -311,11 +419,15 @@ const AgentComposer: React.FC<Props> = ({
         }
         const popover = settingsPopoverRef.current;
         if (popover) {
-            const firstFocusable = popover.querySelector<HTMLElement>('select:not(:disabled), button:not(:disabled)');
+            const firstFocusable = popover.querySelector<HTMLElement>('button.AgentComposer__selectTrigger:not(:disabled), button:not(:disabled)');
             firstFocusable?.focus();
         }
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
+                // First Escape closes an open inline select list; second Escape closes Settings popover.
+                if (openMenuIdRef.current !== null) {
+                    return;
+                }
                 e.preventDefault();
                 setSettingsOpen(false);
                 settingsBtnRef.current?.focus();
@@ -328,6 +440,7 @@ const AgentComposer: React.FC<Props> = ({
                 !settingsPopoverRef.current?.contains(target) &&
                 !settingsBtnRef.current?.contains(target)
             ) {
+                setOpenMenuId(null);
                 setSettingsOpen(false);
             }
         };
@@ -391,22 +504,27 @@ const AgentComposer: React.FC<Props> = ({
         }
     };
 
-    const handleProviderSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const val = e.target.value;
+    const handleProviderSelect = useCallback((val: string) => {
         const matched = providers.find((p) => p.id === val || p.driver_kind === val);
         if (matched) {
+            if (activeProvider && matched.id === activeProvider.id) {
+                return;
+            }
             onProviderChange({driverKind: matched.driver_kind, providerInstanceId: matched.id});
             return;
         }
+        if (!activeProvider && val === effectiveDriverKind) {
+            return;
+        }
         onProviderChange({driverKind: val as AgentDriverKind, providerInstanceId: ''});
-    };
+    }, [providers, activeProvider, effectiveDriverKind, onProviderChange]);
 
-    const handleRuntimeSelect = (e: React.ChangeEvent<HTMLSelectElement>) => {
-        const nextMode = e.target.value as AgentRuntimeMode;
+    const handleRuntimeSelect = useCallback((val: string) => {
+        const nextMode = val as AgentRuntimeMode;
         if (nextMode) {
             onRuntimeModeChange(nextMode);
         }
-    };
+    }, [onRuntimeModeChange]);
 
     const handleAttachClick = () => {
         fileInputRef.current?.click();
@@ -482,25 +600,32 @@ const AgentComposer: React.FC<Props> = ({
         id: 'agent_harness.composer.default_model',
         defaultMessage: 'Default model',
     });
+    const autoEffortLabel = formatMessage({
+        id: 'agent_harness.effort.auto',
+        defaultMessage: 'Auto effort',
+    });
     const singleProviderStatic = providers.length === 1 && Boolean(activeProvider);
 
-    const selectedModelObj = useMemo(() => {
-        const models = activeProvider?.models ?? [];
-        if (model) {
-            return models.find((m) => m.id === model);
-        }
-        return models.find((m) => m.is_default) ?? models[0];
-    }, [activeProvider, model]);
+    const providerModels = useMemo(() => getDeduplicatedProviderModels(activeProvider), [activeProvider]);
+    const resolvedModel = useMemo(
+        () => resolveConcreteModel(activeProvider, model),
+        [activeProvider, model],
+    );
 
     const availableEfforts = useMemo<AgentReasoningEffort[]>(
-        () => getSupportedReasoningEfforts(effectiveDriverKind, activeProvider, model),
-        [effectiveDriverKind, activeProvider, model],
+        () => getSupportedReasoningEfforts(effectiveDriverKind, activeProvider, resolvedModel.id),
+        [effectiveDriverKind, activeProvider, resolvedModel.id],
+    );
+
+    const concreteDefaultEffort = useMemo<AgentReasoningEffort>(
+        () => resolveConcreteDefaultEffort(effectiveDriverKind, activeProvider, resolvedModel.id),
+        [effectiveDriverKind, activeProvider, resolvedModel.id],
     );
 
     const effortLabel = useCallback((effort: AgentReasoningEffort): string => {
         switch (effort) {
         case '':
-            return formatMessage({id: 'agent_harness.effort.default', defaultMessage: 'Default effort'});
+            return autoEffortLabel;
         case 'none':
             return formatMessage({id: 'agent_harness.effort.none', defaultMessage: 'None'});
         case 'minimal':
@@ -520,29 +645,90 @@ const AgentComposer: React.FC<Props> = ({
         default:
             return effort;
         }
-    }, [formatMessage]);
+    }, [formatMessage, autoEffortLabel]);
 
     const effectiveEffortValue: AgentReasoningEffort = (reasoningEffort && availableEfforts.includes(reasoningEffort)) ?
         reasoningEffort :
         '';
 
-    const selectedEffortDisplay = useMemo(() => {
-        if (effectiveEffortValue) {
-            return effortLabel(effectiveEffortValue);
-        }
-        if (selectedModelObj?.default_effort) {
-            return effortLabel(selectedModelObj.default_effort as AgentReasoningEffort);
-        }
-        return formatMessage({id: 'agent_harness.effort.short_default', defaultMessage: 'Effort'});
-    }, [effectiveEffortValue, selectedModelObj, effortLabel, formatMessage]);
+    const committedEffortValue: AgentReasoningEffort = effectiveEffortValue || concreteDefaultEffort;
 
-    const selectedModelDisplay = useMemo(() => {
-        if (!model) {
-            return defaultModelLabel;
+    const selectedEffortDisplay = useMemo(() => {
+        if (committedEffortValue) {
+            return effortLabel(committedEffortValue);
         }
-        const found = (activeProvider?.models ?? []).find((m) => m.id === model);
-        return found?.display_name || model;
-    }, [model, activeProvider, defaultModelLabel]);
+        return autoEffortLabel;
+    }, [committedEffortValue, effortLabel, autoEffortLabel]);
+
+    const selectedModelDisplay = resolvedModel.isEmptyCatalogFallback ?
+        defaultModelLabel :
+        resolvedModel.displayName;
+
+    const providerOptions = useMemo<ComposerSelectOption[]>(() => {
+        if (providers.length > 0) {
+            return providers.map((prov) => ({
+                value: prov.id,
+                label: prov.display_name || getAgentDriverDisplayName(prov.driver_kind),
+                icon: (
+                    <AgentProviderIcon
+                        driverKind={prov.driver_kind}
+                        size={14}
+                        className='AgentComposer__providerIcon'
+                    />
+                ),
+            }));
+        }
+        return ALL_DRIVER_KINDS.map((kind) => ({
+            value: kind,
+            label: getAgentDriverDisplayName(kind),
+            icon: (
+                <AgentProviderIcon
+                    driverKind={kind}
+                    size={14}
+                    className='AgentComposer__providerIcon'
+                />
+            ),
+        }));
+    }, [providers]);
+
+    const modelOptions = useMemo<ComposerSelectOption[]>(() => {
+        const opts: ComposerSelectOption[] = providerModels.map((m) => ({
+            value: m.id,
+            label: m.display_name || m.id,
+        }));
+        if (resolvedModel.isLegacy && resolvedModel.id) {
+            opts.unshift({
+                value: resolvedModel.id,
+                label: resolvedModel.displayName,
+            });
+        }
+        return opts;
+    }, [providerModels, resolvedModel]);
+
+    const effortOptions = useMemo<ComposerSelectOption[]>(() => {
+        const opts: ComposerSelectOption[] = availableEfforts.map((eff) => ({
+            value: eff,
+            label: effortLabel(eff),
+        }));
+        if (!concreteDefaultEffort) {
+            opts.unshift({
+                value: '',
+                label: autoEffortLabel,
+            });
+        }
+        return opts;
+    }, [availableEfforts, concreteDefaultEffort, effortLabel, autoEffortLabel]);
+
+    const runtimeModeOptions = useMemo<ComposerSelectOption[]>(() => availableRuntimeModes.map((mode) => ({
+        value: mode,
+        label: runtimeModeLabel(mode),
+        icon: (
+            <RuntimeModeIcon
+                mode={mode}
+                size={14}
+            />
+        ),
+    })), [availableRuntimeModes, runtimeModeLabel]);
 
     const renderSettingsControls = (stacked: boolean) => (
         <div
@@ -563,112 +749,74 @@ const AgentComposer: React.FC<Props> = ({
                     <span className='AgentComposer__controlLabel'>{providerDisplayName}</span>
                 </span>
             ) : (
-                <label className='AgentComposer__control AgentComposer__selectWrap'>
-                    <AgentProviderIcon
-                        driverKind={effectiveDriverKind}
-                        size={15}
-                        className='AgentComposer__providerIcon'
-                    />
-                    <span className='AgentComposer__controlLabel'>{providerDisplayName}</span>
-                    <ChevronDownIcon
-                        size={13}
-                        className='AgentComposer__chevron'
-                    />
-                    <select
-                        className='AgentComposer__selectOverlay'
-                        value={providerSelectValue}
-                        onChange={handleProviderSelect}
-                        disabled={disabled || settingsLocked}
-                        aria-label={formatMessage({
-                            id: 'agent_harness.composer.provider_label',
-                            defaultMessage: 'AI provider',
-                        })}
-                        data-testid={`${testIdPrefix}-provider`}
-                    >
-                        {providers.length > 0 ? (
-                            providers.map((prov) => (
-                                <option
-                                    key={prov.id}
-                                    value={prov.id}
-                                >
-                                    {prov.display_name || getAgentDriverDisplayName(prov.driver_kind)}
-                                </option>
-                            ))
-                        ) : (
-                            ALL_DRIVER_KINDS.map((kind) => (
-                                <option
-                                    key={kind}
-                                    value={kind}
-                                >
-                                    {getAgentDriverDisplayName(kind)}
-                                </option>
-                            ))
-                        )}
-                    </select>
-                </label>
+                <ComposerSelect
+                    fieldLabel={formatMessage({
+                        id: 'agent_harness.composer.provider_label',
+                        defaultMessage: 'AI provider',
+                    })}
+                    value={providerSelectValue}
+                    displayLabel={providerDisplayName}
+                    options={providerOptions}
+                    onChange={handleProviderSelect}
+                    leadingIcon={
+                        <AgentProviderIcon
+                            driverKind={effectiveDriverKind}
+                            size={15}
+                            className='AgentComposer__providerIcon'
+                        />
+                    }
+                    disabled={disabled || settingsLocked}
+                    busy={settingsBusy}
+                    stacked={stacked}
+                    open={openMenuId === 'provider'}
+                    onOpenChange={(next) => setOpenMenuId(next ? 'provider' : null)}
+                    testId={`${testIdPrefix}-provider`}
+                />
             )}
 
-            <label className='AgentComposer__control AgentComposer__selectWrap'>
-                <span className='AgentComposer__controlLabel'>{selectedModelDisplay}</span>
-                <ChevronDownIcon
-                    size={13}
-                    className='AgentComposer__chevron'
-                />
-                <select
-                    className='AgentComposer__selectOverlay'
-                    value={model}
-                    onChange={(e) => onModelChange(e.target.value)}
-                    disabled={disabled || settingsLocked}
-                    aria-label={formatMessage({
+            {resolvedModel.isEmptyCatalogFallback ? (
+                <span
+                    className='AgentComposer__control AgentComposer__control--static'
+                    data-testid={`${testIdPrefix}-model-static`}
+                >
+                    <span className='AgentComposer__controlLabel'>{defaultModelLabel}</span>
+                </span>
+            ) : (
+                <ComposerSelect
+                    fieldLabel={formatMessage({
                         id: 'agent_harness.composer.model_label',
                         defaultMessage: 'AI model',
                     })}
-                    data-testid={`${testIdPrefix}-model`}
-                >
-                    <option value=''>{defaultModelLabel}</option>
-                    {(activeProvider?.models ?? []).map((m) => (
-                        <option
-                            key={m.id}
-                            value={m.id}
-                        >
-                            {m.display_name || m.id}
-                        </option>
-                    ))}
-                    {model && !(activeProvider?.models ?? []).some((m) => m.id === model) && (
-                        <option value={model}>{model}</option>
-                    )}
-                </select>
-            </label>
+                    value={resolvedModel.id}
+                    displayLabel={selectedModelDisplay}
+                    options={modelOptions}
+                    onChange={onModelChange}
+                    disabled={disabled || settingsLocked}
+                    busy={settingsBusy}
+                    stacked={stacked}
+                    open={openMenuId === 'model'}
+                    onOpenChange={(next) => setOpenMenuId(next ? 'model' : null)}
+                    testId={`${testIdPrefix}-model`}
+                />
+            )}
 
             {availableEfforts.length > 0 && onReasoningEffortChange && (
-                <label className='AgentComposer__control AgentComposer__selectWrap'>
-                    <span className='AgentComposer__controlLabel'>{selectedEffortDisplay}</span>
-                    <ChevronDownIcon
-                        size={13}
-                        className='AgentComposer__chevron'
-                    />
-                    <select
-                        className='AgentComposer__selectOverlay'
-                        value={effectiveEffortValue}
-                        onChange={(e) => onReasoningEffortChange(e.target.value as AgentReasoningEffort)}
-                        disabled={disabled || settingsLocked}
-                        aria-label={formatMessage({
-                            id: 'agent_harness.composer.effort_label',
-                            defaultMessage: 'Reasoning effort',
-                        })}
-                        data-testid={`${testIdPrefix}-effort`}
-                    >
-                        <option value=''>{effortLabel('')}</option>
-                        {availableEfforts.map((eff) => (
-                            <option
-                                key={eff}
-                                value={eff}
-                            >
-                                {effortLabel(eff)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                <ComposerSelect
+                    fieldLabel={formatMessage({
+                        id: 'agent_harness.composer.effort_label',
+                        defaultMessage: 'Reasoning effort',
+                    })}
+                    value={committedEffortValue}
+                    displayLabel={selectedEffortDisplay}
+                    options={effortOptions}
+                    onChange={(val) => onReasoningEffortChange(val as AgentReasoningEffort)}
+                    disabled={disabled || settingsLocked}
+                    busy={settingsBusy}
+                    stacked={stacked}
+                    open={openMenuId === 'effort'}
+                    onOpenChange={(next) => setOpenMenuId(next ? 'effort' : null)}
+                    testId={`${testIdPrefix}-effort`}
+                />
             )}
 
             {!stacked && (
@@ -678,37 +826,28 @@ const AgentComposer: React.FC<Props> = ({
                 />
             )}
 
-            <label className='AgentComposer__control AgentComposer__selectWrap'>
-                <RuntimeModeIcon
-                    mode={effectiveRuntimeMode}
-                    size={14}
-                />
-                <span className='AgentComposer__controlLabel'>{runtimeModeLabel(effectiveRuntimeMode)}</span>
-                <ChevronDownIcon
-                    size={13}
-                    className='AgentComposer__chevron'
-                />
-                <select
-                    className='AgentComposer__selectOverlay'
-                    value={effectiveRuntimeMode}
-                    onChange={handleRuntimeSelect}
-                    disabled={disabled || settingsLocked}
-                    aria-label={formatMessage({
-                        id: 'agent_harness.composer.runtime_mode_label',
-                        defaultMessage: 'Access mode',
-                    })}
-                    data-testid={`${testIdPrefix}-runtime-mode`}
-                >
-                    {availableRuntimeModes.map((mode) => (
-                        <option
-                            key={mode}
-                            value={mode}
-                        >
-                            {runtimeModeLabel(mode)}
-                        </option>
-                    ))}
-                </select>
-            </label>
+            <ComposerSelect
+                fieldLabel={formatMessage({
+                    id: 'agent_harness.composer.runtime_mode_label',
+                    defaultMessage: 'Access mode',
+                })}
+                value={effectiveRuntimeMode}
+                displayLabel={runtimeModeLabel(effectiveRuntimeMode)}
+                options={runtimeModeOptions}
+                onChange={handleRuntimeSelect}
+                leadingIcon={
+                    <RuntimeModeIcon
+                        mode={effectiveRuntimeMode}
+                        size={14}
+                    />
+                }
+                disabled={disabled || settingsLocked}
+                busy={settingsBusy}
+                stacked={stacked}
+                open={openMenuId === 'runtime'}
+                onOpenChange={(next) => setOpenMenuId(next ? 'runtime' : null)}
+                testId={`${testIdPrefix}-runtime-mode`}
+            />
         </div>
     );
 
@@ -915,10 +1054,10 @@ const AgentComposer: React.FC<Props> = ({
                                             <span>{providerDisplayName}</span>
                                             <span className='AgentComposer__dotSep'>{'·'}</span>
                                             <span>{selectedModelDisplay}</span>
-                                            {effectiveEffortValue && (
+                                            {availableEfforts.length > 0 && committedEffortValue && (
                                                 <>
                                                     <span className='AgentComposer__dotSep'>{'·'}</span>
-                                                    <span>{effortLabel(effectiveEffortValue)}</span>
+                                                    <span>{selectedEffortDisplay}</span>
                                                 </>
                                             )}
                                         </span>

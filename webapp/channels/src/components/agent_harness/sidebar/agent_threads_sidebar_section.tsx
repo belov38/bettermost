@@ -33,6 +33,7 @@ import {
     markAgentThreadUnread,
     openAgentThread,
     unarchiveHarnessThread,
+    updateHarnessThread,
 } from 'actions/agent_harness';
 import {openModal} from 'actions/views/modals';
 import {getSelectedPostId} from 'selectors/rhs';
@@ -196,15 +197,23 @@ const ThreadStatusIndicator: React.FC<{threadId: string; status: AgentThreadStat
     );
 };
 
+const MAX_THREAD_TITLE_RUNES = 256;
+
 type ThreadRowProps = {
     thread: AgentThread;
     status: AgentThreadStatus;
     isSelected: boolean;
+    isOpenInCenter: boolean;
     isUnread?: boolean;
+    isEditing?: boolean;
+    sidebarEditSessionRef: React.MutableRefObject<number>;
     busy: boolean;
     draggableProvided?: DraggableProvided;
     draggableSnapshot?: DraggableStateSnapshot;
     onOpen: (thread: AgentThread) => void;
+    onStartRename: (threadId: string) => void;
+    onEndRename: (threadId: string) => void;
+    onRename: (threadId: string, nextTitle: string) => Promise<string | null>;
     onArchiveRequest: (thread: AgentThread, status: AgentThreadStatus) => void;
     onUnarchive: (threadId: string) => void;
 };
@@ -213,21 +222,110 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
     thread,
     status,
     isSelected,
+    isOpenInCenter,
     isUnread = false,
+    isEditing = false,
+    sidebarEditSessionRef,
     busy,
     draggableProvided,
     draggableSnapshot,
     onOpen,
+    onStartRename,
+    onEndRename,
+    onRename,
     onArchiveRequest,
     onUnarchive,
 }) => {
     const {formatMessage} = useIntl();
+    const rowBtnRef = useRef<HTMLButtonElement | null>(null);
+    const renameInputRef = useRef<HTMLInputElement | null>(null);
+    const cancelRenameRef = useRef(false);
+    const savingRenameRef = useRef(false);
+    const threadTitleRef = useRef(thread.title);
+    threadTitleRef.current = thread.title;
+    const [draftTitle, setDraftTitle] = useState('');
+    const [savingRename, setSavingRename] = useState(false);
+    const [renameError, setRenameError] = useState<string | null>(null);
+
     const isArchived = thread.archived_at > 0;
     const showUnread = isUnread && !isSelected && !isArchived;
-    const displayTitle = thread.title || formatMessage({
+    const untitledFallback = formatMessage({
         id: 'agent_harness.sidebar.untitled_thread',
         defaultMessage: 'Untitled agent thread',
     });
+    const displayTitle = thread.title || untitledFallback;
+
+    useEffect(() => {
+        if (!isEditing) {
+            setRenameError(null);
+            cancelRenameRef.current = false;
+            savingRenameRef.current = false;
+            setSavingRename(false);
+            return undefined;
+        }
+        cancelRenameRef.current = false;
+        savingRenameRef.current = false;
+        setSavingRename(false);
+        setRenameError(null);
+        setDraftTitle(threadTitleRef.current || '');
+        const timer = window.setTimeout(() => {
+            const input = renameInputRef.current;
+            if (input) {
+                input.focus();
+                input.select();
+            }
+        }, 0);
+        return () => window.clearTimeout(timer);
+    }, [isEditing]);
+
+    const restoreRowFocus = (sessionId: number) => {
+        window.setTimeout(() => {
+            if (sidebarEditSessionRef.current === sessionId) {
+                rowBtnRef.current?.focus();
+            }
+        }, 0);
+    };
+
+    const commitRename = async (source: 'enter' | 'blur') => {
+        if (savingRenameRef.current) {
+            return;
+        }
+        const sessionId = sidebarEditSessionRef.current;
+        const nextTitle = draftTitle.trim();
+        if (!nextTitle || nextTitle === (thread.title || '')) {
+            setRenameError(null);
+            onEndRename(thread.id);
+            if (source === 'enter') {
+                restoreRowFocus(sessionId);
+            }
+            return;
+        }
+        if (Array.from(nextTitle).length > MAX_THREAD_TITLE_RUNES) {
+            setRenameError(formatMessage({
+                id: 'agent_harness.rename.too_long',
+                defaultMessage: 'Thread title must be 256 characters or fewer.',
+            }));
+            return;
+        }
+        savingRenameRef.current = true;
+        setSavingRename(true);
+        setRenameError(null);
+        const err = await onRename(thread.id, nextTitle);
+        if (sidebarEditSessionRef.current !== sessionId) {
+            return;
+        }
+        savingRenameRef.current = false;
+        setSavingRename(false);
+        if (err) {
+            setRenameError(err);
+            return;
+        }
+        setRenameError(null);
+        onEndRename(thread.id);
+        if (source === 'enter') {
+            restoreRowFocus(sessionId);
+        }
+    };
 
     const handleArchiveToggle = (e: React.MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation();
@@ -258,12 +356,13 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
                 unread: showUnread,
                 'AgentSidebarSection__item--unread': showUnread,
                 'AgentSidebarSection__item--archived': isArchived,
+                'AgentSidebarSection__item--editing': isEditing,
                 'AgentSidebarSection__item--dragging': isDragging,
                 'AgentSidebarSection__item--draggable': Boolean(draggableProvided),
             })}
             data-testid={`agent-sidebar-thread-${thread.id}`}
         >
-            {draggableProvided && !isArchived && (
+            {draggableProvided && !isArchived && !isEditing && (
                 <div
                     {...draggableProvided.dragHandleProps}
                     className='AgentSidebarSection__dragHandle'
@@ -274,60 +373,159 @@ const AgentSidebarThreadRow: React.FC<ThreadRowProps> = ({
                     <DragGripIcon/>
                 </div>
             )}
-            <button
-                type='button'
-                className='SidebarLink AgentSidebarSection__link'
-                onClick={() => onOpen(thread)}
-                title={displayTitle}
-                data-testid={`agent-sidebar-thread-btn-${thread.id}`}
-            >
-                <ThreadStatusIndicator
-                    threadId={thread.id}
-                    status={status}
-                    driverKind={thread.driver_kind}
-                />
-                <span className='SidebarChannelLinkLabel_wrapper AgentSidebarSection__labelWrap'>
-                    <span className='SidebarChannelLinkLabel AgentSidebarSection__label'>
-                        {displayTitle}
-                    </span>
-                </span>
-                {showUnread && (
-                    <span
-                        className='AgentSidebarSection__unreadDot'
-                        aria-label={formatMessage({
-                            id: 'agent_harness.sidebar.completed_unread',
-                            defaultMessage: 'Completed, unread',
-                        })}
-                        data-testid={`agent-sidebar-unread-dot-${thread.id}`}
-                    />
-                )}
-            </button>
-            <WithTooltip
-                title={
-                    isArchived ? (
-                        <FormattedMessage
-                            id='agent_harness.sidebar.unarchive'
-                            defaultMessage='Unarchive thread'
+            {isEditing ? (
+                <div className='AgentSidebarSection__editShell'>
+                    <div className='SidebarLink AgentSidebarSection__link AgentSidebarSection__link--editing'>
+                        <ThreadStatusIndicator
+                            threadId={thread.id}
+                            status={status}
+                            driverKind={thread.driver_kind}
                         />
-                    ) : (
-                        <FormattedMessage
-                            id='agent_harness.sidebar.archive'
-                            defaultMessage='Archive thread'
+                        <input
+                            ref={renameInputRef}
+                            type='text'
+                            className={classNames('AgentSidebarSection__renameInput', {
+                                'AgentSidebarSection__renameInput--error': Boolean(renameError),
+                            })}
+                            value={draftTitle}
+                            readOnly={savingRename}
+                            placeholder={untitledFallback}
+                            aria-label={formatMessage({
+                                id: 'agent_harness.center_view.rename_input',
+                                defaultMessage: 'Thread title',
+                            })}
+                            aria-invalid={Boolean(renameError)}
+                            onChange={(e) => {
+                                if (savingRenameRef.current) {
+                                    return;
+                                }
+                                setDraftTitle(e.target.value);
+                                if (renameError) {
+                                    setRenameError(null);
+                                }
+                            }}
+                            onKeyDown={(e) => {
+                                if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                                    return;
+                                }
+                                if (e.key === 'Escape') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    const cancelSessionId = sidebarEditSessionRef.current + 1;
+                                    sidebarEditSessionRef.current = cancelSessionId;
+                                    cancelRenameRef.current = true;
+                                    savingRenameRef.current = false;
+                                    setSavingRename(false);
+                                    setRenameError(null);
+                                    onEndRename(thread.id);
+                                    restoreRowFocus(cancelSessionId);
+                                } else if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    commitRename('enter');
+                                }
+                            }}
+                            onBlur={() => {
+                                if (cancelRenameRef.current || savingRenameRef.current) {
+                                    cancelRenameRef.current = false;
+                                    return;
+                                }
+                                commitRename('blur');
+                            }}
+                            data-testid={`agent-sidebar-rename-input-${thread.id}`}
                         />
-                    )
-                }
-            >
-                <button
-                    type='button'
-                    className='AgentSidebarSection__actionBtn'
-                    disabled={busy}
-                    onClick={handleArchiveToggle}
-                    aria-label={archiveActionLabel}
-                    data-testid={`agent-sidebar-${isArchived ? 'unarchive' : 'archive'}-${thread.id}`}
-                >
-                    {isArchived ? <ArchiveArrowUpOutlineIcon size={14}/> : <ArchiveOutlineIcon size={14}/>}
-                </button>
-            </WithTooltip>
+                    </div>
+                    {renameError && (
+                        <div
+                            className='AgentSidebarSection__renameError'
+                            role='alert'
+                            data-testid={`agent-sidebar-rename-error-${thread.id}`}
+                        >
+                            {renameError}
+                        </div>
+                    )}
+                </div>
+            ) : (
+                <>
+                    <button
+                        ref={rowBtnRef}
+                        type='button'
+                        className='SidebarLink AgentSidebarSection__link'
+                        onClick={(e) => {
+                            // Suppress duplicate navigation on the second click of a double-click,
+                            // and do not re-navigate when the thread is already open in the center view.
+                            // (If selected only via RHS on a channel route, still allow opening center view.)
+                            if (e.detail >= 2 || isOpenInCenter) {
+                                return;
+                            }
+                            onOpen(thread);
+                        }}
+                        onKeyDown={(e) => {
+                            if (e.key === 'F2') {
+                                e.preventDefault();
+                                onStartRename(thread.id);
+                            }
+                        }}
+                        title={displayTitle}
+                        data-testid={`agent-sidebar-thread-btn-${thread.id}`}
+                    >
+                        <ThreadStatusIndicator
+                            threadId={thread.id}
+                            status={status}
+                            driverKind={thread.driver_kind}
+                        />
+                        <span
+                            className='SidebarChannelLinkLabel_wrapper AgentSidebarSection__labelWrap'
+                            onDoubleClick={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                onStartRename(thread.id);
+                            }}
+                            data-testid={`agent-sidebar-thread-title-${thread.id}`}
+                        >
+                            <span className='SidebarChannelLinkLabel AgentSidebarSection__label'>
+                                {displayTitle}
+                            </span>
+                        </span>
+                        {showUnread && (
+                            <span
+                                className='AgentSidebarSection__unreadDot'
+                                aria-label={formatMessage({
+                                    id: 'agent_harness.sidebar.completed_unread',
+                                    defaultMessage: 'Completed, unread',
+                                })}
+                                data-testid={`agent-sidebar-unread-dot-${thread.id}`}
+                            />
+                        )}
+                    </button>
+                    <WithTooltip
+                        title={
+                            isArchived ? (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.unarchive'
+                                    defaultMessage='Unarchive thread'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.archive'
+                                    defaultMessage='Archive thread'
+                                />
+                            )
+                        }
+                    >
+                        <button
+                            type='button'
+                            className='AgentSidebarSection__actionBtn'
+                            disabled={busy}
+                            onClick={handleArchiveToggle}
+                            aria-label={archiveActionLabel}
+                            data-testid={`agent-sidebar-${isArchived ? 'unarchive' : 'archive'}-${thread.id}`}
+                        >
+                            {isArchived ? <ArchiveArrowUpOutlineIcon size={14}/> : <ArchiveOutlineIcon size={14}/>}
+                        </button>
+                    </WithTooltip>
+                </>
+            )}
         </li>
     );
 };
@@ -412,6 +610,8 @@ const AgentThreadsSidebarSection: React.FC = () => {
     const [showAllActive, setShowAllActive] = useState(false);
     const [archivedExpanded, setArchivedExpanded] = useState(false);
     const [busyThreads, setBusyThreads] = useState<Record<string, boolean>>({});
+    const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+    const sidebarEditSessionRef = useRef(0);
     const [confirmArchiveThread, setConfirmArchiveThread] = useState<AgentThread | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [manualOrder, setManualOrder] = useState<string[]>(() => loadStoredThreadOrder(storageKey).order);
@@ -774,6 +974,26 @@ const AgentThreadsSidebarSection: React.FC = () => {
         }));
     }, [dispatch, currentTeam?.name]);
 
+    const handleStartRename = useCallback((threadId: string) => {
+        sidebarEditSessionRef.current += 1;
+        setEditingThreadId(threadId);
+    }, []);
+
+    const handleEndRename = useCallback((threadId: string) => {
+        setEditingThreadId((prev) => (prev === threadId ? null : prev));
+    }, []);
+
+    const handleRenameThread = useCallback(async (threadId: string, nextTitle: string): Promise<string | null> => {
+        const res = await dispatch(updateHarnessThread(threadId, {title: nextTitle}));
+        if (res.error) {
+            return (res.error as {message?: string})?.message || formatMessage({
+                id: 'agent_harness.rename.error',
+                defaultMessage: 'Failed to rename thread.',
+            });
+        }
+        return null;
+    }, [dispatch, formatMessage]);
+
     const handleOpenThread = useCallback((thread: AgentThread) => {
         dispatch(markAgentThreadRead(thread.id));
         const fresh = loadStoredUnreadThreadIds(unreadStorageKey);
@@ -999,6 +1219,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                                 >
                                     {visibleActiveThreads.map((thread, index) => {
                                         const isSelected = Boolean(selectedThreadId && selectedThreadId === thread.id);
+                                        const isOpenInCenter = Boolean(activeRouteThreadId && activeRouteThreadId === thread.id);
                                         const status = activeStatusById[thread.id] ?? 'idle';
                                         const isUnread = Boolean(effectiveUnreadById[thread.id]);
                                         return (
@@ -1006,17 +1227,24 @@ const AgentThreadsSidebarSection: React.FC = () => {
                                                 key={thread.id}
                                                 draggableId={`agent-thread-${thread.id}`}
                                                 index={index}
+                                                isDragDisabled={editingThreadId === thread.id}
                                             >
                                                 {(draggableProvided, draggableSnapshot) => (
                                                     <AgentSidebarThreadRow
                                                         thread={thread}
                                                         status={status}
                                                         isSelected={isSelected}
+                                                        isOpenInCenter={isOpenInCenter}
                                                         isUnread={isUnread}
+                                                        isEditing={editingThreadId === thread.id}
+                                                        sidebarEditSessionRef={sidebarEditSessionRef}
                                                         busy={Boolean(busyThreads[thread.id])}
                                                         draggableProvided={draggableProvided}
                                                         draggableSnapshot={draggableSnapshot}
                                                         onOpen={handleOpenThread}
+                                                        onStartRename={handleStartRename}
+                                                        onEndRename={handleEndRename}
+                                                        onRename={handleRenameThread}
                                                         onArchiveRequest={handleArchiveRequest}
                                                         onUnarchive={handleUnarchiveThread}
                                                     />
@@ -1135,14 +1363,21 @@ const AgentThreadsSidebarSection: React.FC = () => {
                             >
                                 {displayedArchivedThreads.map((thread) => {
                                     const isSelected = Boolean(selectedThreadId && selectedThreadId === thread.id);
+                                    const isOpenInCenter = Boolean(activeRouteThreadId && activeRouteThreadId === thread.id);
                                     return (
                                         <AgentSidebarThreadRow
                                             key={thread.id}
                                             thread={thread}
                                             status='idle'
                                             isSelected={isSelected}
+                                            isOpenInCenter={isOpenInCenter}
+                                            isEditing={editingThreadId === thread.id}
+                                            sidebarEditSessionRef={sidebarEditSessionRef}
                                             busy={Boolean(busyThreads[thread.id])}
                                             onOpen={handleOpenThread}
+                                            onStartRename={handleStartRename}
+                                            onEndRename={handleEndRename}
+                                            onRename={handleRenameThread}
                                             onArchiveRequest={handleArchiveRequest}
                                             onUnarchive={handleUnarchiveThread}
                                         />
@@ -1162,8 +1397,14 @@ const AgentThreadsSidebarSection: React.FC = () => {
                             thread={selectedArchivedThread}
                             status='idle'
                             isSelected={true}
+                            isOpenInCenter={Boolean(activeRouteThreadId && activeRouteThreadId === selectedArchivedThread.id)}
+                            isEditing={editingThreadId === selectedArchivedThread.id}
+                            sidebarEditSessionRef={sidebarEditSessionRef}
                             busy={Boolean(busyThreads[selectedArchivedThread.id])}
                             onOpen={handleOpenThread}
+                            onStartRename={handleStartRename}
+                            onEndRename={handleEndRename}
+                            onRename={handleRenameThread}
                             onArchiveRequest={handleArchiveRequest}
                             onUnarchive={handleUnarchiveThread}
                         />

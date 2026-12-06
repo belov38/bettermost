@@ -22,7 +22,8 @@ import {
     saveStoredUnreadThreadIds,
 } from 'components/agent_harness/sidebar/sidebar_thread_order';
 
-import {act, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
+import {act, fireEvent, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
+import {getHistory} from 'utils/browser_history';
 import {ModalIdentifiers} from 'utils/constants';
 
 jest.mock('actions/views/channel', () => ({
@@ -30,6 +31,7 @@ jest.mock('actions/views/channel', () => ({
 }));
 
 jest.mock('actions/views/rhs', () => ({
+    closeRightHandSide: jest.fn(() => ({type: 'MOCK_CLOSE_RHS'})),
     selectPostById: jest.fn(() => () => Promise.resolve({data: true})),
 }));
 
@@ -1020,5 +1022,210 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
 
         expect(loadStoredUnreadThreadIds(unreadKey)).toEqual({});
         expect(screen.queryByTestId('agent-sidebar-unread-dot-th_prune_a')).not.toBeInTheDocument();
+    });
+
+    test('supports inline thread rename on double-click and F2 with non-button shell, Escape cancel, 256-code-point validation, and archived support', async () => {
+        const activeThread = makeThread({id: 'th_rename_1', title: 'Initial title', status: 'idle', update_at: 600});
+        const archivedThread = makeThread({id: 'th_rename_arch', title: 'Old archive', status: 'idle', archived_at: 700, update_at: 500});
+        const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockImplementation(async (id, patch) => ({
+            ...(id === 'th_rename_1' ? activeThread : archivedThread),
+            ...patch,
+        }));
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/ad-1/agents/th_rename_1']}>
+                <AgentThreadsSidebarSection/>
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'u1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {
+                            th_rename_1: activeThread,
+                            th_rename_arch: archivedThread,
+                        },
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                        archivedThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        // Double-click on the title text opens inline editor inside a non-button shell
+        fireEvent.doubleClick(screen.getByTestId('agent-sidebar-thread-title-th_rename_1'));
+        const input = screen.getByTestId('agent-sidebar-rename-input-th_rename_1');
+        expect(input).toBeInTheDocument();
+        expect(input).toHaveValue('Initial title');
+        expect(input.closest('button')).toBeNull();
+
+        // Overlong title (>256 code points) retains draft and shows inline error without calling PATCH
+        fireEvent.change(input, {target: {value: 'x'.repeat(257)}});
+        fireEvent.keyDown(input, {key: 'Enter'});
+        expect(screen.getByTestId('agent-sidebar-rename-error-th_rename_1')).toBeInTheDocument();
+        expect(updateSpy).not.toHaveBeenCalled();
+
+        // Escape cancels and suppresses subsequent blur save
+        fireEvent.keyDown(input, {key: 'Escape'});
+        fireEvent.blur(input);
+        expect(screen.queryByTestId('agent-sidebar-rename-input-th_rename_1')).not.toBeInTheDocument();
+        expect(updateSpy).not.toHaveBeenCalled();
+
+        // F2 on focused row button re-enters edit; Enter commits trimmed title once
+        fireEvent.keyDown(screen.getByTestId('agent-sidebar-thread-btn-th_rename_1'), {key: 'F2'});
+        const input2 = screen.getByTestId('agent-sidebar-rename-input-th_rename_1');
+        fireEvent.change(input2, {target: {value: '  Renamed sidebar thread  '}});
+        fireEvent.keyDown(input2, {key: 'Enter'});
+
+        await waitFor(() => {
+            expect(updateSpy).toHaveBeenCalledWith('th_rename_1', {title: 'Renamed sidebar thread'});
+        });
+        expect(screen.queryByTestId('agent-sidebar-rename-input-th_rename_1')).not.toBeInTheDocument();
+        expect(screen.getByTestId('agent-sidebar-thread-title-th_rename_1')).toHaveTextContent('Renamed sidebar thread');
+
+        // Archived thread also supports double-click rename and commits on blur
+        await userEvent.click(screen.getByTestId('agent-sidebar-archived-toggle'));
+        fireEvent.doubleClick(screen.getByTestId('agent-sidebar-thread-title-th_rename_arch'));
+        const archInput = screen.getByTestId('agent-sidebar-rename-input-th_rename_arch');
+        fireEvent.change(archInput, {target: {value: 'Renamed archive'}});
+        fireEvent.blur(archInput);
+
+        await waitFor(() => {
+            expect(updateSpy).toHaveBeenCalledWith('th_rename_arch', {title: 'Renamed archive'});
+        });
+    });
+
+    test('preserves active sidebar rename draft on server title update and allows opening RHS-selected row in center view', async () => {
+        const rhsThread = makeThread({id: 'th_rhs_open', title: 'Initial auto title', root_post_id: 'rp_rhs_1', status: 'idle', update_at: 600});
+        const pushSpy = jest.spyOn(getHistory(), 'push').mockImplementation(() => {});
+
+        const {store} = renderWithContext(
+            <MemoryRouter initialEntries={['/ad-1/channels/town-square']}>
+                <AgentThreadsSidebarSection/>
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'u1', profiles: {}},
+                    teams: {
+                        currentTeamId: 'team_1',
+                        teams: {team_1: {id: 'team_1', name: 'ad-1'}},
+                    },
+                },
+                views: {
+                    rhs: {selectedPostId: 'rp_rhs_1'},
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {
+                            th_rhs_open: rhsThread,
+                        },
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        // Row is selected because it is open in RHS on a channel route, yet single click must still navigate to center view
+        expect(screen.getByTestId('agent-sidebar-thread-th_rhs_open')).toHaveClass('active');
+        fireEvent.click(screen.getByTestId('agent-sidebar-thread-btn-th_rhs_open'), {detail: 1});
+        expect(pushSpy).toHaveBeenCalledWith('/ad-1/agents/th_rhs_open');
+
+        // Start inline rename, type custom draft, then dispatch a server title update -> user draft must stay intact
+        fireEvent.doubleClick(screen.getByTestId('agent-sidebar-thread-title-th_rhs_open'));
+        const input = screen.getByTestId('agent-sidebar-rename-input-th_rhs_open');
+        fireEvent.change(input, {target: {value: 'My custom title in progress'}});
+
+        act(() => {
+            store.dispatch({
+                type: 'AGENT_HARNESS_THREAD_UPDATED',
+                data: {action: 'updated', thread: {...rhsThread, title: 'Auto-generated server title'}},
+            });
+        });
+
+        expect(screen.getByTestId('agent-sidebar-rename-input-th_rhs_open')).toHaveValue('My custom title in progress');
+    });
+
+    test('deferred rename response on row A does not steal focus from row B and locks input readOnly while saving', async () => {
+        const threadA = makeThread({id: 'th_defer_a', title: 'Alpha', status: 'idle', update_at: 600});
+        const threadB = makeThread({id: 'th_defer_b', title: 'Beta', status: 'idle', update_at: 500});
+        let resolveA!: (t: AgentThread) => void;
+        const deferredA = new Promise<AgentThread>((resolve) => {
+            resolveA = resolve;
+        });
+        jest.spyOn(Client4, 'updateHarnessThread').mockImplementation(() => deferredA);
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/ad-1/agents/th_defer_a']}>
+                <AgentThreadsSidebarSection/>
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'u1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {
+                            th_defer_a: threadA,
+                            th_defer_b: threadB,
+                        },
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        // Start renaming A and press Enter -> input becomes readOnly while PATCH is pending
+        fireEvent.doubleClick(screen.getByTestId('agent-sidebar-thread-title-th_defer_a'));
+        const inputA = screen.getByTestId('agent-sidebar-rename-input-th_defer_a');
+        fireEvent.change(inputA, {target: {value: 'Alpha renamed'}});
+        fireEvent.keyDown(inputA, {key: 'Enter'});
+        expect(inputA).toHaveAttribute('readonly');
+
+        // Typing while save is pending is ignored rather than silently discarded later
+        fireEvent.change(inputA, {target: {value: 'Alpha renamed extra'}});
+        expect(inputA).toHaveValue('Alpha renamed');
+
+        // Begin renaming B before A's PATCH resolves
+        fireEvent.doubleClick(screen.getByTestId('agent-sidebar-thread-title-th_defer_b'));
+        const inputB = screen.getByTestId('agent-sidebar-rename-input-th_defer_b');
+        await waitFor(() => {
+            expect(document.activeElement).toBe(inputB);
+        });
+
+        // A's deferred PATCH resolves -> B's editor MUST remain open and focused
+        await act(async () => {
+            resolveA({...threadA, title: 'Alpha renamed'});
+            await deferredA;
+            await new Promise((r) => window.setTimeout(r, 20));
+        });
+
+        expect(screen.getByTestId('agent-sidebar-rename-input-th_defer_b')).toBeInTheDocument();
+        expect(document.activeElement).toBe(inputB);
     });
 });

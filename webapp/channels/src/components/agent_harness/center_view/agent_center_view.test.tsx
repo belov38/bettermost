@@ -123,13 +123,14 @@ describe('components/agent_harness/center_view', () => {
 
         expect(screen.getByTestId('new-agent-thread-view')).toBeInTheDocument();
         expect(screen.getByTestId('new-agent-thread-cwd-mode')).toHaveValue('default');
-        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('full-access');
+        expect(screen.getByTestId('new-agent-composer-model')).toHaveAttribute('data-value', 'opus');
+        expect(screen.getByTestId('new-agent-composer-model')).toHaveTextContent('Opus 5.5');
+        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
         expect(screen.getByTestId('new-agent-composer-effort')).toBeInTheDocument();
         expect(screen.queryByTestId('new-agent-composer-plan-toggle')).not.toBeInTheDocument();
 
-        fireEvent.change(screen.getByTestId('new-agent-composer-effort'), {
-            target: {value: 'high'},
-        });
+        fireEvent.click(screen.getByTestId('new-agent-composer-effort'));
+        fireEvent.click(screen.getByTestId('new-agent-composer-effort-option-high'));
         fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
             target: {value: 'Check runner_gateway.go'},
         });
@@ -139,6 +140,7 @@ describe('components/agent_harness/center_view', () => {
             expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
                 driver_kind: 'claude',
                 provider_instance_id: 'prov_claude',
+                model: 'opus',
                 reasoning_effort: 'high',
                 runtime_mode: 'full-access',
                 initial_prompt: 'Check runner_gateway.go',
@@ -183,7 +185,7 @@ describe('components/agent_harness/center_view', () => {
             } as any,
         );
 
-        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('approval-required');
+        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveAttribute('data-value', 'approval-required');
         fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
             target: {value: 'Run supervised check'},
         });
@@ -191,6 +193,7 @@ describe('components/agent_harness/center_view', () => {
 
         await waitFor(() => {
             expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
+                model: 'opus',
                 runtime_mode: 'approval-required',
                 initial_prompt: 'Run supervised check',
             }));
@@ -240,7 +243,7 @@ describe('components/agent_harness/center_view', () => {
             } as any,
         );
 
-        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveValue('approval-required');
+        expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveAttribute('data-value', 'approval-required');
         fireEvent.change(screen.getByTestId('new-agent-composer-input'), {
             target: {value: 'Run check'},
         });
@@ -248,6 +251,7 @@ describe('components/agent_harness/center_view', () => {
 
         await waitFor(() => {
             expect(createSpy).toHaveBeenCalledWith(expect.objectContaining({
+                model: 'opus',
                 runtime_mode: 'approval-required',
                 initial_prompt: 'Run check',
             }));
@@ -303,5 +307,165 @@ describe('components/agent_harness/center_view', () => {
 
         fireEvent.click(screen.getByTestId('agent-center-more-btn'));
         expect(screen.getByTestId('agent-center-menu')).toBeInTheDocument();
+
+        // Archived thread header still supports inline title rename with 256-code-point validation and Escape cancel
+        const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockResolvedValue({...archivedThread, title: 'Renamed archive'});
+        fireEvent.click(screen.getByTestId('agent-center-title-btn'));
+        const input = screen.getByTestId('agent-center-title-input');
+
+        // Overlong title (>256 code points) retains draft and announces inline error without calling PATCH
+        fireEvent.change(input, {target: {value: 'a'.repeat(257)}});
+        fireEvent.keyDown(input, {key: 'Enter'});
+        expect(screen.getByTestId('agent-center-title-error')).toBeInTheDocument();
+        expect(updateSpy).not.toHaveBeenCalled();
+
+        // Escape cancels and suppresses blur save
+        fireEvent.keyDown(input, {key: 'Escape'});
+        fireEvent.blur(input);
+        expect(screen.queryByTestId('agent-center-title-input')).not.toBeInTheDocument();
+        expect(updateSpy).not.toHaveBeenCalled();
+
+        // Valid rename commits once via PATCH
+        fireEvent.click(screen.getByTestId('agent-center-title-btn'));
+        fireEvent.change(screen.getByTestId('agent-center-title-input'), {target: {value: 'Renamed archive'}});
+        fireEvent.keyDown(screen.getByTestId('agent-center-title-input'), {key: 'Enter'});
+        await waitFor(() => {
+            expect(updateSpy).toHaveBeenCalledWith('th_1', {title: 'Renamed archive'});
+        });
+    });
+
+    test('AgentThreadView persists concrete model before sending on legacy empty-model thread and aborts send if PATCH fails', async () => {
+        const legacyThread: AgentThread = {...baseThread, model: ''};
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: legacyThread,
+            runs: [],
+            pending_requests: [],
+        });
+        jest.spyOn(Client4, 'getChannel').mockResolvedValue({id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0} as any);
+        jest.spyOn(Client4, 'getPostThread').mockResolvedValue({order: ['rp_1'], posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}} as any);
+        const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockRejectedValue(new Error('Patch failed'));
+        const createPostSpy = jest.spyOn(Client4, 'createPost').mockResolvedValue({id: 'p_new'} as any);
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
+                <Route
+                    path='/:team/agents/:threadId'
+                    component={AgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                    channels: {channels: {ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0}}},
+                    posts: {posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}},
+                },
+                views: {
+                    rhs: {selectedPostId: ''},
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [mockProvider],
+                        threadsById: {th_1: legacyThread},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        // Displayed model resolves to concrete default 'opus'
+        expect(await screen.findByTestId('agent-composer-model')).toHaveTextContent('Opus 5.5');
+
+        // Opening thread causes no write
+        expect(updateSpy).not.toHaveBeenCalled();
+
+        fireEvent.change(screen.getByTestId('agent-composer-input'), {target: {value: 'Keep this draft'}});
+        fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+
+        await waitFor(() => {
+            expect(updateSpy).toHaveBeenCalledWith('th_1', {model: 'opus'});
+            expect(screen.getByTestId('agent-composer-error')).toBeInTheDocument();
+        });
+        expect(createPostSpy).not.toHaveBeenCalled();
+        expect(screen.getByTestId('agent-composer-input')).toHaveValue('Keep this draft');
+    });
+
+    test('AgentThreadView aborts send if an in-flight model PATCH fails and preserves focus on model trigger across save', async () => {
+        const legacyThread: AgentThread = {...baseThread, model: ''};
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: legacyThread,
+            runs: [],
+            pending_requests: [],
+        });
+        jest.spyOn(Client4, 'getChannel').mockResolvedValue({id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0} as any);
+        jest.spyOn(Client4, 'getPostThread').mockResolvedValue({order: ['rp_1'], posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}} as any);
+
+        let rejectPatch!: (err: Error) => void;
+        const patchPromise = new Promise<AgentThread>((_, reject) => {
+            rejectPatch = reject;
+        });
+        const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockReturnValue(patchPromise);
+        const createPostSpy = jest.spyOn(Client4, 'createPost').mockResolvedValue({id: 'p_new'} as any);
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
+                <Route
+                    path='/:team/agents/:threadId'
+                    component={AgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                    channels: {channels: {ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0}}},
+                    posts: {posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}},
+                },
+                views: {
+                    rhs: {selectedPostId: ''},
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [mockProvider],
+                        threadsById: {th_1: legacyThread},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        const modelTrigger = await screen.findByTestId('agent-composer-model');
+        fireEvent.change(screen.getByTestId('agent-composer-input'), {target: {value: 'Draft during pending patch'}});
+
+        // Select Sonnet 5.5 -> starts pending PATCH and preserves focus on modelTrigger while saving
+        fireEvent.click(modelTrigger);
+        fireEvent.click(screen.getByTestId('agent-composer-model-option-sonnet'));
+        expect(document.activeElement).toBe(modelTrigger);
+        expect(modelTrigger).toHaveAttribute('aria-disabled', 'true');
+
+        // Press Send while PATCH is still pending, then fail PATCH -> send must abort & keep draft
+        fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+        rejectPatch(new Error('Model patch rejected'));
+
+        await waitFor(() => {
+            expect(updateSpy).toHaveBeenCalledWith('th_1', {model: 'sonnet'});
+            expect(screen.getByTestId('agent-composer-error')).toBeInTheDocument();
+        });
+        expect(createPostSpy).not.toHaveBeenCalled();
+        expect(screen.getByTestId('agent-composer-input')).toHaveValue('Draft during pending patch');
     });
 });

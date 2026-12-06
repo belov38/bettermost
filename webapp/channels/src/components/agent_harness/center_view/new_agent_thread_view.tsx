@@ -34,7 +34,11 @@ import {
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
-import AgentComposer, {getSupportedReasoningEfforts, type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
+import AgentComposer, {
+    getSupportedReasoningEfforts,
+    resolveConcreteModel,
+    type AgentComposerAttachment,
+} from 'components/agent_harness/composer/agent_composer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
@@ -158,16 +162,23 @@ const NewAgentThreadView: React.FC = () => {
     }, [activeProvider, selectedDriver, selectedReasoningEffort]);
 
     const handleProviderChange = useCallback((next: {driverKind: AgentDriverKind; providerInstanceId: string}) => {
+        const currentDriver = activeProvider?.driver_kind || selectedDriver;
+        const currentProviderId = activeProvider?.id || selectedProviderId;
+        if (next.driverKind === currentDriver && next.providerInstanceId === currentProviderId) {
+            return;
+        }
         setSelectedDriver(next.driverKind);
         setSelectedProviderId(next.providerInstanceId);
-        setSelectedModel('');
+        const matched = (next.providerInstanceId ? providers.find((p) => p.id === next.providerInstanceId) : undefined) ??
+            providers.find((p) => p.driver_kind === next.driverKind);
+        const resolvedDefaultModel = resolveConcreteModel(matched, '');
+        setSelectedModel(resolvedDefaultModel.id);
         setSelectedReasoningEffort('');
-        const matched = providers.find((p) => p.id === next.providerInstanceId || p.driver_kind === next.driverKind);
         const modes = matched?.capabilities?.runtime_modes;
         if (selectedRuntimeMode && modes && modes.length > 0 && !modes.includes(selectedRuntimeMode)) {
             setSelectedRuntimeMode(null);
         }
-    }, [providers, selectedRuntimeMode]);
+    }, [activeProvider, selectedDriver, selectedProviderId, providers, selectedRuntimeMode]);
 
     // Quietly resolve/create the bot DM channel (without navigating) when uploading first-message files.
     const resolveBotDmChannelId = useCallback(async (): Promise<string> => {
@@ -256,17 +267,18 @@ const NewAgentThreadView: React.FC = () => {
         setErrorText(null);
 
         const effectiveDriver = activeProvider?.driver_kind || selectedDriver;
-        const supportedEfforts = getSupportedReasoningEfforts(effectiveDriver, activeProvider, selectedModel);
+        const resolvedModel = resolveConcreteModel(activeProvider, selectedModel);
+        const supportedEfforts = getSupportedReasoningEfforts(effectiveDriver, activeProvider, resolvedModel.id);
         const effectiveEffort = selectedReasoningEffort && supportedEfforts.includes(selectedReasoningEffort) ?
             selectedReasoningEffort :
             undefined;
 
-        // Always send the exact resolvedRuntimeMode displayed in the composer so server config changes
-        // between form render and submission cannot silently alter the user's visible access level.
+        // Always send the exact resolved concrete model and runtime_mode displayed in the composer
+        // so server defaults cannot silently diverge from the user's visible selection.
         const res = await dispatch(createHarnessThread({
             driver_kind: effectiveDriver,
             provider_instance_id: activeProvider?.id || selectedProviderId || undefined,
-            model: selectedModel || undefined,
+            model: resolvedModel.id || undefined,
             reasoning_effort: effectiveEffort,
             runtime_mode: resolvedRuntimeMode,
             cwd: trimmedCustomCwd || undefined,

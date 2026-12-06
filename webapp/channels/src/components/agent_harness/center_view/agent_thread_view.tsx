@@ -62,7 +62,11 @@ import {
     makeGetAgentThreadPendingRequests,
 } from 'selectors/views/agent_harness';
 
-import AgentComposer, {getSupportedReasoningEfforts, type AgentComposerAttachment} from 'components/agent_harness/composer/agent_composer';
+import AgentComposer, {
+    getSupportedReasoningEfforts,
+    resolveConcreteModel,
+    type AgentComposerAttachment,
+} from 'components/agent_harness/composer/agent_composer';
 import AgentPendingRequestDrawer from 'components/agent_harness/composer/agent_pending_request_drawer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
@@ -75,6 +79,8 @@ import {ModalIdentifiers, Preferences} from 'utils/constants';
 import type {GlobalState} from 'types/store';
 
 import './agent_center_view.scss';
+
+const MAX_THREAD_TITLE_RUNES = 256;
 
 // Persist unsent drafts per agent thread across navigation within the session.
 const threadDraftStore = new Map<string, string>();
@@ -159,23 +165,35 @@ const AgentThreadView: React.FC = () => {
     }, [pendingRequest?.id, pinnedPendingRequestId]);
 
     const [editingTitle, setEditingTitle] = useState(false);
+    const [savingTitle, setSavingTitle] = useState(false);
     const [titleDraft, setTitleDraft] = useState('');
+    const [titleError, setTitleError] = useState<string | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
     const [confirmArchiveRunning, setConfirmArchiveRunning] = useState(false);
     const [archiveBusy, setArchiveBusy] = useState(false);
     const [copiedLink, setCopiedLink] = useState(false);
 
-    const pendingPatchPromiseRef = useRef<Promise<void>>(Promise.resolve());
+    const pendingPatchPromiseRef = useRef<Promise<{ok: boolean; patchedModel: boolean}> | null>(null);
     const menuRef = useRef<HTMLDivElement | null>(null);
     const titleInputRef = useRef<HTMLInputElement | null>(null);
+    const titleBtnRef = useRef<HTMLButtonElement | null>(null);
+    const cancelTitleEditRef = useRef(false);
+    const savingTitleRef = useRef(false);
+    const titleEditSessionRef = useRef(0);
 
     // Sync thread-keyed draft when switching threads
     useEffect(() => {
+        titleEditSessionRef.current += 1;
         setDraft(threadDraftStore.get(threadId) || '');
         setAttachments(threadAttachmentsStore.get(threadId) || []);
         setErrorText(null);
         setFeedbackText(null);
         setEditingTitle(false);
+        setSavingTitle(false);
+        setTitleError(null);
+        cancelTitleEditRef.current = false;
+        savingTitleRef.current = false;
+        pendingPatchPromiseRef.current = null;
         setMenuOpen(false);
         setConfirmArchiveRunning(false);
         setStopping(false);
@@ -281,13 +299,13 @@ const AgentThreadView: React.FC = () => {
         };
     }, [menuOpen]);
 
-    const patchThread = useCallback(async (patch: AgentThreadPatch) => {
+    const patchThread = useCallback(async (patch: AgentThreadPatch): Promise<boolean> => {
         if (!thread) {
-            return;
+            return false;
         }
         setSavingSettings(true);
         setErrorText(null);
-        const task = (async () => {
+        const task = (async (): Promise<{ok: boolean; patchedModel: boolean}> => {
             const res = await dispatch(updateHarnessThread(thread.id, patch));
             if (res.error) {
                 setErrorText(
@@ -297,22 +315,34 @@ const AgentThreadView: React.FC = () => {
                         defaultMessage: 'Failed to update thread settings.',
                     }),
                 );
+                return {ok: false, patchedModel: false};
             }
+            return {ok: true, patchedModel: patch.model !== undefined};
         })();
         pendingPatchPromiseRef.current = task;
-        await task;
+        const result = await task;
+        if (pendingPatchPromiseRef.current === task) {
+            pendingPatchPromiseRef.current = null;
+        }
         setSavingSettings(false);
+        return result.ok;
     }, [dispatch, thread, formatMessage]);
 
     const handleProviderChange = useCallback((next: {driverKind: AgentDriverKind; providerInstanceId: string}) => {
         if (!thread) {
             return;
         }
-        const matched = providers.find((p) => p.id === next.providerInstanceId || p.driver_kind === next.driverKind);
+        const currentProviderId = thread.provider_instance_id || matchedProvider?.id || '';
+        if (next.driverKind === thread.driver_kind && (!next.providerInstanceId || next.providerInstanceId === currentProviderId)) {
+            return;
+        }
+        const matched = (next.providerInstanceId ? providers.find((p) => p.id === next.providerInstanceId) : undefined) ??
+            providers.find((p) => p.driver_kind === next.driverKind);
+        const resolvedModel = resolveConcreteModel(matched, '');
         const patch: AgentThreadPatch = {
             driver_kind: next.driverKind,
             provider_instance_id: next.providerInstanceId,
-            model: '',
+            model: resolvedModel.id,
             reasoning_effort: '',
         };
         const modes = matched?.capabilities?.runtime_modes;
@@ -323,7 +353,7 @@ const AgentThreadView: React.FC = () => {
             patch.interaction_mode = 'default';
         }
         patchThread(patch);
-    }, [providers, thread, patchThread]);
+    }, [providers, matchedProvider, thread, patchThread]);
 
     const handleModelChange = useCallback((model: string) => {
         if (!thread) {
@@ -426,24 +456,44 @@ const AgentThreadView: React.FC = () => {
         setErrorText(null);
         setFeedbackText(null);
 
-        // Ensure any legacy plan-mode thread reverts to default execution before sending.
+        // Ensure any in-flight provider/model/mode patch succeeds before sending; abort and keep draft on failure.
+        let patchedModelInFlight = false;
+        const inFlightPatch = pendingPatchPromiseRef.current;
+        if (inFlightPatch) {
+            const patchOutcome = await inFlightPatch;
+            if (!patchOutcome.ok) {
+                setSubmitting(false);
+                return;
+            }
+            patchedModelInFlight = patchOutcome.patchedModel;
+        }
+
+        // Persist concrete resolved model (for legacy threads with model === '' and a populated catalog)
+        // and revert any legacy plan-mode thread to default execution before sending.
+        const preSendPatch: AgentThreadPatch = {};
         if (thread.interaction_mode === 'plan') {
-            const resetRes = await dispatch(updateHarnessThread(thread.id, {interaction_mode: 'default'}));
-            if (resetRes.error) {
+            preSendPatch.interaction_mode = 'default';
+        }
+        if (!thread.model && !patchedModelInFlight) {
+            const resolvedModel = resolveConcreteModel(matchedProvider, '');
+            if (resolvedModel.id) {
+                preSendPatch.model = resolvedModel.id;
+            }
+        }
+        if (Object.keys(preSendPatch).length > 0) {
+            const patchRes = await dispatch(updateHarnessThread(thread.id, preSendPatch));
+            if (patchRes.error) {
                 setSubmitting(false);
                 setErrorText(
-                    (resetRes.error as {message?: string})?.message ||
+                    (patchRes.error as {message?: string})?.message ||
                     formatMessage({
-                        id: 'agent_harness.center_view.plan_reset_error',
-                        defaultMessage: 'Could not switch this thread out of Plan mode. Please try sending again.',
+                        id: 'agent_harness.thread_controls.update_error',
+                        defaultMessage: 'Failed to update thread settings.',
                     }),
                 );
                 return;
             }
         }
-
-        // Ensure any in-flight provider/model/mode patch completes before sending.
-        await pendingPatchPromiseRef.current;
 
         const post = {
             channel_id: thread.channel_id,
@@ -468,7 +518,7 @@ const AgentThreadView: React.FC = () => {
 
         handleDraftChange('');
         updateAttachments(() => []);
-    }, [thread, draft, attachments, currentUserId, dispatch, formatMessage, handleDraftChange, updateAttachments]);
+    }, [thread, matchedProvider, draft, attachments, currentUserId, dispatch, formatMessage, handleDraftChange, updateAttachments]);
 
     const handleSteer = useCallback(async () => {
         if (!thread) {
@@ -587,26 +637,83 @@ const AgentThreadView: React.FC = () => {
     }, [thread, team]);
 
     const handleStartTitleEdit = () => {
-        if (!thread) {
+        if (!thread || editingTitle) {
             return;
         }
+        titleEditSessionRef.current += 1;
+        cancelTitleEditRef.current = false;
+        savingTitleRef.current = false;
+        setTitleError(null);
         setTitleDraft(thread.title || '');
         setEditingTitle(true);
-        setTimeout(() => titleInputRef.current?.focus(), 0);
+        setTimeout(() => {
+            const input = titleInputRef.current;
+            if (input) {
+                input.focus();
+                input.select();
+            }
+        }, 0);
     };
 
-    const handleSaveTitle = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!thread) {
+    const commitTitleEdit = async (source: 'enter' | 'blur') => {
+        if (!thread || savingTitleRef.current) {
             return;
         }
+        const sessionId = titleEditSessionRef.current;
+        const targetThreadId = thread.id;
         const nextTitle = titleDraft.trim();
-        if (!nextTitle || nextTitle === thread.title) {
+        if (!nextTitle || nextTitle === (thread.title || '')) {
+            setTitleError(null);
             setEditingTitle(false);
+            if (source === 'enter') {
+                setTimeout(() => {
+                    if (titleEditSessionRef.current === sessionId) {
+                        titleBtnRef.current?.focus();
+                    }
+                }, 0);
+            }
             return;
         }
-        await patchThread({title: nextTitle});
+        if (Array.from(nextTitle).length > MAX_THREAD_TITLE_RUNES) {
+            setTitleError(formatMessage({
+                id: 'agent_harness.rename.too_long',
+                defaultMessage: 'Thread title must be 256 characters or fewer.',
+            }));
+            return;
+        }
+        savingTitleRef.current = true;
+        setSavingTitle(true);
+        setTitleError(null);
+        const res = await dispatch(updateHarnessThread(targetThreadId, {title: nextTitle}));
+        if (titleEditSessionRef.current !== sessionId) {
+            return;
+        }
+        savingTitleRef.current = false;
+        setSavingTitle(false);
+        if (res.error) {
+            setTitleError(
+                (res.error as {message?: string})?.message ||
+                formatMessage({
+                    id: 'agent_harness.rename.error',
+                    defaultMessage: 'Failed to rename thread.',
+                }),
+            );
+            return;
+        }
+        setTitleError(null);
         setEditingTitle(false);
+        if (source === 'enter') {
+            setTimeout(() => {
+                if (titleEditSessionRef.current === sessionId) {
+                    titleBtnRef.current?.focus();
+                }
+            }, 0);
+        }
+    };
+
+    const handleSaveTitle = (e: React.FormEvent) => {
+        e.preventDefault();
+        commitTitleEdit('enter');
     };
 
     const handleRetryLoad = () => {
@@ -907,7 +1014,8 @@ const AgentThreadView: React.FC = () => {
                 onModelChange={handleModelChange}
                 onReasoningEffortChange={handleReasoningEffortChange}
                 onRuntimeModeChange={handleRuntimeModeChange}
-                settingsLocked={isRunning || savingSettings}
+                settingsLocked={isRunning}
+                settingsBusy={savingSettings}
                 isRunning={isRunning}
                 isStopping={stopping}
                 isSubmitting={submitting}
@@ -968,31 +1076,81 @@ const AgentThreadView: React.FC = () => {
                         />
                     </span>
                     {editingTitle ? (
-                        <form
-                            className='AgentCenterView__titleForm'
-                            onSubmit={handleSaveTitle}
-                        >
-                            <input
-                                ref={titleInputRef}
-                                type='text'
-                                className='AgentCenterView__titleInput'
-                                value={titleDraft}
-                                onChange={(e) => setTitleDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Escape') {
-                                        setEditingTitle(false);
-                                    }
-                                }}
-                                onBlur={handleSaveTitle}
-                                aria-label={formatMessage({
-                                    id: 'agent_harness.center_view.rename_input',
-                                    defaultMessage: 'Thread title',
-                                })}
-                                data-testid='agent-center-title-input'
-                            />
-                        </form>
+                        <div className='AgentCenterView__titleEditWrap'>
+                            <form
+                                className='AgentCenterView__titleForm'
+                                onSubmit={handleSaveTitle}
+                            >
+                                <input
+                                    ref={titleInputRef}
+                                    type='text'
+                                    className={`AgentCenterView__titleInput${titleError ? ' AgentCenterView__titleInput--error' : ''}`}
+                                    value={titleDraft}
+                                    readOnly={savingTitle}
+                                    placeholder={formatMessage({
+                                        id: 'agent_harness.sidebar.untitled',
+                                        defaultMessage: 'Untitled thread',
+                                    })}
+                                    onChange={(e) => {
+                                        if (savingTitleRef.current) {
+                                            return;
+                                        }
+                                        setTitleDraft(e.target.value);
+                                        if (titleError) {
+                                            setTitleError(null);
+                                        }
+                                    }}
+                                    onKeyDown={(e) => {
+                                        if (e.nativeEvent.isComposing || e.keyCode === 229) {
+                                            return;
+                                        }
+                                        if (e.key === 'Escape') {
+                                            e.preventDefault();
+                                            const cancelSessionId = titleEditSessionRef.current + 1;
+                                            titleEditSessionRef.current = cancelSessionId;
+                                            cancelTitleEditRef.current = true;
+                                            savingTitleRef.current = false;
+                                            setSavingTitle(false);
+                                            setTitleError(null);
+                                            setEditingTitle(false);
+                                            setTimeout(() => {
+                                                if (titleEditSessionRef.current === cancelSessionId) {
+                                                    titleBtnRef.current?.focus();
+                                                }
+                                            }, 0);
+                                        } else if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            commitTitleEdit('enter');
+                                        }
+                                    }}
+                                    onBlur={() => {
+                                        if (cancelTitleEditRef.current || savingTitleRef.current) {
+                                            cancelTitleEditRef.current = false;
+                                            return;
+                                        }
+                                        commitTitleEdit('blur');
+                                    }}
+                                    aria-label={formatMessage({
+                                        id: 'agent_harness.center_view.rename_input',
+                                        defaultMessage: 'Thread title',
+                                    })}
+                                    aria-invalid={Boolean(titleError)}
+                                    data-testid='agent-center-title-input'
+                                />
+                            </form>
+                            {titleError && (
+                                <span
+                                    className='AgentCenterView__titleError'
+                                    role='alert'
+                                    data-testid='agent-center-title-error'
+                                >
+                                    {titleError}
+                                </span>
+                            )}
+                        </div>
                     ) : (
                         <button
+                            ref={titleBtnRef}
                             type='button'
                             className='AgentCenterView__titleBtn'
                             onClick={handleStartTitleEdit}
