@@ -11,6 +11,7 @@ import {
   type ProviderSnapshot,
 } from "./driver.js";
 import { buildTurnMcpConfig, McpConfigError, type TurnMcpConfig } from "./mcp.js";
+import { ProviderAuthManager } from "./providerAuthManager.js";
 import { redactSecrets } from "./redact.js";
 import { resolveWorkspaceCwd, WorkspacePathError } from "./workspace.js";
 import {
@@ -19,6 +20,7 @@ import {
   type AgentProviderInstance,
   type RunnerEventKind,
   type RunnerEventPayload,
+  type RunnerProviderAuthProgressPayload,
   type ServerFrame,
   type TurnAttachment,
 } from "../protocol/types.js";
@@ -27,6 +29,7 @@ import type { HeartbeatState } from "../transport/wsClient.js";
 export interface RunnerEventSink {
   sendRunEvent(payload: RunnerEventPayload): void;
   sendRunlessEvent(payload: RunnerEventPayload): void;
+  sendProviderAuthProgress?(payload: RunnerProviderAuthProgressPayload): void;
 }
 
 export interface SessionManagerOptions {
@@ -90,6 +93,7 @@ export class SessionManager {
   private readonly pendingMaterializations = new Set<Promise<unknown>>();
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
+  private readonly providerAuthManager: ProviderAuthManager;
   private readonly log?: SessionManagerOptions["log"];
 
   constructor(options: SessionManagerOptions) {
@@ -100,6 +104,23 @@ export class SessionManager {
     this.fetchImpl = options.fetchImpl;
     this.sink = options.sink;
     this.log = options.log;
+
+    this.providerAuthManager = new ProviderAuthManager({
+      getDriver: (kind) => this.drivers.get(kind),
+      probeAndPublish: async (drivers) => {
+        const providers = await this.probeProviders(drivers);
+        this.sink.sendRunlessEvent({
+          kind: "providers.probed",
+          thread_id: "",
+          data: { providers },
+        });
+        return providers;
+      },
+      emitProgress: (payload) => {
+        this.sink.sendProviderAuthProgress?.(payload);
+      },
+      log: this.log,
+    });
 
     this.coalescer = new DeltaCoalescer({
       flushIntervalMs: options.deltaFlushMs,
@@ -388,6 +409,7 @@ export class SessionManager {
             threadId: p.thread_id,
             ...(p.native_thread_id ? { nativeThreadId: p.native_thread_id } : {}),
             ...(p.model ? { model: p.model } : {}),
+            ...(p.reasoning_effort ? { reasoningEffort: p.reasoning_effort } : {}),
             runtimeMode: p.runtime_mode,
             interactionMode: p.interaction_mode,
             cwd: resolvedCwd,
@@ -576,7 +598,26 @@ export class SessionManager {
         });
         return;
       }
+
+      case "server.provider_auth.start": {
+        await this.providerAuthManager.handleStart(frame.payload);
+        return;
+      }
+
+      case "server.provider_auth.submit": {
+        await this.providerAuthManager.handleSubmit(frame.payload);
+        return;
+      }
+
+      case "server.provider_auth.cancel": {
+        this.providerAuthManager.handleCancel(frame.payload);
+        return;
+      }
     }
+  }
+
+  handleDisconnect(): void {
+    this.providerAuthManager.abortAllOnDisconnect();
   }
 
   async handleBufferOverflow(runId: string): Promise<void> {
@@ -611,6 +652,7 @@ export class SessionManager {
   }
 
   async shutdown(): Promise<void> {
+    this.providerAuthManager.shutdown();
     this.shutdownAbort.abort(new Error("runner shutdown"));
     for (const active of this.activeRuns.values()) {
       active.abortController.abort(new Error("runner shutdown"));

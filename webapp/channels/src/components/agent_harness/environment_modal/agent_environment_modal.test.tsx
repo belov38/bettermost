@@ -3,16 +3,15 @@
 
 import React from 'react';
 
-import type {AgentEnvironment, AgentProviderInstance, AgentThread} from '@mattermost/types/agent_harness';
+import type {AgentEnvironment, AgentProviderInstance} from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
 
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
-import AgentEnvironmentButton from 'components/agent_harness/header_button/agent_environment_button';
 
 import {renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
 
-describe('components/agent_harness/AgentEnvironmentModal & HeaderButton', () => {
+describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () => {
     const sampleEnv: AgentEnvironment = {
         id: 'env_1',
         owner_user_id: 'u_1',
@@ -38,7 +37,7 @@ describe('components/agent_harness/AgentEnvironmentModal & HeaderButton', () => 
             enabled: true,
             status: 'ready',
             version: '0.99.0',
-            auth_status: 'authenticated',
+            auth_status: 'unauthenticated',
             capabilities: {
                 supports_steer: true,
                 supports_interrupt: true,
@@ -77,75 +76,51 @@ describe('components/agent_harness/AgentEnvironmentModal & HeaderButton', () => 
         },
     ];
 
-    const sampleThread: AgentThread = {
-        id: 'th_1',
-        owner_user_id: 'u_1',
-        environment_id: 'env_1',
-        channel_id: 'ch_1',
-        root_post_id: 'rp_1',
-        bot_user_id: 'bot_1',
-        title: 'Refactor auth',
-        title_source: 'user',
-        driver_kind: 'codex',
-        model: 'gpt-5-codex',
-        runtime_mode: 'auto',
-        archived_at: 0,
-        create_at: 1,
-        update_at: 10,
-        delete_at: 0,
-    };
-
     beforeEach(() => {
         jest.restoreAllMocks();
     });
 
-    test('AgentEnvironmentButton renders only when EnableAgentHarness is true', () => {
-        const {rerender} = renderWithContext(
-            <AgentEnvironmentButton/>,
-            {entities: {general: {config: {EnableAgentHarness: 'false'}}}},
-        );
-        expect(screen.queryByTestId('agent-environment-header-button')).not.toBeInTheDocument();
-
-        rerender(<AgentEnvironmentButton/>);
-        renderWithContext(
-            <AgentEnvironmentButton/>,
-            {entities: {general: {config: {EnableAgentHarness: 'true'}}}},
-        );
-        expect(screen.getByTestId('agent-environment-header-button')).toBeInTheDocument();
-    });
-
-    test('manages environment lifecycle, write-only secrets, and providers/models', async () => {
+    test('opens on Providers tab by default, loads independently of workspace errors, and supports Workspace lifecycle & write-only secrets', async () => {
         jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(sampleEnv);
         jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
-        jest.spyOn(Client4, 'listHarnessThreads').mockResolvedValue([sampleThread]);
-        jest.spyOn(Client4, 'getAgents').mockResolvedValue([]);
+        const listThreadsSpy = jest.spyOn(Client4, 'listHarnessThreads').mockResolvedValue([]);
         const syncSecretsSpy = jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').
             mockResolvedValueOnce({keys: ['OPENAI_API_KEY']}).
             mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']}).
             mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY']});
         const wakeSpy = jest.spyOn(Client4, 'wakeHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'waking'});
-        const probeSpy = jest.spyOn(Client4, 'probeHarnessProviders').mockResolvedValue(undefined);
-        const updateThreadSpy = jest.spyOn(Client4, 'updateHarnessThread').mockResolvedValue({
-            ...sampleThread,
-            driver_kind: 'claude',
-            model: 'claude-sonnet-4-5',
-        });
 
         renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
 
+        // Opens on Providers tab with both providers visible; never fetches threads
         await waitFor(() => {
-            expect(screen.getByTestId('agent-env-status-badge')).toHaveTextContent('suspended');
+            expect(screen.getByTestId('agent-provider-codex')).toBeInTheDocument();
+            expect(screen.getByTestId('agent-provider-claude')).toBeInTheDocument();
+        });
+        expect(listThreadsSpy).not.toHaveBeenCalled();
+        expect(screen.getByTestId('agent-provider-badge-codex')).toHaveTextContent('Not signed in');
+        expect(screen.getByTestId('agent-provider-badge-claude')).toHaveTextContent('Connected');
+
+        // Expand Codex card inline to view terminal command & API key form
+        await userEvent.click(screen.getByTestId('agent-provider-action-codex'));
+        expect(screen.getByTestId('agent-provider-panel-codex')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-provider-panel-codex')).toHaveTextContent('codex login --device-auth');
+
+        // Switch to Workspace tab
+        await userEvent.click(screen.getByTestId('agent-env-tab-workspace'));
+        await waitFor(() => {
+            expect(screen.getByTestId('agent-env-status-badge')).toHaveTextContent('Suspended');
         });
 
-        // Wake environment
+        // Wake workspace
         await userEvent.click(screen.getByTestId('agent-env-wake-btn'));
         await waitFor(() => {
             expect(wakeSpy).toHaveBeenCalledTimes(1);
-            expect(screen.getByTestId('agent-env-status-badge')).toHaveTextContent('waking');
+            expect(screen.getByTestId('agent-env-status-badge')).toHaveTextContent('Waking…');
         });
 
-        // Secrets tab: lists key names only, adds new secret, deletes existing secret
-        await userEvent.click(screen.getByTestId('agent-env-tab-secrets'));
+        // Expand Workspace secrets disclosure: write-only add & delete
+        await userEvent.click(screen.getByTestId('agent-workspace-secrets-toggle'));
         expect(screen.getByTestId('agent-secret-row-OPENAI_API_KEY')).toBeInTheDocument();
 
         await userEvent.type(screen.getByTestId('agent-secret-key-input'), 'ANTHROPIC_API_KEY');
@@ -156,8 +131,6 @@ describe('components/agent_harness/AgentEnvironmentModal & HeaderButton', () => 
             expect(syncSecretsSpy).toHaveBeenCalledWith({ANTHROPIC_API_KEY: 'sk-ant-super-secret'}, []);
             expect(screen.getByTestId('agent-secret-row-ANTHROPIC_API_KEY')).toBeInTheDocument();
         });
-
-        // Secret value input is cleared and value is never displayed in DOM
         expect(screen.getByTestId('agent-secret-value-input')).toHaveValue('');
         expect(screen.queryByText('sk-ant-super-secret')).not.toBeInTheDocument();
 
@@ -165,26 +138,53 @@ describe('components/agent_harness/AgentEnvironmentModal & HeaderButton', () => 
         await waitFor(() => {
             expect(syncSecretsSpy).toHaveBeenCalledWith({}, ['OPENAI_API_KEY']);
         });
+    });
 
-        // Providers tab: displays providers, re-probes, and switches thread driver/model
-        await userEvent.click(screen.getByTestId('agent-env-tab-providers'));
-        expect(screen.getByTestId('agent-provider-codex')).toBeInTheDocument();
+    test('renders Providers inventory even when workspace fetch fails and handles missing deep-linked provider', async () => {
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockRejectedValue(new Error('Workspace unavailable'));
+        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockRejectedValue({status_code: 501});
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
+
+        renderWithContext(
+            <AgentEnvironmentModal
+                onExited={jest.fn()}
+                initialTab='providers'
+                focusProviderId='prov_deleted'
+                intent='connect'
+            />,
+        );
+
+        await waitFor(() => {
+            expect(screen.getByTestId('agent-provider-missing-notice')).toHaveTextContent(
+                'This provider is no longer in your workspace.',
+            );
+        });
         expect(screen.getByTestId('agent-provider-claude')).toBeInTheDocument();
+    });
 
-        await userEvent.click(screen.getByTestId('agent-providers-probe-btn'));
+    test('surfaces secret-list failures, shows PVC loss on k8s Recreate, and supports Arrow-key tab navigation', async () => {
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(sampleEnv);
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue(sampleProviders);
+        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockRejectedValue(new Error('Secrets store timeout'));
+
+        renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
+
+        const providersTab = await screen.findByTestId('agent-env-tab-providers');
+        const workspaceTab = screen.getByTestId('agent-env-tab-workspace');
+        providersTab.focus();
+        await userEvent.keyboard('{ArrowRight}');
+        expect(document.activeElement).toBe(workspaceTab);
+        expect(workspaceTab).toHaveAttribute('aria-selected', 'true');
+
+        // Failed secrets fetch shows error + Retry rather than "No workspace secrets configured yet."
+        await userEvent.click(screen.getByTestId('agent-workspace-secrets-toggle'));
         await waitFor(() => {
-            expect(probeSpy).toHaveBeenCalledTimes(1);
+            expect(screen.getByTestId('agent-secrets-error')).toHaveTextContent('Secrets store timeout');
         });
 
-        await userEvent.selectOptions(screen.getByTestId('agent-thread-driver-select'), 'claude');
-        await userEvent.click(screen.getByTestId('agent-thread-apply-btn'));
-        await waitFor(() => {
-            expect(updateThreadSpy).toHaveBeenCalledWith('th_1', {
-                driver_kind: 'claude',
-                provider_instance_id: 'prov_2',
-                model: 'claude-sonnet-4-5',
-                runtime_mode: 'auto',
-            });
-        });
+        // Recreate confirmation names PVC & secrets destruction on k8s
+        await userEvent.click(screen.getByTestId('agent-workspace-technical-toggle'));
+        await userEvent.click(screen.getByTestId('agent-env-recreate-btn'));
+        expect(screen.getByTestId('agent-env-confirm-box')).toHaveTextContent('persistent volume claim (PVC)');
     });
 });

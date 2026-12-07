@@ -3621,7 +3621,7 @@ func (a *App) markChannelAsUnreadFromPostCRTUnsupported(rctx request.CTX, postID
 		thread.Post.SanitizeNonIdentityProps()
 		thread.Post.StripActionIntegrations()
 
-		if a.IsCRTEnabledForUser(rctx, userID) {
+		if a.IsCRTEnabledForUser(rctx, userID) && !a.isAgentHarnessPrivateDMChannel(channel) {
 			payload, jsonErr := json.Marshal(thread)
 			if jsonErr != nil {
 				return nil, model.NewAppError("MarkChannelAsUnreadFromPost", "api.marshal_error", nil, "", http.StatusInternalServerError).Wrap(jsonErr)

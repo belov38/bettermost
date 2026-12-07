@@ -14,6 +14,9 @@ import type {
 
 export type AgentPostStreamState = {
     postId: string;
+    threadId?: string;
+    runId?: string;
+    terminalStatus?: 'completed' | 'interrupted' | 'failed';
     text?: string;
     reasoning?: string;
     isReasoningDone: boolean;
@@ -30,8 +33,25 @@ export type AgentHarnessViewState = {
     runtimeRequestsById: Record<string, AgentRuntimeRequest>;
     environment: AgentEnvironment | null;
     providers: AgentProviderInstance[];
+    providersLoaded?: boolean;
+    providersLoading?: boolean;
+    providersError?: string | null;
+    providersUpdatedAt?: number;
+    providersProbedAt?: number;
+    providersWsReceivedAt?: number;
     secretKeys: string[];
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;
     threadDetailsById: Record<string, AgentThreadDetail>;
+    threadDetailFetchSeqById?: Record<string, number>;
+    activeThreadsLoaded?: boolean;
+    archivedThreadsLoaded?: boolean;
+    archivedThreadsLoading?: boolean;
+    archivedThreadsError?: string | null;
+    threadListFetchSeqByBucket?: {active: number; archived: number};
+    threadUpdatedGenById?: Record<string, number>;
+    deletedThreadIds?: Record<string, true>;
+    settledThreadStatusById?: Record<string, 'idle' | 'error'>;
+    unreadThreadIds?: Record<string, true>;
+    lastRunOutcomeByThreadId?: Record<string, 'completed' | 'interrupted' | 'failed'>;
 };

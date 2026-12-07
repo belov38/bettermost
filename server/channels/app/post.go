@@ -591,8 +591,9 @@ func (a *App) CreatePost(rctx request.CTX, post *model.Post, channel *model.Chan
 		}
 	}
 
-	// Make sure poster is following the thread
-	if *a.Config().ServiceSettings.ThreadAutoFollow && rpost.RootId != "" {
+	// Make sure poster is following the thread (skip private Agent Center DM threads so they
+	// stay isolated from human Global Threads and unread badges).
+	if *a.Config().ServiceSettings.ThreadAutoFollow && rpost.RootId != "" && !a.isAgentHarnessPrivateDMChannel(channel) {
 		_, err := a.Srv().Store().Thread().MaintainMembership(user.Id, rpost.RootId, store.ThreadMembershipOpts{
 			Following:       true,
 			UpdateFollowing: true,

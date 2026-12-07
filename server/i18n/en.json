@@ -385,6 +385,81 @@
     "description": "API error returned when a user attempts to access or modify another user's private AI agent thread, run, or runtime request."
   },
   {
+    "id": "api.agent_harness.provider_auth.busy.app_error",
+    "translation": "A sign-in attempt is already in progress for this provider.",
+    "description": "HTTP 409 error returned when starting a provider sign-in while another attempt is already active."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.cancel_failed.app_error",
+    "translation": "Couldn't cancel the active sign-in attempt on your workspace runner. Try again.",
+    "description": "HTTP 503 error returned when the runner outbound queue could not accept the cancellation command."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.https_required.app_error",
+    "translation": "Interactive provider sign-in requires an HTTPS connection.",
+    "description": "HTTP 403 error returned when a browser attempts interactive provider authentication over plain HTTP."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.invalid_request.app_error",
+    "translation": "Invalid provider sign-in request.",
+    "description": "HTTP 400 error returned when a provider sign-in request has missing or invalid fields."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.not_found.app_error",
+    "translation": "Sign-in attempt not found.",
+    "description": "HTTP 404 error returned when a provider sign-in attempt does not exist or belongs to another session."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.session_ended.app_error",
+    "translation": "This sign-in session has ended. Start again to get a new link.",
+    "description": "HTTP 409 error returned when the runner disconnected or the sign-in session expired."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.unsupported.app_error",
+    "translation": "This sign-in method is not supported by your workspace runner.",
+    "description": "HTTP 400 error returned when the workspace runner does not advertise support for the requested auth method."
+  },
+  {
+    "id": "api.agent_harness.provider_auth_error.app_error",
+    "translation": "Couldn't verify authentication for the selected provider.",
+    "description": "HTTP 409 error returned when the selected AI provider failed authentication verification."
+  },
+  {
+    "id": "api.agent_harness.provider_disabled.app_error",
+    "translation": "The selected provider is disabled by an administrator.",
+    "description": "HTTP 409 error returned when the selected AI provider instance is disabled."
+  },
+  {
+    "id": "api.agent_harness.provider_error.app_error",
+    "translation": "The selected provider reported an error in your workspace.",
+    "description": "HTTP 409 error returned when the selected AI provider is in an error state."
+  },
+  {
+    "id": "api.agent_harness.provider_missing.app_error",
+    "translation": "The selected provider is no longer available in your workspace.",
+    "description": "HTTP 409 error returned when a thread or request references a provider instance absent from the workspace inventory."
+  },
+  {
+    "id": "api.agent_harness.provider_no_models.app_error",
+    "translation": "The selected provider has no connected models in your workspace.",
+    "description": "HTTP 409 error returned when OpenCode has no connected upstream models."
+  },
+  {
+    "id": "api.agent_harness.provider_unauthenticated.app_error",
+    "translation": "Sign in to the selected provider to continue.",
+    "description": "HTTP 409 error returned when the selected AI provider is not signed in."
+  },
+  {
+    "id": "api.agent_harness.provider_unavailable.app_error",
+    "translation": "The selected provider is unavailable in your workspace.",
+    "description": "HTTP 409 error returned when the selected AI provider is not installed or unavailable on the runner."
+  },
+  {
+    "id": "api.agent_harness.provider_unknown.app_error",
+    "translation": "We couldn't verify the selected provider in your workspace.",
+    "description": "HTTP 409 error returned when the selected AI provider has an inconclusive authentication status."
+  },
+  {
     "id": "api.agent_harness.runner_auth.env_mismatch.app_error",
     "translation": "Runner environment ID does not match the authenticated token.",
     "description": "HTTP 403 error returned on the runner WebSocket handshake when the X-Bettermost-Environment-Id header does not match the environment bound to the Bearer token."

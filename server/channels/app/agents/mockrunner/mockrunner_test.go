@@ -59,6 +59,16 @@ func (s *stubStore) GetEnvironment(_ request.CTX, id string) (*model.AgentEnviro
 	return nil, store.NewErrNotFound("AgentEnvironment", id)
 }
 
+func (s *stubStore) UpdateEnvironment(_ request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env != nil && env != nil && s.env.Id == env.Id {
+		s.env = env.Clone()
+		return s.env.Clone(), nil
+	}
+	return nil, store.NewErrNotFound("AgentEnvironment", "")
+}
+
 func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status model.AgentEnvironmentStatus, nodeID string, hb int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

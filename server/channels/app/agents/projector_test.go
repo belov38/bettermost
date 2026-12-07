@@ -510,4 +510,32 @@ func TestProjectorMultiQuestionUserInputPerQuestionMapping(t *testing.T) {
 
 	assert.Equal(t, ToolCallStatusRejected, skippedCalls[1].Status, "skipped question in closed request must have ToolCallStatusRejected")
 	assert.Empty(t, skippedCalls[1].Result)
+
+	// Two-question submission using canonical {answers: {id: {answers: [...]}}} AND legacy {selected, custom} shapes
+	// must both reload as ToolCallStatusSuccess (never falsely Rejected).
+	drawerAnswered := req.Clone()
+	drawerAnswered.Status = model.AgentRuntimeRequestStatusAnswered
+	drawerAnswered.Response = json.RawMessage(`{
+		"answers": {
+			"q_env": {"answers": ["prod"]},
+			"q_region": {"answers": ["eu-west", "frankfurt"]}
+		}
+	}`)
+	drawerCalls := runtimeRequestToToolCalls(drawerAnswered)
+	require.Len(t, drawerCalls, 2)
+	assert.Equal(t, ToolCallStatusSuccess, drawerCalls[0].Status)
+	assert.Equal(t, ToolCallStatusSuccess, drawerCalls[1].Status)
+
+	legacyAnswered := req.Clone()
+	legacyAnswered.Status = model.AgentRuntimeRequestStatusAnswered
+	legacyAnswered.Response = json.RawMessage(`{
+		"answers": {
+			"q_env": {"selected": ["staging"]},
+			"q_region": {"selected": ["us-east"], "custom": "virginia"}
+		}
+	}`)
+	legacyCalls := runtimeRequestToToolCalls(legacyAnswered)
+	require.Len(t, legacyCalls, 2)
+	assert.Equal(t, ToolCallStatusSuccess, legacyCalls[0].Status)
+	assert.Equal(t, ToolCallStatusSuccess, legacyCalls[1].Status)
 }

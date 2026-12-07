@@ -295,6 +295,18 @@ func TestOrchestratorThreadLifecycleTitleAndArchive(t *testing.T) {
 				SupportsInterrupt: true,
 			},
 		},
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Capabilities: model.ProviderCapabilities{
+				SupportsSteer:     false,
+				SupportsInterrupt: true,
+			},
+		},
 	})
 
 	// Create thread with initial prompt -> fallback title + starts first run.
@@ -426,6 +438,7 @@ func TestOrchestratorQueueVsSteerAndApprovals(t *testing.T) {
 			DisplayName: "Codex",
 			Enabled:     true,
 			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
 			Capabilities: model.ProviderCapabilities{
 				SupportsSteer: true,
 			},
@@ -436,6 +449,7 @@ func TestOrchestratorQueueVsSteerAndApprovals(t *testing.T) {
 			DisplayName: "Claude",
 			Enabled:     true,
 			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
 			Capabilities: model.ProviderCapabilities{
 				SupportsSteer: false,
 			},
@@ -3161,4 +3175,398 @@ func TestRunnerHelloAdoptsExternalWorkspaceRoot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "/home/user/workspace", got.WorkspaceRoot)
 	assert.Equal(t, "External", got.Name)
+}
+
+func TestOrchestratorReasoningEffortReconciliationAndTurnOverride(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+		{
+			Id:            model.NewId(),
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverClaude,
+			InstanceKey:   "claude-default",
+			DisplayName:   "Claude",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusAuthenticated,
+			Models: []model.AgentProviderModel{
+				{ID: "opus", DisplayName: "Opus", SupportsReasoning: true, SupportedEfforts: []string{"low", "medium", "high", "max"}, IsDefault: true},
+				{ID: "sonnet-limited", DisplayName: "Sonnet", SupportsReasoning: true, SupportedEfforts: []string{"low", "medium"}},
+				{ID: "haiku-none", DisplayName: "Haiku", SupportsReasoning: false},
+			},
+		},
+		{
+			Id:            model.NewId(),
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverCodex,
+			InstanceKey:   "codex-default",
+			DisplayName:   "Codex",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusAuthenticated,
+		},
+		{
+			Id:            model.NewId(),
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverOpenCode,
+			InstanceKey:   "opencode-default",
+			DisplayName:   "OpenCode",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusAuthenticated,
+			Models: []model.AgentProviderModel{
+				{ID: "openai/gpt-5", DisplayName: "GPT-5", IsDefault: true},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Create thread with max effort on opus -> preserved.
+	th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:      model.AgentDriverClaude,
+		Model:           "opus",
+		ReasoningEffort: "max",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "max", th.ReasoningEffort)
+
+	// 2. PATCH model to sonnet-limited (doesn't support "max") -> reconciles effort to "".
+	limitedModel := "sonnet-limited"
+	updated, err := orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{Model: &limitedModel})
+	require.NoError(t, err)
+	assert.Equal(t, "sonnet-limited", updated.Model)
+	assert.Equal(t, "", updated.ReasoningEffort)
+
+	// 3. PATCH effort to "low", then switch driver to codex without explicit effort -> clears effort.
+	low := "low"
+	updated, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{ReasoningEffort: &low})
+	require.NoError(t, err)
+	assert.Equal(t, "low", updated.ReasoningEffort)
+
+	codexDriver := model.AgentDriverCodex
+	updated, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{DriverKind: &codexDriver})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentDriverCodex, updated.DriverKind)
+	assert.Equal(t, "", updated.ReasoningEffort)
+
+	// 4. StartTurn honors explicit ReasoningEffort override and rejects invalid effort.
+	_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+		Prompt:          "bad effort",
+		ReasoningEffort: "turbo",
+	})
+	require.Error(t, err)
+
+	_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+		Prompt:          "use high effort",
+		ReasoningEffort: "high",
+	})
+	require.NoError(t, err)
+	gotThread, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "high", gotThread.ReasoningEffort)
+
+	// 5. Switching to OpenCode always clears effort.
+	openCodeDriver := model.AgentDriverOpenCode
+	updated, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{DriverKind: &openCodeDriver})
+	require.NoError(t, err)
+	assert.Equal(t, "", updated.ReasoningEffort)
+
+	// 6. Queued turns while runner is disconnected preserve their own per-turn reasoning effort on reconnect.
+	env2, rawToken2, err := orch.EnsureUserEnvironment(rctx, model.NewId())
+	require.NoError(t, err)
+	require.NotEmpty(t, rawToken2)
+
+	thQ, _, err := orch.CreateThread(rctx, env2.OwnerUserId, CreateThreadRequest{
+		DriverKind: model.AgentDriverClaude,
+		Model:      "opus",
+	})
+	require.NoError(t, err)
+
+	qRun1, err := orch.StartTurn(rctx, thQ.Id, StartTurnRequest{
+		Prompt:          "first low turn",
+		ReasoningEffort: "low",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, qRun1.Status)
+
+	qRun2, err := orch.StartTurn(rctx, thQ.Id, StartTurnRequest{
+		Prompt:          "second high turn",
+		ReasoningEffort: "high",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusQueued, qRun2.Status)
+
+	conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken2, env2.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Models: []model.AgentProviderModel{
+				{ID: "opus", DisplayName: "Opus", SupportsReasoning: true, SupportedEfforts: []string{"low", "medium", "high"}, IsDefault: true},
+			},
+			Capabilities: model.ProviderCapabilities{
+				SupportsSteer:     false,
+				SupportsInterrupt: true,
+			},
+		},
+	})
+
+	dispatchedEffort := make(map[string]string)
+
+	cmd1 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var payload1 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd1.Payload, &payload1))
+	dispatchedEffort[payload1.RunID] = payload1.ReasoningEffort
+
+	startRaw1, _ := json.Marshal(RunnerEventPayload{Kind: EventRunStarted, ThreadID: thQ.Id, RunID: payload1.RunID, Data: json.RawMessage(`{}`)})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 1, Payload: startRaw1}))
+	doneRaw1, _ := json.Marshal(RunnerEventPayload{Kind: EventRunCompleted, ThreadID: thQ.Id, RunID: payload1.RunID, Data: json.RawMessage(`{}`)})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 2, Payload: doneRaw1}))
+
+	cmd2 := waitForCmd(t, cmds, MsgServerStartTurn)
+	var payload2 ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(cmd2.Payload, &payload2))
+	dispatchedEffort[payload2.RunID] = payload2.ReasoningEffort
+
+	assert.Equal(t, "low", dispatchedEffort[qRun1.Id])
+	assert.Equal(t, "high", dispatchedEffort[qRun2.Id])
+}
+
+func TestOrchestratorProviderEligibilityEnforcement(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	claudeID := model.NewId()
+	codexID := model.NewId()
+	opencodeID := model.NewId()
+	err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+		{
+			Id:            claudeID,
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverClaude,
+			InstanceKey:   "default",
+			DisplayName:   "Claude",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusAuthenticated,
+		},
+		{
+			Id:            codexID,
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverCodex,
+			InstanceKey:   "default",
+			DisplayName:   "Codex",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusUnauthenticated,
+		},
+		{
+			Id:            opencodeID,
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverOpenCode,
+			InstanceKey:   "default",
+			DisplayName:   "OpenCode",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusAuthenticated,
+			Models:        nil,
+		},
+	})
+	require.NoError(t, err)
+
+	// 1. Reject creating a thread on unauthenticated Codex.
+	_, _, err = orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverCodex,
+		ProviderInstanceID: codexID,
+	})
+	var provErr *ProviderEligibilityError
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "unauthenticated", provErr.Reason)
+
+	// 2. Reject creating a thread on OpenCode with no connected models.
+	_, _, err = orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverOpenCode,
+		ProviderInstanceID: opencodeID,
+	})
+	provErr = nil
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "no_models", provErr.Reason)
+
+	// 3. Creating a thread on authenticated Claude succeeds.
+	th, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverClaude,
+		ProviderInstanceID: claudeID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, claudeID, th.ProviderInstanceId)
+
+	// 4. Reject switching existing thread to unauthenticated Codex.
+	codexDriver := model.AgentDriverCodex
+	_, err = orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{
+		DriverKind:         &codexDriver,
+		ProviderInstanceID: &codexID,
+	})
+	provErr = nil
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "unauthenticated", provErr.Reason)
+
+	// 5. Simulate Claude signing out; renaming the thread still succeeds, but StartTurn is rejected with typed reason.
+	err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+		{
+			Id:            claudeID,
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverClaude,
+			InstanceKey:   "default",
+			DisplayName:   "Claude",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusUnauthenticated,
+		},
+	})
+	require.NoError(t, err)
+
+	renamed := "Draft preserved while signed out"
+	upd, err := orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{Title: &renamed})
+	require.NoError(t, err)
+	assert.Equal(t, renamed, upd.Title)
+
+	_, err = orch.StartTurn(rctx, th.Id, StartTurnRequest{
+		Prompt:      "Continue work",
+		Model:       "should-not-persist",
+		RuntimeMode: model.AgentRuntimeModeFullAccess,
+	})
+	provErr = nil
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "unauthenticated", provErr.Reason)
+
+	// Rejected StartTurn must NOT have mutated thread settings.
+	afterReject, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.NotEqual(t, "should-not-persist", afterReject.Model)
+
+	// 6. Explicit missing provider ID is rejected even when inventory is empty.
+	err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{})
+	require.NoError(t, err)
+	_, _, err = orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverClaude,
+		ProviderInstanceID: claudeID,
+	})
+	provErr = nil
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "missing", provErr.Reason)
+
+	// 7. Credential-free Codex (auth_status=unknown, auth_required=false) is eligible.
+	authNotRequired := false
+	customCodexID := model.NewId()
+	err = st.UpsertProviderInstancesForEnv(rctx, env.Id, []*model.AgentProviderInstance{
+		{
+			Id:            customCodexID,
+			EnvironmentId: env.Id,
+			DriverKind:    model.AgentDriverCodex,
+			InstanceKey:   "custom",
+			DisplayName:   "Codex Local",
+			Enabled:       true,
+			Status:        "ready",
+			AuthStatus:    model.AgentAuthStatusUnknown,
+			Capabilities: model.ProviderCapabilities{
+				AuthRequired: &authNotRequired,
+			},
+		},
+	})
+	require.NoError(t, err)
+	customTh, _, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:         model.AgentDriverCodex,
+		ProviderInstanceID: customCodexID,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, customCodexID, customTh.ProviderInstanceId)
+
+	// 8. Empty providers.probed persists across unrelated user metadata updates and Orchestrator restart.
+	emptyProbeData, _ := json.Marshal(ProvidersProbedData{Providers: []*model.AgentProviderInstance{}})
+	require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+		Kind: EventProvidersProbed,
+		Data: emptyProbeData,
+	}, 1))
+
+	userMeta := json.RawMessage(`{"label":"team-a","providers_probed":false}`)
+	_, err = orch.UpdateUserEnvironment(rctx, ownerID, EnvironmentPatch{Metadata: &userMeta})
+	require.NoError(t, err)
+
+	restartedOrch := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+	})
+	defer restartedOrch.Shutdown()
+
+	_, _, err = restartedOrch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind: model.AgentDriverClaude,
+	})
+	provErr = nil
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "missing", provErr.Reason)
+
+	// 9. User metadata update with {"providers_probed": true} on an unprobed env cannot spoof the server marker.
+	unprobedOwner := model.NewId()
+	unprobedEnv, _, err := restartedOrch.EnsureUserEnvironment(rctx, unprobedOwner)
+	require.NoError(t, err)
+	spoofMeta := json.RawMessage(`{"providers_probed":true}`)
+	updUnprobed, err := restartedOrch.UpdateUserEnvironment(rctx, unprobedOwner, EnvironmentPatch{Metadata: &spoofMeta})
+	require.NoError(t, err)
+	assert.False(t, envMetadataHasProvidersProbed(updUnprobed.Metadata))
+	_, _, err = restartedOrch.CreateThread(rctx, unprobedOwner, CreateThreadRequest{
+		DriverKind: model.AgentDriverClaude,
+	})
+	require.NoError(t, err)
+
+	// 10. Overlapping stale-snapshot UpdateEnvironment written AFTER empty UpsertProviderInstancesForEnv preserves providers_probed atomically.
+	staleSnap, err := st.GetEnvironment(rctx, unprobedEnv.Id)
+	require.NoError(t, err)
+	require.False(t, envMetadataHasProvidersProbed(staleSnap.Metadata))
+
+	require.NoError(t, st.UpsertProviderInstancesForEnv(rctx, unprobedEnv.Id, []*model.AgentProviderInstance{}))
+	staleSnap.Metadata = json.RawMessage(`{"note":"concurrent-edit"}`)
+	afterOverlap, err := st.UpdateEnvironment(rctx, staleSnap)
+	require.NoError(t, err)
+	assert.True(t, envMetadataHasProvidersProbed(afterOverlap.Metadata))
+
+	restartedOrch2 := NewOrchestrator(OrchestratorConfig{
+		Store:       st,
+		Host:        host,
+		Provisioner: NewBYOProvisioner(),
+	})
+	defer restartedOrch2.Shutdown()
+	_, _, err = restartedOrch2.CreateThread(rctx, unprobedOwner, CreateThreadRequest{
+		DriverKind: model.AgentDriverClaude,
+	})
+	provErr = nil
+	require.ErrorAs(t, err, &provErr)
+	assert.Equal(t, "missing", provErr.Reason)
 }

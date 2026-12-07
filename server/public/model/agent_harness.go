@@ -328,27 +328,86 @@ func (s AgentRuntimeRequestStatus) IsValid() bool {
 	}
 }
 
+// ProviderAuthMethod identifies an interactive sign-in or credential action advertised by a runner.
+type ProviderAuthMethod string
+
+const (
+	ProviderAuthMethodDeviceCode      ProviderAuthMethod = "device_code"
+	ProviderAuthMethodBrowserCallback ProviderAuthMethod = "browser_callback"
+	ProviderAuthMethodAPIKey          ProviderAuthMethod = "api_key"
+	ProviderAuthMethodUpstreamAPIKey  ProviderAuthMethod = "upstream_api_key"
+	ProviderAuthMethodSignOut         ProviderAuthMethod = "sign_out"
+)
+
+func (m ProviderAuthMethod) IsValid() bool {
+	switch m {
+	case ProviderAuthMethodDeviceCode,
+		ProviderAuthMethodBrowserCallback,
+		ProviderAuthMethodAPIKey,
+		ProviderAuthMethodUpstreamAPIKey,
+		ProviderAuthMethodSignOut:
+		return true
+	default:
+		return false
+	}
+}
+
+// ProviderAuthSource indicates where the provider's active credential comes from.
+type ProviderAuthSource string
+
+const (
+	ProviderAuthSourceManagedStore ProviderAuthSource = "managed_store"
+	ProviderAuthSourceWorkspaceEnv ProviderAuthSource = "workspace_env"
+	ProviderAuthSourceExternal     ProviderAuthSource = "external"
+	ProviderAuthSourceNone         ProviderAuthSource = "none"
+)
+
+// ProviderAuthUpstreamInfo describes a configurable upstream provider (e.g. for OpenCode).
+type ProviderAuthUpstreamInfo struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Configured  bool   `json:"configured,omitempty"`
+	Managed     bool   `json:"managed,omitempty"`
+}
+
 // ProviderCapabilities describes the runtime capabilities reported by a harness provider.
 type ProviderCapabilities struct {
-	SupportsSteer       bool                   `json:"supports_steer"`
-	SupportsInterrupt   bool                   `json:"supports_interrupt"`
-	SupportsPlanMode    bool                   `json:"supports_plan_mode"`
-	SupportsApprovals   bool                   `json:"supports_approvals"`
-	SupportsUserInput   bool                   `json:"supports_user_input"`
-	SupportsReasoning   bool                   `json:"supports_reasoning"`
-	SupportsResume      bool                   `json:"supports_resume"`
-	SupportsAttachments bool                   `json:"supports_attachments"`
-	RuntimeModes        []AgentRuntimeMode     `json:"runtime_modes,omitempty"`
-	InteractionModes    []AgentInteractionMode `json:"interaction_modes,omitempty"`
+	SupportsSteer       bool                       `json:"supports_steer"`
+	SupportsInterrupt   bool                       `json:"supports_interrupt"`
+	SupportsPlanMode    bool                       `json:"supports_plan_mode"`
+	SupportsApprovals   bool                       `json:"supports_approvals"`
+	SupportsUserInput   bool                       `json:"supports_user_input"`
+	SupportsReasoning   bool                       `json:"supports_reasoning"`
+	SupportsResume      bool                       `json:"supports_resume"`
+	SupportsAttachments bool                       `json:"supports_attachments"`
+	AuthRequired        *bool                      `json:"auth_required,omitempty"`
+	AuthEnv             map[string]string          `json:"auth_env,omitempty"`
+	AuthMethods         []ProviderAuthMethod       `json:"auth_methods,omitempty"`
+	AuthSource          ProviderAuthSource         `json:"auth_source,omitempty"`
+	AuthUpstreams       []ProviderAuthUpstreamInfo `json:"auth_upstreams,omitempty"`
+	RuntimeModes        []AgentRuntimeMode         `json:"runtime_modes,omitempty"`
+	InteractionModes    []AgentInteractionMode     `json:"interaction_modes,omitempty"`
 }
 
 // AgentProviderModel describes a selectable model exposed by a harness provider.
 type AgentProviderModel struct {
-	ID                string `json:"id"`
-	DisplayName       string `json:"display_name"`
-	ContextWindow     int    `json:"context_window,omitempty"`
-	SupportsReasoning bool   `json:"supports_reasoning,omitempty"`
-	IsDefault         bool   `json:"is_default,omitempty"`
+	ID                string   `json:"id"`
+	DisplayName       string   `json:"display_name"`
+	ContextWindow     int      `json:"context_window,omitempty"`
+	SupportsReasoning bool     `json:"supports_reasoning,omitempty"`
+	SupportedEfforts  []string `json:"supported_efforts,omitempty"`
+	DefaultEffort     string   `json:"default_effort,omitempty"`
+	IsDefault         bool     `json:"is_default,omitempty"`
+}
+
+// IsValidAgentReasoningEffort validates an optional reasoning effort level.
+func IsValidAgentReasoningEffort(raw string) bool {
+	switch raw {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		return true
+	default:
+		return false
+	}
 }
 
 // AgentTokenUsage aggregates token consumption for a run or thread.
@@ -535,6 +594,23 @@ func (p *AgentProviderInstance) Clone() *AgentProviderInstance {
 		return nil
 	}
 	cp := *p
+	if p.Capabilities.AuthRequired != nil {
+		b := *p.Capabilities.AuthRequired
+		cp.Capabilities.AuthRequired = &b
+	}
+	if p.Capabilities.AuthEnv != nil {
+		envCopy := make(map[string]string, len(p.Capabilities.AuthEnv))
+		for k, v := range p.Capabilities.AuthEnv {
+			envCopy[k] = v
+		}
+		cp.Capabilities.AuthEnv = envCopy
+	}
+	if p.Capabilities.AuthMethods != nil {
+		cp.Capabilities.AuthMethods = append([]ProviderAuthMethod(nil), p.Capabilities.AuthMethods...)
+	}
+	if p.Capabilities.AuthUpstreams != nil {
+		cp.Capabilities.AuthUpstreams = append([]ProviderAuthUpstreamInfo(nil), p.Capabilities.AuthUpstreams...)
+	}
 	if p.Capabilities.RuntimeModes != nil {
 		cp.Capabilities.RuntimeModes = append([]AgentRuntimeMode(nil), p.Capabilities.RuntimeModes...)
 	}
@@ -561,9 +637,11 @@ type AgentThread struct {
 	ProviderInstanceId string               `json:"provider_instance_id,omitempty"`
 	NativeThreadId     string               `json:"native_thread_id,omitempty"`
 	Model              string               `json:"model,omitempty"`
+	ReasoningEffort    string               `json:"reasoning_effort,omitempty"`
 	RuntimeMode        AgentRuntimeMode     `json:"runtime_mode"`
 	InteractionMode    AgentInteractionMode `json:"interaction_mode"`
 	Cwd                string               `json:"cwd,omitempty"`
+	Status             string               `json:"status,omitempty"`
 	TokenUsage         AgentTokenUsage      `json:"token_usage"`
 	ArchivedAt         int64                `json:"archived_at"`
 	CreateAt           int64                `json:"create_at"`
@@ -586,7 +664,7 @@ func (t *AgentThread) PreSave() {
 		t.TitleSource = AgentTitleSourceFallback
 	}
 	if t.RuntimeMode == "" {
-		t.RuntimeMode = AgentRuntimeModeApprovalRequired
+		t.RuntimeMode = AgentRuntimeModeFullAccess
 	}
 	if t.InteractionMode == "" {
 		t.InteractionMode = AgentInteractionModeDefault
@@ -639,6 +717,9 @@ func (t *AgentThread) IsValid() *AppError {
 	}
 	if utf8.RuneCountInString(t.Model) > AgentModelNameMaxRunes {
 		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.model.app_error", nil, "", http.StatusBadRequest)
+	}
+	if !IsValidAgentReasoningEffort(t.ReasoningEffort) {
+		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.reasoning_effort.app_error", nil, "", http.StatusBadRequest)
 	}
 	if !t.RuntimeMode.IsValid() {
 		return NewAppError("AgentThread.IsValid", "model.agent_thread.is_valid.runtime_mode.app_error", nil, "", http.StatusBadRequest)

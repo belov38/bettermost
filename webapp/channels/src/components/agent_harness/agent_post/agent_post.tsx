@@ -1,7 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import classNames from 'classnames';
+import React, {useCallback, useContext, useEffect, useMemo, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
@@ -12,7 +13,12 @@ import {
     CloseIcon,
     ConsoleIcon,
     CreationOutlineIcon,
+    FileTextOutlineIcon,
+    GlobeIcon,
+    MagnifyIcon,
+    PencilOutlineIcon,
     SendIcon,
+    ToolsIcon,
 } from '@mattermost/compass-icons/components';
 import type {
     AgentAnnotation,
@@ -37,6 +43,14 @@ import {
     makeGetRuntimeRequestsForRun,
 } from 'selectors/views/agent_harness';
 
+import {AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
+import AgentProviderIcon from 'components/agent_harness/provider_icon';
+import {
+    buildWorkLogEntries,
+    extractQuestionsFromRequest,
+    getRuntimeRequestMeta,
+    type WorkLogDisplayCategory,
+} from 'components/agent_harness/runtime_request_utils';
 import ExternalLink from 'components/external_link';
 import PostMarkdown from 'components/post_markdown';
 
@@ -53,19 +67,6 @@ const ACTIVE_RUN_STATUSES = new Set<string>([
     'waiting_approval',
     'waiting_input',
 ]);
-
-type ParsedQuestionOption = {
-    label: string;
-    description?: string;
-};
-
-type ParsedQuestion = {
-    id: string;
-    header?: string;
-    question: string;
-    options: ParsedQuestionOption[];
-    multiSelect: boolean;
-};
 
 export type Props = {
     post: Post;
@@ -109,79 +110,23 @@ function isSafeHttpUrl(rawUrl: string | undefined): boolean {
     }
 }
 
-function formatPayloadPreview(payload: unknown): string {
-    if (payload === null || payload === undefined) {
-        return '';
-    }
-    if (typeof payload === 'string') {
-        return payload;
-    }
-    try {
-        return JSON.stringify(payload, null, 2);
-    } catch {
-        return String(payload);
-    }
-}
-
-function mapToolCallStatusLabel(status?: number): string {
-    switch (status) {
-    case 0:
-        return 'pending';
-    case 1:
-        return 'approved';
-    case 2:
-        return 'rejected';
-    case 3:
-        return 'failed';
-    case 4:
-        return 'completed';
-    case 5:
-        return 'running';
+const WorkLogCategoryIcon: React.FC<{category: WorkLogDisplayCategory}> = ({category}) => {
+    switch (category) {
+    case 'read':
+        return <FileTextOutlineIcon size={13}/>;
+    case 'edit':
+        return <PencilOutlineIcon size={13}/>;
+    case 'command':
+        return <ConsoleIcon size={13}/>;
+    case 'search':
+        return <MagnifyIcon size={13}/>;
+    case 'web':
+        return <GlobeIcon size={13}/>;
+    case 'tool':
     default:
-        return 'running';
+        return <ToolsIcon size={13}/>;
     }
-}
-
-function extractQuestionsFromRequest(req: AgentRuntimeRequest): ParsedQuestion[] {
-    const payload = req.payload;
-    if (!payload || typeof payload !== 'object') {
-        return [];
-    }
-    const rawQuestions = Array.isArray((payload as Record<string, unknown>).questions) ?
-        ((payload as Record<string, unknown>).questions as Array<Record<string, unknown>>) :
-        [];
-    const out: ParsedQuestion[] = [];
-    for (let i = 0; i < rawQuestions.length; i++) {
-        const q = rawQuestions[i];
-        if (!q || typeof q !== 'object') {
-            continue;
-        }
-        const question = asString(q.question).trim();
-        if (!question) {
-            continue;
-        }
-        const id = asString(q.id).trim() || question;
-        const header = asString(q.header).trim() || undefined;
-        const multiSelect = Boolean(q.multiSelect || q.multi_select);
-        const rawOptions = Array.isArray(q.options) ? (q.options as Array<Record<string, unknown>>) : [];
-        const options: ParsedQuestionOption[] = [];
-        for (const opt of rawOptions) {
-            if (!opt || typeof opt !== 'object') {
-                continue;
-            }
-            const label = asString(opt.label).trim();
-            if (!label) {
-                continue;
-            }
-            options.push({
-                label,
-                description: asString(opt.description).trim() || undefined,
-            });
-        }
-        out.push({id, header, question, options, multiSelect});
-    }
-    return out;
-}
+};
 
 type RuntimeRequestCardProps = {
     request: AgentRuntimeRequest;
@@ -206,7 +151,6 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
     const [freeformInput, setFreeformInput] = useState('');
 
     const isPending = request.status === 'pending';
-    const payload = (request.payload ?? {}) as Record<string, unknown>;
     const questions = useMemo(() => extractQuestionsFromRequest(request), [request]);
 
     const handleAction = async (
@@ -232,9 +176,13 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                     [qId]: exists ? current.filter((v) => v !== label) : [...current, label],
                 };
             }
+            const nextSelected = current[0] === label ? [] : [label];
+            if (nextSelected.length > 0) {
+                setCustomByQuestion((prevCustom) => ({...prevCustom, [qId]: ''}));
+            }
             return {
                 ...prev,
-                [qId]: current[0] === label ? [] : [label],
+                [qId]: nextSelected,
             };
         });
     };
@@ -242,14 +190,20 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
     const handleUserInputSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         if (questions.length > 0) {
-            const answers: Record<string, {selected: string[]; custom?: string}> = {};
+            const answers: Record<string, {answers: string[]}> = {};
             for (const q of questions) {
                 const selected = selectedByQuestion[q.id] ?? [];
-                const custom = (customByQuestion[q.id] ?? '').trim();
-                answers[q.id] = {
-                    selected,
-                    ...(custom ? {custom} : {}),
-                };
+                const custom = q.allowFreeForm ? (customByQuestion[q.id] ?? '').trim() : '';
+                const combined: string[] = [];
+                for (const item of selected) {
+                    if (item.trim()) {
+                        combined.push(item.trim());
+                    }
+                }
+                if (custom && (q.multiSelect || combined.length === 0)) {
+                    combined.push(custom);
+                }
+                answers[q.id] = {answers: combined};
             }
             handleAction('answered', {answers});
             return;
@@ -257,23 +211,28 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
         handleAction('answered', {answer: freeformInput.trim()});
     };
 
-    let defaultRequestTitle = formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
-    if (request.kind === 'user_input') {
-        defaultRequestTitle = formatMessage({id: 'agent_harness.request.user_input', defaultMessage: 'Agent needs your input'});
-    } else if (request.kind === 'plan_review') {
-        defaultRequestTitle = formatMessage({id: 'agent_harness.request.plan_review', defaultMessage: 'Plan review required'});
+    const defaultRequestTitle = request.kind === 'user_input' ?
+        formatMessage({id: 'agent_harness.request.user_input', defaultMessage: 'Question from agent'}) :
+        formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
+
+    const meta = getRuntimeRequestMeta(request, defaultRequestTitle);
+
+    if (!isPending) {
+        return (
+            <div
+                className={`AgentPost__resolvedRow AgentPost__resolvedRow--${request.status}`}
+                data-testid={`agent-runtime-request-${request.id}`}
+            >
+                {request.status === 'rejected' || request.status === 'cancelled' ? (
+                    <CloseIcon size={13}/>
+                ) : (
+                    <CheckIcon size={13}/>
+                )}
+                <span className='AgentPost__resolvedTitle'>{meta.title}</span>
+                <span className='AgentPost__resolvedStatus'>{request.status}</span>
+            </div>
+        );
     }
-
-    const titleText =
-        asString(payload.tool_name) ||
-        asString(payload.toolName) ||
-        asString(payload.title) ||
-        defaultRequestTitle;
-
-    const commandText = Array.isArray(payload.command) ?
-        payload.command.map((part) => String(part)).join(' ') :
-        asString(payload.command);
-    const reasonText = asString(payload.reason) || asString(payload.description) || asString(payload.prompt);
 
     return (
         <div
@@ -281,21 +240,29 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
             data-testid={`agent-runtime-request-${request.id}`}
         >
             <div className='AgentPost__requestHeader'>
-                <span className='AgentPost__requestTitle'>{titleText}</span>
+                <span className='AgentPost__requestTitle'>{meta.title}</span>
                 <span className={`AgentPost__statusPill AgentPost__statusPill--${request.status}`}>
                     {request.status}
                 </span>
             </div>
 
-            {reasonText && <p className='AgentPost__requestReason'>{reasonText}</p>}
+            {meta.reason && <p className='AgentPost__requestReason'>{meta.reason}</p>}
 
-            {commandText && (
+            {meta.command && (
                 <pre className='AgentPost__codeBlock'>
-                    <code>{commandText}</code>
+                    <code>{meta.command}</code>
                 </pre>
             )}
 
-            {isPending && !disabled && request.kind !== 'user_input' && (
+            {meta.details.length > 0 && (
+                <ul className='AgentPost__requestDetails'>
+                    {meta.details.map((line) => (
+                        <li key={line}>{line}</li>
+                    ))}
+                </ul>
+            )}
+
+            {!disabled && request.kind !== 'user_input' && (
                 <div className='AgentPost__requestActions'>
                     <button
                         type='button'
@@ -326,7 +293,7 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                 </div>
             )}
 
-            {isPending && !disabled && request.kind === 'user_input' && (
+            {!disabled && request.kind === 'user_input' && (
                 <form
                     className='AgentPost__inputForm'
                     onSubmit={handleUserInputSubmit}
@@ -362,16 +329,24 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                                             })}
                                         </div>
                                     )}
-                                    <input
-                                        type='text'
-                                        className='form-control AgentPost__questionInput'
-                                        value={customByQuestion[q.id] ?? ''}
-                                        onChange={(e) => setCustomByQuestion((prev) => ({...prev, [q.id]: e.target.value}))}
-                                        placeholder={formatMessage({
-                                            id: 'agent_harness.request.custom_answer_placeholder',
-                                            defaultMessage: 'Or enter a custom response...',
-                                        })}
-                                    />
+                                    {q.allowFreeForm && (
+                                        <input
+                                            type='text'
+                                            className='form-control AgentPost__questionInput'
+                                            value={customByQuestion[q.id] ?? ''}
+                                            onChange={(e) => {
+                                                const nextVal = e.target.value;
+                                                setCustomByQuestion((prev) => ({...prev, [q.id]: nextVal}));
+                                                if (!q.multiSelect && nextVal.trim().length > 0) {
+                                                    setSelectedByQuestion((prev) => ({...prev, [q.id]: []}));
+                                                }
+                                            }}
+                                            placeholder={formatMessage({
+                                                id: 'agent_harness.request.custom_answer_placeholder',
+                                                defaultMessage: 'Or enter a custom response...',
+                                            })}
+                                        />
+                                    )}
                                 </div>
                             );
                         })
@@ -447,6 +422,7 @@ const AgentPost: React.FC<Props> = ({
     const persistedStatus = asString(postProps.harness_status) as AgentRunStatus | '';
 
     const getRequestsForRun = useMemo(() => makeGetRuntimeRequestsForRun(), []);
+    const {hideExecutionControls, dockPendingRequests, minimalPostChrome} = useContext(AgentThreadSurfaceContext);
     const stream = useSelector((state: GlobalState) => getAgentPostStream(state, post.id));
     const runDetail = useSelector((state: GlobalState) => getAgentRunDetail(state, runId));
     const liveRequests = useSelector((state: GlobalState) => getRequestsForRun(state, runId));
@@ -471,7 +447,6 @@ const AgentPost: React.FC<Props> = ({
         }
     }, [dispatch, runId, runDetail, disableInteractions]);
 
-    // Refresh persisted turn items once streaming completes so final command outputs & diffs appear.
     useEffect(() => {
         if (!runId || disableInteractions) {
             return;
@@ -515,6 +490,12 @@ const AgentPost: React.FC<Props> = ({
         return runDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
     }, [runDetail?.items]);
 
+    // Human-readable T3 Code WorkLog entries (internal interactive tools & raw JSON hidden).
+    const workLogEntries = useMemo(
+        () => buildWorkLogEntries(stepItems, toolCalls),
+        [stepItems, toolCalls],
+    );
+
     const mergedRequests = useMemo<AgentRuntimeRequest[]>(() => {
         const byId = new Map<string, AgentRuntimeRequest>();
         for (const req of runDetail?.requests ?? []) {
@@ -525,6 +506,14 @@ const AgentPost: React.FC<Props> = ({
         }
         return Array.from(byId.values()).sort((a, b) => a.create_at - b.create_at);
     }, [runDetail?.requests, liveRequests]);
+
+    // When center view docks pending requests above the composer, only show resolved requests inline.
+    const visibleRequests = useMemo<AgentRuntimeRequest[]>(() => {
+        if (!dockPendingRequests) {
+            return mergedRequests;
+        }
+        return mergedRequests.filter((req) => req.status !== 'pending');
+    }, [dockPendingRequests, mergedRequests]);
 
     const hasPendingRequest = mergedRequests.some((r) => r.status === 'pending');
 
@@ -611,36 +600,86 @@ const AgentPost: React.FC<Props> = ({
         return null;
     }, [dispatch, formatMessage]);
 
-    const totalStepsCount = stepItems.length > 0 ? stepItems.length : toolCalls.length;
+    const effectiveDriver = driverName || thread?.driver_kind || '';
     const messageId = isRHS ? `rhsPostMessageText_${post.id}` : `postMessageText_${post.id}`;
+
+    const showStatusTag = effectiveStatus && effectiveStatus !== 'completed' && !(dockPendingRequests && hasPendingRequest);
+
+    const workLogSummaryLabel = useMemo(() => {
+        if (workLogEntries.length === 1) {
+            return workLogEntries[0].label;
+        }
+        return formatMessage({
+            id: 'agent_harness.post.worked_steps',
+            defaultMessage: 'Worked · {count} steps',
+        }, {count: workLogEntries.length});
+    }, [workLogEntries, formatMessage]);
 
     return (
         <div
-            className='AgentPost'
+            className={classNames('AgentPost', {
+                'AgentPost--minimal': minimalPostChrome,
+            })}
             data-testid={`agent-post-${post.id}`}
         >
             <div className='AgentPost__header'>
                 <div className='AgentPost__meta'>
-                    <span className='AgentPost__aiBadge'>
-                        <CreationOutlineIcon size={13}/>
-                        <FormattedMessage
-                            id='agent_harness.post.badge'
-                            defaultMessage='AI'
-                        />
-                    </span>
-                    {driverName && <span className='AgentPost__tag'>{driverName}</span>}
-                    {modelName && <span className='AgentPost__tag'>{modelName}</span>}
-                    {effectiveStatus && effectiveStatus !== 'completed' && (
-                        <span
-                            className={`AgentPost__statusPill AgentPost__statusPill--${effectiveStatus}`}
-                            role='status'
-                        >
-                            {effectiveStatus.replace(/_/g, ' ')}
-                        </span>
+                    {minimalPostChrome ? (
+                        <>
+                            {effectiveDriver && (
+                                <span className='AgentPost__providerIdentity'>
+                                    <AgentProviderIcon
+                                        driverKind={effectiveDriver}
+                                        size={13}
+                                    />
+                                    <span>{effectiveDriver}</span>
+                                </span>
+                            )}
+                            {modelName && (
+                                <span className='AgentPost__modelQuiet'>
+                                    {effectiveDriver ? `· ${modelName}` : modelName}
+                                </span>
+                            )}
+                            {showStatusTag && (
+                                <span
+                                    className={`AgentPost__statusDotLabel AgentPost__statusDotLabel--${effectiveStatus}`}
+                                    role='status'
+                                >
+                                    {effectiveStatus.replace(/_/g, ' ')}
+                                </span>
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <span className='AgentPost__aiBadge'>
+                                {effectiveDriver ? (
+                                    <AgentProviderIcon
+                                        driverKind={effectiveDriver}
+                                        size={12}
+                                    />
+                                ) : (
+                                    <CreationOutlineIcon size={13}/>
+                                )}
+                                <FormattedMessage
+                                    id='agent_harness.post.badge'
+                                    defaultMessage='AI'
+                                />
+                            </span>
+                            {driverName && <span className='AgentPost__tag'>{driverName}</span>}
+                            {modelName && <span className='AgentPost__tag'>{modelName}</span>}
+                            {showStatusTag && (
+                                <span
+                                    className={`AgentPost__statusPill AgentPost__statusPill--${effectiveStatus}`}
+                                    role='status'
+                                >
+                                    {effectiveStatus.replace(/_/g, ' ')}
+                                </span>
+                            )}
+                        </>
                     )}
                 </div>
 
-                {isActive && !disableInteractions && (
+                {isActive && !disableInteractions && !hideExecutionControls && (
                     <div className='AgentPost__headerActions'>
                         {supportsSteer && (
                             <button
@@ -677,7 +716,7 @@ const AgentPost: React.FC<Props> = ({
                 )}
             </div>
 
-            {isActive && !disableInteractions && supportsSteer && steerOpen && (
+            {isActive && !disableInteractions && !hideExecutionControls && supportsSteer && steerOpen && (
                 <form
                     className='AgentPost__steerForm'
                     onSubmit={handleSteerSubmit}
@@ -753,15 +792,15 @@ const AgentPost: React.FC<Props> = ({
             )}
 
             {reasoningText && (
-                <div className='AgentPost__collapsible'>
+                <div className='AgentPost__workLog'>
                     <button
                         type='button'
-                        className='AgentPost__collapsibleToggle'
+                        className='AgentPost__workLogToggle'
                         aria-expanded={reasoningOpen}
                         onClick={() => setReasoningOpen((v) => !v)}
                         data-testid={`agent-post-reasoning-toggle-${post.id}`}
                     >
-                        {reasoningOpen ? <ChevronDownIcon size={15}/> : <ChevronRightIcon size={15}/>}
+                        {reasoningOpen ? <ChevronDownIcon size={14}/> : <ChevronRightIcon size={14}/>}
                         <span>
                             {stream?.isStreaming && !stream.isReasoningDone ? (
                                 <FormattedMessage
@@ -771,7 +810,7 @@ const AgentPost: React.FC<Props> = ({
                             ) : (
                                 <FormattedMessage
                                     id='agent_harness.post.reasoning'
-                                    defaultMessage='Reasoning'
+                                    defaultMessage='Thought process'
                                 />
                             )}
                         </span>
@@ -787,85 +826,55 @@ const AgentPost: React.FC<Props> = ({
                 </div>
             )}
 
-            {totalStepsCount > 0 && (
-                <div className='AgentPost__collapsible'>
+            {workLogEntries.length > 0 && (
+                <div className='AgentPost__workLog'>
                     <button
                         type='button'
-                        className='AgentPost__collapsibleToggle'
+                        className='AgentPost__workLogToggle'
                         aria-expanded={stepsOpen}
                         onClick={() => setStepsOpen((v) => !v)}
                         data-testid={`agent-post-steps-toggle-${post.id}`}
                     >
-                        {stepsOpen ? <ChevronDownIcon size={15}/> : <ChevronRightIcon size={15}/>}
-                        <ConsoleIcon size={14}/>
-                        <FormattedMessage
-                            id='agent_harness.post.steps_count'
-                            defaultMessage='{count, plural, one {# step} other {# steps}}'
-                            values={{count: totalStepsCount}}
-                        />
+                        {stepsOpen ? <ChevronDownIcon size={14}/> : <ChevronRightIcon size={14}/>}
+                        <WorkLogCategoryIcon category={workLogEntries[workLogEntries.length - 1].category}/>
+                        <span className='AgentPost__workLogLabel'>{workLogSummaryLabel}</span>
                     </button>
                     {stepsOpen && (
                         <ul
-                            className='AgentPost__stepsList'
+                            className='AgentPost__workLogList'
                             data-testid={`agent-post-steps-list-${post.id}`}
                         >
-                            {stepItems.length > 0 ? (
-                                stepItems.map((item) => (
-                                    <li
-                                        key={item.id}
-                                        className='AgentPost__stepItem'
-                                    >
-                                        <div className='AgentPost__stepHeader'>
-                                            <span className='AgentPost__stepKind'>{item.kind.replace(/_/g, ' ')}</span>
-                                            <span className='AgentPost__stepTitle'>{item.title || item.native_item_id || item.kind}</span>
-                                            <span className={`AgentPost__statusPill AgentPost__statusPill--${item.status}`}>
-                                                {item.status}
-                                            </span>
-                                        </div>
-                                        {item.payload && Object.keys(item.payload).length > 0 && (
-                                            <pre className='AgentPost__codeBlock'>
-                                                <code>{formatPayloadPreview(item.payload)}</code>
-                                            </pre>
+                            {workLogEntries.map((entry) => (
+                                <li
+                                    key={entry.id}
+                                    className={classNames('AgentPost__workLogRow', {
+                                        'AgentPost__workLogRow--error': entry.status === 'failed' || entry.status === 'rejected' || entry.status === 'declined',
+                                    })}
+                                >
+                                    <span className='AgentPost__workLogRowIcon'>
+                                        <WorkLogCategoryIcon category={entry.category}/>
+                                    </span>
+                                    <span className='AgentPost__workLogRowText'>
+                                        <span className='AgentPost__workLogRowLabel'>{entry.label}</span>
+                                        {entry.errorDetail && (
+                                            <span className='AgentPost__workLogRowError'>{entry.errorDetail}</span>
                                         )}
-                                    </li>
-                                ))
-                            ) : (
-                                toolCalls.map((tc) => {
-                                    const label = mapToolCallStatusLabel(tc.status);
-                                    return (
-                                        <li
-                                            key={tc.id}
-                                            className='AgentPost__stepItem'
-                                        >
-                                            <div className='AgentPost__stepHeader'>
-                                                <span className='AgentPost__stepKind'>{'tool'}</span>
-                                                <span className='AgentPost__stepTitle'>{tc.name}</span>
-                                                <span className={`AgentPost__statusPill AgentPost__statusPill--${label}`}>
-                                                    {label}
-                                                </span>
-                                            </div>
-                                            {tc.arguments !== undefined && (
-                                                <pre className='AgentPost__codeBlock'>
-                                                    <code>{formatPayloadPreview(tc.arguments)}</code>
-                                                </pre>
-                                            )}
-                                            {tc.result && (
-                                                <pre className='AgentPost__codeBlock'>
-                                                    <code>{tc.result}</code>
-                                                </pre>
-                                            )}
-                                        </li>
-                                    );
-                                })
-                            )}
+                                    </span>
+                                    {(entry.status === 'running' || entry.status === 'failed' || entry.status === 'rejected') && (
+                                        <span className={`AgentPost__workLogRowStatus AgentPost__workLogRowStatus--${entry.status}`}>
+                                            {entry.status}
+                                        </span>
+                                    )}
+                                </li>
+                            ))}
                         </ul>
                     )}
                 </div>
             )}
 
-            {mergedRequests.length > 0 && (
+            {visibleRequests.length > 0 && (
                 <div className='AgentPost__requests'>
-                    {mergedRequests.map((req) => (
+                    {visibleRequests.map((req) => (
                         <RuntimeRequestCard
                             key={req.id}
                             request={req}
@@ -890,12 +899,12 @@ const AgentPost: React.FC<Props> = ({
                         options={options}
                         post={post}
                         channelId={post.channel_id}
-                        showPostEditedIndicator={showPostEditedIndicator}
+                        showPostEditedIndicator={minimalPostChrome ? false : showPostEditedIndicator}
                         isRHS={isRHS}
                         disableInteractions={disableInteractions}
                     />
                 ) : (
-                    isActive && (
+                    isActive && !hasPendingRequest && (
                         <span className='AgentPost__placeholder'>
                             <FormattedMessage
                                 id='agent_harness.post.working'
@@ -904,7 +913,7 @@ const AgentPost: React.FC<Props> = ({
                         </span>
                     )
                 )}
-                {stream?.isStreaming && (
+                {stream?.isStreaming && !hasPendingRequest && (
                     <span
                         className='AgentPost__cursor'
                         aria-hidden='true'

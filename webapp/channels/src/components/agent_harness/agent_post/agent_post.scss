@@ -4,7 +4,7 @@
 .AgentPost {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
 
     &__header {
         display: flex;
@@ -19,6 +19,53 @@
         align-items: center;
         gap: 6px;
         flex-wrap: wrap;
+    }
+
+    &__providerIdentity {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: rgba(var(--center-channel-color-rgb), 0.62);
+        font-size: 12px;
+        font-weight: 500;
+        text-transform: capitalize;
+    }
+
+    &__modelQuiet {
+        color: rgba(var(--center-channel-color-rgb), 0.46);
+        font-size: 11.5px;
+    }
+
+    &__statusDotLabel {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 500;
+        text-transform: capitalize;
+        background: rgba(var(--center-channel-color-rgb), 0.06);
+        color: rgba(var(--center-channel-color-rgb), 0.64);
+
+        &--running,
+        &--queued,
+        &--provisioning_environment {
+            background: rgba(var(--button-bg-rgb), 0.1);
+            color: var(--button-bg);
+        }
+
+        &--waiting_approval,
+        &--waiting_input {
+            background: rgba(245, 183, 73, 0.16);
+            color: var(--away-indicator, #9a5b08);
+        }
+
+        &--failed,
+        &--interrupted {
+            background: rgba(var(--error-text-color-rgb), 0.1);
+            color: var(--error-text);
+        }
     }
 
     &__aiBadge {
@@ -37,19 +84,19 @@
     &__tag {
         padding: 1px 6px;
         border-radius: 4px;
-        background: rgba(var(--center-channel-color-rgb), 0.08);
-        color: rgba(var(--center-channel-color-rgb), 0.72);
+        background: rgba(var(--center-channel-color-rgb), 0.07);
+        color: rgba(var(--center-channel-color-rgb), 0.7);
         font-size: 11px;
         font-family: var(--font-family-monospace, monospace);
     }
 
     &__statusPill {
-        padding: 1px 6px;
-        border-radius: 10px;
+        padding: 1px 7px;
+        border-radius: 999px;
         font-size: 11px;
         font-weight: 600;
         text-transform: capitalize;
-        background: rgba(var(--center-channel-color-rgb), 0.08);
+        background: rgba(var(--center-channel-color-rgb), 0.07);
         color: rgba(var(--center-channel-color-rgb), 0.72);
 
         &--running,
@@ -63,7 +110,7 @@
         &--waiting_input,
         &--pending {
             background: rgba(255, 188, 31, 0.18);
-            color: var(--away-indicator);
+            color: var(--away-indicator, #9a5b08);
         }
 
         &--completed,
@@ -101,7 +148,7 @@
         gap: 6px;
         padding: 6px 8px;
         border: 1px solid rgba(var(--button-bg-rgb), 0.28);
-        border-radius: 6px;
+        border-radius: 8px;
         background: rgba(var(--button-bg-rgb), 0.04);
     }
 
@@ -117,87 +164,156 @@
         color: var(--online-indicator);
     }
 
-    &__collapsible {
-        border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
-        border-radius: 6px;
-        background: rgba(var(--center-channel-color-rgb), 0.03);
-        overflow: hidden;
+    /* T3 Code quiet borderless WorkLog */
+    &__workLog {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
     }
 
-    &__collapsibleToggle {
-        display: flex;
+    &__workLogToggle {
+        display: inline-flex;
         align-items: center;
-        gap: 6px;
-        width: 100%;
-        padding: 6px 10px;
-        border: 0;
+        gap: 5px;
+        max-width: 100%;
+        padding: 2px 6px 2px 2px;
+        margin-left: -2px;
+        border: none;
+        border-radius: 6px;
         background: transparent;
-        color: rgba(var(--center-channel-color-rgb), 0.75);
-        font-size: 12px;
-        font-weight: 600;
+        color: rgba(var(--center-channel-color-rgb), 0.56);
+        font-size: 12.5px;
+        font-weight: 500;
+        line-height: 1.4;
         text-align: left;
         cursor: pointer;
+        transition: color 120ms ease, background-color 120ms ease;
 
         &:hover {
             background: rgba(var(--center-channel-color-rgb), 0.05);
+            color: rgba(var(--center-channel-color-rgb), 0.84);
         }
     }
 
+    &__workLogLabel {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
     &__reasoningBody {
-        padding: 8px 12px 10px;
-        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
-        color: rgba(var(--center-channel-color-rgb), 0.72);
+        margin: 2px 0 4px 10px;
+        padding: 4px 10px;
+        border-left: 2px solid rgba(var(--center-channel-color-rgb), 0.14);
+        color: rgba(var(--center-channel-color-rgb), 0.64);
         font-size: 12.5px;
         line-height: 1.5;
         white-space: pre-wrap;
+        max-height: 220px;
+        overflow-y: auto;
     }
 
-    &__stepsList {
-        margin: 0;
-        padding: 8px 10px;
-        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    &__workLogList {
+        margin: 2px 0 4px 8px;
+        padding: 2px 0 2px 10px;
+        border-left: 1.5px solid rgba(var(--center-channel-color-rgb), 0.11);
         list-style: none;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    &__stepItem {
         display: flex;
         flex-direction: column;
         gap: 4px;
     }
 
-    &__stepHeader {
+    &__workLogRow {
         display: flex;
+        align-items: flex-start;
+        gap: 7px;
+        color: rgba(var(--center-channel-color-rgb), 0.68);
+        font-size: 12.5px;
+        line-height: 1.4;
+
+        &--error {
+            color: var(--error-text);
+        }
+    }
+
+    &__workLogRowIcon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        height: 18px;
+        flex-shrink: 0;
+        opacity: 0.72;
+    }
+
+    &__workLogRowText {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        min-width: 0;
+        flex: 1;
+    }
+
+    &__workLogRowLabel {
+        word-break: break-word;
+    }
+
+    &__workLogRowError {
+        color: var(--error-text);
+        font-size: 11.5px;
+    }
+
+    &__workLogRowStatus {
+        flex-shrink: 0;
+        font-size: 11px;
+        font-weight: 500;
+        text-transform: capitalize;
+        color: rgba(var(--center-channel-color-rgb), 0.5);
+
+        &--failed,
+        &--rejected {
+            color: var(--error-text);
+        }
+    }
+
+    &__resolvedRow {
+        display: inline-flex;
         align-items: center;
         gap: 6px;
+        width: fit-content;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(var(--center-channel-color-rgb), 0.05);
+        color: rgba(var(--center-channel-color-rgb), 0.66);
         font-size: 12px;
-        flex-wrap: wrap;
+
+        &--approved,
+        &--answered {
+            color: var(--online-indicator, #00876c);
+            background: rgba(61, 184, 135, 0.1);
+        }
+
+        &--rejected,
+        &--cancelled {
+            color: rgba(var(--center-channel-color-rgb), 0.56);
+        }
     }
 
-    &__stepKind {
-        padding: 0 5px;
-        border-radius: 3px;
-        background: rgba(var(--center-channel-color-rgb), 0.08);
-        font-size: 11px;
-        font-weight: 600;
-        text-transform: uppercase;
+    &__resolvedTitle {
+        font-weight: 500;
     }
 
-    &__stepTitle {
-        font-weight: 600;
-        color: var(--center-channel-color);
-        word-break: break-word;
+    &__resolvedStatus {
+        text-transform: capitalize;
+        opacity: 0.8;
     }
 
     &__codeBlock {
         margin: 0;
-        padding: 6px 8px;
-        border-radius: 4px;
+        padding: 7px 9px;
+        border-radius: 7px;
         background: rgba(var(--center-channel-color-rgb), 0.05);
         font-size: 11.5px;
-        max-height: 180px;
+        max-height: 160px;
         overflow: auto;
     }
 
@@ -208,22 +324,13 @@
     }
 
     &__request {
-        padding: 10px 12px;
-        border: 1px solid rgba(var(--button-bg-rgb), 0.35);
-        border-radius: 8px;
-        background: rgba(var(--button-bg-rgb), 0.04);
+        padding: 12px 14px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.14);
+        border-radius: 12px;
+        background: rgba(var(--center-channel-color-rgb), 0.02);
         display: flex;
         flex-direction: column;
         gap: 8px;
-
-        &--approved,
-        &--answered,
-        &--rejected,
-        &--expired,
-        &--cancelled {
-            border-color: rgba(var(--center-channel-color-rgb), 0.14);
-            background: rgba(var(--center-channel-color-rgb), 0.02);
-        }
     }
 
     &__requestHeader {
@@ -242,6 +349,15 @@
     &__requestReason {
         margin: 0;
         font-size: 12.5px;
+        color: rgba(var(--center-channel-color-rgb), 0.78);
+    }
+
+    &__requestDetails {
+        margin: 0;
+        padding: 6px 10px 6px 22px;
+        border-radius: 6px;
+        background: rgba(var(--center-channel-color-rgb), 0.04);
+        font-size: 12px;
         color: rgba(var(--center-channel-color-rgb), 0.78);
     }
 
@@ -273,7 +389,7 @@
         font-size: 11px;
         font-weight: 600;
         text-transform: uppercase;
-        color: rgba(var(--center-channel-color-rgb), 0.64);
+        color: rgba(var(--center-channel-color-rgb), 0.58);
     }
 
     &__questionText {
@@ -291,17 +407,21 @@
         display: inline-flex;
         flex-direction: column;
         align-items: flex-start;
-        padding: 5px 10px;
-        border: 1px solid rgba(var(--center-channel-color-rgb), 0.2);
-        border-radius: 6px;
+        padding: 6px 10px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: 8px;
         background: var(--center-channel-bg);
         color: var(--center-channel-color);
-        font-size: 12px;
+        font-size: 12.5px;
         cursor: pointer;
+
+        &:hover {
+            background: rgba(var(--center-channel-color-rgb), 0.04);
+        }
 
         &--selected {
             border-color: var(--button-bg);
-            background: rgba(var(--button-bg-rgb), 0.12);
+            background: rgba(var(--button-bg-rgb), 0.1);
             color: var(--button-bg);
             font-weight: 600;
         }
@@ -310,7 +430,7 @@
     &__optionDesc {
         font-size: 11px;
         font-weight: 400;
-        color: rgba(var(--center-channel-color-rgb), 0.64);
+        color: rgba(var(--center-channel-color-rgb), 0.6);
     }
 
     &__questionInput {
@@ -319,11 +439,11 @@
 
     &__errorText {
         color: var(--error-text);
-        font-size: 12px;
+        font-size: 12.5px;
     }
 
     &__placeholder {
-        color: rgba(var(--center-channel-color-rgb), 0.56);
+        color: rgba(var(--center-channel-color-rgb), 0.52);
         font-style: italic;
     }
 
@@ -346,8 +466,8 @@
     &__citation {
         display: inline-flex;
         align-items: center;
-        padding: 2px 8px;
-        border-radius: 12px;
+        padding: 2px 9px;
+        border-radius: 999px;
         background: rgba(var(--center-channel-color-rgb), 0.06);
         font-size: 12px;
         text-decoration: none;

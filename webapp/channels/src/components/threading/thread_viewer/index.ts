@@ -31,6 +31,8 @@ import ThreadViewer from './thread_viewer';
 
 type OwnProps = {
     rootPostId: string;
+    highlightedPostId?: string;
+    selectedPostFocusedAt?: number;
 };
 
 function makeMapStateToProps() {
@@ -42,8 +44,8 @@ function makeMapStateToProps() {
         const currentTeamId = getCurrentTeamId(state);
         const selected = getPost(state, ownProps.rootPostId);
         const socketStatus = getSocketStatus(state);
-        const highlightedPostId = getHighlightedPostId(state);
-        const selectedPostFocusedAt = getSelectedPostFocussedAt(state);
+        const highlightedPostId = ownProps.highlightedPostId ?? getHighlightedPostId(state);
+        const selectedPostFocusedAt = ownProps.selectedPostFocusedAt ?? getSelectedPostFocussedAt(state);
 
         let postIds: string[] = [];
         let userThread: UserThread | null = null;

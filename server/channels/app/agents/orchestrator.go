@@ -31,6 +31,199 @@ var (
 	ErrProvisionerMismatch  = errors.New("environment provisioner kind does not match active provisioner")
 )
 
+// ProviderEligibilityError describes why a provider instance cannot currently be selected or run.
+type ProviderEligibilityError struct {
+	Reason     string
+	ProviderID string
+	DriverKind model.AgentDriverKind
+	Message    string
+}
+
+func (e *ProviderEligibilityError) Error() string {
+	return e.Message
+}
+
+func checkProviderEligibility(p *model.AgentProviderInstance) *ProviderEligibilityError {
+	if p == nil {
+		return &ProviderEligibilityError{
+			Reason:  "missing",
+			Message: "This provider is no longer available in your workspace.",
+		}
+	}
+	name := p.DisplayName
+	if name == "" {
+		name = string(p.DriverKind)
+	}
+	if !p.Enabled {
+		return &ProviderEligibilityError{
+			Reason:     "disabled",
+			ProviderID: p.Id,
+			DriverKind: p.DriverKind,
+			Message:    fmt.Sprintf("%s is disabled by administrator.", name),
+		}
+	}
+	if p.Status == "unavailable" {
+		return &ProviderEligibilityError{
+			Reason:     "unavailable",
+			ProviderID: p.Id,
+			DriverKind: p.DriverKind,
+			Message:    fmt.Sprintf("%s is unavailable in this workspace.", name),
+		}
+	}
+	if p.Status == "error" {
+		return &ProviderEligibilityError{
+			Reason:     "error",
+			ProviderID: p.Id,
+			DriverKind: p.DriverKind,
+			Message:    fmt.Sprintf("%s reported an error in this workspace.", name),
+		}
+	}
+	if p.AuthStatus == model.AgentAuthStatusError {
+		return &ProviderEligibilityError{
+			Reason:     "auth_error",
+			ProviderID: p.Id,
+			DriverKind: p.DriverKind,
+			Message:    fmt.Sprintf("Couldn't verify authentication for %s.", name),
+		}
+	}
+	if p.AuthStatus == model.AgentAuthStatusUnknown {
+		authNotRequired := p.Capabilities.AuthRequired != nil && !*p.Capabilities.AuthRequired
+		if !authNotRequired {
+			return &ProviderEligibilityError{
+				Reason:     "unknown",
+				ProviderID: p.Id,
+				DriverKind: p.DriverKind,
+				Message:    fmt.Sprintf("We couldn't verify %s in this workspace.", name),
+			}
+		}
+		if p.DriverKind == model.AgentDriverOpenCode && len(p.Models) == 0 {
+			return &ProviderEligibilityError{
+				Reason:     "no_models",
+				ProviderID: p.Id,
+				DriverKind: p.DriverKind,
+				Message:    fmt.Sprintf("%s has no connected models in this workspace.", name),
+			}
+		}
+		return nil
+	}
+	if p.DriverKind == model.AgentDriverOpenCode && len(p.Models) == 0 {
+		return &ProviderEligibilityError{
+			Reason:     "no_models",
+			ProviderID: p.Id,
+			DriverKind: p.DriverKind,
+			Message:    fmt.Sprintf("%s has no connected models in this workspace.", name),
+		}
+	}
+	if p.AuthStatus == model.AgentAuthStatusUnauthenticated {
+		return &ProviderEligibilityError{
+			Reason:     "unauthenticated",
+			ProviderID: p.Id,
+			DriverKind: p.DriverKind,
+			Message:    fmt.Sprintf("Sign in to %s to continue.", name),
+		}
+	}
+	return nil
+}
+
+func envMetadataHasProvidersProbed(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return false
+	}
+	v, ok := m["providers_probed"].(bool)
+	return ok && v
+}
+
+func (o *Orchestrator) validateProviderForSelection(
+	rctx request.CTX,
+	envID string,
+	providerInstanceID string,
+	driverKind model.AgentDriverKind,
+	requireExactLegacyMatch bool,
+) (*model.AgentProviderInstance, error) {
+	if envID == "" {
+		return nil, nil
+	}
+	providers, err := o.store.ListProviderInstancesByEnv(rctx, envID)
+	if err != nil {
+		return nil, err
+	}
+	if len(providers) == 0 {
+		if providerInstanceID != "" {
+			return nil, &ProviderEligibilityError{
+				Reason:     "missing",
+				ProviderID: providerInstanceID,
+				DriverKind: driverKind,
+				Message:    "Selected provider is no longer available in this workspace.",
+			}
+		}
+		probed := o.gateway != nil && o.gateway.HasProbedInventory(envID)
+		if !probed {
+			env, envErr := o.store.GetEnvironment(rctx, envID)
+			if envErr != nil {
+				return nil, envErr
+			}
+			if env != nil && envMetadataHasProvidersProbed(env.Metadata) {
+				probed = true
+			}
+		}
+		if probed {
+			return nil, &ProviderEligibilityError{
+				Reason:     "missing",
+				DriverKind: driverKind,
+				Message:    fmt.Sprintf("%s is unavailable in this workspace.", string(driverKind)),
+			}
+		}
+		return nil, nil
+	}
+	if providerInstanceID != "" {
+		for _, p := range providers {
+			if p.Id == providerInstanceID {
+				if eligErr := checkProviderEligibility(p); eligErr != nil {
+					return nil, eligErr
+				}
+				return p, nil
+			}
+		}
+		return nil, &ProviderEligibilityError{
+			Reason:     "missing",
+			ProviderID: providerInstanceID,
+			DriverKind: driverKind,
+			Message:    "Selected provider is no longer available in this workspace.",
+		}
+	}
+
+	var matches []*model.AgentProviderInstance
+	for _, p := range providers {
+		if p.DriverKind == driverKind {
+			matches = append(matches, p)
+		}
+	}
+	if len(matches) == 0 {
+		return nil, &ProviderEligibilityError{
+			Reason:     "missing",
+			DriverKind: driverKind,
+			Message:    fmt.Sprintf("%s is unavailable in this workspace.", string(driverKind)),
+		}
+	}
+	if requireExactLegacyMatch && len(matches) > 1 {
+		return nil, &ProviderEligibilityError{
+			Reason:     "unavailable",
+			DriverKind: driverKind,
+			Message:    fmt.Sprintf("Multiple %s instances exist; choose a specific provider to continue.", string(driverKind)),
+		}
+	}
+	for _, p := range matches {
+		if checkProviderEligibility(p) == nil {
+			return p, nil
+		}
+	}
+	return nil, checkProviderEligibility(matches[0])
+}
+
 type runnerTokenRotator interface {
 	RotateRunnerToken(ctx context.Context, env *model.AgentEnvironment, rawToken string) (secretUpdated bool, err error)
 }
@@ -98,6 +291,7 @@ type CreateThreadRequest struct {
 	DriverKind         model.AgentDriverKind      `json:"driver_kind,omitempty"`
 	ProviderInstanceID string                     `json:"provider_instance_id,omitempty"`
 	Model              string                     `json:"model,omitempty"`
+	ReasoningEffort    string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode        model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
 	InteractionMode    model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	Cwd                string                     `json:"cwd,omitempty"`
@@ -110,6 +304,7 @@ type UpdateThreadRequest struct {
 	DriverKind         *model.AgentDriverKind      `json:"driver_kind,omitempty"`
 	ProviderInstanceID *string                     `json:"provider_instance_id,omitempty"`
 	Model              *string                     `json:"model,omitempty"`
+	ReasoningEffort    *string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode        *model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
 	InteractionMode    *model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	Cwd                *string                     `json:"cwd,omitempty"`
@@ -120,6 +315,7 @@ type StartTurnRequest struct {
 	FileIDs               []string                   `json:"file_ids,omitempty"`
 	DriverKind            model.AgentDriverKind      `json:"driver_kind,omitempty"`
 	Model                 string                     `json:"model,omitempty"`
+	ReasoningEffort       string                     `json:"reasoning_effort,omitempty"`
 	RuntimeMode           model.AgentRuntimeMode     `json:"runtime_mode,omitempty"`
 	InteractionMode       model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	TriggerPostID         string                     `json:"-"`
@@ -221,8 +417,9 @@ type Orchestrator struct {
 	provisioner EnvironmentProvisioner
 	gateway     *RunnerGateway
 	projector   *Projector
-	tokenSigner *ScopedTokenSigner
-	nodeID      string
+	tokenSigner  *ScopedTokenSigner
+	providerAuth *providerAuthManager
+	nodeID       string
 
 	mu                sync.Mutex
 	closed            bool
@@ -300,6 +497,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		provisioner:       prov,
 		projector:         proj,
 		tokenSigner:       tokenSigner,
+		providerAuth:      newProviderAuthManager(),
 		nodeID:            nodeID,
 		threadLocks:       make(map[string]*lockEntry),
 		envLocks:          make(map[string]*lockEntry),
@@ -326,11 +524,12 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		IsEnabled:             orch.isEnabled,
 		IsTailscaleEnabled:    orch.isTailscaleEnabled,
 		TailscaleVerifier:     cfg.TailscaleVerifier,
-		OnRunnerReady:         orch.onRunnerReady,
-		OnRunnerDisconnect:    orch.onRunnerDisconnect,
-		OnHeartbeat:           orch.onRunnerHeartbeat,
-		OnEvent:               orch.onRunnerEvent,
-		OnDisconnectExpired:   orch.onDisconnectExpired,
+		OnRunnerReady:          orch.onRunnerReady,
+		OnRunnerDisconnect:     orch.onRunnerDisconnect,
+		OnHeartbeat:            orch.onRunnerHeartbeat,
+		OnEvent:                orch.onRunnerEvent,
+		OnProviderAuthProgress: orch.onRunnerProviderAuthProgress,
+		OnDisconnectExpired:    orch.onDisconnectExpired,
 	})
 	orch.gateway = gw
 
@@ -591,7 +790,7 @@ func (o *Orchestrator) defaultRuntimeMode() model.AgentRuntimeMode {
 			return m
 		}
 	}
-	return model.AgentRuntimeModeApprovalRequired
+	return model.AgentRuntimeModeFullAccess
 }
 
 func (o *Orchestrator) defaultIdleSuspendMinutes() int {
@@ -866,7 +1065,7 @@ func preserveAdminTailscaleMetadata(existing, incoming json.RawMessage) (json.Ra
 			return nil, err
 		}
 		for k := range inMap {
-			if isReservedTailscaleMetadataKey(k) {
+			if isReservedTailscaleMetadataKey(k) || k == "providers_probed" {
 				delete(inMap, k)
 			}
 		}
@@ -876,14 +1075,14 @@ func preserveAdminTailscaleMetadata(existing, incoming json.RawMessage) (json.Ra
 		var existingMap map[string]any
 		if err := json.Unmarshal(existing, &existingMap); err == nil {
 			for k, v := range existingMap {
-				if isReservedTailscaleMetadataKey(k) {
+				if isReservedTailscaleMetadataKey(k) || k == "providers_probed" {
 					inMap[k] = v
 				}
 			}
 		}
 	}
 	if len(inMap) == 0 {
-		return append(json.RawMessage(nil), incoming...), nil
+		return json.RawMessage("{}"), nil
 	}
 	raw, err := json.Marshal(inMap)
 	if err != nil {
@@ -1279,23 +1478,38 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		DriverKind:         driver,
 		ProviderInstanceId: req.ProviderInstanceID,
 		Model:              req.Model,
+		ReasoningEffort:    strings.TrimSpace(req.ReasoningEffort),
 		RuntimeMode:        runtimeMode,
 		InteractionMode:    interactionMode,
 		Cwd:                cwd,
 	}
+	// Validate provider eligibility against probed inventory when available.
+	if resolvedProv, provErr := o.validateProviderForSelection(rctx, env.Id, draft.ProviderInstanceId, draft.DriverKind, false); provErr != nil {
+		return nil, nil, provErr
+	} else if resolvedProv != nil {
+		draft.ProviderInstanceId = resolvedProv.Id
+		draft.DriverKind = resolvedProv.DriverKind
+	}
+
 	validationCopy := draft.Clone()
 	validationCopy.RootPostId = model.NewId()
 	validationCopy.PreSave()
 	if appErr := validationCopy.IsValid(); appErr != nil {
 		return nil, nil, appErr
 	}
+	o.reconcileThreadReasoningEffort(rctx, draft)
 
-	rootMsg := strings.TrimSpace(req.InitialPrompt)
+	initialPrompt := strings.TrimSpace(req.InitialPrompt)
+	rootMsg := initialPrompt
+	var rootProps model.StringInterface
 	if rootMsg == "" {
 		if strings.TrimSpace(req.Title) != "" {
 			rootMsg = strings.TrimSpace(req.Title)
 		} else {
 			rootMsg = "New agent thread"
+		}
+		rootProps = model.StringInterface{
+			"harness_synthetic_root": true,
 		}
 	}
 
@@ -1304,6 +1518,7 @@ func (o *Orchestrator) CreateThread(rctx request.CTX, ownerUserID string, req Cr
 		ChannelId: dmChannel.Id,
 		Message:   rootMsg,
 		FileIds:   req.FileIDs,
+		Props:     rootProps,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -1390,17 +1605,50 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 			thread.TitleSource = model.AgentTitleSourceUser
 		}
 	}
+	providerChanged := false
 	driverSwitched := false
 	if patch.DriverKind != nil && *patch.DriverKind != "" && *patch.DriverKind != thread.DriverKind {
 		thread.DriverKind = *patch.DriverKind
 		thread.NativeThreadId = ""
+		if patch.ProviderInstanceID == nil {
+			thread.ProviderInstanceId = ""
+		}
 		driverSwitched = true
+		providerChanged = true
+		if patch.ReasoningEffort == nil {
+			thread.ReasoningEffort = ""
+		}
 	}
-	if patch.ProviderInstanceID != nil {
+	if patch.ProviderInstanceID != nil && *patch.ProviderInstanceID != thread.ProviderInstanceId {
 		thread.ProviderInstanceId = *patch.ProviderInstanceID
+		providerChanged = true
 	}
-	if patch.Model != nil {
+	if providerChanged {
+		if resolvedProv, provErr := o.validateProviderForSelection(masterCtx, thread.EnvironmentId, thread.ProviderInstanceId, thread.DriverKind, false); provErr != nil {
+			return nil, provErr
+		} else if resolvedProv != nil {
+			thread.ProviderInstanceId = resolvedProv.Id
+			if resolvedProv.DriverKind != thread.DriverKind {
+				thread.DriverKind = resolvedProv.DriverKind
+				thread.NativeThreadId = ""
+				driverSwitched = true
+			}
+		}
+	}
+	modelChanged := false
+	if patch.Model != nil && *patch.Model != thread.Model {
 		thread.Model = *patch.Model
+		modelChanged = true
+	}
+	if patch.ReasoningEffort != nil {
+		trimmedEffort := strings.TrimSpace(*patch.ReasoningEffort)
+		if !model.IsValidAgentReasoningEffort(trimmedEffort) {
+			return nil, store.NewErrInvalidInput("AgentThread", "reasoning_effort", trimmedEffort)
+		}
+		thread.ReasoningEffort = trimmedEffort
+	}
+	if driverSwitched || modelChanged || patch.ProviderInstanceID != nil || patch.ReasoningEffort != nil {
+		o.reconcileThreadReasoningEffort(masterCtx, thread)
 	}
 	if patch.RuntimeMode != nil && *patch.RuntimeMode != "" {
 		thread.RuntimeMode = *patch.RuntimeMode
@@ -1430,6 +1678,70 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 	}
 	o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
 	return updated, nil
+}
+
+// reconcileThreadReasoningEffort clears thread.ReasoningEffort when the selected driver
+// or resolved provider model does not support it.
+func (o *Orchestrator) reconcileThreadReasoningEffort(rctx request.CTX, thread *model.AgentThread) {
+	if thread == nil || thread.ReasoningEffort == "" {
+		return
+	}
+	if thread.DriverKind == model.AgentDriverOpenCode {
+		thread.ReasoningEffort = ""
+		return
+	}
+	if thread.EnvironmentId == "" {
+		return
+	}
+	providers, err := o.store.ListProviderInstancesByEnv(rctx, thread.EnvironmentId)
+	if err != nil || len(providers) == 0 {
+		return
+	}
+	var matched *model.AgentProviderInstance
+	if thread.ProviderInstanceId != "" {
+		for _, p := range providers {
+			if p.Id == thread.ProviderInstanceId {
+				matched = p
+				break
+			}
+		}
+	}
+	if matched == nil {
+		for _, p := range providers {
+			if p.DriverKind == thread.DriverKind {
+				matched = p
+				break
+			}
+		}
+	}
+	if matched == nil || len(matched.Models) == 0 {
+		return
+	}
+	var selectedModel *model.AgentProviderModel
+	if thread.Model != "" {
+		for i := range matched.Models {
+			if matched.Models[i].ID == thread.Model {
+				selectedModel = &matched.Models[i]
+				break
+			}
+		}
+	} else {
+		for i := range matched.Models {
+			if matched.Models[i].IsDefault {
+				selectedModel = &matched.Models[i]
+				break
+			}
+		}
+		if selectedModel == nil {
+			selectedModel = &matched.Models[0]
+		}
+	}
+	if selectedModel == nil {
+		return
+	}
+	if len(selectedModel.SupportedEfforts) == 0 || !slices.Contains(selectedModel.SupportedEfforts, thread.ReasoningEffort) {
+		thread.ReasoningEffort = ""
+	}
 }
 
 func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
@@ -2090,36 +2402,10 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		}
 	}
 
-	// Apply per-turn overrides if supplied.
-	threadDirty := false
-	driverSwitched := false
-	if req.DriverKind != "" && req.DriverKind != thread.DriverKind {
-		thread.DriverKind = req.DriverKind
-		thread.NativeThreadId = ""
-		driverSwitched = true
-		threadDirty = true
-	}
-	if req.Model != "" && req.Model != thread.Model {
-		thread.Model = req.Model
-		threadDirty = true
-	}
-	if req.RuntimeMode != "" && req.RuntimeMode != thread.RuntimeMode {
-		thread.RuntimeMode = req.RuntimeMode
-		threadDirty = true
-	}
-	if req.InteractionMode != "" && req.InteractionMode != thread.InteractionMode {
-		thread.InteractionMode = req.InteractionMode
-		threadDirty = true
-	}
-	if threadDirty {
-		updated, updErr := o.store.UpdateThread(masterCtx, thread)
-		if updErr != nil {
-			return nil, updErr
-		}
-		thread = updated
-		if driverSwitched {
-			o.setThreadHandoff(thread.Id, thread.EnvironmentId, HandoffTriggerDriverSwitch, thread.DriverKind)
-		}
+	// Validate reasoning effort input early.
+	trimmedEffort := strings.TrimSpace(req.ReasoningEffort)
+	if trimmedEffort != "" && !model.IsValidAgentReasoningEffort(trimmedEffort) {
+		return nil, store.NewErrInvalidInput("AgentThread", "reasoning_effort", trimmedEffort)
 	}
 
 	var anyActiveRun *model.AgentRun
@@ -2139,8 +2425,9 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		}
 	}
 
-	// Auto-steer ONLY when a run is actively executing on the runner and the provider supports steering.
-	if executingRun != nil && o.providerSupportsSteer(masterCtx, thread) {
+	// Auto-steer ONLY when a run is actively executing on the runner, the provider supports steering,
+	// and the request carries a text prompt with no file attachments (file-bearing requests must queue a turn).
+	if executingRun != nil && len(req.FileIDs) == 0 && strings.TrimSpace(req.Prompt) != "" && o.providerSupportsSteer(masterCtx, thread) {
 		if err := o.gateway.SendCommand(thread.EnvironmentId, MsgServerSteerTurn, ServerSteerTurnPayload{
 			RunID:    executingRun.Id,
 			ThreadID: thread.Id,
@@ -2148,6 +2435,68 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		}); err == nil {
 			_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 			return executingRun, nil
+		}
+	}
+
+	// Compute candidate per-turn overrides in memory and validate provider eligibility BEFORE persisting.
+	candidate := thread.Clone()
+	threadDirty := false
+	driverSwitched := false
+	modelChanged := false
+	if req.DriverKind != "" && req.DriverKind != candidate.DriverKind {
+		resolvedProv, provErr := o.validateProviderForSelection(masterCtx, candidate.EnvironmentId, "", req.DriverKind, false)
+		if provErr != nil {
+			return nil, provErr
+		}
+		candidate.DriverKind = req.DriverKind
+		candidate.NativeThreadId = ""
+		if resolvedProv != nil {
+			candidate.ProviderInstanceId = resolvedProv.Id
+		} else {
+			candidate.ProviderInstanceId = ""
+		}
+		driverSwitched = true
+		threadDirty = true
+		if trimmedEffort == "" && candidate.ReasoningEffort != "" {
+			candidate.ReasoningEffort = ""
+		}
+	} else {
+		if _, provErr := o.validateProviderForSelection(masterCtx, candidate.EnvironmentId, candidate.ProviderInstanceId, candidate.DriverKind, true); provErr != nil {
+			return nil, provErr
+		}
+	}
+	if req.Model != "" && req.Model != candidate.Model {
+		candidate.Model = req.Model
+		modelChanged = true
+		threadDirty = true
+	}
+	if trimmedEffort != "" && trimmedEffort != candidate.ReasoningEffort {
+		candidate.ReasoningEffort = trimmedEffort
+		threadDirty = true
+	}
+	if driverSwitched || modelChanged || trimmedEffort != "" {
+		prevEffort := candidate.ReasoningEffort
+		o.reconcileThreadReasoningEffort(masterCtx, candidate)
+		if candidate.ReasoningEffort != prevEffort {
+			threadDirty = true
+		}
+	}
+	if req.RuntimeMode != "" && req.RuntimeMode != candidate.RuntimeMode {
+		candidate.RuntimeMode = req.RuntimeMode
+		threadDirty = true
+	}
+	if req.InteractionMode != "" && req.InteractionMode != candidate.InteractionMode {
+		candidate.InteractionMode = req.InteractionMode
+		threadDirty = true
+	}
+	if threadDirty {
+		updated, updErr := o.store.UpdateThread(masterCtx, candidate)
+		if updErr != nil {
+			return nil, updErr
+		}
+		thread = updated
+		if driverSwitched {
+			o.setThreadHandoff(thread.Id, thread.EnvironmentId, HandoffTriggerDriverSwitch, thread.DriverKind)
 		}
 	}
 
@@ -2185,13 +2534,15 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		RootId:    thread.RootPostId,
 		Message:   "",
 		Props: model.StringInterface{
-			"llm_requester_user_id": thread.OwnerUserId,
-			"conversation_id":       thread.Id,
-			"harness_thread_id":     thread.Id,
-			"harness_run_id":        runID,
-			"harness_driver":        string(thread.DriverKind),
-			"harness_model":         thread.Model,
-			"harness_status":        string(model.AgentRunStatusQueued),
+			"llm_requester_user_id":            thread.OwnerUserId,
+			"conversation_id":                  thread.Id,
+			"harness_thread_id":                thread.Id,
+			"harness_run_id":                   runID,
+			"harness_driver":                   string(thread.DriverKind),
+			"harness_model":                    thread.Model,
+			"harness_reasoning_effort":         thread.ReasoningEffort,
+			"harness_status":                   string(model.AgentRunStatusQueued),
+			model.PostPropsSilentNotification:  true,
 		},
 	})
 	if err != nil {
@@ -2225,11 +2576,13 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 	unlockEnv()
 
-	// Retain prompt until EventRunStarted or untrackRun so a dropped server.start_turn can be re-dispatched on reconnect.
+	// Retain prompt & effort until EventRunStarted or untrackRun so a queued/dropped server.start_turn
+	// preserves its own reasoning effort even if later turns update the thread.
 	o.mu.Lock()
 	o.queuedRunPrompt[run.Id] = StartTurnRequest{
-		Prompt:        req.Prompt,
-		TriggerPostID: triggerPostID,
+		Prompt:          req.Prompt,
+		TriggerPostID:   triggerPostID,
+		ReasoningEffort: thread.ReasoningEffort,
 	}
 	o.mu.Unlock()
 
@@ -2375,6 +2728,28 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		}
 	}
 
+	effectiveEffort := thread.ReasoningEffort
+	o.mu.Lock()
+	queuedReq, hasQueued := o.queuedRunPrompt[run.Id]
+	o.mu.Unlock()
+	if hasQueued {
+		effectiveEffort = queuedReq.ReasoningEffort
+	} else if run.ResponsePostId != "" && o.host != nil {
+		respPost, postErr := o.host.GetPost(rctx, run.ResponsePostId)
+		if postErr != nil {
+			var notFound *store.ErrNotFound
+			if !errors.As(postErr, &notFound) {
+				// Transient lookup failure during restart recovery: fail dispatch so drainQueuedRuns
+				// retries instead of falling back to the thread's newer reasoning_effort.
+				return 0, postErr
+			}
+		} else if respPost != nil {
+			if rawEffort, ok := respPost.Props["harness_reasoning_effort"].(string); ok {
+				effectiveEffort = rawEffort
+			}
+		}
+	}
+
 	payload := ServerStartTurnPayload{
 		RunID:              run.Id,
 		ThreadID:           thread.Id,
@@ -2382,6 +2757,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		ProviderInstanceID: thread.ProviderInstanceId,
 		NativeThreadID:     nativeThreadID,
 		Model:              run.Model,
+		ReasoningEffort:    effectiveEffort,
 		RuntimeMode:        thread.RuntimeMode,
 		InteractionMode:    thread.InteractionMode,
 		Cwd:                effectiveCwd,
@@ -2951,6 +3327,9 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 // --- RunnerGateway Callbacks ---
 
 func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}) {
+	if o.providerAuth != nil {
+		o.providerAuth.invalidateEnv(envID, connGen)
+	}
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 
 	// Phase 1: Reconcile ALL persistent queued runs from Postgres (including after server restart)
@@ -3056,6 +3435,9 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen ui
 }
 
 func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connGen uint64) {
+	if o.providerAuth != nil {
+		o.providerAuth.invalidateEnvGen(envID, connGen)
+	}
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 	o.mu.Lock()
 	envRunIDs := make([]string, 0, len(o.activeEnvRuns[envID]))
@@ -3081,6 +3463,12 @@ func (o *Orchestrator) onRunnerHeartbeat(_ context.Context, _ string, _ *RunnerH
 	// Heartbeat timestamp persistence is handled by RunnerGateway.
 }
 
+func (o *Orchestrator) onRunnerProviderAuthProgress(_ context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload) {
+	if o.providerAuth != nil {
+		o.providerAuth.handleProgress(envID, connGen, progress)
+	}
+}
+
 func (o *Orchestrator) onDisconnectExpired(_ context.Context, envID string) {
 	rctx := request.EmptyContext(o.host.Logger())
 	o.MarkEnvironmentReset(envID, HandoffTriggerEnvironmentReset)
@@ -3098,6 +3486,9 @@ func (o *Orchestrator) onRunnerEvent(_ context.Context, envID string, evt *Runne
 		}
 		if err := o.store.UpsertProviderInstancesForEnv(rctx, envID, data.Providers); err != nil {
 			return err
+		}
+		if data.Providers != nil && o.gateway != nil {
+			o.gateway.MarkEnvInventoryProbed(envID)
 		}
 		env, err := o.store.GetEnvironment(rctx, envID)
 		if err == nil {
@@ -3679,10 +4070,41 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 
 		gen, err := o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
 		if err != nil {
-			if hasQueued || prompt != "" {
+			if hasQueued {
 				o.mu.Lock()
-				o.queuedRunPrompt[r.Id] = StartTurnRequest{Prompt: prompt, TriggerPostID: r.TriggerPostId}
+				o.queuedRunPrompt[r.Id] = StartTurnRequest{
+					Prompt:          prompt,
+					TriggerPostID:   r.TriggerPostId,
+					ReasoningEffort: queuedReq.ReasoningEffort,
+				}
 				o.mu.Unlock()
+			} else if prompt != "" {
+				// Only cache recovered metadata if we successfully resolved the run's persisted effort;
+				// on a transient GetPost error, leave queuedRunPrompt unset so the next retry re-reads it.
+				canCache := true
+				retainedEffort := thread.ReasoningEffort
+				if r.ResponsePostId != "" && o.host != nil {
+					respPost, postErr := o.host.GetPost(masterCtx, r.ResponsePostId)
+					if postErr != nil {
+						var notFound *store.ErrNotFound
+						if !errors.As(postErr, &notFound) {
+							canCache = false
+						}
+					} else if respPost != nil {
+						if rawEffort, ok := respPost.Props["harness_reasoning_effort"].(string); ok {
+							retainedEffort = rawEffort
+						}
+					}
+				}
+				if canCache {
+					o.mu.Lock()
+					o.queuedRunPrompt[r.Id] = StartTurnRequest{
+						Prompt:          prompt,
+						TriggerPostID:   r.TriggerPostId,
+						ReasoningEffort: retainedEffort,
+					}
+					o.mu.Unlock()
+				}
 			}
 			if errors.Is(err, ErrRunnerNotConnected) {
 				if o.provisioner.Kind() != model.AgentProvisionerExternal {

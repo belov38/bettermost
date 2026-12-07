@@ -20,13 +20,16 @@ import {
     fetchHarnessProviders,
     openAgentThread,
 } from 'actions/agent_harness';
+import {openModal} from 'actions/views/modals';
 import {
     getAgentEnvironment,
-    getAgentProviders,
+    getEligibleAgentProviders,
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
-import type {DispatchFunc} from 'types/store';
+import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
+
+import {ModalIdentifiers} from 'utils/constants';
 
 import './new_agent_thread_modal.scss';
 
@@ -36,8 +39,6 @@ export type Props = {
 
 const FORM_ID = 'newAgentThreadForm';
 
-const ALL_DRIVER_KINDS: AgentDriverKind[] = ['claude', 'codex', 'opencode'];
-
 const ALL_RUNTIME_MODES: AgentRuntimeMode[] = [
     'approval-required',
     'auto-accept-edits',
@@ -46,11 +47,11 @@ const ALL_RUNTIME_MODES: AgentRuntimeMode[] = [
 ];
 
 const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
-    const dispatch = useDispatch<DispatchFunc>();
+    const dispatch = useDispatch();
     const {formatMessage} = useIntl();
 
     const enabled = useSelector(isAgentHarnessEnabled);
-    const providers = useSelector(getAgentProviders);
+    const eligibleProviders = useSelector(getEligibleAgentProviders);
     const environment = useSelector(getAgentEnvironment);
 
     const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind | ''>('');
@@ -73,32 +74,28 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         dispatch(fetchHarnessEnvironment());
     }, [dispatch, enabled]);
 
-    // Pick the first ready provider once providers load, leaving model and runtimeMode
+    // Pick the first eligible provider once loaded, leaving model and runtimeMode
     // empty so the thread inherits provider/server defaults unless explicitly overridden.
-    if (!didInitProvider && providers.length > 0) {
-        const preferred = providers.find((p) => p.enabled && p.status === 'ready') ?? providers[0];
+    if (!didInitProvider && eligibleProviders.length > 0) {
+        const preferred = eligibleProviders[0];
         setDidInitProvider(true);
         setSelectedDriver(preferred.driver_kind);
         setSelectedProviderId(preferred.id);
     }
 
-    const readyProviders = useMemo(
-        () => providers.filter((p) => p.enabled && p.status === 'ready'),
-        [providers],
-    );
-
     const activeProvider = useMemo(() => {
         if (selectedProviderId) {
-            const byId = providers.find((p) => p.id === selectedProviderId);
-            if (byId) {
-                return byId;
-            }
+            // Never silently substitute another instance when an explicitly selected instance becomes ineligible.
+            return eligibleProviders.find((p) => p.id === selectedProviderId);
         }
         if (selectedDriver) {
-            return providers.find((p) => p.driver_kind === selectedDriver);
+            const byDriver = eligibleProviders.filter((p) => p.driver_kind === selectedDriver);
+            return byDriver.length === 1 ? byDriver[0] : undefined;
         }
-        return readyProviders[0] ?? providers[0];
-    }, [providers, readyProviders, selectedProviderId, selectedDriver]);
+        return eligibleProviders[0];
+    }, [eligibleProviders, selectedProviderId, selectedDriver]);
+
+    const selectedProviderLost = Boolean(selectedProviderId && !activeProvider && eligibleProviders.length > 0);
 
     const availableRuntimeModes = useMemo<AgentRuntimeMode[]>(() => {
         const supported = activeProvider?.capabilities?.runtime_modes;
@@ -113,36 +110,30 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
     }
 
     const handleProviderChange = (value: string) => {
-        const matchedProvider = providers.find((p) => p.id === value || p.driver_kind === value);
-        if (matchedProvider) {
-            setSelectedDriver(matchedProvider.driver_kind);
-            setSelectedProviderId(matchedProvider.id);
-            setSelectedModel('');
-            const supportedModes = matchedProvider.capabilities?.runtime_modes;
-            if (runtimeMode && supportedModes && supportedModes.length > 0 && !supportedModes.includes(runtimeMode)) {
-                setRuntimeMode('');
-            }
-        } else {
-            setSelectedDriver(value as AgentDriverKind);
-            setSelectedProviderId('');
-            setSelectedModel('');
+        const matchedProvider = eligibleProviders.find((p) => p.id === value);
+        if (!matchedProvider) {
+            return;
+        }
+        setSelectedDriver(matchedProvider.driver_kind);
+        setSelectedProviderId(matchedProvider.id);
+        setSelectedModel('');
+        const supportedModes = matchedProvider.capabilities?.runtime_modes;
+        if (runtimeMode && supportedModes && supportedModes.length > 0 && !supportedModes.includes(runtimeMode)) {
+            setRuntimeMode('');
         }
     };
 
     const submitThread = async () => {
-        if (submitting) {
+        if (submitting || !activeProvider) {
             return;
         }
         setSubmitting(true);
         setErrorMessage(null);
 
-        const req: AgentThreadCreateRequest = {};
-        if (selectedDriver) {
-            req.driver_kind = selectedDriver;
-        }
-        if (selectedProviderId) {
-            req.provider_instance_id = selectedProviderId;
-        }
+        const req: AgentThreadCreateRequest = {
+            driver_kind: activeProvider.driver_kind,
+            provider_instance_id: activeProvider.id,
+        };
         if (selectedModel) {
             req.model = selectedModel;
         }
@@ -207,7 +198,7 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         }
     };
 
-    const providerSelectValue = activeProvider ? activeProvider.id : (selectedDriver || ALL_DRIVER_KINDS[0]);
+    const providerSelectValue = activeProvider ? activeProvider.id : '';
     const defaultModelLabel = formatMessage({
         id: 'agent_harness.new_thread.provider_default_model',
         defaultMessage: 'Provider default',
@@ -218,7 +209,16 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
     });
     const cwdPlaceholder = environment?.workspace_root || '/workspace';
     const formatProviderOption = (name: string, status: string) => `${name} (${status})`;
-    const showSingleProviderIdentity = providers.length === 1 && Boolean(activeProvider);
+    const showSingleProviderIdentity = eligibleProviders.length === 1 && Boolean(activeProvider);
+
+    const handleOpenProviderSettings = () => {
+        onExited();
+        dispatch(openModal({
+            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+            dialogType: AgentEnvironmentModal,
+            dialogProps: {initialTab: 'providers'},
+        }));
+    };
 
     const footerContent = (
         <div className='NewAgentThreadModal__footer'>
@@ -240,7 +240,7 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                 form={FORM_ID}
                 emphasis='primary'
                 size='medium'
-                disabled={submitting}
+                disabled={submitting || !activeProvider}
                 data-testid='new-agent-thread-submit-btn'
             >
                 {submitting ? (
@@ -320,62 +320,93 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                     />
                 </div>
 
-                {showSingleProviderIdentity && activeProvider ? (
-                    <div
-                        className='NewAgentThreadModal__providerIdentity'
-                        data-testid='new-agent-thread-provider-identity'
-                    >
-                        <span className='NewAgentThreadModal__label'>
-                            <FormattedMessage
-                                id='agent_harness.new_thread.provider'
-                                defaultMessage='Provider'
-                            />
-                        </span>
-                        <span className='NewAgentThreadModal__providerPill'>
-                            {formatProviderOption(activeProvider.display_name || activeProvider.driver_kind, activeProvider.status)}
-                        </span>
-                    </div>
-                ) : (
-                    <div className='NewAgentThreadModal__field'>
-                        <label
-                            htmlFor='newAgentThreadProvider'
-                            className='NewAgentThreadModal__label'
-                        >
-                            <FormattedMessage
-                                id='agent_harness.new_thread.provider'
-                                defaultMessage='Provider'
-                            />
-                        </label>
-                        <select
-                            id='newAgentThreadProvider'
-                            className='form-control'
-                            value={providerSelectValue}
-                            onChange={(e) => handleProviderChange(e.target.value)}
-                            disabled={submitting}
-                            data-testid='new-agent-thread-provider-select'
-                        >
-                            {providers.length > 0 ? (
-                                providers.map((prov) => (
+                {(() => {
+                    if (eligibleProviders.length === 0) {
+                        return (
+                            <div
+                                className='NewAgentThreadModal__error'
+                                role='status'
+                                data-testid='new-agent-thread-no-providers'
+                            >
+                                <span>
+                                    <FormattedMessage
+                                        id='agent_harness.new_view.connect_provider_prompt'
+                                        defaultMessage='Connect a provider to start a thread.'
+                                    />
+                                </span>
+                                <button
+                                    type='button'
+                                    className='btn btn-link btn-xs'
+                                    onClick={handleOpenProviderSettings}
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.new_view.configure_providers'
+                                        defaultMessage='Configure providers…'
+                                    />
+                                </button>
+                            </div>
+                        );
+                    }
+                    if (showSingleProviderIdentity && activeProvider) {
+                        return (
+                            <div
+                                className='NewAgentThreadModal__providerIdentity'
+                                data-testid='new-agent-thread-provider-identity'
+                            >
+                                <span className='NewAgentThreadModal__label'>
+                                    <FormattedMessage
+                                        id='agent_harness.new_thread.provider'
+                                        defaultMessage='Provider'
+                                    />
+                                </span>
+                                <span className='NewAgentThreadModal__providerPill'>
+                                    {formatProviderOption(activeProvider.display_name || activeProvider.driver_kind, activeProvider.status)}
+                                </span>
+                            </div>
+                        );
+                    }
+                    return (
+                        <div className='NewAgentThreadModal__field'>
+                            <label
+                                htmlFor='newAgentThreadProvider'
+                                className='NewAgentThreadModal__label'
+                            >
+                                <FormattedMessage
+                                    id='agent_harness.new_thread.provider'
+                                    defaultMessage='Provider'
+                                />
+                            </label>
+                            <select
+                                id='newAgentThreadProvider'
+                                className='form-control'
+                                value={providerSelectValue}
+                                onChange={(e) => handleProviderChange(e.target.value)}
+                                disabled={submitting}
+                                data-testid='new-agent-thread-provider-select'
+                            >
+                                {selectedProviderLost && (
+                                    <option
+                                        value=''
+                                        disabled={true}
+                                    >
+                                        {formatMessage({
+                                            id: 'agent_harness.new_thread.select_replacement_provider',
+                                            defaultMessage: 'Select a replacement provider…',
+                                        })}
+                                    </option>
+                                )}
+                                {eligibleProviders.map((prov) => (
                                     <option
                                         key={prov.id}
                                         value={prov.id}
                                     >
                                         {formatProviderOption(prov.display_name || prov.driver_kind, prov.status)}
                                     </option>
-                                ))
-                            ) : (
-                                ALL_DRIVER_KINDS.map((kind) => (
-                                    <option
-                                        key={kind}
-                                        value={kind}
-                                    >
-                                        {kind}
-                                    </option>
-                                ))
-                            )}
-                        </select>
-                    </div>
-                )}
+                                ))}
+                            </select>
+                        </div>
+                    );
+                })()}
 
                 <div className='NewAgentThreadModal__advanced'>
                     <button

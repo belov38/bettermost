@@ -3165,9 +3165,10 @@ type HarnessSettings struct {
 	RunnerHeartbeatTimeoutSeconds *int                     `access:"manage_system_write,cloud_restrictable"`
 	WakeTimeoutSeconds            *int                     `access:"manage_system_write,cloud_restrictable"`
 	MaxActiveRunsPerUser          *int                     `access:"manage_system_write,cloud_restrictable"`
-	SystemBotUsername             *string                  `access:"manage_system_write,cloud_restrictable"`
-	SystemBotDisplayName          *string                  `access:"manage_system_write,cloud_restrictable"`
-	K8s                           *HarnessK8sSettings      `access:"manage_system_write,cloud_restrictable"`
+	SystemBotUsername             *string                   `access:"manage_system_write,cloud_restrictable"`
+	SystemBotDisplayName          *string                   `access:"manage_system_write,cloud_restrictable"`
+	TrustedProxyCIDRs             []string                  `access:"manage_system_write,cloud_restrictable"`
+	K8s                           *HarnessK8sSettings       `access:"manage_system_write,cloud_restrictable"`
 	Tailscale                     *HarnessTailscaleSettings `access:"manage_system_write,cloud_restrictable"`
 }
 
@@ -3228,7 +3229,7 @@ func (s *HarnessSettings) SetDefaults() {
 		s.DefaultDriver = new(string(AgentDriverCodex))
 	}
 	if s.DefaultRuntimeMode == nil {
-		s.DefaultRuntimeMode = new(string(AgentRuntimeModeApprovalRequired))
+		s.DefaultRuntimeMode = new(string(AgentRuntimeModeFullAccess))
 	}
 	if s.DefaultIdleSuspendMinutes == nil {
 		s.DefaultIdleSuspendMinutes = new(AgentEnvDefaultIdleSuspendMinutes)
@@ -3250,6 +3251,9 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.SystemBotDisplayName == nil {
 		s.SystemBotDisplayName = new("Bettermost Agent")
+	}
+	if s.TrustedProxyCIDRs == nil {
+		s.TrustedProxyCIDRs = []string{}
 	}
 	if s.K8s == nil {
 		s.K8s = &HarnessK8sSettings{}

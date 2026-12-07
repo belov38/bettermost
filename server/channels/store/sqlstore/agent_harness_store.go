@@ -172,6 +172,7 @@ type agentThreadRow struct {
 	ProviderInstanceId string `db:"providerinstanceid"`
 	NativeThreadId     string `db:"nativethreadid"`
 	Model              string `db:"model"`
+	ReasoningEffort    string `db:"reasoningeffort"`
 	RuntimeMode        string `db:"runtimemode"`
 	InteractionMode    string `db:"interactionmode"`
 	Cwd                string `db:"cwd"`
@@ -202,6 +203,7 @@ func (r *agentThreadRow) toModel() (*model.AgentThread, error) {
 		ProviderInstanceId: r.ProviderInstanceId,
 		NativeThreadId:     r.NativeThreadId,
 		Model:              r.Model,
+		ReasoningEffort:    r.ReasoningEffort,
 		RuntimeMode:        model.AgentRuntimeMode(r.RuntimeMode),
 		InteractionMode:    model.AgentInteractionMode(r.InteractionMode),
 		Cwd:                r.Cwd,
@@ -467,6 +469,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 	// Only update configuration fields; runtime state (status, connectednodeid,
 	// lastheartbeatat, lastactivityat) and authtokenhash have dedicated mutators
 	// so stale snapshots cannot clobber concurrent heartbeats or token rotations.
+	metaJSON := jsonBytesOrDefault(env.Metadata, "{}")
 	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
@@ -477,7 +480,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 			"k8spvcname":         env.K8sPVCName,
 			"workspaceroot":      env.WorkspaceRoot,
 			"idlesuspendminutes": env.IdleSuspendMinutes,
-			"metadata":           jsonBytesOrDefault(env.Metadata, "{}"),
+			"metadata":           sq.Expr(`CASE WHEN COALESCE(metadata->>'providers_probed', 'false') = 'true' THEN (?::jsonb || '{"providers_probed":true}'::jsonb) ELSE ?::jsonb END`, metaJSON, metaJSON),
 			"updateat":           env.UpdateAt,
 		}).
 		Where(sq.Eq{"id": env.Id, "deleteat": 0}).
@@ -924,12 +927,20 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		return errors.Wrapf(err, "failed to lock AgentEnvironment id=%s", envID)
 	}
 
+	markProbedQuery := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("metadata", sq.Expr(`COALESCE(metadata, '{}'::jsonb) || '{"providers_probed":true}'::jsonb`)).
+		Where(sq.Eq{"id": envID, "deleteat": 0})
+
 	if len(prepared) == 0 {
 		delQuery := s.getQueryBuilder().
 			Delete(agentProviderInstancesTbl).
 			Where(sq.Eq{"environmentid": envID})
 		if _, err = tx.ExecBuilder(delQuery); err != nil {
 			return errors.Wrapf(err, "failed to clear AgentProviderInstances for env=%s", envID)
+		}
+		if _, err = tx.ExecBuilder(markProbedQuery); err != nil {
+			return errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
 		}
 		if err = tx.Commit(); err != nil {
 			return errors.Wrap(err, "commit_transaction")
@@ -1011,6 +1022,10 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		return errors.Wrapf(err, "failed to prune stale AgentProviderInstances for env=%s", envID)
 	}
 
+	if _, err = tx.ExecBuilder(markProbedQuery); err != nil {
+		return errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
+	}
+
 	if err = tx.Commit(); err != nil {
 		return errors.Wrap(err, "commit_transaction")
 	}
@@ -1070,6 +1085,7 @@ func (s *SqlAgentHarnessStore) threadSelectBuilder() sq.SelectBuilder {
 			"providerinstanceid",
 			"nativethreadid",
 			"model",
+			"reasoningeffort",
 			"runtimemode",
 			"interactionmode",
 			"cwd",
@@ -1109,6 +1125,7 @@ func (s *SqlAgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentT
 			"providerinstanceid",
 			"nativethreadid",
 			"model",
+			"reasoningeffort",
 			"runtimemode",
 			"interactionmode",
 			"cwd",
@@ -1131,6 +1148,7 @@ func (s *SqlAgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentT
 			thread.ProviderInstanceId,
 			thread.NativeThreadId,
 			thread.Model,
+			thread.ReasoningEffort,
 			string(thread.RuntimeMode),
 			string(thread.InteractionMode),
 			thread.Cwd,
@@ -1213,7 +1231,96 @@ func (s *SqlAgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID 
 		}
 		threads = append(threads, th)
 	}
+	if err := s.populateThreadStatuses(rctx, threads); err != nil {
+		return nil, err
+	}
 	return threads, nil
+}
+
+func (s *SqlAgentHarnessStore) populateThreadStatuses(rctx request.CTX, threads []*model.AgentThread) error {
+	if len(threads) == 0 {
+		return nil
+	}
+	threadIDs := make([]string, 0, len(threads))
+	for _, th := range threads {
+		if th != nil && th.Id != "" {
+			threadIDs = append(threadIDs, th.Id)
+		}
+	}
+	if len(threadIDs) == 0 {
+		return nil
+	}
+
+	// 1. Pending runtime requests take highest priority (waiting_input / waiting_approval).
+	type pendingReqRow struct {
+		AgentThreadId string `db:"agentthreadid"`
+		Kind          string `db:"kind"`
+	}
+	reqQuery := s.getQueryBuilder().
+		Select("agentthreadid", "kind").
+		From(agentRuntimeRequestsTable).
+		Where(sq.Eq{
+			"agentthreadid": threadIDs,
+			"status":        string(model.AgentRuntimeRequestStatusPending),
+		}).
+		OrderBy("createat ASC")
+	var pendingRows []pendingReqRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&pendingRows, reqQuery); err != nil {
+		return errors.Wrap(err, "failed to load pending runtime request statuses for AgentThreads")
+	}
+	statusByThread := make(map[string]string, len(threads))
+	for _, pr := range pendingRows {
+		if _, exists := statusByThread[pr.AgentThreadId]; exists {
+			continue
+		}
+		if pr.Kind == string(model.AgentRuntimeRequestKindUserInput) {
+			statusByThread[pr.AgentThreadId] = "waiting_input"
+		} else {
+			statusByThread[pr.AgentThreadId] = "waiting_approval"
+		}
+	}
+
+	// 2. Latest run per thread for threads without a pending runtime request.
+	type latestRunRow struct {
+		AgentThreadId string `db:"agentthreadid"`
+		Status        string `db:"status"`
+	}
+	runQuery := s.getQueryBuilder().
+		Select("DISTINCT ON (agentthreadid) agentthreadid", "status").
+		From(agentRunsTable).
+		Where(sq.Eq{"agentthreadid": threadIDs}).
+		OrderBy("agentthreadid ASC", "createat DESC", "id DESC")
+	var runRows []latestRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&runRows, runQuery); err != nil {
+		return errors.Wrap(err, "failed to load latest run statuses for AgentThreads")
+	}
+	for _, rr := range runRows {
+		if _, exists := statusByThread[rr.AgentThreadId]; exists {
+			continue
+		}
+		switch model.AgentRunStatus(rr.Status) {
+		case model.AgentRunStatusWaitingApproval:
+			statusByThread[rr.AgentThreadId] = "waiting_approval"
+		case model.AgentRunStatusWaitingInput:
+			statusByThread[rr.AgentThreadId] = "waiting_input"
+		case model.AgentRunStatusQueued, model.AgentRunStatusProvisioningEnvironment, model.AgentRunStatusRunning:
+			statusByThread[rr.AgentThreadId] = "running"
+		case model.AgentRunStatusFailed:
+			statusByThread[rr.AgentThreadId] = "error"
+		}
+	}
+
+	for _, th := range threads {
+		if th == nil {
+			continue
+		}
+		if st, ok := statusByThread[th.Id]; ok {
+			th.Status = st
+		} else {
+			th.Status = "idle"
+		}
+	}
+	return nil
 }
 
 func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
@@ -1239,6 +1346,7 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 			"providerinstanceid": thread.ProviderInstanceId,
 			"nativethreadid":     thread.NativeThreadId,
 			"model":              thread.Model,
+			"reasoningeffort":    thread.ReasoningEffort,
 			"runtimemode":        string(thread.RuntimeMode),
 			"interactionmode":    string(thread.InteractionMode),
 			"cwd":                thread.Cwd,
@@ -1247,7 +1355,7 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 		}).
 		Where(sq.Eq{"id": thread.Id, "deleteat": 0}).
 		Suffix(`RETURNING id, owneruserid, environmentid, channelid, rootpostid, botuserid,
-			title, titlesource, driverkind, providerinstanceid, nativethreadid, model,
+			title, titlesource, driverkind, providerinstanceid, nativethreadid, model, reasoningeffort,
 			runtimemode, interactionmode, cwd, tokenusage, archivedat, createat, updateat, deleteat`).
 		ToSql()
 	if err != nil {
@@ -1769,14 +1877,21 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 		return nil, err
 	}
 
-	// Scope ID-based upserts to the same runid and preserve any existing non-empty nativeitemid.
+	// Scope ID-based upserts to the same runid and preserve any existing non-empty nativeitemid
+	// and earlier payload fields (such as tool arguments emitted at start) when merging JSON objects.
+	mergedPayloadExpr := `CASE
+			WHEN jsonb_typeof(agentturnitems.payload) = 'object' AND jsonb_typeof(EXCLUDED.payload) = 'object'
+			THEN agentturnitems.payload || EXCLUDED.payload
+			ELSE EXCLUDED.payload
+		END`
+
 	conflictClause := `ON CONFLICT (id) DO UPDATE SET
 		ordinal = EXCLUDED.ordinal,
 		nativeitemid = COALESCE(NULLIF(agentturnitems.nativeitemid, ''), EXCLUDED.nativeitemid),
 		kind = EXCLUDED.kind,
 		status = EXCLUDED.status,
 		title = EXCLUDED.title,
-		payload = EXCLUDED.payload,
+		payload = ` + mergedPayloadExpr + `,
 		updateat = EXCLUDED.updateat
 		WHERE agentturnitems.runid = EXCLUDED.runid
 		RETURNING id, nativeitemid, createat, updateat`
@@ -1787,7 +1902,7 @@ func (s *SqlAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.Agen
 			kind = EXCLUDED.kind,
 			status = EXCLUDED.status,
 			title = EXCLUDED.title,
-			payload = EXCLUDED.payload,
+			payload = ` + mergedPayloadExpr + `,
 			updateat = EXCLUDED.updateat
 			RETURNING id, nativeitemid, createat, updateat`
 	}

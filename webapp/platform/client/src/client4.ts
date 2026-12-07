@@ -8,6 +8,7 @@ import type {ClusterInfo, AnalyticsRow, SchemaMigration, LogFilterQuery, LogsByN
 import type {
     AgentEnvironment,
     AgentEnvironmentPatch,
+    AgentProviderAuthAttempt,
     AgentProviderInstance,
     AgentRun,
     AgentRunDetail,
@@ -18,6 +19,9 @@ import type {
     AgentThreadCreateRequest,
     AgentThreadDetail,
     AgentThreadPatch,
+    AgentTurnStartRequest,
+    StartProviderAuthRequest,
+    SubmitProviderAuthRequest,
 } from '@mattermost/types/agent_harness';
 import type {Agent, LLMService} from '@mattermost/types/agents';
 import type {AppBinding, AppCallRequest, AppCallResponse} from '@mattermost/types/apps';
@@ -3990,6 +3994,67 @@ export default class Client4 {
         );
     };
 
+    startHarnessProviderAuth = (providerId: string, req: StartProviderAuthRequest) => {
+        return this.doFetch<AgentProviderAuthAttempt>(
+            `${this.getHarnessRoute()}/environment/providers/${encodeURIComponent(providerId)}/auth/start`,
+            {method: 'post', body: JSON.stringify(req)},
+        );
+    };
+
+    getActiveHarnessProviderAuth = async (providerId: string): Promise<AgentProviderAuthAttempt | null> => {
+        const response = await fetch(
+            `${this.getHarnessRoute()}/environment/providers/${encodeURIComponent(providerId)}/auth/active`,
+            this.getOptions({method: 'get'}),
+        );
+        if (response.status === 204) {
+            return null;
+        }
+        if (!response.ok) {
+            const text = await response.text().catch(() => '');
+            let errMsg = response.statusText || 'Request failed';
+            try {
+                const parsed = JSON.parse(text) as {message?: string};
+                if (parsed?.message) {
+                    errMsg = parsed.message;
+                }
+            } catch {
+                // ignore
+            }
+            throw new ClientError(this.getUrl(), {
+                message: errMsg,
+                status_code: response.status,
+                url: `${this.getHarnessRoute()}/environment/providers/${encodeURIComponent(providerId)}/auth/active`,
+            });
+        }
+        const text = await response.text();
+        if (!text.trim()) {
+            return null;
+        }
+        const data = JSON.parse(text) as Partial<AgentProviderAuthAttempt>;
+        return data && data.attempt_id ? (data as AgentProviderAuthAttempt) : null;
+    };
+
+    getHarnessProviderAuthAttempt = (providerId: string, attemptId: string) => {
+        return this.doFetch<AgentProviderAuthAttempt>(
+            `${this.getHarnessRoute()}/environment/providers/${encodeURIComponent(providerId)}/auth/attempts/${encodeURIComponent(attemptId)}`,
+            {method: 'get'},
+        );
+    };
+
+    submitHarnessProviderAuthCallback = (providerId: string, attemptId: string, req: SubmitProviderAuthRequest) => {
+        return this.doFetch<AgentProviderAuthAttempt>(
+            `${this.getHarnessRoute()}/environment/providers/${encodeURIComponent(providerId)}/auth/attempts/${encodeURIComponent(attemptId)}/submit`,
+            {method: 'post', body: JSON.stringify(req)},
+        );
+    };
+
+    cancelHarnessProviderAuthAttempt = (providerId: string, attemptId: string) => {
+        return this.doFetch<AgentProviderAuthAttempt>(
+            `${this.getHarnessRoute()}/environment/providers/${encodeURIComponent(providerId)}/auth/attempts/${encodeURIComponent(attemptId)}/cancel`,
+            {method: 'post'},
+        );
+    };
+
     listHarnessThreads = (archived = false, page = 0, perPage = 60) => {
         return this.doFetch<AgentThread[]>(
             `${this.getHarnessRoute()}/threads${buildQueryString({archived, page, per_page: perPage})}`,
@@ -4050,6 +4115,13 @@ export default class Client4 {
         return this.doFetch<void>(
             `${this.getHarnessRoute()}/threads/${threadId}/steer`,
             {method: 'post', body: JSON.stringify({message})},
+        );
+    };
+
+    startHarnessTurn = (threadId: string, req: AgentTurnStartRequest) => {
+        return this.doFetch<AgentRun>(
+            `${this.getHarnessRoute()}/threads/${threadId}/turns`,
+            {method: 'post', body: JSON.stringify(req)},
         );
     };
 

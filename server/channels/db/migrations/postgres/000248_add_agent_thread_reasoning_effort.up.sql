@@ -1,0 +1,1 @@
+ALTER TABLE agentthreads ADD COLUMN IF NOT EXISTS reasoningeffort VARCHAR(32) NOT NULL DEFAULT '';

@@ -8,7 +8,6 @@ import type {ProductIdentifier} from '@mattermost/types/products';
 
 import {isCurrentUserGuestUser} from 'mattermost-redux/selectors/entities/users';
 
-import AgentEnvironmentButton from 'components/agent_harness/header_button/agent_environment_button';
 import {
     OnboardingTourSteps,
     OnboardingTourStepsForGuestUsers,
@@ -65,7 +64,6 @@ const RightControls = ({productId = null}: Props): JSX.Element => {
             >
                 {isChannels(productId) && (
                     <>
-                        <AgentEnvironmentButton/>
                         <SettingsButton/>
                         {showCustomizeTip && <CustomizeYourExperienceTour/>}
                     </>

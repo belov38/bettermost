@@ -20584,6 +20584,27 @@ func (s *RetryLayerUserStore) GetUnreadCount(userID string, isCRTEnabled bool) (
 
 }
 
+func (s *RetryLayerUserStore) GetUnreadCountExcludingChannels(userID string, isCRTEnabled bool, excludeChannelIDs []string) (int64, error) {
+
+	tries := 0
+	for {
+		result, err := s.UserStore.GetUnreadCountExcludingChannels(userID, isCRTEnabled, excludeChannelIDs)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerUserStore) GetUnreadCountForChannel(userID string, channelID string) (int64, error) {
 
 	tries := 0

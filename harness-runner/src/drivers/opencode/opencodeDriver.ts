@@ -1,7 +1,12 @@
 import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 
+import { readManagedOpenCodeUpstreamIdsSync } from "../../core/authOwnership.js";
 import type {
+  DriverAuthRuntimeConfig,
   DriverCapabilities,
   DriverEventListener,
   GenerateTitleParams,
@@ -22,6 +27,9 @@ import type {
   AgentTurnItemKind,
   AgentTurnItemStatus,
   ContextHandoff,
+  ProviderAuthMethod,
+  ProviderAuthSource,
+  ProviderAuthUpstreamInfo,
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import {
@@ -33,7 +41,7 @@ import {
   type OpenCodeSseEvent,
   type OpenCodeSseSubscription,
 } from "./client.js";
-import { buildOpenCodeChildEnv } from "./env.js";
+import { buildOpenCodeChildEnv, resolveOpenCodeXdgDirs } from "./env.js";
 import { OpenCodeServerOwner } from "./serverOwner.js";
 
 const execFileAsync = promisify(execFile);
@@ -41,6 +49,20 @@ const execFileAsync = promisify(execFile);
 const CLI_VERSION_TIMEOUT_MS = 5_000;
 const SHUTDOWN_CLEANUP_TIMEOUT_MS = 2_000;
 const GLOBAL_SSE_KEY = "__global__";
+
+export const OPENCODE_SUPPORTED_UPSTREAMS: ReadonlyArray<{
+  readonly id: string;
+  readonly display_name: string;
+}> = [
+  { id: "openrouter", display_name: "OpenRouter" },
+  { id: "openai", display_name: "OpenAI" },
+  { id: "anthropic", display_name: "Anthropic" },
+  { id: "google", display_name: "Google Gemini" },
+  { id: "deepseek", display_name: "DeepSeek" },
+  { id: "groq", display_name: "Groq" },
+  { id: "mistral", display_name: "Mistral" },
+  { id: "xai", display_name: "xAI" },
+];
 
 export const OPENCODE_DRIVER_CAPABILITIES: DriverCapabilities = {
   supportsMultipleProviderThreadsPerSession: true,
@@ -548,6 +570,9 @@ export class OpenCodeDriver implements HarnessDriver {
   private readonly sseChannelsByKey = new Map<string, SseChannelState>();
   private readonly mcpGenerationByKey = new Map<string, number>();
   private mcpGenerationSeq = 0;
+  private pendingAuthRefresh = false;
+  private authExclusivePromise: Promise<void> | undefined;
+  private readonly authQueuedTurns = new Map<string, { interrupted: boolean; reason?: string }>();
 
   constructor(options: OpenCodeDriverOptions) {
     this.binaryPath = options.binaryPath?.trim() || "opencode";
@@ -588,7 +613,14 @@ export class OpenCodeDriver implements HarnessDriver {
     if (this.externalServerUrl) {
       try {
         const conn = await this.serverOwner.ensureRunning();
-        const models = await conn.client.listModels(this.workspaceRoot).catch(() => []);
+        let models: AgentProviderModel[] = [];
+        let authStatus: AgentProviderAuthStatus = "unknown";
+        try {
+          models = await conn.client.listModels(this.workspaceRoot);
+          authStatus = models.length > 0 ? "authenticated" : "unauthenticated";
+        } catch {
+          authStatus = "unknown";
+        }
         return {
           driverKind: "opencode",
           instanceKey: "default",
@@ -596,8 +628,12 @@ export class OpenCodeDriver implements HarnessDriver {
           enabled: true,
           status: "ready",
           ...(conn.version ? { version: conn.version } : {}),
-          authStatus: models.length > 0 ? "authenticated" : "unknown",
-          capabilities: this.capabilities,
+          authStatus,
+          capabilities: {
+            ...this.capabilities,
+            authMethods: [],
+            authSource: "external",
+          },
           models,
           updatedAt: Date.now(),
         };
@@ -632,19 +668,58 @@ export class OpenCodeDriver implements HarnessDriver {
     }
 
     let models: AgentProviderModel[] = [];
-    let authStatus: AgentProviderAuthStatus = this.hasAnyProviderApiKey()
-      ? "authenticated"
-      : "unknown";
+    let authStatus: AgentProviderAuthStatus = "unauthenticated";
 
     const runningConn = this.serverOwner.getRunningConnection();
-    if (runningConn) {
+    if (runningConn || this.hasConfiguredOpenCodeCredentials()) {
       try {
-        models = await runningConn.client.listModels(this.workspaceRoot);
-        authStatus = models.length > 0 ? "authenticated" : "unknown";
+        const conn = runningConn ?? (await this.serverOwner.ensureRunning());
+        models = await conn.client.listModels(this.workspaceRoot);
+        authStatus = models.length > 0 ? "authenticated" : "unauthenticated";
       } catch {
-        // Non-fatal: keep version and status ready
+        // Probe could not confirm connected upstream models; treat auth as unknown rather than assuming authenticated.
+        authStatus = "unknown";
+        models = [];
       }
     }
+
+    const { configured: configuredUpstreamIds, managed: managedUpstreamIds } =
+      this.readOpenCodeAuthOwnership();
+    const authUpstreams: ProviderAuthUpstreamInfo[] = OPENCODE_SUPPORTED_UPSTREAMS.map((u) => ({
+      id: u.id,
+      display_name: u.display_name,
+      configured: configuredUpstreamIds.has(u.id),
+      managed: managedUpstreamIds.has(u.id),
+    }));
+    const hasManagedUpstreams = managedUpstreamIds.size > 0;
+    const authMethods: ProviderAuthMethod[] = hasManagedUpstreams
+      ? ["upstream_api_key", "sign_out"]
+      : ["upstream_api_key"];
+    const authSource: ProviderAuthSource = hasManagedUpstreams
+      ? "managed_store"
+      : authStatus === "authenticated"
+        ? "workspace_env"
+        : "none";
+
+    const probeCaps: DriverCapabilities = (() => {
+      const baseCaps: DriverCapabilities = {
+        ...this.capabilities,
+        authMethods,
+        authSource,
+        authUpstreams,
+      };
+      if (!this.opencodeHome) {
+        return baseCaps;
+      }
+      const xdg = resolveOpenCodeXdgDirs(this.opencodeHome);
+      return {
+        ...baseCaps,
+        authEnv: {
+          XDG_DATA_HOME: xdg.data,
+          XDG_CONFIG_HOME: xdg.config,
+        },
+      };
+    })();
 
     return {
       driverKind: "opencode",
@@ -654,15 +729,148 @@ export class OpenCodeDriver implements HarnessDriver {
       status: "ready",
       version,
       authStatus,
-      capabilities: this.capabilities,
+      capabilities: probeCaps,
       models,
       updatedAt: Date.now(),
     };
   }
 
+  getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
+    return {
+      driverKind: "opencode",
+      binaryPath: this.binaryPath,
+      childEnv: buildOpenCodeChildEnv({
+        ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
+        ...(this.opencodeHome ? { opencodeHome: this.opencodeHome } : {}),
+        ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+      }),
+      workspaceRoot: this.workspaceRoot,
+      ...(this.opencodeHome ? { opencodeHome: this.opencodeHome } : {}),
+      ...(this.externalServerUrl ? { externalServerUrl: this.externalServerUrl } : {}),
+    };
+  }
+
+  hasActiveTurns(): boolean {
+    return this.activeTurnsByRunId.size > 0;
+  }
+
+  /**
+   * Acquires an exclusive auth-change gate while idle so no new OpenCode turn can start
+   * between credential write, daemon recycle, and verification (Round-3 P2).
+   */
+  beginAuthExclusive(): (() => void) | undefined {
+    if (this.activeTurnsByRunId.size > 0 || this.authExclusivePromise !== undefined) {
+      return undefined;
+    }
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resolveGate = resolve;
+    });
+    this.authExclusivePromise = gate;
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      if (this.authExclusivePromise === gate) {
+        this.authExclusivePromise = undefined;
+      }
+      resolveGate();
+    };
+  }
+
+  async refreshAfterAuthChange(): Promise<void> {
+    if (this.externalServerUrl) {
+      return;
+    }
+    if (this.activeTurnsByRunId.size > 0) {
+      this.pendingAuthRefresh = true;
+      return;
+    }
+    await this.recycleLocalServerForAuth();
+  }
+
+  private async recycleLocalServerForAuth(): Promise<void> {
+    this.pendingAuthRefresh = false;
+    if (this.externalServerUrl) {
+      return;
+    }
+    for (const channel of this.sseChannelsByKey.values()) {
+      channel.abortController.abort();
+      channel.subscription.close();
+    }
+    this.sseChannelsByKey.clear();
+    await this.serverOwner.recycle();
+  }
+
+  private readOpenCodeAuthOwnership(): {
+    readonly configured: Set<string>;
+    readonly managed: Set<string>;
+  } {
+    const configured = new Set<string>();
+    const source = this.baseEnv ?? process.env;
+    let authPath: string | undefined;
+    if (this.opencodeHome) {
+      authPath = path.join(resolveOpenCodeXdgDirs(this.opencodeHome).data, "opencode", "auth.json");
+    } else {
+      const home = asString(source.HOME) ?? os.homedir();
+      const xdgData = asString(source.XDG_DATA_HOME) ?? (home ? path.join(home, ".local", "share") : undefined);
+      if (xdgData) {
+        authPath = path.join(xdgData, "opencode", "auth.json");
+      }
+    }
+    if (!authPath) {
+      return { configured, managed: new Set<string>() };
+    }
+    try {
+      if (!fs.existsSync(authPath)) {
+        return { configured, managed: new Set<string>() };
+      }
+      const parsed: unknown = JSON.parse(fs.readFileSync(authPath, "utf8"));
+      if (isRecord(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (k.trim() && isRecord(v)) {
+            configured.add(k.trim());
+          }
+        }
+        const managed = readManagedOpenCodeUpstreamIdsSync(authPath, parsed);
+        return { configured, managed };
+      }
+    } catch {
+      // Ignore unreadable or malformed auth.json
+    }
+    return { configured, managed: new Set<string>() };
+  }
+
   async startTurn(
     params: StartTurnParams,
   ): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }> {
+    // Track cancellation while waiting on any in-flight auth change so interrupts are never lost (Round-4 P2-1).
+    if (this.authExclusivePromise) {
+      const queued = { interrupted: false as boolean, reason: undefined as string | undefined };
+      this.authQueuedTurns.set(params.runId, queued);
+      try {
+        while (this.authExclusivePromise) {
+          await this.authExclusivePromise;
+        }
+      } finally {
+        this.authQueuedTurns.delete(params.runId);
+      }
+      if (queued.interrupted) {
+        this.emit({
+          kind: "run.interrupted",
+          thread_id: params.threadId,
+          run_id: params.runId,
+          ...(params.nativeThreadId ? { native_thread_id: params.nativeThreadId } : {}),
+          data: { ...(queued.reason ? { reason: queued.reason } : {}) },
+        });
+        return { ...(params.nativeThreadId ? { nativeThreadId: params.nativeThreadId } : {}) };
+      }
+    }
+    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+      await this.recycleLocalServerForAuth();
+    }
     // Register turn synchronously BEFORE any await so concurrent interruptTurn / shutdown is captured
     const ctx: ActiveOpenCodeTurn = {
       runId: params.runId,
@@ -911,6 +1119,12 @@ export class OpenCodeDriver implements HarnessDriver {
   }
 
   async interruptTurn(params: InterruptTurnParams): Promise<void> {
+    const queued = this.authQueuedTurns.get(params.runId);
+    if (queued) {
+      queued.interrupted = true;
+      queued.reason = params.reason ?? "user_interrupted";
+      return;
+    }
     const ctx = this.activeTurnsByRunId.get(params.runId);
     if (!ctx || ctx.settled) {
       return;
@@ -2441,6 +2655,9 @@ export class OpenCodeDriver implements HarnessDriver {
     this.cleanupTurnMcpRegistration(ctx);
     this.pruneUnusedSseChannels();
     this.emit(terminalEvent);
+    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+      void this.recycleLocalServerForAuth();
+    }
   }
 
   private cleanupTurnMcpRegistration(ctx: ActiveOpenCodeTurn): void {
@@ -2486,6 +2703,71 @@ export class OpenCodeDriver implements HarnessDriver {
     } catch {
       return undefined;
     }
+  }
+
+  private hasConfiguredOpenCodeCredentials(): boolean {
+    if (this.hasAnyProviderApiKey()) {
+      return true;
+    }
+    const source = this.baseEnv ?? process.env;
+    const inlineConfig = asString(source.OPENCODE_CONFIG_CONTENT)?.trim();
+    if (inlineConfig && inlineConfig !== "{}") {
+      return true;
+    }
+    const candidateFiles: string[] = [];
+    const explicitConfigFile = asString(source.OPENCODE_CONFIG)?.trim();
+    if (explicitConfigFile) {
+      candidateFiles.push(path.resolve(this.workspaceRoot, explicitConfigFile));
+    }
+    const explicitConfigDir = asString(source.OPENCODE_CONFIG_DIR)?.trim();
+    if (explicitConfigDir) {
+      const resolvedConfigDir = path.resolve(this.workspaceRoot, explicitConfigDir);
+      candidateFiles.push(
+        path.join(resolvedConfigDir, "opencode.json"),
+        path.join(resolvedConfigDir, "opencode.jsonc"),
+      );
+    }
+    if (this.opencodeHome) {
+      const xdg = resolveOpenCodeXdgDirs(this.opencodeHome);
+      candidateFiles.push(
+        path.join(xdg.data, "opencode", "auth.json"),
+        path.join(xdg.config, "opencode", "opencode.json"),
+        path.join(xdg.config, "opencode", "opencode.jsonc"),
+      );
+    } else {
+      const home = asString(source.HOME) ?? os.homedir();
+      const xdgData = asString(source.XDG_DATA_HOME) ?? (home ? path.join(home, ".local", "share") : undefined);
+      const xdgConfig = asString(source.XDG_CONFIG_HOME) ?? (home ? path.join(home, ".config") : undefined);
+      if (xdgData) {
+        candidateFiles.push(path.join(xdgData, "opencode", "auth.json"));
+      }
+      if (xdgConfig) {
+        candidateFiles.push(
+          path.join(xdgConfig, "opencode", "opencode.json"),
+          path.join(xdgConfig, "opencode", "opencode.jsonc"),
+        );
+      }
+    }
+    candidateFiles.push(
+      path.join(this.workspaceRoot, "opencode.json"),
+      path.join(this.workspaceRoot, "opencode.jsonc"),
+    );
+
+    for (const filePath of candidateFiles) {
+      try {
+        if (!fs.existsSync(filePath)) {
+          continue;
+        }
+        const raw = fs.readFileSync(filePath, "utf8").trim();
+        if (!raw || raw === "{}") {
+          continue;
+        }
+        return true;
+      } catch {
+        // Ignore unreadable paths
+      }
+    }
+    return false;
   }
 
   private hasAnyProviderApiKey(): boolean {

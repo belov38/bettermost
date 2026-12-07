@@ -112,7 +112,18 @@ func (m *memHarnessStore) UpdateEnvironment(_ request.CTX, env *model.AgentEnvir
 	existing.K8sPVCName = cp.K8sPVCName
 	existing.WorkspaceRoot = cp.WorkspaceRoot
 	existing.IdleSuspendMinutes = cp.IdleSuspendMinutes
-	existing.Metadata = append(json.RawMessage(nil), cp.Metadata...)
+	nextMeta := append(json.RawMessage(nil), cp.Metadata...)
+	if envMetadataHasProvidersProbed(existing.Metadata) && !envMetadataHasProvidersProbed(nextMeta) {
+		metaMap := make(map[string]any)
+		if len(nextMeta) > 0 {
+			_ = json.Unmarshal(nextMeta, &metaMap)
+		}
+		metaMap["providers_probed"] = true
+		if encoded, err := json.Marshal(metaMap); err == nil {
+			nextMeta = encoded
+		}
+	}
+	existing.Metadata = nextMeta
 	existing.UpdateAt = cp.UpdateAt
 	return existing.Clone(), nil
 }
@@ -340,6 +351,16 @@ func (m *memHarnessStore) UpsertProviderInstancesForEnv(_ request.CTX, envID str
 		next = append(next, cp)
 	}
 	m.providers[envID] = next
+	if !envMetadataHasProvidersProbed(env.Metadata) {
+		metaMap := make(map[string]any)
+		if len(env.Metadata) > 0 {
+			_ = json.Unmarshal(env.Metadata, &metaMap)
+		}
+		metaMap["providers_probed"] = true
+		if encoded, err := json.Marshal(metaMap); err == nil {
+			env.Metadata = encoded
+		}
+	}
 	return nil
 }
 

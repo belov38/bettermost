@@ -8,12 +8,16 @@ import type {
   AgentRuntimeRequestResolutionStatus,
   ContextHandoff,
   HandoffTurn,
+  ProviderAuthMethod,
   RunnerFrame,
   ServerAckPayload,
   ServerFrame,
   ServerGenerateTitlePayload,
   ServerInterruptTurnPayload,
   ServerProbeProvidersPayload,
+  ServerProviderAuthCancelPayload,
+  ServerProviderAuthStartPayload,
+  ServerProviderAuthSubmitPayload,
   ServerRespondRequestPayload,
   ServerStartTurnPayload,
   ServerSteerTurnPayload,
@@ -23,6 +27,13 @@ import type {
 } from "./types.js";
 
 const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode"]);
+const VALID_AUTH_METHODS = new Set<string>([
+  "device_code",
+  "browser_callback",
+  "api_key",
+  "upstream_api_key",
+  "sign_out",
+]);
 const VALID_RUNTIME_MODES = new Set<string>([
   "approval-required",
   "auto-accept-edits",
@@ -65,7 +76,7 @@ function requireDriverKind(obj: Record<string, unknown>, field = "driver_kind"):
 }
 
 function parseRuntimeMode(obj: Record<string, unknown>): AgentRuntimeMode {
-  const raw = optionalString(obj, "runtime_mode") ?? "approval-required";
+  const raw = optionalString(obj, "runtime_mode") ?? "full-access";
   if (!VALID_RUNTIME_MODES.has(raw)) {
     throw new Error(`Protocol validation error: invalid runtime_mode "${raw}"`);
   }
@@ -247,6 +258,9 @@ export function decodeServerFrame(raw: string): ServerFrame {
           ? { native_thread_id: optionalString(payload, "native_thread_id") }
           : {}),
         ...(optionalString(payload, "model") ? { model: optionalString(payload, "model") } : {}),
+        ...(optionalString(payload, "reasoning_effort")
+          ? { reasoning_effort: optionalString(payload, "reasoning_effort") }
+          : {}),
         runtime_mode: parseRuntimeMode(payload),
         interaction_mode: parseInteractionMode(payload),
         ...(optionalString(payload, "cwd") !== undefined
@@ -351,6 +365,50 @@ export function decodeServerFrame(raw: string): ServerFrame {
         ...(drivers ? { drivers } : {}),
       };
       return { ...base, type: "server.probe_providers", payload: probePayload };
+    }
+
+    case "server.provider_auth.start": {
+      const methodRaw = requireString(payload, "method");
+      if (!VALID_AUTH_METHODS.has(methodRaw)) {
+        throw new Error(`Protocol validation error: invalid auth method "${methodRaw}"`);
+      }
+      const ttlRaw = payload.ttl_seconds;
+      let ttl_seconds: number | undefined;
+      if (ttlRaw !== undefined && ttlRaw !== null) {
+        if (typeof ttlRaw !== "number" || !Number.isFinite(ttlRaw) || ttlRaw <= 0) {
+          throw new Error(`Protocol validation error: invalid "ttl_seconds"`);
+        }
+        ttl_seconds = Math.floor(ttlRaw);
+      }
+      const startAuthPayload: ServerProviderAuthStartPayload = {
+        attempt_id: requireString(payload, "attempt_id"),
+        driver_kind: requireDriverKind(payload),
+        instance_key: optionalString(payload, "instance_key") ?? "default",
+        method: methodRaw as ProviderAuthMethod,
+        ...(optionalString(payload, "upstream_id")
+          ? { upstream_id: optionalString(payload, "upstream_id") }
+          : {}),
+        ...(optionalString(payload, "api_key") !== undefined
+          ? { api_key: optionalString(payload, "api_key") }
+          : {}),
+        ...(ttl_seconds !== undefined ? { ttl_seconds } : {}),
+      };
+      return { ...base, type: "server.provider_auth.start", payload: startAuthPayload };
+    }
+
+    case "server.provider_auth.submit": {
+      const submitAuthPayload: ServerProviderAuthSubmitPayload = {
+        attempt_id: requireString(payload, "attempt_id"),
+        callback_url: requireString(payload, "callback_url"),
+      };
+      return { ...base, type: "server.provider_auth.submit", payload: submitAuthPayload };
+    }
+
+    case "server.provider_auth.cancel": {
+      const cancelAuthPayload: ServerProviderAuthCancelPayload = {
+        attempt_id: requireString(payload, "attempt_id"),
+      };
+      return { ...base, type: "server.provider_auth.cancel", payload: cancelAuthPayload };
     }
 
     default:

@@ -1,8 +1,12 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 
+import { isCodexAuthOwnedByBettermost } from "../../core/authOwnership.js";
 import type {
+  DriverAuthRuntimeConfig,
   DriverCapabilities,
   DriverEventListener,
   GenerateTitleParams,
@@ -28,6 +32,8 @@ import type {
   AgentTurnItemKind,
   AgentTurnItemStatus,
   ContextHandoff,
+  ProviderAuthMethod,
+  ProviderAuthSource,
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "./env.js";
@@ -364,6 +370,7 @@ export class CodexDriver implements HarnessDriver {
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
   private cachedDefaultModel: string | undefined;
+  private pendingAuthRefresh = false;
 
   private readonly activeTurnsByRunId = new Map<string, ActiveTurnContext>();
   private readonly activeTurnsByNativeTurnId = new Map<string, ActiveTurnContext>();
@@ -433,6 +440,7 @@ export class CodexDriver implements HarnessDriver {
     }
 
     let authStatus: AgentProviderAuthStatus = "unknown";
+    let authRequired: boolean | undefined;
     let accountFailed = false;
     try {
       const accountRes = (await rpc.request(
@@ -441,11 +449,15 @@ export class CodexDriver implements HarnessDriver {
         CONTROL_RPC_TIMEOUT_MS,
       )) as Record<string, unknown>;
       const account = accountRes?.account;
-      const requiresAuth = Boolean(accountRes?.requiresOpenaiAuth);
+      const requiresAuth = accountRes?.requiresOpenaiAuth;
       if (account) {
         authStatus = "authenticated";
-      } else if (requiresAuth) {
+      } else if (requiresAuth === true) {
         authStatus = "unauthenticated";
+        authRequired = true;
+      } else if (requiresAuth === false) {
+        authStatus = "unknown";
+        authRequired = false;
       }
     } catch (err) {
       accountFailed = true;
@@ -466,6 +478,24 @@ export class CodexDriver implements HarnessDriver {
       });
     }
 
+    const hasManagedAuth = await this.isBettermostOwnedCodexAuth();
+    const authMethods: ProviderAuthMethod[] = hasManagedAuth
+      ? ["device_code", "browser_callback", "api_key", "sign_out"]
+      : ["device_code", "browser_callback", "api_key"];
+    const authSource: ProviderAuthSource = hasManagedAuth
+      ? "managed_store"
+      : authStatus === "authenticated"
+        ? "workspace_env"
+        : "none";
+
+    const probeCaps: DriverCapabilities = {
+      ...this.capabilities,
+      ...(authRequired !== undefined ? { authRequired } : {}),
+      ...(this.codexHome ? { authEnv: { CODEX_HOME: this.codexHome } } : {}),
+      authMethods,
+      authSource,
+    };
+
     if (accountFailed && modelsFailed) {
       return {
         driverKind: "codex",
@@ -475,7 +505,7 @@ export class CodexDriver implements HarnessDriver {
         status: "error",
         ...(version ? { version } : {}),
         authStatus: "error",
-        capabilities: this.capabilities,
+        capabilities: probeCaps,
         models: [],
         updatedAt: Date.now(),
       };
@@ -489,7 +519,7 @@ export class CodexDriver implements HarnessDriver {
       status: "ready",
       ...(version ? { version } : {}),
       authStatus,
-      capabilities: this.capabilities,
+      capabilities: probeCaps,
       models,
       updatedAt: Date.now(),
     };
@@ -498,6 +528,9 @@ export class CodexDriver implements HarnessDriver {
   async startTurn(
     params: StartTurnParams,
   ): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }> {
+    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+      await this.recycleAppServerForAuth();
+    }
     await this.ensureSession();
     const rpc = this.rpc!;
 
@@ -623,11 +656,13 @@ export class CodexDriver implements HarnessDriver {
       }
 
       const policy = mapRuntimeMode(params.runtimeMode);
+      const normalizedEffort = params.reasoningEffort?.trim() || undefined;
       const turnParams: Record<string, unknown> = {
         threadId: nativeThreadId,
         input: [{ type: "text", text: effectivePrompt }],
         cwd: params.cwd,
         ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(normalizedEffort ? { effort: normalizedEffort } : {}),
         summary: "detailed",
         approvalPolicy: policy.approvalPolicy,
         approvalsReviewer: policy.approvalsReviewer,
@@ -642,7 +677,7 @@ export class CodexDriver implements HarnessDriver {
           mode: "plan",
           settings: {
             model: effectiveModel,
-            reasoning_effort: "medium",
+            reasoning_effort: normalizedEffort ?? "medium",
           },
         };
       }
@@ -914,6 +949,52 @@ export class CodexDriver implements HarnessDriver {
     return fallbackTitleFromPrompt(params.promptExcerpt);
   }
 
+  getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
+    return {
+      driverKind: "codex",
+      binaryPath: this.binaryPath,
+      childEnv: buildCodexChildEnv({
+        sourceEnv: this.baseEnv,
+        codexHome: this.codexHome,
+        extraAllowedEnv: this.extraAllowedEnv,
+      }),
+      workspaceRoot: this.workspaceRoot,
+      ...(this.codexHome ? { codexHome: this.codexHome } : {}),
+    };
+  }
+
+  async refreshAfterAuthChange(): Promise<void> {
+    // Only recycle the long-lived app-server when idle so active turns are never disrupted.
+    if (this.activeTurnsByRunId.size > 0) {
+      this.pendingAuthRefresh = true;
+      return;
+    }
+    await this.recycleAppServerForAuth();
+  }
+
+  private async recycleAppServerForAuth(): Promise<void> {
+    this.pendingAuthRefresh = false;
+    const handle = this.processHandle;
+    this.processHandle = undefined;
+    this.rpc = undefined;
+    this.initializeResult = undefined;
+    if (handle) {
+      await handle.stop(1_000).catch(() => {});
+    }
+  }
+
+  private resolveCodexHomeDir(): string {
+    return (
+      this.codexHome?.trim() ||
+      (this.baseEnv ?? process.env).CODEX_HOME?.trim() ||
+      path.join((this.baseEnv ?? process.env).HOME?.trim() || os.homedir(), ".codex")
+    );
+  }
+
+  private async isBettermostOwnedCodexAuth(): Promise<boolean> {
+    return isCodexAuthOwnedByBettermost(this.resolveCodexHomeDir());
+  }
+
   async shutdown(): Promise<void> {
     for (const pending of this.pendingRequests.values()) {
       pending.reject(new Error("Codex driver shutting down"));
@@ -1118,9 +1199,17 @@ export class CodexDriver implements HarnessDriver {
         const displayName = asString(item.displayName) ?? id;
         const contextWindow =
           typeof item.contextWindow === "number" ? item.contextWindow : undefined;
-        const supportedEfforts = Array.isArray(item.supportedReasoningEfforts)
+        const rawSupportedEfforts = Array.isArray(item.supportedReasoningEfforts)
           ? item.supportedReasoningEfforts
           : [];
+        const supportedEfforts = rawSupportedEfforts
+          .map((e) => {
+            if (typeof e === "string") return e.trim();
+            if (isRecord(e)) return asString(e.reasoningEffort) ?? asString(e.effort) ?? "";
+            return "";
+          })
+          .filter((e) => e.length > 0);
+        const defaultEffort = asString(item.defaultReasoningEffort);
         const supportsReasoning = supportedEfforts.length > 0;
         const isDefault = Boolean(item.isDefault);
         models.push({
@@ -1128,6 +1217,8 @@ export class CodexDriver implements HarnessDriver {
           display_name: displayName,
           ...(contextWindow !== undefined ? { context_window: contextWindow } : {}),
           ...(supportsReasoning ? { supports_reasoning: true } : {}),
+          ...(supportedEfforts.length > 0 ? { supported_efforts: supportedEfforts } : {}),
+          ...(defaultEffort ? { default_effort: defaultEffort } : {}),
           ...(isDefault ? { is_default: true } : {}),
         });
       }
@@ -1834,6 +1925,9 @@ export class CodexDriver implements HarnessDriver {
     }
 
     this.emit(terminalEvent);
+    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+      void this.recycleAppServerForAuth();
+    }
   }
 
   private emit(event: RunnerEventPayload): void {

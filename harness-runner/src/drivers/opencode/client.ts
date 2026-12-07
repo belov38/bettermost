@@ -446,7 +446,7 @@ export class OpenCodeClient {
       readonly model?: { readonly providerID: string; readonly modelID: string };
     },
   ): Promise<OpenCodeSession> {
-    const runtimeMode = options?.runtimeMode ?? "approval-required";
+    const runtimeMode = options?.runtimeMode ?? "full-access";
     const interactionMode = options?.interactionMode ?? "default";
 
     if (this.apiVersion === "v2") {

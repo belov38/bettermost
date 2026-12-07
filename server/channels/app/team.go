@@ -1993,7 +1993,11 @@ func (a *App) GetTeamsUnreadForUser(rctx request.CTX, excludeTeamId string, user
 	includeCollapsedThreads = includeCollapsedThreads && *a.Config().ServiceSettings.CollapsedThreads != model.CollapsedThreadsDisabled
 
 	if includeCollapsedThreads {
-		teamUnreads, err := a.Srv().Store().Thread().GetTeamsUnreadForUser(userID, teamIDs, a.IsPostPriorityEnabled(), slices.Collect(maps.Keys(denied)))
+		excludeThreadChannelIDs := slices.Collect(maps.Keys(denied))
+		if agentDMChannelID := a.agentHarnessPrivateDMChannelID(userID); agentDMChannelID != "" {
+			excludeThreadChannelIDs = append(excludeThreadChannelIDs, agentDMChannelID)
+		}
+		teamUnreads, err := a.Srv().Store().Thread().GetTeamsUnreadForUser(userID, teamIDs, a.IsPostPriorityEnabled(), excludeThreadChannelIDs)
 		if err != nil {
 			return nil, model.NewAppError("GetTeamsUnreadForUser", "app.team.get_unread.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 		}

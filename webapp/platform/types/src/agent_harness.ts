@@ -3,7 +3,11 @@
 
 export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
 
-export type AgentProvisionerKind = 'k8s' | 'external';
+export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
+
+export type AgentSettingsModalTab = 'providers' | 'workspace';
+
+export type AgentSettingsModalIntent = 'details' | 'connect';
 
 export type AgentEnvironmentStatus =
     | 'provisioning' |
@@ -20,6 +24,8 @@ export type AgentProviderStatus = 'ready' | 'unavailable' | 'error';
 export type AgentRuntimeMode = 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access';
 
 export type AgentInteractionMode = 'default' | 'plan';
+
+export type AgentReasoningEffort = '' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
 export type AgentRunStatus =
     | 'queued' |
@@ -53,6 +59,71 @@ export type AgentRuntimeRequestStatus =
     'expired' |
     'cancelled';
 
+export type ProviderAuthMethod =
+    | 'device_code' |
+    'browser_callback' |
+    'api_key' |
+    'upstream_api_key' |
+    'sign_out';
+
+export type ProviderAuthSource = 'managed_store' | 'workspace_env' | 'external' | 'none';
+
+export type ProviderAuthUpstreamInfo = {
+    id: string;
+    display_name: string;
+    configured?: boolean;
+    managed?: boolean;
+};
+
+export type ProviderAuthState =
+    | 'starting' |
+    'awaiting_device_code' |
+    'awaiting_callback' |
+    'verifying' |
+    'succeeded' |
+    'failed' |
+    'canceled' |
+    'expired';
+
+export type ProviderAuthErrorCode =
+    | 'invalid_callback' |
+    'state_mismatch' |
+    'access_denied' |
+    'session_ended' |
+    'verification_failed' |
+    'unsupported' |
+    'busy' |
+    'invalid_input' |
+    'internal';
+
+export type AgentProviderAuthAttempt = {
+    attempt_id: string;
+    provider_instance_id: string;
+    driver_kind: AgentDriverKind;
+    instance_key: string;
+    method: ProviderAuthMethod;
+    state: ProviderAuthState;
+    verification_uri?: string;
+    user_code?: string;
+    authorize_url?: string;
+    callback_prefix?: string;
+    expires_at?: number;
+    verification_status?: 'verified' | 'saved_unverified';
+    error_code?: ProviderAuthErrorCode;
+    error_message?: string;
+    updated_at: number;
+};
+
+export type StartProviderAuthRequest = {
+    method: ProviderAuthMethod;
+    upstream_id?: string;
+    api_key?: string;
+};
+
+export type SubmitProviderAuthRequest = {
+    callback_url: string;
+};
+
 export type ProviderCapabilities = {
     supports_steer: boolean;
     supports_interrupt: boolean;
@@ -62,6 +133,11 @@ export type ProviderCapabilities = {
     supports_reasoning: boolean;
     supports_resume: boolean;
     supports_attachments: boolean;
+    auth_required?: boolean;
+    auth_env?: Record<string, string>;
+    auth_methods?: ProviderAuthMethod[];
+    auth_source?: ProviderAuthSource;
+    auth_upstreams?: ProviderAuthUpstreamInfo[];
     runtime_modes?: AgentRuntimeMode[];
     interaction_modes?: AgentInteractionMode[];
 };
@@ -71,6 +147,8 @@ export type AgentProviderModel = {
     display_name: string;
     context_window?: number;
     supports_reasoning?: boolean;
+    supported_efforts?: string[];
+    default_effort?: string;
     is_default?: boolean;
 };
 
@@ -130,9 +208,11 @@ export type AgentThread = {
     provider_instance_id?: string;
     native_thread_id?: string;
     model?: string;
+    reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
     cwd?: string;
+    status?: AgentThreadStatus;
     token_usage?: AgentTokenUsage;
     archived_at: number;
     create_at: number;
@@ -226,6 +306,7 @@ export type AgentThreadPatch = {
     driver_kind?: AgentDriverKind;
     provider_instance_id?: string;
     model?: string;
+    reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
 };
@@ -235,11 +316,22 @@ export type AgentThreadCreateRequest = {
     driver_kind?: AgentDriverKind;
     provider_instance_id?: string;
     model?: string;
+    reasoning_effort?: AgentReasoningEffort;
     runtime_mode?: AgentRuntimeMode;
     interaction_mode?: AgentInteractionMode;
     cwd?: string;
     initial_prompt?: string;
     file_ids?: string[];
+};
+
+export type AgentTurnStartRequest = {
+    prompt: string;
+    file_ids?: string[];
+    driver_kind?: AgentDriverKind;
+    model?: string;
+    reasoning_effort?: AgentReasoningEffort;
+    runtime_mode?: AgentRuntimeMode;
+    interaction_mode?: AgentInteractionMode;
 };
 
 export type AgentThreadStatus = 'running' | 'waiting_approval' | 'waiting_input' | 'error' | 'idle';

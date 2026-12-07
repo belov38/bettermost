@@ -131,6 +131,23 @@ export class OpenCodeServerOwner {
     return this.startPromise;
   }
 
+  async recycle(): Promise<void> {
+    if (this.disposed || this.externalServerUrl) {
+      return;
+    }
+    const inflightStart = this.startPromise;
+    if (inflightStart) {
+      await inflightStart.catch(() => {});
+    }
+    const handle = this.activeHandle;
+    this.activeHandle = undefined;
+    this.activeConnection = undefined;
+
+    if (handle) {
+      await handle.stop().catch(() => {});
+    }
+  }
+
   async dispose(): Promise<void> {
     this.disposed = true;
     const inflightStart = this.startPromise;

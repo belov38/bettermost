@@ -205,12 +205,12 @@ describe('components/agent_harness/AgentPost', () => {
             expect(respondSpy).toHaveBeenCalledWith('req_approve_1', 'approved', {decision: 'accept'});
         });
 
-        // User input selection + submit sends structured answers
+        // User input selection + submit sends canonical structured answers
         await userEvent.click(screen.getByRole('button', {name: 'staging'}));
         await userEvent.click(screen.getByTestId('agent-request-submit-req_input_1'));
         await waitFor(() => {
             expect(respondSpy).toHaveBeenCalledWith('req_input_1', 'answered', {
-                answers: {env: {selected: ['staging']}},
+                answers: {env: {answers: ['staging']}},
             });
         });
     });
@@ -324,5 +324,225 @@ describe('components/agent_harness/AgentPost', () => {
 
         expect(screen.queryByTestId('agent-post-steer-toggle-post_ai_1')).not.toBeInTheDocument();
         expect(screen.getByTestId('agent-post-stop-post_ai_1')).toBeInTheDocument();
+    });
+
+    test('hides AskUserQuestion and raw JSON payloads while displaying human-readable WorkLog entries', async () => {
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'claude',
+                status: 'completed',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [
+                {
+                    id: 'item_ask',
+                    run_id: 'run_1',
+                    ordinal: 1,
+                    kind: 'tool_call',
+                    status: 'completed',
+                    title: 'AskUserQuestion',
+                    payload: {
+                        tool_name: 'AskUserQuestion',
+                        questions: [{question: 'Secret raw JSON that must not appear in WorkLog'}],
+                    },
+                    create_at: 101,
+                    update_at: 102,
+                },
+                {
+                    id: 'item_read',
+                    run_id: 'run_1',
+                    ordinal: 2,
+                    kind: 'tool_call',
+                    status: 'completed',
+                    title: 'Read',
+                    payload: {
+                        tool_name: 'Read',
+                        arguments: {file_path: '/home/user/workspace/README.md'},
+                    },
+                    create_at: 103,
+                    update_at: 104,
+                },
+            ],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+
+        renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        // Single visible step renders cleanly without raw JSON or AskUserQuestion
+        const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
+        expect(toggle).toHaveTextContent('Read workspace/README.md');
+        expect(toggle).not.toHaveTextContent('AskUserQuestion');
+
+        await userEvent.click(toggle);
+        const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
+        expect(list).toHaveTextContent('Read workspace/README.md');
+        expect(list).not.toHaveTextContent('AskUserQuestion');
+        expect(list).not.toHaveTextContent('Secret raw JSON');
+    });
+
+    test('preserves visible live streaming tool calls alongside hidden persisted plan items and never leaks raw JSON failure results', async () => {
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'claude',
+                status: 'running',
+                started_at: 100,
+                completed_at: 0,
+                create_at: 100,
+            },
+            items: [
+                {
+                    id: 'item_plan_hidden',
+                    run_id: 'run_1',
+                    ordinal: 1,
+                    kind: 'plan',
+                    status: 'completed',
+                    title: 'Internal plan',
+                    payload: {},
+                    create_at: 101,
+                    update_at: 102,
+                },
+            ],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+
+        renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {
+                            post_ai_1: {
+                                postId: 'post_ai_1',
+                                text: 'Checking files...',
+                                isReasoningDone: true,
+                                isStreaming: true,
+                                cancelled: false,
+                                updatedAt: 1000,
+                                toolCalls: [
+                                    {
+                                        id: 'tc_read_1',
+                                        name: 'Read',
+                                        status: 3,
+                                        arguments: {file_path: '/home/user/workspace/notes.md'},
+                                        result: '{"internal_code":500,"raw_stack":"secret"}',
+                                    },
+                                ],
+                            },
+                        },
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
+        expect(toggle).toHaveTextContent('Read workspace/notes.md');
+        await userEvent.click(toggle);
+        const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
+        expect(list).toHaveTextContent('Read workspace/notes.md');
+        expect(list).not.toHaveTextContent('internal_code');
+        expect(list).not.toHaveTextContent('raw_stack');
+    });
+
+    test('preserves Codex file_change filenames from payload.changes and falls back to item title', async () => {
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'completed',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [
+                {
+                    id: 'item_fc_1',
+                    run_id: 'run_1',
+                    ordinal: 1,
+                    kind: 'file_change',
+                    status: 'completed',
+                    title: 'Edit docs/notes.md',
+                    payload: {
+                        changes: [{path: 'docs/notes.md', kind: 'update'}],
+                    },
+                    create_at: 101,
+                    update_at: 102,
+                },
+                {
+                    id: 'item_fc_2',
+                    run_id: 'run_1',
+                    ordinal: 2,
+                    kind: 'file_change',
+                    status: 'completed',
+                    title: 'Edit docs/guide.md',
+                    payload: {},
+                    create_at: 103,
+                    update_at: 104,
+                },
+            ],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+
+        renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
+        await userEvent.click(toggle);
+        const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
+        expect(list).toHaveTextContent('Updated docs/notes.md');
+        expect(list).toHaveTextContent('Edit docs/guide.md');
     });
 });
