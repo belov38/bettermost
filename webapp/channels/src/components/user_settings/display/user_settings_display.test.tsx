@@ -161,7 +161,7 @@ describe('components/user_settings/display/UserSettingsDisplay', () => {
         const props = {...requiredProps, collapseModal};
         const {container} = renderWithContext(<UserSettingsDisplay {...props}/>);
 
-        await userEvent.click(container.querySelector('.fa-angle-left')!);
+        await userEvent.click(container.querySelector('.modal-back')!);
         expect(collapseModal).toHaveBeenCalled();
     });
 
