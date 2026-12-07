@@ -1342,6 +1342,19 @@ const AgentPost: React.FC<Props> = ({
                     dir='auto'
                     onClick={onClick}
                 >
+                    {htmlArtifacts.length > 0 && (
+                        <div className='AgentPost__deliverables'>
+                            {htmlArtifacts.map((artifact) => (
+                                <HTMLRenderCard
+                                    key={artifact.artifactId}
+                                    artifactId={artifact.artifactId}
+                                    title={artifact.title}
+                                    channelId={artifact.channelId || post.channel_id}
+                                    initialHeight={artifact.height}
+                                />
+                            ))}
+                        </div>
+                    )}
                     {displayMessage ? (
                         <HighlightCite
                             postId={post.id}
@@ -1367,19 +1380,6 @@ const AgentPost: React.FC<Props> = ({
                                 />
                             </span>
                         )
-                    )}
-                    {htmlArtifacts.length > 0 && (
-                        <div className='AgentPost__deliverables'>
-                            {htmlArtifacts.map((artifact) => (
-                                <HTMLRenderCard
-                                    key={artifact.artifactId}
-                                    artifactId={artifact.artifactId}
-                                    title={artifact.title}
-                                    channelId={artifact.channelId || post.channel_id}
-                                    initialHeight={artifact.height}
-                                />
-                            ))}
-                        </div>
                     )}
                     {stream?.isStreaming && !hasPendingRequest && (
                         <span
