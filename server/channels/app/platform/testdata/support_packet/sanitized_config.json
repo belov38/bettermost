@@ -743,6 +743,7 @@
         "MaxActiveRunsPerUser": null,
         "SystemBotUsername": null,
         "SystemBotDisplayName": null,
+        "TrustedProxyCIDRs": null,
         "K8s": null,
         "Tailscale": null
     },
