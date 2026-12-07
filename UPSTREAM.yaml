@@ -224,6 +224,116 @@ tracked_prs:
     notes: "Applied cleanly to plugins/calls/webapp."
 
 # Upstream PRs explicitly reviewed and rejected/skipped so they are not re-audited.
+  - repo: mattermost/mattermost
+    pr: 39632
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 4093c553
+    date: "2026-12-08"
+    title: "MM-71576: Update group syncable handling"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40641
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 9a9dccf7
+    date: "2026-12-08"
+    title: "Exclude deactivated users and former team members from recently active users"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40569
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 81553487
+    date: "2026-12-08"
+    title: "MM-72295: Apply RestrictLinkPreviews to attachment, block and Open Graph images"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40661
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 83bd79a4
+    date: "2026-12-08"
+    title: "Resolve request locale outside the translations lock"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40657
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: 7bfae133
+    date: "2026-12-08"
+    title: "MM-72666: Use lib/pq v1.12.3 with upstream's fix for stuck connections"
+    notes: "Adds replace github.com/lib/pq => github.com/mattermost/pq v1.12.4 (v1.12.3 + upstream revert of lib/pq#1320). Remove once lib/pq releases the revert."
+
+  - repo: mattermost/mattermost
+    pr: 40636
+    status: adapted
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 67224368
+    date: "2026-12-08"
+    title: "Fix saving channel bookmarks whose auto-filled title is over 64 characters"
+    notes: "Adapted: our tree still has Boards bookmarks and differs around ChannelBookmark.IsValid/utils.ts; split display_name empty vs too_long errors and added truncateBookmarkTitle by hand; upstream patch 3-way could not build ancestors."
+
+  - repo: mattermost/mattermost
+    pr: 40643
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 8c557ba3
+    date: "2026-12-08"
+    title: "Reduce autocomplete requests sent while typing"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40672
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: e985363b
+    date: "2026-12-08"
+    title: "Update request URL length handling"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 39631
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: b7a7bdf9
+    date: "2026-12-08"
+    title: "MM-71577: adjust channel update handling"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40623
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 00cc70ac
+    date: "2026-12-08"
+    title: "Fix races and leaks when PDF preview changes file or zooms"
+    notes: "Applied with git am (author preserved)."
+
+  - repo: mattermost/mattermost
+    pr: 40664
+    status: cherry-picked
+    category: security
+    upstream_state_at_import: merged
+    bettermost_commit: cd66424e
+    date: "2026-12-08"
+    title: "Improve input handling for plugin post updates and pluginapi flow dialogs"
+    notes: "Applied with git am (author preserved)."
+
 skipped_prs:
   - repo: mattermost/mattermost
     pr: 38572
@@ -259,3 +369,18 @@ skipped_prs:
     pr: 10364
     date: "2026-12-04"
     reason: "Enterprise Microsoft Intune MAM support (+2000 lines across Android/iOS build flavors and upstream CI workflows); out of scope for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40449
+    date: "2026-12-08"
+    reason: "Bulk indexing delete-skip fix lives entirely in server/enterprise/elasticsearch (Source Available); not present in Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40674
+    date: "2026-12-08"
+    reason: "CJK analyzer search fix is in server/enterprise/elasticsearch (Source Available) plus its searchtest helper; Bettermost has no Elasticsearch/OpenSearch backend."
+
+  - repo: mattermost/mattermost
+    pr: 40530
+    date: "2026-12-08"
+    reason: "DEFERRED, revisit together with composer redesign #40133 (f8fa9df9) + Compass menu migrations. agentMode/onStop builds on #40133 ('+ menu') and does not apply without it; Bettermost's own AgentComposer (agent_harness/composer) + ThreadViewer footer already cover stop/steer and would not use it. Take it right after #40133 in one sync PR, keeping our virtualized_thread_viewer footer branch."
