@@ -1399,7 +1399,7 @@ describe("ClaudeDriver", () => {
     const mockQuery: ClaudeQueryFn = ({ options }) => {
       async function* stream() {
         yield { type: "system", subtype: "init", session_id: "claude_sess_thread_allow" };
-        const canUseTool = options.canUseTool!;
+        const canUseTool = options?.canUseTool!;
         const controller = new AbortController();
 
         const res1 = await canUseTool(
@@ -1407,7 +1407,7 @@ describe("ClaudeDriver", () => {
           { command: "echo first" },
           { signal: controller.signal, toolUseID: "toolu_allow_1", requestId: "req_allow_1" },
         );
-        capturedResults.push({ toolName: "Bash", behavior: res1.behavior });
+        capturedResults.push({ toolName: "Bash", behavior: String((res1 as { behavior?: string } | null)?.behavior ?? "") });
 
         // Subsequent normal tool call should be auto-approved immediately with no second request.opened!
         const res2 = await canUseTool(
@@ -1415,7 +1415,7 @@ describe("ClaudeDriver", () => {
           { title: "Widget", html: "<div>ok</div>" },
           { signal: controller.signal, toolUseID: "toolu_allow_2", requestId: "req_allow_2" },
         );
-        capturedResults.push({ toolName: "mcp__bettermost__html_render", behavior: res2.behavior });
+        capturedResults.push({ toolName: "mcp__bettermost__html_render", behavior: String((res2 as { behavior?: string } | null)?.behavior ?? "") });
 
         // AskUserQuestion must still prompt the user!
         const res3 = await canUseTool(
@@ -1423,7 +1423,7 @@ describe("ClaudeDriver", () => {
           { questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }] },
           { signal: controller.signal, toolUseID: "toolu_ask_3", requestId: "req_ask_3" },
         );
-        capturedResults.push({ toolName: "AskUserQuestion", behavior: res3.behavior });
+        capturedResults.push({ toolName: "AskUserQuestion", behavior: String((res3 as { behavior?: string } | null)?.behavior ?? "") });
 
         yield {
           type: "result",
