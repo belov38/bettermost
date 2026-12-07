@@ -49,6 +49,9 @@ import ToolApprovalSet from '../tool_approval_set';
 
 import HarnessRuntimeRequestCard from './harness_runtime_request_card';
 import HarnessTurnItems from './harness_turn_items';
+import {extractHtmlArtifacts, stripHtmlArtifactFences} from './html_artifact_parser';
+import HTMLRenderCard from './html_render_card';
+import {SecretRequestCardList} from './secret_request_card';
 import StreamingIndicator from './streaming_indicator';
 
 import type PostModel from '@typings/database/models/servers/post';
@@ -180,7 +183,8 @@ const RoundView = ({
     // arguments/results were redacted for this viewer.
     const showArguments = isDM || anyToolHasArguments(round.toolCalls);
     const showResults = isDM || anyToolHasResult(round.toolCalls);
-    const displayText = stripInlineCitations ? stripOpenAICitations(round.text) : round.text;
+    const rawDisplayText = stripInlineCitations ? stripOpenAICitations(round.text) : round.text;
+    const displayText = stripHtmlArtifactFences(rawDisplayText).cleanedText;
 
     return (
         <View style={isFirst ? undefined : styles.roundSpacing}>
@@ -428,6 +432,16 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         return harnessRunDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
     }, [isHarnessEnabled, harnessRunDetail?.items]);
 
+    const htmlArtifacts = useMemo(() => {
+        const combinedRoundText = renderedRounds.map((r) => r.text).join('\n');
+        const {artifacts} = extractHtmlArtifacts({
+            message: combinedRoundText || post.message,
+            toolCallsProp: postProps.tool_calls,
+            turnItems: harnessRunDetail?.items,
+        });
+        return artifacts;
+    }, [renderedRounds, post.message, postProps.tool_calls, harnessRunDetail?.items]);
+
     const fallbackHarnessReasoning = useMemo(() => {
         if (!isHarnessPost) {
             return '';
@@ -585,6 +599,20 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                     request={req}
                     disabled={!isRequester}
                     onRespond={handleRespondHarnessRequest}
+                />
+            ))}
+            {isHarnessPost && Boolean(harnessThreadId) && Boolean(harnessRunId) && (
+                <SecretRequestCardList
+                    threadId={harnessThreadId}
+                    runId={harnessRunId}
+                    active={isHarnessRunActive}
+                    enabled={isHarnessEnabled && isRequester}
+                />
+            )}
+            {htmlArtifacts.map((artifact) => (
+                <HTMLRenderCard
+                    key={artifact.id}
+                    artifact={artifact}
                 />
             ))}
             {renderedRounds.map((round, idx) => {

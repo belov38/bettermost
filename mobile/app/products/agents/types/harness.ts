@@ -3,7 +3,7 @@
 
 export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
 
-export type AgentProvisionerKind = 'k8s' | 'external';
+export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
 
 export type AgentEnvironmentStatus =
     | 'provisioning' |
@@ -44,6 +44,23 @@ export type AgentTurnItemKind =
 export type AgentTurnItemStatus = 'pending' | 'running' | 'completed' | 'failed' | 'rejected';
 
 export type AgentRuntimeRequestKind = 'approval' | 'user_input' | 'plan_review';
+
+export type AgentSecretRequestState = 'pending' | 'submitted' | 'declined' | 'expired';
+
+export type AgentSecretRequest = {
+    id: string;
+    thread_id: string;
+    run_id: string;
+    owner_user_id: string;
+    title: string;
+    description?: string;
+    field_label: string;
+    placeholder?: string;
+    secret_name: string;
+    state: AgentSecretRequestState;
+    created_at: number;
+    expires_at: number;
+};
 
 export type AgentRuntimeRequestStatus =
     | 'pending' |
@@ -239,6 +256,62 @@ export type AgentStartTurnRequest = {
 
 export type AgentSecretsSyncResponse = {
     keys: string[];
+};
+
+export type AgentSchedule = {
+    id: string;
+    user_id: string;
+    bot_user_id: string;
+    channel_id?: string;
+    title: string;
+    prompt: string;
+    cron_expr?: string;
+    interval_seconds?: number;
+    next_run_at: number;
+    last_run_at: number;
+    last_run_id?: string;
+    last_error?: string;
+    driver?: AgentDriverKind;
+    model?: string;
+    cwd?: string;
+    runtime_mode?: AgentRuntimeMode;
+    enabled: boolean;
+    create_at: number;
+    update_at: number;
+    delete_at: number;
+};
+
+export type CreateAgentScheduleInput = {
+    title?: string;
+    prompt: string;
+    cron_expr?: string;
+    interval_seconds?: number;
+    driver?: AgentDriverKind;
+    model?: string;
+    cwd?: string;
+    runtime_mode?: AgentRuntimeMode;
+    channel_id?: string;
+    enabled?: boolean;
+};
+
+export type UpdateAgentScheduleInput = {
+    title?: string;
+    prompt?: string;
+    cron_expr?: string;
+    interval_seconds?: number;
+    driver?: AgentDriverKind | '';
+    model?: string;
+    cwd?: string;
+    runtime_mode?: AgentRuntimeMode;
+    channel_id?: string;
+    enabled?: boolean;
+};
+
+export type AgentHtmlArtifact = {
+    id: string;
+    title: string;
+    description?: string;
+    height?: number;
 };
 
 export type AgentThreadUpdatedEventData = {

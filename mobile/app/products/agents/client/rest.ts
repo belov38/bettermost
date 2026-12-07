@@ -12,6 +12,8 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentRuntimeRequestDecisionStatus,
+    AgentSchedule,
+    AgentSecretRequest,
     AgentSecretsSyncResponse,
     AgentStartTurnRequest,
     AgentThread,
@@ -19,9 +21,11 @@ import type {
     AgentThreadPatch,
     AIBotsResponse,
     ConversationResponse,
+    CreateAgentScheduleInput,
     RawAIThread,
     ToolAnswer,
     ToolCall,
+    UpdateAgentScheduleInput,
 } from '@agents/types';
 import type {Agent, AgentsResponse, AgentsStatusResponse, ChannelAnalysisOptions, ChannelAnalysisResponse, RewriteRequest, RewriteResponse} from '@agents/types/api';
 
@@ -84,6 +88,16 @@ export interface ClientAgentsMix {
         status: AgentRuntimeRequestDecisionStatus,
         response?: Record<string, unknown>,
     ) => Promise<AgentRuntimeRequest>;
+    listHarnessSchedules: () => Promise<AgentSchedule[]>;
+    createHarnessSchedule: (input: CreateAgentScheduleInput) => Promise<AgentSchedule>;
+    updateHarnessSchedule: (scheduleId: string, patch: UpdateAgentScheduleInput) => Promise<AgentSchedule>;
+    deleteHarnessSchedule: (scheduleId: string) => Promise<void>;
+    runHarnessScheduleNow: (scheduleId: string) => Promise<AgentRun>;
+    getHarnessArtifactUrl: (artifactId: string, theme?: 'light' | 'dark') => string;
+    getHarnessArtifactHtml: (artifactId: string, theme?: 'light' | 'dark') => Promise<string>;
+    listHarnessSecretRequests: (threadId: string) => Promise<AgentSecretRequest[]>;
+    submitHarnessSecretRequest: (requestId: string, value: string) => Promise<{status: string}>;
+    declineHarnessSecretRequest: (requestId: string) => Promise<{status: string}>;
 }
 
 const ClientAgents = (superclass: any) => class extends superclass {
@@ -399,6 +413,102 @@ const ClientAgents = (superclass: any) => class extends superclass {
                     status,
                     ...(response ? {response} : {}),
                 },
+            },
+        );
+    };
+
+    listHarnessSchedules = async (): Promise<AgentSchedule[]> => {
+        const res = await this.doFetch(
+            `${this.getHarnessRoute()}/schedules`,
+            {method: 'get'},
+        );
+        return Array.isArray(res) ? res : [];
+    };
+
+    createHarnessSchedule = async (input: CreateAgentScheduleInput): Promise<AgentSchedule> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/schedules`,
+            {method: 'post', body: input},
+        );
+    };
+
+    updateHarnessSchedule = async (scheduleId: string, patch: UpdateAgentScheduleInput): Promise<AgentSchedule> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/schedules/${encodeURIComponent(scheduleId)}`,
+            {method: 'PATCH', body: patch},
+        );
+    };
+
+    deleteHarnessSchedule = async (scheduleId: string): Promise<void> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/schedules/${encodeURIComponent(scheduleId)}`,
+            {method: 'delete'},
+        );
+    };
+
+    runHarnessScheduleNow = async (scheduleId: string): Promise<AgentRun> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/schedules/${encodeURIComponent(scheduleId)}/run`,
+            {method: 'post'},
+        );
+    };
+
+    getHarnessArtifactUrl = (artifactId: string, theme: 'light' | 'dark' = 'light'): string => {
+        const base = typeof this.apiClient?.baseUrl === 'string' ? this.apiClient.baseUrl.replace(/\/$/, '') : '';
+        return `${base}${this.getHarnessRoute()}/artifacts/${encodeURIComponent(artifactId)}?theme=${encodeURIComponent(theme)}`;
+    };
+
+    getHarnessArtifactHtml = async (artifactId: string, theme: 'light' | 'dark' = 'light'): Promise<string> => {
+        const path = `${this.getHarnessRoute()}/artifacts/${encodeURIComponent(artifactId)}?theme=${encodeURIComponent(theme)}`;
+        const response = await this.apiClient.get(path, {
+            headers: {
+                Accept: 'text/html, */*',
+            },
+        });
+        if (!response.ok || response.code !== 200) {
+            throw new Error(`Artifact fetch failed (${response.code})`);
+        }
+        const headers = (response.headers || {}) as Record<string, string>;
+        const rawContentType = String(headers['content-type'] || headers['Content-Type'] || '').trim();
+        const mediaType = (rawContentType.split(';')[0] || '').trim().toLowerCase();
+        if (mediaType !== 'text/html') {
+            throw new Error('Unexpected artifact content type.');
+        }
+        const body = typeof response.data === 'string' ? response.data : String(response.data ?? '');
+        if (!body.trim()) {
+            throw new Error('Empty artifact response.');
+        }
+        return body;
+    };
+
+    listHarnessSecretRequests = async (threadId: string): Promise<AgentSecretRequest[]> => {
+        const res = await this.doFetch(
+            `${this.getHarnessRoute()}/threads/${encodeURIComponent(threadId)}/secret-requests`,
+            {
+                method: 'get',
+                headers: {'Cache-Control': 'no-store'},
+            },
+        );
+        return Array.isArray(res) ? res : [];
+    };
+
+    submitHarnessSecretRequest = async (requestId: string, value: string): Promise<{status: string}> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/secret-requests/${encodeURIComponent(requestId)}/submit`,
+            {
+                method: 'post',
+                headers: {'Cache-Control': 'no-store'},
+                body: {value},
+            },
+        );
+    };
+
+    declineHarnessSecretRequest = async (requestId: string): Promise<{status: string}> => {
+        return this.doFetch(
+            `${this.getHarnessRoute()}/secret-requests/${encodeURIComponent(requestId)}/decline`,
+            {
+                method: 'post',
+                headers: {'Cache-Control': 'no-store'},
             },
         );
     };

@@ -789,6 +789,29 @@ console.debug = filterStackTrace(colors.blue, '🐞 Debug:');
 // on tests
 process.env.EXPO_OS = 'ios'; // eslint-disable-line no-process-env
 
+const createMockWebViewRef = () => ({
+    reload: jest.fn(),
+    stopLoading: jest.fn(),
+    goBack: jest.fn(),
+    goForward: jest.fn(),
+    injectJavaScript: jest.fn(),
+});
+
+jest.mock('react-native-webview', () => {
+    const React = require('react');
+    const {View} = require('react-native');
+    const MockWebView = React.forwardRef((props: Record<string, unknown>, ref: unknown) => {
+        React.useImperativeHandle(ref, createMockWebViewRef);
+        return React.createElement(View, {testID: props.testID || 'mock-webview', ...props});
+    });
+    MockWebView.displayName = 'MockWebView';
+    return {
+        __esModule: true,
+        default: MockWebView,
+        WebView: MockWebView,
+    };
+});
+
 // Global afterAll to clean up event listeners that might prevent Jest from exiting
 afterAll(() => {
     // Clear all event listeners from DeviceEventEmitter to prevent hanging

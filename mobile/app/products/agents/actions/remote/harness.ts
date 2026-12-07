@@ -15,11 +15,18 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentRuntimeRequestDecisionStatus,
+    AgentSchedule,
+    AgentSecretRequest,
     AgentStartTurnRequest,
     AgentThread,
     AgentThreadDetail,
     AgentThreadPatch,
+    CreateAgentScheduleInput,
+    UpdateAgentScheduleInput,
 } from '@agents/types';
+
+let schedulesFetchSeqCounter = 0;
+const inFlightSchedulesByServer = new Map<string, {fetchSeq: number; promise: Promise<{data?: AgentSchedule[]; error?: string}>}>();
 
 function isSecretsUnsupportedError(error: unknown): boolean {
     if (!error || typeof error !== 'object') {
@@ -404,6 +411,199 @@ export async function cancelHarnessTurn(
             }
         }
         logError('[cancelHarnessTurn]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function fetchHarnessSchedules(
+    serverUrl: string,
+    options: {force?: boolean; mutationRetries?: number} = {},
+): Promise<{data?: AgentSchedule[]; error?: string}> {
+    if (!serverUrl) {
+        return {data: []};
+    }
+    const existing = inFlightSchedulesByServer.get(serverUrl);
+    if (!options.force && existing) {
+        return existing.promise;
+    }
+
+    const fetchSeq = ++schedulesFetchSeqCounter;
+    const mutationGenAtStart = harnessStore.getState(serverUrl).schedulesMutationGen;
+    harnessStore.setSchedulesLoading(serverUrl, fetchSeq);
+
+    const promise = (async (): Promise<{data?: AgentSchedule[]; error?: string}> => {
+        try {
+            const client = NetworkManager.getClient(serverUrl);
+            const schedules = await client.listHarnessSchedules();
+            const latestState = harnessStore.getState(serverUrl);
+            if (fetchSeq < latestState.schedulesFetchSeq) {
+                return {data: []};
+            }
+            if (latestState.schedulesMutationGen !== mutationGenAtStart) {
+                if (inFlightSchedulesByServer.get(serverUrl)?.fetchSeq === fetchSeq) {
+                    inFlightSchedulesByServer.delete(serverUrl);
+                }
+                const retries = options.mutationRetries ?? 0;
+                if (retries < 2) {
+                    return fetchHarnessSchedules(serverUrl, {force: true, mutationRetries: retries + 1});
+                }
+                const message = 'Schedules changed while loading. Pull to refresh for the latest list.';
+                harnessStore.setSchedulesError(serverUrl, message, fetchSeq);
+                return {error: message};
+            }
+            harnessStore.setSchedules(serverUrl, schedules, fetchSeq, mutationGenAtStart);
+            return {data: schedules};
+        } catch (error) {
+            const message = getFullErrorMessage(error);
+            harnessStore.setSchedulesError(serverUrl, message, fetchSeq);
+            logError('[fetchHarnessSchedules]', error);
+            return {error: message};
+        } finally {
+            if (inFlightSchedulesByServer.get(serverUrl)?.fetchSeq === fetchSeq) {
+                inFlightSchedulesByServer.delete(serverUrl);
+            }
+        }
+    })();
+
+    inFlightSchedulesByServer.set(serverUrl, {fetchSeq, promise});
+    return promise;
+}
+
+export async function createHarnessSchedule(
+    serverUrl: string,
+    input: CreateAgentScheduleInput,
+): Promise<{data?: AgentSchedule; error?: string}> {
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const created = await client.createHarnessSchedule(input);
+        harnessStore.upsertSchedule(serverUrl, created);
+        return {data: created};
+    } catch (error) {
+        logError('[createHarnessSchedule]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function updateHarnessSchedule(
+    serverUrl: string,
+    scheduleId: string,
+    patch: UpdateAgentScheduleInput,
+): Promise<{data?: AgentSchedule; error?: string}> {
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const updated = await client.updateHarnessSchedule(scheduleId, patch);
+        harnessStore.upsertSchedule(serverUrl, updated);
+        return {data: updated};
+    } catch (error) {
+        logError('[updateHarnessSchedule]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function deleteHarnessSchedule(
+    serverUrl: string,
+    scheduleId: string,
+): Promise<{data?: boolean; error?: string}> {
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        await client.deleteHarnessSchedule(scheduleId);
+        harnessStore.removeSchedule(serverUrl, scheduleId);
+        return {data: true};
+    } catch (error) {
+        logError('[deleteHarnessSchedule]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function runHarnessScheduleNow(
+    serverUrl: string,
+    scheduleId: string,
+): Promise<{data?: AgentRun; error?: string}> {
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const run = await client.runHarnessScheduleNow(scheduleId);
+        await fetchHarnessSchedules(serverUrl, {force: true});
+        return {data: run};
+    } catch (error) {
+        logError('[runHarnessScheduleNow]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function fetchHarnessArtifactHtml(
+    serverUrl: string,
+    artifactId: string,
+    theme: 'light' | 'dark' = 'light',
+): Promise<{data?: string; error?: string}> {
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const html = await client.getHarnessArtifactHtml(artifactId, theme);
+        return {data: html};
+    } catch (error) {
+        logError('[fetchHarnessArtifactHtml]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export function isSecureSecretTransport(serverUrl: string): boolean {
+    const trimmed = (serverUrl || '').trim().toLowerCase();
+    if (trimmed.startsWith('https://')) {
+        return true;
+    }
+    return (/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/).test(trimmed);
+}
+
+export async function fetchHarnessSecretRequests(
+    serverUrl: string,
+    threadId: string,
+): Promise<{data?: AgentSecretRequest[]; error?: string}> {
+    if (!serverUrl || !threadId) {
+        return {data: []};
+    }
+    if (!isSecureSecretTransport(serverUrl)) {
+        return {error: 'HTTPS connection required to handle secrets.'};
+    }
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const list = await client.listHarnessSecretRequests(threadId);
+        return {data: list};
+    } catch (error) {
+        logError('[fetchHarnessSecretRequests]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function submitHarnessSecretRequest(
+    serverUrl: string,
+    requestId: string,
+    value: string,
+): Promise<{data?: {status: string}; error?: string}> {
+    if (!isSecureSecretTransport(serverUrl)) {
+        return {error: 'HTTPS connection required to submit secrets.'};
+    }
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const res = await client.submitHarnessSecretRequest(requestId, value);
+        return {data: res};
+    } catch (error) {
+        logError('[submitHarnessSecretRequest]', error);
+        return {error: getFullErrorMessage(error)};
+    }
+}
+
+export async function declineHarnessSecretRequest(
+    serverUrl: string,
+    requestId: string,
+): Promise<{data?: {status: string}; error?: string}> {
+    if (!isSecureSecretTransport(serverUrl)) {
+        return {error: 'HTTPS connection required to decline secrets.'};
+    }
+    try {
+        const client = NetworkManager.getClient(serverUrl);
+        const res = await client.declineHarnessSecretRequest(requestId);
+        return {data: res};
+    } catch (error) {
+        logError('[declineHarnessSecretRequest]', error);
         return {error: getFullErrorMessage(error)};
     }
 }

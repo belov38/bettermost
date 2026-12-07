@@ -138,6 +138,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     actionsRow: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         gap: 8,
         marginTop: 4,
     },
@@ -393,6 +394,24 @@ const HarnessRuntimeRequestCard = ({request, disabled = false, onRespond}: Harne
                             style={styles.primaryButtonText}
                         />
                     </Pressable>
+                    {request.kind === 'approval' && (
+                        <Pressable
+                            disabled={submitting}
+                            onPress={() => handleAction('approved', {decision: 'acceptForSession'})}
+                            style={({pressed}) => [
+                                styles.secondaryButton,
+                                submitting && styles.buttonDisabled,
+                                pressed && {opacity: 0.72},
+                            ]}
+                            testID={`agents.harness.request.${request.id}.allow_thread`}
+                        >
+                            <FormattedText
+                                id='agents.harness.request.allow_thread'
+                                defaultMessage='Allow for this thread'
+                                style={styles.secondaryButtonText}
+                            />
+                        </Pressable>
+                    )}
                     <Pressable
                         disabled={submitting}
                         onPress={() => handleAction('rejected', {decision: 'decline'})}

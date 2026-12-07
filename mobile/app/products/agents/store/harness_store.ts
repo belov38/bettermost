@@ -10,9 +10,18 @@ import type {
     AgentProviderInstance,
     AgentRunDetail,
     AgentRuntimeRequest,
+    AgentSchedule,
     AgentThread,
     AgentThreadUpdatedEventData,
 } from '@agents/types';
+
+export type AgentSchedulesSummary = {
+    loaded: boolean;
+    total: number;
+    active: number;
+    paused: number;
+    needsAttentionCount: number;
+};
 
 export type AgentHarnessServerState = {
     environment: AgentEnvironment | null;
@@ -22,6 +31,12 @@ export type AgentHarnessServerState = {
     threadsById: Record<string, AgentThread>;
     runDetailsByRunId: Record<string, AgentRunDetail>;
     runtimeRequestsById: Record<string, AgentRuntimeRequest>;
+    schedulesById: Record<string, AgentSchedule>;
+    schedulesLoaded: boolean;
+    schedulesLoading: boolean;
+    schedulesError: string | null;
+    schedulesFetchSeq: number;
+    schedulesMutationGen: number;
 };
 
 export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
@@ -32,6 +47,12 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
     threadsById: {},
     runDetailsByRunId: {},
     runtimeRequestsById: {},
+    schedulesById: {},
+    schedulesLoaded: false,
+    schedulesLoading: false,
+    schedulesError: null,
+    schedulesFetchSeq: 0,
+    schedulesMutationGen: 0,
 };
 
 class HarnessStoreSingleton {
@@ -236,6 +257,100 @@ class HarnessStoreSingleton {
         });
     };
 
+    setSchedulesLoading = (serverUrl: string, fetchSeq: number): void => {
+        const subject = this.getSubject(serverUrl);
+        const current = subject.value;
+        subject.next({
+            ...current,
+            schedulesFetchSeq: Math.max(current.schedulesFetchSeq, fetchSeq),
+            schedulesLoading: true,
+            schedulesError: null,
+        });
+    };
+
+    setSchedulesError = (serverUrl: string, error: string, fetchSeq: number): void => {
+        const subject = this.getSubject(serverUrl);
+        const current = subject.value;
+        if (fetchSeq < current.schedulesFetchSeq) {
+            return;
+        }
+        subject.next({
+            ...current,
+            schedulesLoading: false,
+            schedulesError: error || 'Failed to load schedules.',
+        });
+    };
+
+    setSchedules = (
+        serverUrl: string,
+        schedules: AgentSchedule[],
+        fetchSeq: number,
+        mutationGenAtStart: number,
+    ): void => {
+        const subject = this.getSubject(serverUrl);
+        const current = subject.value;
+        if (fetchSeq < current.schedulesFetchSeq) {
+            return;
+        }
+        if (mutationGenAtStart < current.schedulesMutationGen) {
+            subject.next({
+                ...current,
+                schedulesLoading: false,
+            });
+            return;
+        }
+        const nextById: Record<string, AgentSchedule> = {};
+        for (const item of schedules) {
+            if (item?.id && !item.delete_at) {
+                nextById[item.id] = item;
+            }
+        }
+        subject.next({
+            ...current,
+            schedulesById: nextById,
+            schedulesLoaded: true,
+            schedulesLoading: false,
+            schedulesError: null,
+            schedulesFetchSeq: Math.max(current.schedulesFetchSeq, fetchSeq),
+        });
+    };
+
+    upsertSchedule = (serverUrl: string, schedule: AgentSchedule): void => {
+        if (!schedule?.id) {
+            return;
+        }
+        const subject = this.getSubject(serverUrl);
+        const current = subject.value;
+        const nextById = {...current.schedulesById};
+        if (schedule.delete_at) {
+            delete nextById[schedule.id];
+        } else {
+            nextById[schedule.id] = schedule;
+        }
+        subject.next({
+            ...current,
+            schedulesById: nextById,
+            schedulesError: null,
+            schedulesMutationGen: current.schedulesMutationGen + 1,
+        });
+    };
+
+    removeSchedule = (serverUrl: string, scheduleId: string): void => {
+        if (!scheduleId) {
+            return;
+        }
+        const subject = this.getSubject(serverUrl);
+        const current = subject.value;
+        const nextById = {...current.schedulesById};
+        delete nextById[scheduleId];
+        subject.next({
+            ...current,
+            schedulesById: nextById,
+            schedulesError: null,
+            schedulesMutationGen: current.schedulesMutationGen + 1,
+        });
+    };
+
     removeServer = (serverUrl: string): void => {
         const subject = this.subjects[serverUrl];
         if (!subject) {
@@ -285,6 +400,60 @@ export function useHarnessRuntimeRequests(serverUrl: string, runId?: string): Ag
         }
         return Array.from(byId.values()).sort((a, b) => a.create_at - b.create_at);
     }, [state.runDetailsByRunId, state.runtimeRequestsById, runId]);
+}
+
+export function sortAgentSchedules(schedules: AgentSchedule[]): AgentSchedule[] {
+    const tier = (s: AgentSchedule): number => {
+        if (s.enabled && Boolean(s.last_error?.trim())) {
+            return 0; // Needs attention
+        }
+        if (s.enabled) {
+            return 1; // Active
+        }
+        return 2; // Paused
+    };
+    return [...schedules].sort((a, b) => {
+        const diff = tier(a) - tier(b);
+        if (diff !== 0) {
+            return diff;
+        }
+        return (a.title || '').localeCompare(b.title || '');
+    });
+}
+
+export function useHarnessSchedules(serverUrl: string): AgentSchedule[] {
+    const state = useHarnessState(serverUrl);
+    return useMemo(() => {
+        const list = Object.values(state.schedulesById).filter((s) => s && !s.delete_at);
+        return sortAgentSchedules(list);
+    }, [state.schedulesById]);
+}
+
+export function useHarnessSchedulesSummary(serverUrl: string): AgentSchedulesSummary {
+    const state = useHarnessState(serverUrl);
+    const schedules = useHarnessSchedules(serverUrl);
+    return useMemo(() => {
+        let active = 0;
+        let paused = 0;
+        let needsAttentionCount = 0;
+        for (const s of schedules) {
+            if (s.enabled) {
+                active += 1;
+                if (s.last_error?.trim()) {
+                    needsAttentionCount += 1;
+                }
+            } else {
+                paused += 1;
+            }
+        }
+        return {
+            loaded: state.schedulesLoaded,
+            total: schedules.length,
+            active,
+            paused,
+            needsAttentionCount,
+        };
+    }, [schedules, state.schedulesLoaded]);
 }
 
 export default harnessStore;

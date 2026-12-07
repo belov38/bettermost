@@ -46,7 +46,7 @@ const messages = defineMessages({
         id: 'general_settings.advanced_settings',
     },
     agent_environment: {
-        defaultMessage: 'AI Agent Environment',
+        defaultMessage: 'AI Agents',
         id: 'general_settings.agent_environment',
     },
     about: {
@@ -113,7 +113,7 @@ export const SettingOptionConfig: Record<string, SettingConfigDetails> = {
     agent_environment: {
         defaultMessage: messages.agent_environment.defaultMessage,
         id: messages.agent_environment.id,
-        icon: 'server-outline',
+        icon: 'creation-outline',
         testID: messages.agent_environment.id,
     },
     about: {

@@ -63,7 +63,7 @@ const AgentChatHeader = ({title, subtitle, showSubtitleCompanion, onHistoryPress
         if (onEnvironmentPress) {
             buttons.push({
                 id: 'environment',
-                iconName: 'server-outline',
+                iconName: 'tune',
                 onPress: onEnvironmentPress,
                 testID: 'agent_chat.environment_button',
             });
