@@ -27,10 +27,6 @@ const messages = defineMessages({
         id: 'about.mattermost',
         defaultMessage: 'Bettermost',
     },
-    teamEditiont0: {
-        id: 'about.teamEditiont0',
-        defaultMessage: 'Team Edition',
-    },
     teamEditiont1: {
         id: 'about.teamEditiont1',
         defaultMessage: 'Enterprise Edition',
@@ -49,7 +45,7 @@ const Title = ({config, license}: TitleProps) => {
     const isEnterpriseReady = config.BuildEnterpriseReady === 'true';
     const isLicensed = license?.IsLicensed === 'true';
 
-    let edition = intl.formatMessage(messages.teamEditiont0);
+    let edition = '';
     if (isEnterpriseReady) {
         if (isLicensed) {
             edition = getSkuDisplayName(
@@ -68,9 +64,7 @@ const Title = ({config, license}: TitleProps) => {
             style={style.title}
             testID='about.title'
         >
-            {product}
-            {' '}
-            {edition}
+            {edition ? `${product} ${edition}` : product}
         </Text>
     );
 };

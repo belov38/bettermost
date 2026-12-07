@@ -9,16 +9,16 @@ export interface TeamEditionProps {
 }
 
 const TeamEdition: React.FC<TeamEditionProps> = ({openEELicenseModal}: TeamEditionProps) => {
-    const title = 'Team Edition';
+    const title = 'Bettermost';
     return (
         <div className='TeamEditionLeftPanel'>
             <div className='TeamEditionLeftPanel__Header'>
                 <div className='TeamEditionLeftPanel__Title'>{title}</div>
             </div>
             <div className='TeamEditionLeftPanel__LicenseNotices'>
-                <p>{'When using Mattermost Team Edition, the software is offered under a Mattermost MIT Compiled License. See MIT-COMPILED-LICENSE.md in your root install directory for details.'}</p>
+                <p>{'Bettermost is open source software based on Mattermost. See LICENSE.txt in your root install directory for details.'}</p>
                 <p>
-                    {'When using Mattermost Enterprise Edition, the software is offered under a commercial license. See '}
+                    {'When using an Enterprise license, see '}
                     <a
                         role='button'
                         onClick={openEELicenseModal}
@@ -26,7 +26,7 @@ const TeamEdition: React.FC<TeamEditionProps> = ({openEELicenseModal}: TeamEditi
                     >
                         {'here'}
                     </a>
-                    {' for “Enterprise Edition License” for details.'}
+                    {' for license details.'}
                 </p>
                 <p>{'See NOTICE.txt for information about open source software used in the system.'}</p>
             </div>

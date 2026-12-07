@@ -99,7 +99,8 @@ describe('components/AboutBuildModal', () => {
         expect(screen.getByTestId('aboutModalVersionInfo')).toHaveTextContent('Server Version: 3.6.0');
         expect(screen.getByTestId('aboutModalVersionInfo')).toHaveTextContent('Database Schema Version: 77');
         expect(screen.getByTestId('aboutModalVersionInfo')).toHaveTextContent('Build Number: 123456');
-        expect(screen.getByText('Bettermost Team Edition')).toBeInTheDocument();
+        expect(screen.getByText('Bettermost')).toBeInTheDocument();
+        expect(screen.queryByText(/Team Edition/i)).not.toBeInTheDocument();
         expect(screen.getByText('All your team communication in one place, instantly searchable and accessible anywhere.')).toBeInTheDocument();
         expect(screen.getByRole('link', {name: 'github.com/belov38/bettermost'})).toHaveAttribute('href', 'https://github.com/belov38/bettermost');
         expect(screen.queryByText('EE Build Hash: 0123456789abcdef')).not.toBeInTheDocument();
@@ -149,7 +150,8 @@ describe('components/AboutBuildModal', () => {
         expect(screen.getByTestId('aboutModalVersionInfo')).toHaveTextContent('Server Version: dev');
         expect(screen.getByTestId('aboutModalVersionInfo')).toHaveTextContent('Database Schema Version: 77');
         expect(screen.getByTestId('aboutModalVersionInfo')).toHaveTextContent('Build Number: n/a');
-        expect(screen.getByText('Bettermost Team Edition')).toBeInTheDocument();
+        expect(screen.getByText('Bettermost')).toBeInTheDocument();
+        expect(screen.queryByText(/Team Edition/i)).not.toBeInTheDocument();
         expect(screen.getByText('All your team communication in one place, instantly searchable and accessible anywhere.')).toBeInTheDocument();
         expect(screen.getByRole('link', {name: 'github.com/belov38/bettermost'})).toHaveAttribute('href', 'https://github.com/belov38/bettermost');
         expect(screen.queryByText('EE Build Hash: 0123456789abcdef')).not.toBeInTheDocument();
