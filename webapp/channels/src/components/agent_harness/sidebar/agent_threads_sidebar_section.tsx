@@ -1584,35 +1584,6 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     <WithTooltip
                         title={
                             <FormattedMessage
-                                id='agent_harness.sidebar.schedules'
-                                defaultMessage='Schedules'
-                            />
-                        }
-                    >
-                        <button
-                            type='button'
-                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
-                            aria-haspopup='dialog'
-                            aria-label={formatMessage({
-                                id: 'agent_harness.sidebar.schedules',
-                                defaultMessage: 'Schedules',
-                            })}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                dispatch(openModal({
-                                    modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-                                    dialogType: AgentEnvironmentModal,
-                                    dialogProps: {initialTab: 'schedules'},
-                                }));
-                            }}
-                            data-testid='agent-sidebar-schedules-btn'
-                        >
-                            <ClockOutlineIcon size={15}/>
-                        </button>
-                    </WithTooltip>
-                    <WithTooltip
-                        title={
-                            <FormattedMessage
                                 id='agent_harness.sidebar.agent_settings'
                                 defaultMessage='Agent settings'
                             />
@@ -1858,6 +1829,35 @@ const AgentThreadsSidebarSection: React.FC = () => {
                                 values={{count: activeProjection.hiddenCount}}
                             />
                         )}
+                    </button>
+                )}
+
+                {!collapsed && (
+                    <button
+                        type='button'
+                        className='AgentSidebarSection__disclosureBtn AgentSidebarSection__archivedToggle'
+                        aria-haspopup='dialog'
+                        onClick={() => {
+                            dispatch(openModal({
+                                modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+                                dialogType: AgentEnvironmentModal,
+                                dialogProps: {initialTab: 'schedules'},
+                            }));
+                        }}
+                        data-testid='agent-sidebar-schedules-btn'
+                    >
+                        <span
+                            className='AgentSidebarSection__disclosureChevron'
+                            aria-hidden='true'
+                        >
+                            <ClockOutlineIcon size={13}/>
+                        </span>
+                        <span>
+                            <FormattedMessage
+                                id='agent_harness.sidebar.schedules'
+                                defaultMessage='Schedules'
+                            />
+                        </span>
                     </button>
                 )}
 
