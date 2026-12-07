@@ -84,12 +84,7 @@ export default function AboutBuildModal(props: Props) {
         );
     }
 
-    let title = (
-        <FormattedMessage
-            id='about.teamEditiont0'
-            defaultMessage='Team Edition'
-        />
-    );
+    let title: React.ReactNode = null;
 
     let subTitle = (
         <FormattedMessage
@@ -332,7 +327,13 @@ export default function AboutBuildModal(props: Props) {
                     <div>
                         <h3 className='about-modal__title'>
                             <strong>
-                                {'Bettermost'} {title}
+                                {'Bettermost'}
+                                {title && (
+                                    <>
+                                        {' '}
+                                        {title}
+                                    </>
+                                )}
                             </strong>
                         </h3>
                         <p className='about-modal__subtitle pb-2'>

@@ -45,7 +45,7 @@ describe('ProductBranding', () => {
         jest.restoreAllMocks();
     });
 
-    test('should render TEAM EDITION for unlicensed users', () => {
+    test('should not render TEAM EDITION badge for unlicensed users', () => {
         const state = {
             entities: {
                 general: {
@@ -57,9 +57,10 @@ describe('ProductBranding', () => {
             },
         };
 
-        renderWithContext(<ProductBranding/>, state);
+        const {container} = renderWithContext(<ProductBranding/>, state);
 
-        expect(screen.getByText('TEAM EDITION')).toBeInTheDocument();
+        expect(screen.queryByText('TEAM EDITION')).not.toBeInTheDocument();
+        expect(container.querySelector('.globalHeader-leftControls-productBranding-freeEdition-badge')).toBeNull();
     });
 
     test('should render ENTRY EDITION for Entry license', () => {
