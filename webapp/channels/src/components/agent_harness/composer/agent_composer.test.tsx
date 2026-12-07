@@ -1,15 +1,24 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {fireEvent, screen} from '@testing-library/react';
+import {act, fireEvent, screen, waitFor} from '@testing-library/react';
 import React from 'react';
 
 import type {AgentProviderInstance, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
 
 import {renderWithContext} from 'tests/react_testing_utils';
 
-import AgentComposer from './agent_composer';
+import AgentComposer, {AGENT_CITE_EVENT} from './agent_composer';
 import AgentPendingRequestDrawer from './agent_pending_request_drawer';
+import {
+    buildComposerDraftKey,
+    clearComposerDraft,
+    clearComposerDraftMemoryCache,
+    loadComposerDraft,
+    saveComposerDraft,
+} from './composer_drafts';
+import * as imageCompression from './image_compression';
+import {PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES} from './text_paste';
 
 const claudeProvider: AgentProviderInstance = {
     id: 'prov_claude',
@@ -73,7 +82,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(screen.getByTestId('agent-composer-model')).toHaveAttribute('data-value', 'opus');
         expect(screen.getByTestId('agent-composer-model')).toHaveTextContent('Opus 5.5');
         expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
-        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveTextContent('Full access');
+        expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveTextContent('Autonomous');
 
         // Plan mode toggle and Mattermost formatting buttons are absent
         expect(screen.queryByTestId('agent-composer-plan-toggle')).not.toBeInTheDocument();
@@ -109,6 +118,11 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
 
         fireEvent.click(screen.getByTestId('agent-composer-runtime-mode'));
+        const runtimeListbox = screen.getByTestId('agent-composer-runtime-mode-listbox');
+        expect(runtimeListbox).toHaveTextContent('Autonomous');
+        expect(runtimeListbox).toHaveTextContent('Ask first');
+        expect(runtimeListbox).not.toHaveTextContent('Auto-accept edits');
+        expect(runtimeListbox).not.toHaveTextContent('Supervised');
         fireEvent.click(screen.getByTestId('agent-composer-runtime-mode-option-approval-required'));
         expect(onRuntimeModeChange).toHaveBeenCalledWith('approval-required');
 
@@ -144,7 +158,7 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         );
 
         expect(screen.getByTestId('agent-composer-locked-summary')).toBeInTheDocument();
-        expect(screen.getByTestId('agent-composer-runtime-badge')).toHaveTextContent('Full access');
+        expect(screen.getByTestId('agent-composer-runtime-badge')).toHaveTextContent('Autonomous');
         expect(screen.getByTestId('agent-composer-steer-btn')).toBeInTheDocument();
         expect(screen.getByTestId('agent-composer-stop-btn')).toBeInTheDocument();
 
@@ -233,6 +247,10 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         );
 
         expect(screen.getByTestId('agent-pending-drawer-queue-count')).toHaveTextContent('1 of 2');
+        const permTechToggle = screen.queryByTestId('agent-request-tech-toggle-req_perm_1');
+        if (permTechToggle) {
+            fireEvent.click(permTechToggle);
+        }
         expect(screen.getByTestId('agent-drawer-details-req_perm_1')).toHaveTextContent('Filesystem');
         expect(screen.getByTestId('agent-drawer-details-req_perm_1')).toHaveTextContent('/home/user/workspace');
         expect(screen.getByTestId('agent-drawer-details-req_perm_1')).toHaveTextContent('Network');
@@ -259,6 +277,10 @@ describe('components/agent_harness/composer/AgentComposer', () => {
                 onRespond={onRespond}
             />,
         );
+        const cmdTechToggle = screen.queryByTestId('agent-request-tech-toggle-req_cmd_1');
+        if (cmdTechToggle) {
+            fireEvent.click(cmdTechToggle);
+        }
         expect(screen.getByTestId('agent-drawer-command-req_cmd_1')).toHaveTextContent('git status --short');
     });
 
@@ -332,6 +354,10 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             />,
         );
 
+        const codexPermTechToggle = screen.queryByTestId('agent-request-tech-toggle-req_codex_perm');
+        if (codexPermTechToggle) {
+            fireEvent.click(codexPermTechToggle);
+        }
         const details = screen.getByTestId('agent-drawer-details-req_codex_perm');
         expect(details).not.toHaveTextContent('[object Object]');
         expect(details).toHaveTextContent('/workspace/a.ts');
@@ -369,6 +395,10 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             />,
         );
 
+        const patchTechToggle = screen.queryByTestId('agent-request-tech-toggle-req_codex_patch');
+        if (patchTechToggle) {
+            fireEvent.click(patchTechToggle);
+        }
         const patchDetails = screen.getByTestId('agent-drawer-details-req_codex_patch');
         expect(patchDetails).toHaveTextContent('docs/old.md');
         expect(patchDetails).toHaveTextContent('docs/new.md');
@@ -397,6 +427,10 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             />,
         );
 
+        const webFetchTechToggle = screen.queryByTestId('agent-request-tech-toggle-req_webfetch');
+        if (webFetchTechToggle) {
+            fireEvent.click(webFetchTechToggle);
+        }
         expect(screen.getByTestId('agent-drawer-details-req_webfetch')).toHaveTextContent(`URL: ${longUrl}`);
     });
 
@@ -853,5 +887,285 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             driverKind: 'claude',
             providerInstanceId: 'prov_claude',
         });
+    });
+
+    test('auto-folds large pasted text (>= 32 KiB) into a .txt attachment with hint, and supports Shift+Ctrl/Cmd+V bypass', async () => {
+        const onAddFiles = jest.fn();
+        const largeText = 'L'.repeat(PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES + 16);
+
+        renderWithContext(
+            <AgentComposer
+                value=''
+                onChange={jest.fn()}
+                providers={[claudeProvider]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model='opus'
+                runtimeMode='full-access'
+                onProviderChange={jest.fn()}
+                onModelChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+                attachments={[{id: 'a1', name: 'pasted-text.txt'}]}
+                onAddFiles={onAddFiles}
+            />,
+        );
+
+        const textarea = screen.getByTestId('agent-composer-input');
+
+        // Normal paste >= 32 KiB folds into pasted-text-2.txt and shows hint
+        fireEvent.paste(textarea, {
+            clipboardData: {
+                files: [],
+                getData: (type: string) => (type === 'text/plain' ? largeText : ''),
+            },
+        });
+
+        await waitFor(() => {
+            expect(onAddFiles).toHaveBeenCalledTimes(1);
+        });
+        const attachedFiles = onAddFiles.mock.calls[0][0] as File[];
+        expect(attachedFiles).toHaveLength(1);
+        expect(attachedFiles[0].name).toBe('pasted-text-2.txt');
+        expect(attachedFiles[0].type).toBe('text/plain');
+        expect(await screen.findByTestId('agent-composer-notice')).toHaveTextContent('pasted-text-2.txt');
+
+        // Holding Shift (Shift+Ctrl+V on non-Mac / jsdom) bypasses auto-folding
+        onAddFiles.mockClear();
+        fireEvent.keyDown(textarea, {key: 'v', ctrlKey: true, shiftKey: true});
+        fireEvent.paste(textarea, {
+            clipboardData: {
+                files: [],
+                getData: (type: string) => (type === 'text/plain' ? largeText : ''),
+            },
+        });
+        expect(onAddFiles).not.toHaveBeenCalled();
+    });
+
+    test('shows conversion warning notice when an unsupported HEIC image is dropped and still attaches other files', async () => {
+        const originalCreateImageBitmap = globalThis.createImageBitmap;
+        globalThis.createImageBitmap = jest.fn().mockRejectedValue(new Error('Unsupported HEIC format'));
+
+        try {
+            const onAddFiles = jest.fn();
+            const heicFile = new File(['heic-bytes'], 'IMG_99.heic', {type: 'image/heic'});
+            const docFile = new File(['hello'], 'brief.txt', {type: 'text/plain'});
+
+            renderWithContext(
+                <AgentComposer
+                    value=''
+                    onChange={jest.fn()}
+                    providers={[claudeProvider]}
+                    driverKind='claude'
+                    providerInstanceId='prov_claude'
+                    model='opus'
+                    runtimeMode='full-access'
+                    onProviderChange={jest.fn()}
+                    onModelChange={jest.fn()}
+                    onRuntimeModeChange={jest.fn()}
+                    onSubmit={jest.fn()}
+                    onAddFiles={onAddFiles}
+                />,
+            );
+
+            const card = screen.getByTestId('agent-composer-input').closest('.AgentComposer__card') as HTMLElement;
+            fireEvent.drop(card, {
+                dataTransfer: {
+                    files: [heicFile, docFile],
+                    types: ['Files'],
+                },
+            });
+
+            await waitFor(() => {
+                expect(onAddFiles).toHaveBeenCalledTimes(1);
+            });
+            expect((onAddFiles.mock.calls[0][0] as File[]).map((f) => f.name)).toEqual(['brief.txt']);
+            const notice = await screen.findByTestId('agent-composer-notice');
+            expect(notice).toHaveTextContent(/HEIC\/HEIF/i);
+        } finally {
+            globalThis.createImageBitmap = originalCreateImageBitmap;
+        }
+    });
+
+    test('persists drafts per scoped draftKey with debounce, never leaks previous thread text on switch, and leaves clearing to parent after send succeeds', () => {
+        window.localStorage.clear();
+        clearComposerDraftMemoryCache();
+        jest.useFakeTimers();
+
+        try {
+            const keyA = buildComposerDraftKey('user_1', 'th_draft_a');
+            const keyB = buildComposerDraftKey('user_1', 'th_draft_b');
+            saveComposerDraft(keyA, 'Restored quarterly notes');
+            saveComposerDraft(keyB, 'Existing thread B draft');
+
+            const onSubmit = jest.fn();
+            const Harness: React.FC<{activeKey: string}> = ({activeKey}) => {
+                const [boundKey, setBoundKey] = React.useState(activeKey);
+                const [val, setVal] = React.useState(() => loadComposerDraft(activeKey));
+                if (boundKey !== activeKey) {
+                    setBoundKey(activeKey);
+                    setVal(loadComposerDraft(activeKey));
+                }
+                return (
+                    <AgentComposer
+                        value={val}
+                        onChange={setVal}
+                        draftKey={activeKey}
+                        providers={[claudeProvider]}
+                        driverKind='claude'
+                        providerInstanceId='prov_claude'
+                        model='opus'
+                        runtimeMode='full-access'
+                        onProviderChange={jest.fn()}
+                        onModelChange={jest.fn()}
+                        onRuntimeModeChange={jest.fn()}
+                        onSubmit={onSubmit}
+                    />
+                );
+            };
+
+            const {rerender} = renderWithContext(<Harness activeKey={keyA}/>);
+            const input = screen.getByTestId('agent-composer-input');
+            expect(input).toHaveValue('Restored quarterly notes');
+
+            // Edit thread A without waiting for debounce, then switch to thread B:
+            // thread A flushes cleanly and thread B keeps its own draft (never overwritten by A).
+            fireEvent.change(input, {target: {value: 'Updated quarterly notes'}});
+            rerender(<Harness activeKey={keyB}/>);
+            expect(loadComposerDraft(keyA)).toBe('Updated quarterly notes');
+            expect(loadComposerDraft(keyB)).toBe('Existing thread B draft');
+            expect(input).toHaveValue('Existing thread B draft');
+
+            // Clicking Send invokes onSubmit WITHOUT prematurely clearing durable draft (failed send keeps it)
+            fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+            expect(onSubmit).toHaveBeenCalledTimes(1);
+            expect(loadComposerDraft(keyB)).toBe('Existing thread B draft');
+
+            // Parent clears durable draft once submit succeeds
+            clearComposerDraft(keyB);
+            expect(loadComposerDraft(keyB)).toBe('');
+        } finally {
+            jest.useRealTimers();
+            clearComposerDraftMemoryCache();
+        }
+    });
+
+    test('disables Send while image compression is running and discards results if draftKey switches mid-preparation', async () => {
+        let resolvePrepare!: (res: imageCompression.PreparedAttachmentFiles) => void;
+        const prepareSpy = jest.spyOn(imageCompression, 'prepareFilesForAttachment').mockImplementation(
+            () => new Promise<imageCompression.PreparedAttachmentFiles>((resolve) => {
+                resolvePrepare = resolve;
+            }),
+        );
+
+        try {
+            const onAddFiles = jest.fn();
+            const onSubmit = jest.fn();
+            const keyA = buildComposerDraftKey('user_1', 'th_img_a');
+            const keyB = buildComposerDraftKey('user_1', 'th_img_b');
+            const bigImage = new File(['img-bytes'], 'big-shot.png', {type: 'image/png'});
+            const compressedImage = new File(['jpg-bytes'], 'big-shot.jpg', {type: 'image/jpeg'});
+
+            const renderProps = (activeKey: string) => (
+                <AgentComposer
+                    value='Analyze this screenshot'
+                    onChange={jest.fn()}
+                    draftKey={activeKey}
+                    providers={[claudeProvider]}
+                    driverKind='claude'
+                    providerInstanceId='prov_claude'
+                    model='opus'
+                    runtimeMode='full-access'
+                    onProviderChange={jest.fn()}
+                    onModelChange={jest.fn()}
+                    onRuntimeModeChange={jest.fn()}
+                    onSubmit={onSubmit}
+                    onAddFiles={onAddFiles}
+                />
+            );
+
+            const {rerender} = renderWithContext(renderProps(keyA));
+            const sendBtn = screen.getByTestId('agent-composer-send-btn');
+            expect(sendBtn).toBeEnabled();
+
+            // Drop file -> Send is immediately disabled while prepareFilesForAttachment is in flight
+            const card = screen.getByTestId('agent-composer-input').closest('.AgentComposer__card') as HTMLElement;
+            fireEvent.drop(card, {
+                dataTransfer: {
+                    files: [bigImage],
+                    types: ['Files'],
+                },
+            });
+
+            expect(prepareSpy).toHaveBeenCalledTimes(1);
+            expect(sendBtn).toBeDisabled();
+            fireEvent.keyDown(screen.getByTestId('agent-composer-input'), {key: 'Enter'});
+            expect(onSubmit).not.toHaveBeenCalled();
+
+            // Finish preparation on same thread -> onAddFiles called and Send re-enabled
+            await act(async () => {
+                resolvePrepare({files: [compressedImage], warnings: [], compressedCount: 1});
+                await Promise.resolve();
+            });
+            expect(onAddFiles).toHaveBeenCalledWith([compressedImage]);
+            expect(sendBtn).toBeEnabled();
+
+            // Start a second preparation on thread A, then switch to thread B BEFORE it finishes
+            onAddFiles.mockClear();
+            fireEvent.drop(card, {
+                dataTransfer: {
+                    files: [bigImage],
+                    types: ['Files'],
+                },
+            });
+            expect(sendBtn).toBeDisabled();
+
+            rerender(renderProps(keyB));
+            expect(sendBtn).toBeEnabled();
+
+            // Stale preparation from thread A finishes -> results must be discarded
+            await act(async () => {
+                resolvePrepare({files: [compressedImage], warnings: [], compressedCount: 1});
+                await Promise.resolve();
+            });
+            expect(onAddFiles).not.toHaveBeenCalled();
+            expect(screen.queryByTestId('agent-composer-notice')).not.toBeInTheDocument();
+        } finally {
+            prepareSpy.mockRestore();
+        }
+    });
+
+    test('listens for bettermost:agent-cite custom event, inserts markdown blockquote, and focuses textarea', () => {
+        const Harness: React.FC<{initial?: string}> = ({initial = ''}) => {
+            const [val, setVal] = React.useState(initial);
+            return (
+                <AgentComposer
+                    value={val}
+                    onChange={setVal}
+                    providers={[claudeProvider]}
+                    driverKind='claude'
+                    providerInstanceId='prov_claude'
+                    model='opus'
+                    runtimeMode='full-access'
+                    onProviderChange={jest.fn()}
+                    onModelChange={jest.fn()}
+                    onRuntimeModeChange={jest.fn()}
+                    onSubmit={jest.fn()}
+                />
+            );
+        };
+
+        renderWithContext(<Harness initial='Please revise this part:'/>);
+        const input = screen.getByTestId('agent-composer-input');
+        expect(document.activeElement).not.toBe(input);
+
+        act(() => {
+            window.dispatchEvent(new CustomEvent(AGENT_CITE_EVENT, {
+                detail: {quote: 'Line one of quote\nLine two of quote', sourceId: 'post_1'},
+            }));
+        });
+
+        expect(input).toHaveValue('Please revise this part:\n\n> Line one of quote\n> Line two of quote\n\n');
+        expect(document.activeElement).toBe(input);
     });
 });

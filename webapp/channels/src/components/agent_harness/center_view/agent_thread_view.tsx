@@ -32,6 +32,7 @@ import {Client4} from 'mattermost-redux/client';
 import {getChannel as getChannelSelector} from 'mattermost-redux/selectors/entities/channels';
 import {getPost} from 'mattermost-redux/selectors/entities/posts';
 import {getBool} from 'mattermost-redux/selectors/entities/preferences';
+import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {
     archiveHarnessThread,
@@ -74,6 +75,12 @@ import AgentComposer, {
     type AgentComposerAttachment,
 } from 'components/agent_harness/composer/agent_composer';
 import AgentPendingRequestDrawer from 'components/agent_harness/composer/agent_pending_request_drawer';
+import {
+    buildComposerDraftKey,
+    clearComposerDraft,
+    loadComposerDraft,
+    setMemoryComposerDraft,
+} from 'components/agent_harness/composer/composer_drafts';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import {
     getProviderEligibility,
@@ -81,6 +88,7 @@ import {
     isManagedProvisioner,
 } from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
+import {SecretRequestCardList} from 'components/agent_harness/secrets/secret_request_card';
 import LoadingScreen from 'components/loading_screen';
 import ThreadViewer from 'components/threading/thread_viewer';
 
@@ -93,8 +101,7 @@ import './agent_center_view.scss';
 
 const MAX_THREAD_TITLE_RUNES = 256;
 
-// Persist unsent drafts per agent thread across navigation within the session.
-const threadDraftStore = new Map<string, string>();
+// Persist unsent attachments per scoped draft key (userId + basePath + threadId) across navigation within the session.
 const threadAttachmentsStore = new Map<string, AgentComposerAttachment[]>();
 
 function basenameOf(rawPath: string): string {
@@ -126,6 +133,7 @@ const AgentThreadView: React.FC = () => {
     const {team = '', threadId = ''} = useParams<{team?: string; threadId?: string}>();
 
     const harnessEnabled = useSelector(isAgentHarnessEnabled);
+    const currentUserId = useSelector(getCurrentUserId);
     const sendOnCtrlEnter = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_ADVANCED_SETTINGS, 'send_on_ctrl_enter'));
     const thread = useSelector((state: GlobalState) => getAgentThreadById(state, threadId));
     const providers = useSelector(getAgentProviders);
@@ -144,10 +152,26 @@ const AgentThreadView: React.FC = () => {
     const rootPost = useSelector((state: GlobalState) => (thread?.root_post_id ? getPost(state, thread.root_post_id) : undefined));
     const selectedRhsPostId = useSelector(getSelectedPostId);
 
+    const scopedDraftKey = useMemo(
+        () => buildComposerDraftKey(currentUserId, threadId),
+        [currentUserId, threadId],
+    );
+    const scopedDraftKeyRef = useRef(scopedDraftKey);
+    scopedDraftKeyRef.current = scopedDraftKey;
+
     const [loading, setLoading] = useState(!thread);
     const [loadError, setLoadError] = useState<'not_found' | 'transient' | null>(null);
-    const [draft, setDraft] = useState(() => threadDraftStore.get(threadId) || '');
-    const [attachments, setAttachments] = useState<AgentComposerAttachment[]>(() => threadAttachmentsStore.get(threadId) || []);
+    const [activeDraftKey, setActiveDraftKey] = useState(scopedDraftKey);
+    const [draft, setDraft] = useState(() => loadComposerDraft(scopedDraftKey));
+    const [attachments, setAttachments] = useState<AgentComposerAttachment[]>(() => (
+        scopedDraftKey ? (threadAttachmentsStore.get(scopedDraftKey) || []) : []
+    ));
+
+    if (activeDraftKey !== scopedDraftKey) {
+        setActiveDraftKey(scopedDraftKey);
+        setDraft(loadComposerDraft(scopedDraftKey));
+        setAttachments(scopedDraftKey ? (threadAttachmentsStore.get(scopedDraftKey) || []) : []);
+    }
     const [savingSettings, setSavingSettings] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [waking, setWaking] = useState(false);
@@ -194,12 +218,12 @@ const AgentThreadView: React.FC = () => {
     const cancelTitleEditRef = useRef(false);
     const savingTitleRef = useRef(false);
     const titleEditSessionRef = useRef(0);
+    const draftRevisionRef = useRef(0);
 
-    // Sync thread-keyed draft when switching threads
+    // Reset transient per-thread UI state when switching threads
     useEffect(() => {
         titleEditSessionRef.current += 1;
-        setDraft(threadDraftStore.get(threadId) || '');
-        setAttachments(threadAttachmentsStore.get(threadId) || []);
+        draftRevisionRef.current += 1;
         setErrorText(null);
         setFeedbackText(null);
         setEditingTitle(false);
@@ -214,21 +238,30 @@ const AgentThreadView: React.FC = () => {
     }, [threadId]);
 
     const handleDraftChange = useCallback((next: string) => {
+        draftRevisionRef.current += 1;
         setDraft(next);
-        if (threadId) {
-            threadDraftStore.set(threadId, next);
-        }
-    }, [threadId]);
+        setMemoryComposerDraft(scopedDraftKey, next);
+    }, [scopedDraftKey]);
 
-    const updateAttachments = useCallback((updater: (prev: AgentComposerAttachment[]) => AgentComposerAttachment[]) => {
-        setAttachments((prev) => {
-            const next = updater(prev);
-            if (threadId) {
-                threadAttachmentsStore.set(threadId, next);
-            }
-            return next;
-        });
-    }, [threadId]);
+    const updateAttachmentsForKey = useCallback((
+        targetKey: string,
+        updater: (prev: AgentComposerAttachment[]) => AgentComposerAttachment[],
+    ) => {
+        if (!targetKey) {
+            setAttachments((prev) => updater(prev));
+            return;
+        }
+        const prevForKey = threadAttachmentsStore.get(targetKey) ?? [];
+        const nextForKey = updater(prevForKey);
+        if (nextForKey.length > 0) {
+            threadAttachmentsStore.set(targetKey, nextForKey);
+        } else {
+            threadAttachmentsStore.delete(targetKey);
+        }
+        if (scopedDraftKeyRef.current === targetKey) {
+            setAttachments(nextForKey);
+        }
+    }, []);
 
     // Close RHS if it is displaying the same thread we opened in center view
     useEffect(() => {
@@ -422,9 +455,10 @@ const AgentThreadView: React.FC = () => {
             return;
         }
         const channelId = thread.channel_id;
+        const uploadDraftKey = scopedDraftKey;
         await Promise.all(files.map(async (file) => {
             const localId = `upload_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            updateAttachments((prev) => [
+            updateAttachmentsForKey(uploadDraftKey, (prev) => [
                 ...prev,
                 {id: localId, name: file.name, size: file.size, uploading: true},
             ]);
@@ -437,7 +471,7 @@ const AgentThreadView: React.FC = () => {
                 if (!info?.id) {
                     throw new Error('Upload failed');
                 }
-                updateAttachments((prev) => prev.map((item) => (
+                updateAttachmentsForKey(uploadDraftKey, (prev) => prev.map((item) => (
                     item.id === localId ? {...item, fileId: info.id, uploading: false} : item
                 )));
             } catch (err) {
@@ -445,16 +479,16 @@ const AgentThreadView: React.FC = () => {
                     id: 'agent_harness.composer.upload_failed',
                     defaultMessage: 'Upload failed',
                 });
-                updateAttachments((prev) => prev.map((item) => (
+                updateAttachmentsForKey(uploadDraftKey, (prev) => prev.map((item) => (
                     item.id === localId ? {...item, uploading: false, error: msg} : item
                 )));
             }
         }));
-    }, [thread?.channel_id, updateAttachments, formatMessage]);
+    }, [thread?.channel_id, scopedDraftKey, updateAttachmentsForKey, formatMessage]);
 
     const handleRemoveAttachment = useCallback((id: string) => {
-        updateAttachments((prev) => prev.filter((item) => item.id !== id));
-    }, [updateAttachments]);
+        updateAttachmentsForKey(scopedDraftKey, (prev) => prev.filter((item) => item.id !== id));
+    }, [scopedDraftKey, updateAttachmentsForKey]);
 
     const recovery = useMemo(
         () => getThreadRecoveryState(environment, providers, thread, providersLoaded, providersError),
@@ -477,6 +511,12 @@ const AgentThreadView: React.FC = () => {
         if (!message && readyFileIds.length === 0) {
             return;
         }
+
+        // Capture draft key, revision, and submitted file IDs BEFORE the first await so edits
+        // or new attachments added during pre-send thread settings patches are never erased.
+        const submitDraftKey = scopedDraftKey;
+        const submittedRevision = draftRevisionRef.current;
+        const submittedFileIds = new Set(readyFileIds);
 
         setSubmitting(true);
         setErrorText(null);
@@ -539,10 +579,16 @@ const AgentThreadView: React.FC = () => {
             return;
         }
 
-        handleDraftChange('');
-        updateAttachments(() => []);
+        const isSameDraftRevision = scopedDraftKeyRef.current === submitDraftKey && draftRevisionRef.current === submittedRevision;
+        if (isSameDraftRevision) {
+            clearComposerDraft(submitDraftKey);
+            setDraft('');
+        }
+        if (submittedFileIds.size > 0) {
+            updateAttachmentsForKey(submitDraftKey, (prev) => prev.filter((item) => !item.fileId || !submittedFileIds.has(item.fileId)));
+        }
         dispatch(getPostThread(thread.root_post_id));
-    }, [thread, matchedProvider, sendRecoveryBlocked, draft, attachments, dispatch, formatMessage, handleDraftChange, updateAttachments]);
+    }, [thread, matchedProvider, sendRecoveryBlocked, draft, attachments, scopedDraftKey, updateAttachmentsForKey, dispatch, formatMessage]);
 
     const handleSteer = useCallback(async () => {
         if (!thread) {
@@ -552,6 +598,8 @@ const AgentThreadView: React.FC = () => {
         if (!message) {
             return;
         }
+        const submitDraftKey = scopedDraftKey;
+        const submittedRevision = draftRevisionRef.current;
         setSteering(true);
         setErrorText(null);
         setFeedbackText(null);
@@ -567,12 +615,15 @@ const AgentThreadView: React.FC = () => {
             );
             return;
         }
-        handleDraftChange('');
+        if (scopedDraftKeyRef.current === submitDraftKey && draftRevisionRef.current === submittedRevision) {
+            clearComposerDraft(submitDraftKey);
+            setDraft('');
+        }
         setFeedbackText(formatMessage({
-            id: 'agent_harness.steer.sent',
+            id: 'agent_harness.center_view.steer_sent',
             defaultMessage: 'Instruction sent to current run.',
         }));
-    }, [thread, draft, dispatch, formatMessage, handleDraftChange]);
+    }, [thread, draft, scopedDraftKey, dispatch, formatMessage]);
 
     const handleStop = useCallback(async () => {
         if (!thread) {
@@ -1225,6 +1276,7 @@ const AgentThreadView: React.FC = () => {
             <AgentComposer
                 value={draft}
                 onChange={handleDraftChange}
+                draftKey={scopedDraftKey}
                 providers={eligibleProviders}
                 currentProvider={matchedProvider ?? null}
                 driverKind={thread.driver_kind}
@@ -1277,6 +1329,13 @@ const AgentThreadView: React.FC = () => {
 
     const composerFooter = (
         <div className='AgentCenterView__composerDock'>
+            {!isArchived && !channelIsArchived && (
+                <SecretRequestCardList
+                    key={thread.id}
+                    threadId={thread.id}
+                    active={isRunning}
+                />
+            )}
             {footerContent}
         </div>
     );

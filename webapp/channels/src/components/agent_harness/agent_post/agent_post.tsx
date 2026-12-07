@@ -7,17 +7,23 @@ import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 
 import {
+    AlertCircleOutlineIcon,
     CheckIcon,
     ChevronDownIcon,
     ChevronRightIcon,
+    ClockOutlineIcon,
     CloseIcon,
     ConsoleIcon,
     CreationOutlineIcon,
     FileTextOutlineIcon,
     GlobeIcon,
+    KeyVariantIcon,
     MagnifyIcon,
     PencilOutlineIcon,
+    RefreshIcon,
     SendIcon,
+    ServerOutlineIcon,
+    ShieldCheckOutlineIcon,
     ToolsIcon,
 } from '@mattermost/compass-icons/components';
 import type {
@@ -29,12 +35,15 @@ import type {
 } from '@mattermost/types/agent_harness';
 import type {Post} from '@mattermost/types/posts';
 
+import {Client4} from 'mattermost-redux/client';
+
 import {
     cancelAgentTurn,
     fetchHarnessRunDetail,
     respondHarnessRuntimeRequest,
     steerAgentThread,
 } from 'actions/agent_harness';
+import {openModal} from 'actions/views/modals';
 import {
     getAgentPostStream,
     getAgentProviders,
@@ -44,6 +53,13 @@ import {
 } from 'selectors/views/agent_harness';
 
 import {AgentThreadSurfaceContext} from 'components/agent_harness/agent_thread_surface_context';
+import {
+    buildHumanApprovalSummary,
+    extractTechnicalArgumentsPreview,
+    supportsThreadApproval,
+} from 'components/agent_harness/composer/agent_pending_request_drawer';
+import {HTMLRenderCard, extractHTMLArtifactsFromText} from 'components/agent_harness/deliverables/html_render_card';
+import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 import {
     buildWorkLogEntries,
@@ -54,9 +70,13 @@ import {
 import ExternalLink from 'components/external_link';
 import PostMarkdown from 'components/post_markdown';
 
+import {ModalIdentifiers} from 'utils/constants';
 import type {TextFormattingOptions} from 'utils/text_formatting';
 
-import type {DispatchFunc, GlobalState} from 'types/store';
+import type {GlobalState} from 'types/store';
+
+import HighlightCite from './highlight_cite';
+import {summarizeWorkLog} from './work_log_summary';
 
 import './agent_post.scss';
 
@@ -110,6 +130,157 @@ function isSafeHttpUrl(rawUrl: string | undefined): boolean {
     }
 }
 
+type StructuredErrorCode =
+    'quota_exceeded' |
+    'auth_expired' |
+    'runner_offline' |
+    'timeout' |
+    'rate_limited' |
+    'provider_error';
+
+type StructuredErrorRecoveryAction =
+    'reconnect_provider' |
+    'retry' |
+    'wait_quota' |
+    'contact_admin';
+
+type StructuredErrorInfo = {
+    code: StructuredErrorCode;
+    title: string;
+    description: string;
+    retry_after_at?: number;
+    recovery_action: StructuredErrorRecoveryAction;
+};
+
+const VALID_ERROR_CODES = new Set<StructuredErrorCode>([
+    'quota_exceeded',
+    'auth_expired',
+    'runner_offline',
+    'timeout',
+    'rate_limited',
+    'provider_error',
+]);
+
+const VALID_RECOVERY_ACTIONS = new Set<StructuredErrorRecoveryAction>([
+    'reconnect_provider',
+    'retry',
+    'wait_quota',
+    'contact_admin',
+]);
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return value as Record<string, unknown>;
+    }
+    return undefined;
+}
+
+function parseStructuredErrorProp(raw: unknown): StructuredErrorInfo | null {
+    let parsed: Record<string, unknown> | undefined;
+    if (typeof raw === 'string' && raw.trim()) {
+        try {
+            parsed = asRecord(JSON.parse(raw));
+        } catch {
+            return null;
+        }
+    } else {
+        parsed = asRecord(raw);
+    }
+    if (!parsed) {
+        return null;
+    }
+    const code = asString(parsed.code) as StructuredErrorCode;
+    const title = asString(parsed.title).trim();
+    const description = asString(parsed.description).trim();
+    const recoveryAction = asString(parsed.recovery_action) as StructuredErrorRecoveryAction;
+    if (!VALID_ERROR_CODES.has(code) || !title || !description || !VALID_RECOVERY_ACTIONS.has(recoveryAction)) {
+        return null;
+    }
+    const retryAfterRaw = parsed.retry_after_at;
+    const retryAfterAt = typeof retryAfterRaw === 'number' && Number.isFinite(retryAfterRaw) && retryAfterRaw > 0 ?
+        retryAfterRaw :
+        undefined;
+    return {
+        code,
+        title,
+        description,
+        retry_after_at: retryAfterAt,
+        recovery_action: recoveryAction,
+    };
+}
+
+function classifyClientError(errorCode: string, errorMessage: string): StructuredErrorInfo {
+    const combined = `${errorCode} ${errorMessage}`.toLowerCase();
+    const hasAny = (needles: string[]) => needles.some((n) => combined.includes(n));
+
+    if (hasAny(['quota_exceeded', 'insufficient_quota', 'quota', 'usage limit', 'out of credits', 'billing limit', 'spending limit', 'plan limit'])) {
+        return {
+            code: 'quota_exceeded',
+            title: 'Usage limit reached',
+            description: 'Your AI provider account has reached its current usage or quota limit. Wait for the quota window to reset or check your provider plan.',
+            recovery_action: 'wait_quota',
+        };
+    }
+    if (hasAny(['auth_expired', 'auth_error', 'unauthenticated', 'unauthorized', 'invalid_api_key', 'invalid api key', 'token expired', 'session expired', 'oauth', 'sign in', '401'])) {
+        return {
+            code: 'auth_expired',
+            title: 'AI provider sign-in expired',
+            description: 'Your connection to the AI provider needs to be refreshed. Reconnect your provider account and try again.',
+            recovery_action: 'reconnect_provider',
+        };
+    }
+    if (hasAny(['runner_offline', 'runner_not_connected', 'runner disconnected', 'runner offline', 'workspace unavailable', 'environment unavailable', 'environment suspended', 'not connected', 'connection lost', 'econnrefused'])) {
+        return {
+            code: 'runner_offline',
+            title: 'Assistant workspace is offline',
+            description: 'The background workspace running this assistant went offline or disconnected. Contact your workspace administrator if it does not recover shortly.',
+            recovery_action: 'contact_admin',
+        };
+    }
+    if (hasAny(['rate_limited', 'rate_limit', 'rate limit', 'too many requests', 'overloaded', 'throttl', '429', '529'])) {
+        return {
+            code: 'rate_limited',
+            title: 'Temporarily rate-limited',
+            description: 'The AI provider is handling too many requests right now. Please try again in a moment.',
+            recovery_action: 'retry',
+        };
+    }
+    if (hasAny(['timeout', 'timed out', 'deadline exceeded', 'gateway timeout', '504', 'took too long'])) {
+        return {
+            code: 'timeout',
+            title: 'Request timed out',
+            description: 'The assistant took too long to finish before the connection timed out. You can try running your request again.',
+            recovery_action: 'retry',
+        };
+    }
+    return {
+        code: 'provider_error',
+        title: "Assistant couldn't finish this request",
+        description: 'The AI provider returned an unexpected error. Try again, or switch to another model if the issue continues.',
+        recovery_action: 'retry',
+    };
+}
+
+function formatRetryAfterLabel(retryAfterAt: number | undefined): string | null {
+    if (!retryAfterAt || !Number.isFinite(retryAfterAt)) {
+        return null;
+    }
+    const diffMs = retryAfterAt - Date.now();
+    if (diffMs <= 0) {
+        return null;
+    }
+    const mins = Math.ceil(diffMs / 60000);
+    if (mins < 60) {
+        return mins <= 1 ? 'Available again in about 1 minute.' : `Available again in about ${mins} minutes.`;
+    }
+    try {
+        const formatted = new Date(retryAfterAt).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+        return `Available again around ${formatted}.`;
+    } catch {
+        return null;
+    }
+}
+
 const WorkLogCategoryIcon: React.FC<{category: WorkLogDisplayCategory}> = ({category}) => {
     switch (category) {
     case 'read':
@@ -146,12 +317,15 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
     const {formatMessage} = useIntl();
     const [submitting, setSubmitting] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
+    const [techDetailsOpen, setTechDetailsOpen] = useState(false);
     const [selectedByQuestion, setSelectedByQuestion] = useState<Record<string, string[]>>({});
     const [customByQuestion, setCustomByQuestion] = useState<Record<string, string>>({});
     const [freeformInput, setFreeformInput] = useState('');
 
     const isPending = request.status === 'pending';
     const questions = useMemo(() => extractQuestionsFromRequest(request), [request]);
+    const allowForThread = useMemo(() => supportsThreadApproval(request), [request]);
+    const technicalArgsPreview = useMemo(() => extractTechnicalArgumentsPreview(request), [request]);
 
     const handleAction = async (
         status: 'approved' | 'rejected' | 'answered',
@@ -216,6 +390,8 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
         formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
 
     const meta = getRuntimeRequestMeta(request, defaultRequestTitle);
+    const plainSummary = useMemo(() => buildHumanApprovalSummary(request, meta), [request, meta]);
+    const hasTechnicalDetails = Boolean(meta.command || meta.details.length > 0 || technicalArgsPreview);
 
     if (!isPending) {
         return (
@@ -240,26 +416,75 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
             data-testid={`agent-runtime-request-${request.id}`}
         >
             <div className='AgentPost__requestHeader'>
-                <span className='AgentPost__requestTitle'>{meta.title}</span>
+                <span className='AgentPost__requestTitle'>
+                    {request.kind === 'approval' && <ShieldCheckOutlineIcon size={15}/>}
+                    <span>{meta.title}</span>
+                </span>
                 <span className={`AgentPost__statusPill AgentPost__statusPill--${request.status}`}>
                     {request.status}
                 </span>
             </div>
 
-            {meta.reason && <p className='AgentPost__requestReason'>{meta.reason}</p>}
-
-            {meta.command && (
-                <pre className='AgentPost__codeBlock'>
-                    <code>{meta.command}</code>
-                </pre>
+            {request.kind !== 'user_input' && (
+                <p
+                    className='AgentPost__requestReason'
+                    data-testid={`agent-request-summary-${request.id}`}
+                >
+                    {plainSummary}
+                </p>
             )}
 
-            {meta.details.length > 0 && (
-                <ul className='AgentPost__requestDetails'>
-                    {meta.details.map((line) => (
-                        <li key={line}>{line}</li>
-                    ))}
-                </ul>
+            {request.kind === 'user_input' && meta.reason && (
+                <p className='AgentPost__requestReason'>{meta.reason}</p>
+            )}
+
+            {request.kind !== 'user_input' && hasTechnicalDetails && (
+                <div className='AgentPost__techDetails'>
+                    <button
+                        type='button'
+                        className='AgentPost__techDetailsToggle'
+                        aria-expanded={techDetailsOpen}
+                        onClick={() => setTechDetailsOpen((v) => !v)}
+                        data-testid={`agent-request-tech-toggle-${request.id}`}
+                    >
+                        {techDetailsOpen ? <ChevronDownIcon size={14}/> : <ChevronRightIcon size={14}/>}
+                        {techDetailsOpen ? (
+                            <FormattedMessage
+                                id='agent_harness.request.hide_technical_details'
+                                defaultMessage='Hide technical details'
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='agent_harness.request.show_technical_details'
+                                defaultMessage='Show technical details'
+                            />
+                        )}
+                    </button>
+                    {techDetailsOpen && (
+                        <div
+                            className='AgentPost__techDetailsBody'
+                            data-testid={`agent-request-tech-body-${request.id}`}
+                        >
+                            {meta.command && (
+                                <pre className='AgentPost__codeBlock'>
+                                    <code>{meta.command}</code>
+                                </pre>
+                            )}
+                            {meta.details.length > 0 && (
+                                <ul className='AgentPost__requestDetails'>
+                                    {meta.details.map((line) => (
+                                        <li key={line}>{line}</li>
+                                    ))}
+                                </ul>
+                            )}
+                            {!meta.command && meta.details.length === 0 && technicalArgsPreview && (
+                                <pre className='AgentPost__codeBlock'>
+                                    <code>{technicalArgsPreview}</code>
+                                </pre>
+                            )}
+                        </div>
+                    )}
+                </div>
             )}
 
             {!disabled && request.kind !== 'user_input' && (
@@ -277,6 +502,20 @@ const RuntimeRequestCard: React.FC<RuntimeRequestCardProps> = ({
                             defaultMessage='Approve'
                         />
                     </button>
+                    {allowForThread && (
+                        <button
+                            type='button'
+                            className='btn btn-tertiary btn-xs'
+                            disabled={submitting}
+                            onClick={() => handleAction('approved', {decision: 'acceptForSession'})}
+                            data-testid={`agent-request-allow-thread-${request.id}`}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.request.allow_for_thread'
+                                defaultMessage='Allow for this thread'
+                            />
+                        </button>
+                    )}
                     <button
                         type='button'
                         className='btn btn-danger btn-xs'
@@ -411,7 +650,7 @@ const AgentPost: React.FC<Props> = ({
     disableInteractions,
     onClick,
 }) => {
-    const dispatch = useDispatch<DispatchFunc>();
+    const dispatch = useDispatch();
     const {formatMessage} = useIntl();
 
     const postProps = (post.props ?? {}) as Record<string, unknown>;
@@ -431,6 +670,9 @@ const AgentPost: React.FC<Props> = ({
 
     const [reasoningOpen, setReasoningOpen] = useState(false);
     const [stepsOpen, setStepsOpen] = useState(false);
+    const [errorTechOpen, setErrorTechOpen] = useState(false);
+    const [retryingRun, setRetryingRun] = useState(false);
+    const [retryError, setRetryError] = useState<string | null>(null);
     const [cancelling, setCancelling] = useState(false);
     const [steerOpen, setSteerOpen] = useState(false);
     const [steerInput, setSteerInput] = useState('');
@@ -461,6 +703,18 @@ const AgentPost: React.FC<Props> = ({
         post.message;
 
     const agentErrorText = asString(postProps.agent_error) || asString(runDetail?.run?.error_message);
+    const agentErrorCode = asString(postProps.agent_error_code) || asString(runDetail?.run?.error_code);
+
+    const structuredError = useMemo<StructuredErrorInfo | null>(() => {
+        const persisted = parseStructuredErrorProp(postProps.agent_error_structured);
+        if (persisted) {
+            return persisted;
+        }
+        if (agentErrorCode || agentErrorText) {
+            return classifyClientError(agentErrorCode, agentErrorText);
+        }
+        return null;
+    }, [postProps.agent_error_structured, agentErrorCode, agentErrorText]);
 
     const reasoningText = useMemo(() => {
         if (stream?.reasoning) {
@@ -508,14 +762,16 @@ const AgentPost: React.FC<Props> = ({
     }, [runDetail?.requests, liveRequests]);
 
     // When center view docks pending requests above the composer, only show resolved requests inline.
+    // Never render plan_review cards inline (Bettermost cowork does not use plan review cards).
     const visibleRequests = useMemo<AgentRuntimeRequest[]>(() => {
+        const filtered = mergedRequests.filter((req) => req.kind !== 'plan_review');
         if (!dockPendingRequests) {
-            return mergedRequests;
+            return filtered;
         }
-        return mergedRequests.filter((req) => req.status !== 'pending');
+        return filtered.filter((req) => req.status !== 'pending');
     }, [dockPendingRequests, mergedRequests]);
 
-    const hasPendingRequest = mergedRequests.some((r) => r.status === 'pending');
+    const hasPendingRequest = mergedRequests.some((r) => r.status === 'pending' && r.kind !== 'plan_review');
 
     const effectiveStatus = useMemo(() => {
         if (stream?.cancelled) {
@@ -600,20 +856,62 @@ const AgentPost: React.FC<Props> = ({
         return null;
     }, [dispatch, formatMessage]);
 
+    const handleOpenProviderSettings = useCallback((tab: 'providers' | 'workspace', intent?: 'details' | 'connect') => {
+        dispatch(openModal({
+            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+            dialogType: AgentEnvironmentModal,
+            dialogProps: {
+                initialTab: tab,
+                focusProviderId: matchedProvider?.id,
+                intent,
+            },
+        }));
+    }, [dispatch, matchedProvider?.id]);
+
+    const handleRetryRun = useCallback(async () => {
+        if (retryingRun) {
+            return;
+        }
+        setRetryingRun(true);
+        setRetryError(null);
+        try {
+            await Client4.regenerateAgentPost(post.id);
+        } catch (err) {
+            setRetryError(
+                (err as {message?: string})?.message ||
+                formatMessage({
+                    id: 'agent_harness.error.retry_failed',
+                    defaultMessage: 'Could not restart this request. Please try again.',
+                }),
+            );
+        } finally {
+            setRetryingRun(false);
+        }
+    }, [formatMessage, post.id, retryingRun]);
+
     const effectiveDriver = driverName || thread?.driver_kind || '';
     const messageId = isRHS ? `rhsPostMessageText_${post.id}` : `postMessageText_${post.id}`;
 
     const showStatusTag = effectiveStatus && effectiveStatus !== 'completed' && !(dockPendingRequests && hasPendingRequest);
 
-    const workLogSummaryLabel = useMemo(() => {
-        if (workLogEntries.length === 1) {
-            return workLogEntries[0].label;
-        }
-        return formatMessage({
-            id: 'agent_harness.post.worked_steps',
-            defaultMessage: 'Worked · {count} steps',
-        }, {count: workLogEntries.length});
-    }, [workLogEntries, formatMessage]);
+    const workLogSummary = useMemo(
+        () => summarizeWorkLog(workLogEntries, {
+            isStreaming: Boolean(stream?.isStreaming),
+            reasoningText,
+        }),
+        [workLogEntries, stream?.isStreaming, reasoningText],
+    );
+
+    const showStructuredErrorCard = effectiveStatus === 'failed' && Boolean(structuredError);
+    const retryAfterLabel = useMemo(
+        () => formatRetryAfterLabel(structuredError?.retry_after_at),
+        [structuredError?.retry_after_at],
+    );
+    const hideDuplicateRawErrorBody = showStructuredErrorCard && Boolean(agentErrorText) && effectiveText.trim() === agentErrorText.trim();
+    const {artifacts: htmlArtifacts, cleanedText: displayMessage} = useMemo(
+        () => extractHTMLArtifactsFromText(effectiveText),
+        [effectiveText],
+    );
 
     return (
         <div
@@ -781,13 +1079,134 @@ const AgentPost: React.FC<Props> = ({
                 </div>
             )}
 
-            {effectiveStatus === 'failed' && agentErrorText && effectiveText.trim() !== agentErrorText.trim() && (
+            {showStructuredErrorCard && structuredError && (
                 <div
-                    className='AgentPost__errorText'
+                    className={`AgentPost__errorCard AgentPost__errorCard--${structuredError.code}`}
                     role='alert'
-                    data-testid={`agent-post-run-error-${post.id}`}
+                    data-testid={`agent-post-error-card-${post.id}`}
                 >
-                    {agentErrorText}
+                    <div className='AgentPost__errorCardHeader'>
+                        <span className='AgentPost__errorCardIcon'>
+                            {structuredError.code === 'auth_expired' && <KeyVariantIcon size={16}/>}
+                            {(structuredError.code === 'quota_exceeded' || structuredError.code === 'rate_limited' || structuredError.code === 'timeout') && <ClockOutlineIcon size={16}/>}
+                            {structuredError.code === 'runner_offline' && <ServerOutlineIcon size={16}/>}
+                            {structuredError.code === 'provider_error' && <AlertCircleOutlineIcon size={16}/>}
+                        </span>
+                        <div className='AgentPost__errorCardCopy'>
+                            <div className='AgentPost__errorCardTitle'>{structuredError.title}</div>
+                            <p className='AgentPost__errorCardDesc'>{structuredError.description}</p>
+                            {retryAfterLabel && (
+                                <p
+                                    className='AgentPost__errorCardHint'
+                                    data-testid={`agent-post-error-retry-after-${post.id}`}
+                                >
+                                    {retryAfterLabel}
+                                </p>
+                            )}
+                        </div>
+                    </div>
+
+                    {!disableInteractions && (
+                        <div className='AgentPost__errorCardActions'>
+                            {structuredError.recovery_action === 'reconnect_provider' && (
+                                <button
+                                    type='button'
+                                    className='btn btn-primary btn-xs'
+                                    onClick={() => handleOpenProviderSettings('providers', 'connect')}
+                                    data-testid={`agent-post-error-action-reconnect-${post.id}`}
+                                >
+                                    <KeyVariantIcon size={13}/>
+                                    <FormattedMessage
+                                        id='agent_harness.error.reconnect_provider'
+                                        defaultMessage='Reconnect provider'
+                                    />
+                                </button>
+                            )}
+                            {structuredError.recovery_action === 'retry' && (
+                                <button
+                                    type='button'
+                                    className='btn btn-primary btn-xs'
+                                    disabled={retryingRun}
+                                    onClick={handleRetryRun}
+                                    data-testid={`agent-post-error-action-retry-${post.id}`}
+                                >
+                                    <RefreshIcon size={13}/>
+                                    <FormattedMessage
+                                        id='agent_harness.error.retry'
+                                        defaultMessage='Try again'
+                                    />
+                                </button>
+                            )}
+                            {structuredError.recovery_action === 'wait_quota' && (
+                                <button
+                                    type='button'
+                                    className='btn btn-tertiary btn-xs'
+                                    onClick={() => handleOpenProviderSettings('providers', 'details')}
+                                    data-testid={`agent-post-error-action-quota-${post.id}`}
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.error.check_provider_plan'
+                                        defaultMessage='Check provider settings'
+                                    />
+                                </button>
+                            )}
+                            {structuredError.recovery_action === 'contact_admin' && (
+                                <button
+                                    type='button'
+                                    className='btn btn-tertiary btn-xs'
+                                    onClick={() => handleOpenProviderSettings('workspace', 'details')}
+                                    data-testid={`agent-post-error-action-admin-${post.id}`}
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.error.check_workspace'
+                                        defaultMessage='Workspace status'
+                                    />
+                                </button>
+                            )}
+                            {agentErrorText && (
+                                <button
+                                    type='button'
+                                    className='AgentPost__techDetailsToggle'
+                                    aria-expanded={errorTechOpen}
+                                    onClick={() => setErrorTechOpen((v) => !v)}
+                                    data-testid={`agent-post-error-details-toggle-${post.id}`}
+                                >
+                                    {errorTechOpen ? <ChevronDownIcon size={13}/> : <ChevronRightIcon size={13}/>}
+                                    <FormattedMessage
+                                        id='agent_harness.error.technical_details'
+                                        defaultMessage='Technical details'
+                                    />
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    {retryError && (
+                        <div className='AgentPost__errorText'>{retryError}</div>
+                    )}
+
+                    {errorTechOpen && agentErrorText && (
+                        <pre
+                            className='AgentPost__codeBlock'
+                            data-testid={`agent-post-run-error-${post.id}`}
+                        >
+                            <code>{agentErrorText}</code>
+                        </pre>
+                    )}
+                </div>
+            )}
+
+            {workLogSummary.liveThoughtLine && (
+                <div
+                    className='AgentPost__liveThought'
+                    role='status'
+                    data-testid={`agent-post-live-thought-${post.id}`}
+                >
+                    <span
+                        className='AgentPost__liveThoughtDot'
+                        aria-hidden='true'
+                    />
+                    <span>{workLogSummary.liveThoughtLine}</span>
                 </div>
             )}
 
@@ -828,17 +1247,38 @@ const AgentPost: React.FC<Props> = ({
 
             {workLogEntries.length > 0 && (
                 <div className='AgentPost__workLog'>
-                    <button
-                        type='button'
-                        className='AgentPost__workLogToggle'
-                        aria-expanded={stepsOpen}
-                        onClick={() => setStepsOpen((v) => !v)}
-                        data-testid={`agent-post-steps-toggle-${post.id}`}
+                    <div
+                        className='AgentPost__workLogSummaryBar'
+                        data-testid={`agent-post-worklog-summary-${post.id}`}
                     >
-                        {stepsOpen ? <ChevronDownIcon size={14}/> : <ChevronRightIcon size={14}/>}
-                        <WorkLogCategoryIcon category={workLogEntries[workLogEntries.length - 1].category}/>
-                        <span className='AgentPost__workLogLabel'>{workLogSummaryLabel}</span>
-                    </button>
+                        <div className='AgentPost__workLogGroups'>
+                            {workLogSummary.groups.map((group) => (
+                                <span
+                                    key={group.category}
+                                    className={classNames('AgentPost__workLogGroupChip', {
+                                        'AgentPost__workLogGroupChip--error': group.hasError,
+                                        'AgentPost__workLogGroupChip--running': group.isRunning,
+                                    })}
+                                >
+                                    <WorkLogCategoryIcon category={group.category}/>
+                                    <span>{group.summary}</span>
+                                </span>
+                            ))}
+                        </div>
+                        <button
+                            type='button'
+                            className='AgentPost__workLogDetailsBtn'
+                            aria-expanded={stepsOpen}
+                            onClick={() => setStepsOpen((v) => !v)}
+                            data-testid={`agent-post-steps-toggle-${post.id}`}
+                        >
+                            {stepsOpen ? <ChevronDownIcon size={13}/> : <ChevronRightIcon size={13}/>}
+                            <FormattedMessage
+                                id='agent_harness.post.worklog_details'
+                                defaultMessage='Details'
+                            />
+                        </button>
+                    </div>
                     {stepsOpen && (
                         <ul
                             className='AgentPost__workLogList'
@@ -885,41 +1325,61 @@ const AgentPost: React.FC<Props> = ({
                 </div>
             )}
 
-            <div
-                id={messageId}
-                className='post-message__text AgentPost__markdown'
-                data-testid='post-message-text'
-                dir='auto'
-                onClick={onClick}
-            >
-                {effectiveText ? (
-                    <PostMarkdown
-                        message={effectiveText}
-                        imageProps={imageProps}
-                        options={options}
-                        post={post}
-                        channelId={post.channel_id}
-                        showPostEditedIndicator={minimalPostChrome ? false : showPostEditedIndicator}
-                        isRHS={isRHS}
-                        disableInteractions={disableInteractions}
-                    />
-                ) : (
-                    isActive && !hasPendingRequest && (
-                        <span className='AgentPost__placeholder'>
-                            <FormattedMessage
-                                id='agent_harness.post.working'
-                                defaultMessage='Working...'
+            {!hideDuplicateRawErrorBody && (
+                <div
+                    id={messageId}
+                    className='post-message__text AgentPost__markdown'
+                    data-testid='post-message-text'
+                    dir='auto'
+                    onClick={onClick}
+                >
+                    {displayMessage ? (
+                        <HighlightCite
+                            postId={post.id}
+                            disabled={disableInteractions}
+                        >
+                            <PostMarkdown
+                                message={displayMessage}
+                                imageProps={imageProps}
+                                options={options}
+                                post={post}
+                                channelId={post.channel_id}
+                                showPostEditedIndicator={minimalPostChrome ? false : showPostEditedIndicator}
+                                isRHS={isRHS}
+                                disableInteractions={disableInteractions}
                             />
-                        </span>
-                    )
-                )}
-                {stream?.isStreaming && !hasPendingRequest && (
-                    <span
-                        className='AgentPost__cursor'
-                        aria-hidden='true'
-                    />
-                )}
-            </div>
+                        </HighlightCite>
+                    ) : (
+                        htmlArtifacts.length === 0 && isActive && !hasPendingRequest && (
+                            <span className='AgentPost__placeholder'>
+                                <FormattedMessage
+                                    id='agent_harness.post.working'
+                                    defaultMessage='Working...'
+                                />
+                            </span>
+                        )
+                    )}
+                    {htmlArtifacts.length > 0 && (
+                        <div className='AgentPost__deliverables'>
+                            {htmlArtifacts.map((artifact) => (
+                                <HTMLRenderCard
+                                    key={artifact.artifactId}
+                                    artifactId={artifact.artifactId}
+                                    title={artifact.title}
+                                    channelId={artifact.channelId || post.channel_id}
+                                    initialHeight={artifact.height}
+                                />
+                            ))}
+                        </div>
+                    )}
+                    {stream?.isStreaming && !hasPendingRequest && (
+                        <span
+                            className='AgentPost__cursor'
+                            aria-hidden='true'
+                        />
+                    )}
+                </div>
+            )}
 
             {annotations.length > 0 && (
                 <div className='AgentPost__annotations'>

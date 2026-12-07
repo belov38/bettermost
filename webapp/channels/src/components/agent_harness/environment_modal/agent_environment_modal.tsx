@@ -53,6 +53,7 @@ import {
     isAgentSecretsSupported,
 } from 'selectors/views/agent_harness';
 
+import AgentSchedulesPanel from 'components/agent_harness/automations/agent_schedules_panel';
 import {
     getProviderEligibility,
     getProviderPrimarySecretKey,
@@ -223,6 +224,7 @@ const AgentEnvironmentModal: React.FC<Props> = ({
     const tabRefs = useRef<Record<AgentSettingsModalTab, HTMLButtonElement | null>>({
         providers: null,
         workspace: null,
+        schedules: null,
     });
     const missingNoticeRef = useRef<HTMLDivElement | null>(null);
     const deepLinkAppliedRef = useRef(false);
@@ -571,7 +573,7 @@ const AgentEnvironmentModal: React.FC<Props> = ({
     };
 
     const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-        const orderedTabs: AgentSettingsModalTab[] = ['providers', 'workspace'];
+        const orderedTabs: AgentSettingsModalTab[] = ['providers', 'workspace', 'schedules'];
         const currentIdx = orderedTabs.indexOf(activeTab);
         let nextIdx = -1;
         if (e.key === 'ArrowRight') {
@@ -1847,6 +1849,27 @@ const AgentEnvironmentModal: React.FC<Props> = ({
                             defaultMessage='Workspace'
                         />
                     </button>
+                    <button
+                        ref={(el) => {
+                            tabRefs.current.schedules = el;
+                        }}
+                        id='agent-settings-tab-schedules'
+                        type='button'
+                        role='tab'
+                        aria-selected={activeTab === 'schedules'}
+                        aria-controls='agent-settings-panel-schedules'
+                        tabIndex={activeTab === 'schedules' ? 0 : -1}
+                        className={classNames('AgentEnvironmentModal__tab', {
+                            'AgentEnvironmentModal__tab--active': activeTab === 'schedules',
+                        })}
+                        onClick={() => setActiveTab('schedules')}
+                        data-testid='agent-env-tab-schedules'
+                    >
+                        <FormattedMessage
+                            id='agent_harness.settings.tab.schedules'
+                            defaultMessage='Schedules'
+                        />
+                    </button>
                 </div>
 
                 {actionError && (
@@ -1980,6 +2003,17 @@ const AgentEnvironmentModal: React.FC<Props> = ({
                             className='AgentEnvironmentModal__section'
                         >
                             {renderWorkspaceContent()}
+                        </div>
+                    )}
+
+                    {activeTab === 'schedules' && (
+                        <div
+                            id='agent-settings-panel-schedules'
+                            role='tabpanel'
+                            aria-labelledby='agent-settings-tab-schedules'
+                            className='AgentEnvironmentModal__section'
+                        >
+                            <AgentSchedulesPanel/>
                         </div>
                     )}
                 </div>

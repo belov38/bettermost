@@ -1,12 +1,11 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useDispatch, useSelector} from 'react-redux';
 import {useParams} from 'react-router-dom';
 
-import {FolderOutlineIcon} from '@mattermost/compass-icons/components';
 import type {
     AgentDriverKind,
     AgentReasoningEffort,
@@ -46,6 +45,12 @@ import AgentComposer, {
     resolveConcreteModel,
     type AgentComposerAttachment,
 } from 'components/agent_harness/composer/agent_composer';
+import {
+    buildComposerDraftKey,
+    clearComposerDraft,
+    loadComposerDraft,
+    setMemoryComposerDraft,
+} from 'components/agent_harness/composer/composer_drafts';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import {
     getProviderEligibility,
@@ -63,9 +68,6 @@ import type {GlobalState} from 'types/store';
 import './agent_center_view.scss';
 
 const SYSTEM_AGENT_BOT_USERNAME = 'bettermost-agent';
-
-// Preserve unsent new-thread draft across route transitions within the session.
-let cachedNewThreadDraft = '';
 
 const QUICK_PROMPTS = [
     {
@@ -85,6 +87,8 @@ const QUICK_PROMPTS = [
     },
 ];
 
+const newThreadAttachmentsStore = new Map<string, AgentComposerAttachment[]>();
+
 const NewAgentThreadView: React.FC = () => {
     const dispatch = useDispatch();
     const {formatMessage} = useIntl();
@@ -102,19 +106,50 @@ const NewAgentThreadView: React.FC = () => {
     const environment = useSelector(getAgentEnvironment);
     const serverDefaultRuntimeMode = useSelector(getAgentHarnessDefaultRuntimeMode);
 
-    const [draft, setDraft] = useState(() => cachedNewThreadDraft);
-    const [attachments, setAttachments] = useState<AgentComposerAttachment[]>([]);
+    const scopedDraftKey = useMemo(
+        () => buildComposerDraftKey(currentUserId, 'new'),
+        [currentUserId],
+    );
+
+    const [activeDraftKey, setActiveDraftKey] = useState(scopedDraftKey);
+    const [draft, setDraft] = useState(() => loadComposerDraft(scopedDraftKey));
+    const [attachments, setAttachments] = useState<AgentComposerAttachment[]>(() => newThreadAttachmentsStore.get(scopedDraftKey) ?? []);
+    const [dmChannelId, setDmChannelId] = useState<string>('');
+    const scopedDraftKeyRef = useRef(scopedDraftKey);
+    scopedDraftKeyRef.current = scopedDraftKey;
+    const draftRevisionRef = useRef(0);
+
+    if (activeDraftKey !== scopedDraftKey) {
+        draftRevisionRef.current += 1;
+        setActiveDraftKey(scopedDraftKey);
+        setDraft(loadComposerDraft(scopedDraftKey));
+        setAttachments(newThreadAttachmentsStore.get(scopedDraftKey) ?? []);
+        setDmChannelId('');
+    }
+
+    const updateAttachmentsForKey = useCallback((
+        targetKey: string,
+        updater: (prev: AgentComposerAttachment[]) => AgentComposerAttachment[],
+    ) => {
+        const prev = newThreadAttachmentsStore.get(targetKey) ?? [];
+        const next = updater(prev);
+        if (next.length > 0) {
+            newThreadAttachmentsStore.set(targetKey, next);
+        } else {
+            newThreadAttachmentsStore.delete(targetKey);
+        }
+        if (scopedDraftKeyRef.current === targetKey) {
+            setAttachments(next);
+        }
+    }, []);
     const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind>('claude');
     const [selectedProviderId, setSelectedProviderId] = useState<string>('');
     const [selectedModel, setSelectedModel] = useState<string>('');
     const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<AgentReasoningEffort>('');
     const [selectedRuntimeMode, setSelectedRuntimeMode] = useState<AgentRuntimeMode | null>(null);
-    const [cwdMode, setCwdMode] = useState<'default' | 'custom'>('default');
-    const [customCwd, setCustomCwd] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [waking, setWaking] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
-    const [dmChannelId, setDmChannelId] = useState<string>('');
 
     useEffect(() => {
         if (!harnessEnabled) {
@@ -175,9 +210,10 @@ const NewAgentThreadView: React.FC = () => {
     }, [activeProvider, selectedRuntimeMode, serverDefaultRuntimeMode]);
 
     const handleDraftChange = useCallback((next: string) => {
+        draftRevisionRef.current += 1;
         setDraft(next);
-        cachedNewThreadDraft = next;
-    }, []);
+        setMemoryComposerDraft(scopedDraftKey, next);
+    }, [scopedDraftKey]);
 
     const handleModelChange = useCallback((nextModel: string) => {
         setSelectedModel(nextModel);
@@ -209,8 +245,8 @@ const NewAgentThreadView: React.FC = () => {
     }, [eligibleProviders, selectedDriver, selectedProviderId, selectedRuntimeMode]);
 
     // Quietly resolve/create the bot DM channel (without navigating) when uploading first-message files.
-    const resolveBotDmChannelId = useCallback(async (): Promise<string> => {
-        if (dmChannelId) {
+    const resolveBotDmChannelId = useCallback(async (expectedDraftKey: string): Promise<string> => {
+        if (dmChannelId && scopedDraftKeyRef.current === expectedDraftKey) {
             return dmChannelId;
         }
         let targetBotId = botUserId;
@@ -223,24 +259,27 @@ const NewAgentThreadView: React.FC = () => {
         }
         const chRes = await dispatch(createDirectChannel(currentUserId, targetBotId));
         const resolvedId = chRes.data?.id || '';
-        if (resolvedId) {
+        if (resolvedId && scopedDraftKeyRef.current === expectedDraftKey) {
             setDmChannelId(resolvedId);
         }
         return resolvedId;
     }, [dmChannelId, botUserId, currentUserId, dispatch]);
 
     const handleAddFiles = useCallback(async (files: File[]) => {
-        const channelId = await resolveBotDmChannelId();
+        const uploadDraftKey = scopedDraftKey;
+        const channelId = await resolveBotDmChannelId(uploadDraftKey);
         if (!channelId) {
-            setErrorText(formatMessage({
-                id: 'agent_harness.new_view.upload_channel_error',
-                defaultMessage: 'Could not initialize file upload channel.',
-            }));
+            if (scopedDraftKeyRef.current === uploadDraftKey) {
+                setErrorText(formatMessage({
+                    id: 'agent_harness.new_view.upload_channel_error',
+                    defaultMessage: 'Could not initialize file upload channel.',
+                }));
+            }
             return;
         }
         await Promise.all(files.map(async (file) => {
             const localId = `new_upload_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-            setAttachments((prev) => [
+            updateAttachmentsForKey(uploadDraftKey, (prev) => [
                 ...prev,
                 {id: localId, name: file.name, size: file.size, uploading: true},
             ]);
@@ -253,7 +292,7 @@ const NewAgentThreadView: React.FC = () => {
                 if (!info?.id) {
                     throw new Error('Upload failed');
                 }
-                setAttachments((prev) => prev.map((item) => (
+                updateAttachmentsForKey(uploadDraftKey, (prev) => prev.map((item) => (
                     item.id === localId ? {...item, fileId: info.id, uploading: false} : item
                 )));
             } catch (err) {
@@ -261,16 +300,16 @@ const NewAgentThreadView: React.FC = () => {
                     id: 'agent_harness.composer.upload_failed',
                     defaultMessage: 'Upload failed',
                 });
-                setAttachments((prev) => prev.map((item) => (
+                updateAttachmentsForKey(uploadDraftKey, (prev) => prev.map((item) => (
                     item.id === localId ? {...item, uploading: false, error: msg} : item
                 )));
             }
         }));
-    }, [resolveBotDmChannelId, formatMessage]);
+    }, [scopedDraftKey, resolveBotDmChannelId, updateAttachmentsForKey, formatMessage]);
 
     const handleRemoveAttachment = useCallback((id: string) => {
-        setAttachments((prev) => prev.filter((item) => item.id !== id));
-    }, []);
+        updateAttachmentsForKey(scopedDraftKey, (prev) => prev.filter((item) => item.id !== id));
+    }, [scopedDraftKey, updateAttachmentsForKey]);
 
     const handleOpenSettingsModal = useCallback((options?: {
         tab?: AgentSettingsModalTab;
@@ -315,7 +354,6 @@ const NewAgentThreadView: React.FC = () => {
             return;
         }
         const readyFileIds = attachments.filter((a) => Boolean(a.fileId) && !a.error).map((a) => a.fileId as string);
-        const trimmedCustomCwd = cwdMode === 'custom' ? customCwd.trim() : '';
 
         setSubmitting(true);
         setErrorText(null);
@@ -327,15 +365,20 @@ const NewAgentThreadView: React.FC = () => {
             selectedReasoningEffort :
             undefined;
 
+        const submitDraftKey = scopedDraftKey;
+        const submittedRevision = draftRevisionRef.current;
+        const submittedFileIds = new Set(readyFileIds);
+
         // Always send the exact resolved concrete model and runtime_mode displayed in the composer
         // so server defaults cannot silently diverge from the user's visible selection.
+        // Always use the default workspace folder (cwd omitted / empty).
         const res = await dispatch(createHarnessThread({
             driver_kind: effectiveDriver,
             provider_instance_id: activeEligibleProvider.id,
             model: resolvedModel.id || undefined,
             reasoning_effort: effectiveEffort,
             runtime_mode: resolvedRuntimeMode,
-            cwd: trimmedCustomCwd || undefined,
+            cwd: undefined,
             initial_prompt: prompt,
             file_ids: readyFileIds.length > 0 ? readyFileIds : undefined,
         }));
@@ -354,8 +397,13 @@ const NewAgentThreadView: React.FC = () => {
             return;
         }
 
-        handleDraftChange('');
-        setAttachments([]);
+        if (scopedDraftKeyRef.current === submitDraftKey && draftRevisionRef.current === submittedRevision) {
+            clearComposerDraft(submitDraftKey);
+            setDraft('');
+        }
+        if (submittedFileIds.size > 0) {
+            updateAttachmentsForKey(submitDraftKey, (prev) => prev.filter((item) => !item.fileId || !submittedFileIds.has(item.fileId)));
+        }
 
         // Replace /agents/new so browser Back returns to the prior destination instead of an empty form.
         getHistory().replace(getAgentThreadRoute(team, res.data.id));
@@ -365,14 +413,13 @@ const NewAgentThreadView: React.FC = () => {
         activeEligibleProvider,
         draft,
         attachments,
-        cwdMode,
-        customCwd,
         dispatch,
         selectedModel,
         selectedReasoningEffort,
         resolvedRuntimeMode,
+        scopedDraftKey,
+        updateAttachmentsForKey,
         formatMessage,
-        handleDraftChange,
         team,
     ]);
 
@@ -391,7 +438,6 @@ const NewAgentThreadView: React.FC = () => {
         );
     }
 
-    const envRoot = environment?.workspace_root || '';
     const runnerReady = environment?.status === 'ready';
     const currentDriverKind = activeProvider?.driver_kind || selectedDriver;
     const singleConfigurableProvider = hasSingleConfigurableProvider(providers);
@@ -623,66 +669,10 @@ const NewAgentThreadView: React.FC = () => {
                         </p>
                     </div>
 
-                    <div className='NewAgentThreadView__cwdRow'>
-                        <span className='NewAgentThreadView__cwdLabel'>
-                            <FolderOutlineIcon size={14}/>
-                            <FormattedMessage
-                                id='agent_harness.new_view.working_directory'
-                                defaultMessage='Working directory'
-                            />
-                        </span>
-                        <div className='NewAgentThreadView__cwdControls'>
-                            <select
-                                className='NewAgentThreadView__cwdSelect'
-                                value={cwdMode}
-                                onChange={(e) => setCwdMode(e.target.value as 'default' | 'custom')}
-                                disabled={submitting}
-                                aria-label={formatMessage({
-                                    id: 'agent_harness.new_view.working_directory',
-                                    defaultMessage: 'Working directory',
-                                })}
-                                data-testid='new-agent-thread-cwd-mode'
-                            >
-                                <option value='default'>
-                                    {envRoot ?
-                                        formatMessage({
-                                            id: 'agent_harness.new_view.workspace_default_with_path',
-                                            defaultMessage: 'Workspace default ({path})',
-                                        }, {path: envRoot}) :
-                                        formatMessage({
-                                            id: 'agent_harness.new_view.workspace_default',
-                                            defaultMessage: 'Workspace default',
-                                        })}
-                                </option>
-                                <option value='custom'>
-                                    {formatMessage({
-                                        id: 'agent_harness.new_view.custom_directory',
-                                        defaultMessage: 'Custom directory...',
-                                    })}
-                                </option>
-                            </select>
-
-                            {cwdMode === 'custom' && (
-                                <input
-                                    type='text'
-                                    className='NewAgentThreadView__cwdInput'
-                                    value={customCwd}
-                                    onChange={(e) => setCustomCwd(e.target.value)}
-                                    placeholder={envRoot ? `${envRoot}/subdir` : '/path/on/runner'}
-                                    disabled={submitting}
-                                    aria-label={formatMessage({
-                                        id: 'agent_harness.new_view.custom_directory_input',
-                                        defaultMessage: 'Custom directory path on runner',
-                                    })}
-                                    data-testid='new-agent-thread-cwd-input'
-                                />
-                            )}
-                        </div>
-                    </div>
-
                     <AgentComposer
                         value={draft}
                         onChange={handleDraftChange}
+                        draftKey={scopedDraftKey}
                         autoFocus={true}
                         placeholder={formatMessage({
                             id: 'agent_harness.new_thread.prompt_placeholder',

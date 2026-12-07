@@ -21,6 +21,42 @@ import {ActionTypes} from 'utils/constants';
 
 import type {AgentHarnessViewState, AgentPostStreamState} from 'types/store/agent_harness';
 
+export const AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED = 'AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED';
+export const AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE = 'AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE';
+
+export type AgentStreamWorkLogEntry = {
+    id: string;
+    kind?: string;
+    name?: string;
+    title?: string;
+    status?: string;
+    result?: string;
+    arguments?: unknown;
+};
+
+export type AgentRunStreamSnapshot = {
+    run_id: string;
+    thread_id?: string;
+    post_id: string;
+    seq: number;
+    full_text: string;
+    reasoning_text?: string;
+    tool_calls?: AgentToolCall[];
+    annotations?: AgentAnnotation[];
+    work_log_entries?: AgentStreamWorkLogEntry[];
+    status?: string;
+    is_streaming: boolean;
+};
+
+export type AgentPostStreamStateWithSeq = AgentPostStreamState & {
+    lastSeq?: number;
+    highestObservedSeq?: number;
+    textSeq?: number;
+    reasoningSeq?: number;
+    needsResync?: boolean;
+    workLogEntries?: AgentStreamWorkLogEntry[];
+};
+
 export const initialAgentHarnessState: AgentHarnessViewState = {
     streamsByPostId: {},
     runDetailsByRunId: {},
@@ -53,13 +89,17 @@ export const initialAgentHarnessState: AgentHarnessViewState = {
 const ACTIVE_RUN_STATUS_SET = new Set(['queued', 'provisioning_environment', 'running', 'waiting_approval', 'waiting_input']);
 
 function toTerminalRunStatus(status: string): 'completed' | 'interrupted' | 'failed' {
-    if (status === 'interrupted') {
+    if (status === 'interrupted' || status === 'canceled' || status === 'cancelled') {
         return 'interrupted';
     }
     if (status === 'failed') {
         return 'failed';
     }
     return 'completed';
+}
+
+function isTerminalRunStatus(status: string | undefined): boolean {
+    return Boolean(status) && !ACTIVE_RUN_STATUS_SET.has(status!);
 }
 
 function reconcileIncomingRun(
@@ -87,31 +127,53 @@ function reconcileIncomingRun(
     return incoming;
 }
 
+function settleStreamEntry(
+    baseStreams: Record<string, AgentPostStreamState>,
+    nextStreams: Record<string, AgentPostStreamState>,
+    postId: string,
+    terminalStatus: 'completed' | 'interrupted' | 'failed',
+): Record<string, AgentPostStreamState> {
+    const existingStream = nextStreams[postId];
+    if (!existingStream) {
+        return nextStreams;
+    }
+    if (!existingStream.isStreaming && existingStream.terminalStatus === terminalStatus) {
+        return nextStreams;
+    }
+    const copy = nextStreams === baseStreams ? {...baseStreams} : nextStreams;
+    copy[postId] = {
+        ...existingStream,
+        isStreaming: false,
+        isReasoningDone: true,
+        needsResync: false,
+        cancelled: terminalStatus === 'interrupted' ? true : existingStream.cancelled,
+        terminalStatus,
+        updatedAt: Date.now(),
+    } as AgentPostStreamStateWithSeq;
+    return copy;
+}
+
 function settleStreamForTerminalRun(
     baseStreams: Record<string, AgentPostStreamState>,
     nextStreams: Record<string, AgentPostStreamState>,
     run: AgentRun,
 ): Record<string, AgentPostStreamState> {
-    if (ACTIVE_RUN_STATUS_SET.has(run.status) || !run.response_post_id) {
-        return nextStreams;
-    }
-    const existingStream = nextStreams[run.response_post_id];
-    if (!existingStream) {
+    if (!isTerminalRunStatus(run.status)) {
         return nextStreams;
     }
     const terminalStatus = toTerminalRunStatus(run.status);
-    if (!existingStream.isStreaming && existingStream.terminalStatus === terminalStatus) {
-        return nextStreams;
+    let updated = nextStreams;
+    if (run.response_post_id) {
+        updated = settleStreamEntry(baseStreams, updated, run.response_post_id, terminalStatus);
     }
-    const copy = nextStreams === baseStreams ? {...baseStreams} : nextStreams;
-    copy[run.response_post_id] = {
-        ...existingStream,
-        isStreaming: false,
-        isReasoningDone: true,
-        cancelled: terminalStatus === 'interrupted' ? true : existingStream.cancelled,
-        terminalStatus,
-    };
-    return copy;
+    if (run.id) {
+        for (const [postId, stream] of Object.entries(updated)) {
+            if (stream?.runId === run.id && (stream.isStreaming || stream.terminalStatus !== terminalStatus)) {
+                updated = settleStreamEntry(baseStreams, updated, postId, terminalStatus);
+            }
+        }
+    }
+    return updated;
 }
 
 function parseJsonArray<T>(raw: unknown): T[] | undefined {
@@ -144,8 +206,11 @@ export default function agentHarness(
             run_id?: string;
             run_status?: string;
             next?: string;
+            delta?: string;
+            seq?: number;
             control?: string;
             reasoning?: string;
+            reasoning_delta?: string;
             tool_call?: string;
             annotations?: string;
         } | undefined;
@@ -154,17 +219,74 @@ export default function agentHarness(
             return state;
         }
 
-        const prev: AgentPostStreamState = state.streamsByPostId[postId] ?? {
+        const existingStream = state.streamsByPostId[postId] as AgentPostStreamStateWithSeq | undefined;
+        const prev: AgentPostStreamStateWithSeq = existingStream ?? {
             postId,
             isReasoningDone: false,
             isStreaming: true,
             cancelled: false,
+            lastSeq: 0,
+            needsResync: false,
             updatedAt: Date.now(),
         };
 
         const control = data.control;
         const threadId = data.thread_id || prev.threadId;
         const runId = data.run_id || prev.runId;
+        const incomingSeq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : undefined;
+        const prevSeq = typeof prev.lastSeq === 'number' && Number.isFinite(prev.lastSeq) ? prev.lastSeq : 0;
+        const isTerminalControl = control === 'end' || control === 'cancel';
+
+        // Ignore duplicate or out-of-order non-terminal sequenced chunks so deltas are never double-applied.
+        // Exception: `continue` shares its seq with the paired `tool_call_status_updated` when a request resolves.
+        if (control !== 'start' && !isTerminalControl && incomingSeq !== undefined) {
+            if (incomingSeq < prevSeq) {
+                return state;
+            }
+            if (incomingSeq === prevSeq && control !== 'continue') {
+                return state;
+            }
+        }
+
+        // Detect sequence gaps (e.g., lastSeq=10 followed by seq=12, or mid-stream delta-only join at seq > 1).
+        // Never discard cumulative full-text/reasoning updates across a gap (they self-heal the visible text even when
+        // an HA cluster node lacks the in-memory projector snapshot); only hold back delta-only chunks behind a gap.
+        const carriesCumulativeContent = typeof data.next === 'string' || (typeof data.reasoning === 'string' && typeof data.delta !== 'string');
+        const hasAnySequenceGap = Boolean(
+            control !== 'start' &&
+            !isTerminalControl &&
+            incomingSeq !== undefined && (
+                (prevSeq > 0 && incomingSeq > prevSeq + 1) ||
+                (prevSeq === 0 && incomingSeq > 1)
+            ),
+        );
+        const hasDeltaOnlySequenceGap = hasAnySequenceGap && !carriesCumulativeContent;
+
+        const prevObservedSeq = typeof prev.highestObservedSeq === 'number' && Number.isFinite(prev.highestObservedSeq) ? prev.highestObservedSeq : prevSeq;
+        const highestObservedSeq = incomingSeq === undefined ? prevObservedSeq : Math.max(prevObservedSeq, incomingSeq);
+
+        if (hasDeltaOnlySequenceGap) {
+            const gappedStreamEntry: AgentPostStreamStateWithSeq = {
+                ...prev,
+                postId,
+                threadId,
+                runId,
+                lastSeq: prevSeq,
+                highestObservedSeq,
+                needsResync: true,
+                updatedAt: Date.now(),
+            };
+            return {
+                ...state,
+                streamsByPostId: {
+                    ...state.streamsByPostId,
+                    [postId]: gappedStreamEntry,
+                },
+            };
+        }
+
+        const recoveredGapWithCumulative = hasAnySequenceGap && carriesCumulativeContent;
+
         let isStreaming = prev.isStreaming;
         let cancelled = prev.cancelled;
         let isReasoningDone = prev.isReasoningDone;
@@ -173,12 +295,45 @@ export default function agentHarness(
         let reasoning = prev.reasoning;
         let toolCalls = prev.toolCalls;
         let annotations = prev.annotations;
+        let lastSeq = prevSeq;
+        let textSeq = typeof prev.textSeq === 'number' && Number.isFinite(prev.textSeq) ? prev.textSeq : prevSeq;
+        let reasoningSeq = typeof prev.reasoningSeq === 'number' && Number.isFinite(prev.reasoningSeq) ? prev.reasoningSeq : prevSeq;
+        let needsResync = recoveredGapWithCumulative ? true : Boolean(prev.needsResync);
+
+        if (incomingSeq !== undefined && incomingSeq > prevSeq && !recoveredGapWithCumulative) {
+            lastSeq = incomingSeq;
+        }
 
         if (typeof data.next === 'string') {
-            text = data.next;
+            if (incomingSeq === undefined || incomingSeq >= textSeq || control === 'start') {
+                text = data.next;
+                if (incomingSeq !== undefined) {
+                    textSeq = Math.max(textSeq, incomingSeq);
+                }
+            }
+        } else if (typeof data.delta === 'string') {
+            if (incomingSeq === undefined || (incomingSeq > prevSeq && incomingSeq > textSeq) || control === 'start') {
+                text = `${text ?? ''}${data.delta}`;
+                if (incomingSeq !== undefined) {
+                    textSeq = Math.max(textSeq, incomingSeq);
+                }
+            }
         }
+
         if (typeof data.reasoning === 'string') {
-            reasoning = data.reasoning;
+            if (incomingSeq === undefined || incomingSeq >= reasoningSeq || control === 'start') {
+                reasoning = data.reasoning;
+                if (incomingSeq !== undefined) {
+                    reasoningSeq = Math.max(reasoningSeq, incomingSeq);
+                }
+            }
+        } else if (typeof data.reasoning_delta === 'string') {
+            if (incomingSeq === undefined || (incomingSeq > prevSeq && incomingSeq > reasoningSeq) || control === 'start') {
+                reasoning = `${reasoning ?? ''}${data.reasoning_delta}`;
+                if (incomingSeq !== undefined) {
+                    reasoningSeq = Math.max(reasoningSeq, incomingSeq);
+                }
+            }
         }
 
         const parsedToolCalls = parseJsonArray<AgentToolCall>(data.tool_call);
@@ -197,10 +352,26 @@ export default function agentHarness(
             cancelled = false;
             isReasoningDone = false;
             terminalStatus = undefined;
-            text = typeof data.next === 'string' ? data.next : '';
-            reasoning = '';
+            needsResync = false;
+            if (typeof data.next === 'string') {
+                text = data.next;
+            } else if (typeof data.delta === 'string') {
+                text = data.delta;
+            } else {
+                text = '';
+            }
+            if (typeof data.reasoning === 'string') {
+                reasoning = data.reasoning;
+            } else if (typeof data.reasoning_delta === 'string') {
+                reasoning = data.reasoning_delta;
+            } else {
+                reasoning = '';
+            }
             toolCalls = [];
             annotations = [];
+            lastSeq = incomingSeq ?? 0;
+            textSeq = lastSeq;
+            reasoningSeq = lastSeq;
             break;
         case 'continue':
             isStreaming = true;
@@ -217,35 +388,44 @@ export default function agentHarness(
         case 'end':
             isStreaming = false;
             isReasoningDone = true;
+            needsResync = false;
             terminalStatus = data.run_status === 'failed' ? 'failed' : 'completed';
             break;
         case 'cancel':
             isStreaming = false;
             cancelled = true;
             isReasoningDone = true;
+            needsResync = false;
             terminalStatus = 'interrupted';
             break;
         default:
             break;
         }
 
-        const nextStreams = {
+        const nextStreamEntry: AgentPostStreamStateWithSeq = {
+            ...prev,
+            postId,
+            threadId,
+            runId,
+            terminalStatus,
+            text,
+            reasoning,
+            isReasoningDone,
+            isStreaming,
+            cancelled,
+            toolCalls,
+            annotations,
+            lastSeq,
+            highestObservedSeq: control === 'start' ? lastSeq : Math.max(highestObservedSeq, lastSeq),
+            textSeq,
+            reasoningSeq,
+            needsResync,
+            updatedAt: Date.now(),
+        };
+
+        const nextStreams: Record<string, AgentPostStreamState> = {
             ...state.streamsByPostId,
-            [postId]: {
-                ...prev,
-                postId,
-                threadId,
-                runId,
-                terminalStatus,
-                text,
-                reasoning,
-                isReasoningDone,
-                isStreaming,
-                cancelled,
-                toolCalls,
-                annotations,
-                updatedAt: Date.now(),
-            },
+            [postId]: nextStreamEntry,
         };
 
         if (control === 'start' && threadId) {
@@ -456,9 +636,126 @@ export default function agentHarness(
         };
     }
 
+    case AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED: {
+        const snapshot = action.data as AgentRunStreamSnapshot | undefined;
+        const postId = snapshot?.post_id;
+        if (!postId) {
+            return state;
+        }
+
+        const prev = state.streamsByPostId[postId] as AgentPostStreamStateWithSeq | undefined;
+        const prevSeq = typeof prev?.lastSeq === 'number' && Number.isFinite(prev.lastSeq) ? prev.lastSeq : 0;
+        const incomingSeq = typeof snapshot.seq === 'number' && Number.isFinite(snapshot.seq) ? snapshot.seq : 0;
+        const sameRun = !prev?.runId || !snapshot.run_id || prev.runId === snapshot.run_id;
+
+        // Do not let a stale in-flight active snapshot resurrect an already settled stream
+        // or roll back newer sequenced deltas for the same run.
+        if (sameRun && snapshot.is_streaming) {
+            if (prev?.terminalStatus) {
+                return state;
+            }
+            if (prev && incomingSeq < prevSeq) {
+                return state;
+            }
+        }
+
+        const isTerminalSnapshot = !snapshot.is_streaming && isTerminalRunStatus(snapshot.status);
+        const terminalStatus = isTerminalSnapshot ? toTerminalRunStatus(snapshot.status!) : undefined;
+
+        const coveredSeq = Math.max(incomingSeq, sameRun ? prevSeq : 0);
+        const prevHighestObserved = sameRun && typeof prev?.highestObservedSeq === 'number' && Number.isFinite(prev.highestObservedSeq) ?
+            prev.highestObservedSeq :
+            0;
+        const highestObservedSeq = Math.max(prevHighestObserved, coveredSeq);
+        const prevTextSeq = sameRun && typeof prev?.textSeq === 'number' && Number.isFinite(prev.textSeq) ? prev.textSeq : 0;
+        const prevReasoningSeq = sameRun && typeof prev?.reasoningSeq === 'number' && Number.isFinite(prev.reasoningSeq) ? prev.reasoningSeq : 0;
+        const snapshotCanUpdateText = typeof snapshot.full_text === 'string' && (!sameRun || incomingSeq >= prevTextSeq);
+        const snapshotCanUpdateReasoning = typeof snapshot.reasoning_text === 'string' && (!sameRun || incomingSeq >= prevReasoningSeq);
+        const nextTextSeq = snapshotCanUpdateText ? Math.max(prevTextSeq, incomingSeq) : prevTextSeq;
+        const nextReasoningSeq = snapshotCanUpdateReasoning ? Math.max(prevReasoningSeq, incomingSeq) : prevReasoningSeq;
+        const stillNeedsResync = Boolean(snapshot.is_streaming) && highestObservedSeq > coveredSeq;
+
+        const replacedStream: AgentPostStreamStateWithSeq = {
+            ...(prev ?? {
+                postId,
+                isReasoningDone: false,
+                isStreaming: false,
+                cancelled: false,
+                updatedAt: Date.now(),
+            }),
+            postId,
+            runId: snapshot.run_id || prev?.runId,
+            threadId: snapshot.thread_id || prev?.threadId,
+            text: snapshotCanUpdateText ? snapshot.full_text : (prev?.text ?? ''),
+            reasoning: snapshotCanUpdateReasoning ? snapshot.reasoning_text : (prev?.reasoning ?? ''),
+            toolCalls: Array.isArray(snapshot.tool_calls) ? snapshot.tool_calls : prev?.toolCalls,
+            annotations: Array.isArray(snapshot.annotations) ? snapshot.annotations : prev?.annotations,
+            workLogEntries: Array.isArray(snapshot.work_log_entries) ? snapshot.work_log_entries : prev?.workLogEntries,
+            lastSeq: coveredSeq,
+            highestObservedSeq,
+            textSeq: nextTextSeq,
+            reasoningSeq: nextReasoningSeq,
+            needsResync: stillNeedsResync,
+            isStreaming: Boolean(snapshot.is_streaming),
+            isReasoningDone: !snapshot.is_streaming || Boolean(prev?.isReasoningDone),
+            cancelled: terminalStatus === 'interrupted',
+            terminalStatus,
+            updatedAt: Date.now(),
+        };
+
+        return {
+            ...state,
+            streamsByPostId: {
+                ...state.streamsByPostId,
+                [postId]: replacedStream,
+            },
+        };
+    }
+
+    case AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE: {
+        // When the snapshot endpoint returns 204 (e.g., HA node without the live in-memory projector),
+        // unfreeze lastSeq to highestObservedSeq and clear needsResync so subsequent stream events
+        // continue rendering instead of stalling until the terminal event.
+        const data = action.data as {run_id?: string} | undefined;
+        const runId = data?.run_id;
+        if (!runId) {
+            return state;
+        }
+        let changed = false;
+        const nextStreams: Record<string, AgentPostStreamState> = {...state.streamsByPostId};
+        for (const [postId, rawStream] of Object.entries(state.streamsByPostId)) {
+            const s = rawStream as AgentPostStreamStateWithSeq | undefined;
+            if (!s || s.runId !== runId || !s.needsResync) {
+                continue;
+            }
+            const prevSeq = typeof s.lastSeq === 'number' && Number.isFinite(s.lastSeq) ? s.lastSeq : 0;
+            const observedSeq = typeof s.highestObservedSeq === 'number' && Number.isFinite(s.highestObservedSeq) ? s.highestObservedSeq : prevSeq;
+            const unfrozenSeq = Math.max(prevSeq, observedSeq);
+            const unfrozenEntry: AgentPostStreamStateWithSeq = {
+                ...s,
+                lastSeq: unfrozenSeq,
+                highestObservedSeq: unfrozenSeq,
+                needsResync: false,
+                updatedAt: Date.now(),
+            };
+            nextStreams[postId] = unfrozenEntry;
+            changed = true;
+        }
+        if (!changed) {
+            return state;
+        }
+        return {
+            ...state,
+            streamsByPostId: nextStreams,
+        };
+    }
+
     case ActionTypes.AGENT_HARNESS_TOOL_CALL_UPDATE: {
         const data = action.data as {
             post_id?: string;
+            thread_id?: string;
+            run_id?: string;
+            seq?: number;
             tool_call?: string;
         } | undefined;
         const postId = data?.post_id;
@@ -469,31 +766,68 @@ export default function agentHarness(
         if (!parsedToolCalls) {
             return state;
         }
-        const existingStream = state.streamsByPostId[postId];
-        const prev: AgentPostStreamState = existingStream ?? {
+        const existingStream = state.streamsByPostId[postId] as AgentPostStreamStateWithSeq | undefined;
+        const prev: AgentPostStreamStateWithSeq = existingStream ?? {
             postId,
             isReasoningDone: false,
             isStreaming: true,
             cancelled: false,
+            lastSeq: 0,
+            needsResync: false,
             updatedAt: Date.now(),
         };
+        const incomingSeq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : undefined;
+        const prevSeq = typeof prev.lastSeq === 'number' && Number.isFinite(prev.lastSeq) ? prev.lastSeq : 0;
+        const threadId = data.thread_id || prev.threadId;
+        const runId = data.run_id || prev.runId;
+
+        const prevObservedSeq = typeof prev.highestObservedSeq === 'number' && Number.isFinite(prev.highestObservedSeq) ? prev.highestObservedSeq : prevSeq;
+        const highestObservedSeq = incomingSeq === undefined ? prevObservedSeq : Math.max(prevObservedSeq, incomingSeq);
+
+        if (incomingSeq !== undefined && prevSeq > 0 && incomingSeq < prevSeq) {
+            return state;
+        }
+
+        if (incomingSeq !== undefined && ((prevSeq > 0 && incomingSeq > prevSeq + 1) || (prevSeq === 0 && incomingSeq > 1))) {
+            return {
+                ...state,
+                streamsByPostId: {
+                    ...state.streamsByPostId,
+                    [postId]: {
+                        ...prev,
+                        threadId,
+                        runId,
+                        lastSeq: prevSeq,
+                        highestObservedSeq,
+                        needsResync: true,
+                        updatedAt: Date.now(),
+                    } as AgentPostStreamStateWithSeq,
+                },
+            };
+        }
+
+        const nextSeq = incomingSeq === undefined ? prevSeq : Math.max(prevSeq, incomingSeq);
         return {
             ...state,
             streamsByPostId: {
                 ...state.streamsByPostId,
                 [postId]: {
                     ...prev,
+                    threadId,
+                    runId,
                     isStreaming: existingStream ? existingStream.isStreaming : true,
                     toolCalls: parsedToolCalls,
+                    lastSeq: nextSeq,
+                    highestObservedSeq: Math.max(highestObservedSeq, nextSeq),
                     updatedAt: Date.now(),
-                },
+                } as AgentPostStreamStateWithSeq,
             },
         };
     }
 
     case ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED: {
         const request = action.data as AgentRuntimeRequest | undefined;
-        if (!request?.id) {
+        if (!request?.id || request.kind === 'plan_review') {
             return state;
         }
         const nextRequests = {
@@ -573,9 +907,10 @@ export default function agentHarness(
         const stream = detail.run.response_post_id ? state.streamsByPostId[detail.run.response_post_id] : undefined;
         const reconciledRun = reconcileIncomingRun(detail.run, existingRun, stream);
         const reconciledIsTerminal = !ACTIVE_RUN_STATUS_SET.has(reconciledRun.status);
+        const nonPlanRequests = (detail.requests ?? []).filter((req) => req?.kind !== 'plan_review');
         const filteredRunRequests = reconciledIsTerminal ?
-            (detail.requests ?? []).filter((req) => req?.status !== 'pending') :
-            (detail.requests ?? []);
+            nonPlanRequests.filter((req) => req?.status !== 'pending') :
+            nonPlanRequests;
         const reconciledDetail: AgentRunDetail = (reconciledRun === detail.run && filteredRunRequests.length === (detail.requests ?? []).length) ? detail : {
             ...detail,
             run: reconciledRun,
@@ -1027,7 +1362,7 @@ export default function agentHarness(
             null;
         const authoritativePendingIds = new Set<string>();
         for (const req of detail.pending_requests ?? []) {
-            if (req?.id && req.status === 'pending') {
+            if (req?.id && req.status === 'pending' && req.kind !== 'plan_review') {
                 authoritativePendingIds.add(req.id);
             }
         }
@@ -1048,7 +1383,7 @@ export default function agentHarness(
         }
         const filteredPending: AgentRuntimeRequest[] = [];
         for (const req of detail.pending_requests ?? []) {
-            if (!req?.id) {
+            if (!req?.id || req.kind === 'plan_review') {
                 continue;
             }
             const existing = nextRequests[req.id];
@@ -1147,6 +1482,28 @@ export default function agentHarness(
         const reconciledThread: AgentThread = resolvedThreadStatus === detail.thread.status ?
             detail.thread :
             {...detail.thread, status: resolvedThreadStatus};
+
+        // If the thread detail shows no active runs and the thread itself is settled,
+        // clear any lingering isStreaming streams linked to this threadId (e.g., after laptop sleep
+        // or mobile backgrounding where the response_post_id or terminal WS event was missed).
+        const hasAnyActiveRun = reconciledRuns.some((r) => r && ACTIVE_RUN_STATUS_SET.has(r.status));
+        const threadIsActive = resolvedThreadStatus === 'running' || resolvedThreadStatus === 'waiting_approval' || resolvedThreadStatus === 'waiting_input';
+        if (!hasAnyActiveRun && !threadIsActive) {
+            const latestRun = reconciledRuns.length > 0 ?
+                [...reconciledRuns].sort((a, b) => (b.create_at ?? 0) - (a.create_at ?? 0))[0] :
+                undefined;
+            let fallbackTerminal: 'completed' | 'interrupted' | 'failed' = 'completed';
+            if (latestRun && isTerminalRunStatus(latestRun.status)) {
+                fallbackTerminal = toTerminalRunStatus(latestRun.status);
+            } else if (resolvedThreadStatus === 'error') {
+                fallbackTerminal = 'failed';
+            }
+            for (const [streamPostId, stream] of Object.entries(nextStreams)) {
+                if (stream?.threadId === threadId && stream.isStreaming) {
+                    nextStreams = settleStreamEntry(state.streamsByPostId, nextStreams, streamPostId, fallbackTerminal);
+                }
+            }
+        }
 
         return {
             ...state,

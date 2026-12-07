@@ -785,12 +785,18 @@ func (ch *Channels) newAgentHarnessMCPServer() *agents.MCPServer {
 		return nil
 	}
 	srv := agents.NewMCPServer(agents.MCPServerConfig{
-		Store:  ch.srv.Store().AgentHarness(),
-		Signer: ch.agentHarness.TokenSigner(),
-		Host:   &harnessAppHost{ch: ch},
-		Logger: ch.srv.Log(),
+		Store:     ch.srv.Store().AgentHarness(),
+		Signer:    ch.agentHarness.TokenSigner(),
+		Host:      &harnessAppHost{ch: ch},
+		Schedules: ch.agentHarness,
+		Logger:    ch.srv.Log(),
 	})
-	ch.agentHarness.SetOnRunUntracked(srv.ClearRunCounters)
+	srv.SetSecretRequestManager(ch.agentHarness.SecretRequests())
+	srv.SetSecretApplier(ch.agentHarness)
+	ch.agentHarness.SetOnRunUntracked(func(runID string) {
+		srv.ClearRunCounters(runID)
+		ch.agentHarness.SecretRequests().CancelRunRequests(runID)
+	})
 	return srv
 }
 

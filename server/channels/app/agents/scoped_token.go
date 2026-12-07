@@ -56,9 +56,10 @@ type ScopedRunTokenClaims struct {
 	RunID          string   `json:"run_id"`
 	ThreadID       string   `json:"thread_id"`
 	EnvironmentID  string   `json:"environment_id"`
-	OwnerUserID    string   `json:"owner_user_id"`
-	ChannelID      string   `json:"channel_id"`
-	AllowedFileIDs []string `json:"allowed_file_ids,omitempty"`
+	OwnerUserID    string                 `json:"owner_user_id"`
+	ChannelID      string                 `json:"channel_id"`
+	RuntimeMode    model.AgentRuntimeMode `json:"runtime_mode,omitempty"`
+	AllowedFileIDs []string               `json:"allowed_file_ids,omitempty"`
 	Scopes         []string `json:"scopes"`
 	IssuedAt       int64    `json:"iat"`
 	ExpiresAt      int64    `json:"exp"`

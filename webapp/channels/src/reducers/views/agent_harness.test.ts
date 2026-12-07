@@ -5,7 +5,12 @@ import type {AgentEnvironment, AgentRuntimeRequest, AgentThread} from '@mattermo
 
 import {UserTypes} from 'mattermost-redux/action_types';
 
-import agentHarnessReducer, {initialAgentHarnessState} from 'reducers/views/agent_harness';
+import agentHarnessReducer, {
+    AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+    AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE,
+    type AgentPostStreamStateWithSeq,
+    initialAgentHarnessState,
+} from 'reducers/views/agent_harness';
 
 import {ActionTypes} from 'utils/constants';
 
@@ -795,5 +800,507 @@ describe('reducers/views/agent_harness', () => {
             startedAt: (emptyWsTs || 0) - 10,
         });
         expect(s.providers).toEqual([]);
+    });
+
+    test('tracks lastSeq, appends incremental deltas strictly when seq > lastSeq, and handles snapshot resync', () => {
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', run_id: 'run_seq', thread_id: 'th_seq', control: 'start', seq: 1},
+        });
+        expect((state.streamsByPostId.post_seq as AgentPostStreamStateWithSeq).lastSeq).toBe(1);
+        expect(state.streamsByPostId.post_seq.text).toBe('');
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', control: 'reasoning_summary', reasoning_delta: 'Checking ', seq: 2},
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', control: 'reasoning_summary', reasoning_delta: 'files.', seq: 3},
+        });
+        expect(state.streamsByPostId.post_seq.reasoning).toBe('Checking files.');
+        expect((state.streamsByPostId.post_seq as AgentPostStreamStateWithSeq).lastSeq).toBe(3);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', delta: 'Hello ', seq: 4},
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', delta: 'world', seq: 5},
+        });
+        expect(state.streamsByPostId.post_seq.text).toBe('Hello world');
+        expect((state.streamsByPostId.post_seq as AgentPostStreamStateWithSeq).lastSeq).toBe(5);
+
+        // Duplicate (seq === lastSeq) and out-of-order (seq < lastSeq) deltas are ignored
+        const beforeDup = state;
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', delta: 'world', seq: 5},
+        });
+        expect(state).toBe(beforeDup);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', delta: 'stale', seq: 3},
+        });
+        expect(state).toBe(beforeDup);
+        expect(state.streamsByPostId.post_seq.text).toBe('Hello world');
+
+        // Full snapshot replacement advances lastSeq and replaces text/reasoning/workLogEntries
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_seq',
+                thread_id: 'th_seq',
+                post_id: 'post_seq',
+                seq: 10,
+                full_text: 'Hello world from resync',
+                reasoning_text: 'Resynced thought',
+                work_log_entries: [{id: 'w1', kind: 'tool_call', name: 'read_file', status: 'completed'}],
+                status: 'running',
+                is_streaming: true,
+            },
+        });
+        const snapStream = state.streamsByPostId.post_seq as AgentPostStreamStateWithSeq;
+        expect(snapStream.text).toBe('Hello world from resync');
+        expect(snapStream.reasoning).toBe('Resynced thought');
+        expect(snapStream.lastSeq).toBe(10);
+        expect(snapStream.isStreaming).toBe(true);
+        expect(snapStream.workLogEntries).toHaveLength(1);
+
+        // Subsequent delta with seq > 10 appends cleanly; stale snapshot with seq < 10 is ignored
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_seq', delta: '!', seq: 11},
+        });
+        expect(state.streamsByPostId.post_seq.text).toBe('Hello world from resync!');
+
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_seq',
+                post_id: 'post_seq',
+                seq: 8,
+                full_text: 'Older snapshot',
+                status: 'running',
+                is_streaming: true,
+            },
+        });
+        expect(state.streamsByPostId.post_seq.text).toBe('Hello world from resync!');
+        expect((state.streamsByPostId.post_seq as AgentPostStreamStateWithSeq).lastSeq).toBe(11);
+    });
+
+    test('clears stuck streaming spinners on terminal run/thread detail across completed, failed, canceled, and interrupted', () => {
+        // 1. Run detail matched via runId even without response_post_id settles canceled -> interrupted
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_sleep_1', run_id: 'run_sleep_1', thread_id: 'th_sleep', control: 'start', seq: 1},
+        });
+        expect(state.streamsByPostId.post_sleep_1.isStreaming).toBe(true);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUN_DETAIL_RECEIVED,
+            data: {
+                run: {
+                    id: 'run_sleep_1',
+                    agent_thread_id: 'th_sleep',
+                    driver_kind: 'claude',
+                    status: 'canceled',
+                    started_at: 100,
+                    completed_at: 200,
+                    create_at: 100,
+                },
+                items: [],
+                requests: [],
+            },
+        });
+        expect(state.streamsByPostId.post_sleep_1.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post_sleep_1.cancelled).toBe(true);
+        expect(state.streamsByPostId.post_sleep_1.terminalStatus).toBe('interrupted');
+
+        // 2. Thread detail with settled thread clears stuck threadId stream even if run has different/missing post id
+        let s2 = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_sleep_2', thread_id: 'th_sleep_2', control: 'start', seq: 1},
+        });
+        expect(s2.streamsByPostId.post_sleep_2.isStreaming).toBe(true);
+
+        s2 = agentHarnessReducer(s2, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+            fetchSeq: 1,
+            data: {
+                thread: {
+                    id: 'th_sleep_2',
+                    owner_user_id: 'u1',
+                    environment_id: 'env1',
+                    channel_id: 'ch1',
+                    root_post_id: 'rp1',
+                    bot_user_id: 'bot1',
+                    title: 'Sleep Test',
+                    title_source: 'user',
+                    driver_kind: 'codex',
+                    status: 'error',
+                    archived_at: 0,
+                    create_at: 10,
+                    update_at: 20,
+                    delete_at: 0,
+                },
+                runs: [{
+                    id: 'run_sleep_2',
+                    agent_thread_id: 'th_sleep_2',
+                    driver_kind: 'codex',
+                    status: 'failed',
+                    started_at: 10,
+                    completed_at: 20,
+                    create_at: 10,
+                }],
+                pending_requests: [],
+            },
+        });
+        expect(s2.streamsByPostId.post_sleep_2.isStreaming).toBe(false);
+        expect(s2.streamsByPostId.post_sleep_2.terminalStatus).toBe('failed');
+    });
+
+    test('detects sequence gaps (10 -> 12 -> snapshot -> 13) without dropping deltas, tracks tool_call seq, and keeps unsequenced next safe', () => {
+        // Seed stream at seq=10 via snapshot
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_gap',
+                thread_id: 'th_gap',
+                post_id: 'post_gap',
+                seq: 10,
+                full_text: 'Part 10',
+                reasoning_text: 'Reason 10',
+                status: 'running',
+                is_streaming: true,
+            },
+        });
+        expect((state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq).lastSeq).toBe(10);
+        expect((state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq).needsResync).toBe(false);
+
+        // Gap: seq=12 arrives (missing seq=11) -> must NOT advance lastSeq past 10 or silently apply delta
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_gap', run_id: 'run_gap', delta: ' Part 12', seq: 12},
+        });
+        let stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.lastSeq).toBe(10);
+        expect(stream.needsResync).toBe(true);
+        expect(stream.text).toBe('Part 10');
+
+        // Even if cumulative `next` is also attached on a gapped frame, gap detection still fires and does not advance lastSeq
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_gap', run_id: 'run_gap', next: 'Part 10 Part 11 Part 12', delta: ' Part 12', seq: 12},
+        });
+        stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.lastSeq).toBe(10);
+        expect(stream.needsResync).toBe(true);
+
+        // Authoritative snapshot arrives at seq=12 -> replaces text/reasoning/lastSeq cleanly and clears needsResync
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_gap',
+                thread_id: 'th_gap',
+                post_id: 'post_gap',
+                seq: 12,
+                full_text: 'Part 10 Part 11 Part 12',
+                reasoning_text: 'Reason 12',
+                status: 'running',
+                is_streaming: true,
+            },
+        });
+        stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.text).toBe('Part 10 Part 11 Part 12');
+        expect(stream.reasoning).toBe('Reason 12');
+        expect(stream.lastSeq).toBe(12);
+        expect(stream.needsResync).toBe(false);
+
+        // Contiguous seq=13 applies cleanly
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_gap', delta: ' Part 13', seq: 13},
+        });
+        stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.text).toBe('Part 10 Part 11 Part 12 Part 13');
+        expect(stream.lastSeq).toBe(13);
+        expect(stream.needsResync).toBe(false);
+
+        // Sequenced tool_call_status_updated advances lastSeq (14) and paired `continue` with same seq=14 stays valid
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_TOOL_CALL_UPDATE,
+            data: {
+                post_id: 'post_gap',
+                run_id: 'run_gap',
+                seq: 14,
+                tool_call: JSON.stringify([{id: 'tc_14', name: 'read_file', status: 4}]),
+            },
+        });
+        stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.lastSeq).toBe(14);
+        expect(stream.needsResync).toBe(false);
+        expect(stream.toolCalls).toHaveLength(1);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_gap', control: 'continue', seq: 14},
+        });
+        stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.isStreaming).toBe(true);
+        expect(stream.lastSeq).toBe(14);
+
+        // Gap on tool_call_status_updated (14 -> 16) sets needsResync without advancing lastSeq
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_TOOL_CALL_UPDATE,
+            data: {
+                post_id: 'post_gap',
+                run_id: 'run_gap',
+                seq: 16,
+                tool_call: JSON.stringify([{id: 'tc_16', name: 'write_file', status: 4}]),
+            },
+        });
+        stream = state.streamsByPostId.post_gap as AgentPostStreamStateWithSeq;
+        expect(stream.lastSeq).toBe(14);
+        expect(stream.needsResync).toBe(true);
+
+        // Unsequenced cumulative `next` fallback continues to work safely without seq
+        let legacyState = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_legacy', next: 'Hello'},
+        });
+        legacyState = agentHarnessReducer(legacyState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_legacy', next: 'Hello world'},
+        });
+        expect(legacyState.streamsByPostId.post_legacy.text).toBe('Hello world');
+        expect((legacyState.streamsByPostId.post_legacy as AgentPostStreamStateWithSeq).needsResync).toBe(false);
+    });
+
+    test('filters out legacy plan_review requests across runtime request, run detail, and thread detail actions', () => {
+        const planReq: AgentRuntimeRequest = {
+            id: 'req_plan_legacy',
+            run_id: 'run_p1',
+            agent_thread_id: 'th_p1',
+            kind: 'plan_review',
+            status: 'pending',
+            payload: {plan: 'Legacy plan'},
+            create_at: 100,
+            resolved_at: 0,
+        };
+        const approvalReq: AgentRuntimeRequest = {
+            id: 'req_approval_real',
+            run_id: 'run_p1',
+            agent_thread_id: 'th_p1',
+            kind: 'approval',
+            status: 'pending',
+            payload: {tool_name: 'shell', command: 'ls'},
+            create_at: 101,
+            resolved_at: 0,
+        };
+
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_RUNTIME_REQUEST_RECEIVED,
+            data: planReq,
+        });
+        expect(state.runtimeRequestsById.req_plan_legacy).toBeUndefined();
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_RUN_DETAIL_RECEIVED,
+            data: {
+                run: {id: 'run_p1', agent_thread_id: 'th_p1', driver_kind: 'claude', status: 'running', started_at: 10, completed_at: 0, create_at: 10},
+                items: [],
+                requests: [planReq, approvalReq],
+            },
+        });
+        expect(state.runtimeRequestsById.req_plan_legacy).toBeUndefined();
+        expect(state.runtimeRequestsById.req_approval_real).toBeDefined();
+        expect(state.runDetailsByRunId.run_p1.requests.map((r) => r.id)).toEqual(['req_approval_real']);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_THREAD_DETAIL_RECEIVED,
+            fetchSeq: 1,
+            data: {
+                thread: {
+                    id: 'th_p1',
+                    owner_user_id: 'u1',
+                    environment_id: 'env1',
+                    channel_id: 'ch1',
+                    root_post_id: 'rp1',
+                    bot_user_id: 'bot1',
+                    title: 'Plan filter test',
+                    title_source: 'user',
+                    driver_kind: 'claude',
+                    archived_at: 0,
+                    create_at: 10,
+                    update_at: 20,
+                    delete_at: 0,
+                },
+                runs: [],
+                pending_requests: [planReq, approvalReq],
+            },
+        });
+        expect(state.runtimeRequestsById.req_plan_legacy).toBeUndefined();
+        expect(state.threadDetailsById.th_p1.pending_requests.map((r) => r.id)).toEqual(['req_approval_real']);
+    });
+
+    test('keeps needsResync true when snapshot 12 arrives after higher observed seq 13 and flags mid-stream tool gaps', () => {
+        let state = initialAgentHarnessState;
+
+        // Mid-stream tool call arriving at seq 5 with prevSeq=0 must trigger needsResync without advancing lastSeq.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_TOOL_CALL_UPDATE,
+            data: {
+                post_id: 'post_tool_gap',
+                run_id: 'run_tool_gap',
+                thread_id: 'th_tool_gap',
+                seq: 5,
+                tool_call: JSON.stringify([{id: 'tc1', name: 'search', status: 'running'}]),
+            },
+        });
+        const toolStream = state.streamsByPostId.post_tool_gap as AgentPostStreamStateWithSeq;
+        expect(toolStream.lastSeq).toBe(0);
+        expect(toolStream.highestObservedSeq).toBe(5);
+        expect(toolStream.needsResync).toBe(true);
+
+        // Start contiguous stream up to seq 10, then observe seq 12 and seq 13 while snapshot 12 is in flight.
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_gap2',
+                post_id: 'post_gap2',
+                thread_id: 'th_gap2',
+                seq: 10,
+                full_text: 'At 10',
+                is_streaming: true,
+            },
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_gap2', run_id: 'run_gap2', seq: 12, delta: ' 12'},
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_gap2', run_id: 'run_gap2', seq: 13, delta: ' 13'},
+        });
+
+        // Snapshot 12 arrives, but seq 13 was already observed -> needsResync MUST stay true!
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_gap2',
+                post_id: 'post_gap2',
+                thread_id: 'th_gap2',
+                seq: 12,
+                full_text: 'At 12',
+                is_streaming: true,
+            },
+        });
+        const afterSnap12 = state.streamsByPostId.post_gap2 as AgentPostStreamStateWithSeq;
+        expect(afterSnap12.lastSeq).toBe(12);
+        expect(afterSnap12.highestObservedSeq).toBe(13);
+        expect(afterSnap12.needsResync).toBe(true);
+
+        // Follow-up snapshot 13 covers highestObservedSeq -> clears needsResync!
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_gap2',
+                post_id: 'post_gap2',
+                thread_id: 'th_gap2',
+                seq: 13,
+                full_text: 'At 13',
+                is_streaming: true,
+            },
+        });
+        const afterSnap13 = state.streamsByPostId.post_gap2 as AgentPostStreamStateWithSeq;
+        expect(afterSnap13.lastSeq).toBe(13);
+        expect(afterSnap13.needsResync).toBe(false);
+    });
+
+    test('cumulative text across a gap renders immediately and 204 snapshot-unavailable unfreezes delta flow', () => {
+        let state = agentHarnessReducer(undefined, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', thread_id: 'th_ha', control: 'start', seq: 1, next: 'Hello'},
+        });
+
+        // Delta-only gap (seq 1 -> seq 4) stalls delta application and flags needsResync.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', seq: 4, delta: ' missed'},
+        });
+        expect((state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq).needsResync).toBe(true);
+        expect(state.streamsByPostId.post_ha.text).toBe('Hello');
+
+        // A cumulative `next` update at seq 6 MUST self-heal text immediately rather than freezing,
+        // while keeping lastSeq at 1 and needsResync=true so a valid snapshot can still reconcile tool calls.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', seq: 6, next: 'Hello recovered world'},
+        });
+        expect(state.streamsByPostId.post_ha.text).toBe('Hello recovered world');
+        expect((state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq).lastSeq).toBe(1);
+        expect((state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq).needsResync).toBe(true);
+
+        // Now simulate another delta-only gap (seq 6 -> seq 9) followed by 204 snapshot-unavailable on a different HA node.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', seq: 9, delta: ' gap'},
+        });
+        expect((state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq).needsResync).toBe(true);
+
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE,
+            data: {run_id: 'run_ha'},
+        });
+        const unfrozen = state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq;
+        expect(unfrozen.needsResync).toBe(false);
+        expect(unfrozen.lastSeq).toBe(9);
+
+        // Subsequent delta at seq 10 now flows cleanly without stalling until terminal event!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', seq: 10, delta: '!'},
+        });
+        expect(state.streamsByPostId.post_ha.text).toBe('Hello recovered world!');
+        expect((state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq).lastSeq).toBe(10);
+
+        // Older in-flight snapshot (seq 11) MUST reconcile tool calls without rolling back newer cumulative text (seq 13),
+        // AND a delayed delta at seq 12 MUST NOT corrupt seq 13's text or reasoning!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', seq: 13, next: 'ABCD', reasoning: 'WXYZ'},
+        });
+        state = agentHarnessReducer(state, {
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: {
+                run_id: 'run_ha',
+                post_id: 'post_ha',
+                thread_id: 'th_ha',
+                seq: 11,
+                full_text: 'AB',
+                reasoning_text: 'WX',
+                tool_calls: [{id: 'tc_11', name: 'read_file', description: 'Read', status: 2}],
+                is_streaming: true,
+            },
+        });
+        const afterOlderSnap = state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq;
+        expect(afterOlderSnap.text).toBe('ABCD');
+        expect(afterOlderSnap.reasoning).toBe('WXYZ');
+        expect(afterOlderSnap.toolCalls?.map((t) => t.id)).toEqual(['tc_11']);
+        expect(afterOlderSnap.lastSeq).toBe(11);
+        expect(afterOlderSnap.needsResync).toBe(true);
+
+        // Delayed delta at seq 12 (between snapshot seq 11 and displayed cumulative seq 13) must NOT append onto ABCD/WXYZ.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {post_id: 'post_ha', run_id: 'run_ha', seq: 12, delta: 'C', reasoning_delta: 'Y'},
+        });
+        const afterDelayedDelta = state.streamsByPostId.post_ha as AgentPostStreamStateWithSeq;
+        expect(afterDelayedDelta.text).toBe('ABCD');
+        expect(afterDelayedDelta.reasoning).toBe('WXYZ');
+        expect(afterDelayedDelta.lastSeq).toBe(12);
     });
 });

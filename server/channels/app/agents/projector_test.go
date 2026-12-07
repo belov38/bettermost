@@ -5,6 +5,8 @@ package agents
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -538,4 +540,700 @@ func TestProjectorMultiQuestionUserInputPerQuestionMapping(t *testing.T) {
 	require.Len(t, legacyCalls, 2)
 	assert.Equal(t, ToolCallStatusSuccess, legacyCalls[0].Status)
 	assert.Equal(t, ToolCallStatusSuccess, legacyCalls[1].Status)
+}
+
+func TestProjectorIncrementalDeltasSeqAndStreamSnapshot(t *testing.T) {
+	pub := &fakeEventPublisher{}
+	posts := &fakePostUpdater{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	now := time.Unix(1700000000, 0)
+	proj := NewProjector(ProjectorConfig{
+		Publisher:          pub,
+		PostUpdater:        posts,
+		CheckpointInterval: 10 * time.Second,
+		Now:                func() time.Time { return now },
+	})
+
+	meta := RunProjectionMeta{
+		RunID:          model.NewId(),
+		ThreadID:       model.NewId(),
+		OwnerUserID:    model.NewId(),
+		ResponsePostID: model.NewId(),
+	}
+
+	// Unknown run returns false.
+	snap, ok := proj.GetRunStreamSnapshot(meta.RunID)
+	assert.False(t, ok)
+	assert.Nil(t, snap)
+
+	proj.HandleRunStarted(meta)
+	proj.HandleReasoningDelta(meta, "Step 1: ")
+	proj.HandleReasoningDelta(meta, "check Q3 budget.")
+	proj.HandleTextDelta(rctx, meta, "Hello ")
+	proj.HandleTextDelta(rctx, meta, "world")
+
+	toolItem := &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        meta.RunID,
+		Ordinal:      1,
+		NativeItemId: "call_budget",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "read_file",
+		Payload:      json.RawMessage(`{"name":"read_file","arguments":{"path":"Q3_Budget.xlsx"},"result":"ok"}`),
+	}
+	proj.HandleItemUpsert(meta, toolItem)
+
+	// Mid-stream snapshot reflects accumulated state, work log, and monotonic seq.
+	snap, ok = proj.GetRunStreamSnapshot(meta.RunID)
+	require.True(t, ok)
+	require.NotNil(t, snap)
+	assert.Equal(t, meta.RunID, snap.RunID)
+	assert.Equal(t, meta.ThreadID, snap.ThreadID)
+	assert.Equal(t, meta.ResponsePostID, snap.PostID)
+	assert.Equal(t, int64(6), snap.Seq)
+	assert.Equal(t, "Hello world", snap.FullText)
+	assert.Equal(t, "Step 1: check Q3 budget.", snap.ReasoningText)
+	assert.Equal(t, model.AgentRunStatusRunning, snap.Status)
+	assert.True(t, snap.IsStreaming)
+	require.Len(t, snap.WorkLogEntries, 1)
+	assert.Equal(t, "call_budget", snap.WorkLogEntries[0].ID)
+	assert.Equal(t, "read_file", snap.WorkLogEntries[0].Name)
+
+	// Request opened transitions snapshot status to waiting_approval.
+	req := &model.AgentRuntimeRequest{
+		Id:              model.NewId(),
+		RunId:           meta.RunID,
+		AgentThreadId:   meta.ThreadID,
+		NativeRequestId: "req_approve",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload:         json.RawMessage(`{"name":"bash","arguments":{"command":"ls"}}`),
+	}
+	proj.HandleRequestOpened(meta, req)
+	snap, ok = proj.GetRunStreamSnapshot(meta.RunID)
+	require.True(t, ok)
+	assert.Equal(t, model.AgentRunStatusWaitingApproval, snap.Status)
+	assert.Equal(t, int64(7), snap.Seq)
+
+	// Verify text and reasoning deltas emit BOTH backward-compatible cumulative fields (`next`, `reasoning`)
+	// AND incremental delta fields (`delta`, `reasoning_delta`) + monotonic `seq`.
+	var prevSeq int64
+	var textDeltas []string
+	var textCumulatives []string
+	var reasoningDeltas []string
+	var reasoningCumulatives []string
+	for _, ev := range pub.Events() {
+		if ev.Event.EventType() != model.WebsocketEventAgentsPostUpdate {
+			continue
+		}
+		data := ev.Event.GetData()
+		seqVal, hasSeq := data["seq"].(int64)
+		require.True(t, hasSeq, "post_update event must include seq")
+		assert.Greater(t, seqVal, prevSeq, "seq must strictly increase")
+		prevSeq = seqVal
+		if delta, ok := data["delta"].(string); ok {
+			textDeltas = append(textDeltas, delta)
+			nextVal, hasNext := data["next"].(string)
+			require.True(t, hasNext, "text delta event must preserve backward-compatible cumulative `next` for shipped mobile/web clients")
+			textCumulatives = append(textCumulatives, nextVal)
+		}
+		if rDelta, ok := data["reasoning_delta"].(string); ok {
+			reasoningDeltas = append(reasoningDeltas, rDelta)
+			rVal, hasReasoning := data["reasoning"].(string)
+			require.True(t, hasReasoning, "reasoning delta event must preserve backward-compatible cumulative `reasoning` for shipped mobile/web clients")
+			reasoningCumulatives = append(reasoningCumulatives, rVal)
+		}
+	}
+	assert.Equal(t, []string{"Hello ", "world"}, textDeltas)
+	assert.Equal(t, []string{"Hello ", "Hello world"}, textCumulatives)
+	assert.Equal(t, []string{"Step 1: ", "check Q3 budget."}, reasoningDeltas)
+	assert.Equal(t, []string{"Step 1: ", "Step 1: check Q3 budget."}, reasoningCumulatives)
+
+	// Terminal completion clears the live snapshot.
+	_, err := proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "", "")
+	require.NoError(t, err)
+	snap, ok = proj.GetRunStreamSnapshot(meta.RunID)
+	assert.False(t, ok)
+	assert.Nil(t, snap)
+}
+
+func TestProjectorSnapshotConcurrentRace(t *testing.T) {
+	pub := &fakeEventPublisher{}
+	posts := &fakePostUpdater{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	proj := NewProjector(ProjectorConfig{
+		Publisher:          pub,
+		PostUpdater:        posts,
+		CheckpointInterval: time.Nanosecond,
+	})
+
+	const iterations = 40
+	for iter := 0; iter < iterations; iter++ {
+		meta := RunProjectionMeta{
+			RunID:          model.NewId(),
+			ThreadID:       model.NewId(),
+			OwnerUserID:    model.NewId(),
+			ResponsePostID: model.NewId(),
+		}
+
+		proj.HandleRunStarted(meta)
+
+		var wg sync.WaitGroup
+		stopReaders := make(chan struct{})
+
+		// Concurrent snapshot readers racing against deltas, checkpoints, and terminal finalization.
+		for r := 0; r < 4; r++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-stopReaders:
+						return
+					default:
+						snap, ok := proj.GetRunStreamSnapshot(meta.RunID)
+						if ok {
+							_ = snap.FullText
+							_ = snap.Seq
+							_ = snap.IsStreaming
+						}
+					}
+				}
+			}()
+		}
+
+		// Concurrent text & reasoning deltas (triggering post checkpoints).
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				proj.HandleReasoningDelta(meta, "r")
+				proj.HandleTextDelta(rctx, meta, "chunk ")
+			}
+		}()
+
+		// Concurrent terminal finalization.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "fallback", "")
+			assert.NoError(t, err)
+		}()
+
+		time.Sleep(time.Millisecond)
+		close(stopReaders)
+		wg.Wait()
+
+		// Ensure finalized runs never return an active snapshot after completion.
+		_, _ = proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "fallback", "")
+		snap, ok := proj.GetRunStreamSnapshot(meta.RunID)
+		assert.False(t, ok)
+		assert.Nil(t, snap)
+	}
+}
+
+func TestProjectorToolCallProjectionSafety(t *testing.T) {
+	pub := &fakeEventPublisher{}
+	posts := &fakePostUpdater{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	proj := NewProjector(ProjectorConfig{
+		Publisher:          pub,
+		PostUpdater:        posts,
+		CheckpointInterval: time.Hour,
+	})
+
+	meta := RunProjectionMeta{
+		RunID:          model.NewId(),
+		ThreadID:       model.NewId(),
+		OwnerUserID:    model.NewId(),
+		ResponsePostID: model.NewId(),
+	}
+
+	proj.HandleRunStarted(meta)
+
+	// 1. request_secret & bettermost_apply_secret_ref must redact ALL arguments, description, and result.
+	secretReqPayload, err := json.Marshal(map[string]any{
+		"name":        "mcp__bettermost__request_secret",
+		"description": "Private Stripe live key prompt description",
+		"arguments": map[string]any{
+			"title":       "Enter Stripe Production API Key",
+			"description": "Used for billing sync only",
+			"placeholder": "sk_live_...",
+			"secret_name": "STRIPE_PROD_KEY",
+			"secret_ref":  "sec_ref_private_12345",
+		},
+		"result": `{"secret_ref":"sec_ref_private_12345"}`,
+	})
+	require.NoError(t, err)
+	proj.HandleItemUpsert(meta, &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        meta.RunID,
+		Ordinal:      1,
+		NativeItemId: "call_secret_1",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "request_secret",
+		Payload:      secretReqPayload,
+	})
+
+	applySecretPayload, err := json.Marshal(map[string]any{
+		"name": "bettermost_apply_secret_ref",
+		"arguments": map[string]any{
+			"secret_ref":  "sec_ref_private_99999",
+			"secret_name": "DB_PASSWORD",
+		},
+		"result": "applied sec_ref_private_99999",
+	})
+	require.NoError(t, err)
+	proj.HandleItemUpsert(meta, &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        meta.RunID,
+		Ordinal:      2,
+		NativeItemId: "call_secret_2",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "bettermost_apply_secret_ref",
+		Payload:      applySecretPayload,
+	})
+
+	// 2. 1 MiB html_render & html_preview must strip raw html source while keeping safe compact metadata.
+	oneMiBHTML := "<!doctype html><html><body>" + strings.Repeat("<div>Q3 Metric Row</div>", 50000) + "</body></html>"
+	require.Greater(t, len(oneMiBHTML), 1024*1024)
+
+	htmlRenderPayload, err := json.Marshal(map[string]any{
+		"name": "mcp__bettermost__html_render",
+		"arguments": map[string]any{
+			"title":       "Q3 Revenue Dashboard",
+			"width":       960,
+			"height":      640,
+			"artifact_id": "art_q3_rev_01",
+			"html":        oneMiBHTML,
+		},
+		"result": `{"artifact_id":"art_q3_rev_01"}`,
+	})
+	require.NoError(t, err)
+	proj.HandleItemUpsert(meta, &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        meta.RunID,
+		Ordinal:      3,
+		NativeItemId: "call_html_render",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "html_render",
+		Payload:      htmlRenderPayload,
+	})
+
+	htmlPreviewPayload, err := json.Marshal(map[string]any{
+		"name": "html_preview",
+		"arguments": map[string]any{
+			"title":  "Draft Chart",
+			"height": 420,
+			"html":   oneMiBHTML,
+		},
+	})
+	require.NoError(t, err)
+	proj.HandleItemUpsert(meta, &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        meta.RunID,
+		Ordinal:      4,
+		NativeItemId: "call_html_preview",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "html_preview",
+		Payload:      htmlPreviewPayload,
+	})
+
+	// 3. Oversized generic tool arguments must be safely truncated and total projected JSON capped <= 64 KiB.
+	hugeGenericPayload, err := json.Marshal(map[string]any{
+		"name": "write_file",
+		"arguments": map[string]any{
+			"file_path": "docs/report.md",
+			"content":   strings.Repeat("A", 120*1024),
+		},
+		"result": strings.Repeat("R", 16*1024),
+	})
+	require.NoError(t, err)
+	proj.HandleItemUpsert(meta, &model.AgentTurnItem{
+		Id:           model.NewId(),
+		RunId:        meta.RunID,
+		Ordinal:      5,
+		NativeItemId: "call_huge_generic",
+		Kind:         model.AgentTurnItemKindToolCall,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Title:        "write_file",
+		Payload:      hugeGenericPayload,
+	})
+
+	// Also inspect mid-stream snapshot to ensure work_log_entries and tool_calls are sanitized in memory too.
+	snap, ok := proj.GetRunStreamSnapshot(meta.RunID)
+	require.True(t, ok)
+	snapRaw, err := json.Marshal(snap)
+	require.NoError(t, err)
+	assert.NotContains(t, string(snapRaw), "STRIPE_PROD_KEY")
+	assert.NotContains(t, string(snapRaw), "sec_ref_private")
+	assert.NotContains(t, string(snapRaw), "Enter Stripe Production API Key")
+	assert.NotContains(t, string(snapRaw), "Q3 Metric Row")
+
+	_, err = proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusCompleted, "Report ready.", "")
+	require.NoError(t, err)
+
+	updates := posts.Updates()
+	require.Len(t, updates, 1)
+	toolCallsProp, ok := updates[0].Props["tool_calls"].(string)
+	require.True(t, ok, "final post must persist sanitized tool_calls prop")
+	assert.LessOrEqual(t, len(toolCallsProp), maxProjectedToolCallsBytes)
+
+	// No secret prompt fields or secret refs anywhere in persisted post props.
+	assert.NotContains(t, toolCallsProp, "Enter Stripe Production API Key")
+	assert.NotContains(t, toolCallsProp, "Used for billing sync only")
+	assert.NotContains(t, toolCallsProp, "sk_live_")
+	assert.NotContains(t, toolCallsProp, "STRIPE_PROD_KEY")
+	assert.NotContains(t, toolCallsProp, "DB_PASSWORD")
+	assert.NotContains(t, toolCallsProp, "sec_ref_private")
+
+	// No 1 MiB HTML payload in persisted post props.
+	assert.NotContains(t, toolCallsProp, "Q3 Metric Row")
+
+	var decoded []AgentsToolCall
+	require.NoError(t, json.Unmarshal([]byte(toolCallsProp), &decoded))
+	require.Len(t, decoded, 5)
+
+	// Verify request_secret & bettermost_apply_secret_ref args are redacted.
+	assert.Equal(t, map[string]any{"redacted": true}, decoded[0].Arguments)
+	assert.Empty(t, decoded[0].Description)
+	assert.Empty(t, decoded[0].Result)
+	assert.Equal(t, map[string]any{"redacted": true}, decoded[1].Arguments)
+	assert.Empty(t, decoded[1].Result)
+
+	// Verify html_render kept safe metadata only.
+	htmlRenderArgs, ok := decoded[2].Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Q3 Revenue Dashboard", htmlRenderArgs["title"])
+	assert.Equal(t, float64(960), htmlRenderArgs["width"])
+	assert.Equal(t, float64(640), htmlRenderArgs["height"])
+	assert.Equal(t, "art_q3_rev_01", htmlRenderArgs["artifact_id"])
+	assert.NotContains(t, htmlRenderArgs, "html")
+
+	// Verify html_preview kept safe metadata only.
+	htmlPreviewArgs, ok := decoded[3].Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Draft Chart", htmlPreviewArgs["title"])
+	assert.Equal(t, float64(420), htmlPreviewArgs["height"])
+	assert.NotContains(t, htmlPreviewArgs, "html")
+
+	// Verify write_file preserved file_path while truncating huge content.
+	genericArgs, ok := decoded[4].Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "docs/report.md", genericArgs["file_path"])
+	assert.Less(t, len(fmt.Sprint(genericArgs["content"])), 1024)
+
+	// Verify hard 64 KiB cap even across hundreds of tool calls in a single run.
+	manyMeta := RunProjectionMeta{
+		RunID:          model.NewId(),
+		ThreadID:       model.NewId(),
+		OwnerUserID:    model.NewId(),
+		ResponsePostID: model.NewId(),
+	}
+	for i := 0; i < 400; i++ {
+		p, mErr := json.Marshal(map[string]any{
+			"name": fmt.Sprintf("read_file_%03d", i),
+			"arguments": map[string]any{
+				"path": fmt.Sprintf("workspace/subdir/module_%03d/source_file.go", i),
+				"note": strings.Repeat("x", 200),
+			},
+			"result": strings.Repeat("y", 500),
+		})
+		require.NoError(t, mErr)
+		proj.HandleItemUpsert(manyMeta, &model.AgentTurnItem{
+			Id:           model.NewId(),
+			RunId:        manyMeta.RunID,
+			Ordinal:      i + 1,
+			NativeItemId: fmt.Sprintf("many_%03d", i),
+			Kind:         model.AgentTurnItemKindToolCall,
+			Status:       model.AgentTurnItemStatusCompleted,
+			Title:        fmt.Sprintf("read_file_%03d", i),
+			Payload:      p,
+		})
+	}
+	_, err = proj.HandleRunTerminal(rctx, manyMeta, model.AgentRunStatusCompleted, "Done.", "")
+	require.NoError(t, err)
+	allUpdates := posts.Updates()
+	require.Len(t, allUpdates, 2)
+	cappedProp, ok := allUpdates[1].Props["tool_calls"].(string)
+	require.True(t, ok)
+	assert.LessOrEqual(t, len(cappedProp), maxProjectedToolCallsBytes)
+	var cappedDecoded []AgentsToolCall
+	require.NoError(t, json.Unmarshal([]byte(cappedProp), &cappedDecoded))
+	assert.NotEmpty(t, cappedDecoded)
+}
+
+func TestClassifyAgentFailureAndPersistStructuredProps(t *testing.T) {
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name           string
+		errMsg         string
+		wantCode       StructuredAgentErrorCode
+		wantAction     StructuredAgentErrorAction
+		wantRetryAfter bool
+	}{
+		{
+			name:           "quota exceeded with reset duration",
+			errMsg:         "You exceeded your current quota. Plan limit resets in 2 hours.",
+			wantCode:       AgentErrorCodeQuotaExceeded,
+			wantAction:     AgentRecoveryWaitQuota,
+			wantRetryAfter: true,
+		},
+		{
+			name:       "auth expired 401",
+			errMsg:     "HTTP 401 Unauthorized: OAuth token expired, please sign in again",
+			wantCode:   AgentErrorCodeAuthExpired,
+			wantAction: AgentRecoveryReconnectProvider,
+		},
+		{
+			name:       "runner offline",
+			errMsg:     "runner disconnected while executing turn",
+			wantCode:   AgentErrorCodeRunnerOffline,
+			wantAction: AgentRecoveryContactAdmin,
+		},
+		{
+			name:       "timeout",
+			errMsg:     "context deadline exceeded (504 gateway timeout)",
+			wantCode:   AgentErrorCodeTimeout,
+			wantAction: AgentRecoveryRetry,
+		},
+		{
+			name:           "rate limited 429 with retry after",
+			errMsg:         "HTTP 429 Too Many Requests: retry after 45 seconds",
+			wantCode:       AgentErrorCodeRateLimited,
+			wantAction:     AgentRecoveryRetry,
+			wantRetryAfter: true,
+		},
+		{
+			name:       "generic provider error",
+			errMsg:     "upstream model returned malformed stream frame",
+			wantCode:   AgentErrorCodeProviderError,
+			wantAction: AgentRecoveryRetry,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			classified := ClassifyAgentFailure(tc.errMsg, now)
+			require.NotNil(t, classified)
+			assert.Equal(t, tc.wantCode, classified.Code)
+			assert.Equal(t, tc.wantAction, classified.RecoveryAction)
+			assert.NotEmpty(t, classified.Title)
+			assert.NotEmpty(t, classified.Description)
+			if tc.wantRetryAfter {
+				assert.Greater(t, classified.RetryAfterAt, now.UnixMilli())
+			} else {
+				assert.Zero(t, classified.RetryAfterAt)
+			}
+		})
+	}
+
+	// Verify PersistRunTerminal stores structured failure props on failed posts.
+	pub := &fakeEventPublisher{}
+	posts := &fakePostUpdater{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	proj := NewProjector(ProjectorConfig{
+		Publisher:   pub,
+		PostUpdater: posts,
+		Now:         func() time.Time { return now },
+	})
+	meta := RunProjectionMeta{
+		RunID:          model.NewId(),
+		ThreadID:       model.NewId(),
+		OwnerUserID:    model.NewId(),
+		ResponsePostID: model.NewId(),
+	}
+	_, err := proj.HandleRunTerminal(rctx, meta, model.AgentRunStatusFailed, "", "HTTP 401: invalid api key")
+	require.NoError(t, err)
+
+	updates := posts.Updates()
+	require.Len(t, updates, 1)
+	props := updates[0].Props
+	assert.Equal(t, "failed", props["harness_status"])
+	assert.Equal(t, "HTTP 401: invalid api key", props["agent_error"])
+	assert.Equal(t, string(AgentErrorCodeAuthExpired), props["agent_error_code"])
+
+	structuredMap, ok := props["agent_error_structured"].(map[string]any)
+	require.True(t, ok, "agent_error_structured must be persisted as map[string]any")
+	assert.Equal(t, string(AgentErrorCodeAuthExpired), structuredMap["code"])
+	assert.Equal(t, string(AgentRecoveryReconnectProvider), structuredMap["recovery_action"])
+	assert.NotEmpty(t, structuredMap["title"])
+	assert.NotEmpty(t, structuredMap["description"])
+
+	// Verify raw runner machine errorCode classifies accurately even when displayMessage is generic.
+	genericSafeMsg := sanitizeRunErrorMessage("rate_limited")
+	codeCases := []struct {
+		rawCode    string
+		wantCode   StructuredAgentErrorCode
+		wantAction StructuredAgentErrorAction
+	}{
+		{rawCode: "rate_limited", wantCode: AgentErrorCodeRateLimited, wantAction: AgentRecoveryRetry},
+		{rawCode: "quota_exceeded", wantCode: AgentErrorCodeQuotaExceeded, wantAction: AgentRecoveryWaitQuota},
+		{rawCode: "auth_expired", wantCode: AgentErrorCodeAuthExpired, wantAction: AgentRecoveryReconnectProvider},
+	}
+	for _, cc := range codeCases {
+		t.Run("machine_code_"+cc.rawCode, func(t *testing.T) {
+			casePosts := &fakePostUpdater{}
+			caseProj := NewProjector(ProjectorConfig{
+				Publisher:   pub,
+				PostUpdater: casePosts,
+				Now:         func() time.Time { return now },
+			})
+			caseMeta := RunProjectionMeta{
+				RunID:          model.NewId(),
+				ThreadID:       model.NewId(),
+				OwnerUserID:    model.NewId(),
+				ResponsePostID: model.NewId(),
+			}
+			_, termErr := caseProj.HandleRunTerminal(rctx, caseMeta, model.AgentRunStatusFailed, "", genericSafeMsg, cc.rawCode)
+			require.NoError(t, termErr)
+
+			caseUpdates := casePosts.Updates()
+			require.Len(t, caseUpdates, 1)
+			caseProps := caseUpdates[0].Props
+			assert.Equal(t, genericSafeMsg, caseProps["agent_error"], "must retain only safe display message in agent_error")
+			assert.Equal(t, string(cc.wantCode), caseProps["agent_error_code"])
+			sm, ok := caseProps["agent_error_structured"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, string(cc.wantCode), sm["code"])
+			assert.Equal(t, string(cc.wantAction), sm["recovery_action"])
+		})
+	}
+}
+
+func TestProjectorToolCallRedactionForCodexDottedAndOpenCodeToolNames(t *testing.T) {
+	// Codex driver emits dotted names like "bettermost.html_render" and "bettermost.request_secret".
+	codexSecret := turnItemToToolCall(&model.AgentTurnItem{
+		Id:      "i1",
+		Kind:    model.AgentTurnItemKindToolCall,
+		Title:   "bettermost.request_secret",
+		Payload: json.RawMessage(`{"name":"bettermost.request_secret","arguments":{"title":"Stripe Key","description":"Private prompt","secret_name":"STRIPE_KEY"}}`),
+	})
+	sanitizedSecret := sanitizeToolCallForProjection(codexSecret)
+	assert.Equal(t, map[string]any{"redacted": true}, sanitizedSecret.Arguments)
+	assert.Empty(t, sanitizedSecret.Description)
+
+	codexHTML := turnItemToToolCall(&model.AgentTurnItem{
+		Id:      "i2",
+		Kind:    model.AgentTurnItemKindToolCall,
+		Title:   "bettermost.html_render",
+		Payload: json.RawMessage(`{"name":"bettermost.html_render","arguments":{"title":"Q3 KPI","html":"<div>SECRET_HTML_BODY</div>","height":400}}`),
+	})
+	sanitizedHTML := sanitizeToolCallForProjection(codexHTML)
+	argsMap, ok := sanitizedHTML.Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Q3 KPI", argsMap["title"])
+	assert.NotContains(t, argsMap, "html")
+
+	// OpenCode emits canonical tool_name separately from human-readable Title.
+	opencodeSecret := turnItemToToolCall(&model.AgentTurnItem{
+		Id:      "i3",
+		Kind:    model.AgentTurnItemKindToolCall,
+		Title:   "Ask user for credentials",
+		Payload: json.RawMessage(`{"tool_name":"bettermost/request_secret","arguments":{"title":"CRM Secret","secret_name":"CRM_TOKEN"}}`),
+	})
+	sanitizedOCSecret := sanitizeToolCallForProjection(opencodeSecret)
+	assert.Equal(t, map[string]any{"redacted": true}, sanitizedOCSecret.Arguments)
+
+	opencodeHTML := turnItemToToolCall(&model.AgentTurnItem{
+		Id:      "i4",
+		Kind:    model.AgentTurnItemKindToolCall,
+		Title:   "Publish KPI Report",
+		Payload: json.RawMessage(`{"tool_name":"bettermost:html_render","arguments":{"title":"Sales Deck","html":"<h1>RAW</h1>"}}`),
+	})
+	sanitizedOCHTML := sanitizeToolCallForProjection(opencodeHTML)
+	ocArgsMap, ok := sanitizedOCHTML.Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Sales Deck", ocArgsMap["title"])
+	assert.NotContains(t, ocArgsMap, "html")
+}
+
+func TestProjectorApprovalRedactionForToolNameAndConversationMerge(t *testing.T) {
+	// Claude and OpenCode emit approval requests with the canonical name in payload.tool_name.
+	secretReq := &model.AgentRuntimeRequest{
+		Id:              "req_secret_1",
+		NativeRequestId: "nat_secret_1",
+		RunId:           "run_appr_1",
+		AgentThreadId:   "th_appr_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload: json.RawMessage(`{
+			"tool_name": "bettermost.request_secret",
+			"description": "Private secret prompt instructions",
+			"input": {"title": "Prod DB Password", "description": "Sensitive hint", "secret_name": "PROD_DB_PASS"}
+		}`),
+	}
+	htmlReq := &model.AgentRuntimeRequest{
+		Id:              "req_html_1",
+		NativeRequestId: "nat_html_1",
+		RunId:           "run_appr_1",
+		AgentThreadId:   "th_appr_1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload: json.RawMessage(`{
+			"tool_name": "mcp__bettermost__html_render",
+			"arguments": {"title": "Exec Dashboard", "html": "<div>TOP_SECRET_HTML_PAYLOAD</div>", "height": 480}
+		}`),
+	}
+
+	// 1. Live projection path (runtimeRequestToToolCalls) MUST recognize tool_name and redact.
+	secretCalls := runtimeRequestToToolCalls(secretReq)
+	require.Len(t, secretCalls, 1)
+	assert.Equal(t, "bettermost.request_secret", secretCalls[0].Name)
+	assert.Equal(t, map[string]any{"redacted": true}, secretCalls[0].Arguments)
+	assert.Empty(t, secretCalls[0].Description)
+
+	htmlCalls := runtimeRequestToToolCalls(htmlReq)
+	require.Len(t, htmlCalls, 1)
+	assert.Equal(t, "mcp__bettermost__html_render", htmlCalls[0].Name)
+	htmlArgs, ok := htmlCalls[0].Arguments.(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "Exec Dashboard", htmlArgs["title"])
+	assert.NotContains(t, htmlArgs, "html")
+
+	// 2. Persisted conversation builder path (BuildConversationResponse) MUST also sanitize merged approvals.
+	thread := &model.AgentThread{
+		Id:          "th_appr_1",
+		OwnerUserId: "user_appr_1",
+		BotUserId:   "bot_appr_1",
+		ChannelId:   "chan_appr_1",
+		RootPostId:  "root_appr_1",
+		Title:       "Approval Redaction",
+	}
+	run := &model.AgentRun{
+		Id:            "run_appr_1",
+		AgentThreadId: "th_appr_1",
+		Status:        model.AgentRunStatusWaitingApproval,
+	}
+	conv := BuildConversationResponse(
+		thread,
+		[]*model.AgentRun{run},
+		map[string][]*model.AgentTurnItem{},
+		map[string][]*model.AgentRuntimeRequest{
+			"run_appr_1": {secretReq, htmlReq},
+		},
+		map[string]string{},
+	)
+	rawBytes, err := json.Marshal(conv)
+	require.NoError(t, err)
+	serialized := string(rawBytes)
+	assert.NotContains(t, serialized, "Private secret prompt instructions")
+	assert.NotContains(t, serialized, "Sensitive hint")
+	assert.NotContains(t, serialized, "PROD_DB_PASS")
+	assert.NotContains(t, serialized, "TOP_SECRET_HTML_PAYLOAD")
+	assert.Contains(t, serialized, "Exec Dashboard")
 }

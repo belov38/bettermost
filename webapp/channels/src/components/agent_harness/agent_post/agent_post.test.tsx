@@ -391,11 +391,12 @@ describe('components/agent_harness/AgentPost', () => {
             },
         );
 
-        // Single visible step renders cleanly without raw JSON or AskUserQuestion
-        const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
-        expect(toggle).toHaveTextContent('Read workspace/README.md');
-        expect(toggle).not.toHaveTextContent('AskUserQuestion');
+        // Single visible step renders cleanly as grouped cowork summary without raw JSON or AskUserQuestion
+        const summaryBar = screen.getByTestId('agent-post-worklog-summary-post_ai_1');
+        expect(summaryBar).toHaveTextContent('Reviewed README.md');
+        expect(summaryBar).not.toHaveTextContent('AskUserQuestion');
 
+        const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
         await userEvent.click(toggle);
         const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
         expect(list).toHaveTextContent('Read workspace/README.md');
@@ -469,8 +470,11 @@ describe('components/agent_harness/AgentPost', () => {
             },
         );
 
+        const summaryBar = screen.getByTestId('agent-post-worklog-summary-post_ai_1');
+        expect(summaryBar).toHaveTextContent('Reviewed notes.md');
+        expect(screen.getByTestId('agent-post-live-thought-post_ai_1')).toHaveTextContent('Reading notes.md…');
+
         const toggle = screen.getByTestId('agent-post-steps-toggle-post_ai_1');
-        expect(toggle).toHaveTextContent('Read workspace/notes.md');
         await userEvent.click(toggle);
         const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
         expect(list).toHaveTextContent('Read workspace/notes.md');
@@ -544,5 +548,295 @@ describe('components/agent_harness/AgentPost', () => {
         const list = screen.getByTestId('agent-post-steps-list-post_ai_1');
         expect(list).toHaveTextContent('Updated docs/notes.md');
         expect(list).toHaveTextContent('Edit docs/guide.md');
+    });
+
+    test('renders human-readable approval card with collapsed technical details and Allow for this thread option', async () => {
+        const approvalReq: AgentRuntimeRequest = {
+            id: 'req_human_1',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'approval',
+            status: 'pending',
+            payload: {
+                tool_name: 'shell',
+                command: 'python3 generate_q3_report.py --format=pdf',
+                reason: 'Generate the Q3 executive summary PDF',
+            },
+            create_at: 100,
+            resolved_at: 0,
+        };
+        const suppressedReq: AgentRuntimeRequest = {
+            id: 'req_suppressed_1',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'approval',
+            status: 'pending',
+            payload: {
+                tool_name: 'shell',
+                command: 'rm -rf build',
+                suppress_always_allow: true,
+            },
+            create_at: 101,
+            resolved_at: 0,
+        };
+        const planReq: AgentRuntimeRequest = {
+            id: 'req_plan_hidden',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'plan_review',
+            status: 'pending',
+            payload: {plan: 'Must never render a plan card'},
+            create_at: 102,
+            resolved_at: 0,
+        };
+
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'claude',
+                status: 'waiting_approval',
+                started_at: 100,
+                completed_at: 0,
+                create_at: 100,
+            },
+            items: [],
+            requests: [approvalReq, suppressedReq, planReq],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+        const respondSpy = jest.spyOn(Client4, 'respondHarnessRuntimeRequest').
+            mockResolvedValue({...approvalReq, status: 'approved', resolved_at: 200});
+
+        renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {
+                            req_human_1: approvalReq,
+                            req_suppressed_1: suppressedReq,
+                            req_plan_hidden: planReq,
+                        },
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        // Plan review requests are never rendered
+        expect(screen.queryByTestId('agent-runtime-request-req_plan_hidden')).not.toBeInTheDocument();
+
+        // Plain-English summary is shown immediately; raw command is hidden until expanded
+        expect(screen.getByTestId('agent-request-summary-req_human_1')).toHaveTextContent('Generate the Q3 executive summary PDF');
+        expect(screen.queryByTestId('agent-request-tech-body-req_human_1')).not.toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('agent-request-tech-toggle-req_human_1'));
+        expect(screen.getByTestId('agent-request-tech-body-req_human_1')).toHaveTextContent('python3 generate_q3_report.py --format=pdf');
+
+        // Allow for this thread is shown on req_human_1 and hidden on suppressedReq
+        expect(screen.queryByTestId('agent-request-allow-thread-req_suppressed_1')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agent-request-allow-thread-req_human_1'));
+        await waitFor(() => {
+            expect(respondSpy).toHaveBeenCalledWith('req_human_1', 'approved', {decision: 'acceptForSession'});
+        });
+    });
+
+    test('renders structured error recovery cards with actionable retry and quota/auth recovery', async () => {
+        const failedPost = {
+            ...basePost,
+            id: 'post_err_1',
+            message: 'HTTP 429 Too Many Requests: retry after 30s',
+            props: {
+                harness_run_id: 'run_err_1',
+                harness_thread_id: 'th_1',
+                harness_driver: 'codex',
+                harness_status: 'failed',
+                agent_error: 'HTTP 429 Too Many Requests: retry after 30s',
+                agent_error_code: 'rate_limited',
+                agent_error_structured: {
+                    code: 'rate_limited',
+                    title: 'Temporarily rate-limited',
+                    description: 'The AI provider is handling too many requests right now.',
+                    retry_after_at: Date.now() + 120000,
+                    recovery_action: 'retry',
+                },
+            },
+        } as unknown as Post;
+
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_err_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'failed',
+                error_message: 'HTTP 429 Too Many Requests: retry after 30s',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+        const regenSpy = jest.spyOn(Client4, 'regenerateAgentPost').mockResolvedValue(runDetail.run);
+
+        renderWithContext(
+            <AgentPost post={failedPost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_err_1: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        const card = screen.getByTestId('agent-post-error-card-post_err_1');
+        expect(card).toHaveTextContent('Temporarily rate-limited');
+        expect(card).toHaveTextContent('The AI provider is handling too many requests right now.');
+        expect(screen.getByTestId('agent-post-error-retry-after-post_err_1')).toHaveTextContent('Available again');
+
+        // Raw error text is collapsed behind Technical details toggle
+        expect(screen.queryByTestId('agent-post-run-error-post_err_1')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agent-post-error-details-toggle-post_err_1'));
+        expect(screen.getByTestId('agent-post-run-error-post_err_1')).toHaveTextContent('HTTP 429 Too Many Requests');
+
+        // Clicking Try again triggers regeneration
+        await userEvent.click(screen.getByTestId('agent-post-error-action-retry-post_err_1'));
+        await waitFor(() => {
+            expect(regenSpy).toHaveBeenCalledWith('post_err_1');
+        });
+    });
+
+    test('renders auth_expired recovery card with Reconnect provider action', async () => {
+        const authFailedPost = {
+            ...basePost,
+            id: 'post_auth_err',
+            message: '',
+            props: {
+                harness_run_id: 'run_auth_err',
+                harness_thread_id: 'th_1',
+                harness_driver: 'claude',
+                harness_status: 'failed',
+                agent_error: 'HTTP 401 Unauthorized: OAuth token expired',
+            },
+        } as unknown as Post;
+
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_auth_err',
+                agent_thread_id: 'th_1',
+                driver_kind: 'claude',
+                status: 'failed',
+                error_message: 'HTTP 401 Unauthorized: OAuth token expired',
+                started_at: 100,
+                completed_at: 200,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+
+        renderWithContext(
+            <AgentPost post={authFailedPost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_auth_err: runDetail},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        const card = screen.getByTestId('agent-post-error-card-post_auth_err');
+        expect(card).toHaveTextContent('AI provider sign-in expired');
+        expect(screen.getByTestId('agent-post-error-action-reconnect-post_auth_err')).toHaveTextContent('Reconnect provider');
+    });
+
+    test('ignores pending legacy plan_review when computing active streaming status', () => {
+        const planReq: AgentRuntimeRequest = {
+            id: 'req_plan_streaming',
+            run_id: 'run_1',
+            agent_thread_id: 'th_1',
+            kind: 'plan_review',
+            status: 'pending',
+            payload: {plan: 'Legacy plan must not stall streaming status'},
+            create_at: 100,
+            resolved_at: 0,
+        };
+        const runDetail: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'claude',
+                status: 'running',
+                started_at: 100,
+                completed_at: 0,
+                create_at: 100,
+            },
+            items: [],
+            requests: [planReq],
+        };
+        jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(runDetail);
+
+        renderWithContext(
+            <AgentPost post={basePost}/>,
+            {
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {
+                            post_ai_1: {
+                                postId: 'post_ai_1',
+                                runId: 'run_1',
+                                threadId: 'th_1',
+                                text: 'Streaming response',
+                                isReasoningDone: true,
+                                isStreaming: true,
+                                cancelled: false,
+                                updatedAt: 120,
+                            },
+                        },
+                        runDetailsByRunId: {run_1: runDetail},
+                        runtimeRequestsById: {req_plan_streaming: planReq},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        expect(screen.queryByTestId('agent-runtime-request-req_plan_streaming')).not.toBeInTheDocument();
+        expect(screen.getAllByRole('status')[0]).toHaveTextContent('running');
+        expect(screen.queryByText('waiting approval')).not.toBeInTheDocument();
     });
 });

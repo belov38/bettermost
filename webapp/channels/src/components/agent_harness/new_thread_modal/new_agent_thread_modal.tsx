@@ -22,7 +22,6 @@ import {
 } from 'actions/agent_harness';
 import {openModal} from 'actions/views/modals';
 import {
-    getAgentEnvironment,
     getEligibleAgentProviders,
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
@@ -52,13 +51,11 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
 
     const enabled = useSelector(isAgentHarnessEnabled);
     const eligibleProviders = useSelector(getEligibleAgentProviders);
-    const environment = useSelector(getAgentEnvironment);
 
     const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind | ''>('');
     const [selectedProviderId, setSelectedProviderId] = useState<string>('');
     const [selectedModel, setSelectedModel] = useState<string>('');
     const [runtimeMode, setRuntimeMode] = useState<AgentRuntimeMode | ''>('');
-    const [cwd, setCwd] = useState<string>('');
     const [title, setTitle] = useState<string>('');
     const [initialPrompt, setInitialPrompt] = useState<string>('');
     const [advancedOpen, setAdvancedOpen] = useState<boolean>(false);
@@ -130,19 +127,17 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         setSubmitting(true);
         setErrorMessage(null);
 
+        // Always use the default workspace folder (cwd omitted / undefined).
         const req: AgentThreadCreateRequest = {
             driver_kind: activeProvider.driver_kind,
             provider_instance_id: activeProvider.id,
+            cwd: undefined,
         };
         if (selectedModel) {
             req.model = selectedModel;
         }
         if (runtimeMode) {
             req.runtime_mode = runtimeMode;
-        }
-        const trimmedCwd = cwd.trim();
-        if (trimmedCwd) {
-            req.cwd = trimmedCwd;
         }
         const trimmedTitle = title.trim();
         if (trimmedTitle) {
@@ -207,7 +202,6 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
         id: 'agent_harness.new_thread.server_default_mode',
         defaultMessage: 'Server default',
     });
-    const cwdPlaceholder = environment?.workspace_root || '/workspace';
     const formatProviderOption = (name: string, status: string) => `${name} (${status})`;
     const showSingleProviderIdentity = eligibleProviders.length === 1 && Boolean(activeProvider);
 
@@ -494,28 +488,6 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
                                         ))}
                                     </select>
                                 </div>
-                            </div>
-
-                            <div className='NewAgentThreadModal__field'>
-                                <label
-                                    htmlFor='newAgentThreadCwd'
-                                    className='NewAgentThreadModal__label'
-                                >
-                                    <FormattedMessage
-                                        id='agent_harness.new_thread.cwd'
-                                        defaultMessage='Working Directory (optional)'
-                                    />
-                                </label>
-                                <input
-                                    id='newAgentThreadCwd'
-                                    type='text'
-                                    className='form-control'
-                                    value={cwd}
-                                    onChange={(e) => setCwd(e.target.value)}
-                                    placeholder={cwdPlaceholder}
-                                    disabled={submitting}
-                                    data-testid='new-agent-thread-cwd-input'
-                                />
                             </div>
 
                             <div className='NewAgentThreadModal__field'>

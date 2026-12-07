@@ -320,6 +320,9 @@ type StartTurnRequest struct {
 	InteractionMode       model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	TriggerPostID         string                     `json:"-"`
 	AllowDuplicateTrigger bool                       `json:"-"`
+	PreallocatedRunID     string                     `json:"-"`
+	ScheduleID            string                     `json:"-"`
+	ScheduleClaimToken    string                     `json:"-"`
 }
 
 type ThreadDetail struct {
@@ -554,6 +557,7 @@ func (o *Orchestrator) IssueScopedRunToken(thread *model.AgentThread, run *model
 		EnvironmentID:  thread.EnvironmentId,
 		OwnerUserID:    thread.OwnerUserId,
 		ChannelID:      thread.ChannelId,
+		RuntimeMode:    thread.RuntimeMode,
 		AllowedFileIDs: allowedFileIDs,
 		Scopes:         scopes,
 	})
@@ -1238,6 +1242,31 @@ func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID stri
 		return nil, err
 	}
 	return o.provisioner.SyncSecrets(rctx.Context(), env, set, del)
+}
+
+// CanApplySecretsDuringRun reports whether live non-disruptive secret persistence is supported
+// for the owner's environment during an active turn. External runners do not support secret sync,
+// Docker recreates the active container, and K8s patches the StatefulSet secrets-hash annotation
+// which rolls (terminates) the running pod. Only a provisioner that explicitly implements
+// NonDisruptiveSecretSyncProvisioner and reports true can apply secrets safely mid-turn.
+func (o *Orchestrator) CanApplySecretsDuringRun(rctx request.CTX, ownerUserID string) (bool, string) {
+	if o == nil || o.provisioner == nil {
+		return false, "workspace secret persistence is unavailable"
+	}
+	nonDisruptive, ok := o.provisioner.(NonDisruptiveSecretSyncProvisioner)
+	if !ok || !nonDisruptive.SupportsNonDisruptiveSecretSync() {
+		return false, fmt.Sprintf("live secret persistence during an active turn is unavailable on %s workspaces because updating secrets restarts the workspace runner; add the secret in Workspace Settings instead", o.provisioner.Kind())
+	}
+	if ownerUserID != "" {
+		env, err := o.GetUserEnvironment(rctx, ownerUserID)
+		if err != nil || env == nil {
+			return false, "workspace environment is unavailable"
+		}
+		if env.ProvisionerKind != o.provisioner.Kind() {
+			return false, fmt.Sprintf("live secret persistence is unavailable on %s workspaces", env.ProvisionerKind)
+		}
+	}
+	return true, ""
 }
 
 func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
@@ -2526,7 +2555,10 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		triggerPostID = triggerPost.Id
 	}
 
-	runID := model.NewId()
+	runID := req.PreallocatedRunID
+	if !model.IsValidId(runID) {
+		runID = model.NewId()
+	}
 	respPost, err := o.host.CreatePost(masterCtx, &model.Post{
 		Type:      model.PostTypeLLMBot,
 		UserId:    thread.BotUserId,
@@ -2552,7 +2584,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Coordinate run admission + activity timestamp under lockEnv (strict lockThread -> lockEnv order)
 	// so SuspendEnvironmentByID cannot race with a newly admitted turn.
 	unlockEnv := o.lockEnv(thread.EnvironmentId)
-	run, err := o.store.SaveRun(masterCtx, &model.AgentRun{
+	runToSave := &model.AgentRun{
 		Id:             runID,
 		AgentThreadId:  thread.Id,
 		TriggerPostId:  triggerPostID,
@@ -2560,7 +2592,13 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		DriverKind:     thread.DriverKind,
 		Model:          thread.Model,
 		Status:         model.AgentRunStatusQueued,
-	})
+	}
+	var run *model.AgentRun
+	if req.ScheduleID != "" && req.ScheduleClaimToken != "" {
+		run, err = o.store.SaveRunIfScheduleClaimHeld(masterCtx, runToSave, req.ScheduleID, req.ScheduleClaimToken)
+	} else {
+		run, err = o.store.SaveRun(masterCtx, runToSave)
+	}
 	if err != nil {
 		unlockEnv()
 		return nil, err
@@ -3867,7 +3905,7 @@ func (o *Orchestrator) finalizeRun(
 
 	// Step 1: Persist final assistant post BEFORE UpdateRunStatus (atomic commit point).
 	// If post persistence fails, run stays active in Postgres, stream stays intact, and ACK is withheld.
-	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage)
+	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage, errorCode)
 	if err != nil {
 		unlockRun()
 		unlockThread()

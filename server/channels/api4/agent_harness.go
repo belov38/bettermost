@@ -66,7 +66,12 @@ func (api *API) InitAgentHarness() {
 	api.BaseRoutes.Harness.Handle("/threads/{thread_id:[A-Za-z0-9]+}/interrupt", api.APISessionRequired(interruptHarnessThread)).Methods(http.MethodPost)
 	api.BaseRoutes.Harness.Handle("/threads/{thread_id:[A-Za-z0-9]+}/steer", api.APISessionRequired(steerHarnessThread)).Methods(http.MethodPost)
 	api.BaseRoutes.Harness.Handle("/runs/{run_id:[A-Za-z0-9]+}", api.APISessionRequired(getHarnessRun)).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.Handle("/runs/{run_id:[A-Za-z0-9]+}/stream", api.APISessionRequired(getHarnessRunStreamSnapshot)).Methods(http.MethodGet)
 	api.BaseRoutes.Harness.Handle("/requests/{request_id:[A-Za-z0-9]+}/respond", api.APISessionRequired(respondHarnessRuntimeRequest)).Methods(http.MethodPost)
+
+	// Interactive HTML Deliverables (A3) & Zero-Leak Secret Requests (A4)
+	api.RegisterHarnessHTMLRenderRoutes()
+	api.registerHarnessSecretRequestRoutes()
 
 	// Schedules
 	api.BaseRoutes.Harness.Handle("/schedules", api.APISessionRequired(listHarnessSchedules)).Methods(http.MethodGet)

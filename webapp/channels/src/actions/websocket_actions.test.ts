@@ -41,6 +41,7 @@ import {reconcileChannelReadAccess, reconcileChannelReadAccessWithJitter} from '
 import {handleNewPost} from 'actions/post_actions';
 import {syncPostsInChannel} from 'actions/views/channel';
 import {closeRightHandSide} from 'actions/views/rhs';
+import {AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED} from 'reducers/views/agent_harness';
 import realConfigureStore from 'store';
 import store from 'stores/redux_store';
 
@@ -2558,5 +2559,156 @@ describe('channel read access on role changes', () => {
 
             expect(reconcileChannelReadAccess).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('agent harness stream gap snapshot reconciliation', () => {
+    let originalState: typeof mockState;
+    const originalFetch = global.fetch;
+
+    beforeEach(() => {
+        originalState = mockState;
+        jest.mocked(store.dispatch).mockClear();
+        Client4.setUrl('http://localhost:8065');
+    });
+
+    afterEach(() => {
+        mockState = originalState;
+        global.fetch = originalFetch;
+    });
+
+    test('triggers immediate snapshot fetch when a sequenced AgentsPostUpdate skips a seq (10 -> 12)', async () => {
+        const snapshotPayload = {
+            run_id: 'run_gap_ws',
+            thread_id: 'th_gap_ws',
+            post_id: 'post_gap_ws',
+            seq: 12,
+            full_text: 'Recovered full text',
+            reasoning_text: 'Recovered reasoning',
+            status: 'running',
+            is_streaming: true,
+        };
+        const fetchMock = jest.fn().mockResolvedValue({
+            status: 200,
+            json: jest.fn().mockResolvedValue(snapshotPayload),
+        });
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        mockState = mergeObjects(mockState, {
+            entities: {
+                general: {
+                    config: {
+                        EnableAgentHarness: 'true',
+                    },
+                },
+            },
+            views: {
+                agentHarness: {
+                    streamsByPostId: {
+                        post_gap_ws: {
+                            postId: 'post_gap_ws',
+                            runId: 'run_gap_ws',
+                            threadId: 'th_gap_ws',
+                            text: 'Before gap',
+                            isReasoningDone: false,
+                            isStreaming: true,
+                            cancelled: false,
+                            lastSeq: 10,
+                            updatedAt: 1000,
+                        },
+                    },
+                },
+            },
+        });
+
+        handleEvent({
+            event: WebSocketEvents.AgentsPostUpdate,
+            data: {
+                post_id: 'post_gap_ws',
+                run_id: 'run_gap_ws',
+                thread_id: 'th_gap_ws',
+                delta: ' chunk12',
+                seq: 12,
+            },
+            broadcast: {},
+            seq: 1,
+        } as unknown as WebSocketMessage);
+
+        // Second gapped event (seq=13) arriving while first snapshot fetch (seq=12) is in flight
+        // is serialized (not fired concurrently) and triggers a follow-up snapshot so seq=13 is never lost.
+        handleEvent({
+            event: WebSocketEvents.AgentsPostUpdate,
+            data: {
+                post_id: 'post_gap_ws',
+                run_id: 'run_gap_ws',
+                thread_id: 'th_gap_ws',
+                delta: ' chunk13',
+                seq: 13,
+            },
+            broadcast: {},
+            seq: 2,
+        } as unknown as WebSocketMessage);
+
+        // Immediately before the first fetch resolves, only 1 in-flight request exists.
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        // After the first snapshot resolves, the queued follow-up fetch runs to cover seq=13.
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[0][0]).toContain('/runs/run_gap_ws/stream');
+        expect(store.dispatch).toHaveBeenCalledWith({
+            type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+            data: snapshotPayload,
+        });
+    });
+
+    test('does not fetch snapshot for contiguous sequenced AgentsPostUpdate (10 -> 11)', async () => {
+        const fetchMock = jest.fn();
+        global.fetch = fetchMock as unknown as typeof fetch;
+
+        mockState = mergeObjects(mockState, {
+            entities: {
+                general: {
+                    config: {
+                        EnableAgentHarness: 'true',
+                    },
+                },
+            },
+            views: {
+                agentHarness: {
+                    streamsByPostId: {
+                        post_ok_ws: {
+                            postId: 'post_ok_ws',
+                            runId: 'run_ok_ws',
+                            threadId: 'th_ok_ws',
+                            text: 'Before',
+                            isReasoningDone: false,
+                            isStreaming: true,
+                            cancelled: false,
+                            lastSeq: 10,
+                            updatedAt: 1000,
+                        },
+                    },
+                },
+            },
+        });
+
+        handleEvent({
+            event: WebSocketEvents.AgentsPostUpdate,
+            data: {
+                post_id: 'post_ok_ws',
+                run_id: 'run_ok_ws',
+                thread_id: 'th_ok_ws',
+                delta: ' next',
+                seq: 11,
+            },
+            broadcast: {},
+            seq: 1,
+        } as unknown as WebSocketMessage);
+
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

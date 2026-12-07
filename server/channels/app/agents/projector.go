@@ -6,15 +6,27 @@ package agents
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 )
 
-const defaultPostCheckpointInterval = 2500 * time.Millisecond
+const (
+	defaultPostCheckpointInterval = 2500 * time.Millisecond
+
+	maxProjectedToolCallsBytes    = 64 * 1024
+	maxProjectedToolArgBytes      = 4 * 1024
+	maxProjectedToolArgStrBytes   = 256
+	maxProjectedToolResultBytes   = 2048
+	maxProjectedToolDescBytes     = 512
+	maxProjectedHTMLMetaStrBytes  = 512
+)
 
 // AgentsToolCallStatus mirrors mobile/app/products/agents/types/index.ts ToolCallStatus.
 type AgentsToolCallStatus int
@@ -159,13 +171,278 @@ type ProjectorConfig struct {
 	Now                func() time.Time
 }
 
+// RunStreamWorkLogEntry captures a lightweight projected tool/command/file activity entry
+// inside an active run's in-memory stream snapshot.
+type RunStreamWorkLogEntry struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Status    string `json:"status"`
+	Result    string `json:"result,omitempty"`
+	Arguments any    `json:"arguments,omitempty"`
+}
+
+// RunStreamSnapshot captures the live in-memory stream state of an active run so reconnecting
+// clients can resync mid-stream without losing accumulated text, reasoning, or work-log entries.
+type RunStreamSnapshot struct {
+	RunID          string                  `json:"run_id"`
+	ThreadID       string                  `json:"thread_id,omitempty"`
+	PostID         string                  `json:"post_id"`
+	Seq            int64                   `json:"seq"`
+	FullText       string                  `json:"full_text"`
+	ReasoningText  string                  `json:"reasoning_text"`
+	ToolCalls      []AgentsToolCall        `json:"tool_calls,omitempty"`
+	Annotations    []AgentsAnnotation      `json:"annotations,omitempty"`
+	WorkLogEntries []RunStreamWorkLogEntry `json:"work_log_entries"`
+	Status         model.AgentRunStatus    `json:"status"`
+	IsStreaming    bool                    `json:"is_streaming"`
+}
+
+// StructuredAgentErrorCode categorizes common runner and AI provider failure modes.
+type StructuredAgentErrorCode string
+
+const (
+	AgentErrorCodeQuotaExceeded StructuredAgentErrorCode = "quota_exceeded"
+	AgentErrorCodeAuthExpired   StructuredAgentErrorCode = "auth_expired"
+	AgentErrorCodeRunnerOffline StructuredAgentErrorCode = "runner_offline"
+	AgentErrorCodeTimeout       StructuredAgentErrorCode = "timeout"
+	AgentErrorCodeRateLimited   StructuredAgentErrorCode = "rate_limited"
+	AgentErrorCodeProviderError StructuredAgentErrorCode = "provider_error"
+)
+
+// StructuredAgentErrorAction indicates the primary user recovery action for a failed run.
+type StructuredAgentErrorAction string
+
+const (
+	AgentRecoveryReconnectProvider StructuredAgentErrorAction = "reconnect_provider"
+	AgentRecoveryRetry             StructuredAgentErrorAction = "retry"
+	AgentRecoveryWaitQuota         StructuredAgentErrorAction = "wait_quota"
+	AgentRecoveryContactAdmin      StructuredAgentErrorAction = "contact_admin"
+)
+
+// StructuredAgentError is a user-friendly failure classification persisted on failed assistant post props.
+type StructuredAgentError struct {
+	Code           StructuredAgentErrorCode   `json:"code"`
+	Title          string                     `json:"title"`
+	Description    string                     `json:"description"`
+	RetryAfterAt   int64                      `json:"retry_after_at,omitempty"`
+	RecoveryAction StructuredAgentErrorAction `json:"recovery_action"`
+}
+
+// ToPropMap converts StructuredAgentError into a plain map[string]any suitable for model.Post.Props.
+func (e *StructuredAgentError) ToPropMap() map[string]any {
+	if e == nil {
+		return nil
+	}
+	m := map[string]any{
+		"code":            string(e.Code),
+		"title":           e.Title,
+		"description":     e.Description,
+		"recovery_action": string(e.RecoveryAction),
+	}
+	if e.RetryAfterAt > 0 {
+		m["retry_after_at"] = e.RetryAfterAt
+	}
+	return m
+}
+
+var (
+	retryAfterDurationRe = regexp.MustCompile(`(?i)(?:retry[\s_-]*after|try again in|resets? in|wait)\s+(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours)`)
+	isoTimestampRe       = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
+)
+
+func extractRetryAfterAt(msg string, now time.Time) int64 {
+	if msg == "" {
+		return 0
+	}
+	if match := retryAfterDurationRe.FindStringSubmatch(msg); len(match) == 3 {
+		n, err := strconv.Atoi(match[1])
+		if err == nil && n > 0 {
+			unit := strings.ToLower(match[2])
+			var d time.Duration
+			switch {
+			case strings.HasPrefix(unit, "h"):
+				d = time.Duration(n) * time.Hour
+			case strings.HasPrefix(unit, "m"):
+				d = time.Duration(n) * time.Minute
+			default:
+				d = time.Duration(n) * time.Second
+			}
+			return now.Add(d).UnixMilli()
+		}
+	}
+	if tsStr := isoTimestampRe.FindString(msg); tsStr != "" {
+		if parsed, err := time.Parse(time.RFC3339, tsStr); err == nil && parsed.After(now) {
+			return parsed.UnixMilli()
+		}
+	}
+	return 0
+}
+
+func containsAny(haystack string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(haystack, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// ClassifyAgentFailure classifies a raw error string into a human-friendly StructuredAgentError.
+func ClassifyAgentFailure(errorMessage string, now ...time.Time) *StructuredAgentError {
+	ref := time.Now()
+	if len(now) > 0 && !now[0].IsZero() {
+		ref = now[0]
+	}
+	return ClassifyAgentFailureWithCode("", errorMessage, ref)
+}
+
+// ClassifyAgentFailureWithCode classifies a runner/provider failure using both an optional
+// structured error code and the error message text.
+func ClassifyAgentFailureWithCode(errorCode string, errorMessage string, now time.Time) *StructuredAgentError {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	combined := strings.ToLower(strings.TrimSpace(errorCode + " " + errorMessage))
+	retryAfterAt := extractRetryAfterAt(errorMessage, now)
+
+	switch {
+	case containsAny(combined,
+		"quota_exceeded",
+		"insufficient_quota",
+		"quota exceeded",
+		"exceeded your current quota",
+		"usage limit",
+		"out of credits",
+		"insufficient credits",
+		"billing limit",
+		"spending limit",
+		"monthly limit",
+		"plan limit",
+		"credit balance",
+		"quota",
+	):
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeQuotaExceeded,
+			Title:          "Usage limit reached",
+			Description:    "Your AI provider account has reached its current usage or quota limit. Wait for the quota window to reset or check your provider plan.",
+			RetryAfterAt:   retryAfterAt,
+			RecoveryAction: AgentRecoveryWaitQuota,
+		}
+
+	case containsAny(combined,
+		"auth_expired",
+		"auth_error",
+		"unauthenticated",
+		"unauthorized",
+		"invalid_api_key",
+		"invalid api key",
+		"incorrect api key",
+		"api key expired",
+		"token expired",
+		"expired token",
+		"session expired",
+		"invalid credentials",
+		"expired credentials",
+		"authentication failed",
+		"oauth",
+		"refresh token",
+		"not logged in",
+		"re-authenticate",
+		"reauthenticate",
+		"sign in",
+		"401",
+	):
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeAuthExpired,
+			Title:          "AI provider sign-in expired",
+			Description:    "Your connection to the AI provider needs to be refreshed. Reconnect your provider account and try again.",
+			RecoveryAction: AgentRecoveryReconnectProvider,
+		}
+
+	case containsAny(combined,
+		"runner_offline",
+		"runner_not_connected",
+		"runner disconnected",
+		"runner offline",
+		"runner is offline",
+		"workspace unavailable",
+		"environment unavailable",
+		"environment suspended",
+		"environment offline",
+		"not connected",
+		"connection lost",
+		"connection closed",
+		"econnrefused",
+		"pod evicted",
+		"pod terminated",
+	):
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeRunnerOffline,
+			Title:          "Assistant workspace is offline",
+			Description:    "The background workspace running this assistant went offline or disconnected. Contact your workspace administrator if it does not recover shortly.",
+			RecoveryAction: AgentRecoveryContactAdmin,
+		}
+
+	case containsAny(combined,
+		"rate_limited",
+		"rate_limit",
+		"rate limit",
+		"too many requests",
+		"overloaded",
+		"throttl",
+		"capacity",
+		"429",
+		"529",
+	):
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeRateLimited,
+			Title:          "Temporarily rate-limited",
+			Description:    "The AI provider is handling too many requests right now. Please try again in a moment.",
+			RetryAfterAt:   retryAfterAt,
+			RecoveryAction: AgentRecoveryRetry,
+		}
+
+	case containsAny(combined,
+		"timeout",
+		"timed out",
+		"deadline exceeded",
+		"context deadline",
+		"etimedout",
+		"gateway timeout",
+		"504",
+		"took too long",
+	):
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeTimeout,
+			Title:          "Request timed out",
+			Description:    "The assistant took too long to finish before the connection timed out. You can try running your request again.",
+			RecoveryAction: AgentRecoveryRetry,
+		}
+
+	default:
+		return &StructuredAgentError{
+			Code:           AgentErrorCodeProviderError,
+			Title:          "Assistant couldn't finish this request",
+			Description:    "The AI provider returned an unexpected error. Try again, or switch to another model if the issue continues.",
+			RetryAfterAt:   retryAfterAt,
+			RecoveryAction: AgentRecoveryRetry,
+		}
+	}
+}
+
 type runStreamState struct {
 	meta             RunProjectionMeta
+	seq              int64
+	status           model.AgentRunStatus
 	text             strings.Builder
 	reasoning        strings.Builder
 	reasoningSig     string
 	toolCalls        []AgentsToolCall
 	toolCallIdx      map[string]int
+	workLogEntries   []RunStreamWorkLogEntry
+	workLogIdx       map[string]int
 	annotations      []AgentsAnnotation
 	lastCheckpointAt time.Time
 
@@ -210,12 +487,61 @@ func (p *Projector) getOrCreateLocked(meta RunProjectionMeta) *runStreamState {
 	if !ok {
 		st = &runStreamState{
 			meta:             meta,
+			status:           model.AgentRunStatusRunning,
 			toolCallIdx:      make(map[string]int),
+			workLogIdx:       make(map[string]int),
 			lastCheckpointAt: p.nowFn(),
 		}
 		p.streams[meta.RunID] = st
 	}
 	return st
+}
+
+// GetRunStreamSnapshot returns a copy of the in-memory live streaming state for an active run,
+// enabling reconnecting clients to resync mid-stream without losing state.
+func (p *Projector) GetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool) {
+	if p == nil || runID == "" {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	st, ok := p.streams[runID]
+	if !ok || st == nil || st.finalized {
+		return nil, false
+	}
+
+	toolCalls := append([]AgentsToolCall(nil), st.toolCalls...)
+	annotations := append([]AgentsAnnotation(nil), st.annotations...)
+	workLog := make([]RunStreamWorkLogEntry, len(st.workLogEntries))
+	copy(workLog, st.workLogEntries)
+
+	status := st.status
+	if status == "" {
+		status = model.AgentRunStatusRunning
+	}
+
+	return &RunStreamSnapshot{
+		RunID:          st.meta.RunID,
+		ThreadID:       st.meta.ThreadID,
+		PostID:         st.meta.ResponsePostID,
+		Seq:            st.seq,
+		FullText:       st.text.String(),
+		ReasoningText:  st.reasoning.String(),
+		ToolCalls:      toolCalls,
+		Annotations:    annotations,
+		WorkLogEntries: workLog,
+		Status:         status,
+		IsStreaming:    !st.finalized,
+	}, true
+}
+
+// GetRunStreamSnapshot exposes the projector's active run stream snapshot through Orchestrator.
+func (o *Orchestrator) GetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool) {
+	if o == nil || o.projector == nil {
+		return nil, false
+	}
+	return o.projector.GetRunStreamSnapshot(runID)
 }
 
 // AccumulatedText returns the current accumulated streaming text for a run, if tracked.
@@ -230,12 +556,16 @@ func (p *Projector) AccumulatedText(runID string) string {
 
 func (p *Projector) HandleRunStarted(meta RunProjectionMeta) {
 	p.mu.Lock()
-	p.getOrCreateLocked(meta)
+	st := p.getOrCreateLocked(meta)
+	st.status = model.AgentRunStatusRunning
+	st.seq++
+	seq := st.seq
 	p.mu.Unlock()
 
 	payload := map[string]any{
 		"post_id": meta.ResponsePostID,
 		"control": "start",
+		"seq":     seq,
 	}
 	if meta.ThreadID != "" {
 		payload["thread_id"] = meta.ThreadID
@@ -250,14 +580,25 @@ func (p *Projector) HandleReasoningDelta(meta RunProjectionMeta, delta string) {
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
 	st.reasoning.WriteString(delta)
-	summary := st.reasoning.String()
+	accumulated := st.reasoning.String()
+	st.seq++
+	seq := st.seq
 	p.mu.Unlock()
 
-	p.publishPostUpdate(meta.OwnerUserID, map[string]any{
-		"post_id":   meta.ResponsePostID,
-		"control":   "reasoning_summary",
-		"reasoning": summary,
-	})
+	payload := map[string]any{
+		"post_id":         meta.ResponsePostID,
+		"control":         "reasoning_summary",
+		"reasoning":       accumulated,
+		"reasoning_delta": delta,
+		"seq":             seq,
+	}
+	if meta.ThreadID != "" {
+		payload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		payload["run_id"] = meta.RunID
+	}
+	p.publishPostUpdate(meta.OwnerUserID, payload)
 }
 
 func (p *Projector) HandleReasoningDone(meta RunProjectionMeta, summary string, signature string) {
@@ -271,34 +612,56 @@ func (p *Projector) HandleReasoningDone(meta RunProjectionMeta, summary string, 
 		st.reasoningSig = signature
 	}
 	finalSummary := st.reasoning.String()
+	st.seq++
+	seq := st.seq
 	p.mu.Unlock()
 
-	p.publishPostUpdate(meta.OwnerUserID, map[string]any{
+	payload := map[string]any{
 		"post_id":   meta.ResponsePostID,
 		"control":   "reasoning_summary_done",
 		"reasoning": finalSummary,
-	})
+		"seq":       seq,
+	}
+	if meta.ThreadID != "" {
+		payload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		payload["run_id"] = meta.RunID
+	}
+	p.publishPostUpdate(meta.OwnerUserID, payload)
 }
 
 func (p *Projector) HandleTextDelta(rctx request.CTX, meta RunProjectionMeta, delta string) {
 	now := p.nowFn()
 	var shouldCheckpoint bool
 	var fullText string
+	var seq int64
 
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
 	st.text.WriteString(delta)
 	fullText = st.text.String()
+	st.seq++
+	seq = st.seq
 	if now.Sub(st.lastCheckpointAt) >= p.checkpointInterval {
 		st.lastCheckpointAt = now
 		shouldCheckpoint = true
 	}
 	p.mu.Unlock()
 
-	p.publishPostUpdate(meta.OwnerUserID, map[string]any{
+	payload := map[string]any{
 		"post_id": meta.ResponsePostID,
 		"next":    fullText,
-	})
+		"delta":   delta,
+		"seq":     seq,
+	}
+	if meta.ThreadID != "" {
+		payload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		payload["run_id"] = meta.RunID
+	}
+	p.publishPostUpdate(meta.OwnerUserID, payload)
 
 	if shouldCheckpoint && p.postUpdater != nil && meta.ResponsePostID != "" {
 		st.postMu.Lock()
@@ -316,17 +679,40 @@ func (p *Projector) HandleItemUpsert(meta RunProjectionMeta, item *model.AgentTu
 
 	switch item.Kind {
 	case model.AgentTurnItemKindToolCall, model.AgentTurnItemKindCommand, model.AgentTurnItemKindFileChange:
-		tc := turnItemToToolCall(item)
+		tc := sanitizeToolCallForProjection(turnItemToToolCall(item))
+		entryTitle := item.Title
+		if isSecretProjectionTool(tc.Name) || isSecretProjectionTool(item.Title) {
+			entryTitle = ""
+		}
+		entry := RunStreamWorkLogEntry{
+			ID:        tc.ID,
+			Kind:      string(item.Kind),
+			Name:      tc.Name,
+			Title:     entryTitle,
+			Status:    string(item.Status),
+			Result:    tc.Result,
+			Arguments: tc.Arguments,
+		}
 		p.mu.Lock()
 		st := p.getOrCreateLocked(meta)
 		upsertToolCallLocked(st, tc)
-		toolCallsJSON, _ := json.Marshal(st.toolCalls)
+		upsertWorkLogEntryLocked(st, entry)
+		st.seq++
+		seq := st.seq
+		toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
 		p.mu.Unlock()
 
 		payload := map[string]any{
 			"post_id":   meta.ResponsePostID,
 			"control":   "tool_call",
 			"tool_call": string(toolCallsJSON),
+			"seq":       seq,
+		}
+		if meta.ThreadID != "" {
+			payload["thread_id"] = meta.ThreadID
+		}
+		if meta.RunID != "" {
+			payload["run_id"] = meta.RunID
 		}
 		p.publishPostUpdate(meta.OwnerUserID, payload)
 		p.publishToolCallStatus(meta.OwnerUserID, payload)
@@ -337,14 +723,24 @@ func (p *Projector) HandleItemUpsert(meta RunProjectionMeta, item *model.AgentTu
 		st := p.getOrCreateLocked(meta)
 		ann.Index = len(st.annotations) + 1
 		st.annotations = append(st.annotations, ann)
+		st.seq++
+		seq := st.seq
 		annJSON, _ := json.Marshal(st.annotations)
 		p.mu.Unlock()
 
-		p.publishPostUpdate(meta.OwnerUserID, map[string]any{
+		payload := map[string]any{
 			"post_id":     meta.ResponsePostID,
 			"control":     "annotations",
 			"annotations": string(annJSON),
-		})
+			"seq":         seq,
+		}
+		if meta.ThreadID != "" {
+			payload["thread_id"] = meta.ThreadID
+		}
+		if meta.RunID != "" {
+			payload["run_id"] = meta.RunID
+		}
+		p.publishPostUpdate(meta.OwnerUserID, payload)
 	}
 }
 
@@ -362,17 +758,32 @@ func (p *Projector) HandleRequestOpened(meta RunProjectionMeta, req *model.Agent
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
-	for _, tc := range tcs {
-		upsertToolCallLocked(st, tc)
+	if req.Kind == model.AgentRuntimeRequestKindUserInput {
+		st.status = model.AgentRunStatusWaitingInput
+	} else {
+		st.status = model.AgentRunStatusWaitingApproval
 	}
-	toolCallsJSON, _ := json.Marshal(st.toolCalls)
+	for _, tc := range tcs {
+		upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
+	}
+	st.seq++
+	seq := st.seq
+	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
 	p.mu.Unlock()
 
-	p.publishToolCallStatus(meta.OwnerUserID, map[string]any{
+	toolPayload := map[string]any{
 		"post_id":   meta.ResponsePostID,
 		"control":   "tool_call",
 		"tool_call": string(toolCallsJSON),
-	})
+		"seq":       seq,
+	}
+	if meta.ThreadID != "" {
+		toolPayload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		toolPayload["run_id"] = meta.RunID
+	}
+	p.publishToolCallStatus(meta.OwnerUserID, toolPayload)
 }
 
 func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
@@ -389,22 +800,41 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
+	st.status = model.AgentRunStatusRunning
 	for _, tc := range tcs {
-		upsertToolCallLocked(st, tc)
+		upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
 	}
-	toolCallsJSON, _ := json.Marshal(st.toolCalls)
+	st.seq++
+	seq := st.seq
+	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
 	p.mu.Unlock()
 
-	p.publishToolCallStatus(meta.OwnerUserID, map[string]any{
+	toolPayload := map[string]any{
 		"post_id":   meta.ResponsePostID,
 		"control":   "tool_call",
 		"tool_call": string(toolCallsJSON),
-	})
+		"seq":       seq,
+	}
+	if meta.ThreadID != "" {
+		toolPayload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		toolPayload["run_id"] = meta.RunID
+	}
+	p.publishToolCallStatus(meta.OwnerUserID, toolPayload)
 
-	p.publishPostUpdate(meta.OwnerUserID, map[string]any{
+	continuePayload := map[string]any{
 		"post_id": meta.ResponsePostID,
 		"control": "continue",
-	})
+		"seq":     seq,
+	}
+	if meta.ThreadID != "" {
+		continuePayload["thread_id"] = meta.ThreadID
+	}
+	if meta.RunID != "" {
+		continuePayload["run_id"] = meta.RunID
+	}
+	p.publishPostUpdate(meta.OwnerUserID, continuePayload)
 }
 
 // HandleRunTerminal finalizes the assistant post in Postgres, emits end/cancel WS events,
@@ -415,8 +845,9 @@ func (p *Projector) HandleRunTerminal(
 	status model.AgentRunStatus,
 	finalTextFallback string,
 	safeErrorMessage string,
+	errorCode ...string,
 ) (string, error) {
-	fullText, err := p.PersistRunTerminal(rctx, meta, status, finalTextFallback, safeErrorMessage)
+	fullText, err := p.PersistRunTerminal(rctx, meta, status, finalTextFallback, safeErrorMessage, errorCode...)
 	if err != nil {
 		return "", err
 	}
@@ -433,6 +864,7 @@ func (p *Projector) PersistRunTerminal(
 	status model.AgentRunStatus,
 	finalTextFallback string,
 	safeErrorMessage string,
+	errorCode ...string,
 ) (string, error) {
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
@@ -455,17 +887,28 @@ func (p *Projector) PersistRunTerminal(
 		fullText = safeErrorMessage
 	}
 
+	rawErrorCode := ""
+	if len(errorCode) > 0 {
+		rawErrorCode = errorCode[0]
+	}
+
 	props := model.StringInterface{
 		"harness_status": string(status),
 	}
-	if status == model.AgentRunStatusFailed && safeErrorMessage != "" {
-		props["agent_error"] = safeErrorMessage
+	if status == model.AgentRunStatusFailed {
+		if safeErrorMessage != "" {
+			props["agent_error"] = safeErrorMessage
+		}
+		if structured := ClassifyAgentFailureWithCode(rawErrorCode, safeErrorMessage, p.nowFn()); structured != nil {
+			props["agent_error_code"] = string(structured.Code)
+			props["agent_error_structured"] = structured.ToPropMap()
+		}
 	}
 	if reasoning != "" {
 		props["reasoning_summary"] = reasoning
 	}
 	if len(toolCalls) > 0 {
-		if raw, err := json.Marshal(toolCalls); err == nil {
+		if raw, err := marshalProjectedToolCalls(toolCalls, maxProjectedToolCallsBytes); err == nil {
 			props["tool_calls"] = string(raw)
 		}
 	}
@@ -487,14 +930,18 @@ func (p *Projector) PersistRunTerminal(
 // PublishRunTerminal clears in-memory stream state and publishes WS end/cancel + conversation_updated.
 // Call ONLY after UpdateRunStatus has committed the terminal state in Postgres.
 func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.AgentRunStatus, fullText string) {
+	var seq int64
 	p.mu.Lock()
 	st, ok := p.streams[meta.RunID]
 	p.mu.Unlock()
 
 	if ok {
 		st.postMu.Lock()
-		st.finalized = true
 		p.mu.Lock()
+		st.finalized = true
+		st.status = status
+		st.seq++
+		seq = st.seq
 		if cur, exists := p.streams[meta.RunID]; exists && cur == st {
 			delete(p.streams, meta.RunID)
 		}
@@ -510,6 +957,9 @@ func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.Agen
 		"post_id": meta.ResponsePostID,
 		"next":    fullText,
 		"control": control,
+	}
+	if seq > 0 {
+		payload["seq"] = seq
 	}
 	if meta.ThreadID != "" {
 		payload["thread_id"] = meta.ThreadID
@@ -592,6 +1042,15 @@ func upsertToolCallLocked(st *runStreamState, tc AgentsToolCall) {
 	}
 	st.toolCallIdx[tc.ID] = len(st.toolCalls)
 	st.toolCalls = append(st.toolCalls, tc)
+}
+
+func upsertWorkLogEntryLocked(st *runStreamState, entry RunStreamWorkLogEntry) {
+	if idx, ok := st.workLogIdx[entry.ID]; ok {
+		st.workLogEntries[idx] = entry
+		return
+	}
+	st.workLogIdx[entry.ID] = len(st.workLogEntries)
+	st.workLogEntries = append(st.workLogEntries, entry)
 }
 
 // BuildConversationResponse projects an AgentThread and its runs/items/requests into
@@ -697,7 +1156,7 @@ func BuildConversationResponse(
 				}
 
 			case model.AgentTurnItemKindToolCall, model.AgentTurnItemKindCommand, model.AgentTurnItemKindFileChange:
-				tc := turnItemToToolCall(item)
+				tc := sanitizeToolCallForProjection(turnItemToToolCall(item))
 				seenToolIDs[tc.ID] = len(roundToolCalls)
 				roundToolCalls = append(roundToolCalls, tc)
 
@@ -732,6 +1191,7 @@ func BuildConversationResponse(
 				hasPendingApproval = true
 			}
 			for _, tc := range runtimeRequestToToolCalls(req) {
+				tc = sanitizeToolCallForProjection(tc)
 				if idx, exists := seenToolIDs[tc.ID]; exists {
 					roundToolCalls[idx] = tc
 				} else {
@@ -826,6 +1286,9 @@ func BuildConversationResponse(
 func turnItemToToolCall(item *model.AgentTurnItem) AgentsToolCall {
 	var payload struct {
 		Name        string `json:"name"`
+		ToolName    string `json:"tool_name"`
+		Tool        string `json:"tool"`
+		Server      string `json:"server"`
 		Description string `json:"description"`
 		Arguments   any    `json:"arguments"`
 		Input       any    `json:"input"`
@@ -840,12 +1303,23 @@ func turnItemToToolCall(item *model.AgentTurnItem) AgentsToolCall {
 	if id == "" {
 		id = item.Id
 	}
-	name := payload.Name
+	name := strings.TrimSpace(payload.ToolName)
 	if name == "" {
-		name = item.Title
+		name = strings.TrimSpace(payload.Name)
+	}
+	if name == "" {
+		name = strings.TrimSpace(payload.Tool)
+	}
+	if name == "" {
+		name = strings.TrimSpace(item.Title)
 	}
 	if name == "" {
 		name = string(item.Kind)
+	}
+	// If payload.Server + name is present without a namespace separator, preserve canonical dotted form
+	// while keeping normalizeProjectedToolName able to classify all dotted/prefixed names.
+	if payload.Server != "" && !strings.ContainsAny(name, ".:/") && !strings.Contains(name, "__") {
+		name = strings.TrimSpace(payload.Server) + "." + name
 	}
 	args := payload.Arguments
 	if args == nil {
@@ -886,8 +1360,10 @@ func turnItemToAnnotation(item *model.AgentTurnItem) AgentsAnnotation {
 
 func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall {
 	var payload struct {
+		ToolName      string                    `json:"tool_name"`
 		Name          string                    `json:"name"`
 		Tool          string                    `json:"tool"`
+		Server        string                    `json:"server"`
 		Description   string                    `json:"description"`
 		Prompt        string                    `json:"prompt"`
 		Question      string                    `json:"question"`
@@ -904,9 +1380,16 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 	if baseID == "" {
 		baseID = req.Id
 	}
-	name := payload.Name
+	name := strings.TrimSpace(payload.ToolName)
 	if name == "" {
-		name = payload.Tool
+		name = strings.TrimSpace(payload.Name)
+	}
+	if name == "" {
+		name = strings.TrimSpace(payload.Tool)
+	}
+	if name != "" && strings.TrimSpace(payload.Server) != "" &&
+		!strings.Contains(name, "__") && !strings.Contains(name, ".") && !strings.Contains(name, "/") && !strings.Contains(name, ":") {
+		name = strings.TrimSpace(payload.Server) + "." + name
 	}
 	if name == "" {
 		if req.Kind == model.AgentRuntimeRequestKindUserInput {
@@ -1026,7 +1509,7 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 				}
 			}
 
-			out = append(out, AgentsToolCall{
+			out = append(out, sanitizeToolCallForProjection(AgentsToolCall{
 				ID:              tcID,
 				Name:            name,
 				Description:     qDesc,
@@ -1034,7 +1517,7 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 				Result:          resultStr,
 				Status:          qStatus,
 				UserInteraction: "select",
-			})
+			}))
 		}
 		return out
 	}
@@ -1126,7 +1609,7 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 		}
 	}
 
-	return []AgentsToolCall{{
+	return []AgentsToolCall{sanitizeToolCallForProjection(AgentsToolCall{
 		ID:              baseID,
 		Name:            name,
 		Description:     desc,
@@ -1134,7 +1617,7 @@ func runtimeRequestToToolCalls(req *model.AgentRuntimeRequest) []AgentsToolCall 
 		Result:          resultStr,
 		Status:          requestStatusToToolCallStatus(req.Status),
 		UserInteraction: userInteraction,
-	}}
+	})}
 }
 
 func runtimeRequestToToolCall(req *model.AgentRuntimeRequest) AgentsToolCall {
@@ -1196,4 +1679,226 @@ func toolCallStatusToString(status AgentsToolCallStatus) string {
 	default:
 		return "pending"
 	}
+}
+
+func normalizeProjectedToolName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	// Strip MCP / driver namespace prefixes across Claude (`mcp__server__tool`),
+	// Codex (`bettermost.html_render`), and OpenCode (`server/tool` or `server:tool`).
+	if idx := strings.LastIndex(trimmed, "__"); idx >= 0 {
+		trimmed = trimmed[idx+2:]
+	}
+	if idx := strings.LastIndexAny(trimmed, "./:"); idx >= 0 {
+		trimmed = trimmed[idx+1:]
+	}
+	trimmed = strings.ToLower(trimmed)
+	trimmed = strings.ReplaceAll(trimmed, "-", "_")
+	trimmed = strings.ReplaceAll(trimmed, " ", "_")
+	return trimmed
+}
+
+func isSecretProjectionTool(name string) bool {
+	key := normalizeProjectedToolName(name)
+	if key == "" {
+		return false
+	}
+	return key == "request_secret" ||
+		key == "bettermost_request_secret" ||
+		key == "bettermost_apply_secret_ref" ||
+		key == "apply_secret_ref" ||
+		strings.HasSuffix(key, "_request_secret") ||
+		strings.HasSuffix(key, "_apply_secret_ref")
+}
+
+func isHTMLDeliverableTool(name string) bool {
+	key := normalizeProjectedToolName(name)
+	if key == "" {
+		return false
+	}
+	return key == "html_preview" ||
+		key == "html_render" ||
+		key == "bettermost_html_preview" ||
+		key == "bettermost_html_render" ||
+		strings.HasSuffix(key, "_html_preview") ||
+		strings.HasSuffix(key, "_html_render")
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	const ellipsis = "..."
+	budget := maxBytes - len(ellipsis)
+	if budget <= 0 {
+		return ellipsis[:maxBytes]
+	}
+	end := 0
+	for i := range s {
+		if i > budget {
+			break
+		}
+		end = i
+	}
+	if end == 0 && len(s) > 0 {
+		// Single multi-byte rune larger than budget.
+		_, size := utf8.DecodeRuneInString(s)
+		if size <= maxBytes {
+			return s[:size]
+		}
+		return ""
+	}
+	return s[:end] + ellipsis
+}
+
+var allowedHTMLDeliverableArgKeys = map[string]struct{}{
+	"title":       {},
+	"width":       {},
+	"height":      {},
+	"artifact_id": {},
+	"artifactId":  {},
+	"channel_id":  {},
+	"channelId":   {},
+	"name":        {},
+	"format":      {},
+	"kind":        {},
+}
+
+func sanitizeHTMLDeliverableArguments(args any) any {
+	m, ok := args.(map[string]any)
+	if !ok || len(m) == 0 {
+		return map[string]any{}
+	}
+	safe := make(map[string]any, len(allowedHTMLDeliverableArgKeys))
+	for k, v := range m {
+		if _, allowed := allowedHTMLDeliverableArgKeys[k]; !allowed {
+			continue
+		}
+		switch tv := v.(type) {
+		case string:
+			safe[k] = truncateUTF8Bytes(tv, maxProjectedHTMLMetaStrBytes)
+		case float64, float32, int, int64, int32, bool:
+			safe[k] = tv
+		}
+	}
+	return safe
+}
+
+func sanitizeGenericToolArguments(args any, maxBytes int) any {
+	if args == nil {
+		return nil
+	}
+	raw, err := json.Marshal(args)
+	if err == nil && len(raw) <= maxBytes {
+		return args
+	}
+
+	if m, ok := args.(map[string]any); ok {
+		compact := make(map[string]any, len(m))
+		for k, v := range m {
+			switch tv := v.(type) {
+			case string:
+				if len(tv) > maxProjectedToolArgStrBytes {
+					compact[k] = truncateUTF8Bytes(tv, maxProjectedToolArgStrBytes)
+				} else {
+					compact[k] = tv
+				}
+			case float64, float32, int, int64, int32, bool, nil:
+				compact[k] = tv
+			default:
+				if subRaw, sErr := json.Marshal(tv); sErr == nil && len(subRaw) <= maxProjectedToolArgStrBytes {
+					compact[k] = tv
+				} else {
+					compact[k] = "[truncated]"
+				}
+			}
+		}
+		if compactRaw, cErr := json.Marshal(compact); cErr == nil && len(compactRaw) <= maxBytes {
+			return compact
+		}
+	}
+
+	origLen := len(raw)
+	if err != nil {
+		origLen = 0
+	}
+	return map[string]any{
+		"truncated":      true,
+		"original_bytes": origLen,
+	}
+}
+
+func sanitizeToolCallForProjection(tc AgentsToolCall) AgentsToolCall {
+	out := tc
+	if isSecretProjectionTool(out.Name) {
+		out.Description = ""
+		out.Result = ""
+		out.Arguments = map[string]any{"redacted": true}
+		return out
+	}
+	if isHTMLDeliverableTool(out.Name) {
+		out.Description = truncateUTF8Bytes(out.Description, maxProjectedToolDescBytes)
+		out.Arguments = sanitizeHTMLDeliverableArguments(out.Arguments)
+		out.Result = truncateUTF8Bytes(out.Result, maxProjectedToolResultBytes)
+		return out
+	}
+	out.Description = truncateUTF8Bytes(out.Description, maxProjectedToolDescBytes)
+	out.Arguments = sanitizeGenericToolArguments(out.Arguments, maxProjectedToolArgBytes)
+	out.Result = truncateUTF8Bytes(out.Result, maxProjectedToolResultBytes)
+	return out
+}
+
+func marshalProjectedToolCalls(toolCalls []AgentsToolCall, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxProjectedToolCallsBytes
+	}
+	sanitized := make([]AgentsToolCall, len(toolCalls))
+	for i, tc := range toolCalls {
+		sanitized[i] = sanitizeToolCallForProjection(tc)
+	}
+
+	raw, err := json.Marshal(sanitized)
+	if err != nil || len(raw) <= maxBytes {
+		return raw, err
+	}
+
+	// Pass 1: drop Results to preserve tool call arguments and timeline metadata.
+	for i := range sanitized {
+		sanitized[i].Result = ""
+	}
+	raw, err = json.Marshal(sanitized)
+	if err != nil || len(raw) <= maxBytes {
+		return raw, err
+	}
+
+	// Pass 2: replace non-redacted arguments with compact marker and drop descriptions.
+	for i := range sanitized {
+		sanitized[i].Description = ""
+		if isSecretProjectionTool(sanitized[i].Name) {
+			sanitized[i].Arguments = map[string]any{"redacted": true}
+		} else if sanitized[i].Arguments != nil {
+			sanitized[i].Arguments = map[string]any{"truncated": true}
+		}
+	}
+	raw, err = json.Marshal(sanitized)
+	if err != nil || len(raw) <= maxBytes {
+		return raw, err
+	}
+
+	// Pass 3: keep the most recent tail of tool calls that fits within maxBytes.
+	lo, hi := 0, len(sanitized)
+	best := []byte("[]")
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		candidate, cErr := json.Marshal(sanitized[mid:])
+		if cErr == nil && len(candidate) <= maxBytes {
+			best = candidate
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return best, nil
 }

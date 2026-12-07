@@ -1413,6 +1413,103 @@ func (_m *AgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentT
 	return r0, r1
 }
 
+func (_m *AgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
+	ret := _m.Called(rctx, id, claimToken, nowMillis, staleAfterMillis)
+	return ret.Bool(0), ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) ReleaseScheduleClaim(rctx request.CTX, id string, claimToken string, lastRunAt int64, lastRunID string, lastError string) error {
+	ret := _m.Called(rctx, id, claimToken, lastRunAt, lastRunID, lastError)
+	return ret.Error(0)
+}
+
+func (_m *AgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run *model.AgentRun, scheduleID string, claimToken string) (*model.AgentRun, error) {
+	ret := _m.Called(rctx, run, scheduleID, claimToken)
+	var r0 *model.AgentRun
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentRun)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) ResumeScheduleWithAllowedRuntimeModes(rctx request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error) {
+	ret := _m.Called(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
+	var r0 *model.AgentSchedule
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentSchedule)
+	}
+	return r0, ret.Bool(1), ret.Error(2)
+}
+
+func (_m *AgentHarnessStore) SaveHTMLArtifact(rctx request.CTX, artifact *model.AgentHTMLArtifact) (*model.AgentHTMLArtifact, error) {
+	ret := _m.Called(rctx, artifact)
+	var r0 *model.AgentHTMLArtifact
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentHTMLArtifact)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) GetHTMLArtifact(rctx request.CTX, id string) (*model.AgentHTMLArtifact, error) {
+	ret := _m.Called(rctx, id)
+	var r0 *model.AgentHTMLArtifact
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentHTMLArtifact)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) SaveSecretRequest(rctx request.CTX, req *model.AgentSecretRequest) (*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, req)
+	var r0 *model.AgentSecretRequest
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentSecretRequest)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) GetSecretRequest(rctx request.CTX, id string) (*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, id)
+	var r0 *model.AgentSecretRequest
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentSecretRequest)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) ListPendingSecretRequests(rctx request.CTX, threadID string, ownerUserID string, nowMillis int64) ([]*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, threadID, ownerUserID, nowMillis)
+	var r0 []*model.AgentSecretRequest
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).([]*model.AgentSecretRequest)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) SubmitSecretRequest(rctx request.CTX, id string, ownerUserID string, secretRef string, ciphertext []byte, resolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt)
+	return ret.Bool(0), ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) DeclineSecretRequest(rctx request.CTX, id string, ownerUserID string, resolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, ownerUserID, resolvedAt)
+	return ret.Bool(0), ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) ConsumeSecretRef(rctx request.CTX, secretRef string, threadID string, ownerUserID string, nowMillis int64) (*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, secretRef, threadID, ownerUserID, nowMillis)
+	var r0 *model.AgentSecretRequest
+	if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.AgentSecretRequest)
+	}
+	return r0, ret.Error(1)
+}
+
+func (_m *AgentHarnessStore) CancelRunSecretRequests(rctx request.CTX, runID string, resolvedAt int64) (int64, error) {
+	ret := _m.Called(rctx, runID, resolvedAt)
+	return ret.Get(0).(int64), ret.Error(1)
+}
+
 // NewAgentHarnessStore creates a new instance of AgentHarnessStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewAgentHarnessStore(t interface {

@@ -28,10 +28,77 @@ import type {
 import {filterEligibleProviders} from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
+import {
+    type DebouncedDraftSaver,
+    createDebouncedDraftSaver,
+} from './composer_drafts';
 import ComposerProviderMenu from './composer_provider_menu';
 import ComposerSelect, {type ComposerSelectOption} from './composer_select';
+import {prepareFilesForAttachment} from './image_compression';
+import {
+    createPastedTextFile,
+    isMacPlatform,
+    isPasteAsTextShortcut,
+    pastedTextDisposition,
+} from './text_paste';
 
 import './agent_composer.scss';
+
+export const AGENT_CITE_EVENT = 'bettermost:agent-cite';
+
+export type AgentCiteEventDetail = {
+    quote: string;
+    sourceId?: string;
+};
+
+export function formatCitationBlockquote(quote: string): string {
+    const trimmed = quote.trim();
+    if (!trimmed) {
+        return '';
+    }
+    const quoted = trimmed.
+        split(/\r?\n/).
+        map((line) => (line.trim().length > 0 ? `> ${line}` : '>')).
+        join('\n');
+    return `${quoted}\n\n`;
+}
+
+export function isAutonomousRuntimeMode(mode: AgentRuntimeMode | '' | undefined): boolean {
+    return mode === 'full-access' || mode === 'auto' || mode === 'auto-accept-edits';
+}
+
+const AUTONOMOUS_MODE_PRIORITY: AgentRuntimeMode[] = [
+    'full-access',
+    'auto',
+    'auto-accept-edits',
+];
+
+/**
+ * Collapses technical runtime modes into two calm Cowork choices ("Autonomous"
+ * and "Ask first") while preserving exact provider-supported wire values.
+ */
+export function getCoworkRuntimeModes(
+    availableModes: readonly AgentRuntimeMode[],
+): {
+    options: AgentRuntimeMode[];
+    preferredAutonomous: AgentRuntimeMode | null;
+} {
+    const preferredAutonomous = AUTONOMOUS_MODE_PRIORITY.find((m) => availableModes.includes(m)) ?? null;
+    const options: AgentRuntimeMode[] = [];
+    if (preferredAutonomous) {
+        options.push(preferredAutonomous);
+    }
+    if (availableModes.includes('approval-required')) {
+        options.push('approval-required');
+    }
+    if (options.length === 0) {
+        return {
+            options: availableModes.length > 0 ? [...availableModes] : ['full-access', 'approval-required'],
+            preferredAutonomous: availableModes.find(isAutonomousRuntimeMode) ?? null,
+        };
+    }
+    return {options, preferredAutonomous};
+}
 
 export type AgentComposerAttachment = {
     id: string;
@@ -82,6 +149,7 @@ export type Props = {
     feedbackText?: string | null;
     sendOnCtrlEnter?: boolean;
     allowEmptyWithAttachments?: boolean;
+    draftKey?: string;
     testIdPrefix?: string;
 };
 
@@ -321,6 +389,7 @@ const AgentComposer: React.FC<Props> = ({
     feedbackText,
     sendOnCtrlEnter = false,
     allowEmptyWithAttachments = false,
+    draftKey,
     testIdPrefix = 'agent-composer',
 }) => {
     const {formatMessage} = useIntl();
@@ -335,8 +404,32 @@ const AgentComposer: React.FC<Props> = ({
     const [isNarrowPane, setIsNarrowPane] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [openMenuId, setOpenMenuId] = useState<'provider' | 'model' | 'effort' | 'runtime' | null>(null);
+    const [composerNotice, setComposerNotice] = useState<{text: string; tone: 'info' | 'warning'} | null>(null);
+    const [preparingFilesCount, setPreparingFilesCount] = useState(0);
     const openMenuIdRef = useRef(openMenuId);
     openMenuIdRef.current = openMenuId;
+
+    const valueRef = useRef(value);
+    valueRef.current = value;
+    const onChangeRef = useRef(onChange);
+    onChangeRef.current = onChange;
+    const onAddFilesRef = useRef(onAddFiles);
+    onAddFilesRef.current = onAddFiles;
+    const disabledRef = useRef(disabled);
+    disabledRef.current = disabled;
+    const draftKeyRef = useRef(draftKey);
+    draftKeyRef.current = draftKey;
+    const isMountedRef = useRef(true);
+    const preparingSessionRef = useRef(0);
+    const shiftHeldRef = useRef(false);
+    const bypassNextPasteAtRef = useRef(0);
+    const noticeTimerRef = useRef<number | null>(null);
+    const activeDraftKeyRef = useRef<string | undefined>(draftKey);
+    const prevDraftValueRef = useRef<string>(value);
+    const draftSaverRef = useRef<DebouncedDraftSaver | null>(null);
+    if (!draftSaverRef.current) {
+        draftSaverRef.current = createDebouncedDraftSaver();
+    }
 
     const eligibleProviders = useMemo(() => filterEligibleProviders(providers), [providers]);
 
@@ -383,7 +476,114 @@ const AgentComposer: React.FC<Props> = ({
         return availableRuntimeModes[0] || 'full-access';
     }, [runtimeMode, availableRuntimeModes]);
 
+    const coworkRuntimeModes = useMemo(
+        () => getCoworkRuntimeModes(availableRuntimeModes),
+        [availableRuntimeModes],
+    );
+
+    const selectedCoworkRuntimeMode: AgentRuntimeMode = useMemo(() => {
+        if (effectiveRuntimeMode === 'approval-required' && coworkRuntimeModes.options.includes('approval-required')) {
+            return 'approval-required';
+        }
+        if (isAutonomousRuntimeMode(effectiveRuntimeMode) && coworkRuntimeModes.preferredAutonomous) {
+            return coworkRuntimeModes.preferredAutonomous;
+        }
+        return effectiveRuntimeMode;
+    }, [effectiveRuntimeMode, coworkRuntimeModes]);
+
     const providerDisplayName = activeProvider?.display_name || getAgentDriverDisplayName(effectiveDriverKind);
+
+    const showNotice = useCallback((text: string, tone: 'info' | 'warning' = 'info') => {
+        if (noticeTimerRef.current !== null) {
+            window.clearTimeout(noticeTimerRef.current);
+        }
+        setComposerNotice({text, tone});
+        noticeTimerRef.current = window.setTimeout(() => {
+            setComposerNotice(null);
+            noticeTimerRef.current = null;
+        }, 5500);
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            if (noticeTimerRef.current !== null) {
+                window.clearTimeout(noticeTimerRef.current);
+            }
+        };
+    }, []);
+
+    // Debounced per-thread draft persistence when a scoped draftKey is provided.
+    // Parent owns draft restoration and clearing after send succeeds; AgentComposer
+    // flushes pending writes for the previous key on switch and never writes the
+    // previous thread's text into a newly switched draftKey.
+    useEffect(() => {
+        const saver = draftSaverRef.current;
+        if (activeDraftKeyRef.current !== draftKey) {
+            saver?.flush();
+            activeDraftKeyRef.current = draftKey;
+            prevDraftValueRef.current = value;
+            preparingSessionRef.current += 1;
+            setPreparingFilesCount(0);
+            if (noticeTimerRef.current !== null) {
+                window.clearTimeout(noticeTimerRef.current);
+                noticeTimerRef.current = null;
+            }
+            setComposerNotice(null);
+            return;
+        }
+        if (value === prevDraftValueRef.current) {
+            return;
+        }
+        prevDraftValueRef.current = value;
+        if (draftKey) {
+            saver?.schedule(draftKey, value);
+        }
+    }, [draftKey, value]);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        const saver = draftSaverRef.current;
+        return () => {
+            isMountedRef.current = false;
+            saver?.flush();
+        };
+    }, []);
+
+    // Highlight-to-Cite integration: insert markdown blockquote and focus textarea.
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return undefined;
+        }
+        const handleCiteEvent = (event: Event) => {
+            if (disabledRef.current) {
+                return;
+            }
+            const detail = (event as CustomEvent<AgentCiteEventDetail | undefined>).detail;
+            const blockquote = formatCitationBlockquote(detail?.quote || '');
+            if (!blockquote) {
+                return;
+            }
+            const current = valueRef.current;
+            const nextValue = current.trim().length > 0 ?
+                `${current.replace(/\s+$/, '')}\n\n${blockquote}` :
+                blockquote;
+            onChangeRef.current(nextValue);
+            const ta = textareaRef.current;
+            if (ta) {
+                ta.focus();
+                if (typeof window.requestAnimationFrame === 'function') {
+                    window.requestAnimationFrame(() => {
+                        const activeTa = textareaRef.current;
+                        if (activeTa) {
+                            activeTa.setSelectionRange(nextValue.length, nextValue.length);
+                        }
+                    });
+                }
+            }
+        };
+        window.addEventListener(AGENT_CITE_EVENT, handleCiteEvent);
+        return () => window.removeEventListener(AGENT_CITE_EVENT, handleCiteEvent);
+    }, []);
 
     useEffect(() => {
         const el = cardRef.current;
@@ -470,28 +670,38 @@ const AgentComposer: React.FC<Props> = ({
 
     const runtimeModeLabel = useCallback((mode: AgentRuntimeMode): string => {
         switch (mode) {
-        case 'full-access':
-            return formatMessage({id: 'agent_harness.runtime_mode.full_access', defaultMessage: 'Full access'});
-        case 'auto':
-            return formatMessage({id: 'agent_harness.runtime_mode.auto', defaultMessage: 'Auto'});
-        case 'auto-accept-edits':
-            return formatMessage({id: 'agent_harness.runtime_mode.auto_accept_edits', defaultMessage: 'Auto-accept edits'});
         case 'approval-required':
-            return formatMessage({id: 'agent_harness.runtime_mode.supervised', defaultMessage: 'Supervised'});
+            return formatMessage({id: 'agent_harness.runtime_mode.ask_first', defaultMessage: 'Ask first'});
+        case 'full-access':
+        case 'auto':
+        case 'auto-accept-edits':
+            return formatMessage({id: 'agent_harness.runtime_mode.autonomous', defaultMessage: 'Autonomous'});
         default:
             return mode;
         }
     }, [formatMessage]);
 
     const hasUploadingAttachment = attachments.some((a) => a.uploading);
+    const isPreparingAttachments = preparingFilesCount > 0;
     const hasUploadedAttachments = attachments.some((a) => Boolean(a.fileId) && !a.error);
     const trimmedValue = value.trim();
-    const canSendIdle = !disabled && !sendBlocked && !isSubmitting && !hasUploadingAttachment && (
+    const canSendIdle = !disabled && !sendBlocked && !isSubmitting && !hasUploadingAttachment && !isPreparingAttachments && (
         trimmedValue.length > 0 || (allowEmptyWithAttachments && hasUploadedAttachments)
     );
     const canSteerNow = isRunning && supportsSteer && Boolean(onSteer) && !disabled && !isSteering && trimmedValue.length > 0;
 
+    // Parent owns clearing the durable draft only after onSubmit succeeds so failed sends keep the draft intact.
+    const triggerSubmit = useCallback(() => {
+        onSubmit();
+    }, [onSubmit]);
+
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        if (e.key === 'Shift') {
+            shiftHeldRef.current = true;
+        }
+        if (isPasteAsTextShortcut(e.nativeEvent, isMacPlatform())) {
+            bypassNextPasteAtRef.current = Date.now();
+        }
         if (e.nativeEvent.isComposing || e.keyCode === 229) {
             return;
         }
@@ -508,15 +718,21 @@ const AgentComposer: React.FC<Props> = ({
         if (sendOnCtrlEnter) {
             if ((e.metaKey || e.ctrlKey) && canSendIdle) {
                 e.preventDefault();
-                onSubmit();
+                triggerSubmit();
             }
             return;
         }
         if (!e.shiftKey && !e.altKey) {
             e.preventDefault();
             if (canSendIdle) {
-                onSubmit();
+                triggerSubmit();
             }
+        }
+    };
+
+    const handleKeyUp = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+        if (e.key === 'Shift') {
+            shiftHeldRef.current = false;
         }
     };
 
@@ -538,6 +754,52 @@ const AgentComposer: React.FC<Props> = ({
         }
     }, [onRuntimeModeChange]);
 
+    const processAndAddFiles = useCallback(async (files: File[], customInfoNotice?: string) => {
+        if (!onAddFilesRef.current || files.length === 0) {
+            return;
+        }
+        const originDraftKey = draftKeyRef.current;
+        const originSession = preparingSessionRef.current;
+        setPreparingFilesCount((count) => count + files.length);
+        try {
+            const prepared = await prepareFilesForAttachment(files);
+            if (
+                !isMountedRef.current ||
+                draftKeyRef.current !== originDraftKey ||
+                preparingSessionRef.current !== originSession
+            ) {
+                return;
+            }
+            if (prepared.files.length > 0) {
+                onAddFilesRef.current?.(prepared.files);
+            }
+            if (prepared.warnings.length > 0) {
+                showNotice(prepared.warnings[0], 'warning');
+            } else if (customInfoNotice) {
+                showNotice(customInfoNotice, 'info');
+            } else if (prepared.compressedCount > 0) {
+                showNotice(
+                    formatMessage(
+                        {
+                            id: 'agent_harness.composer.image_compressed',
+                            defaultMessage: '{count, plural, one {Compressed oversized image for upload.} other {Compressed {count} oversized images for upload.}}',
+                        },
+                        {count: prepared.compressedCount},
+                    ),
+                    'info',
+                );
+            }
+        } finally {
+            if (
+                isMountedRef.current &&
+                draftKeyRef.current === originDraftKey &&
+                preparingSessionRef.current === originSession
+            ) {
+                setPreparingFilesCount((count) => Math.max(0, count - files.length));
+            }
+        }
+    }, [showNotice, formatMessage]);
+
     const handleAttachClick = () => {
         fileInputRef.current?.click();
     };
@@ -545,7 +807,7 @@ const AgentComposer: React.FC<Props> = ({
     const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files ? Array.from(e.target.files) : [];
         if (files.length > 0 && onAddFiles) {
-            onAddFiles(files);
+            processAndAddFiles(files);
         }
         e.target.value = '';
     };
@@ -559,7 +821,7 @@ const AgentComposer: React.FC<Props> = ({
         setIsDragOver(false);
         const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
         if (files.length > 0) {
-            onAddFiles(files);
+            processAndAddFiles(files);
         }
     };
 
@@ -583,13 +845,40 @@ const AgentComposer: React.FC<Props> = ({
     };
 
     const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-        if (!onAddFiles) {
+        const now = Date.now();
+        const bypassShortcut = bypassNextPasteAtRef.current > 0 && (now - bypassNextPasteAtRef.current) < 1000;
+        bypassNextPasteAtRef.current = 0;
+        const bypassAutoAttachment = bypassShortcut || shiftHeldRef.current;
+
+        if (!onAddFiles || disabled) {
             return;
         }
         const items = e.clipboardData?.files ? Array.from(e.clipboardData.files) : [];
         if (items.length > 0) {
             e.preventDefault();
-            onAddFiles(items);
+            processAndAddFiles(items);
+            return;
+        }
+        const pastedText = e.clipboardData?.getData('text/plain') || '';
+        const disposition = pastedTextDisposition({
+            text: pastedText,
+            canAttach: Boolean(onAddFiles) && !disabled,
+            bypassAutoAttachment,
+        });
+        if (disposition === 'attachment') {
+            e.preventDefault();
+            const file = createPastedTextFile(pastedText, attachments.map((a) => a.name));
+            const shortcutHint = isMacPlatform() ? 'Shift+Cmd+V' : 'Shift+Ctrl+V';
+            processAndAddFiles(
+                [file],
+                formatMessage(
+                    {
+                        id: 'agent_harness.composer.pasted_text_attached',
+                        defaultMessage: 'Large text attached as {fileName} ({shortcut} to paste inline).',
+                    },
+                    {fileName: file.name, shortcut: shortcutHint},
+                ),
+            );
         }
     };
 
@@ -722,7 +1011,7 @@ const AgentComposer: React.FC<Props> = ({
         return opts;
     }, [availableEfforts, concreteDefaultEffort, effortLabel, autoEffortLabel]);
 
-    const runtimeModeOptions = useMemo<ComposerSelectOption[]>(() => availableRuntimeModes.map((mode) => ({
+    const runtimeModeOptions = useMemo<ComposerSelectOption[]>(() => coworkRuntimeModes.options.map((mode) => ({
         value: mode,
         label: runtimeModeLabel(mode),
         icon: (
@@ -731,7 +1020,7 @@ const AgentComposer: React.FC<Props> = ({
                 size={14}
             />
         ),
-    })), [availableRuntimeModes, runtimeModeLabel]);
+    })), [coworkRuntimeModes.options, runtimeModeLabel]);
 
     const renderSettingsControls = (stacked: boolean) => (
         <div
@@ -840,13 +1129,13 @@ const AgentComposer: React.FC<Props> = ({
                     id: 'agent_harness.composer.runtime_mode_label',
                     defaultMessage: 'Access mode',
                 })}
-                value={effectiveRuntimeMode}
+                value={selectedCoworkRuntimeMode}
                 displayLabel={runtimeModeLabel(effectiveRuntimeMode)}
                 options={runtimeModeOptions}
                 onChange={handleRuntimeSelect}
                 leadingIcon={
                     <RuntimeModeIcon
-                        mode={effectiveRuntimeMode}
+                        mode={selectedCoworkRuntimeMode}
                         size={14}
                     />
                 }
@@ -1012,9 +1301,13 @@ const AgentComposer: React.FC<Props> = ({
                         value={value}
                         onChange={(e) => onChange(e.target.value)}
                         onKeyDown={handleKeyDown}
+                        onKeyUp={handleKeyUp}
                         onPaste={handlePaste}
                         onFocus={() => setIsFocused(true)}
-                        onBlur={() => setIsFocused(false)}
+                        onBlur={() => {
+                            shiftHeldRef.current = false;
+                            setIsFocused(false);
+                        }}
                         placeholder={placeholder || defaultPlaceholder}
                         disabled={disabled}
                         aria-label={placeholder || defaultPlaceholder}
@@ -1180,7 +1473,7 @@ const AgentComposer: React.FC<Props> = ({
                                 type='button'
                                 className='AgentComposer__sendBtn'
                                 disabled={!canSendIdle}
-                                onClick={onSubmit}
+                                onClick={triggerSubmit}
                                 aria-label={formatMessage({
                                     id: 'agent_harness.composer.send',
                                     defaultMessage: 'Send message',
@@ -1196,6 +1489,29 @@ const AgentComposer: React.FC<Props> = ({
                     </div>
                 </div>
             </div>
+
+            {composerNotice && !errorText && (
+                <div
+                    className={classNames('AgentComposer__notice', {
+                        'AgentComposer__notice--warning': composerNotice.tone === 'warning',
+                    })}
+                    role={composerNotice.tone === 'warning' ? 'alert' : 'status'}
+                    data-testid={`${testIdPrefix}-notice`}
+                >
+                    <span className='AgentComposer__noticeText'>{composerNotice.text}</span>
+                    <button
+                        type='button'
+                        className='AgentComposer__noticeDismiss'
+                        onClick={() => setComposerNotice(null)}
+                        aria-label={formatMessage({
+                            id: 'agent_harness.composer.dismiss_notice',
+                            defaultMessage: 'Dismiss notice',
+                        })}
+                    >
+                        <CloseIcon size={12}/>
+                    </button>
+                </div>
+            )}
 
             {errorText && (
                 <div

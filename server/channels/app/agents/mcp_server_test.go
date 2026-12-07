@@ -185,7 +185,7 @@ func callMCP(t *testing.T, srv *MCPServer, token string, body string) *httptest.
 }
 
 func TestMCPProtocolLifecycleAndToolsList(t *testing.T) {
-	srv, _, _, _, _, _, _, tok := setupMCPTest(t)
+	srv, st, _, _, env, _, _, tok := setupMCPTest(t)
 
 	// 1. initialize
 	rr := callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}`)
@@ -217,7 +217,7 @@ func TestMCPProtocolLifecycleAndToolsList(t *testing.T) {
 	require.Equal(t, http.StatusOK, rr.Code)
 	assert.Contains(t, rr.Body.String(), `"result":{}`)
 
-	// 4. tools/list -> all 6 tools
+	// 4. tools/list -> 9 tools on external runner (secret tools omitted when live secret sync is unsupported)
 	rr = callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	require.Equal(t, http.StatusOK, rr.Code)
 	var listResp struct {
@@ -230,8 +230,8 @@ func TestMCPProtocolLifecycleAndToolsList(t *testing.T) {
 		} `json:"result"`
 	}
 	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &listResp))
-	require.Len(t, listResp.Result.Tools, 6)
-	names := make([]string, 0, 6)
+	require.Len(t, listResp.Result.Tools, 9)
+	names := make([]string, 0, 9)
 	for _, tool := range listResp.Result.Tools {
 		names = append(names, tool.Name)
 		assert.NotEmpty(t, tool.Description)
@@ -244,7 +244,51 @@ func TestMCPProtocolLifecycleAndToolsList(t *testing.T) {
 		"bettermost_list_channels",
 		"bettermost_get_user",
 		"bettermost_post_thread_reply",
+		"html_preview",
+		"html_render",
+		"bettermost_schedule_task",
 	}, names)
+
+	// 5. Wire real *Orchestrator with BYO (external), Docker, and K8s provisioners into SetSecretApplier
+	//    so tools/list exercises Orchestrator.CanApplySecretsDuringRun directly for all three shipped provisioners.
+	for _, tc := range []struct {
+		name string
+		kind model.AgentProvisionerKind
+		prov EnvironmentProvisioner
+	}{
+		{name: "external", kind: model.AgentProvisionerExternal, prov: NewBYOProvisioner()},
+		{name: "docker", kind: model.AgentProvisionerDocker, prov: &DockerProvisioner{}},
+		{name: "k8s", kind: model.AgentProvisionerK8s, prov: &K8sProvisioner{}},
+	} {
+		env.ProvisionerKind = tc.kind
+		_, err := st.UpdateEnvironment(request.EmptyContext(nil), env)
+		require.NoError(t, err)
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store:       st,
+			Provisioner: tc.prov,
+			Host:        newFakeAppHost(),
+		})
+		srv.SetSecretApplier(orch)
+		rr = callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
+		require.Equal(t, http.StatusOK, rr.Code)
+		listResp.Result.Tools = nil
+		require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &listResp))
+		require.Len(t, listResp.Result.Tools, 9, "provisioner %s must omit disruptive secret tools", tc.name)
+	}
+
+	// 6. Only when a SecretApplier explicitly confirms non-disruptive live secret apply are the 2 secret tools advertised (11 total).
+	srv.SetSecretApplier(newFakeSecretApplier())
+	rr = callMCP(t, srv, tok, `{"jsonrpc":"2.0","id":5,"method":"tools/list"}`)
+	require.Equal(t, http.StatusOK, rr.Code)
+	listResp.Result.Tools = nil
+	require.NoError(t, json.Unmarshal(rr.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Result.Tools, 11)
+	liveNames := make([]string, 0, 11)
+	for _, tool := range listResp.Result.Tools {
+		liveNames = append(liveNames, tool.Name)
+	}
+	assert.Contains(t, liveNames, "request_secret")
+	assert.Contains(t, liveNames, "bettermost_apply_secret_ref")
 }
 
 func TestMCPAllSixToolsAndPermissions(t *testing.T) {

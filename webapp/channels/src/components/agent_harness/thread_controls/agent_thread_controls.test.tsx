@@ -211,8 +211,19 @@ describe('components/agent_harness/thread_controls/AgentThreadControls', () => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {model: 'o4-mini'});
         });
 
-        // Change runtime mode
-        await userEvent.selectOptions(screen.getByTestId('agent-thread-controls-runtime-mode'), 'full-access');
+        // Runtime mode uses friendly Cowork labels ("Autonomous" / "Ask first") with exact wire values and no plan toggle
+        const runtimeSelect = screen.getByTestId('agent-thread-controls-runtime-mode');
+        expect(runtimeSelect).toHaveTextContent('Autonomous');
+        expect(runtimeSelect).toHaveTextContent('Ask first');
+        expect(runtimeSelect).not.toHaveTextContent('auto-accept-edits');
+        expect(screen.queryByTestId('agent-thread-controls-plan-toggle')).not.toBeInTheDocument();
+
+        // Switch to Ask first -> sends approval-required, then back to Autonomous -> sends full-access
+        await userEvent.selectOptions(runtimeSelect, 'approval-required');
+        await waitFor(() => {
+            expect(updateSpy).toHaveBeenCalledWith('th_1', {runtime_mode: 'approval-required'});
+        });
+        await userEvent.selectOptions(runtimeSelect, 'full-access');
         await waitFor(() => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {runtime_mode: 'full-access'});
         });

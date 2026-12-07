@@ -23,6 +23,14 @@ type EnvironmentProvisioner interface {
 	Destroy(ctx context.Context, env *model.AgentEnvironment) error
 }
 
+// NonDisruptiveSecretSyncProvisioner is an optional capability interface implemented ONLY
+// by provisioners whose SyncSecrets updates secrets in place without restarting or rolling
+// the active runner container/pod (so calling bettermost_apply_secret_ref mid-turn will not
+// terminate the run that requested the secret).
+type NonDisruptiveSecretSyncProvisioner interface {
+	SupportsNonDisruptiveSecretSync() bool
+}
+
 // BYOProvisioner implements EnvironmentProvisioner for user-managed / external runners
 // connecting over WSS with a bearer token. Secrets are managed directly by the runner host.
 type BYOProvisioner struct{}

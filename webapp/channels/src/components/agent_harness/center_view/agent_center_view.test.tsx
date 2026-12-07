@@ -1,13 +1,21 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {fireEvent, screen, waitFor} from '@testing-library/react';
+import {act, fireEvent, screen, waitFor} from '@testing-library/react';
+import {createMemoryHistory} from 'history';
 import React from 'react';
 import {MemoryRouter, Route} from 'react-router-dom';
 
 import type {AgentEnvironment, AgentProviderInstance, AgentThread} from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
+
+import {
+    buildComposerDraftKey,
+    clearComposerDraftMemoryCache,
+    loadComposerDraft,
+    saveComposerDraft,
+} from 'components/agent_harness/composer/composer_drafts';
 
 import {renderWithContext} from 'tests/react_testing_utils';
 import {getHistory} from 'utils/browser_history';
@@ -82,8 +90,15 @@ const baseThread: AgentThread = {
 };
 
 describe('components/agent_harness/center_view', () => {
+    beforeEach(() => {
+        window.localStorage.clear();
+        clearComposerDraftMemoryCache();
+    });
+
     afterEach(() => {
         jest.restoreAllMocks();
+        window.localStorage.clear();
+        clearComposerDraftMemoryCache();
     });
 
     test('NewAgentThreadView creates a private thread with default workspace omitted and replaces route', async () => {
@@ -122,7 +137,7 @@ describe('components/agent_harness/center_view', () => {
         );
 
         expect(screen.getByTestId('new-agent-thread-view')).toBeInTheDocument();
-        expect(screen.getByTestId('new-agent-thread-cwd-mode')).toHaveValue('default');
+        expect(screen.queryByTestId('new-agent-thread-cwd-mode')).not.toBeInTheDocument();
         expect(screen.getByTestId('new-agent-composer-model')).toHaveAttribute('data-value', 'opus');
         expect(screen.getByTestId('new-agent-composer-model')).toHaveTextContent('Opus 5.5');
         expect(screen.getByTestId('new-agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
@@ -653,5 +668,206 @@ describe('components/agent_harness/center_view', () => {
         });
         expect(input).toHaveValue('Message when auth expires mid-session');
         expect(listProvidersSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    test('NewAgentThreadView isolates drafts across users on same origin/new and preserves durable draft on failed submit', async () => {
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        const createSpy = jest.spyOn(Client4, 'createHarnessThread').mockRejectedValueOnce(
+            new Error('Temporary gateway error'),
+        ).mockResolvedValueOnce(baseThread);
+        jest.spyOn(getHistory(), 'replace').mockImplementation(() => {});
+
+        const makeState = (userId: string) => ({
+            entities: {
+                general: {config: {EnableAgentHarness: 'true'}},
+                users: {currentUserId: userId, profiles: {}},
+                preferences: {myPreferences: {}},
+            },
+            views: {
+                agentHarness: {
+                    environment: mockEnvironment,
+                    providers: [mockProvider],
+                    providersLoaded: true,
+                    threadsById: {},
+                    threadDetailsById: {},
+                    runDetailsByRunId: {},
+                    runtimeRequestsById: {},
+                    streamsByPostId: {},
+                    secretKeys: [],
+                    secretsSupported: true,
+                },
+            },
+        }) as any;
+
+        const userAKey = buildComposerDraftKey('user_a', 'new');
+        const userBKey = buildComposerDraftKey('user_b', 'new');
+        saveComposerDraft(userAKey, 'User A private new-thread draft');
+
+        // Mount as User A -> restores User A's draft; failed submit preserves durable draft
+        const renderedA = renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                <Route
+                    path='/:team/agents/new'
+                    component={NewAgentThreadView}
+                />
+            </MemoryRouter>,
+            makeState('user_a'),
+        );
+
+        const inputA = screen.getByTestId('new-agent-composer-input');
+        expect(inputA).toHaveValue('User A private new-thread draft');
+
+        fireEvent.click(screen.getByTestId('new-agent-composer-send-btn'));
+        await waitFor(() => {
+            expect(createSpy).toHaveBeenCalledTimes(1);
+            expect(screen.getByTestId('new-agent-composer-error')).toHaveTextContent('Temporary gateway error');
+        });
+        expect(inputA).toHaveValue('User A private new-thread draft');
+        expect(loadComposerDraft(userAKey)).toBe('User A private new-thread draft');
+
+        renderedA.unmount();
+
+        // Mount as User B on the same origin and 'new' threadKey -> MUST NOT see User A's draft
+        const renderedB = renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                <Route
+                    path='/:team/agents/new'
+                    component={NewAgentThreadView}
+                />
+            </MemoryRouter>,
+            makeState('user_b'),
+        );
+
+        const inputB = screen.getByTestId('new-agent-composer-input');
+        expect(inputB).toHaveValue('');
+        fireEvent.change(inputB, {target: {value: 'User B independent draft'}});
+        expect(loadComposerDraft(userAKey)).toBe('User A private new-thread draft');
+        expect(loadComposerDraft(userBKey)).toBe('User B independent draft');
+
+        // Successful submit clears User B's draft while leaving User A's draft untouched
+        fireEvent.click(screen.getByTestId('new-agent-composer-send-btn'));
+        await waitFor(() => {
+            expect(createSpy).toHaveBeenCalledTimes(2);
+        });
+        renderedB.unmount();
+        expect(loadComposerDraft(userBKey)).toBe('');
+        expect(loadComposerDraft(userAKey)).toBe('User A private new-thread draft');
+    });
+
+    test('AgentThreadView loads destination draft directly on thread switch and preserves durable draft when send fails', async () => {
+        const thread2: AgentThread = {
+            ...baseThread,
+            id: 'th_2',
+            channel_id: 'ch_dm_2',
+            root_post_id: 'rp_2',
+            title: 'Second thread',
+        };
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        jest.spyOn(Client4, 'getHarnessThread').mockImplementation(async (id) => ({
+            thread: id === 'th_2' ? thread2 : baseThread,
+            runs: [],
+            pending_requests: [],
+        }));
+        jest.spyOn(Client4, 'getChannel').mockImplementation(async (id) => ({
+            id,
+            name: id,
+            type: 'D',
+            delete_at: 0,
+        }) as any);
+        jest.spyOn(Client4, 'getPostThread').mockImplementation(async (rootId) => ({
+            order: [rootId],
+            posts: {[rootId]: {id: rootId, channel_id: rootId === 'rp_2' ? 'ch_dm_2' : 'ch_dm_1', message: 'hi'}},
+        }) as any);
+        const startTurnSpy = jest.spyOn(Client4, 'startHarnessTurn').
+            mockRejectedValueOnce(new Error('Provider busy')).
+            mockResolvedValueOnce({id: 'run_ok'} as any);
+
+        const key1 = buildComposerDraftKey('user_1', 'th_1');
+        const key2 = buildComposerDraftKey('user_1', 'th_2');
+        saveComposerDraft(key1, 'Thread 1 saved draft');
+        saveComposerDraft(key2, 'Thread 2 saved draft');
+
+        const history = createMemoryHistory({initialEntries: ['/bettermost/agents/th_1']});
+
+        renderWithContext(
+            <Route
+                path='/:team/agents/:threadId'
+                component={AgentThreadView}
+            />,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                    channels: {
+                        channels: {
+                            ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0},
+                            ch_dm_2: {id: 'ch_dm_2', name: 'user_1__bot_2', type: 'D', delete_at: 0},
+                        },
+                    },
+                    posts: {
+                        posts: {
+                            rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'},
+                            rp_2: {id: 'rp_2', channel_id: 'ch_dm_2', message: 'hi 2'},
+                        },
+                    },
+                },
+                views: {
+                    rhs: {selectedPostId: ''},
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [mockProvider],
+                        providersLoaded: true,
+                        threadsById: {th_1: baseThread, th_2: thread2},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+            {history},
+        );
+
+        const input = await screen.findByTestId('agent-composer-input');
+        expect(input).toHaveValue('Thread 1 saved draft');
+
+        // Edit thread 1, then switch to thread 2 -> thread 2 loads its own draft directly without clobbering
+        fireEvent.change(input, {target: {value: 'Thread 1 edited draft'}});
+        act(() => {
+            history.push('/bettermost/agents/th_2');
+        });
+        expect(screen.getByTestId('agent-thread-view-th_2')).toBeInTheDocument();
+        expect(await screen.findByTestId('agent-composer-input')).toHaveValue('Thread 2 saved draft');
+        expect(loadComposerDraft(key1)).toBe('Thread 1 edited draft');
+        expect(loadComposerDraft(key2)).toBe('Thread 2 saved draft');
+
+        // Failed send on thread 2 preserves both React state and durable localStorage draft
+        fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+        await waitFor(() => {
+            expect(startTurnSpy).toHaveBeenCalledTimes(1);
+            expect(screen.getByTestId('agent-composer-error')).toHaveTextContent('Provider busy');
+        });
+        expect(screen.getByTestId('agent-composer-input')).toHaveValue('Thread 2 saved draft');
+        expect(loadComposerDraft(key2)).toBe('Thread 2 saved draft');
+
+        // Successful retry clears thread 2 durable draft without affecting thread 1
+        fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+        await waitFor(() => {
+            expect(startTurnSpy).toHaveBeenCalledTimes(2);
+            expect(screen.getByTestId('agent-composer-input')).toHaveValue('');
+        });
+        expect(loadComposerDraft(key2)).toBe('');
+        expect(loadComposerDraft(key1)).toBe('Thread 1 edited draft');
+
+        // Switching back to thread 1 restores thread 1's edited draft
+        act(() => {
+            history.push('/bettermost/agents/th_1');
+        });
+        expect(await screen.findByTestId('agent-composer-input')).toHaveValue('Thread 1 edited draft');
     });
 });
