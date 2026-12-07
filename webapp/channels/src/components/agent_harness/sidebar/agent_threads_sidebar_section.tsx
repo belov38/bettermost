@@ -1584,6 +1584,35 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     <WithTooltip
                         title={
                             <FormattedMessage
+                                id='agent_harness.sidebar.schedules'
+                                defaultMessage='Schedules'
+                            />
+                        }
+                    >
+                        <button
+                            type='button'
+                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
+                            aria-haspopup='dialog'
+                            aria-label={formatMessage({
+                                id: 'agent_harness.sidebar.schedules',
+                                defaultMessage: 'Schedules',
+                            })}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                dispatch(openModal({
+                                    modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+                                    dialogType: AgentEnvironmentModal,
+                                    dialogProps: {initialTab: 'schedules'},
+                                }));
+                            }}
+                            data-testid='agent-sidebar-schedules-btn'
+                        >
+                            <ClockOutlineIcon size={15}/>
+                        </button>
+                    </WithTooltip>
+                    <WithTooltip
+                        title={
+                            <FormattedMessage
                                 id='agent_harness.sidebar.agent_settings'
                                 defaultMessage='Agent settings'
                             />

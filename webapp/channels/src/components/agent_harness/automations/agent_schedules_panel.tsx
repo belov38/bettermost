@@ -63,7 +63,7 @@ export type AgentSchedulesPanelProps = {
     onSchedulesChanged?: (schedules: AgentSchedule[]) => void;
 };
 
-type FriendlyExecutionMode = 'approval-required' | 'auto';
+type FriendlyExecutionMode = 'approval-required' | 'full-access';
 
 type ScheduleStarterTemplate = {
     id: string;
@@ -108,7 +108,7 @@ const STARTER_TEMPLATES: ScheduleStarterTemplate[] = [
             hour: 9,
             minute: 0,
         },
-        runtimeMode: 'auto',
+        runtimeMode: 'full-access',
     },
     {
         id: 'friday-wrapup',
@@ -122,7 +122,7 @@ const STARTER_TEMPLATES: ScheduleStarterTemplate[] = [
             hour: 16,
             minute: 0,
         },
-        runtimeMode: 'auto',
+        runtimeMode: 'full-access',
     },
     {
         id: 'daily-inbox-check',
@@ -135,19 +135,19 @@ const STARTER_TEMPLATES: ScheduleStarterTemplate[] = [
             hour: 8,
             minute: 30,
         },
-        runtimeMode: 'approval-required',
+        runtimeMode: 'full-access',
     },
 ];
 
 function toFriendlyMode(mode: AgentRuntimeMode | undefined): FriendlyExecutionMode {
-    if (mode === 'auto' || mode === 'full-access' || mode === 'auto-accept-edits') {
-        return 'auto';
+    if (mode === 'approval-required') {
+        return 'approval-required';
     }
-    return 'approval-required';
+    return 'full-access';
 }
 
 function getFriendlyModeLabel(mode: AgentRuntimeMode | undefined): string {
-    return toFriendlyMode(mode) === 'auto' ? 'Autonomous' : 'Ask first';
+    return toFriendlyMode(mode) === 'full-access' ? 'Autonomous' : 'Ask first';
 }
 
 function formatScheduleTimestamp(ms: number | undefined): string {
@@ -185,7 +185,7 @@ function createEmptyFormState(defaultProvider?: AgentProviderInstance): Schedule
         preset: createDefaultPreset(),
         driver: defaultProvider?.driver_kind || '',
         model: defaultModel,
-        runtimeMode: 'auto',
+        runtimeMode: 'full-access',
         originalRuntimeMode: undefined,
         runtimeModeModified: false,
         channelId: '',
@@ -1011,13 +1011,13 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                             <button
                                 type='button'
                                 className={classNames('AgentSchedulesPanel__modeCard', {
-                                    'AgentSchedulesPanel__modeCard--active': formState.runtimeMode === 'auto',
+                                    'AgentSchedulesPanel__modeCard--active': formState.runtimeMode === 'full-access',
                                 })}
-                                aria-pressed={formState.runtimeMode === 'auto'}
+                                aria-pressed={formState.runtimeMode === 'full-access'}
                                 onClick={() => setFormState((prev) => (prev ? {
                                     ...prev,
-                                    runtimeMode: 'auto',
-                                    runtimeModeModified: prev.runtimeModeModified || prev.runtimeMode !== 'auto',
+                                    runtimeMode: 'full-access',
+                                    runtimeModeModified: prev.runtimeModeModified || prev.runtimeMode !== 'full-access',
                                 } : prev))}
                                 data-testid='agent-schedule-mode-auto'
                             >

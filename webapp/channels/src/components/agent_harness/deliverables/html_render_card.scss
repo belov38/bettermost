@@ -137,4 +137,41 @@
         border: 0;
         background: transparent;
     }
+
+    @media (max-width: 640px) {
+        border-radius: 8px;
+
+        &--fullscreen {
+            border-radius: 10px;
+            inset: 8px;
+
+            .HTMLRenderCard__body {
+                max-height: none;
+            }
+        }
+
+        &__header {
+            padding: 6px 8px 6px 10px;
+            gap: 8px;
+        }
+
+        &__actionBtn {
+            min-width: 32px;
+            height: 32px;
+            padding: 0 7px;
+
+            &--iconOnly {
+                width: 32px;
+                padding: 0;
+            }
+        }
+
+        &__actionLabel {
+            display: none;
+        }
+
+        &__body {
+            max-height: 72vh;
+        }
+    }
 }
