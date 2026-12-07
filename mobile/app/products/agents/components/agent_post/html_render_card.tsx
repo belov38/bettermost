@@ -37,7 +37,7 @@ function isDarkThemeColor(hex: string): boolean {
 }
 
 const SANDBOX_CSP_META = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:; connect-src \'none\'; form-action \'none\'; frame-src \'none\'; object-src \'none\'; base-uri \'none\';">';
-const NON_ARTIFACT_SHELL_RE = /<div\b[^>]*\bid\s*=\s*["']root["']|<script\b|<form\b/i;
+const NON_ARTIFACT_SHELL_RE = /<script\b|<form\b/i;
 
 const REQUIRED_CSP_DIRECTIVES: Record<string, string> = {
     'default-src': "'none'",
@@ -195,12 +195,13 @@ function isStrictArtifactCspPolicy(policy: string): boolean {
     return true;
 }
 
+const ALLOWED_WEBVIEW_URL_RE = /^about:(?:blank|srcdoc)(?:#[a-zA-Z0-9_.-]*)?$/i;
+
 export function isAllowedWebViewUrl(url: string): boolean {
     if (!url) {
         return false;
     }
-    const lower = url.trim().toLowerCase();
-    return lower === 'about:blank' || lower === 'about:srcdoc';
+    return ALLOWED_WEBVIEW_URL_RE.test(url.trim());
 }
 
 const DOCTYPE_PREFIX_RE = /^<!doctype\s+html\s*>/i;
@@ -264,6 +265,7 @@ export function injectLocalSandboxCsp(rawHtml: string): string {
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     card: {
+        width: '100%',
         marginBottom: 10,
         borderRadius: 10,
         borderWidth: 1,
@@ -308,6 +310,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
     webview: {
         flex: 1,
+        width: '100%',
         backgroundColor: 'transparent',
     },
     stateBox: {

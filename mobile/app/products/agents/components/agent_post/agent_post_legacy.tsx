@@ -24,6 +24,8 @@ import ControlsBar from '../controls_bar';
 import ReasoningDisplay from '../reasoning_display';
 import ToolApprovalSet from '../tool_approval_set';
 
+import {extractHtmlArtifacts} from './html_artifact_parser';
+import HTMLRenderCard from './html_render_card';
 import StreamingIndicator from './streaming_indicator';
 
 import type PostModel from '@typings/database/models/servers/post';
@@ -33,6 +35,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
         container: {
             flex: 1,
+            width: '100%',
         },
         messageContainer: {
             flexDirection: 'row',
@@ -107,7 +110,11 @@ const AgentPostLegacy = ({post, currentUserId, location, isDM}: AgentPostLegacyP
     const streamingState = useStreamingState(serverUrl, post.id);
 
     // Determine the message to display (use ?? not || to preserve empty string during streaming)
-    const displayMessage = streamingState?.message ?? post.message ?? '';
+    const rawDisplayMessage = streamingState?.message ?? post.message ?? '';
+    const {cleanedMessage: displayMessage, artifacts: htmlArtifacts} = useMemo(() => extractHtmlArtifacts({
+        message: rawDisplayMessage,
+        toolCallsProp: (post.props as Record<string, unknown> | undefined)?.tool_calls,
+    }), [post.props, rawDisplayMessage]);
     const isGenerating = streamingState?.generating ?? false;
     const isPrecontent = streamingState?.precontent ?? false;
 
@@ -231,7 +238,7 @@ const AgentPostLegacy = ({post, currentUserId, location, isDM}: AgentPostLegacyP
     const noRegenProp = (post.props as Record<string, unknown>)?.no_regen;
     const noRegen = noRegenProp === true || noRegenProp === 'true';
     const showStopButton = isGenerationInProgress && isRequester;
-    const hasContent = displayMessage !== '' || reasoningSummary !== '';
+    const hasContent = displayMessage !== '' || htmlArtifacts.length > 0 || reasoningSummary !== '';
     const showRegenerateButton = !isGenerationInProgress && isRequester && hasContent && isDM && !noRegen;
 
     // Handler for stop button
@@ -258,6 +265,12 @@ const AgentPostLegacy = ({post, currentUserId, location, isDM}: AgentPostLegacyP
                     isReasoningLoading={isReasoningLoading}
                 />
             )}
+            {htmlArtifacts.map((artifact) => (
+                <HTMLRenderCard
+                    key={artifact.id}
+                    artifact={artifact}
+                />
+            ))}
             {isPrecontent ? (
                 <View style={styles.precontentContainer}>
                     <FormattedText

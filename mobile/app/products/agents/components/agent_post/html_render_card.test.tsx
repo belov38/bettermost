@@ -97,11 +97,16 @@ describe('agents/components/agent_post/html_render_card', () => {
         expect(badId.cleanedText).toBe('Hello');
     });
 
-    test('WebView navigation guard allows only about:blank/srcdoc and denies empty, external, and scheme URLs', () => {
+    test('WebView navigation guard allows only about:blank/srcdoc (with optional #fragment) and denies empty, external, and scheme URLs', () => {
         expect(isAllowedWebViewUrl('about:blank')).toBe(true);
+        expect(isAllowedWebViewUrl('about:blank#section-2')).toBe(true);
         expect(isAllowedWebViewUrl('about:srcdoc')).toBe(true);
+        expect(isAllowedWebViewUrl('about:srcdoc#tab-1')).toBe(true);
+        expect(isAllowedWebViewUrl('about:blank#section/2')).toBe(false);
+        expect(isAllowedWebViewUrl('about:blank?q=1')).toBe(false);
         expect(isAllowedWebViewUrl('')).toBe(false);
         expect(isAllowedWebViewUrl('https://evil.example.com/steal')).toBe(false);
+        expect(isAllowedWebViewUrl('https://evil.example.com/#section')).toBe(false);
         expect(isAllowedWebViewUrl('http://localhost:8065')).toBe(false);
         expect(isAllowedWebViewUrl('tel:+15551234567')).toBe(false);
         expect(isAllowedWebViewUrl(['javascript', 'alert(1)'].join(':'))).toBe(false);
@@ -114,6 +119,7 @@ describe('agents/components/agent_post/html_render_card', () => {
         expect(secured).not.toContain("script-src 'unsafe-inline'");
 
         expect(isVerifiedServerArtifactHtml(VALID_SERVER_ARTIFACT_HTML)).toBe(true);
+        expect(isVerifiedServerArtifactHtml('<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; img-src data:; font-src data:; form-action &#39;none&#39;; base-uri &#39;none&#39;"><title>Widget</title></head><body><div id="root"><h1>KPI</h1></div></body></html>')).toBe(true);
         expect(isVerifiedServerArtifactHtml('<!doctype html><html><head><title>Bettermost</title></head><body><div id="root"></div><script src="/static/main.js"></script></body></html>')).toBe(false);
         expect(isVerifiedServerArtifactHtml('<html><body><form><input type="password"/></form></body></html>')).toBe(false);
         expect(isVerifiedServerArtifactHtml('<html><body><h1>Unsigned page</h1></body></html>')).toBe(false);

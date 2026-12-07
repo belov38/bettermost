@@ -7,15 +7,17 @@ import React from 'react';
 import {clearConversationCacheForServer} from '@agents/actions/remote/conversation';
 import {
     cancelHarnessTurn,
+    fetchHarnessArtifactHtml,
     fetchHarnessRunDetail,
     respondHarnessRuntimeRequest,
 } from '@agents/actions/remote/harness';
 import harnessStore from '@agents/store/harness_store';
 import streamingStore from '@agents/store/streaming_store';
 import {Screens} from '@constants';
-import {fireEvent, renderWithIntlAndTheme} from '@test/intl-test-helper';
+import {fireEvent, renderWithIntlAndTheme, waitFor} from '@test/intl-test-helper';
 import TestHelper from '@test/test_helper';
 
+import AgentPostLegacy from './agent_post_legacy';
 import AgentPostNew from './agent_post_new';
 
 import type {AgentRunDetail, AgentRuntimeRequest} from '@agents/types';
@@ -35,20 +37,22 @@ jest.mock('@context/server', () => ({
     useServerUrl: () => SERVER_URL,
 }));
 
+const mockGetConversation = jest.fn().mockResolvedValue({
+    id: 'th1',
+    user_id: 'userA',
+    bot_id: 'bot1',
+    channel_id: 'dm1',
+    root_post_id: 'post1',
+    title: 'Harness thread',
+    operation: 'dm',
+    turns: [],
+});
+
 jest.mock('@managers/network_manager', () => ({
     __esModule: true,
     default: {
         getClient: jest.fn(() => ({
-            getConversation: jest.fn().mockResolvedValue({
-                id: 'th1',
-                user_id: 'userA',
-                bot_id: 'bot1',
-                channel_id: 'dm1',
-                root_post_id: 'post1',
-                title: 'Harness thread',
-                operation: 'dm',
-                turns: [],
-            }),
+            getConversation: mockGetConversation,
         })),
     },
 }));
@@ -60,7 +64,11 @@ jest.mock('@agents/actions/remote/generation_controls', () => ({
 
 jest.mock('@agents/actions/remote/harness', () => ({
     cancelHarnessTurn: jest.fn().mockResolvedValue({data: true}),
+    fetchHarnessArtifactHtml: jest.fn().mockResolvedValue({
+        data: '<!DOCTYPE html><html lang="en" data-theme="light"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; img-src data:; font-src data:; form-action &#39;none&#39;; base-uri &#39;none&#39;"><title>Widget</title></head><body><div id="root"><h1>$4.2M</h1></div></body></html>',
+    }),
     fetchHarnessRunDetail: jest.fn().mockResolvedValue({}),
+    fetchHarnessSecretRequests: jest.fn().mockResolvedValue({data: []}),
     respondHarnessRuntimeRequest: jest.fn().mockResolvedValue({data: {}}),
 }));
 
@@ -280,5 +288,110 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
                 },
             },
         );
+    });
+
+    it('renders HTML widget cleanly in shared channel main chat for non-owner without conversation 403 error', async () => {
+        const artifactMessage = [
+            'Here is the Q4 report:',
+            '```bettermost-html-artifact',
+            '{"artifact_id":"art_chan_0001","title":"Q4 Metrics","height":320}',
+            '```',
+        ].join('\n');
+
+        const {getByTestId, queryByText} = renderWithIntlAndTheme(
+            <AgentPostNew
+                post={makeHarnessPost({
+                    id: 'post_shared',
+                    message: artifactMessage,
+                    props: {
+                        llm_requester_user_id: 'userA',
+                        conversation_id: 'th_shared',
+                        harness_thread_id: 'th_shared',
+                        harness_run_id: 'run_shared',
+                        harness_driver: 'claude',
+                        harness_status: 'completed',
+                    },
+                })}
+                conversationId='th_shared'
+                currentUserId='userB'
+                location={Screens.CHANNEL}
+                isDM={false}
+                isHarnessEnabled={true}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(fetchHarnessArtifactHtml).toHaveBeenCalledWith(SERVER_URL, 'art_chan_0001', 'light');
+            expect(getByTestId('agents.html_render.webview.art_chan_0001')).toBeTruthy();
+        });
+        expect(mockGetConversation).not.toHaveBeenCalled();
+        expect(fetchHarnessRunDetail).not.toHaveBeenCalled();
+        expect(queryByText('Failed to load conversation data')).toBeNull();
+        expect(getByTestId('mock-markdown').props.children).toBe('Here is the Q4 report:');
+    });
+
+    it('preserves persisted post.message HTML widget even when a streaming round has an incomplete fence', async () => {
+        const persistedMessage = [
+            'Report:',
+            '```bettermost-html-artifact',
+            '{"artifact_id":"art_chan_0001","title":"Q4 Metrics"}',
+            '```',
+        ].join('\n');
+
+        streamingStore.startStreaming(SERVER_URL, 'post_stream_partial');
+        streamingStore.updateMessage(SERVER_URL, 'post_stream_partial', 'Streaming next widget...\n```bettermost-html-artifact\n{"artifact_id":"art_partial');
+
+        const {getByTestId} = renderWithIntlAndTheme(
+            <AgentPostNew
+                post={makeHarnessPost({
+                    id: 'post_stream_partial',
+                    message: persistedMessage,
+                    props: {
+                        llm_requester_user_id: 'userA',
+                        conversation_id: 'th_partial',
+                        harness_thread_id: 'th_partial',
+                        harness_run_id: 'run_partial',
+                        harness_driver: 'claude',
+                        harness_status: 'running',
+                    },
+                })}
+                conversationId='th_partial'
+                currentUserId='userA'
+                location={Screens.CHANNEL}
+                isDM={true}
+                isHarnessEnabled={true}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agents.html_render.webview.art_chan_0001')).toBeTruthy();
+        });
+    });
+
+    it('renders HTML widget from AgentPostLegacy fallback and strips raw artifact fence', async () => {
+        const artifactMessage = [
+            'Summary:',
+            '```bettermost-html-artifact',
+            '{"artifact_id":"art_legacy_01","title":"Legacy KPI"}',
+            '```',
+        ].join('\n');
+
+        const {getByTestId} = renderWithIntlAndTheme(
+            <AgentPostLegacy
+                post={TestHelper.fakePostModel({
+                    id: 'post_legacy',
+                    message: artifactMessage,
+                    props: {llm_requester_user_id: 'userA'},
+                })}
+                currentUserId='userA'
+                location={Screens.CHANNEL}
+                isDM={false}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agents.html_render.webview.art_legacy_01')).toBeTruthy();
+        });
+        expect(getByTestId('mock-markdown').props.children).toBe('Summary:');
     });
 });
