@@ -691,4 +691,235 @@
         font-weight: 600;
         color: rgba(var(--center-channel-color-rgb), 0.72);
     }
+
+    &__authPanel {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+    }
+
+    &__authMethodTabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+        padding-bottom: 8px;
+    }
+
+    &__authMethodTab {
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.14);
+        border-radius: 6px;
+        padding: 4px 10px;
+        background: transparent;
+        color: rgba(var(--center-channel-color-rgb), 0.76);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+
+        &:hover:not(:disabled) {
+            background: rgba(var(--center-channel-color-rgb), 0.06);
+            color: var(--center-channel-color);
+        }
+
+        &:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+
+        &--active {
+            border-color: var(--button-bg);
+            background: rgba(var(--button-bg-rgb), 0.1);
+            color: var(--button-bg);
+        }
+    }
+
+    &__authFlow {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    &__authStartBox {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 10px;
+    }
+
+    &__authForm {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    &__authFieldRow {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-top: 6px;
+    }
+
+    &__fieldLabel {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--center-channel-color);
+        margin: 0;
+    }
+
+    &__deviceBox,
+    &__callbackBox {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 12px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+        border-radius: 8px;
+        background: rgba(var(--center-channel-color-rgb), 0.03);
+    }
+
+    &__authSteps {
+        margin: 0;
+        padding-left: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        font-size: 13px;
+        line-height: 19px;
+        color: var(--center-channel-color);
+    }
+
+    &__authActionRow {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+    }
+
+    &__deviceCodeRow {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+        margin-top: 8px;
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+    }
+
+    &__deviceCode {
+        font-size: 18px;
+        font-weight: 700;
+        letter-spacing: 0.1em;
+        padding: 6px 12px;
+        border-radius: 6px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        background: var(--center-channel-bg);
+        color: var(--center-channel-color);
+    }
+
+    &__authPendingFooter {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 8px;
+        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    }
+
+    &__authPendingLabel {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+    }
+
+    &__authStatus {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: rgba(var(--center-channel-color-rgb), 0.76);
+    }
+
+    &__authSuccess {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--online-indicator);
+    }
+
+    &__authNotice {
+        font-size: 12px;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+    }
+
+    &__authFailure {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__authConnectedSection {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    &__connectedActions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+    }
+
+    &__upstreamList {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__upstreamRow {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    &__addAnotherBox {
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 10px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+        border-radius: 8px;
+    }
+
+    &__terminalToggle {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+        padding-top: 4px;
+    }
 }

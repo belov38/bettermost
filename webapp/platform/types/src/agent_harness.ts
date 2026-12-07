@@ -59,6 +59,71 @@ export type AgentRuntimeRequestStatus =
     'expired' |
     'cancelled';
 
+export type ProviderAuthMethod =
+    | 'device_code' |
+    'browser_callback' |
+    'api_key' |
+    'upstream_api_key' |
+    'sign_out';
+
+export type ProviderAuthSource = 'managed_store' | 'workspace_env' | 'external' | 'none';
+
+export type ProviderAuthUpstreamInfo = {
+    id: string;
+    display_name: string;
+    configured?: boolean;
+    managed?: boolean;
+};
+
+export type ProviderAuthState =
+    | 'starting' |
+    'awaiting_device_code' |
+    'awaiting_callback' |
+    'verifying' |
+    'succeeded' |
+    'failed' |
+    'canceled' |
+    'expired';
+
+export type ProviderAuthErrorCode =
+    | 'invalid_callback' |
+    'state_mismatch' |
+    'access_denied' |
+    'session_ended' |
+    'verification_failed' |
+    'unsupported' |
+    'busy' |
+    'invalid_input' |
+    'internal';
+
+export type AgentProviderAuthAttempt = {
+    attempt_id: string;
+    provider_instance_id: string;
+    driver_kind: AgentDriverKind;
+    instance_key: string;
+    method: ProviderAuthMethod;
+    state: ProviderAuthState;
+    verification_uri?: string;
+    user_code?: string;
+    authorize_url?: string;
+    callback_prefix?: string;
+    expires_at?: number;
+    verification_status?: 'verified' | 'saved_unverified';
+    error_code?: ProviderAuthErrorCode;
+    error_message?: string;
+    updated_at: number;
+};
+
+export type StartProviderAuthRequest = {
+    method: ProviderAuthMethod;
+    upstream_id?: string;
+    api_key?: string;
+};
+
+export type SubmitProviderAuthRequest = {
+    callback_url: string;
+};
+
 export type ProviderCapabilities = {
     supports_steer: boolean;
     supports_interrupt: boolean;
@@ -70,6 +135,9 @@ export type ProviderCapabilities = {
     supports_attachments: boolean;
     auth_required?: boolean;
     auth_env?: Record<string, string>;
+    auth_methods?: ProviderAuthMethod[];
+    auth_source?: ProviderAuthSource;
+    auth_upstreams?: ProviderAuthUpstreamInfo[];
     runtime_modes?: AgentRuntimeMode[];
     interaction_modes?: AgentInteractionMode[];
 };

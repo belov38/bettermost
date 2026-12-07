@@ -1009,17 +1009,30 @@ const AgentThreadView: React.FC = () => {
         }
 
         if (recovery.kind === 'unauthenticated') {
+            const authMethods = recovery.provider?.capabilities?.auth_methods ?? [];
+            const isApiKeyOnly =
+                authMethods.includes('api_key') &&
+                !authMethods.includes('device_code') &&
+                !authMethods.includes('browser_callback');
             return (
                 <div
                     className='AgentCenterView__bannerStrip'
                     data-testid='agent-center-unauth-banner'
                 >
                     <span className='AgentCenterView__bannerText'>
-                        <FormattedMessage
-                            id='agent_harness.center_view.sign_in_to_continue'
-                            defaultMessage='Sign in to {provider} to continue this thread.'
-                            values={{provider: providerName}}
-                        />
+                        {isApiKeyOnly ? (
+                            <FormattedMessage
+                                id='agent_harness.center_view.connect_api_key_to_continue'
+                                defaultMessage='Connect {provider} to continue this thread.'
+                                values={{provider: providerName}}
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='agent_harness.center_view.sign_in_to_continue'
+                                defaultMessage='Sign in to {provider} to continue this thread.'
+                                values={{provider: providerName}}
+                            />
+                        )}
                     </span>
                     <button
                         type='button'
@@ -1030,10 +1043,17 @@ const AgentThreadView: React.FC = () => {
                             intent: 'connect',
                         })}
                     >
-                        <FormattedMessage
-                            id='agent_harness.provider_action.sign_in'
-                            defaultMessage='Sign in'
-                        />
+                        {isApiKeyOnly ? (
+                            <FormattedMessage
+                                id='agent_harness.provider_action.add_api_key'
+                                defaultMessage='Add API key'
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='agent_harness.provider_action.sign_in'
+                                defaultMessage='Sign in'
+                            />
+                        )}
                     </button>
                 </div>
             );

@@ -385,6 +385,41 @@
     "description": "API error returned when a user attempts to access or modify another user's private AI agent thread, run, or runtime request."
   },
   {
+    "id": "api.agent_harness.provider_auth.busy.app_error",
+    "translation": "A sign-in attempt is already in progress for this provider.",
+    "description": "HTTP 409 error returned when starting a provider sign-in while another attempt is already active."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.cancel_failed.app_error",
+    "translation": "Couldn't cancel the active sign-in attempt on your workspace runner. Try again.",
+    "description": "HTTP 503 error returned when the runner outbound queue could not accept the cancellation command."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.https_required.app_error",
+    "translation": "Interactive provider sign-in requires an HTTPS connection.",
+    "description": "HTTP 403 error returned when a browser attempts interactive provider authentication over plain HTTP."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.invalid_request.app_error",
+    "translation": "Invalid provider sign-in request.",
+    "description": "HTTP 400 error returned when a provider sign-in request has missing or invalid fields."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.not_found.app_error",
+    "translation": "Sign-in attempt not found.",
+    "description": "HTTP 404 error returned when a provider sign-in attempt does not exist or belongs to another session."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.session_ended.app_error",
+    "translation": "This sign-in session has ended. Start again to get a new link.",
+    "description": "HTTP 409 error returned when the runner disconnected or the sign-in session expired."
+  },
+  {
+    "id": "api.agent_harness.provider_auth.unsupported.app_error",
+    "translation": "This sign-in method is not supported by your workspace runner.",
+    "description": "HTTP 400 error returned when the workspace runner does not advertise support for the requested auth method."
+  },
+  {
     "id": "api.agent_harness.provider_auth_error.app_error",
     "translation": "Couldn't verify authentication for the selected provider.",
     "description": "HTTP 409 error returned when the selected AI provider failed authentication verification."

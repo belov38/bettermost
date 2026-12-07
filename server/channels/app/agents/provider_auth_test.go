@@ -1,0 +1,361 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+package agents
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+)
+
+const validCodexTestAuthorizeURL = "https://auth.openai.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&code_challenge=abc123&code_challenge_method=S256&state=secret_state"
+
+func connectMockAuthRunner(t *testing.T, orch *Orchestrator, env *model.AgentEnvironment, rawToken string, providers []*model.AgentProviderInstance) (*websocket.Conn, chan Envelope) {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		orch.Gateway().ServeRunnerWS(w, r)
+	}))
+	t.Cleanup(ts.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+	headers := http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	}
+	ws, _, err := websocket.DefaultDialer.Dial(wsURL, headers)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	hello, err := NewEnvelope(MsgRunnerHello, RunnerHelloPayload{
+		EnvironmentID:   env.Id,
+		RunnerVersion:   "0.2.0",
+		ProtocolVersion: ProtocolVersion,
+		WorkspaceRoot:   env.WorkspaceRoot,
+		Providers:       providers,
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(hello))
+
+	frames := make(chan Envelope, 32)
+	go func() {
+		defer close(frames)
+		for {
+			var frame Envelope
+			if err := ws.ReadJSON(&frame); err != nil {
+				return
+			}
+			frames <- frame
+		}
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if orch.Gateway().IsConnected(env.Id) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.True(t, orch.Gateway().IsConnected(env.Id))
+	select {
+	case <-frames:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hello server.ack")
+	}
+
+	return ws, frames
+}
+
+func TestProviderAuth_SessionIsolationLifecycleAndDisconnect(t *testing.T) {
+	memStore := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store: memStore,
+		Host:  host,
+	})
+	t.Cleanup(func() { orch.Shutdown() })
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	otherUserID := model.NewId()
+	sessionA := model.NewId()
+	sessionB := model.NewId()
+
+	rawToken, hash, err := GenerateToken()
+	require.NoError(t, err)
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		Name:            "Test Workspace",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   hash,
+		WorkspaceRoot:   "/workspace",
+	}
+	env, err = memStore.SaveEnvironment(rctx, env)
+	require.NoError(t, err)
+
+	runnerProviders := []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverCodex,
+			InstanceKey: "default",
+			DisplayName: "Codex",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusUnauthenticated,
+			Capabilities: model.ProviderCapabilities{
+				AuthMethods: []model.ProviderAuthMethod{
+					model.ProviderAuthMethodDeviceCode,
+					model.ProviderAuthMethodBrowserCallback,
+					model.ProviderAuthMethodAPIKey,
+				},
+			},
+		},
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude",
+			Enabled:     false,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusUnauthenticated,
+			Capabilities: model.ProviderCapabilities{
+				AuthMethods: []model.ProviderAuthMethod{model.ProviderAuthMethodAPIKey},
+			},
+		},
+	}
+
+	ws, serverFrames := connectMockAuthRunner(t, orch, env, rawToken, runnerProviders)
+
+	providers, err := memStore.ListProviderInstancesByEnv(rctx, env.Id)
+	require.NoError(t, err)
+	var codexProvider, claudeProvider *model.AgentProviderInstance
+	for _, p := range providers {
+		if p.DriverKind == model.AgentDriverCodex {
+			codexProvider = p
+		}
+		if p.DriverKind == model.AgentDriverClaude {
+			claudeProvider = p
+		}
+	}
+	require.NotNil(t, codexProvider)
+	require.NotNil(t, claudeProvider)
+
+	// 1. Disabled provider rejects auth start
+	_, err = orch.StartProviderAuth(rctx, ownerID, sessionA, claudeProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodAPIKey,
+		APIKey: "sk-ant-123",
+	})
+	require.ErrorIs(t, err, ErrProviderAuthDisabled)
+
+	// 2. Unsupported method rejected
+	_, err = orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodSignOut,
+	})
+	require.ErrorIs(t, err, ErrProviderAuthUnsupported)
+
+	// 3. Start browser_callback on Codex
+	attempt, err := orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodBrowserCallback,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "starting", attempt.State)
+
+	var startFrame Envelope
+	select {
+	case startFrame = <-serverFrames:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected server.provider_auth.start frame")
+	}
+	require.Equal(t, MsgServerProviderAuthStart, startFrame.Type)
+	var startPayload ServerProviderAuthStartPayload
+	require.NoError(t, json.Unmarshal(startFrame.Payload, &startPayload))
+	require.Equal(t, attempt.AttemptID, startPayload.AttemptID)
+
+	// 4. Busy lock rejects concurrent second attempt for same provider
+	_, err = orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodDeviceCode,
+	})
+	require.ErrorIs(t, err, ErrProviderAuthBusy)
+
+	// 5. Runner emits valid awaiting_callback progress
+	progEnv, err := NewEnvelope(MsgRunnerProviderAuthProgress, RunnerProviderAuthProgressPayload{
+		AttemptID:      attempt.AttemptID,
+		DriverKind:     model.AgentDriverCodex,
+		InstanceKey:    "default",
+		Method:         model.ProviderAuthMethodBrowserCallback,
+		State:          "awaiting_callback",
+		AuthorizeURL:   validCodexTestAuthorizeURL,
+		CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(progEnv))
+
+	require.Eventually(t, func() bool {
+		v, gErr := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attempt.AttemptID)
+		return gErr == nil && v.State == "awaiting_callback" && v.AuthorizeURL == validCodexTestAuthorizeURL
+	}, 2*time.Second, 15*time.Millisecond)
+
+	// 6. Another session of the same user AND another user CANNOT view, submit, or cancel
+	_, err = orch.GetProviderAuthAttempt(rctx, ownerID, sessionB, codexProvider.Id, attempt.AttemptID)
+	require.ErrorIs(t, err, ErrProviderAuthNotFound)
+
+	_, err = orch.GetProviderAuthAttempt(rctx, otherUserID, sessionA, codexProvider.Id, attempt.AttemptID)
+	require.ErrorIs(t, err, ErrProviderAuthNotFound)
+
+	activeOtherSession, err := orch.GetActiveProviderAuthAttempt(rctx, ownerID, sessionB, codexProvider.Id)
+	require.NoError(t, err)
+	require.Nil(t, activeOtherSession)
+
+	activeSameSession, err := orch.GetActiveProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id)
+	require.NoError(t, err)
+	require.NotNil(t, activeSameSession)
+
+	// 7. Cancel delivers frame to runner and ignores late succeeded frame
+	canceledView, err := orch.CancelProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attempt.AttemptID)
+	require.NoError(t, err)
+	require.Equal(t, "canceled", canceledView.State)
+	require.Empty(t, canceledView.AuthorizeURL)
+
+	select {
+	case cancelFrame := <-serverFrames:
+		require.Equal(t, MsgServerProviderAuthCancel, cancelFrame.Type)
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected server.provider_auth.cancel frame")
+	}
+
+	lateSuccess, err := NewEnvelope(MsgRunnerProviderAuthProgress, RunnerProviderAuthProgressPayload{
+		AttemptID:   attempt.AttemptID,
+		DriverKind:  model.AgentDriverCodex,
+		InstanceKey: "default",
+		Method:      model.ProviderAuthMethodBrowserCallback,
+		State:       "succeeded",
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(lateSuccess))
+	time.Sleep(50 * time.Millisecond)
+
+	afterLate, err := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attempt.AttemptID)
+	require.NoError(t, err)
+	require.Equal(t, "canceled", afterLate.State)
+
+	// 8. P2-1: Untrusted runner-supplied AuthorizeURL fails attempt on server and is NEVER exposed to browser
+	untrustedAttempt, err := orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodBrowserCallback,
+	})
+	require.NoError(t, err)
+	<-serverFrames
+
+	evilProg, err := NewEnvelope(MsgRunnerProviderAuthProgress, RunnerProviderAuthProgressPayload{
+		AttemptID:      untrustedAttempt.AttemptID,
+		DriverKind:     model.AgentDriverCodex,
+		InstanceKey:    "default",
+		Method:         model.ProviderAuthMethodBrowserCallback,
+		State:          "awaiting_callback",
+		AuthorizeURL:   "https://evil.example.com/phish?state=abc",
+		CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(evilProg))
+
+	require.Eventually(t, func() bool {
+		v, gErr := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, untrustedAttempt.AttemptID)
+		return gErr == nil && v.State == "failed" && v.AuthorizeURL == ""
+	}, 2*time.Second, 15*time.Millisecond)
+
+	// 9. P2-3: CloseEnvironment immediately expires active challenge (suspend / token rotation)
+	attemptClose, err := orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodDeviceCode,
+	})
+	require.NoError(t, err)
+	<-serverFrames
+
+	devProg, err := NewEnvelope(MsgRunnerProviderAuthProgress, RunnerProviderAuthProgressPayload{
+		AttemptID:       attemptClose.AttemptID,
+		DriverKind:      model.AgentDriverCodex,
+		InstanceKey:     "default",
+		Method:          model.ProviderAuthMethodDeviceCode,
+		State:           "awaiting_device_code",
+		VerificationURI: "https://auth.openai.com/codex/device",
+		UserCode:        "NJ3D-5WV0P",
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(devProg))
+
+	require.Eventually(t, func() bool {
+		v, gErr := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attemptClose.AttemptID)
+		return gErr == nil && v.UserCode == "NJ3D-5WV0P"
+	}, 2*time.Second, 15*time.Millisecond)
+
+	orch.Gateway().CloseEnvironment(env.Id, true)
+	afterClose, err := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attemptClose.AttemptID)
+	require.NoError(t, err)
+	require.Equal(t, "expired", afterClose.State)
+	require.Equal(t, "session_ended", afterClose.ErrorCode)
+	require.Empty(t, afterClose.UserCode)
+	require.Empty(t, afterClose.VerificationURI)
+
+	// 10. P1-3: Replacement runner connection NEVER receives a callback bound to the previous generation
+	ws1, frames1 := connectMockAuthRunner(t, orch, env, rawToken, runnerProviders)
+	defer ws1.Close()
+
+	attemptGen, err := orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodBrowserCallback,
+	})
+	require.NoError(t, err)
+	<-frames1
+
+	progGen, err := NewEnvelope(MsgRunnerProviderAuthProgress, RunnerProviderAuthProgressPayload{
+		AttemptID:      attemptGen.AttemptID,
+		DriverKind:     model.AgentDriverCodex,
+		InstanceKey:    "default",
+		Method:         model.ProviderAuthMethodBrowserCallback,
+		State:          "awaiting_callback",
+		AuthorizeURL:   validCodexTestAuthorizeURL,
+		CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws1.WriteJSON(progGen))
+	require.Eventually(t, func() bool {
+		v, gErr := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attemptGen.AttemptID)
+		return gErr == nil && v.State == "awaiting_callback"
+	}, 2*time.Second, 15*time.Millisecond)
+
+	// Connect replacement runner (new connGen)
+	ws2, frames2 := connectMockAuthRunner(t, orch, env, rawToken, runnerProviders)
+	defer ws2.Close()
+
+	// Callback submit must NOT reach replacement runner ws2
+	resView, err := orch.SubmitProviderAuthCallback(rctx, ownerID, sessionA, codexProvider.Id, attemptGen.AttemptID, SubmitProviderAuthRequest{
+		CallbackURL: "http://127.0.0.1:1455/auth/callback?code=once&state=secret_state",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "expired", resView.State)
+	select {
+	case unexpected := <-frames2:
+		t.Fatalf("replacement runner unexpectedly received frame: %s", unexpected.Type)
+	case <-time.After(100 * time.Millisecond):
+		// Good: replacement runner received nothing!
+	}
+
+	// 11. Round-2 P2-3: Starting an attempt on ws2 is NOT expired by a late disconnect callback for ws1's departing generation
+	attemptNew, err := orch.StartProviderAuth(rctx, ownerID, sessionA, codexProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodDeviceCode,
+	})
+	require.NoError(t, err)
+	<-frames2
+	newGen := orch.Gateway().CurrentConnGen(env.Id)
+	require.Greater(t, newGen, uint64(1))
+	orch.providerAuth.invalidateEnvGen(env.Id, newGen-1)
+
+	stillLive, err := orch.GetProviderAuthAttempt(rctx, ownerID, sessionA, codexProvider.Id, attemptNew.AttemptID)
+	require.NoError(t, err)
+	require.Equal(t, "starting", stillLive.State)
+}

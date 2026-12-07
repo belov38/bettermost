@@ -9,6 +9,9 @@ import type {
   AgentRuntimeMode,
   AgentRuntimeRequestResolutionStatus,
   ContextHandoff,
+  ProviderAuthMethod,
+  ProviderAuthSource,
+  ProviderAuthUpstreamInfo,
   ProviderCapabilities,
   RunnerEventPayload,
   TurnAttachment,
@@ -26,6 +29,9 @@ export interface DriverCapabilities {
   readonly supportsAttachments: boolean;
   readonly authRequired?: boolean;
   readonly authEnv?: Readonly<Record<string, string>>;
+  readonly authMethods?: ReadonlyArray<ProviderAuthMethod>;
+  readonly authSource?: ProviderAuthSource;
+  readonly authUpstreams?: ReadonlyArray<ProviderAuthUpstreamInfo>;
   readonly runtimeModes: ReadonlyArray<AgentRuntimeMode>;
   readonly interactionModes: ReadonlyArray<AgentInteractionMode>;
 }
@@ -93,6 +99,17 @@ export interface GenerateTitleParams {
 
 export type DriverEventListener = (event: RunnerEventPayload) => void;
 
+export interface DriverAuthRuntimeConfig {
+  readonly driverKind: AgentDriverKind;
+  readonly binaryPath: string;
+  readonly childEnv: NodeJS.ProcessEnv;
+  readonly workspaceRoot: string;
+  readonly codexHome?: string;
+  readonly claudeConfigDir?: string;
+  readonly opencodeHome?: string;
+  readonly externalServerUrl?: string;
+}
+
 export interface HarnessDriver {
   readonly driverKind: AgentDriverKind;
   readonly capabilities: DriverCapabilities;
@@ -105,6 +122,10 @@ export interface HarnessDriver {
   respondRequest(params: RespondRequestParams): Promise<void>;
   unloadThread(params: UnloadThreadParams): Promise<void>;
   generateTitle(params: GenerateTitleParams): Promise<string>;
+  getAuthRuntimeConfig?(): DriverAuthRuntimeConfig;
+  refreshAfterAuthChange?(): Promise<void>;
+  hasActiveTurns?(): boolean;
+  beginAuthExclusive?(): (() => void) | undefined;
   shutdown(): Promise<void>;
 }
 
@@ -120,6 +141,11 @@ export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilitie
     supports_attachments: cap.supportsAttachments,
     ...(cap.authRequired !== undefined ? { auth_required: cap.authRequired } : {}),
     ...(cap.authEnv && Object.keys(cap.authEnv).length > 0 ? { auth_env: { ...cap.authEnv } } : {}),
+    ...(cap.authMethods ? { auth_methods: [...cap.authMethods] } : {}),
+    ...(cap.authSource ? { auth_source: cap.authSource } : {}),
+    ...(cap.authUpstreams && cap.authUpstreams.length > 0
+      ? { auth_upstreams: cap.authUpstreams.map((u) => ({ ...u })) }
+      : {}),
     runtime_modes: [...cap.runtimeModes],
     interaction_modes: [...cap.interactionModes],
   };

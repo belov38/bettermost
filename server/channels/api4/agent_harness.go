@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -44,6 +45,11 @@ func (api *API) InitAgentHarness() {
 	api.BaseRoutes.Harness.Handle("/environment/suspend", api.APISessionRequired(suspendHarnessEnvironment)).Methods(http.MethodPost)
 	api.BaseRoutes.Harness.Handle("/environment/providers", api.APISessionRequired(listHarnessProviders)).Methods(http.MethodGet)
 	api.BaseRoutes.Harness.Handle("/environment/providers/probe", api.APISessionRequired(probeHarnessProviders)).Methods(http.MethodPost)
+	api.BaseRoutes.Harness.Handle("/environment/providers/{provider_id:[A-Za-z0-9]+}/auth/start", api.APISessionRequired(startHarnessProviderAuth)).Methods(http.MethodPost)
+	api.BaseRoutes.Harness.Handle("/environment/providers/{provider_id:[A-Za-z0-9]+}/auth/active", api.APISessionRequired(getActiveHarnessProviderAuth)).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.Handle("/environment/providers/{provider_id:[A-Za-z0-9]+}/auth/attempts/{attempt_id:[A-Za-z0-9_]+}", api.APISessionRequired(getHarnessProviderAuthAttempt)).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.Handle("/environment/providers/{provider_id:[A-Za-z0-9]+}/auth/attempts/{attempt_id:[A-Za-z0-9_]+}/submit", api.APISessionRequired(submitHarnessProviderAuthCallback)).Methods(http.MethodPost)
+	api.BaseRoutes.Harness.Handle("/environment/providers/{provider_id:[A-Za-z0-9]+}/auth/attempts/{attempt_id:[A-Za-z0-9_]+}/cancel", api.APISessionRequired(cancelHarnessProviderAuthAttempt)).Methods(http.MethodPost)
 
 	// Threads
 	api.BaseRoutes.Harness.Handle("/threads", api.APISessionRequired(listHarnessThreads)).Methods(http.MethodGet)
@@ -806,6 +812,340 @@ func probeHarnessProviders(c *Context, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSONResponse(c, w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+const maxProviderAuthBodyBytes int64 = 16 * 1024
+
+// isHTTPToken reports whether s is a valid RFC 9110 §5.6.2 / RFC 7230 HTTP token (1*tchar).
+func isHTTPToken(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if isAlphaNum {
+			continue
+		}
+		switch c {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// parseRFC7239ForwardedProtos parses RFC 7239 §4 Forwarded header values with strict
+// HTTP token validation and quoted-string/escape handling. Returns ok=false on malformed syntax.
+func parseRFC7239ForwardedProtos(headerVal string) (protos []string, ok bool) {
+	splitUnquoted := func(s string, sep byte) ([]string, bool) {
+		var parts []string
+		start := 0
+		inQuotes := false
+		escaped := false
+		for i := 0; i < len(s); i++ {
+			ch := s[i]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if inQuotes {
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '"' {
+					inQuotes = false
+				}
+				continue
+			}
+			if ch == '"' {
+				inQuotes = true
+				continue
+			}
+			if ch == sep {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+		if inQuotes || escaped {
+			return nil, false
+		}
+		parts = append(parts, s[start:])
+		return parts, true
+	}
+
+	trimOWS := func(s string) string {
+		return strings.Trim(s, " \t")
+	}
+
+	unquoteRFC7239Value := func(v string) (string, bool) {
+		if v == "" {
+			return "", false
+		}
+		if v[0] != '"' {
+			if !isHTTPToken(v) {
+				return "", false
+			}
+			return v, true
+		}
+		if len(v) < 2 || v[len(v)-1] != '"' {
+			return "", false
+		}
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(v)-1; i++ {
+			ch := v[i]
+			if escaped {
+				b.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				// Unescaped quote before end -> trailing garbage / malformed
+				return "", false
+			}
+			b.WriteByte(ch)
+		}
+		if escaped {
+			return "", false
+		}
+		return b.String(), true
+	}
+
+	elements, valid := splitUnquoted(headerVal, ',')
+	if !valid {
+		return nil, false
+	}
+	for _, elem := range elements {
+		trimmedElem := trimOWS(elem)
+		if trimmedElem == "" {
+			continue
+		}
+		pairs, validPairs := splitUnquoted(trimmedElem, ';')
+		if !validPairs {
+			return nil, false
+		}
+		for _, pair := range pairs {
+			if pair == "" {
+				continue
+			}
+			eqIdx := strings.IndexByte(pair, '=')
+			if eqIdx <= 0 {
+				return nil, false
+			}
+			// RFC 7239 §4: forwarded-pair = token "=" value (no whitespace permitted adjacent to '=')
+			key := pair[:eqIdx]
+			if !isHTTPToken(key) {
+				return nil, false
+			}
+			val, valOK := unquoteRFC7239Value(pair[eqIdx+1:])
+			if !valOK {
+				return nil, false
+			}
+			if strings.EqualFold(key, "proto") {
+				protos = append(protos, val)
+			}
+		}
+	}
+	return protos, true
+}
+
+func isForwardedHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	sawHTTPS := false
+	sawNonHTTPS := false
+
+	for _, hdr := range r.Header.Values("X-Forwarded-Proto") {
+		for _, rawProto := range strings.Split(hdr, ",") {
+			proto := strings.TrimSpace(rawProto)
+			if proto == "" {
+				continue
+			}
+			if strings.EqualFold(proto, "https") {
+				sawHTTPS = true
+			} else {
+				sawNonHTTPS = true
+			}
+		}
+	}
+
+	for _, hdr := range r.Header.Values("Forwarded") {
+		protos, ok := parseRFC7239ForwardedProtos(hdr)
+		if !ok {
+			// Fail closed on malformed Forwarded header syntax
+			return false
+		}
+		for _, val := range protos {
+			if strings.EqualFold(val, "https") {
+				sawHTTPS = true
+			} else {
+				sawNonHTTPS = true
+			}
+		}
+	}
+
+	return sawHTTPS && !sawNonHTTPS
+}
+
+func isExplicitTrustedProxyPeer(remoteAddr string, trustedEntries []string) bool {
+	if len(trustedEntries) == 0 {
+		return false
+	}
+	host := strings.TrimSpace(remoteAddr)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	peerIP := net.ParseIP(host)
+	if peerIP == nil {
+		return false
+	}
+	for _, rawEntry := range trustedEntries {
+		entry := strings.TrimSpace(rawEntry)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, network, err := net.ParseCIDR(entry); err == nil && network.Contains(peerIP) {
+				return true
+			}
+			continue
+		}
+		if allowedIP := net.ParseIP(entry); allowedIP != nil && allowedIP.Equal(peerIP) {
+			return true
+		}
+	}
+	return false
+}
+
+// requireSecureProviderAuthTransport enforces HTTPS on all interactive provider credential endpoints.
+// Forwarding headers are honored ONLY from explicitly configured HarnessSettings.TrustedProxyCIDRs peers
+// when SiteURL is configured for https://; otherwise direct TLS (r.TLS != nil) is required (Round-3 P1).
+func requireSecureProviderAuthTransport(c *Context, r *http.Request, where string) bool {
+	if r != nil && r.TLS != nil {
+		return true
+	}
+	cfg := c.App.Config()
+	siteURL := strings.TrimSpace(model.SafeDereference(cfg.ServiceSettings.SiteURL))
+	if strings.HasPrefix(strings.ToLower(siteURL), "https://") &&
+		isExplicitTrustedProxyPeer(r.RemoteAddr, cfg.HarnessSettings.TrustedProxyCIDRs) &&
+		isForwardedHTTPS(r) {
+		return true
+	}
+	c.Err = model.NewAppError(where, "api.agent_harness.provider_auth.https_required.app_error", nil, "provider auth endpoints require HTTPS", http.StatusForbidden)
+	return false
+}
+
+func startHarnessProviderAuth(c *Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireHarnessEnabled(c) || !requireSecureProviderAuthTransport(c, r, "Api4.startHarnessProviderAuth") {
+		return
+	}
+	vars := mux.Vars(r)
+	providerID := vars["provider_id"]
+	if providerID == "" {
+		c.Err = model.NewAppError("Api4.startHarnessProviderAuth", "api.agent_harness.provider_auth.invalid_request.app_error", nil, "", http.StatusBadRequest)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxProviderAuthBodyBytes)
+	var req agents.StartProviderAuthRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.Err = model.NewAppError("Api4.startHarnessProviderAuth", "api.agent_harness.provider_auth.invalid_request.app_error", nil, "", http.StatusBadRequest)
+		return
+	}
+	sess := c.AppContext.Session()
+	view, err := c.App.AgentHarness().StartProviderAuth(c.AppContext, sess.UserId, sess.Id, providerID, req)
+	if err != nil {
+		c.Err = agents.ProviderAuthErrorToAppError("Api4.startHarnessProviderAuth", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, view)
+}
+
+func getActiveHarnessProviderAuth(c *Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireHarnessEnabled(c) || !requireSecureProviderAuthTransport(c, r, "Api4.getActiveHarnessProviderAuth") {
+		return
+	}
+	providerID := mux.Vars(r)["provider_id"]
+	sess := c.AppContext.Session()
+	view, err := c.App.AgentHarness().GetActiveProviderAuthAttempt(c.AppContext, sess.UserId, sess.Id, providerID)
+	if err != nil {
+		c.Err = agents.ProviderAuthErrorToAppError("Api4.getActiveHarnessProviderAuth", err)
+		return
+	}
+	if view == nil {
+		writeJSONResponse(c, w, http.StatusOK, map[string]any{})
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, view)
+}
+
+func getHarnessProviderAuthAttempt(c *Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireHarnessEnabled(c) || !requireSecureProviderAuthTransport(c, r, "Api4.getHarnessProviderAuthAttempt") {
+		return
+	}
+	vars := mux.Vars(r)
+	providerID := vars["provider_id"]
+	attemptID := vars["attempt_id"]
+	sess := c.AppContext.Session()
+	view, err := c.App.AgentHarness().GetProviderAuthAttempt(c.AppContext, sess.UserId, sess.Id, providerID, attemptID)
+	if err != nil {
+		c.Err = agents.ProviderAuthErrorToAppError("Api4.getHarnessProviderAuthAttempt", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, view)
+}
+
+func submitHarnessProviderAuthCallback(c *Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireHarnessEnabled(c) || !requireSecureProviderAuthTransport(c, r, "Api4.submitHarnessProviderAuthCallback") {
+		return
+	}
+	vars := mux.Vars(r)
+	providerID := vars["provider_id"]
+	attemptID := vars["attempt_id"]
+	r.Body = http.MaxBytesReader(w, r.Body, maxProviderAuthBodyBytes)
+	var req agents.SubmitProviderAuthRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.Err = model.NewAppError("Api4.submitHarnessProviderAuthCallback", "api.agent_harness.provider_auth.invalid_request.app_error", nil, "", http.StatusBadRequest)
+		return
+	}
+	sess := c.AppContext.Session()
+	view, err := c.App.AgentHarness().SubmitProviderAuthCallback(c.AppContext, sess.UserId, sess.Id, providerID, attemptID, req)
+	if err != nil {
+		c.Err = agents.ProviderAuthErrorToAppError("Api4.submitHarnessProviderAuthCallback", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, view)
+}
+
+func cancelHarnessProviderAuthAttempt(c *Context, w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requireHarnessEnabled(c) || !requireSecureProviderAuthTransport(c, r, "Api4.cancelHarnessProviderAuthAttempt") {
+		return
+	}
+	vars := mux.Vars(r)
+	providerID := vars["provider_id"]
+	attemptID := vars["attempt_id"]
+	sess := c.AppContext.Session()
+	view, err := c.App.AgentHarness().CancelProviderAuthAttempt(c.AppContext, sess.UserId, sess.Id, providerID, attemptID)
+	if err != nil {
+		c.Err = agents.ProviderAuthErrorToAppError("Api4.cancelHarnessProviderAuthAttempt", err)
+		return
+	}
+	writeJSONResponse(c, w, http.StatusOK, view)
 }
 
 // --- Threads Handlers ---

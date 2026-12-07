@@ -15,6 +15,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import type {
+  DriverAuthRuntimeConfig,
   DriverCapabilities,
   DriverEventListener,
   GenerateTitleParams,
@@ -36,9 +37,14 @@ import type {
   AgentTurnItemKind,
   AgentTurnItemStatus,
   ContextHandoff,
+  ProviderAuthSource,
   RunnerEventPayload,
 } from "../../protocol/types.js";
-import { buildClaudeChildEnv, resolveClaudeConfigDir } from "./env.js";
+import {
+  buildClaudeChildEnv,
+  readManagedClaudeApiKey,
+  resolveClaudeConfigDir,
+} from "./env.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -620,9 +626,27 @@ export class ClaudeDriver implements HarnessDriver {
 
     const initProbe = await this.probeSdkInitialization(childEnv);
     const authStatus = initProbe.authStatus ?? (await this.detectAuthStatus(childEnv));
+    const srcEnv = this.baseEnv ?? process.env;
+    const inheritedWorkspaceCred = Boolean(
+      asString(srcEnv.ANTHROPIC_API_KEY) ||
+        asString(srcEnv.ANTHROPIC_AUTH_TOKEN) ||
+        asString(srcEnv.CLAUDE_CODE_OAUTH_TOKEN) ||
+        srcEnv.CLAUDE_CODE_USE_BEDROCK === "1" ||
+        srcEnv.CLAUDE_CODE_USE_VERTEX === "1" ||
+        srcEnv.CLAUDE_CODE_USE_FOUNDRY === "1",
+    );
+    const hasManagedKey = Boolean(readManagedClaudeApiKey(this.claudeConfigDir));
+    const authSource: ProviderAuthSource =
+      hasManagedKey && !inheritedWorkspaceCred
+        ? "managed_store"
+        : authStatus === "authenticated"
+          ? "workspace_env"
+          : "none";
     const probeCaps: DriverCapabilities = {
       ...this.capabilities,
       ...(this.claudeConfigDir ? { authEnv: { CLAUDE_CONFIG_DIR: this.claudeConfigDir } } : {}),
+      authMethods: hasManagedKey ? ["api_key", "sign_out"] : ["api_key"],
+      authSource,
     };
     return {
       driverKind: "claude",
@@ -635,6 +659,20 @@ export class ClaudeDriver implements HarnessDriver {
       capabilities: probeCaps,
       models: initProbe.models,
       updatedAt: Date.now(),
+    };
+  }
+
+  getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
+    return {
+      driverKind: "claude",
+      binaryPath: this.binaryPath,
+      childEnv: buildClaudeChildEnv({
+        ...(this.baseEnv ? { sourceEnv: this.baseEnv } : {}),
+        claudeConfigDir: this.claudeConfigDir,
+        ...(this.extraAllowedEnv ? { extraAllowedEnv: this.extraAllowedEnv } : {}),
+      }),
+      workspaceRoot: this.workspaceRoot,
+      claudeConfigDir: this.claudeConfigDir,
     };
   }
 

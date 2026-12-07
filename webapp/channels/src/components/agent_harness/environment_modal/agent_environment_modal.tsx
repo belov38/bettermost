@@ -30,6 +30,8 @@ import type {
     AgentSettingsModalTab,
 } from '@mattermost/types/agent_harness';
 
+import {Client4} from 'mattermost-redux/client';
+
 import {
     deleteHarnessEnvironment,
     fetchHarnessEnvironment,
@@ -63,6 +65,7 @@ import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_har
 
 import type {DispatchFunc} from 'types/store';
 
+import ProviderAuthPanel, {isHttpsOrigin} from './provider_auth_panel';
 import './agent_environment_modal.scss';
 
 export type Props = {
@@ -193,6 +196,7 @@ const AgentEnvironmentModal: React.FC<Props> = ({
     const [secretsError, setSecretsError] = useState<string | null>(null);
 
     const [expandedProviderId, setExpandedProviderId] = useState<string | null>(focusProviderId ?? null);
+    const [signingInProviders, setSigningInProviders] = useState<Record<string, boolean>>({});
     const [probing, setProbing] = useState(false);
     const [probeBaselineTs, setProbeBaselineTs] = useState<number>(0);
     const [probeError, setProbeError] = useState<string | null>(null);
@@ -593,8 +597,159 @@ const AgentEnvironmentModal: React.FC<Props> = ({
 
     const sortedProviders = useMemo(() => [...providers], [providers]);
 
+    const handleSigningInChange = useCallback((providerId: string, active: boolean) => {
+        setSigningInProviders((prev) => {
+            if (Boolean(prev[providerId]) === active) {
+                return prev;
+            }
+            const next = {...prev};
+            if (active) {
+                next[providerId] = true;
+            } else {
+                delete next[providerId];
+            }
+            return next;
+        });
+    }, []);
+
+    const handleRefreshProvidersList = useCallback(() => {
+        dispatch(fetchHarnessProviders());
+    }, [dispatch]);
+
+    // Track card-level active sign-in attempts even while a card is collapsed (P2-5)
+    useEffect(() => {
+        if (!isHttpsOrigin() || workspaceOffline || providers.length === 0) {
+            return undefined;
+        }
+        let canceled = false;
+        const interactiveProviders = providers.filter(
+            (p) => p.enabled && (p.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out'),
+        );
+        if (interactiveProviders.length === 0) {
+            return undefined;
+        }
+        Promise.all(
+            interactiveProviders.map(async (p) => {
+                try {
+                    const active = await Client4.getActiveHarnessProviderAuth(p.id);
+                    const isActive = Boolean(
+                        active &&
+                        active.method !== 'sign_out' &&
+                        active.state !== 'succeeded' &&
+                        active.state !== 'failed' &&
+                        active.state !== 'canceled' &&
+                        active.state !== 'expired',
+                    );
+                    return [p.id, isActive ? 'active' : 'inactive'] as const;
+                } catch (err) {
+                    const status = (err as {status_code?: number; status?: number} | null)?.status_code ??
+                        (err as {status?: number} | null)?.status;
+                    const definitive = status === 400 || status === 401 || status === 403 || status === 404 || status === 409;
+
+                    // Preserve previous badge state on transient errors during provider-list refresh (Round-4 P2-2)
+                    return [p.id, definitive ? 'inactive' : 'keep'] as const;
+                }
+            }),
+        ).then((results) => {
+            if (canceled) {
+                return;
+            }
+            setSigningInProviders((prev) => {
+                const next = {...prev};
+                for (const [id, outcome] of results) {
+                    if (outcome === 'active') {
+                        next[id] = true;
+                    } else if (outcome === 'inactive') {
+                        delete next[id];
+                    }
+                }
+                return next;
+            });
+        }).catch(() => {});
+        return () => {
+            canceled = true;
+        };
+    }, [providers, workspaceOffline]);
+
+    // Continue tracking active attempts while a card is collapsed so expired/failed badges clear promptly (P2-5)
+    const collapsedSigningInIds = useMemo(
+        () => Object.keys(signingInProviders).filter((id) => signingInProviders[id] && id !== expandedProviderId),
+        [signingInProviders, expandedProviderId],
+    );
+
+    useEffect(() => {
+        if (!isHttpsOrigin() || workspaceOffline || collapsedSigningInIds.length === 0) {
+            return undefined;
+        }
+        let canceled = false;
+        const pollCollapsed = async () => {
+            const results = await Promise.all(
+                collapsedSigningInIds.map(async (id) => {
+                    try {
+                        const active = await Client4.getActiveHarnessProviderAuth(id);
+                        const stillActive = Boolean(
+                            active &&
+                            active.method !== 'sign_out' &&
+                            active.state !== 'succeeded' &&
+                            active.state !== 'failed' &&
+                            active.state !== 'canceled' &&
+                            active.state !== 'expired',
+                        );
+                        return [id, stillActive] as const;
+                    } catch (err) {
+                        const status = (err as {status_code?: number; status?: number} | null)?.status_code ??
+                            (err as {status?: number} | null)?.status;
+                        const definitive = status === 400 || status === 401 || status === 403 || status === 404 || status === 409;
+
+                        // Keep provider in the polling set on transient network/5xx errors; only clear on definitive response (Round-3 P2)
+                        return [id, !definitive] as const;
+                    }
+                }),
+            );
+            if (canceled) {
+                return;
+            }
+            let anyCleared = false;
+            setSigningInProviders((prev) => {
+                const next = {...prev};
+                for (const [id, stillActive] of results) {
+                    if (!stillActive && next[id]) {
+                        delete next[id];
+                        anyCleared = true;
+                    }
+                }
+                return anyCleared ? next : prev;
+            });
+            if (anyCleared) {
+                dispatch(fetchHarnessProviders());
+            }
+        };
+        const timer = setInterval(() => {
+            pollCollapsed();
+        }, 2500);
+        return () => {
+            canceled = true;
+            clearInterval(timer);
+        };
+    }, [collapsedSigningInIds, workspaceOffline, dispatch]);
+
     const getProviderCardMeta = (prov: AgentProviderInstance, reason: ProviderEligibilityReason) => {
         const displayName = prov.display_name || getAgentDriverDisplayName(prov.driver_kind);
+        if (signingInProviders[prov.id]) {
+            return {
+                badgeTone: 'warning' as const,
+                badgeIcon: (
+                    <RefreshIcon
+                        size={14}
+                        className='AgentSettings__spin'
+                    />
+                ),
+                badgeLabel: formatMessage({id: 'agent_harness.provider_state.signing_in', defaultMessage: 'Signing in…'}),
+                actionLabel: formatMessage({id: 'agent_harness.provider_action.details', defaultMessage: 'Details'}),
+                actionPrimary: false,
+                disabledByAdmin: false,
+            };
+        }
         if (reason === 'eligible') {
             const isCredentialFree = prov.auth_status === 'unknown' && prov.capabilities?.auth_required === false;
             return {
@@ -618,17 +773,29 @@ const AgentEnvironmentModal: React.FC<Props> = ({
                 actionPrimary: false,
                 disabledByAdmin: true,
             };
-        case 'unauthenticated':
+        case 'unauthenticated': {
+            const methods = prov.capabilities?.auth_methods ?? [];
+            const isApiKeyOnly =
+                prov.driver_kind === 'claude' &&
+                (methods.includes('api_key') || canSaveManagedKey) &&
+                !methods.includes('device_code') &&
+                !methods.includes('browser_callback');
+            const isOpenCodeConnect = prov.driver_kind === 'opencode';
+            let actionLabel = formatMessage({id: 'agent_harness.provider_action.sign_in', defaultMessage: 'Sign in'});
+            if (isApiKeyOnly) {
+                actionLabel = formatMessage({id: 'agent_harness.provider_action.add_api_key', defaultMessage: 'Add API key'});
+            } else if (isOpenCodeConnect) {
+                actionLabel = formatMessage({id: 'agent_harness.provider_action.add_connection', defaultMessage: 'Add connection'});
+            }
             return {
                 badgeTone: 'warning' as const,
                 badgeIcon: <AlertOutlineIcon size={14}/>,
                 badgeLabel: formatMessage({id: 'agent_harness.provider_state.not_signed_in', defaultMessage: 'Not signed in'}),
-                actionLabel: prov.driver_kind === 'claude' && canSaveManagedKey ?
-                    formatMessage({id: 'agent_harness.provider_action.add_api_key', defaultMessage: 'Add API key'}) :
-                    formatMessage({id: 'agent_harness.provider_action.sign_in', defaultMessage: 'Sign in'}),
+                actionLabel,
                 actionPrimary: true,
                 disabledByAdmin: false,
             };
+        }
         case 'no_models':
             return {
                 badgeTone: 'warning' as const,
@@ -716,6 +883,324 @@ const AgentEnvironmentModal: React.FC<Props> = ({
             );
         }
 
+        const hasInteractiveAuthPanel =
+            eligibility.reason !== 'unavailable' &&
+            ((prov.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out') || prov.capabilities?.auth_source === 'external');
+        const usesUnifiedAuthPanel =
+            hasInteractiveAuthPanel ||
+            (eligibility.eligible && Boolean((prov.capabilities?.auth_methods && prov.capabilities.auth_methods.length > 0) || prov.capabilities?.auth_source));
+
+        const renderExpandedContent = () => {
+            // Keep one stable ProviderAuthPanel instance across !eligible -> eligible transitions
+            // so terminal messages like saved_unverified are never lost on inventory update (P1-2).
+            if (usesUnifiedAuthPanel) {
+                return (
+                    <div className={eligibility.eligible ? 'AgentSettings__connectedPanel' : undefined}>
+                        <ProviderAuthPanel
+                            key={prov.id}
+                            provider={prov}
+                            displayName={displayName}
+                            isConnected={eligibility.eligible}
+                            runnerOnline={!workspaceOffline}
+                            setupCommand={setupCmd}
+                            workspaceRoot={environment?.workspace_root}
+                            probing={probing}
+                            copiedKey={copiedKey}
+                            onCopyText={handleCopyText}
+                            onProbeProviders={handleProbeProviders}
+                            onRefreshProviders={handleRefreshProvidersList}
+                            onAnnounce={setLiveAnnouncement}
+                            onSigningInChange={handleSigningInChange}
+                        />
+                        {eligibility.eligible && prov.version && (
+                            <div className='AgentSettings__detailRow'>
+                                <span className='AgentSettings__detailLabel'>
+                                    <FormattedMessage
+                                        id='agent_harness.provider.cli_version'
+                                        defaultMessage='Version'
+                                    />
+                                </span>
+                                <span className='AgentSettings__detailValue'>{prov.version}</span>
+                            </div>
+                        )}
+                        {eligibility.eligible && (
+                            <div className='AgentSettings__modelsSection'>
+                                <div className='AgentSettings__detailLabel'>
+                                    <FormattedMessage
+                                        id='agent_harness.provider.available_models'
+                                        defaultMessage='Available models'
+                                    />
+                                </div>
+                                {prov.models && prov.models.length > 0 ? (
+                                    <div className='AgentSettings__modelList'>
+                                        {prov.models.map((m) => (
+                                            <span
+                                                key={m.id}
+                                                className={classNames('AgentSettings__chip', {
+                                                    'AgentSettings__chip--default': Boolean(m.is_default),
+                                                })}
+                                            >
+                                                {m.display_name || m.id}
+                                                {m.is_default && (
+                                                    <span className='AgentSettings__chipTag'>
+                                                        <FormattedMessage
+                                                            id='agent_harness.provider.default_tag'
+                                                            defaultMessage='Default'
+                                                        />
+                                                    </span>
+                                                )}
+                                            </span>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <span className='AgentSettings__mutedText'>
+                                        <FormattedMessage
+                                            id='agent_harness.provider.uses_default'
+                                            defaultMessage='Uses provider default'
+                                        />
+                                    </span>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                );
+            }
+
+            if (eligibility.eligible) {
+                return (
+                    <div className='AgentSettings__connectedPanel'>
+                        <div className='AgentSettings__detailRow'>
+                            <span className='AgentSettings__detailLabel'>
+                                <FormattedMessage
+                                    id='agent_harness.provider.credential_source'
+                                    defaultMessage='Credentials'
+                                />
+                            </span>
+                            <span className='AgentSettings__detailValue'>
+                                {hasManagedKey ? (
+                                    <FormattedMessage
+                                        id='agent_harness.provider.managed_secret'
+                                        defaultMessage='Workspace secret ({key})'
+                                        values={{key: primarySecretKey}}
+                                    />
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.provider.managed_by_workspace'
+                                        defaultMessage='Managed by your workspace'
+                                    />
+                                )}
+                            </span>
+                        </div>
+                        {prov.version && (
+                            <div className='AgentSettings__detailRow'>
+                                <span className='AgentSettings__detailLabel'>
+                                    <FormattedMessage
+                                        id='agent_harness.provider.cli_version'
+                                        defaultMessage='Version'
+                                    />
+                                </span>
+                                <span className='AgentSettings__detailValue'>{prov.version}</span>
+                            </div>
+                        )}
+                        <div className='AgentSettings__modelsSection'>
+                            <div className='AgentSettings__detailLabel'>
+                                <FormattedMessage
+                                    id='agent_harness.provider.available_models'
+                                    defaultMessage='Available models'
+                                />
+                            </div>
+                            {prov.models && prov.models.length > 0 ? (
+                                <div className='AgentSettings__modelList'>
+                                    {prov.models.map((m) => (
+                                        <span
+                                            key={m.id}
+                                            className={classNames('AgentSettings__chip', {
+                                                'AgentSettings__chip--default': Boolean(m.is_default),
+                                            })}
+                                        >
+                                            {m.display_name || m.id}
+                                            {m.is_default && (
+                                                <span className='AgentSettings__chipTag'>
+                                                    <FormattedMessage
+                                                        id='agent_harness.provider.default_tag'
+                                                        defaultMessage='Default'
+                                                    />
+                                                </span>
+                                            )}
+                                        </span>
+                                    ))}
+                                </div>
+                            ) : (
+                                <span className='AgentSettings__mutedText'>
+                                    <FormattedMessage
+                                        id='agent_harness.provider.uses_default'
+                                        defaultMessage='Uses provider default'
+                                    />
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className='AgentSettings__setupPanel'>
+                    {eligibility.reason === 'unavailable' ? (
+                        <p className='AgentSettings__setupText'>
+                            <FormattedMessage
+                                id='agent_harness.provider_setup.unavailable_desc'
+                                defaultMessage='{provider} wasn’t found on this workspace runner. Install the CLI in the runner environment, then check again.'
+                                values={{provider: displayName}}
+                            />
+                        </p>
+                    ) : (
+                        <>
+                            {canSaveManagedKey && (
+                                <form
+                                    className='AgentSettings__inlineKeyForm'
+                                    onSubmit={(e) => handleSaveInlineKey(e, prov.driver_kind)}
+                                >
+                                    <div className='AgentSettings__setupSubhead'>
+                                        {prov.driver_kind === 'opencode' ? (
+                                            <FormattedMessage
+                                                id='agent_harness.provider_setup.opencode_key_heading'
+                                                defaultMessage='Connect an upstream provider'
+                                            />
+                                        ) : (
+                                            <FormattedMessage
+                                                id='agent_harness.provider_setup.api_key_heading'
+                                                defaultMessage='Connect with an API key'
+                                            />
+                                        )}
+                                    </div>
+                                    <div className='AgentSettings__inlineKeyFields'>
+                                        {prov.driver_kind === 'opencode' && (
+                                            <select
+                                                className='form-control'
+                                                value={inlineKeyUpstream}
+                                                onChange={(e) => setInlineKeyUpstream(e.target.value)}
+                                                aria-label={formatMessage({
+                                                    id: 'agent_harness.provider_setup.upstream_label',
+                                                    defaultMessage: 'Upstream provider',
+                                                })}
+                                            >
+                                                {OPENCODE_UPSTREAMS.map((u) => (
+                                                    <option
+                                                        key={u.envKey}
+                                                        value={u.envKey}
+                                                    >
+                                                        {u.label}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        )}
+                                        <input
+                                            type='password'
+                                            className='form-control'
+                                            value={inlineKeyValue}
+                                            onChange={(e) => setInlineKeyValue(e.target.value)}
+                                            placeholder={formatMessage({
+                                                id: 'agent_harness.provider_setup.api_key_placeholder',
+                                                defaultMessage: 'Paste {key}',
+                                            }, {
+                                                key: prov.driver_kind === 'opencode' ? inlineKeyUpstream : primarySecretKey,
+                                            })}
+                                            aria-label={formatMessage({
+                                                id: 'agent_harness.provider_setup.api_key_input',
+                                                defaultMessage: '{provider} API key',
+                                            }, {provider: displayName})}
+                                            autoComplete='new-password'
+                                            data-testid={`agent-provider-key-input-${prov.driver_kind}`}
+                                        />
+                                        <button
+                                            type='submit'
+                                            className='btn btn-primary btn-sm'
+                                            disabled={busyAction !== null}
+                                            data-testid={`agent-provider-key-save-${prov.driver_kind}`}
+                                        >
+                                            <FormattedMessage
+                                                id='agent_harness.provider_setup.save_and_check'
+                                                defaultMessage='Save and check'
+                                            />
+                                        </button>
+                                    </div>
+                                    {inlineKeyError && (
+                                        <div
+                                            className='AgentSettings__fieldError'
+                                            role='alert'
+                                        >
+                                            {inlineKeyError}
+                                        </div>
+                                    )}
+                                    <p className='AgentSettings__helperText'>
+                                        <FormattedMessage
+                                            id='agent_harness.provider_setup.secret_restart_note'
+                                            defaultMessage='Stored write-only in workspace secrets. Updating secrets may briefly restart your workspace.'
+                                        />
+                                    </p>
+                                </form>
+                            )}
+
+                            {setupCmd && (
+                                <div className='AgentSettings__terminalBox'>
+                                    <div className='AgentSettings__setupSubhead'>
+                                        <FormattedMessage
+                                            id='agent_harness.provider_setup.terminal_heading'
+                                            defaultMessage='On the machine or container running this workspace, run:'
+                                        />
+                                    </div>
+                                    <div className='AgentSettings__cmdRow'>
+                                        <code className='AgentSettings__cmdCode'>{setupCmd}</code>
+                                        <button
+                                            type='button'
+                                            className='btn btn-tertiary btn-xs'
+                                            onClick={() => handleCopyText(`cmd-${prov.id}`, setupCmd)}
+                                            data-testid={`agent-provider-copy-cmd-${prov.driver_kind}`}
+                                        >
+                                            <ContentCopyIcon size={13}/>
+                                            {copiedKey === `cmd-${prov.id}` ? (
+                                                <FormattedMessage
+                                                    id='agent_harness.modal.copied_short'
+                                                    defaultMessage='Copied'
+                                                />
+                                            ) : (
+                                                <FormattedMessage
+                                                    id='agent_harness.modal.copy'
+                                                    defaultMessage='Copy'
+                                                />
+                                            )}
+                                        </button>
+                                    </div>
+                                    {environment?.workspace_root && (
+                                        <p className='AgentSettings__helperText'>
+                                            <FormattedMessage
+                                                id='agent_harness.provider_setup.runner_home_hint'
+                                                defaultMessage='Run this as the workspace runner user ({workspace}).'
+                                                values={{workspace: environment.workspace_root}}
+                                            />
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                        </>
+                    )}
+
+                    <div className='AgentSettings__setupFooter'>
+                        <button
+                            type='button'
+                            className='btn btn-tertiary btn-sm'
+                            disabled={probing}
+                            onClick={handleProbeProviders}
+                            data-testid={`agent-provider-check-btn-${prov.driver_kind}`}
+                        >
+                            <RefreshIcon size={14}/>
+                            {checkBtnLabel}
+                        </button>
+                    </div>
+                </div>
+            );
+        };
+
         return (
             <div
                 key={prov.id || `${prov.driver_kind}-${prov.instance_key}`}
@@ -792,235 +1277,7 @@ const AgentEnvironmentModal: React.FC<Props> = ({
                         className='AgentSettings__cardPanel'
                         data-testid={`agent-provider-panel-${prov.driver_kind}`}
                     >
-                        {eligibility.eligible ? (
-                            <div className='AgentSettings__connectedPanel'>
-                                <div className='AgentSettings__detailRow'>
-                                    <span className='AgentSettings__detailLabel'>
-                                        <FormattedMessage
-                                            id='agent_harness.provider.credential_source'
-                                            defaultMessage='Credentials'
-                                        />
-                                    </span>
-                                    <span className='AgentSettings__detailValue'>
-                                        {hasManagedKey ? (
-                                            <FormattedMessage
-                                                id='agent_harness.provider.managed_secret'
-                                                defaultMessage='Workspace secret ({key})'
-                                                values={{key: primarySecretKey}}
-                                            />
-                                        ) : (
-                                            <FormattedMessage
-                                                id='agent_harness.provider.managed_by_workspace'
-                                                defaultMessage='Managed by your workspace'
-                                            />
-                                        )}
-                                    </span>
-                                </div>
-                                {prov.version && (
-                                    <div className='AgentSettings__detailRow'>
-                                        <span className='AgentSettings__detailLabel'>
-                                            <FormattedMessage
-                                                id='agent_harness.provider.cli_version'
-                                                defaultMessage='Version'
-                                            />
-                                        </span>
-                                        <span className='AgentSettings__detailValue'>{prov.version}</span>
-                                    </div>
-                                )}
-                                <div className='AgentSettings__modelsSection'>
-                                    <div className='AgentSettings__detailLabel'>
-                                        <FormattedMessage
-                                            id='agent_harness.provider.available_models'
-                                            defaultMessage='Available models'
-                                        />
-                                    </div>
-                                    {prov.models && prov.models.length > 0 ? (
-                                        <div className='AgentSettings__modelList'>
-                                            {prov.models.map((m) => (
-                                                <span
-                                                    key={m.id}
-                                                    className={classNames('AgentSettings__chip', {
-                                                        'AgentSettings__chip--default': Boolean(m.is_default),
-                                                    })}
-                                                >
-                                                    {m.display_name || m.id}
-                                                    {m.is_default && (
-                                                        <span className='AgentSettings__chipTag'>
-                                                            <FormattedMessage
-                                                                id='agent_harness.provider.default_tag'
-                                                                defaultMessage='Default'
-                                                            />
-                                                        </span>
-                                                    )}
-                                                </span>
-                                            ))}
-                                        </div>
-                                    ) : (
-                                        <span className='AgentSettings__mutedText'>
-                                            <FormattedMessage
-                                                id='agent_harness.provider.uses_default'
-                                                defaultMessage='Uses provider default'
-                                            />
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            <div className='AgentSettings__setupPanel'>
-                                {eligibility.reason === 'unavailable' ? (
-                                    <p className='AgentSettings__setupText'>
-                                        <FormattedMessage
-                                            id='agent_harness.provider_setup.unavailable_desc'
-                                            defaultMessage='{provider} wasn’t found on this workspace runner. Install the CLI in the runner environment, then check again.'
-                                            values={{provider: displayName}}
-                                        />
-                                    </p>
-                                ) : (
-                                    <>
-                                        {canSaveManagedKey && (
-                                            <form
-                                                className='AgentSettings__inlineKeyForm'
-                                                onSubmit={(e) => handleSaveInlineKey(e, prov.driver_kind)}
-                                            >
-                                                <div className='AgentSettings__setupSubhead'>
-                                                    {prov.driver_kind === 'opencode' ? (
-                                                        <FormattedMessage
-                                                            id='agent_harness.provider_setup.opencode_key_heading'
-                                                            defaultMessage='Connect an upstream provider'
-                                                        />
-                                                    ) : (
-                                                        <FormattedMessage
-                                                            id='agent_harness.provider_setup.api_key_heading'
-                                                            defaultMessage='Connect with an API key'
-                                                        />
-                                                    )}
-                                                </div>
-                                                <div className='AgentSettings__inlineKeyFields'>
-                                                    {prov.driver_kind === 'opencode' && (
-                                                        <select
-                                                            className='form-control'
-                                                            value={inlineKeyUpstream}
-                                                            onChange={(e) => setInlineKeyUpstream(e.target.value)}
-                                                            aria-label={formatMessage({
-                                                                id: 'agent_harness.provider_setup.upstream_label',
-                                                                defaultMessage: 'Upstream provider',
-                                                            })}
-                                                        >
-                                                            {OPENCODE_UPSTREAMS.map((u) => (
-                                                                <option
-                                                                    key={u.envKey}
-                                                                    value={u.envKey}
-                                                                >
-                                                                    {u.label}
-                                                                </option>
-                                                            ))}
-                                                        </select>
-                                                    )}
-                                                    <input
-                                                        type='password'
-                                                        className='form-control'
-                                                        value={inlineKeyValue}
-                                                        onChange={(e) => setInlineKeyValue(e.target.value)}
-                                                        placeholder={formatMessage({
-                                                            id: 'agent_harness.provider_setup.api_key_placeholder',
-                                                            defaultMessage: 'Paste {key}',
-                                                        }, {
-                                                            key: prov.driver_kind === 'opencode' ? inlineKeyUpstream : primarySecretKey,
-                                                        })}
-                                                        aria-label={formatMessage({
-                                                            id: 'agent_harness.provider_setup.api_key_input',
-                                                            defaultMessage: '{provider} API key',
-                                                        }, {provider: displayName})}
-                                                        autoComplete='new-password'
-                                                        data-testid={`agent-provider-key-input-${prov.driver_kind}`}
-                                                    />
-                                                    <button
-                                                        type='submit'
-                                                        className='btn btn-primary btn-sm'
-                                                        disabled={busyAction !== null}
-                                                        data-testid={`agent-provider-key-save-${prov.driver_kind}`}
-                                                    >
-                                                        <FormattedMessage
-                                                            id='agent_harness.provider_setup.save_and_check'
-                                                            defaultMessage='Save and check'
-                                                        />
-                                                    </button>
-                                                </div>
-                                                {inlineKeyError && (
-                                                    <div
-                                                        className='AgentSettings__fieldError'
-                                                        role='alert'
-                                                    >
-                                                        {inlineKeyError}
-                                                    </div>
-                                                )}
-                                                <p className='AgentSettings__helperText'>
-                                                    <FormattedMessage
-                                                        id='agent_harness.provider_setup.secret_restart_note'
-                                                        defaultMessage='Stored write-only in workspace secrets. Updating secrets may briefly restart your workspace.'
-                                                    />
-                                                </p>
-                                            </form>
-                                        )}
-
-                                        {setupCmd && (
-                                            <div className='AgentSettings__terminalBox'>
-                                                <div className='AgentSettings__setupSubhead'>
-                                                    <FormattedMessage
-                                                        id='agent_harness.provider_setup.terminal_heading'
-                                                        defaultMessage='On the machine or container running this workspace, run:'
-                                                    />
-                                                </div>
-                                                <div className='AgentSettings__cmdRow'>
-                                                    <code className='AgentSettings__cmdCode'>{setupCmd}</code>
-                                                    <button
-                                                        type='button'
-                                                        className='btn btn-tertiary btn-xs'
-                                                        onClick={() => handleCopyText(`cmd-${prov.id}`, setupCmd)}
-                                                        data-testid={`agent-provider-copy-cmd-${prov.driver_kind}`}
-                                                    >
-                                                        <ContentCopyIcon size={13}/>
-                                                        {copiedKey === `cmd-${prov.id}` ? (
-                                                            <FormattedMessage
-                                                                id='agent_harness.modal.copied_short'
-                                                                defaultMessage='Copied'
-                                                            />
-                                                        ) : (
-                                                            <FormattedMessage
-                                                                id='agent_harness.modal.copy'
-                                                                defaultMessage='Copy'
-                                                            />
-                                                        )}
-                                                    </button>
-                                                </div>
-                                                {environment?.workspace_root && (
-                                                    <p className='AgentSettings__helperText'>
-                                                        <FormattedMessage
-                                                            id='agent_harness.provider_setup.runner_home_hint'
-                                                            defaultMessage='Run this as the workspace runner user ({workspace}).'
-                                                            values={{workspace: environment.workspace_root}}
-                                                        />
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
-                                    </>
-                                )}
-
-                                <div className='AgentSettings__setupFooter'>
-                                    <button
-                                        type='button'
-                                        className='btn btn-tertiary btn-sm'
-                                        disabled={probing}
-                                        onClick={handleProbeProviders}
-                                        data-testid={`agent-provider-check-btn-${prov.driver_kind}`}
-                                    >
-                                        <RefreshIcon size={14}/>
-                                        {checkBtnLabel}
-                                    </button>
-                                </div>
-                            </div>
-                        )}
+                        {renderExpandedContent()}
                     </div>
                 )}
             </div>

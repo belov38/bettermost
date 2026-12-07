@@ -417,8 +417,9 @@ type Orchestrator struct {
 	provisioner EnvironmentProvisioner
 	gateway     *RunnerGateway
 	projector   *Projector
-	tokenSigner *ScopedTokenSigner
-	nodeID      string
+	tokenSigner  *ScopedTokenSigner
+	providerAuth *providerAuthManager
+	nodeID       string
 
 	mu                sync.Mutex
 	closed            bool
@@ -496,6 +497,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		provisioner:       prov,
 		projector:         proj,
 		tokenSigner:       tokenSigner,
+		providerAuth:      newProviderAuthManager(),
 		nodeID:            nodeID,
 		threadLocks:       make(map[string]*lockEntry),
 		envLocks:          make(map[string]*lockEntry),
@@ -522,11 +524,12 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		IsEnabled:             orch.isEnabled,
 		IsTailscaleEnabled:    orch.isTailscaleEnabled,
 		TailscaleVerifier:     cfg.TailscaleVerifier,
-		OnRunnerReady:         orch.onRunnerReady,
-		OnRunnerDisconnect:    orch.onRunnerDisconnect,
-		OnHeartbeat:           orch.onRunnerHeartbeat,
-		OnEvent:               orch.onRunnerEvent,
-		OnDisconnectExpired:   orch.onDisconnectExpired,
+		OnRunnerReady:          orch.onRunnerReady,
+		OnRunnerDisconnect:     orch.onRunnerDisconnect,
+		OnHeartbeat:            orch.onRunnerHeartbeat,
+		OnEvent:                orch.onRunnerEvent,
+		OnProviderAuthProgress: orch.onRunnerProviderAuthProgress,
+		OnDisconnectExpired:    orch.onDisconnectExpired,
 	})
 	orch.gateway = gw
 
@@ -3324,6 +3327,9 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 // --- RunnerGateway Callbacks ---
 
 func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}) {
+	if o.providerAuth != nil {
+		o.providerAuth.invalidateEnv(envID, connGen)
+	}
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 
 	// Phase 1: Reconcile ALL persistent queued runs from Postgres (including after server restart)
@@ -3429,6 +3435,9 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen ui
 }
 
 func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connGen uint64) {
+	if o.providerAuth != nil {
+		o.providerAuth.invalidateEnvGen(envID, connGen)
+	}
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 	o.mu.Lock()
 	envRunIDs := make([]string, 0, len(o.activeEnvRuns[envID]))
@@ -3452,6 +3461,12 @@ func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connG
 
 func (o *Orchestrator) onRunnerHeartbeat(_ context.Context, _ string, _ *RunnerHeartbeatPayload) {
 	// Heartbeat timestamp persistence is handled by RunnerGateway.
+}
+
+func (o *Orchestrator) onRunnerProviderAuthProgress(_ context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload) {
+	if o.providerAuth != nil {
+		o.providerAuth.handleProgress(envID, connGen, progress)
+	}
 }
 
 func (o *Orchestrator) onDisconnectExpired(_ context.Context, envID string) {

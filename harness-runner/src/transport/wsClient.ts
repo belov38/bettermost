@@ -7,6 +7,7 @@ import {
   type AgentProviderInstance,
   type RunnerEventKind,
   type RunnerEventPayload,
+  type RunnerProviderAuthProgressPayload,
   type ServerAckPayload,
   type ServerFrame,
   type WireEnvelope,
@@ -44,6 +45,7 @@ export interface RunnerWsClientOptions {
   readonly getProviders: () => Promise<ReadonlyArray<AgentProviderInstance>>;
   readonly getHeartbeatState: () => HeartbeatState;
   readonly onServerFrame: (frame: ServerFrame) => Promise<void> | void;
+  readonly onDisconnect?: () => void;
   readonly onAck?: (payload: ServerAckPayload) => void;
   readonly onBackpressure?: (info: BackpressureInfo) => void;
   readonly log?: (
@@ -348,6 +350,18 @@ export class RunnerWsClient {
     }
   }
 
+  /**
+   * Sends an ephemeral provider auth progress frame without buffering or replay.
+   * Auth challenges and tokens must never enter replay buffers or logs.
+   */
+  sendProviderAuthProgress(payload: RunnerProviderAuthProgressPayload): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.helloAcked) {
+      return;
+    }
+    const frame = makeFrame("runner.provider_auth.progress", payload);
+    this.sendRaw(this.ws, frame);
+  }
+
   private maybeSendOrReplay(runId: string): void {
     const socket = this.ws;
     if (!socket || socket.readyState !== WebSocket.OPEN || !this.helloAcked) {
@@ -434,6 +448,7 @@ export class RunnerWsClient {
         code,
         reason: reason.toString("utf8"),
       });
+      this.options.onDisconnect?.();
       if (!this.stopped) {
         this.scheduleReconnect();
       }

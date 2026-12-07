@@ -102,6 +102,7 @@ export async function startRunner(
     sink: {
       sendRunEvent: (payload) => wsClient.sendRunEvent(payload),
       sendRunlessEvent: (payload) => wsClient.sendRunlessEvent(payload),
+      sendProviderAuthProgress: (payload) => wsClient.sendProviderAuthProgress(payload),
     },
     log: logJson,
   });
@@ -118,6 +119,7 @@ export async function startRunner(
     getProviders: () => sessionManager.probeProviders(),
     getHeartbeatState: () => sessionManager.getHeartbeatState(),
     onServerFrame: (frame) => sessionManager.handleServerFrame(frame),
+    onDisconnect: () => sessionManager.handleDisconnect(),
     onBackpressure: (info) => {
       logJson(info.overflow ? "error" : "warn", "Runner WSS replay buffer backpressure", {
         runId: info.runId,

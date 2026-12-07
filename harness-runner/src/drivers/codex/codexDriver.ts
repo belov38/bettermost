@@ -1,8 +1,12 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 
+import { isCodexAuthOwnedByBettermost } from "../../core/authOwnership.js";
 import type {
+  DriverAuthRuntimeConfig,
   DriverCapabilities,
   DriverEventListener,
   GenerateTitleParams,
@@ -28,6 +32,8 @@ import type {
   AgentTurnItemKind,
   AgentTurnItemStatus,
   ContextHandoff,
+  ProviderAuthMethod,
+  ProviderAuthSource,
   RunnerEventPayload,
 } from "../../protocol/types.js";
 import { buildCodexChildEnv, parseLaunchArgs } from "./env.js";
@@ -364,6 +370,7 @@ export class CodexDriver implements HarnessDriver {
   private initializeResult: Record<string, unknown> | undefined;
   private sessionPromise: Promise<void> | undefined;
   private cachedDefaultModel: string | undefined;
+  private pendingAuthRefresh = false;
 
   private readonly activeTurnsByRunId = new Map<string, ActiveTurnContext>();
   private readonly activeTurnsByNativeTurnId = new Map<string, ActiveTurnContext>();
@@ -471,10 +478,22 @@ export class CodexDriver implements HarnessDriver {
       });
     }
 
+    const hasManagedAuth = await this.isBettermostOwnedCodexAuth();
+    const authMethods: ProviderAuthMethod[] = hasManagedAuth
+      ? ["device_code", "browser_callback", "api_key", "sign_out"]
+      : ["device_code", "browser_callback", "api_key"];
+    const authSource: ProviderAuthSource = hasManagedAuth
+      ? "managed_store"
+      : authStatus === "authenticated"
+        ? "workspace_env"
+        : "none";
+
     const probeCaps: DriverCapabilities = {
       ...this.capabilities,
       ...(authRequired !== undefined ? { authRequired } : {}),
       ...(this.codexHome ? { authEnv: { CODEX_HOME: this.codexHome } } : {}),
+      authMethods,
+      authSource,
     };
 
     if (accountFailed && modelsFailed) {
@@ -509,6 +528,9 @@ export class CodexDriver implements HarnessDriver {
   async startTurn(
     params: StartTurnParams,
   ): Promise<{ readonly nativeThreadId?: string; readonly nativeTurnId?: string }> {
+    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+      await this.recycleAppServerForAuth();
+    }
     await this.ensureSession();
     const rpc = this.rpc!;
 
@@ -925,6 +947,52 @@ export class CodexDriver implements HarnessDriver {
     }
 
     return fallbackTitleFromPrompt(params.promptExcerpt);
+  }
+
+  getAuthRuntimeConfig(): DriverAuthRuntimeConfig {
+    return {
+      driverKind: "codex",
+      binaryPath: this.binaryPath,
+      childEnv: buildCodexChildEnv({
+        sourceEnv: this.baseEnv,
+        codexHome: this.codexHome,
+        extraAllowedEnv: this.extraAllowedEnv,
+      }),
+      workspaceRoot: this.workspaceRoot,
+      ...(this.codexHome ? { codexHome: this.codexHome } : {}),
+    };
+  }
+
+  async refreshAfterAuthChange(): Promise<void> {
+    // Only recycle the long-lived app-server when idle so active turns are never disrupted.
+    if (this.activeTurnsByRunId.size > 0) {
+      this.pendingAuthRefresh = true;
+      return;
+    }
+    await this.recycleAppServerForAuth();
+  }
+
+  private async recycleAppServerForAuth(): Promise<void> {
+    this.pendingAuthRefresh = false;
+    const handle = this.processHandle;
+    this.processHandle = undefined;
+    this.rpc = undefined;
+    this.initializeResult = undefined;
+    if (handle) {
+      await handle.stop(1_000).catch(() => {});
+    }
+  }
+
+  private resolveCodexHomeDir(): string {
+    return (
+      this.codexHome?.trim() ||
+      (this.baseEnv ?? process.env).CODEX_HOME?.trim() ||
+      path.join((this.baseEnv ?? process.env).HOME?.trim() || os.homedir(), ".codex")
+    );
+  }
+
+  private async isBettermostOwnedCodexAuth(): Promise<boolean> {
+    return isCodexAuthOwnedByBettermost(this.resolveCodexHomeDir());
   }
 
   async shutdown(): Promise<void> {
@@ -1857,6 +1925,9 @@ export class CodexDriver implements HarnessDriver {
     }
 
     this.emit(terminalEvent);
+    if (this.pendingAuthRefresh && this.activeTurnsByRunId.size === 0) {
+      void this.recycleAppServerForAuth();
+    }
   }
 
   private emit(event: RunnerEventPayload): void {

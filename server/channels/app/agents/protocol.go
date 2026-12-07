@@ -20,19 +20,23 @@ type MessageType string
 
 const (
 	// Runner -> Server
-	MsgRunnerHello     MessageType = "runner.hello"
-	MsgRunnerHeartbeat MessageType = "runner.heartbeat"
-	MsgRunnerEvent     MessageType = "runner.event"
+	MsgRunnerHello                MessageType = "runner.hello"
+	MsgRunnerHeartbeat            MessageType = "runner.heartbeat"
+	MsgRunnerEvent                MessageType = "runner.event"
+	MsgRunnerProviderAuthProgress MessageType = "runner.provider_auth.progress"
 
 	// Server -> Runner
-	MsgServerAck            MessageType = "server.ack"
-	MsgServerStartTurn      MessageType = "server.start_turn"
-	MsgServerSteerTurn      MessageType = "server.steer_turn"
-	MsgServerInterruptTurn  MessageType = "server.interrupt_turn"
-	MsgServerRespondRequest MessageType = "server.respond_request"
-	MsgServerUnloadThread   MessageType = "server.unload_thread"
-	MsgServerGenerateTitle  MessageType = "server.generate_title"
-	MsgServerProbeProviders MessageType = "server.probe_providers"
+	MsgServerAck                MessageType = "server.ack"
+	MsgServerStartTurn          MessageType = "server.start_turn"
+	MsgServerSteerTurn          MessageType = "server.steer_turn"
+	MsgServerInterruptTurn      MessageType = "server.interrupt_turn"
+	MsgServerRespondRequest     MessageType = "server.respond_request"
+	MsgServerUnloadThread       MessageType = "server.unload_thread"
+	MsgServerGenerateTitle      MessageType = "server.generate_title"
+	MsgServerProbeProviders     MessageType = "server.probe_providers"
+	MsgServerProviderAuthStart  MessageType = "server.provider_auth.start"
+	MsgServerProviderAuthSubmit MessageType = "server.provider_auth.submit"
+	MsgServerProviderAuthCancel MessageType = "server.provider_auth.cancel"
 )
 
 // RunnerEventKind enumerates runner.event kinds per docs/agents-architecture.md section 4.2.
@@ -281,6 +285,43 @@ type ServerGenerateTitlePayload struct {
 
 type ServerProbeProvidersPayload struct {
 	Drivers []string `json:"drivers,omitempty"`
+}
+
+// --- Ephemeral Provider Auth Payloads (never persisted or broadcast) ---
+
+type RunnerProviderAuthProgressPayload struct {
+	AttemptID          string                   `json:"attempt_id"`
+	DriverKind         model.AgentDriverKind    `json:"driver_kind"`
+	InstanceKey        string                   `json:"instance_key"`
+	Method             model.ProviderAuthMethod `json:"method"`
+	State              string                   `json:"state"`
+	VerificationURI    string                   `json:"verification_uri,omitempty"`
+	UserCode           string                   `json:"user_code,omitempty"`
+	AuthorizeURL       string                   `json:"authorize_url,omitempty"`
+	CallbackPrefix     string                   `json:"callback_prefix,omitempty"`
+	ExpiresAt          int64                    `json:"expires_at,omitempty"`
+	VerificationStatus string                   `json:"verification_status,omitempty"`
+	ErrorCode          string                   `json:"error_code,omitempty"`
+	ErrorMessage       string                   `json:"error_message,omitempty"`
+}
+
+type ServerProviderAuthStartPayload struct {
+	AttemptID   string                   `json:"attempt_id"`
+	DriverKind  model.AgentDriverKind    `json:"driver_kind"`
+	InstanceKey string                   `json:"instance_key"`
+	Method      model.ProviderAuthMethod `json:"method"`
+	UpstreamID  string                   `json:"upstream_id,omitempty"`
+	APIKey      string                   `json:"api_key,omitempty"`
+	TTLSeconds  int                      `json:"ttl_seconds,omitempty"`
+}
+
+type ServerProviderAuthSubmitPayload struct {
+	AttemptID   string `json:"attempt_id"`
+	CallbackURL string `json:"callback_url"`
+}
+
+type ServerProviderAuthCancelPayload struct {
+	AttemptID string `json:"attempt_id"`
 }
 
 // --- Token helpers ---

@@ -37,6 +37,43 @@ export type AgentRuntimeRequestKind = "approval" | "user_input" | "plan_review";
 
 export type AgentRuntimeRequestResolutionStatus = "approved" | "rejected" | "answered";
 
+export type ProviderAuthMethod =
+  | "device_code"
+  | "browser_callback"
+  | "api_key"
+  | "upstream_api_key"
+  | "sign_out";
+
+export type ProviderAuthSource = "managed_store" | "workspace_env" | "external" | "none";
+
+export interface ProviderAuthUpstreamInfo {
+  readonly id: string;
+  readonly display_name: string;
+  readonly configured?: boolean;
+  readonly managed?: boolean;
+}
+
+export type ProviderAuthState =
+  | "starting"
+  | "awaiting_device_code"
+  | "awaiting_callback"
+  | "verifying"
+  | "succeeded"
+  | "failed"
+  | "canceled"
+  | "expired";
+
+export type ProviderAuthErrorCode =
+  | "invalid_callback"
+  | "state_mismatch"
+  | "access_denied"
+  | "session_ended"
+  | "verification_failed"
+  | "unsupported"
+  | "busy"
+  | "invalid_input"
+  | "internal";
+
 export interface ProviderCapabilities {
   readonly supports_steer: boolean;
   readonly supports_interrupt: boolean;
@@ -48,6 +85,9 @@ export interface ProviderCapabilities {
   readonly supports_attachments: boolean;
   readonly auth_required?: boolean;
   readonly auth_env?: Readonly<Record<string, string>>;
+  readonly auth_methods?: ReadonlyArray<ProviderAuthMethod>;
+  readonly auth_source?: ProviderAuthSource;
+  readonly auth_upstreams?: ReadonlyArray<ProviderAuthUpstreamInfo>;
   readonly runtime_modes?: ReadonlyArray<AgentRuntimeMode>;
   readonly interaction_modes?: ReadonlyArray<AgentInteractionMode>;
 }
@@ -146,10 +186,27 @@ export interface RunnerEventPayload {
   readonly data: Record<string, unknown>;
 }
 
+export interface RunnerProviderAuthProgressPayload {
+  readonly attempt_id: string;
+  readonly driver_kind: AgentDriverKind;
+  readonly instance_key: string;
+  readonly method: ProviderAuthMethod;
+  readonly state: ProviderAuthState;
+  readonly verification_uri?: string;
+  readonly user_code?: string;
+  readonly authorize_url?: string;
+  readonly callback_prefix?: string;
+  readonly expires_at?: number;
+  readonly verification_status?: "verified" | "saved_unverified";
+  readonly error_code?: ProviderAuthErrorCode;
+  readonly error_message?: string;
+}
+
 export type RunnerFrame =
   | WireEnvelope<"runner.hello", RunnerHelloPayload>
   | WireEnvelope<"runner.heartbeat", RunnerHeartbeatPayload>
-  | WireEnvelope<"runner.event", RunnerEventPayload>;
+  | WireEnvelope<"runner.event", RunnerEventPayload>
+  | WireEnvelope<"runner.provider_auth.progress", RunnerProviderAuthProgressPayload>;
 
 // --- Server -> Runner payloads ---
 
@@ -241,6 +298,25 @@ export interface ServerProbeProvidersPayload {
   readonly drivers?: ReadonlyArray<AgentDriverKind>;
 }
 
+export interface ServerProviderAuthStartPayload {
+  readonly attempt_id: string;
+  readonly driver_kind: AgentDriverKind;
+  readonly instance_key: string;
+  readonly method: ProviderAuthMethod;
+  readonly upstream_id?: string;
+  readonly api_key?: string;
+  readonly ttl_seconds?: number;
+}
+
+export interface ServerProviderAuthSubmitPayload {
+  readonly attempt_id: string;
+  readonly callback_url: string;
+}
+
+export interface ServerProviderAuthCancelPayload {
+  readonly attempt_id: string;
+}
+
 export type ServerFrame =
   | WireEnvelope<"server.ack", ServerAckPayload>
   | WireEnvelope<"server.start_turn", ServerStartTurnPayload>
@@ -249,7 +325,10 @@ export type ServerFrame =
   | WireEnvelope<"server.respond_request", ServerRespondRequestPayload>
   | WireEnvelope<"server.unload_thread", ServerUnloadThreadPayload>
   | WireEnvelope<"server.generate_title", ServerGenerateTitlePayload>
-  | WireEnvelope<"server.probe_providers", ServerProbeProvidersPayload>;
+  | WireEnvelope<"server.probe_providers", ServerProbeProvidersPayload>
+  | WireEnvelope<"server.provider_auth.start", ServerProviderAuthStartPayload>
+  | WireEnvelope<"server.provider_auth.submit", ServerProviderAuthSubmitPayload>
+  | WireEnvelope<"server.provider_auth.cancel", ServerProviderAuthCancelPayload>;
 
 export const TERMINAL_RUN_EVENT_KINDS: ReadonlySet<RunnerEventKind> = new Set([
   "run.completed",
