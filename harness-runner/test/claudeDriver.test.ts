@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
   ClaudeDriver,
+  isClaudeAccountAuthenticated,
   mapClaudePermissionMode,
   type ClaudeQueryFn,
   type ClaudeQueryHandle,
@@ -124,6 +125,41 @@ describe("ClaudeDriver", () => {
     expect(unauth.version).toBe("2.1.10");
     expect(unauth.authStatus).toBe("unauthenticated");
     expect(unauth.models).toEqual([]);
+
+    // Fresh Claude CLI 2.x returns { tokenSource: "none", apiProvider: "firstParty" } when unauthenticated.
+    // probe() MUST NOT treat sentinel "none" values as authenticated.
+    const sentinelNoneDriver = new ClaudeDriver({
+      binaryPath: "claude",
+      claudeConfigDir: path.join(tmpDir, "claude-unauth-sentinel"),
+      workspaceRoot: tmpDir,
+      baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/tester" },
+      probeCliVersionFn: async () => "2.1.10",
+      queryFn: () => ({
+        async *[Symbol.asyncIterator]() {},
+        async interrupt() {},
+        close() {},
+        async initializationResult() {
+          return {
+            account: { tokenSource: "none", apiProvider: "firstParty" },
+            models: [
+              { value: "opus", displayName: "Opus", description: "Opus 5.5 · Best for complex tasks" },
+            ],
+          };
+        },
+      }),
+    });
+    const unauthSentinel = await sentinelNoneDriver.probe();
+    expect(unauthSentinel.status).toBe("ready");
+    expect(unauthSentinel.authStatus).toBe("unauthenticated");
+    expect(unauthSentinel.capabilities.authSource).toBe("none");
+    expect(unauthSentinel.models).toHaveLength(1);
+
+    // Direct checks on isClaudeAccountAuthenticated helper across all AccountInfo shapes
+    expect(isClaudeAccountAuthenticated({ tokenSource: "none", apiProvider: "firstParty" })).toBe(false);
+    expect(isClaudeAccountAuthenticated({ tokenSource: "none", apiKeySource: "none", apiProvider: "firstParty" })).toBe(false);
+    expect(isClaudeAccountAuthenticated({ tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" })).toBe(true);
+    expect(isClaudeAccountAuthenticated({ tokenSource: "oauth", email: "user@example.com", apiProvider: "firstParty" })).toBe(true);
+    expect(isClaudeAccountAuthenticated({ apiProvider: "bedrock" })).toBe(true);
 
     const apiKeyDriver = new ClaudeDriver({
       binaryPath: "claude",
