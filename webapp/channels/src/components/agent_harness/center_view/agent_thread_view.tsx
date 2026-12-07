@@ -42,6 +42,7 @@ import {
     fetchHarnessThreadDetail,
     getAgentThreadRoute,
     getNewAgentThreadRoute,
+    openAgentSettings,
     probeHarnessProviders,
     respondHarnessRuntimeRequest,
     startAgentTurn,
@@ -50,7 +51,7 @@ import {
     updateHarnessThread,
     wakeHarnessEnvironment,
 } from 'actions/agent_harness';
-import {openModal} from 'actions/views/modals';
+import {selectLhsItem} from 'actions/views/lhs';
 import {closeRightHandSide} from 'actions/views/rhs';
 import {getSelectedPostId} from 'selectors/rhs';
 import {
@@ -81,7 +82,6 @@ import {
     loadComposerDraft,
     setMemoryComposerDraft,
 } from 'components/agent_harness/composer/composer_drafts';
-import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import {
     getProviderEligibility,
     getThreadRecoveryState,
@@ -93,9 +93,10 @@ import LoadingScreen from 'components/loading_screen';
 import ThreadViewer from 'components/threading/thread_viewer';
 
 import {getHistory} from 'utils/browser_history';
-import {ModalIdentifiers, Preferences} from 'utils/constants';
+import {Preferences} from 'utils/constants';
 
 import type {GlobalState} from 'types/store';
+import {LhsItemType} from 'types/store/lhs';
 
 import './agent_center_view.scss';
 
@@ -262,6 +263,13 @@ const AgentThreadView: React.FC = () => {
             setAttachments(nextForKey);
         }
     }, []);
+
+    // Clear channel active highlight in LHS while viewing an agent thread
+    useEffect(() => {
+        if (harnessEnabled && threadId) {
+            dispatch(selectLhsItem(LhsItemType.None));
+        }
+    }, [dispatch, harnessEnabled, threadId]);
 
     // Close RHS if it is displaying the same thread we opened in center view
     useEffect(() => {
@@ -697,14 +705,10 @@ const AgentThreadView: React.FC = () => {
         intent?: AgentSettingsModalIntent;
     }) => {
         setMenuOpen(false);
-        dispatch(openModal({
-            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-            dialogType: AgentEnvironmentModal,
-            dialogProps: {
-                initialTab: options?.tab ?? 'providers',
-                focusProviderId: options?.providerInstanceId,
-                intent: options?.intent,
-            },
+        dispatch(openAgentSettings({
+            section: options?.tab ?? 'providers',
+            focusProviderId: options?.providerInstanceId,
+            intent: options?.intent,
         }));
     }, [dispatch]);
 

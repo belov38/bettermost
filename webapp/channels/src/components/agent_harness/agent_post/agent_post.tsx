@@ -40,10 +40,10 @@ import {Client4} from 'mattermost-redux/client';
 import {
     cancelAgentTurn,
     fetchHarnessRunDetail,
+    openAgentSettings,
     respondHarnessRuntimeRequest,
     steerAgentThread,
 } from 'actions/agent_harness';
-import {openModal} from 'actions/views/modals';
 import {
     getAgentPostStream,
     getAgentProviders,
@@ -64,7 +64,6 @@ import {
     extractHTMLArtifactsFromToolCalls,
     mergeHTMLArtifacts,
 } from 'components/agent_harness/deliverables/html_render_card';
-import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 import {
     buildWorkLogEntries,
@@ -75,7 +74,6 @@ import {
 import ExternalLink from 'components/external_link';
 import PostMarkdown from 'components/post_markdown';
 
-import {ModalIdentifiers} from 'utils/constants';
 import type {TextFormattingOptions} from 'utils/text_formatting';
 
 import type {GlobalState} from 'types/store';
@@ -862,14 +860,10 @@ const AgentPost: React.FC<Props> = ({
     }, [dispatch, formatMessage]);
 
     const handleOpenProviderSettings = useCallback((tab: 'providers' | 'workspace', intent?: 'details' | 'connect') => {
-        dispatch(openModal({
-            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-            dialogType: AgentEnvironmentModal,
-            dialogProps: {
-                initialTab: tab,
-                focusProviderId: matchedProvider?.id,
-                intent,
-            },
+        dispatch(openAgentSettings({
+            section: tab,
+            focusProviderId: matchedProvider?.id,
+            intent,
         }));
     }, [dispatch, matchedProvider?.id]);
 

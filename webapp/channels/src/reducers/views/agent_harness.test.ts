@@ -1,18 +1,26 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import type {AgentEnvironment, AgentRuntimeRequest, AgentThread} from '@mattermost/types/agent_harness';
+import type {AgentEnvironment, AgentRuntimeRequest, AgentSchedule, AgentThread} from '@mattermost/types/agent_harness';
 
 import {UserTypes} from 'mattermost-redux/action_types';
 
+import {createAgentScheduleAction, fetchAgentSchedules} from 'actions/agent_harness';
 import agentHarnessReducer, {
     AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
     AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE,
     type AgentPostStreamStateWithSeq,
     initialAgentHarnessState,
 } from 'reducers/views/agent_harness';
+import {getVisibleStaticPages} from 'selectors/lhs';
+import {getAgentSchedules, getAgentSchedulesSummary} from 'selectors/views/agent_harness';
+
+import * as scheduleApi from 'components/agent_harness/automations/schedule_api';
 
 import {ActionTypes} from 'utils/constants';
+
+import type {GlobalState} from 'types/store';
+import {LhsPage} from 'types/store/lhs';
 
 describe('reducers/views/agent_harness', () => {
     test('handles post streaming lifecycle (start -> reasoning -> text -> tool_call -> end -> cancel)', () => {
@@ -1302,5 +1310,293 @@ describe('reducers/views/agent_harness', () => {
         expect(afterDelayedDelta.text).toBe('ABCD');
         expect(afterDelayedDelta.reasoning).toBe('WXYZ');
         expect(afterDelayedDelta.lastSeq).toBe(12);
+    });
+
+    test('schedules store guards against stale fetchSeq, mutationGen races, and account switches, and sorts Needs attention -> Active -> Paused', () => {
+        const makeSched = (id: string, title: string, enabled: boolean, lastError = ''): AgentSchedule => ({
+            id,
+            user_id: 'u1',
+            bot_user_id: 'bot_1',
+            channel_id: '',
+            title,
+            prompt: 'Run check',
+            cron_expr: '0 9 * * *',
+            interval_seconds: 0,
+            next_run_at: enabled ? 1770022800000 : 0,
+            last_run_at: 1769936400000,
+            last_run_id: 'run_1',
+            last_error: lastError,
+            driver: 'claude',
+            model: '',
+            cwd: '',
+            runtime_mode: 'full-access',
+            enabled,
+            create_at: 100,
+            update_at: 200,
+            delete_at: 0,
+        });
+
+        let state = agentHarnessReducer(undefined, {type: '@@INIT'});
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED,
+            data: {
+                userId: 'u1',
+                fetchSeq: 2,
+                mutationGen: 0,
+                schedules: [
+                    makeSched('s_paused', 'Alpha Paused', false, 'old err'),
+                    makeSched('s_active_b', 'Bravo Active', true),
+                    makeSched('s_active_a', 'Alpha Active', true),
+                    makeSched('s_err', 'Zeta Broken', true, 'runner offline'),
+                ],
+            },
+        });
+
+        // Selector sorting: Needs attention -> Active -> Paused, alphabetical within tier
+        const wrappedState = {
+            entities: {users: {currentUserId: 'u1'}},
+            views: {agentHarness: state},
+        } as unknown as GlobalState;
+        expect(getAgentSchedules(wrappedState).map((s) => s.id)).toEqual([
+            's_err',
+            's_active_a',
+            's_active_b',
+            's_paused',
+        ]);
+        expect(getAgentSchedulesSummary(wrappedState)).toEqual({
+            loaded: true,
+            total: 4,
+            active: 3,
+            paused: 1,
+            needsAttentionCount: 1,
+        });
+
+        // Stale fetchSeq=1 is discarded
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED,
+            data: {
+                userId: 'u1',
+                fetchSeq: 1,
+                mutationGen: 0,
+                schedules: [],
+            },
+        });
+        expect(Object.keys(state.schedulesById ?? {})).toHaveLength(4);
+
+        // Local delete bumps mutationGen -> in-flight fetch started at mutationGen=0 cannot resurrect deleted schedule
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULE_DELETED,
+            data: {userId: 'u1', scheduleId: 's_err'},
+        });
+        expect(state.schedulesById?.s_err).toBeUndefined();
+        expect(state.schedulesMutationGen).toBe(1);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED,
+            data: {
+                userId: 'u1',
+                fetchSeq: 3,
+                mutationGen: 0,
+                schedules: [makeSched('s_err', 'Zeta Broken', true, 'runner offline')],
+            },
+        });
+        expect(state.schedulesById?.s_err).toBeUndefined();
+
+        // Account switch to u2 resets cached schedules and rejects stale u1 responses
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_LOADING,
+            data: {userId: 'u2'},
+        });
+        expect(state.schedulesUserId).toBe('u2');
+        expect(state.schedulesLoaded).toBe(false);
+        expect(state.schedulesById).toEqual({});
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED,
+            data: {
+                userId: 'u1',
+                fetchSeq: 4,
+                mutationGen: 0,
+                schedules: [makeSched('s_u1', 'Leaked from u1', true)],
+            },
+        });
+        expect(state.schedulesById).toEqual({});
+
+        // Older fetch (fetchSeq=1) succeeding after newer refresh (fetchSeq=2) failed MUST NOT clear newer error or install stale data
+        let errState = agentHarnessReducer(undefined, {type: '@@INIT'});
+        errState = agentHarnessReducer(errState, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_LOADING,
+            data: {userId: 'u1', fetchSeq: 1},
+        });
+        errState = agentHarnessReducer(errState, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_LOADING,
+            data: {userId: 'u1', fetchSeq: 2},
+        });
+        errState = agentHarnessReducer(errState, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_ERROR,
+            data: {userId: 'u1', fetchSeq: 2, error: 'Refresh failed'},
+        });
+        expect(errState.schedulesError).toBe('Refresh failed');
+
+        errState = agentHarnessReducer(errState, {
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED,
+            data: {
+                userId: 'u1',
+                fetchSeq: 1,
+                mutationGen: 0,
+                schedules: [makeSched('s_stale', 'Stale', true)],
+            },
+        });
+        expect(errState.schedulesError).toBe('Refresh failed');
+        expect(errState.schedulesById ?? {}).toEqual({});
+    });
+
+    test('schedules thunks refetch after create-during-initial-fetch and discard late responses after logout', async () => {
+        const makeSched = (id: string, title: string): AgentSchedule => ({
+            id,
+            user_id: 'u1',
+            bot_user_id: 'bot_1',
+            channel_id: '',
+            title,
+            prompt: 'Private prompt',
+            cron_expr: '0 9 * * *',
+            interval_seconds: 0,
+            next_run_at: 1770022800000,
+            last_run_at: 0,
+            last_error: '',
+            driver: 'claude',
+            model: '',
+            cwd: '',
+            runtime_mode: 'full-access',
+            enabled: true,
+            create_at: 100,
+            update_at: 200,
+            delete_at: 0,
+        });
+
+        // 1. Create during initial fetch triggers a post-mutation refetch so BOTH existing & new schedules are present
+        let currentUserId = 'u1';
+        let agentHarnessState = agentHarnessReducer(undefined, {type: '@@INIT'});
+        const dispatch: any = (action: any) => {
+            if (typeof action === 'function') {
+                return action(dispatch, getState);
+            }
+            agentHarnessState = agentHarnessReducer(agentHarnessState, action);
+            return action;
+        };
+        const getState = () => ({
+            entities: {users: {currentUserId}},
+            views: {agentHarness: agentHarnessState},
+        }) as unknown as GlobalState;
+
+        let resolveInitialList!: (items: AgentSchedule[]) => void;
+        const initialListPromise = new Promise<AgentSchedule[]>((resolve) => {
+            resolveInitialList = resolve;
+        });
+        const existingSched = makeSched('s_existing', 'Existing schedule');
+        const createdSched = makeSched('s_new', 'Created during load');
+
+        const listSpy = jest.spyOn(scheduleApi, 'listAgentSchedules').
+            mockReturnValueOnce(initialListPromise).
+            mockResolvedValueOnce([existingSched, createdSched]);
+        jest.spyOn(scheduleApi, 'createAgentSchedule').mockResolvedValue(createdSched);
+
+        const fetchPromise = dispatch(fetchAgentSchedules({force: true}));
+        await dispatch(createAgentScheduleAction({
+            title: createdSched.title,
+            prompt: createdSched.prompt,
+            cron_expr: createdSched.cron_expr,
+            enabled: true,
+        }));
+        expect(Boolean(agentHarnessState.schedulesLoaded)).toBe(false);
+        expect(agentHarnessState.schedulesById?.s_new).toBeDefined();
+
+        resolveInitialList([existingSched]);
+        await fetchPromise;
+
+        expect(listSpy).toHaveBeenCalledTimes(2);
+        expect(agentHarnessState.schedulesLoaded).toBe(true);
+        expect(Object.keys(agentHarnessState.schedulesById ?? {}).sort()).toEqual(['s_existing', 's_new']);
+
+        // 2. Late response resolving after LOGOUT_SUCCESS must NOT restore private schedule data
+        let resolvePostLogout!: (items: AgentSchedule[]) => void;
+        const postLogoutPromise = new Promise<AgentSchedule[]>((resolve) => {
+            resolvePostLogout = resolve;
+        });
+        listSpy.mockReturnValueOnce(postLogoutPromise);
+
+        const pendingFetch = dispatch(fetchAgentSchedules({force: true}));
+        currentUserId = '';
+        dispatch({type: UserTypes.LOGOUT_SUCCESS});
+        expect(agentHarnessState).toEqual(initialAgentHarnessState);
+
+        resolvePostLogout([makeSched('s_secret', 'Secret after logout')]);
+        await pendingFetch;
+
+        expect(agentHarnessState.schedulesById ?? {}).toEqual({});
+        expect(Boolean(agentHarnessState.schedulesLoaded)).toBe(false);
+
+        // 3. Stale fetch resolving after mutation + failed newer refresh MUST NOT retry or clear the newer error
+        currentUserId = 'u1';
+        let resolveStaleFetch!: (items: AgentSchedule[]) => void;
+        const staleFetchPromise = new Promise<AgentSchedule[]>((resolve) => {
+            resolveStaleFetch = resolve;
+        });
+        listSpy.mockReturnValueOnce(staleFetchPromise);
+        const firstFetch = dispatch(fetchAgentSchedules({force: true}));
+
+        jest.spyOn(scheduleApi, 'createAgentSchedule').mockResolvedValueOnce(makeSched('s_mut', 'Mutated'));
+        await dispatch(createAgentScheduleAction({
+            title: 'Mutated',
+            prompt: 'Mutated prompt',
+            cron_expr: '0 9 * * *',
+            enabled: true,
+        }));
+
+        listSpy.mockRejectedValueOnce(new Error('Network down'));
+        await dispatch(fetchAgentSchedules({force: true}));
+        expect(agentHarnessState.schedulesError).toBe('Network down');
+        const callsBeforeStaleResolve = listSpy.mock.calls.length;
+
+        resolveStaleFetch([existingSched]);
+        await firstFetch;
+        expect(listSpy.mock.calls.length).toBe(callsBeforeStaleResolve);
+        expect(agentHarnessState.schedulesError).toBe('Network down');
+
+        // 4. Exhausting mutation retries surfaces a retryable error instead of silently leaving partial state
+        agentHarnessState = agentHarnessReducer(undefined, {type: '@@INIT'});
+        let attempt = 0;
+        listSpy.mockImplementation(async () => {
+            attempt += 1;
+
+            // Mutate during every single fetch attempt (initial + 2 retries = 3 attempts)
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_SCHEDULE_UPSERTED,
+                data: {userId: 'u1', schedule: makeSched(`s_race_${attempt}`, `Race ${attempt}`)},
+            });
+            return [existingSched];
+        });
+        const exhaustedRes = await dispatch(fetchAgentSchedules({force: true}));
+        expect(exhaustedRes.error).toBeDefined();
+        expect(agentHarnessState.schedulesError).toMatch(/refresh/i);
+        expect(agentHarnessState.schedulesLoading).toBe(false);
+
+        jest.restoreAllMocks();
+    });
+
+    test('registers Schedules static page in LHS keyboard navigation order only when EnableAgentHarness is true', () => {
+        const makeLhsState = (enableHarness: string) => ({
+            entities: {
+                general: {config: {EnableAgentHarness: enableHarness}},
+                preferences: {myPreferences: {}},
+                teams: {currentTeamId: 't1', teams: {t1: {id: 't1', name: 'team1'}}},
+                channels: {channels: {}, myMembers: {}},
+                users: {currentUserId: 'u1', profiles: {}},
+                posts: {posts: {}},
+            },
+            storage: {storage: {}},
+        }) as unknown as GlobalState;
+        expect(getVisibleStaticPages(makeLhsState('false')).map((p) => p.id)).not.toContain(LhsPage.AgentSchedules);
+        expect(getVisibleStaticPages(makeLhsState('true')).map((p) => p.id)).toContain(LhsPage.AgentSchedules);
     });
 });

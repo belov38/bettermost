@@ -7,6 +7,7 @@ import {
 } from 'mattermost-redux/selectors/entities/preferences';
 
 import {makeGetDraftsCount} from 'selectors/drafts';
+import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
 import type {SidebarSize} from 'components/resizable_sidebar/constants';
 
@@ -36,19 +37,25 @@ export const getVisibleStaticPages = createSelector(
     'getVisibleSidebarStaticPages',
     isCollapsedThreadsEnabled,
     getDraftsCount,
-    (collapsedThreadsEnabled, draftsCount) => {
+    isAgentHarnessEnabled,
+    (collapsedThreadsEnabled, draftsCount, agentHarnessEnabled) => {
         const staticPages: StaticPage[] = [];
 
         if (collapsedThreadsEnabled) {
             staticPages.push({
-                id: 'threads',
+                id: LhsPage.Threads,
                 isVisible: true,
             });
         }
 
         staticPages.push({
-            id: 'drafts',
+            id: LhsPage.Drafts,
             isVisible: draftsCount > 0,
+        });
+
+        staticPages.push({
+            id: LhsPage.AgentSchedules,
+            isVisible: agentHarnessEnabled,
         });
 
         return staticPages.filter((item) => item.isVisible);

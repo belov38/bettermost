@@ -18,17 +18,13 @@ import {
     createHarnessThread,
     fetchHarnessEnvironment,
     fetchHarnessProviders,
+    openAgentSettings,
     openAgentThread,
 } from 'actions/agent_harness';
-import {openModal} from 'actions/views/modals';
 import {
     getEligibleAgentProviders,
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
-
-import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
-
-import {ModalIdentifiers} from 'utils/constants';
 
 import './new_agent_thread_modal.scss';
 
@@ -207,11 +203,7 @@ const NewAgentThreadModal: React.FC<Props> = ({onExited}) => {
 
     const handleOpenProviderSettings = () => {
         onExited();
-        dispatch(openModal({
-            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-            dialogType: AgentEnvironmentModal,
-            dialogProps: {initialTab: 'providers'},
-        }));
+        dispatch(openAgentSettings({section: 'providers'}));
     };
 
     const footerContent = (

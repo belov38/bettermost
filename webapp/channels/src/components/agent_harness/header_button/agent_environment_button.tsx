@@ -10,12 +10,8 @@ import {Icon} from '@mattermost/compass-ui/components/icon';
 import {IconButton} from '@mattermost/compass-ui/components/icon-button';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 
-import {openModal} from 'actions/views/modals';
+import {openAgentSettings} from 'actions/agent_harness';
 import {getAgentEnvironment, isAgentHarnessEnabled} from 'selectors/views/agent_harness';
-
-import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
-
-import {ModalIdentifiers} from 'utils/constants';
 
 import './agent_environment_button.scss';
 
@@ -30,11 +26,7 @@ const AgentEnvironmentButton = (): JSX.Element | null => {
     }
 
     const handleClick = () => {
-        dispatch(openModal({
-            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-            dialogType: AgentEnvironmentModal,
-            dialogProps: {},
-        }));
+        dispatch(openAgentSettings({section: 'providers'}));
     };
 
     return (

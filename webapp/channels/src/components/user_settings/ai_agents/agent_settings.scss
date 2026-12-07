@@ -1,0 +1,25 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+.AgentSettingsTab {
+    .AgentSettingsTab__inner {
+        padding-bottom: 24px;
+    }
+
+    .AgentEnvironmentModal__body--embedded {
+        overflow: visible;
+        height: auto;
+        max-height: none;
+    }
+
+    .AgentEnvironmentModal__body--embedded .AgentEnvironmentModal__tabs {
+        padding: 12px 0 0;
+        border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+        margin-bottom: 14px;
+    }
+
+    .AgentEnvironmentModal__body--embedded .AgentEnvironmentModal__content {
+        overflow: visible;
+        padding: 0;
+    }
+}

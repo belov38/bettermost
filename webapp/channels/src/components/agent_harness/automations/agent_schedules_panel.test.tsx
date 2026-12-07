@@ -112,6 +112,15 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
         },
     ];
 
+    const signedInState = {
+        entities: {
+            users: {
+                currentUserId: 'user_1',
+                profiles: {},
+            },
+        },
+    };
+
     beforeEach(() => {
         jest.restoreAllMocks();
     });
@@ -122,6 +131,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude, unauthenticatedCodex]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -137,7 +147,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         expect(screen.getByTestId('agent-schedule-form')).toBeInTheDocument();
         expect(screen.getByTestId('agent-schedule-title-input')).toHaveValue('Morning team digest');
-        expect(screen.getByTestId('agent-schedule-cadence-preview')).toHaveTextContent('Weekdays at 09:00 (UTC)');
+        expect(screen.getByTestId('agent-schedule-cadence-preview')).toHaveTextContent('Weekdays at 09:00 UTC');
 
         // Only eligible providers appear in provider dropdown (unauthenticated Codex excluded)
         const providerSelect = screen.getByTestId('agent-schedule-provider-select');
@@ -191,6 +201,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -202,7 +213,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
         expect(screen.getByTestId('agent-schedule-status-sched_1')).toHaveTextContent('Active');
 
         expect(screen.getByTestId('agent-schedule-cadence-sched_2')).toHaveTextContent('Every 4 hours');
-        expect(screen.getByTestId('agent-schedule-status-sched_2')).toHaveTextContent('Error');
+        expect(screen.getByTestId('agent-schedule-status-sched_2')).toHaveTextContent('Needs attention');
         expect(screen.getByTestId('agent-schedule-last-error-sched_2')).toHaveTextContent('runner not connected');
 
         expect(screen.getByTestId('agent-schedule-cadence-sched_3')).toHaveTextContent('Every Friday at 16:00');
@@ -241,6 +252,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -263,7 +275,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
         await userEvent.type(cronInput, '*/15 * * * *');
 
         expect(screen.queryByTestId('agent-schedule-cron-error')).not.toBeInTheDocument();
-        expect(screen.getByTestId('agent-schedule-cadence-preview')).toHaveTextContent('Every 15 minutes (UTC)');
+        expect(screen.getByTestId('agent-schedule-cadence-preview')).toHaveTextContent('Every 15 minutes');
         expect(screen.getByTestId('agent-schedule-form-submit')).toBeEnabled();
     });
 
@@ -278,6 +290,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -286,7 +299,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         await userEvent.click(screen.getByTestId('agent-schedule-edit-sched_1'));
         expect(screen.getByTestId('agent-schedule-title-input')).toHaveValue('Morning Standup Digest');
-        expect(screen.getByTestId('agent-schedule-cadence-preview')).toHaveTextContent('Weekdays at 09:00 (UTC)');
+        expect(screen.getByTestId('agent-schedule-cadence-preview')).toHaveTextContent('Weekdays at 09:00 UTC');
 
         const titleInput = screen.getByTestId('agent-schedule-title-input');
         await userEvent.clear(titleInput);
@@ -325,6 +338,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -370,6 +384,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -426,6 +441,7 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
 
         renderWithContext(
             <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            signedInState,
         );
 
         await waitFor(() => {
@@ -445,5 +461,61 @@ describe('components/agent_harness/automations/AgentSchedulesPanel', () => {
             expect(patch).toHaveProperty('driver', '');
             expect(patch).toHaveProperty('model', '');
         });
+    });
+
+    test('preserves unsaved draft when providers array refreshes after externalCreateNonce opens form', async () => {
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([]);
+
+        const {rerender} = renderWithContext(
+            <AgentSchedulesPanel
+                providers={[eligibleClaude]}
+                externalCreateNonce={1}
+                hideToolbar={true}
+            />,
+            signedInState,
+        );
+
+        const promptInput = await screen.findByTestId('agent-schedule-prompt-input');
+        await userEvent.type(promptInput, 'Keep this draft intact');
+        expect(promptInput).toHaveValue('Keep this draft intact');
+
+        // Rerender with a new providers array reference (simulating background refresh)
+        rerender(
+            <AgentSchedulesPanel
+                providers={[{...eligibleClaude}]}
+                externalCreateNonce={1}
+                hideToolbar={true}
+            />,
+        );
+
+        expect(screen.getByTestId('agent-schedule-prompt-input')).toHaveValue('Keep this draft intact');
+    });
+
+    test('formats Next run and Last run timestamps with explicit GMT offset for America/New_York', async () => {
+        jest.spyOn(scheduleApi, 'listAgentSchedules').mockResolvedValue([sampleSchedules[0]]);
+
+        renderWithContext(
+            <AgentSchedulesPanel providers={[eligibleClaude]}/>,
+            {
+                entities: {
+                    users: {
+                        currentUserId: 'user_1',
+                        profiles: {
+                            user_1: {
+                                id: 'user_1',
+                                timezone: {
+                                    useAutomaticTimezone: 'false',
+                                    manualTimezone: 'America/New_York',
+                                    automaticTimezone: '',
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        );
+
+        const card = await screen.findByTestId('agent-schedule-card-sched_1');
+        expect(card.textContent).toMatch(/GMT[+-]\d+/);
     });
 });

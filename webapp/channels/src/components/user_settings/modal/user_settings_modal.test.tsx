@@ -203,7 +203,7 @@ describe('collapsing the settings pane on mobile', () => {
         expect(screen.getByRole('tab', {name: 'display'})).toHaveAttribute('aria-selected', 'true');
 
         // Pressing back collapses the settings pane to show the tab list again
-        await userEvent.click(screen.getByRole('button', {name: 'Collapse Icon'}));
+        await userEvent.click(screen.getByRole('button', {name: 'Back to settings'}));
 
         expect(modalDialog).not.toHaveClass('display--content');
         expect(screen.getByRole('tab', {name: 'display'})).toHaveAttribute('aria-selected', 'false');
@@ -330,5 +330,74 @@ describe('plugin tabs use the correct icon', () => {
         expect(element).toBeInTheDocument();
         expect(element!.nodeName).toBe('I');
         expect(element?.className).toBe('icon icon-phone-in-talk');
+    });
+});
+
+describe('AI Agents tab in global user settings', () => {
+    it('renders AI Agents between Sidebar and Advanced only when EnableAgentHarness is true and not in adminMode', () => {
+        const enabledState: DeepPartial<GlobalState> = {
+            entities: {
+                general: {
+                    config: {
+                        EnableAgentHarness: 'true',
+                    },
+                },
+            },
+        };
+
+        renderWithContext(<UserSettingsModal {...baseProps}/>, mergeObjects(baseState, enabledState));
+        const tabs = screen.getAllByRole('tab').map((tab) => tab.id);
+        const sidebarIdx = tabs.indexOf('sidebarButton');
+        const aiAgentsIdx = tabs.indexOf('ai_agentsButton');
+        const advancedIdx = tabs.indexOf('advancedButton');
+        expect(sidebarIdx).toBeGreaterThanOrEqual(0);
+        expect(aiAgentsIdx).toBe(sidebarIdx + 1);
+        expect(advancedIdx).toBe(aiAgentsIdx + 1);
+    });
+
+    it('hides AI Agents when EnableAgentHarness is false or adminMode is true', () => {
+        renderWithContext(<UserSettingsModal {...baseProps}/>, baseState);
+        expect(screen.queryByRole('tab', {name: /ai agents/i})).not.toBeInTheDocument();
+
+        const enabledState: DeepPartial<GlobalState> = {
+            entities: {
+                general: {
+                    config: {
+                        EnableAgentHarness: 'true',
+                    },
+                },
+            },
+        };
+        renderWithContext(
+            <UserSettingsModal
+                {...baseProps}
+                adminMode={true}
+                userID='other_user'
+            />,
+            mergeObjects(baseState, enabledState),
+        );
+        expect(screen.queryByRole('tab', {name: /ai agents/i})).not.toBeInTheDocument();
+    });
+
+    it('reveals mobile content pane on mount when revealMobileContent is true', () => {
+        const enabledState: DeepPartial<GlobalState> = {
+            entities: {
+                general: {
+                    config: {
+                        EnableAgentHarness: 'true',
+                    },
+                },
+            },
+        };
+        renderWithContext(
+            <UserSettingsModal
+                {...baseProps}
+                activeTab='ai_agents'
+                revealMobileContent={true}
+            />,
+            mergeObjects(baseState, enabledState),
+        );
+        const modalDialog = document.querySelector('#accountSettingsModal .modal-dialog');
+        expect(modalDialog).toHaveClass('display--content');
     });
 });

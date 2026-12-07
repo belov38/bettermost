@@ -19,6 +19,7 @@ export enum LhsItemType {
 }
 
 export enum LhsPage {
+    AgentSchedules = 'agents/schedules',
     Drafts = 'drafts',
     Recaps = 'recaps',
     Threads = 'threads',

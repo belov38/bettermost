@@ -7,6 +7,7 @@ import type {
     AgentProviderInstance,
     AgentRunDetail,
     AgentRuntimeRequest,
+    AgentSchedule,
     AgentThread,
     AgentThreadDetail,
     AgentToolCall,
@@ -54,4 +55,11 @@ export type AgentHarnessViewState = {
     settledThreadStatusById?: Record<string, 'idle' | 'error'>;
     unreadThreadIds?: Record<string, true>;
     lastRunOutcomeByThreadId?: Record<string, 'completed' | 'interrupted' | 'failed'>;
+    schedulesById?: Record<string, AgentSchedule>;
+    schedulesUserId?: string;
+    schedulesLoaded?: boolean;
+    schedulesLoading?: boolean;
+    schedulesError?: string | null;
+    schedulesFetchSeq?: number;
+    schedulesMutationGen?: number;
 };

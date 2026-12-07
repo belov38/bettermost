@@ -8,6 +8,7 @@ import type {
     AgentRunDetail,
     AgentRuntimeMode,
     AgentRuntimeRequest,
+    AgentSchedule,
     AgentThread,
     AgentThreadDetail,
     AgentThreadStatus,
@@ -16,6 +17,7 @@ import type {Channel} from '@mattermost/types/channels';
 
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
+import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {
     filterEligibleProviders,
@@ -42,6 +44,7 @@ const ACTIVE_RUN_STATUSES = new Set<string>([
 const EMPTY_PROVIDERS: AgentProviderInstance[] = [];
 const EMPTY_KEYS: string[] = [];
 const EMPTY_REQUESTS: AgentRuntimeRequest[] = [];
+const EMPTY_SCHEDULES: AgentSchedule[] = [];
 const EMPTY_THREADS: AgentThread[] = [];
 
 export function isAgentHarnessEnabled(state: GlobalState): boolean {
@@ -797,3 +800,103 @@ export function getAgentThreadPendingRequests(state: GlobalState, threadId: stri
 export function getAgentThreadPendingRequest(state: GlobalState, threadId: string): AgentRuntimeRequest | undefined {
     return getAgentThreadPendingRequests(state, threadId)[0];
 }
+
+function getScheduleSortBucket(schedule: AgentSchedule): number {
+    if (schedule.enabled && Boolean(schedule.last_error?.trim())) {
+        return 0; // Needs attention
+    }
+    if (schedule.enabled) {
+        return 1; // Active
+    }
+    return 2; // Paused
+}
+
+function getScheduleSortLabel(schedule: AgentSchedule): string {
+    return (schedule.title || schedule.prompt || '').trim().toLocaleLowerCase();
+}
+
+export const getAgentSchedules = createSelector(
+    'getAgentSchedules',
+    (state: GlobalState) => state.views?.agentHarness?.schedulesById,
+    (state: GlobalState) => state.views?.agentHarness?.schedulesUserId,
+    getCurrentUserId,
+    (byId, schedulesUserId, currentUserId): AgentSchedule[] => {
+        if (!byId) {
+            return EMPTY_SCHEDULES;
+        }
+        if (currentUserId && schedulesUserId && schedulesUserId !== currentUserId) {
+            return EMPTY_SCHEDULES;
+        }
+        const items = Object.values(byId).filter((s) => s && !s.delete_at && (!currentUserId || !s.user_id || s.user_id === currentUserId));
+        if (items.length === 0) {
+            return EMPTY_SCHEDULES;
+        }
+        return items.sort((a, b) => {
+            const bucketDiff = getScheduleSortBucket(a) - getScheduleSortBucket(b);
+            if (bucketDiff !== 0) {
+                return bucketDiff;
+            }
+            const labelDiff = getScheduleSortLabel(a).localeCompare(getScheduleSortLabel(b));
+            if (labelDiff !== 0) {
+                return labelDiff;
+            }
+            return (a.id || '').localeCompare(b.id || '');
+        });
+    },
+);
+
+export function areAgentSchedulesLoaded(state: GlobalState): boolean {
+    const harness = state.views?.agentHarness;
+    if (!harness?.schedulesLoaded) {
+        return false;
+    }
+    const currentUserId = getCurrentUserId(state);
+    if (currentUserId && harness.schedulesUserId && harness.schedulesUserId !== currentUserId) {
+        return false;
+    }
+    return true;
+}
+
+export function areAgentSchedulesLoading(state: GlobalState): boolean {
+    return Boolean(state.views?.agentHarness?.schedulesLoading);
+}
+
+export function getAgentSchedulesError(state: GlobalState): string | null {
+    return state.views?.agentHarness?.schedulesError ?? null;
+}
+
+export type AgentSchedulesSummary = {
+    total: number;
+    active: number;
+    paused: number;
+    needsAttentionCount: number;
+    loaded: boolean;
+};
+
+export const getAgentSchedulesSummary = createSelector(
+    'getAgentSchedulesSummary',
+    getAgentSchedules,
+    areAgentSchedulesLoaded,
+    (schedules, loaded): AgentSchedulesSummary => {
+        let active = 0;
+        let paused = 0;
+        let needsAttentionCount = 0;
+        for (const s of schedules) {
+            if (s.enabled) {
+                active += 1;
+                if (s.last_error?.trim()) {
+                    needsAttentionCount += 1;
+                }
+            } else {
+                paused += 1;
+            }
+        }
+        return {
+            total: schedules.length,
+            active,
+            paused,
+            needsAttentionCount,
+            loaded,
+        };
+    },
+);

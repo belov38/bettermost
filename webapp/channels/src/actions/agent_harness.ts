@@ -8,6 +8,9 @@ import type {
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentRuntimeRequestStatus,
+    AgentSchedule,
+    AgentSettingsModalIntent,
+    AgentSettingsModalTab,
     AgentThread,
     AgentThreadCreateRequest,
     AgentThreadDetail,
@@ -17,16 +20,32 @@ import type {
 
 import {Client4} from 'mattermost-redux/client';
 import {getCurrentTeam} from 'mattermost-redux/selectors/entities/teams';
+import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {loadIfNecessaryAndSwitchToChannelById} from 'actions/views/channel';
+import {openModal} from 'actions/views/modals';
 import {closeRightHandSide, selectPostById} from 'actions/views/rhs';
 import {getSelectedPostId} from 'selectors/rhs';
 import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
+import {
+    createAgentSchedule as createAgentScheduleApi,
+    deleteAgentSchedule as deleteAgentScheduleApi,
+    listAgentSchedules as listAgentSchedulesApi,
+    runAgentScheduleNow as runAgentScheduleNowApi,
+    updateAgentSchedule as updateAgentScheduleApi,
+    type CreateAgentScheduleInput,
+    type UpdateAgentScheduleInput,
+} from 'components/agent_harness/automations/schedule_api';
+import UserSettingsModal from 'components/user_settings/modal';
+
 import {getHistory} from 'utils/browser_history';
-import {ActionTypes} from 'utils/constants';
+import {ActionTypes, ModalIdentifiers} from 'utils/constants';
 
 import type {ActionFuncAsync, ThunkActionFunc} from 'types/store';
+
+let schedulesFetchSeqCounter = 0;
+let inFlightSchedulesFetch: {userId: string; fetchSeq: number; promise: Promise<{data?: AgentSchedule[]; error?: unknown}>} | null = null;
 
 export function handleAgentPostUpdateEvent(data: {
     post_id?: string;
@@ -518,6 +537,198 @@ export function getAgentThreadRoute(teamName: string, threadId: string): string 
 
 export function getNewAgentThreadRoute(teamName: string): string {
     return `/${teamName}/agents/new`;
+}
+
+export function getAgentSchedulesRoute(teamName: string): string {
+    return `/${teamName}/agents/schedules`;
+}
+
+export function getAgentRunRoute(teamName: string, runId: string): string {
+    return `/${teamName}/agents/runs/${runId}`;
+}
+
+export type OpenAgentSettingsOptions = {
+    section?: AgentSettingsModalTab;
+    focusProviderId?: string;
+    intent?: AgentSettingsModalIntent;
+    focusOriginElement?: string;
+};
+
+export function openAgentSettings(options: OpenAgentSettingsOptions = {}): ThunkActionFunc<void> {
+    return (dispatch) => {
+        dispatch(openModal({
+            modalId: ModalIdentifiers.USER_SETTINGS,
+            dialogType: UserSettingsModal,
+            dialogProps: {
+                isContentProductSettings: true,
+                activeTab: 'ai_agents',
+                agentSettingsSection: options.section ?? 'providers',
+                agentSettingsFocusProviderId: options.focusProviderId,
+                agentSettingsIntent: options.intent,
+                focusOriginElement: options.focusOriginElement,
+                revealMobileContent: true,
+            },
+        }));
+    };
+}
+
+export function fetchAgentSchedules(options: {force?: boolean; mutationRetries?: number} = {}): ActionFuncAsync<AgentSchedule[]> {
+    return async (dispatch, getState) => {
+        const state = getState();
+        const userId = getCurrentUserId(state) || '';
+        if (!userId) {
+            return {data: []};
+        }
+        if (!options.force && inFlightSchedulesFetch && inFlightSchedulesFetch.userId === userId) {
+            return inFlightSchedulesFetch.promise;
+        }
+        const fetchSeq = ++schedulesFetchSeqCounter;
+        const mutationGenAtStart = state.views?.agentHarness?.schedulesMutationGen ?? 0;
+
+        dispatch({
+            type: ActionTypes.AGENT_HARNESS_SCHEDULES_LOADING,
+            data: {userId, fetchSeq},
+        });
+
+        const promise = (async () => {
+            try {
+                const schedules = await listAgentSchedulesApi();
+                const latestState = getState();
+                const latestUserId = getCurrentUserId(latestState) || '';
+                if (!latestUserId || latestUserId !== userId) {
+                    return {data: []};
+                }
+                const latestFetchSeq = latestState.views?.agentHarness?.schedulesFetchSeq ?? 0;
+                if (fetchSeq < latestFetchSeq) {
+                    return {data: []};
+                }
+                const latestMutationGen = latestState.views?.agentHarness?.schedulesMutationGen ?? 0;
+                if (latestMutationGen !== mutationGenAtStart) {
+                    if (inFlightSchedulesFetch && inFlightSchedulesFetch.fetchSeq === fetchSeq) {
+                        inFlightSchedulesFetch = null;
+                    }
+                    const retries = options.mutationRetries ?? 0;
+                    if (retries < 2) {
+                        return dispatch(fetchAgentSchedules({force: true, mutationRetries: retries + 1}));
+                    }
+                    const message = 'Schedules changed while loading. Refresh to see the latest list.';
+                    dispatch({
+                        type: ActionTypes.AGENT_HARNESS_SCHEDULES_ERROR,
+                        data: {error: message, fetchSeq, userId},
+                    });
+                    return {error: new Error(message)};
+                }
+                dispatch({
+                    type: ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED,
+                    data: {
+                        schedules,
+                        userId,
+                        fetchSeq,
+                        mutationGen: mutationGenAtStart,
+                    },
+                });
+                return {data: schedules};
+            } catch (error) {
+                const latestUserId = getCurrentUserId(getState()) || '';
+                if (latestUserId && latestUserId === userId) {
+                    const message = error instanceof Error ? error.message : 'Failed to load schedules.';
+                    dispatch({
+                        type: ActionTypes.AGENT_HARNESS_SCHEDULES_ERROR,
+                        data: {error: message, fetchSeq, userId},
+                    });
+                }
+                return {error};
+            } finally {
+                if (inFlightSchedulesFetch && inFlightSchedulesFetch.fetchSeq === fetchSeq) {
+                    inFlightSchedulesFetch = null;
+                }
+            }
+        })();
+
+        inFlightSchedulesFetch = {userId, fetchSeq, promise};
+        return promise;
+    };
+}
+
+export function createAgentScheduleAction(input: CreateAgentScheduleInput): ActionFuncAsync<AgentSchedule> {
+    return async (dispatch, getState) => {
+        const userId = getCurrentUserId(getState()) || '';
+        if (!userId) {
+            return {error: new Error('Not signed in.')};
+        }
+        try {
+            const created = await createAgentScheduleApi(input);
+            const latestUserId = getCurrentUserId(getState()) || '';
+            if (latestUserId && latestUserId === userId) {
+                dispatch({
+                    type: ActionTypes.AGENT_HARNESS_SCHEDULE_UPSERTED,
+                    data: {schedule: created, userId},
+                });
+            }
+            return {data: created};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function updateAgentScheduleAction(
+    scheduleId: string,
+    patch: UpdateAgentScheduleInput,
+): ActionFuncAsync<AgentSchedule> {
+    return async (dispatch, getState) => {
+        const userId = getCurrentUserId(getState()) || '';
+        if (!userId) {
+            return {error: new Error('Not signed in.')};
+        }
+        try {
+            const updated = await updateAgentScheduleApi(scheduleId, patch);
+            const latestUserId = getCurrentUserId(getState()) || '';
+            if (latestUserId && latestUserId === userId) {
+                dispatch({
+                    type: ActionTypes.AGENT_HARNESS_SCHEDULE_UPSERTED,
+                    data: {schedule: updated, userId},
+                });
+            }
+            return {data: updated};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function deleteAgentScheduleAction(scheduleId: string): ActionFuncAsync<boolean> {
+    return async (dispatch, getState) => {
+        const userId = getCurrentUserId(getState()) || '';
+        if (!userId) {
+            return {error: new Error('Not signed in.')};
+        }
+        try {
+            await deleteAgentScheduleApi(scheduleId);
+            const latestUserId = getCurrentUserId(getState()) || '';
+            if (latestUserId && latestUserId === userId) {
+                dispatch({
+                    type: ActionTypes.AGENT_HARNESS_SCHEDULE_DELETED,
+                    data: {scheduleId, userId},
+                });
+            }
+            return {data: true};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function runAgentScheduleNowAction(scheduleId: string): ActionFuncAsync<AgentRun> {
+    return async (dispatch) => {
+        try {
+            const run = await runAgentScheduleNowApi(scheduleId);
+            dispatch(fetchAgentSchedules({force: true}));
+            return {data: run};
+        } catch (error) {
+            return {error};
+        }
+    };
 }
 
 export function openAgentThread(thread: AgentThread): ActionFuncAsync<boolean> {

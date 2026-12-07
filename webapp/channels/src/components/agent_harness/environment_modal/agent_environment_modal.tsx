@@ -53,7 +53,6 @@ import {
     isAgentSecretsSupported,
 } from 'selectors/views/agent_harness';
 
-import AgentSchedulesPanel from 'components/agent_harness/automations/agent_schedules_panel';
 import {
     getProviderEligibility,
     getProviderPrimarySecretKey,
@@ -69,11 +68,15 @@ import type {DispatchFunc} from 'types/store';
 import ProviderAuthPanel, {isHttpsOrigin} from './provider_auth_panel';
 import './agent_environment_modal.scss';
 
-export type Props = {
-    onExited: () => void;
+export type AgentSettingsContentProps = {
     initialTab?: AgentSettingsModalTab;
     focusProviderId?: string;
     intent?: AgentSettingsModalIntent;
+    embedded?: boolean;
+};
+
+export type Props = AgentSettingsContentProps & {
+    onExited: () => void;
 };
 
 const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
@@ -172,11 +175,11 @@ function getWorkspaceStatusLabel(status: string | undefined): string {
     }
 }
 
-const AgentEnvironmentModal: React.FC<Props> = ({
-    onExited,
+export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     initialTab = 'providers',
     focusProviderId,
     intent = 'details',
+    embedded = false,
 }) => {
     const dispatch = useDispatch<DispatchFunc>();
     const {formatMessage} = useIntl();
@@ -224,7 +227,6 @@ const AgentEnvironmentModal: React.FC<Props> = ({
     const tabRefs = useRef<Record<AgentSettingsModalTab, HTMLButtonElement | null>>({
         providers: null,
         workspace: null,
-        schedules: null,
     });
     const missingNoticeRef = useRef<HTMLDivElement | null>(null);
     const deepLinkAppliedRef = useRef(false);
@@ -573,7 +575,7 @@ const AgentEnvironmentModal: React.FC<Props> = ({
     };
 
     const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-        const orderedTabs: AgentSettingsModalTab[] = ['providers', 'workspace', 'schedules'];
+        const orderedTabs: AgentSettingsModalTab[] = ['providers', 'workspace'];
         const currentIdx = orderedTabs.indexOf(activeTab);
         let nextIdx = -1;
         if (e.key === 'ArrowRight') {
@@ -1774,252 +1776,235 @@ const AgentEnvironmentModal: React.FC<Props> = ({
     };
 
     return (
-        <GenericModal
-            id='agentEnvironmentModal'
-            className='AgentEnvironmentModal AgentSettingsModal'
-            modalHeaderText={
-                <span className='AgentEnvironmentModal__headerTitle'>
-                    <SettingsOutlineIcon size={20}/>
-                    <FormattedMessage
-                        id='agent_harness.settings.title'
-                        defaultMessage='Agent Settings'
-                    />
-                </span>
-            }
-            onExited={onExited}
-            compassDesign={true}
-            bodyPadding={false}
+        <div
+            className={classNames('AgentEnvironmentModal__body', {
+                'AgentEnvironmentModal__body--embedded': embedded,
+            })}
+            data-testid='agent-environment-modal'
         >
             <div
-                className='AgentEnvironmentModal__body'
-                data-testid='agent-environment-modal'
+                className='sr-only'
+                role='status'
+                aria-live='polite'
             >
-                <div
-                    className='sr-only'
-                    role='status'
-                    aria-live='polite'
-                >
-                    {liveAnnouncement}
-                </div>
+                {liveAnnouncement}
+            </div>
 
-                <div
-                    className='AgentEnvironmentModal__tabs'
-                    role='tablist'
-                    onKeyDown={handleTabKeyDown}
+            <div
+                className='AgentEnvironmentModal__tabs'
+                role='tablist'
+                onKeyDown={handleTabKeyDown}
+            >
+                <button
+                    ref={(el) => {
+                        tabRefs.current.providers = el;
+                    }}
+                    id='agent-settings-tab-providers'
+                    type='button'
+                    role='tab'
+                    aria-selected={activeTab === 'providers'}
+                    aria-controls='agent-settings-panel-providers'
+                    tabIndex={activeTab === 'providers' ? 0 : -1}
+                    className={classNames('AgentEnvironmentModal__tab', {
+                        'AgentEnvironmentModal__tab--active': activeTab === 'providers',
+                    })}
+                    onClick={() => setActiveTab('providers')}
+                    data-testid='agent-env-tab-providers'
                 >
-                    <button
-                        ref={(el) => {
-                            tabRefs.current.providers = el;
-                        }}
-                        id='agent-settings-tab-providers'
-                        type='button'
-                        role='tab'
-                        aria-selected={activeTab === 'providers'}
-                        aria-controls='agent-settings-panel-providers'
-                        tabIndex={activeTab === 'providers' ? 0 : -1}
-                        className={classNames('AgentEnvironmentModal__tab', {
-                            'AgentEnvironmentModal__tab--active': activeTab === 'providers',
-                        })}
-                        onClick={() => setActiveTab('providers')}
-                        data-testid='agent-env-tab-providers'
-                    >
-                        <FormattedMessage
-                            id='agent_harness.settings.tab.providers'
-                            defaultMessage='Providers'
-                        />
-                    </button>
-                    <button
-                        ref={(el) => {
-                            tabRefs.current.workspace = el;
-                        }}
-                        id='agent-settings-tab-workspace'
-                        type='button'
-                        role='tab'
-                        aria-selected={activeTab === 'workspace'}
-                        aria-controls='agent-settings-panel-workspace'
-                        tabIndex={activeTab === 'workspace' ? 0 : -1}
-                        className={classNames('AgentEnvironmentModal__tab', {
-                            'AgentEnvironmentModal__tab--active': activeTab === 'workspace',
-                        })}
-                        onClick={() => setActiveTab('workspace')}
-                        data-testid='agent-env-tab-workspace'
-                    >
-                        <FormattedMessage
-                            id='agent_harness.settings.tab.workspace'
-                            defaultMessage='Workspace'
-                        />
-                    </button>
-                    <button
-                        ref={(el) => {
-                            tabRefs.current.schedules = el;
-                        }}
-                        id='agent-settings-tab-schedules'
-                        type='button'
-                        role='tab'
-                        aria-selected={activeTab === 'schedules'}
-                        aria-controls='agent-settings-panel-schedules'
-                        tabIndex={activeTab === 'schedules' ? 0 : -1}
-                        className={classNames('AgentEnvironmentModal__tab', {
-                            'AgentEnvironmentModal__tab--active': activeTab === 'schedules',
-                        })}
-                        onClick={() => setActiveTab('schedules')}
-                        data-testid='agent-env-tab-schedules'
-                    >
-                        <FormattedMessage
-                            id='agent_harness.settings.tab.schedules'
-                            defaultMessage='Schedules'
-                        />
-                    </button>
-                </div>
+                    <FormattedMessage
+                        id='agent_harness.settings.tab.providers'
+                        defaultMessage='Providers'
+                    />
+                </button>
+                <button
+                    ref={(el) => {
+                        tabRefs.current.workspace = el;
+                    }}
+                    id='agent-settings-tab-workspace'
+                    type='button'
+                    role='tab'
+                    aria-selected={activeTab === 'workspace'}
+                    aria-controls='agent-settings-panel-workspace'
+                    tabIndex={activeTab === 'workspace' ? 0 : -1}
+                    className={classNames('AgentEnvironmentModal__tab', {
+                        'AgentEnvironmentModal__tab--active': activeTab === 'workspace',
+                    })}
+                    onClick={() => setActiveTab('workspace')}
+                    data-testid='agent-env-tab-workspace'
+                >
+                    <FormattedMessage
+                        id='agent_harness.settings.tab.workspace'
+                        defaultMessage='Workspace'
+                    />
+                </button>
+            </div>
 
-                {actionError && (
+            {actionError && (
+                <div
+                    className='AgentEnvironmentModal__alert AgentEnvironmentModal__alert--error'
+                    role='alert'
+                >
+                    {actionError}
+                </div>
+            )}
+
+            <div className='AgentEnvironmentModal__content'>
+                {activeTab === 'providers' && (
                     <div
-                        className='AgentEnvironmentModal__alert AgentEnvironmentModal__alert--error'
-                        role='alert'
+                        id='agent-settings-panel-providers'
+                        role='tabpanel'
+                        aria-labelledby='agent-settings-tab-providers'
+                        className='AgentEnvironmentModal__section'
                     >
-                        {actionError}
-                    </div>
-                )}
-
-                <div className='AgentEnvironmentModal__content'>
-                    {activeTab === 'providers' && (
-                        <div
-                            id='agent-settings-panel-providers'
-                            role='tabpanel'
-                            aria-labelledby='agent-settings-tab-providers'
-                            className='AgentEnvironmentModal__section'
-                        >
-                            <div className='AgentEnvironmentModal__sectionHeader'>
-                                <p className='AgentSettings__intro'>
+                        <div className='AgentEnvironmentModal__sectionHeader'>
+                            <p className='AgentSettings__intro'>
+                                <FormattedMessage
+                                    id='agent_harness.providers.intro'
+                                    defaultMessage='Only connected providers appear in the thread composer.'
+                                />
+                            </p>
+                            <button
+                                type='button'
+                                className='btn btn-tertiary btn-xs'
+                                disabled={probing || workspaceOffline}
+                                onClick={handleProbeProviders}
+                                data-testid='agent-providers-probe-btn'
+                            >
+                                <RefreshIcon size={14}/>
+                                {probing ? (
                                     <FormattedMessage
-                                        id='agent_harness.providers.intro'
-                                        defaultMessage='Only connected providers appear in the thread composer.'
+                                        id='agent_harness.providers.checking'
+                                        defaultMessage='Checking…'
                                     />
-                                </p>
-                                <button
-                                    type='button'
-                                    className='btn btn-tertiary btn-xs'
-                                    disabled={probing || workspaceOffline}
-                                    onClick={handleProbeProviders}
-                                    data-testid='agent-providers-probe-btn'
-                                >
-                                    <RefreshIcon size={14}/>
-                                    {probing ? (
-                                        <FormattedMessage
-                                            id='agent_harness.providers.checking'
-                                            defaultMessage='Checking…'
-                                        />
-                                    ) : (
-                                        <FormattedMessage
-                                            id='agent_harness.providers.check_btn'
-                                            defaultMessage='Check providers'
-                                        />
-                                    )}
-                                </button>
-                            </div>
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.providers.check_btn'
+                                        defaultMessage='Check providers'
+                                    />
+                                )}
+                            </button>
+                        </div>
 
-                            {workspaceOffline && (
-                                <div
-                                    className='AgentSettings__inlineBanner AgentSettings__inlineBanner--warning'
-                                    role='status'
-                                    data-testid='agent-providers-offline-banner'
-                                >
-                                    <span>
-                                        <FormattedMessage
-                                            id='agent_harness.providers.workspace_offline'
-                                            defaultMessage='Your workspace is disconnected. Showing last known providers.'
-                                        />
-                                    </span>
-                                    {managedWorkspace && environment?.status === 'suspended' ? (
-                                        <button
-                                            type='button'
-                                            className='btn btn-tertiary btn-xs'
-                                            disabled={busyAction !== null}
-                                            onClick={handleWake}
-                                        >
-                                            <FormattedMessage
-                                                id='agent_harness.workspace.wake'
-                                                defaultMessage='Wake workspace'
-                                            />
-                                        </button>
-                                    ) : (
-                                        <button
-                                            type='button'
-                                            className='btn btn-tertiary btn-xs'
-                                            onClick={() => setActiveTab('workspace')}
-                                        >
-                                            <FormattedMessage
-                                                id='agent_harness.workspace.open'
-                                                defaultMessage='Open workspace'
-                                            />
-                                        </button>
-                                    )}
-                                </div>
-                            )}
-
-                            {probeError && (
-                                <div
-                                    className='AgentSettings__inlineBanner AgentSettings__inlineBanner--error'
-                                    role='alert'
-                                >
-                                    <span>{probeError}</span>
+                        {workspaceOffline && (
+                            <div
+                                className='AgentSettings__inlineBanner AgentSettings__inlineBanner--warning'
+                                role='status'
+                                data-testid='agent-providers-offline-banner'
+                            >
+                                <span>
+                                    <FormattedMessage
+                                        id='agent_harness.providers.workspace_offline'
+                                        defaultMessage='Your workspace is disconnected. Showing last known providers.'
+                                    />
+                                </span>
+                                {managedWorkspace && environment?.status === 'suspended' ? (
                                     <button
                                         type='button'
                                         className='btn btn-tertiary btn-xs'
-                                        onClick={handleProbeProviders}
+                                        disabled={busyAction !== null}
+                                        onClick={handleWake}
                                     >
                                         <FormattedMessage
-                                            id='agent_harness.provider_action.try_again'
-                                            defaultMessage='Try again'
+                                            id='agent_harness.workspace.wake'
+                                            defaultMessage='Wake workspace'
                                         />
                                     </button>
-                                </div>
-                            )}
+                                ) : (
+                                    <button
+                                        type='button'
+                                        className='btn btn-tertiary btn-xs'
+                                        onClick={() => setActiveTab('workspace')}
+                                    >
+                                        <FormattedMessage
+                                            id='agent_harness.workspace.open'
+                                            defaultMessage='Open workspace'
+                                        />
+                                    </button>
+                                )}
+                            </div>
+                        )}
 
-                            {focusedProviderMissing && (
-                                <div
-                                    ref={missingNoticeRef}
-                                    tabIndex={-1}
-                                    className='AgentSettings__inlineBanner AgentSettings__inlineBanner--info'
-                                    role='status'
-                                    data-testid='agent-provider-missing-notice'
+                        {probeError && (
+                            <div
+                                className='AgentSettings__inlineBanner AgentSettings__inlineBanner--error'
+                                role='alert'
+                            >
+                                <span>{probeError}</span>
+                                <button
+                                    type='button'
+                                    className='btn btn-tertiary btn-xs'
+                                    onClick={handleProbeProviders}
                                 >
                                     <FormattedMessage
-                                        id='agent_harness.providers.missing_notice'
-                                        defaultMessage='This provider is no longer in your workspace.'
+                                        id='agent_harness.provider_action.try_again'
+                                        defaultMessage='Try again'
                                     />
-                                </div>
-                            )}
+                                </button>
+                            </div>
+                        )}
 
-                            {renderProvidersContent()}
-                        </div>
-                    )}
+                        {focusedProviderMissing && (
+                            <div
+                                ref={missingNoticeRef}
+                                tabIndex={-1}
+                                className='AgentSettings__inlineBanner AgentSettings__inlineBanner--info'
+                                role='status'
+                                data-testid='agent-provider-missing-notice'
+                            >
+                                <FormattedMessage
+                                    id='agent_harness.providers.missing_notice'
+                                    defaultMessage='This provider is no longer in your workspace.'
+                                />
+                            </div>
+                        )}
 
-                    {activeTab === 'workspace' && (
-                        <div
-                            id='agent-settings-panel-workspace'
-                            role='tabpanel'
-                            aria-labelledby='agent-settings-tab-workspace'
-                            className='AgentEnvironmentModal__section'
-                        >
-                            {renderWorkspaceContent()}
-                        </div>
-                    )}
+                        {renderProvidersContent()}
+                    </div>
+                )}
 
-                    {activeTab === 'schedules' && (
-                        <div
-                            id='agent-settings-panel-schedules'
-                            role='tabpanel'
-                            aria-labelledby='agent-settings-tab-schedules'
-                            className='AgentEnvironmentModal__section'
-                        >
-                            <AgentSchedulesPanel/>
-                        </div>
-                    )}
-                </div>
+                {activeTab === 'workspace' && (
+                    <div
+                        id='agent-settings-panel-workspace'
+                        role='tabpanel'
+                        aria-labelledby='agent-settings-tab-workspace'
+                        className='AgentEnvironmentModal__section'
+                    >
+                        {renderWorkspaceContent()}
+                    </div>
+                )}
             </div>
-        </GenericModal>
+        </div>
     );
 };
+
+const AgentEnvironmentModal: React.FC<Props> = ({
+    onExited,
+    initialTab = 'providers',
+    focusProviderId,
+    intent = 'details',
+}) => (
+    <GenericModal
+        id='agentEnvironmentModal'
+        className='AgentEnvironmentModal AgentSettingsModal'
+        modalHeaderText={
+            <span className='AgentEnvironmentModal__headerTitle'>
+                <SettingsOutlineIcon size={20}/>
+                <FormattedMessage
+                    id='agent_harness.settings.title'
+                    defaultMessage='Agent Settings'
+                />
+            </span>
+        }
+        onExited={onExited}
+        compassDesign={true}
+        bodyPadding={false}
+    >
+        <AgentSettingsContent
+            initialTab={initialTab}
+            focusProviderId={focusProviderId}
+            intent={intent}
+        />
+    </GenericModal>
+);
 
 export default AgentEnvironmentModal;

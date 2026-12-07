@@ -5,9 +5,32 @@ export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
 
 export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
 
-export type AgentSettingsModalTab = 'providers' | 'workspace' | 'schedules';
+export type AgentSettingsModalTab = 'providers' | 'workspace';
 
 export type AgentSettingsModalIntent = 'details' | 'connect';
+
+export type AgentSchedule = {
+    id: string;
+    user_id: string;
+    bot_user_id: string;
+    channel_id?: string;
+    title: string;
+    prompt: string;
+    cron_expr?: string;
+    interval_seconds?: number;
+    next_run_at: number;
+    last_run_at: number;
+    last_run_id?: string;
+    last_error?: string;
+    driver?: AgentDriverKind;
+    model?: string;
+    cwd?: string;
+    runtime_mode?: AgentRuntimeMode;
+    enabled: boolean;
+    create_at: number;
+    update_at: number;
+    delete_at: number;
+};
 
 export type AgentEnvironmentStatus =
     | 'provisioning' |

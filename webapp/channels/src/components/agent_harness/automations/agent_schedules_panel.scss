@@ -266,9 +266,25 @@
     &__timestamps {
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         color: rgba(var(--center-channel-color-rgb), 0.56);
         font-size: 11px;
         gap: 14px;
+    }
+
+    &__runLink {
+        display: inline-flex;
+        align-items: center;
+        color: var(--link-color);
+        font-weight: 500;
+        gap: 3px;
+        text-decoration: none;
+
+        &:hover,
+        &:focus-visible {
+            color: var(--link-color);
+            text-decoration: underline;
+        }
     }
 
     &__errorBanner {

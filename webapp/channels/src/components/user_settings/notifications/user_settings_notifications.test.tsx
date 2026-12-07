@@ -29,6 +29,7 @@ describe('components/user_settings/display/UserSettingsDisplay', () => {
         intl: {} as IntlShape,
         isEnterpriseOrSKUStarterFree: false,
         isEnterpriseReady: true,
+        isAgentHarnessEnabled: false,
     };
 
     test('should show reply notifications section when CRT off', () => {

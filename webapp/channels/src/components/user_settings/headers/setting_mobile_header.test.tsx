@@ -26,7 +26,7 @@ describe('plugin tab', () => {
 
     it('calls collapseModal on hitting back', async () => {
         renderWithContext(<SettingMobileHeader {...baseProps}/>);
-        await userEvent.click(screen.getByLabelText('Collapse Icon'));
+        await userEvent.click(screen.getByRole('button', {name: 'Back to settings'}));
         expect(baseProps.collapseModal).toHaveBeenCalled();
     });
 
