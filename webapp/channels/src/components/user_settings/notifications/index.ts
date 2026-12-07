@@ -14,6 +14,7 @@ import {
 } from 'mattermost-redux/selectors/entities/preferences';
 
 import {isCallsEnabled, isCallsRingingEnabledOnServer} from 'selectors/calls';
+import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
 import {isEnterpriseOrSKUStarterFree} from 'utils/license_utils';
 
@@ -49,6 +50,7 @@ const mapStateToProps = (state: GlobalState, props: OwnProps) => {
         isCallsRingingEnabled: isCallsEnabled(state, '0.17.0') && isCallsRingingEnabledOnServer(state),
         isEnterpriseOrSKUStarterFree: isEnterpriseOrSKUStarterFree(license, isEnterpriseReady),
         isEnterpriseReady,
+        isAgentHarnessEnabled: isAgentHarnessEnabled(state),
     };
 };
 

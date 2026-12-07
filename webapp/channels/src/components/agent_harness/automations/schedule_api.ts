@@ -5,36 +5,12 @@ import type {
     AgentDriverKind,
     AgentRun,
     AgentRuntimeMode,
+    AgentSchedule,
 } from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
 
-/**
- * Matches `model.AgentSchedule` in `server/public/model/agent_harness.go`.
- * Strictly time-based schedules (no webhooks).
- */
-export type AgentSchedule = {
-    id: string;
-    user_id: string;
-    bot_user_id: string;
-    channel_id?: string;
-    title: string;
-    prompt: string;
-    cron_expr?: string;
-    interval_seconds?: number;
-    next_run_at: number;
-    last_run_at: number;
-    last_run_id?: string;
-    last_error?: string;
-    driver?: AgentDriverKind;
-    model?: string;
-    cwd?: string;
-    runtime_mode?: AgentRuntimeMode;
-    enabled: boolean;
-    create_at: number;
-    update_at: number;
-    delete_at: number;
-};
+export type {AgentSchedule};
 
 export type CreateAgentScheduleInput = {
     channel_id?: string;

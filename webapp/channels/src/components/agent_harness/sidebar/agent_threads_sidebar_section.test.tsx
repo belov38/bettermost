@@ -14,6 +14,7 @@ import {loadIfNecessaryAndSwitchToChannelById} from 'actions/views/channel';
 import {openModal} from 'actions/views/modals';
 import {selectPostById} from 'actions/views/rhs';
 
+import {saveAgentSoundEnabled} from 'components/agent_harness/agent_sound_preference';
 import AgentThreadsSidebarSection, {
     UNDO_ARCHIVE_TIMEOUT_MS,
     playAgentAttentionCue,
@@ -209,9 +210,9 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         // Drag handles present on active rows with accessible name
         expect(screen.getByTestId('agent-sidebar-drag-handle-th_1')).toHaveAttribute('aria-label', 'Reorder Task 1');
 
-        // Show 3 more expands to all 8, then Show less collapses back
+        // Show 3 more threads expands to all 8, then Show less collapses back
         const showMoreBtn = screen.getByTestId('agent-sidebar-show-more-btn');
-        expect(showMoreBtn).toHaveTextContent('Show 3 more');
+        expect(showMoreBtn).toHaveTextContent('Show 3 more threads');
         expect(showMoreBtn).toHaveAttribute('aria-expanded', 'false');
         await userEvent.click(showMoreBtn);
         expect(screen.getByTestId('agent-sidebar-thread-th_5')).toBeInTheDocument();
@@ -242,9 +243,11 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             expect(archiveSpy).toHaveBeenCalledWith('th_2');
         });
 
-        // Archived disclosure sits below active rows, lazy-loads on expand, has no drag grip, and supports unarchive
+        // Archived threads toggle lives inside the overflow menu, lazy-loads on enable, has no drag grip, and supports unarchive
+        expect(screen.queryByTestId('agent-sidebar-archived-toggle')).not.toBeInTheDocument();
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
         const archivedToggle = screen.getByTestId('agent-sidebar-archived-toggle');
-        expect(archivedToggle).toHaveTextContent('Archived');
+        expect(archivedToggle).toHaveTextContent('Show archived threads');
         await userEvent.click(archivedToggle);
         await waitFor(() => {
             expect(listThreadsSpy).toHaveBeenCalledWith(true, 0, 200);
@@ -309,7 +312,8 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         // Direct archived URL auto-opens Archived and shows the selected archived row immediately
         expect(await screen.findByTestId('agent-sidebar-thread-th_arch_direct')).toBeInTheDocument();
 
-        // Folding Archived keeps the selected archived thread visible
+        // Folding Archived via overflow menu keeps the selected archived thread visible
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
         await userEvent.click(screen.getByTestId('agent-sidebar-archived-toggle'));
         expect(screen.getByTestId('agent-sidebar-thread-th_arch_direct')).toBeInTheDocument();
 
@@ -1119,6 +1123,7 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         expect(screen.getByTestId('agent-sidebar-thread-title-th_rename_1')).toHaveTextContent('Renamed sidebar thread');
 
         // Archived thread also supports double-click rename and commits on blur
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
         await userEvent.click(screen.getByTestId('agent-sidebar-archived-toggle'));
         fireEvent.doubleClick(screen.getByTestId('agent-sidebar-thread-title-th_rename_arch'));
         const archInput = screen.getByTestId('agent-sidebar-rename-input-th_rename_arch');
@@ -1254,7 +1259,79 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         expect(document.activeElement).toBe(inputB);
     });
 
-    test('renders Agent settings gear button before + even when collapsed and does not toggle collapse on click', () => {
+    test('keeps AGENTS header minimal, shows collapsed needs-you pill, and routes blocker chips to global AI Agents settings', () => {
+        (openModal as jest.Mock).mockClear();
+        const waitingThread = makeThread({id: 'th_need', title: 'Needs input', status: 'waiting_approval', update_at: 500});
+        const {rerender} = renderWithContext(
+            <AgentThreadsSidebarSection/>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    teams: {currentTeamId: 'team_1', teams: {team_1: {id: 'team_1', name: 'bettermost'}}},
+                    users: {currentUserId: 'u_1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: {
+                            id: 'env_1',
+                            owner_user_id: 'u_1',
+                            name: 'Default',
+                            provisioner_kind: 'docker',
+                            workspace_root: '/workspace',
+                            idle_suspend_minutes: 30,
+                            last_activity_at: 1,
+                            last_heartbeat_at: 0,
+                            status: 'degraded',
+                            create_at: 1,
+                            update_at: 1,
+                            delete_at: 0,
+                        },
+                        providers: [],
+                        providersLoaded: true,
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {th_need: waitingThread},
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        // Header has only overflow + New agent thread (no gear, bell, or nested Schedules row)
+        expect(screen.getByTestId('agent-sidebar-overflow-btn')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-sidebar-new-thread-btn')).toBeInTheDocument();
+        expect(screen.queryByTestId('agent-sidebar-settings-btn')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-sidebar-sound-toggle')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('agent-sidebar-schedules-btn')).not.toBeInTheDocument();
+
+        // Workspace offline blocker takes priority over Connect a provider and opens Settings -> AI Agents -> Workspace
+        const offlineChip = screen.getByTestId('agent-sidebar-blocker-offline');
+        expect(offlineChip).toHaveTextContent('Workspace offline');
+        expect(screen.queryByTestId('agent-sidebar-blocker-provider')).not.toBeInTheDocument();
+        fireEvent.click(offlineChip);
+        expect(openModal).toHaveBeenCalledWith(expect.objectContaining({
+            modalId: ModalIdentifiers.USER_SETTINGS,
+            dialogProps: expect.objectContaining({
+                activeTab: 'ai_agents',
+                agentSettingsSection: 'workspace',
+                revealMobileContent: true,
+            }),
+        }));
+
+        // Collapsing AGENTS shows labeled "1 needs you" pill and hides blocker chip
+        const collapseToggle = screen.getByTestId('agent-sidebar-collapse-toggle');
+        fireEvent.click(collapseToggle);
+        expect(collapseToggle).toHaveAttribute('aria-expanded', 'false');
+        expect(screen.getByTestId('agent-sidebar-needs-you-pill')).toHaveTextContent('1 needs you');
+        expect(screen.queryByTestId('agent-sidebar-blocker-offline')).not.toBeInTheDocument();
+        expect(rerender).toBeDefined();
+    });
+
+    test('renders Connect a provider blocker chip when workspace is online with no authenticated provider', () => {
         (openModal as jest.Mock).mockClear();
         renderWithContext(
             <AgentThreadsSidebarSection/>,
@@ -1269,8 +1346,22 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
                         streamsByPostId: {},
                         runDetailsByRunId: {},
                         runtimeRequestsById: {},
-                        environment: null,
+                        environment: {
+                            id: 'env_1',
+                            owner_user_id: 'u_1',
+                            name: 'Default',
+                            provisioner_kind: 'docker',
+                            workspace_root: '/workspace',
+                            idle_suspend_minutes: 30,
+                            last_activity_at: 1,
+                            last_heartbeat_at: 1,
+                            status: 'ready',
+                            create_at: 1,
+                            update_at: 1,
+                            delete_at: 0,
+                        },
                         providers: [],
+                        providersLoaded: true,
                         secretKeys: [],
                         secretsSupported: true,
                         threadsById: {},
@@ -1281,19 +1372,16 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             },
         );
 
-        const collapseToggle = screen.getByTestId('agent-sidebar-collapse-toggle');
-        fireEvent.click(collapseToggle);
-        expect(collapseToggle).toHaveAttribute('aria-expanded', 'false');
-
-        // Gear button stays visible when collapsed and clicking it does not expand the section
-        const settingsBtn = screen.getByTestId('agent-sidebar-settings-btn');
-        expect(settingsBtn).toBeVisible();
-        fireEvent.click(settingsBtn);
-        expect(collapseToggle).toHaveAttribute('aria-expanded', 'false');
-
+        const providerChip = screen.getByTestId('agent-sidebar-blocker-provider');
+        expect(providerChip).toHaveTextContent('Connect a provider');
+        fireEvent.click(providerChip);
         expect(openModal).toHaveBeenCalledWith(expect.objectContaining({
-            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-            dialogProps: {initialTab: 'providers'},
+            modalId: ModalIdentifiers.USER_SETTINGS,
+            dialogProps: expect.objectContaining({
+                activeTab: 'ai_agents',
+                agentSettingsSection: 'providers',
+                revealMobileContent: true,
+            }),
         }));
     });
 
@@ -1332,12 +1420,16 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             },
         );
 
-        const groupToggle = screen.getByTestId('agent-sidebar-group-toggle');
-        expect(groupToggle).toHaveAttribute('aria-pressed', 'false');
         expect(screen.queryByTestId('agent-sidebar-group-needs-you')).not.toBeInTheDocument();
 
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
+        const groupToggle = screen.getByTestId('agent-sidebar-group-toggle');
+        expect(groupToggle).toHaveAttribute('aria-checked', 'false');
+
         await userEvent.click(groupToggle);
-        expect(groupToggle).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
+        expect(screen.getByTestId('agent-sidebar-group-toggle')).toHaveAttribute('aria-checked', 'true');
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
 
         const needsYouGroup = screen.getByTestId('agent-sidebar-group-needs-you');
         const workingGroup = screen.getByTestId('agent-sidebar-group-working');
@@ -1539,10 +1631,11 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             });
             expect(playedFreqs).toEqual([587.33, 783.99]);
 
-            // Mute via sidebar toggle -> suppresses subsequent chimes
+            // Mute via shared Agent status chimes preference (controlled from Settings -> Notifications) -> suppresses subsequent chimes
             playedFreqs.length = 0;
-            fireEvent.click(screen.getByTestId('agent-sidebar-sound-toggle'));
-            expect(screen.getByTestId('agent-sidebar-sound-toggle')).toHaveAttribute('aria-pressed', 'false');
+            act(() => {
+                saveAgentSoundEnabled('u1', false);
+            });
             act(() => {
                 store.dispatch({
                     type: 'AGENT_HARNESS_THREADS_RECEIVED',
@@ -1592,6 +1685,7 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             },
         );
 
+        await userEvent.click(screen.getByTestId('agent-sidebar-overflow-btn'));
         await userEvent.click(screen.getByTestId('agent-sidebar-group-toggle'));
         expect(screen.getByTestId('agent-sidebar-group-working')).toHaveTextContent('Working alpha');
         expect(screen.getByTestId('agent-sidebar-group-working')).toHaveTextContent('Working beta');

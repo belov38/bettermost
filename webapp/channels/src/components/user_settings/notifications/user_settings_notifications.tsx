@@ -27,6 +27,7 @@ import Constants, {NotificationLevels, MattermostFeatures, LicenseSkus, UserSett
 import {notificationSoundKeys, stopTryNotificationRing} from 'utils/notification_sounds';
 import {a11yFocus} from 'utils/utils';
 
+import AgentChimesSetting from './agent_chimes_setting';
 import DesktopAndMobileNotificationSettings from './desktop_and_mobile_notification_setting';
 import DesktopNotificationSoundsSettings from './desktop_notification_sounds_setting';
 import EmailNotificationSetting from './email_notification_setting';
@@ -1147,6 +1148,17 @@ class NotificationsTab extends React.PureComponent<Props, State> {
                         callsDesktopSound={this.state.callsDesktopSound}
                         callsNotificationSound={this.state.callsNotificationSound}
                     />
+                    {this.props.isAgentHarnessEnabled && !this.props.adminMode && (
+                        <>
+                            <div className='divider-light'/>
+                            <AgentChimesSetting
+                                userId={this.props.user.id}
+                                active={this.props.activeSection === 'agentChimes'}
+                                areAllSectionsInactive={areAllSectionsInactive}
+                                updateSection={this.handleUpdateSection}
+                            />
+                        </>
+                    )}
                     <div className='divider-light'/>
                     <EmailNotificationSetting
                         active={this.props.activeSection === UserSettingsNotificationSections.EMAIL}

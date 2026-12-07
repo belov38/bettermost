@@ -3,6 +3,8 @@
 
 import * as PreferencesSelectors from 'mattermost-redux/selectors/entities/preferences';
 
+import * as AgentHarnessSelectors from 'selectors/views/agent_harness';
+
 import type {GlobalState} from 'types/store';
 import {LhsPage} from 'types/store/lhs';
 
@@ -10,6 +12,10 @@ import * as Lhs from './lhs';
 
 jest.mock('selectors/drafts', () => ({
     makeGetDraftsCount: jest.fn().mockImplementation(() => jest.fn()),
+}));
+
+jest.mock('selectors/views/agent_harness', () => ({
+    isAgentHarnessEnabled: jest.fn(() => false),
 }));
 
 jest.mock('mattermost-redux/selectors/entities/preferences', () => ({
@@ -119,10 +125,32 @@ describe('Selectors.Lhs', () => {
         it('should return drafts when there are available', () => {
             jest.spyOn(PreferencesSelectors, 'isCollapsedThreadsEnabled').mockImplementation(() => false);
             jest.spyOn(Lhs, 'getDraftsCount').mockImplementationOnce(() => 1);
+            jest.spyOn(AgentHarnessSelectors, 'isAgentHarnessEnabled').mockImplementationOnce(() => false);
             const items = Lhs.getVisibleStaticPages(state as GlobalState);
             expect(items).toEqual([
                 {
                     id: 'drafts',
+                    isVisible: true,
+                },
+            ]);
+        });
+
+        it('should include AgentSchedules after drafts when EnableAgentHarness is enabled', () => {
+            jest.spyOn(PreferencesSelectors, 'isCollapsedThreadsEnabled').mockImplementation(() => true);
+            jest.spyOn(Lhs, 'getDraftsCount').mockImplementationOnce(() => 1);
+            jest.spyOn(AgentHarnessSelectors, 'isAgentHarnessEnabled').mockImplementationOnce(() => true);
+            const items = Lhs.getVisibleStaticPages(state as GlobalState);
+            expect(items).toEqual([
+                {
+                    id: LhsPage.Threads,
+                    isVisible: true,
+                },
+                {
+                    id: LhsPage.Drafts,
+                    isVisible: true,
+                },
+                {
+                    id: LhsPage.AgentSchedules,
                     isVisible: true,
                 },
             ]);

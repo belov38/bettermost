@@ -541,7 +541,7 @@ export function formatScheduleHuman(schedule: ScheduleTimingInput): string {
         return 'Every hour';
     }
     if (lower === '@monthly') {
-        return 'Monthly on day 1 at 00:00';
+        return 'Monthly on day 1 at 00:00 UTC';
     }
 
     const preset = scheduleTimingToPreset(schedule);
@@ -549,13 +549,13 @@ export function formatScheduleHuman(schedule: ScheduleTimingInput): string {
         return formatIntervalHuman(preset.intervalSeconds);
     }
     if (preset.kind === 'daily') {
-        return `Every day at ${formatTimeHHMM(preset.hour, preset.minute)}`;
+        return `Every day at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
     }
     if (preset.kind === 'weekdays') {
-        return `Weekdays at ${formatTimeHHMM(preset.hour, preset.minute)}`;
+        return `Weekdays at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
     }
     if (preset.kind === 'weekly') {
-        return `Every ${WEEKDAY_NAMES[preset.weekday]} at ${formatTimeHHMM(preset.hour, preset.minute)}`;
+        return `Every ${WEEKDAY_NAMES[preset.weekday]} at ${formatTimeHHMM(preset.hour, preset.minute)} UTC`;
     }
 
     // Friendly formatting for common custom 5-field expressions like `*/15 * * * *` or `0 9 1 * *`.
@@ -583,9 +583,9 @@ export function formatScheduleHuman(schedule: ScheduleTimingInput): string {
         const hourNum = parseSingleInt(hourField, 0, 23);
         const domNum = parseSingleInt(domField, 1, 31);
         if (minNum !== null && hourNum !== null && domNum !== null && monthField === '*' && dowField === '*') {
-            return `Monthly on day ${domNum} at ${formatTimeHHMM(hourNum, minNum)}`;
+            return `Monthly on day ${domNum} at ${formatTimeHHMM(hourNum, minNum)} UTC`;
         }
     }
 
-    return `Custom (${rawCron})`;
+    return `Custom (${rawCron} UTC)`;
 }

@@ -13,15 +13,13 @@ import {
     AlertCircleOutlineIcon,
     ArchiveArrowUpOutlineIcon,
     ArchiveOutlineIcon,
-    BellOffOutlineIcon,
-    BellOutlineIcon,
     ChevronDownIcon,
     ChevronRightIcon,
     ClockOutlineIcon,
     CloseIcon,
+    DotsHorizontalIcon,
     LayersOutlineIcon,
     PlusIcon,
-    SettingsOutlineIcon,
 } from '@mattermost/compass-icons/components';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import type {AgentThread, AgentThreadStatus} from '@mattermost/types/agent_harness';
@@ -31,11 +29,13 @@ import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {
     archiveHarnessThread,
+    fetchHarnessEnvironment,
     fetchHarnessProviders,
     fetchHarnessThreads,
     getNewAgentThreadRoute,
     markAgentThreadRead,
     markAgentThreadUnread,
+    openAgentSettings,
     openAgentThread,
     unarchiveHarnessThread,
     updateHarnessThread,
@@ -43,12 +43,15 @@ import {
 import {openModal} from 'actions/views/modals';
 import {getSelectedPostId} from 'selectors/rhs';
 import {
+    areAgentProvidersLoaded,
     getActiveAgentThreadStatuses,
     getActivePrivateAgentThreads,
     getAgentArchivedThreadsError,
+    getAgentEnvironment,
     getAgentLastRunOutcomeByThreadId,
     getAgentThreadById,
     getArchivedPrivateAgentThreads,
+    getEligibleAgentProviders,
     getUnreadAgentThreadIds,
     isAgentActiveThreadsLoaded,
     isAgentArchivedThreadsLoaded,
@@ -56,8 +59,12 @@ import {
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
-import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
+import {
+    loadAgentSoundEnabled,
+    subscribeAgentSoundPreference,
+} from 'components/agent_harness/agent_sound_preference';
 import NewAgentThreadModal from 'components/agent_harness/new_thread_modal/new_agent_thread_modal';
+import {isEnvironmentOffline} from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
 import {getHistory} from 'utils/browser_history';
@@ -87,7 +94,7 @@ import './agent_threads_sidebar_section.scss';
 export const UNDO_ARCHIVE_TIMEOUT_MS = 5000;
 
 const GROUP_PREF_KEY_PREFIX = 'bm_agent_sidebar_group_v1:';
-const SOUND_PREF_KEY_PREFIX = 'bm_agent_sidebar_sound_v1:';
+const RESERVED_AGENT_ROUTE_SEGMENTS = new Set(['new', 'schedules', 'runs']);
 
 export type AttentionGroupKey = 'needs_you' | 'working' | 'active';
 
@@ -671,6 +678,9 @@ const AgentThreadsSidebarSection: React.FC = () => {
     const archivedLoaded = useSelector(isAgentArchivedThreadsLoaded);
     const archivedLoading = useSelector(isAgentArchivedThreadsLoading);
     const archivedError = useSelector(getAgentArchivedThreadsError);
+    const environment = useSelector(getAgentEnvironment);
+    const providersLoaded = useSelector(areAgentProvidersLoaded);
+    const eligibleProviders = useSelector(getEligibleAgentProviders);
     const currentTeam = useSelector(getCurrentTeam);
     const selectedPostId = useSelector(getSelectedPostId);
 
@@ -679,10 +689,11 @@ const AgentThreadsSidebarSection: React.FC = () => {
             path: '/:team/agents/:threadId',
             exact: false,
         });
-        if (!match?.params?.threadId || match.params.threadId === 'new') {
+        const seg = match?.params?.threadId;
+        if (!seg || RESERVED_AGENT_ROUTE_SEGMENTS.has(seg.toLowerCase())) {
             return '';
         }
-        return match.params.threadId;
+        return seg;
     }, [location.pathname]);
 
     const isOnNewAgentRoute = useMemo(() => {
@@ -738,16 +749,14 @@ const AgentThreadsSidebarSection: React.FC = () => {
         () => (currentUserId ? `${GROUP_PREF_KEY_PREFIX}${currentUserId}` : ''),
         [currentUserId],
     );
-    const soundPrefKey = useMemo(
-        () => (currentUserId ? `${SOUND_PREF_KEY_PREFIX}${currentUserId}` : ''),
-        [currentUserId],
-    );
 
     const [collapsed, setCollapsed] = useState(false);
     const [showAllActive, setShowAllActive] = useState(false);
     const [archivedExpanded, setArchivedExpanded] = useState(false);
+    const [sectionMenuOpen, setSectionMenuOpen] = useState(false);
+    const sectionMenuRef = useRef<HTMLDivElement | null>(null);
     const [groupByAttention, setGroupByAttention] = useState<boolean>(() => loadBooleanPref(groupPrefKey, false));
-    const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadBooleanPref(soundPrefKey, true));
+    const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadAgentSoundEnabled(currentUserId));
     const [undoArchive, setUndoArchive] = useState<{threadId: string; title: string} | null>(null);
     const undoArchiveTimerRef = useRef<number | null>(null);
     const [busyThreads, setBusyThreads] = useState<Record<string, boolean>>({});
@@ -788,8 +797,33 @@ const AgentThreadsSidebarSection: React.FC = () => {
     }, [groupPrefKey]);
 
     useEffect(() => {
-        setSoundEnabled(loadBooleanPref(soundPrefKey, true));
-    }, [soundPrefKey]);
+        setSoundEnabled(loadAgentSoundEnabled(currentUserId));
+        return subscribeAgentSoundPreference(currentUserId, (next) => {
+            setSoundEnabled(next);
+        });
+    }, [currentUserId]);
+
+    useEffect(() => {
+        if (!sectionMenuOpen || typeof document === 'undefined') {
+            return undefined;
+        }
+        const handleOutsideClick = (event: MouseEvent) => {
+            if (sectionMenuRef.current && !sectionMenuRef.current.contains(event.target as Node)) {
+                setSectionMenuOpen(false);
+            }
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setSectionMenuOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutsideClick);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleOutsideClick);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [sectionMenuOpen]);
 
     useEffect(() => {
         if (typeof window === 'undefined') {
@@ -1017,6 +1051,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
             return;
         }
         dispatch(fetchHarnessThreads(false));
+        dispatch(fetchHarnessEnvironment());
         dispatch(fetchHarnessProviders());
     }, [dispatch, enabled]);
 
@@ -1237,6 +1272,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
 
     const handleToggleGroupByAttention = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation();
+        setSectionMenuOpen(false);
         setGroupByAttention((prev) => {
             const next = !prev;
             saveBooleanPref(groupPrefKey, next);
@@ -1244,17 +1280,8 @@ const AgentThreadsSidebarSection: React.FC = () => {
         });
     }, [groupPrefKey]);
 
-    const handleToggleSound = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-        e.stopPropagation();
-        userInteractedRef.current = true;
-        setSoundEnabled((prev) => {
-            const next = !prev;
-            saveBooleanPref(soundPrefKey, next);
-            return next;
-        });
-    }, [soundPrefKey]);
-
     const handleToggleArchivedDisclosure = useCallback(() => {
+        setSectionMenuOpen(false);
         const next = !archivedExpanded;
         setArchivedExpanded(next);
         if (next && !archivedLoaded && !archivedLoading) {
@@ -1515,106 +1542,116 @@ const AgentThreadsSidebarSection: React.FC = () => {
                             defaultMessage='AGENTS'
                         />
                     </div>
-                </button>
-                <div className='AgentSidebarSection__headerActions'>
-                    <WithTooltip
-                        title={
-                            groupByAttention ? (
-                                <FormattedMessage
-                                    id='agent_harness.sidebar.ungroup_threads'
-                                    defaultMessage='Show flat list'
-                                />
-                            ) : (
-                                <FormattedMessage
-                                    id='agent_harness.sidebar.group_by_status'
-                                    defaultMessage='Group by status'
-                                />
-                            )
-                        }
-                    >
-                        <button
-                            type='button'
-                            className={classNames('SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn', {
-                                'AgentSidebarSection__headerBtn--active': groupByAttention,
-                            })}
-                            aria-pressed={groupByAttention}
-                            aria-label={groupByAttention ?
-                                formatMessage({id: 'agent_harness.sidebar.ungroup_threads', defaultMessage: 'Show flat list'}) :
-                                formatMessage({id: 'agent_harness.sidebar.group_by_status', defaultMessage: 'Group by status'})}
-                            onClick={handleToggleGroupByAttention}
-                            data-testid='agent-sidebar-group-toggle'
+                    {collapsed && needsYouCount > 0 && (
+                        <span
+                            className='AgentSidebarSection__needsYouPill'
+                            data-testid='agent-sidebar-needs-you-pill'
                         >
-                            <LayersOutlineIcon size={14}/>
-                            {!groupByAttention && needsYouCount > 0 && (
-                                <span
-                                    className='AgentSidebarSection__attentionDot'
-                                    aria-hidden='true'
-                                />
-                            )}
-                        </button>
-                    </WithTooltip>
-                    <WithTooltip
-                        title={
-                            soundEnabled ? (
-                                <FormattedMessage
-                                    id='agent_harness.sidebar.mute_chimes'
-                                    defaultMessage='Mute status chimes'
-                                />
-                            ) : (
-                                <FormattedMessage
-                                    id='agent_harness.sidebar.enable_chimes'
-                                    defaultMessage='Enable status chimes'
-                                />
-                            )
-                        }
-                    >
-                        <button
-                            type='button'
-                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
-                            aria-pressed={soundEnabled}
-                            aria-label={soundEnabled ?
-                                formatMessage({id: 'agent_harness.sidebar.mute_chimes', defaultMessage: 'Mute status chimes'}) :
-                                formatMessage({id: 'agent_harness.sidebar.enable_chimes', defaultMessage: 'Enable status chimes'})}
-                            onClick={handleToggleSound}
-                            data-testid='agent-sidebar-sound-toggle'
-                        >
-                            {soundEnabled ? <BellOutlineIcon size={14}/> : <BellOffOutlineIcon size={14}/>}
-                        </button>
-                    </WithTooltip>
-                    <WithTooltip
-                        title={
                             <FormattedMessage
-                                id='agent_harness.sidebar.agent_settings'
-                                defaultMessage='Agent settings'
+                                id='agent_harness.sidebar.needs_you_count'
+                                defaultMessage='{count} needs you'
+                                values={{count: needsYouCount}}
                             />
-                        }
+                        </span>
+                    )}
+                </button>
+                <div
+                    className={classNames('AgentSidebarSection__headerActions', {
+                        'AgentSidebarSection__headerActions--menuOpen': sectionMenuOpen,
+                    })}
+                >
+                    <div
+                        className='AgentSidebarSection__overflowWrap'
+                        ref={sectionMenuRef}
                     >
-                        <button
-                            type='button'
-                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
-                            aria-haspopup='dialog'
-                            aria-label={formatMessage({
-                                id: 'agent_harness.sidebar.agent_settings',
-                                defaultMessage: 'Agent settings',
-                            })}
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                dispatch(openModal({
-                                    modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-                                    dialogType: AgentEnvironmentModal,
-                                    dialogProps: {initialTab: 'providers'},
-                                }));
-                            }}
-                            data-testid='agent-sidebar-settings-btn'
+                        <WithTooltip
+                            title={
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.section_options'
+                                    defaultMessage='Agent thread options'
+                                />
+                            }
                         >
-                            <SettingsOutlineIcon size={15}/>
-                        </button>
-                    </WithTooltip>
+                            <button
+                                type='button'
+                                className={classNames('SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn AgentSidebarSection__overflowBtn', {
+                                    'AgentSidebarSection__headerBtn--active': sectionMenuOpen || groupByAttention || archivedExpanded,
+                                })}
+                                aria-haspopup='menu'
+                                aria-expanded={sectionMenuOpen}
+                                aria-label={formatMessage({
+                                    id: 'agent_harness.sidebar.section_options',
+                                    defaultMessage: 'Agent thread options',
+                                })}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSectionMenuOpen((prev) => !prev);
+                                }}
+                                data-testid='agent-sidebar-overflow-btn'
+                            >
+                                <DotsHorizontalIcon size={15}/>
+                            </button>
+                        </WithTooltip>
+                        {sectionMenuOpen && (
+                            <div
+                                className='AgentSidebarSection__overflowMenu'
+                                role='menu'
+                                data-testid='agent-sidebar-overflow-menu'
+                            >
+                                <button
+                                    type='button'
+                                    role='menuitemcheckbox'
+                                    aria-checked={groupByAttention}
+                                    className='AgentSidebarSection__overflowItem'
+                                    onClick={handleToggleGroupByAttention}
+                                    data-testid='agent-sidebar-group-toggle'
+                                >
+                                    <LayersOutlineIcon size={14}/>
+                                    <span>
+                                        {groupByAttention ? (
+                                            <FormattedMessage
+                                                id='agent_harness.sidebar.ungroup_threads'
+                                                defaultMessage='Show flat list'
+                                            />
+                                        ) : (
+                                            <FormattedMessage
+                                                id='agent_harness.sidebar.group_by_status'
+                                                defaultMessage='Group by status'
+                                            />
+                                        )}
+                                    </span>
+                                </button>
+                                <button
+                                    type='button'
+                                    role='menuitemcheckbox'
+                                    aria-checked={archivedExpanded}
+                                    className='AgentSidebarSection__overflowItem'
+                                    onClick={handleToggleArchivedDisclosure}
+                                    data-testid='agent-sidebar-archived-toggle'
+                                >
+                                    <ArchiveOutlineIcon size={14}/>
+                                    <span>
+                                        {archivedExpanded ? (
+                                            <FormattedMessage
+                                                id='agent_harness.sidebar.hide_archived'
+                                                defaultMessage='Hide archived threads'
+                                            />
+                                        ) : (
+                                            <FormattedMessage
+                                                id='agent_harness.sidebar.show_archived'
+                                                defaultMessage='Show archived threads'
+                                            />
+                                        )}
+                                    </span>
+                                </button>
+                            </div>
+                        )}
+                    </div>
                     <WithTooltip
                         title={
                             <FormattedMessage
                                 id='agent_harness.sidebar.new_thread'
-                                defaultMessage='New Agent Thread'
+                                defaultMessage='New agent thread'
                             />
                         }
                     >
@@ -1625,7 +1662,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                             })}
                             aria-label={formatMessage({
                                 id: 'agent_harness.sidebar.new_thread',
-                                defaultMessage: 'New Agent Thread',
+                                defaultMessage: 'New agent thread',
                             })}
                             onClick={handleNewThread}
                             data-testid='agent-sidebar-new-thread-btn'
@@ -1637,6 +1674,39 @@ const AgentThreadsSidebarSection: React.FC = () => {
             </div>
 
             <div className='SidebarChannelGroup_content'>
+                {!collapsed && environment && isEnvironmentOffline(environment) && (
+                    <button
+                        type='button'
+                        className='AgentSidebarSection__blockerChip AgentSidebarSection__blockerChip--warning'
+                        onClick={() => dispatch(openAgentSettings({section: 'workspace'}))}
+                        data-testid='agent-sidebar-blocker-offline'
+                    >
+                        <AlertCircleOutlineIcon size={13}/>
+                        <span>
+                            <FormattedMessage
+                                id='agent_harness.sidebar.blocker_offline'
+                                defaultMessage='Workspace offline'
+                            />
+                        </span>
+                    </button>
+                )}
+
+                {!collapsed && !(environment && isEnvironmentOffline(environment)) && providersLoaded && eligibleProviders.length === 0 && (
+                    <button
+                        type='button'
+                        className='AgentSidebarSection__blockerChip'
+                        onClick={() => dispatch(openAgentSettings({section: 'providers', intent: 'connect'}))}
+                        data-testid='agent-sidebar-blocker-provider'
+                    >
+                        <AlertCircleOutlineIcon size={13}/>
+                        <span>
+                            <FormattedMessage
+                                id='agent_harness.sidebar.blocker_connect_provider'
+                                defaultMessage='Connect a provider'
+                            />
+                        </span>
+                    </button>
+                )}
                 {!collapsed && actionError && (
                     <div
                         className='AgentSidebarSection__error'
@@ -1824,44 +1894,15 @@ const AgentThreadsSidebarSection: React.FC = () => {
                             />
                         ) : (
                             <FormattedMessage
-                                id='agent_harness.sidebar.show_more'
-                                defaultMessage='Show {count} more'
+                                id='agent_harness.sidebar.show_more_threads'
+                                defaultMessage='Show {count} more {count, plural, =1 {thread} other {threads}}'
                                 values={{count: activeProjection.hiddenCount}}
                             />
                         )}
                     </button>
                 )}
 
-                {!collapsed && (
-                    <button
-                        type='button'
-                        className='AgentSidebarSection__disclosureBtn AgentSidebarSection__archivedToggle'
-                        aria-haspopup='dialog'
-                        onClick={() => {
-                            dispatch(openModal({
-                                modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-                                dialogType: AgentEnvironmentModal,
-                                dialogProps: {initialTab: 'schedules'},
-                            }));
-                        }}
-                        data-testid='agent-sidebar-schedules-btn'
-                    >
-                        <span
-                            className='AgentSidebarSection__disclosureChevron'
-                            aria-hidden='true'
-                        >
-                            <ClockOutlineIcon size={13}/>
-                        </span>
-                        <span>
-                            <FormattedMessage
-                                id='agent_harness.sidebar.schedules'
-                                defaultMessage='Schedules'
-                            />
-                        </span>
-                    </button>
-                )}
-
-                {!collapsed && (
+                {!collapsed && (archivedExpanded || displayedArchivedThreads.length > 0) && (
                     <div
                         className='AgentSidebarSection__archivedSection'
                         data-testid='agent-sidebar-archived-section'
@@ -1872,7 +1913,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                             aria-expanded={archivedExpanded}
                             aria-controls='agent-archived-threads-list'
                             onClick={handleToggleArchivedDisclosure}
-                            data-testid='agent-sidebar-archived-toggle'
+                            data-testid='agent-sidebar-archived-inline-toggle'
                         >
                             <span
                                 className='AgentSidebarSection__disclosureChevron'

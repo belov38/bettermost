@@ -163,15 +163,15 @@ describe('components/agent_harness/automations/schedule_presets', () => {
 
     describe('formatScheduleHuman', () => {
         test('formats standard schedules into friendly phrases', () => {
-            expect(formatScheduleHuman({cron_expr: '0 9 * * 1-5'})).toBe('Weekdays at 09:00');
-            expect(formatScheduleHuman({cron_expr: '30 10 * * 1'})).toBe('Every Monday at 10:30');
-            expect(formatScheduleHuman({cron_expr: '30 8 * * *'})).toBe('Every day at 08:30');
+            expect(formatScheduleHuman({cron_expr: '0 9 * * 1-5'})).toBe('Weekdays at 09:00 UTC');
+            expect(formatScheduleHuman({cron_expr: '30 10 * * 1'})).toBe('Every Monday at 10:30 UTC');
+            expect(formatScheduleHuman({cron_expr: '30 8 * * *'})).toBe('Every day at 08:30 UTC');
             expect(formatScheduleHuman({interval_seconds: 14400})).toBe('Every 4 hours');
             expect(formatScheduleHuman({interval_seconds: 3600})).toBe('Every hour');
             expect(formatScheduleHuman({interval_seconds: 900})).toBe('Every 15 minutes');
-            expect(formatScheduleHuman({cron_expr: '0 9 1 * *'})).toBe('Monthly on day 1 at 09:00');
+            expect(formatScheduleHuman({cron_expr: '0 9 1 * *'})).toBe('Monthly on day 1 at 09:00 UTC');
             expect(formatScheduleHuman({cron_expr: '*/15 * * * *'})).toBe('Every 15 minutes');
-            expect(formatScheduleHuman({cron_expr: '15 9-17/2 * * 1-5'})).toBe('Custom (15 9-17/2 * * 1-5)');
+            expect(formatScheduleHuman({cron_expr: '15 9-17/2 * * 1-5'})).toBe('Custom (15 9-17/2 * * 1-5 UTC)');
         });
     });
 

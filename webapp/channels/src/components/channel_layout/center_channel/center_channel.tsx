@@ -46,6 +46,20 @@ const NewAgentThreadView = makeAsyncComponent('NewAgentThreadView', lazy(() => i
         </div>
     ),
 );
+const AgentSchedulesView = makeAsyncComponent('AgentSchedulesView', lazy(() => import('components/agent_harness/center_view/agent_schedules_view')),
+    (
+        <div className='app__content'>
+            <LoadingScreen/>
+        </div>
+    ),
+);
+const AgentRunRedirect = makeAsyncComponent('AgentRunRedirect', lazy(() => import('components/agent_harness/center_view/agent_run_redirect')),
+    (
+        <div className='app__content'>
+            <LoadingScreen/>
+        </div>
+    ),
+);
 const AgentThreadView = makeAsyncComponent('AgentThreadView', lazy(() => import('components/agent_harness/center_view/agent_thread_view')),
     (
         <div className='app__content'>
@@ -131,7 +145,17 @@ export default class CenterChannel extends React.PureComponent<Props, State> {
                             component={NewAgentThreadView}
                         />
                         <Route
-                            path={`/:team(${TEAM_NAME_PATH_PATTERN})/agents/:threadId`}
+                            exact={true}
+                            path={`/:team(${TEAM_NAME_PATH_PATTERN})/agents/schedules`}
+                            component={AgentSchedulesView}
+                        />
+                        <Route
+                            exact={true}
+                            path={`/:team(${TEAM_NAME_PATH_PATTERN})/agents/runs/:runId(${ID_PATH_PATTERN})`}
+                            component={AgentRunRedirect}
+                        />
+                        <Route
+                            path={`/:team(${TEAM_NAME_PATH_PATTERN})/agents/:threadId(${ID_PATH_PATTERN})`}
                             component={AgentThreadView}
                         />
                         <Route

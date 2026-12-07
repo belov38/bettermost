@@ -2,15 +2,17 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
-import {useSelector} from 'react-redux';
+import {useDispatch, useSelector} from 'react-redux';
+import {Link} from 'react-router-dom';
 
 import {
     AlertCircleOutlineIcon,
     ArrowLeftIcon,
     CalendarOutlineIcon,
     ClockOutlineIcon,
+    OpenInNewIcon,
     PauseIcon,
     PencilOutlineIcon,
     PlayOutlineIcon,
@@ -22,24 +24,37 @@ import type {
     AgentDriverKind,
     AgentProviderInstance,
     AgentRuntimeMode,
+    AgentSchedule,
 } from '@mattermost/types/agent_harness';
 import type {Channel} from '@mattermost/types/channels';
 
+import {Preferences} from 'mattermost-redux/constants';
 import {getAllChannels, getMyChannels} from 'mattermost-redux/selectors/entities/channels';
+import {getBool} from 'mattermost-redux/selectors/entities/preferences';
+import {getCurrentTeam} from 'mattermost-redux/selectors/entities/teams';
+import {getCurrentTimezone} from 'mattermost-redux/selectors/entities/timezone';
 
-import {getAgentProviders} from 'selectors/views/agent_harness';
+import {
+    createAgentScheduleAction,
+    deleteAgentScheduleAction,
+    fetchAgentSchedules,
+    getAgentRunRoute,
+    runAgentScheduleNowAction,
+    updateAgentScheduleAction,
+} from 'actions/agent_harness';
+import {
+    areAgentSchedulesLoaded,
+    areAgentSchedulesLoading,
+    getAgentProviders,
+    getAgentSchedules,
+    getAgentSchedulesError,
+} from 'selectors/views/agent_harness';
 
 import {filterEligibleProviders} from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
-import {
-    createAgentSchedule,
-    deleteAgentSchedule,
-    listAgentSchedules,
-    runAgentScheduleNow,
-    updateAgentSchedule,
-    type AgentSchedule,
-} from './schedule_api';
+import type {GlobalState} from 'types/store';
+
 import {
     createDefaultPreset,
     formatIntervalHuman,
@@ -61,6 +76,9 @@ import './agent_schedules_panel.scss';
 export type AgentSchedulesPanelProps = {
     providers?: AgentProviderInstance[];
     onSchedulesChanged?: (schedules: AgentSchedule[]) => void;
+    externalCreateNonce?: number;
+    hideToolbar?: boolean;
+    skipInitialFetch?: boolean;
 };
 
 type FriendlyExecutionMode = 'approval-required' | 'full-access';
@@ -100,7 +118,7 @@ const STARTER_TEMPLATES: ScheduleStarterTemplate[] = [
     {
         id: 'morning-digest',
         title: 'Morning team digest',
-        description: 'Weekdays at 09:00 · Summarize updates & blockers',
+        description: 'Weekdays at 09:00 UTC · Summarize updates & blockers',
         prompt: 'Review recent messages and open threads, then summarize key updates, decisions, and blockers for the morning.',
         preset: {
             ...createDefaultPreset(),
@@ -113,7 +131,7 @@ const STARTER_TEMPLATES: ScheduleStarterTemplate[] = [
     {
         id: 'friday-wrapup',
         title: 'Weekly Friday wrap-up',
-        description: 'Every Friday at 16:00 · Highlights & next week priorities',
+        description: 'Every Friday at 16:00 UTC · Highlights & next week priorities',
         prompt: 'Compile a concise weekly wrap-up of completed work, key highlights, and top priorities for next week.',
         preset: {
             ...createDefaultPreset(),
@@ -127,7 +145,7 @@ const STARTER_TEMPLATES: ScheduleStarterTemplate[] = [
     {
         id: 'daily-inbox-check',
         title: 'Daily inbox/channel check',
-        description: 'Every day at 08:30 · Catch unanswered items early',
+        description: 'Every day at 08:30 UTC · Catch unanswered items early',
         prompt: 'Check recent messages for unanswered questions, action items, and anything needing my attention today.',
         preset: {
             ...createDefaultPreset(),
@@ -150,19 +168,41 @@ function getFriendlyModeLabel(mode: AgentRuntimeMode | undefined): string {
     return toFriendlyMode(mode) === 'full-access' ? 'Autonomous' : 'Ask first';
 }
 
-function formatScheduleTimestamp(ms: number | undefined): string {
+export function formatScheduleTimestamp(
+    ms: number | undefined,
+    options?: {locale?: string; timeZone?: string; useMilitaryTime?: boolean},
+): string {
     if (!ms || ms <= 0) {
         return '—';
     }
+    const locale = options?.locale || undefined;
     try {
-        return new Date(ms).toLocaleString(undefined, {
+        const fmtOptions: Intl.DateTimeFormatOptions = {
             month: 'short',
             day: 'numeric',
             hour: '2-digit',
             minute: '2-digit',
-        });
+            hour12: options?.useMilitaryTime ? false : undefined,
+            timeZoneName: 'shortOffset',
+        };
+        if (options?.timeZone) {
+            fmtOptions.timeZone = options.timeZone;
+        }
+        return new Intl.DateTimeFormat(locale, fmtOptions).format(new Date(ms));
     } catch {
-        return String(ms);
+        try {
+            return new Intl.DateTimeFormat(locale, {
+                month: 'short',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: options?.useMilitaryTime ? false : undefined,
+                timeZone: options?.timeZone,
+                timeZoneName: 'short',
+            }).format(new Date(ms));
+        } catch {
+            return String(ms);
+        }
     }
 }
 
@@ -171,7 +211,7 @@ function getScheduleStatus(schedule: AgentSchedule): {key: 'active' | 'paused' |
         return {key: 'paused', label: 'Paused'};
     }
     if (schedule.last_error) {
-        return {key: 'error', label: 'Error'};
+        return {key: 'error', label: 'Needs attention'};
     }
     return {key: 'active', label: 'Active'};
 }
@@ -212,11 +252,22 @@ function createFormStateFromSchedule(schedule: AgentSchedule): ScheduleFormState
 const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
     providers: providersProp,
     onSchedulesChanged,
+    externalCreateNonce,
+    hideToolbar = false,
+    skipInitialFetch = false,
 }) => {
-    const {formatMessage} = useIntl();
+    const dispatch = useDispatch();
+    const {formatMessage, locale} = useIntl();
     const storeProviders = useSelector(getAgentProviders);
+    const schedules = useSelector(getAgentSchedules);
+    const schedulesLoaded = useSelector(areAgentSchedulesLoaded);
+    const schedulesLoading = useSelector(areAgentSchedulesLoading);
+    const storeLoadError = useSelector(getAgentSchedulesError);
     const myChannels = useSelector(getMyChannels);
     const allChannelsById = useSelector(getAllChannels);
+    const currentTeam = useSelector(getCurrentTeam);
+    const userTimezone = useSelector(getCurrentTimezone);
+    const useMilitaryTime = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_DISPLAY_SETTINGS, Preferences.USE_MILITARY_TIME, false));
 
     const providers = providersProp ?? storeProviders;
     const eligibleProviders = useMemo(() => filterEligibleProviders(providers), [providers]);
@@ -240,9 +291,8 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
             sort((a: Channel, b: Channel) => (a.display_name || a.name).localeCompare(b.display_name || b.name));
     }, [myChannels]);
 
-    const [schedules, setSchedules] = useState<AgentSchedule[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [loadError, setLoadError] = useState<string | null>(null);
+    const loading = schedulesLoading && !schedulesLoaded;
+    const loadError = storeLoadError;
     const [actionError, setActionError] = useState<string | null>(null);
     const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -251,26 +301,38 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
     const [busyScheduleId, setBusyScheduleId] = useState<string | null>(null);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-    const loadSchedules = useCallback(async () => {
-        setLoading(true);
-        setLoadError(null);
-        try {
-            const list = await listAgentSchedules();
-            setSchedules(list);
-            onSchedulesChanged?.(list);
-        } catch (err) {
-            setLoadError((err as Error)?.message || formatMessage({
-                id: 'agent_harness.schedules.load_error',
-                defaultMessage: 'Failed to load schedules.',
-            }));
-        } finally {
-            setLoading(false);
+    const loadSchedules = useCallback(async (force = false) => {
+        const res = await dispatch(fetchAgentSchedules({force}));
+        if (res?.data) {
+            onSchedulesChanged?.(res.data);
         }
-    }, [formatMessage, onSchedulesChanged]);
+    }, [dispatch, onSchedulesChanged]);
 
     useEffect(() => {
-        loadSchedules();
-    }, [loadSchedules]);
+        if (skipInitialFetch) {
+            return;
+        }
+        loadSchedules(false);
+    }, [loadSchedules, skipInitialFetch]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return undefined;
+        }
+        const handleFocus = () => {
+            dispatch(fetchAgentSchedules());
+        };
+        window.addEventListener('focus', handleFocus);
+        return () => window.removeEventListener('focus', handleFocus);
+    }, [dispatch]);
+
+    const formatTimestamp = useCallback((ms: number | undefined): string => {
+        return formatScheduleTimestamp(ms, {
+            locale,
+            timeZone: userTimezone || undefined,
+            useMilitaryTime,
+        });
+    }, [locale, useMilitaryTime, userTimezone]);
 
     const selectedProvider = useMemo(() => {
         if (!formState?.driver) {
@@ -307,6 +369,14 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         setConfirmDeleteId(null);
         setFormState(createEmptyFormState(selectableProviders[0]));
     }, [selectableProviders]);
+
+    const lastHandledCreateNonceRef = useRef(0);
+    useEffect(() => {
+        if (externalCreateNonce && externalCreateNonce > lastHandledCreateNonceRef.current) {
+            lastHandledCreateNonceRef.current = externalCreateNonce;
+            openCreateForm();
+        }
+    }, [externalCreateNonce, openCreateForm]);
 
     const openTemplateForm = useCallback((template: ScheduleStarterTemplate) => {
         setActionError(null);
@@ -380,12 +450,11 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         setSaving(true);
         setActionError(null);
         try {
-            let nextList: AgentSchedule[];
             if (formState.editingId) {
                 const effectiveRuntimeMode = formState.runtimeModeModified ?
                     formState.runtimeMode :
                     formState.originalRuntimeMode;
-                const updated = await updateAgentSchedule(formState.editingId, {
+                const res = await dispatch(updateAgentScheduleAction(formState.editingId, {
                     title: formState.title.trim(),
                     prompt: trimmedPrompt,
                     cron_expr: timing.cron_expr,
@@ -396,14 +465,18 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                     runtime_mode: effectiveRuntimeMode,
                     channel_id: formState.channelId,
                     enabled: formState.enabled,
-                });
-                nextList = schedules.map((item) => (item.id === updated.id ? updated : item));
+                }));
+                if (res?.error || !res?.data) {
+                    throw res?.error || new Error('Failed to save schedule.');
+                }
+                const nextList = schedules.map((item) => (item.id === res.data!.id ? res.data! : item));
+                onSchedulesChanged?.(nextList);
                 setStatusNotice(formatMessage({
                     id: 'agent_harness.schedules.updated_notice',
                     defaultMessage: 'Schedule updated.',
                 }));
             } else {
-                const created = await createAgentSchedule({
+                const res = await dispatch(createAgentScheduleAction({
                     title: formState.title.trim(),
                     prompt: trimmedPrompt,
                     cron_expr: timing.cron_expr,
@@ -414,15 +487,16 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                     runtime_mode: formState.runtimeMode,
                     channel_id: formState.channelId,
                     enabled: true,
-                });
-                nextList = [created, ...schedules];
+                }));
+                if (res?.error || !res?.data) {
+                    throw res?.error || new Error('Failed to save schedule.');
+                }
+                onSchedulesChanged?.([res.data, ...schedules]);
                 setStatusNotice(formatMessage({
                     id: 'agent_harness.schedules.created_notice',
                     defaultMessage: 'Schedule created.',
                 }));
             }
-            setSchedules(nextList);
-            onSchedulesChanged?.(nextList);
             setFormState(null);
         } catch (err) {
             setActionError((err as Error)?.message || formatMessage({
@@ -432,16 +506,19 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         } finally {
             setSaving(false);
         }
-    }, [formState, formatMessage, onSchedulesChanged, schedules]);
+    }, [dispatch, formState, formatMessage, onSchedulesChanged, schedules]);
 
     const handleToggleEnabled = useCallback(async (schedule: AgentSchedule) => {
         setBusyScheduleId(schedule.id);
         setActionError(null);
         setStatusNotice(null);
         try {
-            const updated = await updateAgentSchedule(schedule.id, {enabled: !schedule.enabled});
+            const res = await dispatch(updateAgentScheduleAction(schedule.id, {enabled: !schedule.enabled}));
+            if (res?.error || !res?.data) {
+                throw res?.error || new Error('Failed to update schedule status.');
+            }
+            const updated = res.data;
             const nextList = schedules.map((item) => (item.id === updated.id ? updated : item));
-            setSchedules(nextList);
             onSchedulesChanged?.(nextList);
             setStatusNotice(updated.enabled ?
                 formatMessage({id: 'agent_harness.schedules.resumed_notice', defaultMessage: 'Schedule resumed.'}) :
@@ -455,14 +532,17 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         } finally {
             setBusyScheduleId(null);
         }
-    }, [formatMessage, onSchedulesChanged, schedules]);
+    }, [dispatch, formatMessage, onSchedulesChanged, schedules]);
 
     const handleRunNow = useCallback(async (schedule: AgentSchedule) => {
         setBusyScheduleId(schedule.id);
         setActionError(null);
         setStatusNotice(null);
         try {
-            await runAgentScheduleNow(schedule.id);
+            const res = await dispatch(runAgentScheduleNowAction(schedule.id));
+            if (res?.error) {
+                throw res.error;
+            }
             setStatusNotice(formatMessage(
                 {
                     id: 'agent_harness.schedules.run_started_notice',
@@ -470,9 +550,6 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                 },
                 {title: schedule.title || 'Schedule'},
             ));
-            const refreshed = await listAgentSchedules();
-            setSchedules(refreshed);
-            onSchedulesChanged?.(refreshed);
         } catch (err) {
             setActionError((err as Error)?.message || formatMessage({
                 id: 'agent_harness.schedules.run_error',
@@ -481,16 +558,18 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         } finally {
             setBusyScheduleId(null);
         }
-    }, [formatMessage, onSchedulesChanged]);
+    }, [dispatch, formatMessage]);
 
     const handleDeleteConfirmed = useCallback(async (schedule: AgentSchedule) => {
         setBusyScheduleId(schedule.id);
         setActionError(null);
         setStatusNotice(null);
         try {
-            await deleteAgentSchedule(schedule.id);
+            const res = await dispatch(deleteAgentScheduleAction(schedule.id));
+            if (res?.error) {
+                throw res.error;
+            }
             const nextList = schedules.filter((item) => item.id !== schedule.id);
-            setSchedules(nextList);
             onSchedulesChanged?.(nextList);
             setConfirmDeleteId(null);
             setStatusNotice(formatMessage({
@@ -505,7 +584,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
         } finally {
             setBusyScheduleId(null);
         }
-    }, [formatMessage, onSchedulesChanged, schedules]);
+    }, [dispatch, formatMessage, onSchedulesChanged, schedules]);
 
     const resolveTargetChannelLabel = useCallback((channelId?: string): string => {
         if (!channelId) {
@@ -884,9 +963,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                                 >
                                     <ClockOutlineIcon size={14}/>
                                     <span>
-                                        {formState.preset.kind === 'interval' ?
-                                            formPreviewTiming :
-                                            `${formPreviewTiming} (UTC)`}
+                                        {formPreviewTiming}
                                     </span>
                                 </div>
                             )}
@@ -1111,41 +1188,43 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                 {statusNotice || ''}
             </div>
 
-            <div className='AgentSchedulesPanel__header'>
-                <p className='AgentSchedulesPanel__intro'>
-                    <FormattedMessage
-                        id='agent_harness.schedules.intro'
-                        defaultMessage='Run recurring tasks automatically on a schedule in your workspace.'
-                    />
-                </p>
-                <div className='AgentSchedulesPanel__headerActions'>
-                    <button
-                        type='button'
-                        className='btn btn-tertiary btn-xs'
-                        onClick={loadSchedules}
-                        disabled={loading}
-                        aria-label={formatMessage({
-                            id: 'agent_harness.schedules.refresh',
-                            defaultMessage: 'Refresh schedules',
-                        })}
-                        data-testid='agent-schedules-refresh-btn'
-                    >
-                        <RefreshIcon size={14}/>
-                    </button>
-                    <button
-                        type='button'
-                        className='btn btn-primary btn-xs'
-                        onClick={openCreateForm}
-                        data-testid='agent-schedules-new-btn'
-                    >
-                        <PlusIcon size={14}/>
+            {!hideToolbar && (
+                <div className='AgentSchedulesPanel__header'>
+                    <p className='AgentSchedulesPanel__intro'>
                         <FormattedMessage
-                            id='agent_harness.schedules.new_btn'
-                            defaultMessage='New schedule'
+                            id='agent_harness.schedules.intro'
+                            defaultMessage='Run recurring tasks automatically on a schedule in your workspace.'
                         />
-                    </button>
+                    </p>
+                    <div className='AgentSchedulesPanel__headerActions'>
+                        <button
+                            type='button'
+                            className='btn btn-tertiary btn-xs'
+                            onClick={() => loadSchedules(true)}
+                            disabled={loading}
+                            aria-label={formatMessage({
+                                id: 'agent_harness.schedules.refresh',
+                                defaultMessage: 'Refresh schedules',
+                            })}
+                            data-testid='agent-schedules-refresh-btn'
+                        >
+                            <RefreshIcon size={14}/>
+                        </button>
+                        <button
+                            type='button'
+                            className='btn btn-primary btn-xs'
+                            onClick={openCreateForm}
+                            data-testid='agent-schedules-new-btn'
+                        >
+                            <PlusIcon size={14}/>
+                            <FormattedMessage
+                                id='agent_harness.schedules.new_btn'
+                                defaultMessage='New schedule'
+                            />
+                        </button>
+                    </div>
                 </div>
-            </div>
+            )}
 
             {statusNotice && (
                 <div
@@ -1169,7 +1248,7 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                         <button
                             type='button'
                             className='btn btn-tertiary btn-xs'
-                            onClick={loadSchedules}
+                            onClick={() => loadSchedules(true)}
                         >
                             <FormattedMessage
                                 id='agent_harness.schedules.retry'
@@ -1310,21 +1389,51 @@ const AgentSchedulesPanel: React.FC<AgentSchedulesPanelProps> = ({
                                             defaultMessage='Next run: {time}'
                                             values={{
                                                 time: schedule.enabled && schedule.next_run_at > 0 ?
-                                                    formatScheduleTimestamp(schedule.next_run_at) :
-                                                    'Paused',
+                                                    formatTimestamp(schedule.next_run_at) :
+                                                    formatMessage({id: 'agent_harness.schedules.status_paused', defaultMessage: 'Paused'}),
                                             }}
                                         />
                                     </span>
                                     <span>
-                                        <FormattedMessage
-                                            id='agent_harness.schedules.last_run'
-                                            defaultMessage='Last run: {time}'
-                                            values={{
-                                                time: schedule.last_run_at > 0 ?
-                                                    formatScheduleTimestamp(schedule.last_run_at) :
-                                                    'Not run yet',
-                                            }}
-                                        />
+                                        {schedule.last_run_at > 0 || schedule.last_run_id ? (
+                                            <>
+                                                <FormattedMessage
+                                                    id='agent_harness.schedules.last_run_label'
+                                                    defaultMessage='Last run: '
+                                                />
+                                                {schedule.last_run_id && currentTeam?.name ? (
+                                                    <Link
+                                                        to={getAgentRunRoute(currentTeam.name, schedule.last_run_id)}
+                                                        className='AgentSchedulesPanel__runLink'
+                                                        aria-label={formatMessage(
+                                                            {
+                                                                id: 'agent_harness.schedules.open_last_run_aria',
+                                                                defaultMessage: 'Open latest run thread for {title}, {time}',
+                                                            },
+                                                            {
+                                                                title: schedule.title || formatMessage({id: 'agent_harness.schedules.untitled', defaultMessage: 'Untitled schedule'}),
+                                                                time: schedule.last_run_at > 0 ? formatTimestamp(schedule.last_run_at) : formatMessage({id: 'agent_harness.schedules.latest_run', defaultMessage: 'latest run'}),
+                                                            },
+                                                        )}
+                                                        data-testid={`agent-schedule-last-run-link-${schedule.id}`}
+                                                    >
+                                                        <span>
+                                                            {schedule.last_run_at > 0 ?
+                                                                formatTimestamp(schedule.last_run_at) :
+                                                                formatMessage({id: 'agent_harness.schedules.open_latest_run', defaultMessage: 'Open latest run'})}
+                                                        </span>
+                                                        <OpenInNewIcon size={12}/>
+                                                    </Link>
+                                                ) : (
+                                                    <span>{formatTimestamp(schedule.last_run_at)}</span>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <FormattedMessage
+                                                id='agent_harness.schedules.no_runs_yet'
+                                                defaultMessage='No runs yet'
+                                            />
+                                        )}
                                     </span>
                                 </div>
 

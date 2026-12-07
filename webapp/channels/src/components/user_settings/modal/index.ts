@@ -14,6 +14,7 @@ import {getCurrentUser, getUser as getUserSelector} from 'mattermost-redux/selec
 
 import {getBasePath} from 'selectors/general';
 import {getPluginUserSettings} from 'selectors/plugins';
+import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 
 import {makeAsyncComponent} from 'components/async_load';
 
@@ -38,6 +39,7 @@ function mapStateToProps(state: GlobalState, ownProps: OwnProps) {
         requireEmailVerification,
         basePath: getBasePath(state),
         pluginSettings: getPluginUserSettings(state),
+        isAgentHarnessEnabled: isAgentHarnessEnabled(state),
     };
 }
 

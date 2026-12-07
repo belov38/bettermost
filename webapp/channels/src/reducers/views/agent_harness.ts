@@ -9,6 +9,7 @@ import type {
     AgentRun,
     AgentRunDetail,
     AgentRuntimeRequest,
+    AgentSchedule,
     AgentThread,
     AgentThreadDetail,
     AgentToolCall,
@@ -1528,6 +1529,126 @@ export default function agentHarness(
             runDetailsByRunId: nextRunDetails,
             runtimeRequestsById: nextRequests,
             lastRunOutcomeByThreadId: nextOutcomesForDetail,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_SCHEDULES_LOADING: {
+        const data = action.data as {userId?: string; fetchSeq?: number} | undefined;
+        const userChanged = Boolean(data?.userId && state.schedulesUserId && state.schedulesUserId !== data.userId);
+        const incomingSeq = typeof data?.fetchSeq === 'number' ? data.fetchSeq : 0;
+        const nextFetchSeq = userChanged ? incomingSeq : Math.max(state.schedulesFetchSeq ?? 0, incomingSeq);
+        return {
+            ...state,
+            ...(userChanged ? {
+                schedulesById: {},
+                schedulesLoaded: false,
+                schedulesUserId: data?.userId,
+                schedulesMutationGen: 0,
+            } : {
+                schedulesUserId: data?.userId || state.schedulesUserId,
+            }),
+            schedulesFetchSeq: nextFetchSeq,
+            schedulesLoading: true,
+            schedulesError: null,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_SCHEDULES_ERROR: {
+        const data = action.data as {error?: string; fetchSeq?: number; userId?: string} | undefined;
+        if (typeof data?.fetchSeq === 'number' && data.fetchSeq < (state.schedulesFetchSeq ?? 0)) {
+            return state;
+        }
+        if (data?.userId && state.schedulesUserId && state.schedulesUserId !== data.userId) {
+            return state;
+        }
+        return {
+            ...state,
+            schedulesLoading: false,
+            schedulesError: data?.error || 'Failed to load schedules.',
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_SCHEDULES_RECEIVED: {
+        const data = action.data as {
+            schedules?: AgentSchedule[];
+            userId?: string;
+            fetchSeq?: number;
+            mutationGen?: number;
+        } | undefined;
+        const schedules = Array.isArray(data?.schedules) ? data.schedules : [];
+        const incomingUserId = data?.userId || '';
+        if (incomingUserId && state.schedulesUserId && state.schedulesUserId !== incomingUserId) {
+            return state;
+        }
+        if (typeof data?.fetchSeq === 'number' && data.fetchSeq < (state.schedulesFetchSeq ?? 0)) {
+            return state;
+        }
+        if (typeof data?.mutationGen === 'number' && data.mutationGen < (state.schedulesMutationGen ?? 0)) {
+            return {
+                ...state,
+                schedulesLoading: false,
+            };
+        }
+
+        const nextById: Record<string, AgentSchedule> = {};
+        for (const item of schedules) {
+            if (item?.id && !item.delete_at) {
+                nextById[item.id] = item;
+            }
+        }
+        return {
+            ...state,
+            schedulesById: nextById,
+            schedulesUserId: incomingUserId || state.schedulesUserId,
+            schedulesLoaded: true,
+            schedulesLoading: false,
+            schedulesError: null,
+            schedulesFetchSeq: typeof data?.fetchSeq === 'number' ? data.fetchSeq : (state.schedulesFetchSeq ?? 0),
+            schedulesMutationGen: state.schedulesMutationGen ?? 0,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_SCHEDULE_UPSERTED: {
+        const data = action.data as {schedule?: AgentSchedule; userId?: string} | undefined;
+        const schedule = data?.schedule;
+        if (!schedule?.id) {
+            return state;
+        }
+        const incomingUserId = data?.userId || schedule.user_id || '';
+        if (incomingUserId && state.schedulesUserId && state.schedulesUserId !== incomingUserId) {
+            return state;
+        }
+        const nextById: Record<string, AgentSchedule> = {...(state.schedulesById ?? {})};
+        if (schedule.delete_at) {
+            delete nextById[schedule.id];
+        } else {
+            nextById[schedule.id] = schedule;
+        }
+        return {
+            ...state,
+            schedulesById: nextById,
+            schedulesUserId: incomingUserId || state.schedulesUserId,
+            schedulesError: null,
+            schedulesMutationGen: (state.schedulesMutationGen ?? 0) + 1,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_SCHEDULE_DELETED: {
+        const data = action.data as {scheduleId?: string; userId?: string} | undefined;
+        const scheduleId = data?.scheduleId;
+        if (!scheduleId) {
+            return state;
+        }
+        if (data?.userId && state.schedulesUserId && state.schedulesUserId !== data.userId) {
+            return state;
+        }
+        const nextById: Record<string, AgentSchedule> = {...(state.schedulesById ?? {})};
+        delete nextById[scheduleId];
+        return {
+            ...state,
+            schedulesById: nextById,
+            schedulesError: null,
+            schedulesMutationGen: (state.schedulesMutationGen ?? 0) + 1,
         };
     }
 

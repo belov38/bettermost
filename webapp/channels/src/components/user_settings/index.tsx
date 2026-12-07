@@ -3,12 +3,14 @@
 
 import React from 'react';
 
+import type {AgentSettingsModalIntent, AgentSettingsModalTab} from '@mattermost/types/agent_harness';
 import type {PreferencesType} from '@mattermost/types/preferences';
 import type {UserProfile} from '@mattermost/types/users';
 
 import type {PluginConfiguration} from 'types/plugins/user_settings';
 
 import AdvancedTab from './advanced';
+import AgentSettingsTab from './ai_agents/agent_settings';
 import DisplayTab from './display';
 import GeneralTab from './general';
 import NotificationsTab from './notifications';
@@ -28,6 +30,10 @@ export type Props = {
     pluginSettings: {[tabName: string]: PluginConfiguration};
     userPreferences?: PreferencesType;
     adminMode?: boolean;
+    isAgentHarnessEnabled?: boolean;
+    agentSettingsSection?: AgentSettingsModalTab;
+    agentSettingsFocusProviderId?: string;
+    agentSettingsIntent?: AgentSettingsModalIntent;
 };
 
 export default function UserSettings(props: Props) {
@@ -97,6 +103,18 @@ export default function UserSettings(props: Props) {
                     adminMode={props.adminMode}
                     userId={props.user.id}
                     userPreferences={props.userPreferences}
+                />
+            </div>
+        );
+    } else if (props.activeTab === 'ai_agents' && props.isAgentHarnessEnabled && !props.adminMode) {
+        return (
+            <div>
+                <AgentSettingsTab
+                    closeModal={props.closeModal}
+                    collapseModal={props.collapseModal}
+                    initialSection={props.agentSettingsSection}
+                    focusProviderId={props.agentSettingsFocusProviderId}
+                    intent={props.agentSettingsIntent}
                 />
             </div>
         );

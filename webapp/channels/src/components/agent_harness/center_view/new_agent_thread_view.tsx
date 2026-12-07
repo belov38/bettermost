@@ -25,9 +25,9 @@ import {
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     getAgentThreadRoute,
+    openAgentSettings,
     wakeHarnessEnvironment,
 } from 'actions/agent_harness';
-import {openModal} from 'actions/views/modals';
 import {
     areAgentProvidersLoaded,
     areAgentProvidersLoading,
@@ -51,7 +51,6 @@ import {
     loadComposerDraft,
     setMemoryComposerDraft,
 } from 'components/agent_harness/composer/composer_drafts';
-import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import {
     getProviderEligibility,
     hasSingleConfigurableProvider,
@@ -61,7 +60,7 @@ import {
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
 import {getHistory} from 'utils/browser_history';
-import {ModalIdentifiers, Preferences} from 'utils/constants';
+import {Preferences} from 'utils/constants';
 
 import type {GlobalState} from 'types/store';
 
@@ -316,14 +315,10 @@ const NewAgentThreadView: React.FC = () => {
         providerInstanceId?: string;
         intent?: AgentSettingsModalIntent;
     }) => {
-        dispatch(openModal({
-            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
-            dialogType: AgentEnvironmentModal,
-            dialogProps: {
-                initialTab: options?.tab ?? 'providers',
-                focusProviderId: options?.providerInstanceId,
-                intent: options?.intent,
-            },
+        dispatch(openAgentSettings({
+            section: options?.tab ?? 'providers',
+            focusProviderId: options?.providerInstanceId,
+            intent: options?.intent,
         }));
     }, [dispatch]);
 

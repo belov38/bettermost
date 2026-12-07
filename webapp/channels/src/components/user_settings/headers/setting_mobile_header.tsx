@@ -5,6 +5,8 @@ import type {ReactNode} from 'react';
 import React from 'react';
 import {useIntl} from 'react-intl';
 
+import {ChevronLeftIcon} from '@mattermost/compass-icons/components';
+
 type Props = {
     text: ReactNode;
     closeModal: () => void;
@@ -30,17 +32,17 @@ const SettingMobileHeader = ({
             </button>
             <h4 className='modal-title'>
                 <button
+                    type='button'
                     className='style--none modal-back'
                     onClick={collapseModal}
+                    aria-label={intl.formatMessage({
+                        id: 'user.settings.modal.back_to_settings',
+                        defaultMessage: 'Back to settings',
+                    })}
                 >
-                    <i
-                        className='fa fa-angle-left'
-                        aria-label={
-                            intl.formatMessage({
-                                id: 'generic_icons.collapse',
-                                defaultMessage: 'Collapse Icon',
-                            })
-                        }
+                    <ChevronLeftIcon
+                        size={20}
+                        aria-hidden='true'
                     />
                 </button>
                 {text}

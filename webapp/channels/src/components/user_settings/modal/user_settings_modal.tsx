@@ -6,6 +6,7 @@ import {FormattedMessage, injectIntl} from 'react-intl';
 import type {IntlShape} from 'react-intl';
 
 import {GenericModal} from '@mattermost/components';
+import type {AgentSettingsModalIntent, AgentSettingsModalTab} from '@mattermost/types/agent_harness';
 import type {PreferencesType} from '@mattermost/types/preferences';
 import type {UserProfile} from '@mattermost/types/users';
 
@@ -33,12 +34,17 @@ export type OwnProps = {
     isContentProductSettings: boolean;
     userPreferences?: PreferencesType;
     activeTab?: string;
+    agentSettingsSection?: AgentSettingsModalTab;
+    agentSettingsFocusProviderId?: string;
+    agentSettingsIntent?: AgentSettingsModalIntent;
+    revealMobileContent?: boolean;
 };
 
 export type Props = OwnProps & {
     intl: IntlShape;
     basePath: string;
     pluginSettings: {[pluginId: string]: PluginConfiguration};
+    isAgentHarnessEnabled?: boolean;
     user?: UserProfile;
     onExited: () => void;
     focusOriginElement?: string;
@@ -117,6 +123,10 @@ class UserSettingsModal extends React.PureComponent<Props, State> {
 
         if (!this.props.adminMode) {
             this.setState({loading: false});
+        }
+
+        if (this.props.revealMobileContent && this.modalBodyRef.current) {
+            this.modalBodyRef.current.closest('.settings-modal')?.classList.add('display--content');
         }
     }
 
@@ -258,7 +268,7 @@ class UserSettingsModal extends React.PureComponent<Props, State> {
 
     getUserSettingsTabs = () => {
         const {formatMessage} = this.props.intl;
-        return [
+        const tabs = [
             {
                 name: 'notifications',
                 uiName: formatMessage({id: 'user.settings.modal.notifications', defaultMessage: 'Notifications'}),
@@ -277,13 +287,25 @@ class UserSettingsModal extends React.PureComponent<Props, State> {
                 icon: 'icon icon-dock-left',
                 iconTitle: formatMessage({id: 'user.settings.sidebar.icon', defaultMessage: 'Sidebar Settings Icon'}),
             },
-            {
-                name: 'advanced',
-                uiName: formatMessage({id: 'user.settings.modal.advanced', defaultMessage: 'Advanced'}),
-                icon: 'icon icon-tune',
-                iconTitle: formatMessage({id: 'user.settings.advance.icon', defaultMessage: 'Advanced Settings Icon'}),
-            },
         ];
+
+        if (this.props.isAgentHarnessEnabled && !this.props.adminMode) {
+            tabs.push({
+                name: 'ai_agents',
+                uiName: formatMessage({id: 'user.settings.modal.aiAgents', defaultMessage: 'AI Agents'}),
+                icon: 'icon icon-creation-outline',
+                iconTitle: formatMessage({id: 'user.settings.aiAgents.icon', defaultMessage: 'AI Agents Settings Icon'}),
+            });
+        }
+
+        tabs.push({
+            name: 'advanced',
+            uiName: formatMessage({id: 'user.settings.modal.advanced', defaultMessage: 'Advanced'}),
+            icon: 'icon icon-tune',
+            iconTitle: formatMessage({id: 'user.settings.advance.icon', defaultMessage: 'Advanced Settings Icon'}),
+        });
+
+        return tabs;
     };
 
     getProfileSettingsTab = () => {
@@ -409,6 +431,10 @@ class UserSettingsModal extends React.PureComponent<Props, State> {
                                         user={this.props.user}
                                         adminMode={this.props.adminMode}
                                         userPreferences={this.props.userPreferences}
+                                        isAgentHarnessEnabled={this.props.isAgentHarnessEnabled}
+                                        agentSettingsSection={this.props.agentSettingsSection}
+                                        agentSettingsFocusProviderId={this.props.agentSettingsFocusProviderId}
+                                        agentSettingsIntent={this.props.agentSettingsIntent}
                                     />
                                 </div>
                             </div>

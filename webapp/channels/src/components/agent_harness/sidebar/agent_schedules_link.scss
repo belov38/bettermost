@@ -1,0 +1,38 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+.SidebarAgentSchedules {
+    .SidebarAgentSchedules__icon {
+        flex-shrink: 0;
+        margin-right: 10px;
+        opacity: 0.72;
+    }
+
+    .SidebarAgentSchedules__indicators {
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        margin-left: auto;
+        gap: 6px;
+    }
+
+    .SidebarAgentSchedules__attentionDot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--dnd-indicator, #f59e0b);
+        box-shadow: 0 0 0 2px rgba(var(--sidebar-bg-rgb), 0.75);
+    }
+
+    .SidebarAgentSchedules__count {
+        color: rgba(var(--sidebar-text-rgb), 0.64);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+        line-height: 16px;
+    }
+
+    .SidebarLink.active .SidebarAgentSchedules__count {
+        color: var(--sidebar-text);
+    }
+}
