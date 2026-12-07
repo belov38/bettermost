@@ -3035,6 +3035,37 @@ func (o *Orchestrator) GetRunWithThreadByResponsePostID(rctx request.CTX, respon
 	return run, thread, nil
 }
 
+func isAcceptForSessionDecision(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var parsed struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false
+	}
+	d := strings.TrimSpace(parsed.Decision)
+	return d == "acceptForSession" || d == "acceptAlways"
+}
+
+func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.AgentRuntimeMode {
+	if prov != nil && len(prov.Capabilities.RuntimeModes) > 0 {
+		for _, preferred := range []model.AgentRuntimeMode{
+			model.AgentRuntimeModeFullAccess,
+			model.AgentRuntimeModeAuto,
+			model.AgentRuntimeModeAutoAcceptEdits,
+		} {
+			for _, supported := range prov.Capabilities.RuntimeModes {
+				if supported == preferred {
+					return preferred
+				}
+			}
+		}
+	}
+	return model.AgentRuntimeModeFullAccess
+}
+
 // RespondRuntimeRequest serializes per-requestID so at most one answer reaches the runner,
 // performs a synchronous socket write (SendCommandSync) so write failures return 503 without
 // burning the pending request, and persists resolution in Postgres.
@@ -3109,6 +3140,55 @@ func (o *Orchestrator) RespondRuntimeRequest(
 		ResponsePostID: run.ResponsePostId,
 	}
 	o.projector.HandleRequestResolved(meta, req)
+
+	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
+	// approval request, promote the thread's persisted runtime_mode to full-access (or the
+	// provider's highest autonomous mode) so all subsequent turns run autonomously, and
+	// mark any sibling pending approval requests in the same run resolved in lockstep with
+	// the runner's auto-approval of remaining tool calls.
+	if req.Kind == model.AgentRuntimeRequestKindApproval &&
+		status == model.AgentRuntimeRequestStatusApproved &&
+		isAcceptForSessionDecision(response) {
+		unlockThread := o.lockThread(thread.Id)
+		latestThread, getErr := o.store.GetThread(masterCtx, thread.Id)
+		if getErr == nil && latestThread != nil {
+			var prov *model.AgentProviderInstance
+			if latestThread.ProviderInstanceId != "" && latestThread.EnvironmentId != "" {
+				if instances, listErr := o.store.ListProviderInstancesByEnv(masterCtx, latestThread.EnvironmentId); listErr == nil {
+					for _, inst := range instances {
+						if inst != nil && inst.Id == latestThread.ProviderInstanceId {
+							prov = inst
+							break
+						}
+					}
+				}
+			}
+			targetMode := resolveAutonomousModeForProvider(prov)
+			if latestThread.RuntimeMode != targetMode {
+				latestThread.RuntimeMode = targetMode
+				if updated, updErr := o.store.UpdateThread(masterCtx, latestThread); updErr == nil && updated != nil {
+					o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
+				}
+			}
+		}
+		unlockThread()
+
+		if siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, run.Id); listErr == nil {
+			for _, sibling := range siblingReqs {
+				if sibling == nil || sibling.Id == req.Id ||
+					sibling.Kind != model.AgentRuntimeRequestKindApproval ||
+					sibling.Status != model.AgentRuntimeRequestStatusPending {
+					continue
+				}
+				if sibErr := o.store.ResolveRuntimeRequest(masterCtx, sibling.Id, model.AgentRuntimeRequestStatusApproved, response, now); sibErr == nil {
+					sibling.Status = model.AgentRuntimeRequestStatusApproved
+					sibling.Response = response
+					sibling.ResolvedAt = now
+					o.projector.HandleRequestResolved(meta, sibling)
+				}
+			}
+		}
+	}
 
 	return req, nil
 }

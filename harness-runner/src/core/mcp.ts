@@ -2,6 +2,19 @@ import * as net from "node:net";
 
 export const DEFAULT_BETTERMOST_MCP_SERVER_NAME = "bettermost";
 
+/**
+ * Compact system-level Cowork guidance appended whenever the Bettermost MCP server
+ * is attached to a run, so agents proactively publish interactive HTML widgets via
+ * `html_render` and manage recurring tasks via `bettermost_schedule_task` without
+ * requiring users to mention internal tool names or markers.
+ */
+export const BETTERMOST_COWORK_INSTRUCTIONS = [
+  "<bettermost_cowork_instructions>",
+  "- Visuals & HTML widgets: When a chart, dashboard, comparison table, diagram, timeline, or interactive UI would communicate better than prose (or whenever the user asks for a visual/widget/dashboard), build a self-contained strictly declarative HTML + inline CSS + inline SVG document (zero JavaScript, no external URLs, using Bettermost CSS variables `--bm-bg`, `--bm-surface`, `--bm-fg`, `--bm-muted`, `--bm-border`, `--bm-accent`, `--bm-chart-1..6`, responsive for 360px+ mobile screens), validate with `html_preview` if needed, and publish it with `html_render`. The rendered widget appears automatically inline in your reply — do not paste raw HTML or JSON markers.",
+  "- Recurring schedules: When the user asks to run a task periodically on a schedule, manage it with `bettermost_schedule_task` (create, list, pause, resume, delete).",
+  "</bettermost_cowork_instructions>",
+].join("\n");
+
 export class McpConfigError extends Error {
   constructor(message: string) {
     super(message);

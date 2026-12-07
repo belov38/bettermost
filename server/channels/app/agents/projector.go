@@ -1864,9 +1864,11 @@ func marshalProjectedToolCalls(toolCalls []AgentsToolCall, maxBytes int) ([]byte
 		return raw, err
 	}
 
-	// Pass 1: drop Results to preserve tool call arguments and timeline metadata.
+	// Pass 1: drop non-deliverable Results to preserve tool call arguments and html_render artifact metadata.
 	for i := range sanitized {
-		sanitized[i].Result = ""
+		if !isHTMLDeliverableTool(sanitized[i].Name) {
+			sanitized[i].Result = ""
+		}
 	}
 	raw, err = json.Marshal(sanitized)
 	if err != nil || len(raw) <= maxBytes {

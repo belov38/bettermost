@@ -13,6 +13,7 @@ import {
     FileTextOutlineIcon,
     ShareVariantOutlineIcon,
 } from '@mattermost/compass-icons/components';
+import type {AgentToolCall} from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
 import {getTheme} from 'mattermost-redux/selectors/entities/preferences';
@@ -147,6 +148,150 @@ export function extractHTMLArtifactsFromText(text: string): ExtractedHTMLArtifac
 
     const cleanedText = cleaned.replace(/\n{3,}/g, '\n\n').trim();
     return {artifacts, cleanedText};
+}
+
+function isHTMLRenderToolName(name: string | undefined): boolean {
+    if (!name) {
+        return false;
+    }
+    const lower = name.trim().toLowerCase();
+    return lower === 'html_render' ||
+        lower.endsWith('__html_render') ||
+        lower.endsWith('.html_render') ||
+        lower.endsWith('/html_render') ||
+        lower.endsWith(':html_render');
+}
+
+function parseHTMLArtifactPayload(raw: unknown): HTMLArtifactReference | null {
+    if (!raw) {
+        return null;
+    }
+    let obj: Record<string, unknown> | null = null;
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(trimmed) as unknown;
+            if (Array.isArray(parsed)) {
+                for (const item of parsed) {
+                    const nested = parseHTMLArtifactPayload(item);
+                    if (nested) {
+                        return nested;
+                    }
+                }
+                return null;
+            }
+            if (parsed && typeof parsed === 'object') {
+                obj = parsed as Record<string, unknown>;
+            }
+        } catch {
+            return null;
+        }
+    } else if (Array.isArray(raw)) {
+        for (const item of raw) {
+            const nested = parseHTMLArtifactPayload(item);
+            if (nested) {
+                return nested;
+            }
+        }
+        return null;
+    } else if (typeof raw === 'object') {
+        obj = raw as Record<string, unknown>;
+    }
+    if (!obj) {
+        return null;
+    }
+
+    // Handle MCP ToolResult envelopes: {content: [{type: 'text', text: '{"artifact_id":...}'}]}
+    if (Array.isArray(obj.content)) {
+        for (const block of obj.content) {
+            if (block && typeof block === 'object' && typeof (block as Record<string, unknown>).text === 'string') {
+                const nested = parseHTMLArtifactPayload((block as Record<string, unknown>).text);
+                if (nested) {
+                    return nested;
+                }
+            }
+        }
+    }
+    if (typeof obj.text === 'string' && !obj.artifact_id && !obj.artifactId) {
+        const nested = parseHTMLArtifactPayload(obj.text);
+        if (nested) {
+            return nested;
+        }
+    }
+
+    let rawId = '';
+    if (typeof obj.artifact_id === 'string') {
+        rawId = obj.artifact_id.trim();
+    } else if (typeof obj.artifactId === 'string') {
+        rawId = obj.artifactId.trim();
+    }
+    if (!rawId || !ARTIFACT_ID_REGEX.test(rawId)) {
+        return null;
+    }
+    const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
+    let rawChannelId = '';
+    if (typeof obj.channel_id === 'string') {
+        rawChannelId = obj.channel_id.trim();
+    } else if (typeof obj.channelId === 'string') {
+        rawChannelId = obj.channelId.trim();
+    }
+    const rawHeight = typeof obj.height === 'number' && Number.isFinite(obj.height) ?
+        clampHTMLRenderHeight(obj.height) :
+        undefined;
+    return {
+        artifactId: rawId,
+        title: rawTitle || 'HTML Deliverable',
+        ...(rawChannelId ? {channelId: rawChannelId} : {}),
+        ...(rawHeight === undefined ? {} : {height: rawHeight}),
+    };
+}
+
+/**
+ * Automatically extracts published HTML deliverables from completed `html_render` tool call
+ * results so widgets render inline in the reply even when the agent omits a markdown marker.
+ */
+export function extractHTMLArtifactsFromToolCalls(toolCalls?: readonly AgentToolCall[]): HTMLArtifactReference[] {
+    if (!toolCalls || toolCalls.length === 0) {
+        return [];
+    }
+    const artifacts: HTMLArtifactReference[] = [];
+    const seenIds = new Set<string>();
+    for (const tc of toolCalls) {
+        if (!tc || !isHTMLRenderToolName(tc.name)) {
+            continue;
+        }
+        const parsed = parseHTMLArtifactPayload(tc.result);
+        if (!parsed || seenIds.has(parsed.artifactId)) {
+            continue;
+        }
+        seenIds.add(parsed.artifactId);
+        artifacts.push(parsed);
+    }
+    return artifacts;
+}
+
+export function mergeHTMLArtifacts(
+    primary: readonly HTMLArtifactReference[],
+    secondary: readonly HTMLArtifactReference[],
+): HTMLArtifactReference[] {
+    if (primary.length === 0) {
+        return [...secondary];
+    }
+    if (secondary.length === 0) {
+        return [...primary];
+    }
+    const merged: HTMLArtifactReference[] = [];
+    const seen = new Set<string>();
+    for (const item of [...primary, ...secondary]) {
+        if (!seen.has(item.artifactId)) {
+            seen.add(item.artifactId);
+            merged.push(item);
+        }
+    }
+    return merged;
 }
 
 export const HTMLRenderCard: React.FC<HTMLRenderCardProps> = ({

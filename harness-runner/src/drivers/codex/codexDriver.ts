@@ -19,6 +19,7 @@ import type {
   UnloadThreadParams,
 } from "../../core/driver.js";
 import {
+  BETTERMOST_COWORK_INSTRUCTIONS,
   DEFAULT_BETTERMOST_MCP_SERVER_NAME,
   type TurnMcpConfig,
 } from "../../core/mcp.js";
@@ -89,6 +90,7 @@ interface ActiveTurnContext {
   pendingInterrupt: boolean;
   interruptSent: boolean;
   interruptConfirmed: boolean;
+  autoApproveRemaining: boolean;
   latestUsage?: AgentTokenUsage;
   readonly planMarkdownByItem: Map<string, string>;
 }
@@ -544,6 +546,7 @@ export class CodexDriver implements HarnessDriver {
       pendingInterrupt: false,
       interruptSent: false,
       interruptConfirmed: false,
+      autoApproveRemaining: false,
       planMarkdownByItem: new Map(),
     };
     this.activeTurnsByRunId.set(params.runId, turnCtx);
@@ -612,6 +615,7 @@ export class CodexDriver implements HarnessDriver {
           {
             cwd: params.cwd,
             ...(params.model ? { model: params.model } : {}),
+            ...(params.mcp ? { developerInstructions: BETTERMOST_COWORK_INSTRUCTIONS } : {}),
             ...(startConfig ? { config: startConfig } : {}),
           },
           this.rpcTimeoutMs,
@@ -824,6 +828,29 @@ export class CodexDriver implements HarnessDriver {
     }
 
     this.pendingRequests.delete(key);
+    if (
+      pending.kind === "approval" &&
+      params.status === "approved" &&
+      extractApprovalDecision(params) === "acceptForSession"
+    ) {
+      const activeCtx = this.activeTurnsByRunId.get(params.runId);
+      if (activeCtx) {
+        activeCtx.autoApproveRemaining = true;
+      }
+      for (const [sibKey, sibling] of [...this.pendingRequests.entries()]) {
+        if (sibling.runId === params.runId && sibling.kind === "approval") {
+          this.pendingRequests.delete(sibKey);
+          sibling.resolve({
+            requestId: sibling.nativeRequestId,
+            runId: sibling.runId,
+            threadId: sibling.threadId,
+            nativeRequestId: sibling.nativeRequestId,
+            status: "approved",
+            response: { decision: "acceptForSession" },
+          });
+        }
+      }
+    }
     pending.resolve(params);
   }
 
@@ -1868,6 +1895,16 @@ export class CodexDriver implements HarnessDriver {
       readonly payload: Record<string, unknown>;
     },
   ): Promise<RespondRequestParams> {
+    if (input.kind === "approval" && ctx.autoApproveRemaining) {
+      return Promise.resolve({
+        requestId: input.nativeRequestId,
+        runId: ctx.runId,
+        threadId: ctx.threadId,
+        nativeRequestId: input.nativeRequestId,
+        status: "approved",
+        response: { decision: "acceptForSession" },
+      });
+    }
     let effectiveRequestId = input.nativeRequestId;
     let key = pendingRequestKey(ctx.runId, effectiveRequestId);
     if (this.pendingRequests.has(key)) {

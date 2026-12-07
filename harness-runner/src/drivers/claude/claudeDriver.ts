@@ -27,6 +27,7 @@ import type {
   SteerTurnParams,
   UnloadThreadParams,
 } from "../../core/driver.js";
+import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
 import type {
   AgentInteractionMode,
@@ -197,6 +198,7 @@ interface PendingClaudeRequest {
   readonly threadId: string;
   readonly nativeRequestId: string;
   readonly kind: "approval" | "user_input";
+  readonly suppressAlwaysAllowRule?: boolean;
   readonly resolve: (params: RespondRequestParams) => void;
   readonly expire: (reason: string) => void;
 }
@@ -221,6 +223,7 @@ interface ActiveClaudeTurn {
   streamedTextInCurrentMessage: boolean;
   interruptRequested: boolean;
   interruptReason?: string;
+  autoApproveRemainingTools: boolean;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
   assistantMessageSeq: number;
@@ -770,6 +773,7 @@ export class ClaudeDriver implements HarnessDriver {
       hasStreamedOutput: false,
       streamedTextInCurrentMessage: false,
       interruptRequested: false,
+      autoApproveRemainingTools: false,
       recoveredFromLostSession: false,
       assistantMessageSeq: 0,
       pendingUserMessageUuids: [],
@@ -999,6 +1003,11 @@ export class ClaudeDriver implements HarnessDriver {
         ...(attemptResume && params.nativeThreadId ? { resume: params.nativeThreadId } : {}),
         ...(params.mcp
           ? {
+              systemPrompt: {
+                type: "preset" as const,
+                preset: "claude_code" as const,
+                append: BETTERMOST_COWORK_INSTRUCTIONS,
+              },
               mcpServers: {
                 [params.mcp.serverName]: {
                   type: "http" as const,
@@ -1675,6 +1684,13 @@ export class ClaudeDriver implements HarnessDriver {
       }
 
       const isAskUser = toolName === "AskUserQuestion";
+      if (!isAskUser && !options.suppressAlwaysAllowRule && ctx.autoApproveRemainingTools) {
+        return {
+          behavior: "allow",
+          updatedInput: input,
+          ...(options.toolUseID ? { toolUseID: options.toolUseID } : {}),
+        };
+      }
       const normalizedQuestions = isAskUser ? normalizeAskUserQuestions(input) : [];
 
       const requestPayload: Record<string, unknown> = isAskUser
@@ -1737,6 +1753,7 @@ export class ClaudeDriver implements HarnessDriver {
           threadId: ctx.threadId,
           nativeRequestId,
           kind: requestKind,
+          ...(options.suppressAlwaysAllowRule ? { suppressAlwaysAllowRule: true } : {}),
           expire,
           resolve: (resp) => {
             if (isAskUser) {
@@ -1765,6 +1782,30 @@ export class ClaudeDriver implements HarnessDriver {
               const decision = asString(resp.response.decision);
               const allowAlways =
                 decision === "acceptForSession" || decision === "acceptAlways";
+              if (allowAlways && !options.suppressAlwaysAllowRule) {
+                // "Allow for this thread" approves all remaining non-suppressed tool calls
+                // in this active run without prompting again (AskUserQuestion and
+                // suppressAlwaysAllowRule requests are never auto-approved).
+                ctx.autoApproveRemainingTools = true;
+                for (const [sibKey, sibling] of [...this.pendingRequests.entries()]) {
+                  if (
+                    sibKey !== key &&
+                    sibling.runId === ctx.runId &&
+                    sibling.kind === "approval" &&
+                    !sibling.suppressAlwaysAllowRule
+                  ) {
+                    this.pendingRequests.delete(sibKey);
+                    sibling.resolve({
+                      requestId: sibling.nativeRequestId,
+                      runId: sibling.runId,
+                      threadId: sibling.threadId,
+                      nativeRequestId: sibling.nativeRequestId,
+                      status: "approved",
+                      response: { decision: "acceptForSession" },
+                    });
+                  }
+                }
+              }
               // Never widen permissions beyond the active session or when suppressAlwaysAllowRule is set (#8)
               const sessionScopedPermissions =
                 allowAlways && !options.suppressAlwaysAllowRule && options.suggestions

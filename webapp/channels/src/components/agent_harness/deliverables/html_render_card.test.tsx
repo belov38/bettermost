@@ -10,6 +10,8 @@ import {
     HTMLRenderCard,
     clampHTMLRenderHeight,
     extractHTMLArtifactsFromText,
+    extractHTMLArtifactsFromToolCalls,
+    mergeHTMLArtifacts,
     resolveThemeAppearance,
 } from 'components/agent_harness/deliverables/html_render_card';
 
@@ -192,5 +194,43 @@ describe('components/agent_harness/deliverables/HTMLRenderCard', () => {
         expect(resolveThemeAppearance('#1e1e2e')).toBe('dark');
         expect(resolveThemeAppearance('#000')).toBe('dark');
         expect(resolveThemeAppearance(undefined)).toBe('light');
+    });
+
+    test('extractHTMLArtifactsFromToolCalls auto-detects html_render outputs across providers and deduplicates with text markers', () => {
+        const fromTools = extractHTMLArtifactsFromToolCalls([
+            {
+                id: 'tc1',
+                name: 'mcp__bettermost__html_render',
+                description: 'Publish widget',
+                status: 2,
+                result: JSON.stringify({
+                    content: [{type: 'text', text: JSON.stringify({artifact_id: 'art_auto_1', title: 'Sales KPI', height: 620})}],
+                }),
+            },
+            {
+                id: 'tc2',
+                name: 'bettermost.html_render',
+                description: 'Publish roadmap',
+                status: 2,
+                result: JSON.stringify({artifact_id: 'art_auto_2', title: 'Roadmap', height: 500}),
+            },
+            {
+                id: 'tc3',
+                name: 'mcp__bettermost__html_preview',
+                description: 'Preview only',
+                status: 2,
+                result: JSON.stringify({artifact_id: 'should_ignore_preview'}),
+            },
+        ]);
+        expect(fromTools).toEqual([
+            {artifactId: 'art_auto_1', title: 'Sales KPI', height: 620},
+            {artifactId: 'art_auto_2', title: 'Roadmap', height: 500},
+        ]);
+
+        const merged = mergeHTMLArtifacts(fromTools, [
+            {artifactId: 'art_auto_1', title: 'Sales KPI', height: 620},
+            {artifactId: 'art_text_only', title: 'Extra', height: 480},
+        ]);
+        expect(merged.map((a) => a.artifactId)).toEqual(['art_auto_1', 'art_auto_2', 'art_text_only']);
     });
 });

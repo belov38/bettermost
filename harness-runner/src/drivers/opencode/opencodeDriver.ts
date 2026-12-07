@@ -18,6 +18,7 @@ import type {
   SteerTurnParams,
   UnloadThreadParams,
 } from "../../core/driver.js";
+import { BETTERMOST_COWORK_INSTRUCTIONS } from "../../core/mcp.js";
 import type { ProcessLedger } from "../../core/processLedger.js";
 import { redactObject, redactSecrets } from "../../core/redact.js";
 import type {
@@ -134,6 +135,7 @@ interface ActiveOpenCodeTurn {
   promptAbortController?: AbortController;
   interruptRequested: boolean;
   interruptReason?: string;
+  autoApproveRemaining: boolean;
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
   stepUsageCounter: number;
@@ -881,6 +883,7 @@ export class OpenCodeDriver implements HarnessDriver {
       promptAccepted: false,
       turnActivityObserved: false,
       interruptRequested: false,
+      autoApproveRemaining: false,
       recoveredFromLostSession: false,
       stepUsageCounter: 0,
       usageByKey: new Map(),
@@ -1030,6 +1033,7 @@ export class OpenCodeDriver implements HarnessDriver {
         parts: [{ type: "text", text: effectivePrompt }],
         ...(parsedModel ? { model: parsedModel } : {}),
         ...(params.interactionMode === "plan" ? { agent: "plan" } : {}),
+        ...(params.mcp ? { system: BETTERMOST_COWORK_INSTRUCTIONS } : {}),
       };
 
       // Snapshot prior message IDs on resumed sessions before submitting the new prompt so
@@ -1209,6 +1213,38 @@ export class OpenCodeDriver implements HarnessDriver {
           reply,
           message,
         );
+        const decision = asString(params.response.decision);
+        if (
+          params.status === "approved" &&
+          (decision === "acceptForSession" || decision === "acceptAlways")
+        ) {
+          const activeCtx = this.activeTurnsByRunId.get(params.runId);
+          if (activeCtx) {
+            activeCtx.autoApproveRemaining = true;
+          }
+          for (const [sibKey, sibling] of [...this.pendingRequests.entries()]) {
+            if (
+              sibKey !== key &&
+              sibling.runId === params.runId &&
+              sibling.kind === "approval" &&
+              !sibling.inFlight
+            ) {
+              sibling.inFlight = true;
+              const sibReply = mapApprovalReply(
+                { ...params, nativeRequestId: sibling.nativeRequestId },
+                conn.apiVersion,
+              );
+              void conn.client
+                .replyPermission(sibling.sessionId, sibling.nativeRequestId, sibling.cwd, sibReply)
+                .then(() => {
+                  this.pendingRequests.delete(sibKey);
+                })
+                .catch(() => {
+                  sibling.inFlight = false;
+                });
+            }
+          }
+        }
       } else if (pending.source === "v2_form") {
         if (params.status === "rejected") {
           await conn.client.cancelForm(pending.sessionId, pending.nativeRequestId);
@@ -1950,6 +1986,14 @@ export class OpenCodeDriver implements HarnessDriver {
   ): void {
     const nativeRequestId = asString(props.id);
     if (!nativeRequestId) return;
+    if (ctx.autoApproveRemaining) {
+      const conn = this.serverOwner.getRunningConnection();
+      if (conn) {
+        const reply = conn.apiVersion === "v2" ? "always" : "always";
+        void conn.client.replyPermission(sessionId, nativeRequestId, ctx.cwd, reply).catch(() => {});
+        return;
+      }
+    }
     const key = pendingRequestKey(ctx.runId, nativeRequestId);
     if (this.pendingRequests.has(key)) return;
 

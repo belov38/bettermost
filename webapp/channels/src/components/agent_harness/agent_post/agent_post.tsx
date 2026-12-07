@@ -58,7 +58,12 @@ import {
     extractTechnicalArgumentsPreview,
     supportsThreadApproval,
 } from 'components/agent_harness/composer/agent_pending_request_drawer';
-import {HTMLRenderCard, extractHTMLArtifactsFromText} from 'components/agent_harness/deliverables/html_render_card';
+import {
+    HTMLRenderCard,
+    extractHTMLArtifactsFromText,
+    extractHTMLArtifactsFromToolCalls,
+    mergeHTMLArtifacts,
+} from 'components/agent_harness/deliverables/html_render_card';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 import {
@@ -908,9 +913,13 @@ const AgentPost: React.FC<Props> = ({
         [structuredError?.retry_after_at],
     );
     const hideDuplicateRawErrorBody = showStructuredErrorCard && Boolean(agentErrorText) && effectiveText.trim() === agentErrorText.trim();
-    const {artifacts: htmlArtifacts, cleanedText: displayMessage} = useMemo(
+    const {artifacts: textHtmlArtifacts, cleanedText: displayMessage} = useMemo(
         () => extractHTMLArtifactsFromText(effectiveText),
         [effectiveText],
+    );
+    const htmlArtifacts = useMemo(
+        () => mergeHTMLArtifacts(extractHTMLArtifactsFromToolCalls(toolCalls), textHtmlArtifacts),
+        [toolCalls, textHtmlArtifacts],
     );
 
     return (

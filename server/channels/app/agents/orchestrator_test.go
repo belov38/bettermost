@@ -3570,3 +3570,111 @@ func TestOrchestratorProviderEligibilityEnforcement(t *testing.T) {
 	require.ErrorAs(t, err, &provErr)
 	assert.Equal(t, "missing", provErr.Reason)
 }
+
+func TestOrchestrator_AcceptForSessionPromotesThreadRuntimeMode(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 100 * time.Millisecond,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, ownerID)
+	require.NoError(t, err)
+
+	conn, _, cmds := connectTestRunner(t, orch.Gateway(), rawToken, env.Id, []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverClaude,
+			InstanceKey: "default",
+			DisplayName: "Claude",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusAuthenticated,
+			Capabilities: model.ProviderCapabilities{
+				RuntimeModes: []model.AgentRuntimeMode{
+					model.AgentRuntimeModeApprovalRequired,
+					model.AgentRuntimeModeAutoAcceptEdits,
+					model.AgentRuntimeModeFullAccess,
+				},
+			},
+		},
+	})
+
+	th, run1, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind:    model.AgentDriverClaude,
+		RuntimeMode:   model.AgentRuntimeModeApprovalRequired,
+		InitialPrompt: "Run tools",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeModeApprovalRequired, th.RuntimeMode)
+	_ = waitForCmd(t, cmds, MsgServerStartTurn)
+
+	evtStart, _ := json.Marshal(RunnerEventPayload{Kind: EventRunStarted, ThreadID: th.Id, RunID: run1.Id, Data: json.RawMessage(`{}`)})
+	require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: 1, Payload: evtStart}))
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, run1.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusRunning
+	}, time.Second, 10*time.Millisecond)
+
+	// Open two approval requests plus one user_input question in the same run.
+	for i, reqSpec := range []struct {
+		nativeID string
+		kind     model.AgentRuntimeRequestKind
+		payload  string
+	}{
+		{"toolu_1", model.AgentRuntimeRequestKindApproval, `{"tool_name":"Bash"}`},
+		{"toolu_2", model.AgentRuntimeRequestKindApproval, `{"tool_name":"html_render"}`},
+		{"ask_3", model.AgentRuntimeRequestKindUserInput, `{"question":"Pick one"}`},
+	} {
+		data, _ := json.Marshal(RequestOpenedData{
+			NativeRequestID: reqSpec.nativeID,
+			Kind:            reqSpec.kind,
+			Payload:         json.RawMessage(reqSpec.payload),
+		})
+		raw, _ := json.Marshal(RunnerEventPayload{Kind: EventRequestOpened, ThreadID: th.Id, RunID: run1.Id, Data: data})
+		require.NoError(t, conn.WriteJSON(Envelope{ID: model.NewId(), Type: MsgRunnerEvent, TS: model.GetMillis(), Seq: int64(i + 2), Payload: raw}))
+	}
+
+	var pending []*model.AgentRuntimeRequest
+	require.Eventually(t, func() bool {
+		pending, err = st.ListPendingRequestsByThread(rctx, th.Id)
+		return err == nil && len(pending) == 3
+	}, time.Second, 10*time.Millisecond)
+
+	var firstApproval, secondApproval, userInputReq *model.AgentRuntimeRequest
+	for _, r := range pending {
+		switch r.NativeRequestId {
+		case "toolu_1":
+			firstApproval = r
+		case "toolu_2":
+			secondApproval = r
+		case "ask_3":
+			userInputReq = r
+		}
+	}
+	require.NotNil(t, firstApproval)
+	require.NotNil(t, secondApproval)
+	require.NotNil(t, userInputReq)
+
+	// Approving toolu_1 with decision="acceptForSession" must promote thread.RuntimeMode to full-access,
+	// auto-resolve sibling approval toolu_2, and keep user_input ask_3 pending.
+	_, err = orch.RespondRuntimeRequest(rctx, firstApproval.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`))
+	require.NoError(t, err)
+
+	updatedThread, err := st.GetThread(rctx, th.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeModeFullAccess, updatedThread.RuntimeMode)
+
+	updatedSibling, err := st.GetRuntimeRequest(rctx, secondApproval.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusApproved, updatedSibling.Status)
+
+	stillPendingAsk, err := st.GetRuntimeRequest(rctx, userInputReq.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusPending, stillPendingAsk.Status)
+}
