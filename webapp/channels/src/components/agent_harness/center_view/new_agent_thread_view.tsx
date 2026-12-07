@@ -11,6 +11,8 @@ import type {
     AgentDriverKind,
     AgentReasoningEffort,
     AgentRuntimeMode,
+    AgentSettingsModalIntent,
+    AgentSettingsModalTab,
 } from '@mattermost/types/agent_harness';
 
 import {createDirectChannel} from 'mattermost-redux/actions/channels';
@@ -24,12 +26,17 @@ import {
     fetchHarnessEnvironment,
     fetchHarnessProviders,
     getAgentThreadRoute,
+    wakeHarnessEnvironment,
 } from 'actions/agent_harness';
 import {openModal} from 'actions/views/modals';
 import {
+    areAgentProvidersLoaded,
+    areAgentProvidersLoading,
     getAgentEnvironment,
     getAgentHarnessDefaultRuntimeMode,
     getAgentProviders,
+    getAgentProvidersError,
+    getEligibleAgentProviders,
     getSystemAgentBotUserId,
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
@@ -40,7 +47,13 @@ import AgentComposer, {
     type AgentComposerAttachment,
 } from 'components/agent_harness/composer/agent_composer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
-import AgentProviderIcon from 'components/agent_harness/provider_icon';
+import {
+    getProviderEligibility,
+    hasSingleConfigurableProvider,
+    isEnvironmentOffline,
+    isManagedProvisioner,
+} from 'components/agent_harness/provider_eligibility';
+import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
 import {getHistory} from 'utils/browser_history';
 import {ModalIdentifiers, Preferences} from 'utils/constants';
@@ -82,6 +95,10 @@ const NewAgentThreadView: React.FC = () => {
     const botUserId = useSelector(getSystemAgentBotUserId);
     const sendOnCtrlEnter = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_ADVANCED_SETTINGS, 'send_on_ctrl_enter'));
     const providers = useSelector(getAgentProviders);
+    const eligibleProviders = useSelector(getEligibleAgentProviders);
+    const providersLoaded = useSelector(areAgentProvidersLoaded);
+    const providersLoading = useSelector(areAgentProvidersLoading);
+    const providersError = useSelector(getAgentProvidersError);
     const environment = useSelector(getAgentEnvironment);
     const serverDefaultRuntimeMode = useSelector(getAgentHarnessDefaultRuntimeMode);
 
@@ -95,6 +112,7 @@ const NewAgentThreadView: React.FC = () => {
     const [cwdMode, setCwdMode] = useState<'default' | 'custom'>('default');
     const [customCwd, setCustomCwd] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    const [waking, setWaking] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
     const [dmChannelId, setDmChannelId] = useState<string>('');
 
@@ -106,30 +124,40 @@ const NewAgentThreadView: React.FC = () => {
         dispatch(fetchHarnessEnvironment());
     }, [dispatch, harnessEnabled]);
 
-    // Auto-select the best available ready/authenticated provider once loaded.
+    // Auto-select the first eligible provider in stable order when none is selected yet.
     useEffect(() => {
-        if (providers.length === 0 || selectedProviderId) {
+        if (selectedProviderId || eligibleProviders.length === 0) {
             return;
         }
-        const preferred =
-            providers.find((p) => p.status === 'ready' && p.auth_status === 'authenticated') ??
-            providers.find((p) => p.status === 'ready') ??
-            providers[0];
-        if (preferred) {
-            setSelectedProviderId(preferred.id);
-            setSelectedDriver(preferred.driver_kind);
-        }
-    }, [providers, selectedProviderId]);
+        const firstEligible = eligibleProviders[0];
+        setSelectedProviderId(firstEligible.id);
+        setSelectedDriver(firstEligible.driver_kind);
+    }, [eligibleProviders, selectedProviderId]);
 
-    const activeProvider = useMemo(() => {
+    const activeEligibleProvider = useMemo(() => {
         if (selectedProviderId) {
-            const byId = providers.find((p) => p.id === selectedProviderId);
-            if (byId) {
-                return byId;
-            }
+            return eligibleProviders.find((p) => p.id === selectedProviderId);
         }
-        return providers.find((p) => p.driver_kind === selectedDriver) ?? providers[0];
-    }, [providers, selectedProviderId, selectedDriver]);
+        return eligibleProviders[0];
+    }, [eligibleProviders, selectedProviderId]);
+
+    const selectedProviderRecord = useMemo(() => {
+        if (!selectedProviderId) {
+            return activeEligibleProvider;
+        }
+
+        // Keep undefined when the previously selected instance vanished so the composer
+        // does not mark a replacement provider checked before the user explicitly picks it.
+        return providers.find((p) => p.id === selectedProviderId);
+    }, [providers, selectedProviderId, activeEligibleProvider]);
+
+    const selectedProviderBecameIneligible = Boolean(
+        selectedProviderId &&
+        providersLoaded &&
+        !activeEligibleProvider,
+    );
+
+    const activeProvider = activeEligibleProvider ?? selectedProviderRecord;
 
     const resolvedRuntimeMode = useMemo<AgentRuntimeMode>(() => {
         const supported = activeProvider?.capabilities?.runtime_modes;
@@ -162,23 +190,23 @@ const NewAgentThreadView: React.FC = () => {
     }, [activeProvider, selectedDriver, selectedReasoningEffort]);
 
     const handleProviderChange = useCallback((next: {driverKind: AgentDriverKind; providerInstanceId: string}) => {
-        const currentDriver = activeProvider?.driver_kind || selectedDriver;
-        const currentProviderId = activeProvider?.id || selectedProviderId;
-        if (next.driverKind === currentDriver && next.providerInstanceId === currentProviderId) {
+        const matched = eligibleProviders.find((p) => p.id === next.providerInstanceId);
+        if (!matched) {
             return;
         }
-        setSelectedDriver(next.driverKind);
-        setSelectedProviderId(next.providerInstanceId);
-        const matched = (next.providerInstanceId ? providers.find((p) => p.id === next.providerInstanceId) : undefined) ??
-            providers.find((p) => p.driver_kind === next.driverKind);
+        if (matched.id === selectedProviderId && matched.driver_kind === selectedDriver) {
+            return;
+        }
+        setSelectedDriver(matched.driver_kind);
+        setSelectedProviderId(matched.id);
         const resolvedDefaultModel = resolveConcreteModel(matched, '');
         setSelectedModel(resolvedDefaultModel.id);
         setSelectedReasoningEffort('');
-        const modes = matched?.capabilities?.runtime_modes;
+        const modes = matched.capabilities?.runtime_modes;
         if (selectedRuntimeMode && modes && modes.length > 0 && !modes.includes(selectedRuntimeMode)) {
             setSelectedRuntimeMode(null);
         }
-    }, [activeProvider, selectedDriver, selectedProviderId, providers, selectedRuntimeMode]);
+    }, [eligibleProviders, selectedDriver, selectedProviderId, selectedRuntimeMode]);
 
     // Quietly resolve/create the bot DM channel (without navigating) when uploading first-message files.
     const resolveBotDmChannelId = useCallback(async (): Promise<string> => {
@@ -244,16 +272,42 @@ const NewAgentThreadView: React.FC = () => {
         setAttachments((prev) => prev.filter((item) => item.id !== id));
     }, []);
 
-    const handleOpenEnvironmentModal = useCallback(() => {
+    const handleOpenSettingsModal = useCallback((options?: {
+        tab?: AgentSettingsModalTab;
+        providerInstanceId?: string;
+        intent?: AgentSettingsModalIntent;
+    }) => {
         dispatch(openModal({
             modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
             dialogType: AgentEnvironmentModal,
-            dialogProps: {},
+            dialogProps: {
+                initialTab: options?.tab ?? 'providers',
+                focusProviderId: options?.providerInstanceId,
+                intent: options?.intent,
+            },
         }));
     }, [dispatch]);
 
+    const handleWakeWorkspace = useCallback(async () => {
+        if (waking) {
+            return;
+        }
+        setWaking(true);
+        await dispatch(wakeHarnessEnvironment());
+        setWaking(false);
+    }, [waking, dispatch]);
+
+    const workspaceOffline = isEnvironmentOffline(environment);
+    const managedSuspendedAutoWake = Boolean(
+        isManagedProvisioner(environment?.provisioner_kind) &&
+        environment?.status === 'suspended' &&
+        activeEligibleProvider,
+    );
+    const workspaceBlocked = workspaceOffline && !managedSuspendedAutoWake;
+    const sendBlocked = workspaceBlocked || !activeEligibleProvider;
+
     const handleSubmit = useCallback(async () => {
-        if (submitting) {
+        if (submitting || sendBlocked || !activeEligibleProvider) {
             return;
         }
         const prompt = draft.trim();
@@ -266,9 +320,9 @@ const NewAgentThreadView: React.FC = () => {
         setSubmitting(true);
         setErrorText(null);
 
-        const effectiveDriver = activeProvider?.driver_kind || selectedDriver;
-        const resolvedModel = resolveConcreteModel(activeProvider, selectedModel);
-        const supportedEfforts = getSupportedReasoningEfforts(effectiveDriver, activeProvider, resolvedModel.id);
+        const effectiveDriver = activeEligibleProvider.driver_kind;
+        const resolvedModel = resolveConcreteModel(activeEligibleProvider, selectedModel);
+        const supportedEfforts = getSupportedReasoningEfforts(effectiveDriver, activeEligibleProvider, resolvedModel.id);
         const effectiveEffort = selectedReasoningEffort && supportedEfforts.includes(selectedReasoningEffort) ?
             selectedReasoningEffort :
             undefined;
@@ -277,7 +331,7 @@ const NewAgentThreadView: React.FC = () => {
         // so server defaults cannot silently diverge from the user's visible selection.
         const res = await dispatch(createHarnessThread({
             driver_kind: effectiveDriver,
-            provider_instance_id: activeProvider?.id || selectedProviderId || undefined,
+            provider_instance_id: activeEligibleProvider.id,
             model: resolvedModel.id || undefined,
             reasoning_effort: effectiveEffort,
             runtime_mode: resolvedRuntimeMode,
@@ -296,6 +350,7 @@ const NewAgentThreadView: React.FC = () => {
                     defaultMessage: 'Failed to create agent thread.',
                 }),
             );
+            dispatch(fetchHarnessProviders());
             return;
         }
 
@@ -306,14 +361,13 @@ const NewAgentThreadView: React.FC = () => {
         getHistory().replace(getAgentThreadRoute(team, res.data.id));
     }, [
         submitting,
+        sendBlocked,
+        activeEligibleProvider,
         draft,
         attachments,
         cwdMode,
         customCwd,
         dispatch,
-        activeProvider,
-        selectedDriver,
-        selectedProviderId,
         selectedModel,
         selectedReasoningEffort,
         resolvedRuntimeMode,
@@ -340,48 +394,159 @@ const NewAgentThreadView: React.FC = () => {
     const envRoot = environment?.workspace_root || '';
     const runnerReady = environment?.status === 'ready';
     const currentDriverKind = activeProvider?.driver_kind || selectedDriver;
+    const singleConfigurableProvider = hasSingleConfigurableProvider(providers);
+    const managedSuspended = isManagedProvisioner(environment?.provisioner_kind) && environment?.status === 'suspended';
 
     const banner = (() => {
-        if (environment && (environment.status === 'suspended' || environment.status === 'degraded' || environment.status === 'error')) {
+        if (workspaceOffline) {
             return (
-                <div className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'>
+                <div
+                    className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
+                    data-testid='new-agent-workspace-offline-banner'
+                >
                     <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
-                            id='agent_harness.center_view.runner_disconnected'
-                            defaultMessage='Agent runner is not connected.'
+                            id='agent_harness.center_view.workspace_disconnected'
+                            defaultMessage='Your workspace is disconnected.'
+                        />
+                    </span>
+                    {managedSuspended ? (
+                        <button
+                            type='button'
+                            className='AgentCenterView__bannerBtn'
+                            disabled={waking}
+                            onClick={handleWakeWorkspace}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.workspace.wake'
+                                defaultMessage='Wake workspace'
+                            />
+                        </button>
+                    ) : (
+                        <button
+                            type='button'
+                            className='AgentCenterView__bannerBtn'
+                            onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.workspace.open'
+                                defaultMessage='Open workspace'
+                            />
+                        </button>
+                    )}
+                </div>
+            );
+        }
+        if (!providersLoaded && providersLoading) {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='new-agent-providers-loading-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.providers.checking_announcement'
+                            defaultMessage='Checking providers…'
+                        />
+                    </span>
+                </div>
+            );
+        }
+        if (!providersLoaded && providersError) {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
+                    data-testid='new-agent-providers-error-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.providers.load_failed'
+                            defaultMessage='Couldn’t load workspace providers.'
                         />
                     </span>
                     <button
                         type='button'
                         className='AgentCenterView__bannerBtn'
-                        onClick={handleOpenEnvironmentModal}
+                        onClick={() => dispatch(fetchHarnessProviders())}
                     >
                         <FormattedMessage
-                            id='agent_harness.center_view.open_environment'
-                            defaultMessage='Environment settings'
+                            id='agent_harness.center_view.retry'
+                            defaultMessage='Retry'
                         />
                     </button>
                 </div>
             );
         }
-        if (activeProvider?.auth_status === 'unauthenticated') {
+        if (providersLoaded && eligibleProviders.length === 0) {
             return (
-                <div className='AgentCenterView__bannerStrip'>
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='new-agent-no-providers-banner'
+                >
                     <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
-                            id='agent_harness.center_view.provider_unauth'
-                            defaultMessage='{provider} is not authenticated yet.'
-                            values={{provider: activeProvider.display_name || activeProvider.driver_kind}}
+                            id='agent_harness.new_view.connect_provider_prompt'
+                            defaultMessage='Connect a provider to start a thread.'
+                        />
+                    </span>
+                    {singleConfigurableProvider ? (
+                        <button
+                            type='button'
+                            className='AgentCenterView__bannerBtn'
+                            onClick={() => handleOpenSettingsModal({
+                                tab: 'providers',
+                                providerInstanceId: singleConfigurableProvider.id,
+                                intent: 'connect',
+                            })}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.new_view.connect_named_provider'
+                                defaultMessage='Connect {provider}'
+                                values={{provider: singleConfigurableProvider.display_name || getAgentDriverDisplayName(singleConfigurableProvider.driver_kind)}}
+                            />
+                        </button>
+                    ) : (
+                        <button
+                            type='button'
+                            className='AgentCenterView__bannerBtn'
+                            onClick={() => handleOpenSettingsModal({tab: 'providers'})}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.new_view.configure_providers'
+                                defaultMessage='Configure providers…'
+                            />
+                        </button>
+                    )}
+                </div>
+            );
+        }
+        if (selectedProviderBecameIneligible) {
+            const lostName = selectedProviderRecord?.display_name || getAgentDriverDisplayName(currentDriverKind);
+            const reason = getProviderEligibility(selectedProviderRecord).reason;
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='new-agent-provider-lost-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.new_view.selected_provider_unavailable'
+                            defaultMessage='{provider} is no longer ready. Choose another provider or update settings.'
+                            values={{provider: lostName}}
                         />
                     </span>
                     <button
                         type='button'
                         className='AgentCenterView__bannerBtn'
-                        onClick={handleOpenEnvironmentModal}
+                        onClick={() => handleOpenSettingsModal({
+                            tab: 'providers',
+                            providerInstanceId: selectedProviderId,
+                            intent: reason === 'unauthenticated' || reason === 'no_models' ? 'connect' : 'details',
+                        })}
                     >
                         <FormattedMessage
-                            id='agent_harness.center_view.configure_provider'
-                            defaultMessage='Configure provider'
+                            id='agent_harness.new_view.configure_providers'
+                            defaultMessage='Configure providers…'
                         />
                     </button>
                 </div>
@@ -415,7 +580,7 @@ const NewAgentThreadView: React.FC = () => {
                         <button
                             type='button'
                             className={`AgentCenterView__statusPill AgentCenterView__statusPill--${runnerReady ? 'ready' : 'disconnected'}`}
-                            onClick={handleOpenEnvironmentModal}
+                            onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
                             style={{border: 'none', cursor: 'pointer'}}
                             data-testid='new-agent-thread-env-pill'
                         >
@@ -523,16 +688,19 @@ const NewAgentThreadView: React.FC = () => {
                             id: 'agent_harness.new_thread.prompt_placeholder',
                             defaultMessage: 'Describe what you want the agent to work on...',
                         })}
-                        providers={providers}
+                        providers={eligibleProviders}
+                        currentProvider={activeProvider ?? null}
                         driverKind={currentDriverKind}
                         providerInstanceId={activeProvider?.id || selectedProviderId}
                         model={selectedModel}
                         reasoningEffort={selectedReasoningEffort}
                         runtimeMode={resolvedRuntimeMode}
                         onProviderChange={handleProviderChange}
+                        onManageProviders={() => handleOpenSettingsModal({tab: 'providers'})}
                         onModelChange={handleModelChange}
                         onReasoningEffortChange={setSelectedReasoningEffort}
                         onRuntimeModeChange={setSelectedRuntimeMode}
+                        sendBlocked={sendBlocked}
                         isSubmitting={submitting}
                         onSubmit={handleSubmit}
                         attachments={attachments}

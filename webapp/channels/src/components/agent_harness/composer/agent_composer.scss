@@ -826,6 +826,65 @@ input.AgentComposer__fileInput {
         outline: 2px solid var(--button-bg);
         outline-offset: -2px;
     }
+
+    &--action {
+        color: rgba(var(--center-channel-color-rgb), 0.86);
+    }
+}
+
+.AgentComposer__menuBtn {
+    width: 100%;
+    border: none;
+    background: transparent;
+    text-align: left;
+    font-family: inherit;
+
+    &:focus {
+        outline: none;
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--button-bg);
+        outline-offset: -2px;
+    }
+}
+
+.AgentComposer__menuSeparator {
+    height: 1px;
+    margin: 4px 6px;
+    background: rgba(var(--center-channel-color-rgb), 0.1);
+}
+
+.AgentComposer__popoverFooter {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+}
+
+.AgentComposer__popoverManageBtn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--center-channel-color);
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(var(--center-channel-color-rgb), 0.06);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--button-bg);
+        outline-offset: -2px;
+    }
 }
 
 .AgentComposer__menuOptionIcon {

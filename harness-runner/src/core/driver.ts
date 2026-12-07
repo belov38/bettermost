@@ -24,6 +24,8 @@ export interface DriverCapabilities {
   readonly supportsReasoning: boolean;
   readonly supportsResume: boolean;
   readonly supportsAttachments: boolean;
+  readonly authRequired?: boolean;
+  readonly authEnv?: Readonly<Record<string, string>>;
   readonly runtimeModes: ReadonlyArray<AgentRuntimeMode>;
   readonly interactionModes: ReadonlyArray<AgentInteractionMode>;
 }
@@ -116,6 +118,8 @@ export function toWireCapabilities(cap: DriverCapabilities): ProviderCapabilitie
     supports_reasoning: cap.supportsReasoning,
     supports_resume: cap.supportsResume,
     supports_attachments: cap.supportsAttachments,
+    ...(cap.authRequired !== undefined ? { auth_required: cap.authRequired } : {}),
+    ...(cap.authEnv && Object.keys(cap.authEnv).length > 0 ? { auth_env: { ...cap.authEnv } } : {}),
     runtime_modes: [...cap.runtimeModes],
     interaction_modes: [...cap.interactionModes],
   };

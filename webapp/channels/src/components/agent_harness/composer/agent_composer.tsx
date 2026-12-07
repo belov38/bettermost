@@ -14,6 +14,7 @@ import {
     PaperclipIcon,
     PencilOutlineIcon,
     SendIcon,
+    SettingsOutlineIcon,
     TuneIcon,
 } from '@mattermost/compass-icons/components';
 import type {
@@ -24,8 +25,10 @@ import type {
     AgentRuntimeMode,
 } from '@mattermost/types/agent_harness';
 
+import {filterEligibleProviders} from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
+import ComposerProviderMenu from './composer_provider_menu';
 import ComposerSelect, {type ComposerSelectOption} from './composer_select';
 
 import './agent_composer.scss';
@@ -45,13 +48,16 @@ export type Props = {
     placeholder?: string;
     autoFocus?: boolean;
     disabled?: boolean;
+    sendBlocked?: boolean;
     providers: AgentProviderInstance[];
+    currentProvider?: AgentProviderInstance | null;
     driverKind: AgentDriverKind;
     providerInstanceId?: string;
     model: string;
     reasoningEffort?: AgentReasoningEffort;
     runtimeMode: AgentRuntimeMode | '';
     onProviderChange: (next: {driverKind: AgentDriverKind; providerInstanceId: string}) => void;
+    onManageProviders?: () => void;
     onModelChange: (model: string) => void;
     onReasoningEffortChange?: (effort: AgentReasoningEffort) => void;
     onRuntimeModeChange: (mode: AgentRuntimeMode) => void;
@@ -79,7 +85,6 @@ export type Props = {
     testIdPrefix?: string;
 };
 
-const ALL_DRIVER_KINDS: AgentDriverKind[] = ['claude', 'codex', 'opencode'];
 const DEFAULT_EFFORTS_BY_DRIVER: Record<AgentDriverKind, AgentReasoningEffort[]> = {
     claude: ['low', 'medium', 'high', 'max'],
     codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
@@ -282,13 +287,16 @@ const AgentComposer: React.FC<Props> = ({
     placeholder,
     autoFocus = false,
     disabled = false,
+    sendBlocked = false,
     providers,
+    currentProvider,
     driverKind,
     providerInstanceId,
     model,
     reasoningEffort = '',
     runtimeMode,
     onProviderChange,
+    onManageProviders,
     onModelChange,
     onReasoningEffortChange,
     onRuntimeModeChange,
@@ -330,15 +338,23 @@ const AgentComposer: React.FC<Props> = ({
     const openMenuIdRef = useRef(openMenuId);
     openMenuIdRef.current = openMenuId;
 
+    const eligibleProviders = useMemo(() => filterEligibleProviders(providers), [providers]);
+
     const activeProvider = useMemo(() => {
-        if (providerInstanceId) {
-            const byId = providers.find((p) => p.id === providerInstanceId);
-            if (byId) {
-                return byId;
-            }
+        if (currentProvider !== undefined) {
+            return currentProvider ?? undefined;
         }
-        return providers.find((p) => p.driver_kind === driverKind) ?? providers[0];
-    }, [providers, providerInstanceId, driverKind]);
+        if (providerInstanceId) {
+            // Never silently substitute another eligible provider when an explicit provider ID is missing,
+            // otherwise the menu marks the replacement checked and clicking it becomes a no-op.
+            return providers.find((p) => p.id === providerInstanceId);
+        }
+        if (driverKind) {
+            const byDriver = eligibleProviders.filter((p) => p.driver_kind === driverKind);
+            return byDriver.length === 1 ? byDriver[0] : undefined;
+        }
+        return undefined;
+    }, [currentProvider, providers, eligibleProviders, providerInstanceId, driverKind]);
 
     const effectiveDriverKind: AgentDriverKind = activeProvider?.driver_kind || driverKind;
 
@@ -470,7 +486,7 @@ const AgentComposer: React.FC<Props> = ({
     const hasUploadingAttachment = attachments.some((a) => a.uploading);
     const hasUploadedAttachments = attachments.some((a) => Boolean(a.fileId) && !a.error);
     const trimmedValue = value.trim();
-    const canSendIdle = !disabled && !isSubmitting && !hasUploadingAttachment && (
+    const canSendIdle = !disabled && !sendBlocked && !isSubmitting && !hasUploadingAttachment && (
         trimmedValue.length > 0 || (allowEmptyWithAttachments && hasUploadedAttachments)
     );
     const canSteerNow = isRunning && supportsSteer && Boolean(onSteer) && !disabled && !isSteering && trimmedValue.length > 0;
@@ -505,19 +521,15 @@ const AgentComposer: React.FC<Props> = ({
     };
 
     const handleProviderSelect = useCallback((val: string) => {
-        const matched = providers.find((p) => p.id === val || p.driver_kind === val);
-        if (matched) {
-            if (activeProvider && matched.id === activeProvider.id) {
-                return;
-            }
-            onProviderChange({driverKind: matched.driver_kind, providerInstanceId: matched.id});
+        const matched = eligibleProviders.find((p) => p.id === val);
+        if (!matched) {
             return;
         }
-        if (!activeProvider && val === effectiveDriverKind) {
+        if (activeProvider && matched.id === activeProvider.id) {
             return;
         }
-        onProviderChange({driverKind: val as AgentDriverKind, providerInstanceId: ''});
-    }, [providers, activeProvider, effectiveDriverKind, onProviderChange]);
+        onProviderChange({driverKind: matched.driver_kind, providerInstanceId: matched.id});
+    }, [eligibleProviders, activeProvider, onProviderChange]);
 
     const handleRuntimeSelect = useCallback((val: string) => {
         const nextMode = val as AgentRuntimeMode;
@@ -595,7 +607,7 @@ const AgentComposer: React.FC<Props> = ({
         }, {provider: providerDisplayName});
     }
 
-    const providerSelectValue = activeProvider ? activeProvider.id : driverKind;
+    const providerSelectValue = activeProvider ? activeProvider.id : '';
     const defaultModelLabel = formatMessage({
         id: 'agent_harness.composer.default_model',
         defaultMessage: 'Default model',
@@ -604,7 +616,13 @@ const AgentComposer: React.FC<Props> = ({
         id: 'agent_harness.effort.auto',
         defaultMessage: 'Auto effort',
     });
-    const singleProviderStatic = providers.length === 1 && Boolean(activeProvider);
+    const hasProviderSelection = Boolean(activeProvider) || eligibleProviders.length > 0;
+    const providerTriggerLabel = hasProviderSelection ?
+        providerDisplayName :
+        formatMessage({
+            id: 'agent_harness.composer.no_provider',
+            defaultMessage: 'No provider',
+        });
 
     const providerModels = useMemo(() => getDeduplicatedProviderModels(activeProvider), [activeProvider]);
     const resolvedModel = useMemo(
@@ -664,32 +682,17 @@ const AgentComposer: React.FC<Props> = ({
         defaultModelLabel :
         resolvedModel.displayName;
 
-    const providerOptions = useMemo<ComposerSelectOption[]>(() => {
-        if (providers.length > 0) {
-            return providers.map((prov) => ({
-                value: prov.id,
-                label: prov.display_name || getAgentDriverDisplayName(prov.driver_kind),
-                icon: (
-                    <AgentProviderIcon
-                        driverKind={prov.driver_kind}
-                        size={14}
-                        className='AgentComposer__providerIcon'
-                    />
-                ),
-            }));
-        }
-        return ALL_DRIVER_KINDS.map((kind) => ({
-            value: kind,
-            label: getAgentDriverDisplayName(kind),
-            icon: (
-                <AgentProviderIcon
-                    driverKind={kind}
-                    size={14}
-                    className='AgentComposer__providerIcon'
-                />
-            ),
-        }));
-    }, [providers]);
+    const providerOptions = useMemo<ComposerSelectOption[]>(() => eligibleProviders.map((prov) => ({
+        value: prov.id,
+        label: prov.display_name || getAgentDriverDisplayName(prov.driver_kind),
+        icon: (
+            <AgentProviderIcon
+                driverKind={prov.driver_kind}
+                size={14}
+                className='AgentComposer__providerIcon'
+            />
+        ),
+    })), [eligibleProviders]);
 
     const modelOptions = useMemo<ComposerSelectOption[]>(() => {
         const opts: ComposerSelectOption[] = providerModels.map((m) => ({
@@ -736,7 +739,37 @@ const AgentComposer: React.FC<Props> = ({
                 'AgentComposer__controlsGroup--stacked': stacked,
             })}
         >
-            {singleProviderStatic && activeProvider ? (
+            {providerOptions.length > 0 || onManageProviders ? (
+                <ComposerProviderMenu
+                    fieldLabel={formatMessage({
+                        id: 'agent_harness.composer.provider_label',
+                        defaultMessage: 'AI provider',
+                    })}
+                    value={providerSelectValue}
+                    displayLabel={providerTriggerLabel}
+                    options={providerOptions}
+                    onChange={handleProviderSelect}
+                    onManageProviders={onManageProviders}
+                    leadingIcon={hasProviderSelection ? (
+                        <AgentProviderIcon
+                            driverKind={effectiveDriverKind}
+                            size={15}
+                            className='AgentComposer__providerIcon'
+                        />
+                    ) : (
+                        <SettingsOutlineIcon
+                            size={14}
+                            className='AgentComposer__providerIcon'
+                        />
+                    )}
+                    disabled={disabled || settingsLocked}
+                    busy={settingsBusy}
+                    stacked={stacked}
+                    open={openMenuId === 'provider'}
+                    onOpenChange={(next) => setOpenMenuId(next ? 'provider' : null)}
+                    testId={`${testIdPrefix}-provider`}
+                />
+            ) : (
                 <span
                     className='AgentComposer__control AgentComposer__control--static'
                     data-testid={`${testIdPrefix}-provider-static`}
@@ -748,30 +781,6 @@ const AgentComposer: React.FC<Props> = ({
                     />
                     <span className='AgentComposer__controlLabel'>{providerDisplayName}</span>
                 </span>
-            ) : (
-                <ComposerSelect
-                    fieldLabel={formatMessage({
-                        id: 'agent_harness.composer.provider_label',
-                        defaultMessage: 'AI provider',
-                    })}
-                    value={providerSelectValue}
-                    displayLabel={providerDisplayName}
-                    options={providerOptions}
-                    onChange={handleProviderSelect}
-                    leadingIcon={
-                        <AgentProviderIcon
-                            driverKind={effectiveDriverKind}
-                            size={15}
-                            className='AgentComposer__providerIcon'
-                        />
-                    }
-                    disabled={disabled || settingsLocked}
-                    busy={settingsBusy}
-                    stacked={stacked}
-                    open={openMenuId === 'provider'}
-                    onOpenChange={(next) => setOpenMenuId(next ? 'provider' : null)}
-                    testId={`${testIdPrefix}-provider`}
-                />
             )}
 
             {resolvedModel.isEmptyCatalogFallback ? (
@@ -896,6 +905,27 @@ const AgentComposer: React.FC<Props> = ({
                         </button>
                     </div>
                     {renderSettingsControls(true)}
+                    {onManageProviders && (
+                        <div className='AgentComposer__popoverFooter'>
+                            <button
+                                type='button'
+                                className='AgentComposer__popoverManageBtn'
+                                onClick={() => {
+                                    setOpenMenuId(null);
+                                    setSettingsOpen(false);
+                                    settingsBtnRef.current?.focus();
+                                    onManageProviders();
+                                }}
+                                data-testid={`${testIdPrefix}-popover-manage-providers`}
+                            >
+                                <SettingsOutlineIcon size={14}/>
+                                <FormattedMessage
+                                    id='agent_harness.composer.manage_providers'
+                                    defaultMessage='Manage providers…'
+                                />
+                            </button>
+                        </div>
+                    )}
                 </div>
             )}
 

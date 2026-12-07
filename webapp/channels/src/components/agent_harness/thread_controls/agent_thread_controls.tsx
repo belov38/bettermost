@@ -11,7 +11,7 @@ import {
     RobotHappyIcon,
     SendIcon,
 } from '@mattermost/compass-icons/components';
-import type {AgentDriverKind, AgentRuntimeMode, AgentThreadPatch} from '@mattermost/types/agent_harness';
+import type {AgentRuntimeMode, AgentThreadPatch} from '@mattermost/types/agent_harness';
 
 import {getChannel} from 'mattermost-redux/selectors/entities/channels';
 
@@ -28,11 +28,13 @@ import {
     getAgentProviders,
     getAgentThreadForContext,
     getAgentThreadStatus,
+    getEligibleAgentProviders,
     isAgentHarnessEnabled,
     isAgentThreadRunning,
 } from 'selectors/views/agent_harness';
 
 import {getSupportedReasoningEfforts} from 'components/agent_harness/composer/agent_composer';
+import {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
 import Constants from 'utils/constants';
 
@@ -45,8 +47,6 @@ export type Props = {
     rootPostId?: string;
     compact?: boolean;
 };
-
-const ALL_DRIVER_KINDS: AgentDriverKind[] = ['codex', 'claude', 'opencode'];
 
 const ALL_RUNTIME_MODES: AgentRuntimeMode[] = [
     'approval-required',
@@ -70,6 +70,7 @@ const AgentThreadControls: React.FC<Props> = ({
         enabled && !isChannelHeaderNonDM ? getAgentThreadForContext(state, channelId, rootPostId) : undefined
     ));
     const providers = useSelector(getAgentProviders);
+    const eligibleProviders = useSelector(getEligibleAgentProviders);
     const matchedProvider = useSelector((state: GlobalState) => (
         thread ? getAgentProviderForThread(state, thread) : undefined
     ));
@@ -144,19 +145,13 @@ const AgentThreadControls: React.FC<Props> = ({
 
     const handleDriverChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
         const value = e.target.value;
-        const provider = providers.find((p) => p.id === value || p.driver_kind === value);
-        if (provider) {
-            patchThread({
-                driver_kind: provider.driver_kind,
-                provider_instance_id: provider.id,
-                model: '',
-                reasoning_effort: '',
-            });
+        const provider = eligibleProviders.find((p) => p.id === value);
+        if (!provider) {
             return;
         }
         patchThread({
-            driver_kind: value as AgentDriverKind,
-            provider_instance_id: '',
+            driver_kind: provider.driver_kind,
+            provider_instance_id: provider.id,
             model: '',
             reasoning_effort: '',
         });
@@ -295,32 +290,29 @@ const AgentThreadControls: React.FC<Props> = ({
                         className='AgentThreadControls__select'
                         value={providerValue}
                         onChange={handleDriverChange}
-                        disabled={saving || isArchived}
+                        disabled={saving || isArchived || eligibleProviders.length === 0}
                         aria-label={formatMessage({
                             id: 'agent_harness.thread_controls.provider',
                             defaultMessage: 'Agent provider',
                         })}
                         data-testid='agent-thread-controls-provider'
                     >
-                        {providers.length > 0 ? (
-                            providers.map((prov) => (
-                                <option
-                                    key={prov.id}
-                                    value={prov.id}
-                                >
-                                    {prov.display_name || prov.driver_kind}
-                                </option>
-                            ))
-                        ) : (
-                            ALL_DRIVER_KINDS.map((kind) => (
-                                <option
-                                    key={kind}
-                                    value={kind}
-                                >
-                                    {kind}
-                                </option>
-                            ))
+                        {!eligibleProviders.some((p) => p.id === providerValue) && (
+                            <option
+                                value={providerValue}
+                                disabled={true}
+                            >
+                                {matchedProvider?.display_name || getAgentDriverDisplayName(thread.driver_kind)}
+                            </option>
                         )}
+                        {eligibleProviders.map((prov) => (
+                            <option
+                                key={prov.id}
+                                value={prov.id}
+                            >
+                                {prov.display_name || getAgentDriverDisplayName(prov.driver_kind)}
+                            </option>
+                        ))}
                     </select>
 
                     <select

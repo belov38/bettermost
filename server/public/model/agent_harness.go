@@ -338,6 +338,8 @@ type ProviderCapabilities struct {
 	SupportsReasoning   bool                   `json:"supports_reasoning"`
 	SupportsResume      bool                   `json:"supports_resume"`
 	SupportsAttachments bool                   `json:"supports_attachments"`
+	AuthRequired        *bool                  `json:"auth_required,omitempty"`
+	AuthEnv             map[string]string      `json:"auth_env,omitempty"`
 	RuntimeModes        []AgentRuntimeMode     `json:"runtime_modes,omitempty"`
 	InteractionModes    []AgentInteractionMode `json:"interaction_modes,omitempty"`
 }

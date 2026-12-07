@@ -590,6 +590,27 @@ func mapHarnessError(where string, err error) *model.AppError {
 	if errors.As(err, &appErr) {
 		return appErr
 	}
+	var provErr *agents.ProviderEligibilityError
+	if errors.As(err, &provErr) {
+		switch provErr.Reason {
+		case "auth_error":
+			return model.NewAppError(where, "api.agent_harness.provider_auth_error.app_error", nil, provErr.Message, http.StatusConflict)
+		case "disabled":
+			return model.NewAppError(where, "api.agent_harness.provider_disabled.app_error", nil, provErr.Message, http.StatusConflict)
+		case "error":
+			return model.NewAppError(where, "api.agent_harness.provider_error.app_error", nil, provErr.Message, http.StatusConflict)
+		case "missing":
+			return model.NewAppError(where, "api.agent_harness.provider_missing.app_error", nil, provErr.Message, http.StatusConflict)
+		case "no_models":
+			return model.NewAppError(where, "api.agent_harness.provider_no_models.app_error", nil, provErr.Message, http.StatusConflict)
+		case "unauthenticated":
+			return model.NewAppError(where, "api.agent_harness.provider_unauthenticated.app_error", nil, provErr.Message, http.StatusConflict)
+		case "unavailable":
+			return model.NewAppError(where, "api.agent_harness.provider_unavailable.app_error", nil, provErr.Message, http.StatusConflict)
+		default:
+			return model.NewAppError(where, "api.agent_harness.provider_unknown.app_error", nil, provErr.Message, http.StatusConflict)
+		}
+	}
 	var nf *store.ErrNotFound
 	if errors.As(err, &nf) {
 		return model.NewAppError(where, "api.agent_harness.not_found.app_error", nil, "", http.StatusNotFound)
@@ -931,7 +952,7 @@ func startHarnessTurn(c *Context, w http.ResponseWriter, r *http.Request) {
 		c.Err = model.NewAppError("Api4.startHarnessTurn", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(req.Prompt) == "" {
+	if strings.TrimSpace(req.Prompt) == "" && len(req.FileIDs) == 0 {
 		c.Err = model.NewAppError("Api4.startHarnessTurn", "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 		return
 	}

@@ -433,6 +433,7 @@ export class CodexDriver implements HarnessDriver {
     }
 
     let authStatus: AgentProviderAuthStatus = "unknown";
+    let authRequired: boolean | undefined;
     let accountFailed = false;
     try {
       const accountRes = (await rpc.request(
@@ -441,11 +442,15 @@ export class CodexDriver implements HarnessDriver {
         CONTROL_RPC_TIMEOUT_MS,
       )) as Record<string, unknown>;
       const account = accountRes?.account;
-      const requiresAuth = Boolean(accountRes?.requiresOpenaiAuth);
+      const requiresAuth = accountRes?.requiresOpenaiAuth;
       if (account) {
         authStatus = "authenticated";
-      } else if (requiresAuth) {
+      } else if (requiresAuth === true) {
         authStatus = "unauthenticated";
+        authRequired = true;
+      } else if (requiresAuth === false) {
+        authStatus = "unknown";
+        authRequired = false;
       }
     } catch (err) {
       accountFailed = true;
@@ -466,6 +471,12 @@ export class CodexDriver implements HarnessDriver {
       });
     }
 
+    const probeCaps: DriverCapabilities = {
+      ...this.capabilities,
+      ...(authRequired !== undefined ? { authRequired } : {}),
+      ...(this.codexHome ? { authEnv: { CODEX_HOME: this.codexHome } } : {}),
+    };
+
     if (accountFailed && modelsFailed) {
       return {
         driverKind: "codex",
@@ -475,7 +486,7 @@ export class CodexDriver implements HarnessDriver {
         status: "error",
         ...(version ? { version } : {}),
         authStatus: "error",
-        capabilities: this.capabilities,
+        capabilities: probeCaps,
         models: [],
         updatedAt: Date.now(),
       };
@@ -489,7 +500,7 @@ export class CodexDriver implements HarnessDriver {
       status: "ready",
       ...(version ? { version } : {}),
       authStatus,
-      capabilities: this.capabilities,
+      capabilities: probeCaps,
       models,
       updatedAt: Date.now(),
     };

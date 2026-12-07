@@ -620,6 +620,10 @@ export class ClaudeDriver implements HarnessDriver {
 
     const initProbe = await this.probeSdkInitialization(childEnv);
     const authStatus = initProbe.authStatus ?? (await this.detectAuthStatus(childEnv));
+    const probeCaps: DriverCapabilities = {
+      ...this.capabilities,
+      ...(this.claudeConfigDir ? { authEnv: { CLAUDE_CONFIG_DIR: this.claudeConfigDir } } : {}),
+    };
     return {
       driverKind: "claude",
       instanceKey: "default",
@@ -628,7 +632,7 @@ export class ClaudeDriver implements HarnessDriver {
       status: "ready",
       version,
       authStatus,
-      capabilities: this.capabilities,
+      capabilities: probeCaps,
       models: initProbe.models,
       updatedAt: Date.now(),
     };

@@ -21,17 +21,17 @@ import type {
     AgentDriverKind,
     AgentReasoningEffort,
     AgentRuntimeMode,
+    AgentSettingsModalIntent,
+    AgentSettingsModalTab,
     AgentThreadPatch,
 } from '@mattermost/types/agent_harness';
-import type {Post} from '@mattermost/types/posts';
 
 import {getChannel} from 'mattermost-redux/actions/channels';
-import {createPost, getPostThread} from 'mattermost-redux/actions/posts';
+import {getPostThread} from 'mattermost-redux/actions/posts';
 import {Client4} from 'mattermost-redux/client';
 import {getChannel as getChannelSelector} from 'mattermost-redux/selectors/entities/channels';
 import {getPost} from 'mattermost-redux/selectors/entities/posts';
 import {getBool} from 'mattermost-redux/selectors/entities/preferences';
-import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {
     archiveHarnessThread,
@@ -41,22 +41,28 @@ import {
     fetchHarnessThreadDetail,
     getAgentThreadRoute,
     getNewAgentThreadRoute,
+    probeHarnessProviders,
     respondHarnessRuntimeRequest,
+    startAgentTurn,
     steerAgentThread,
     unarchiveHarnessThread,
     updateHarnessThread,
+    wakeHarnessEnvironment,
 } from 'actions/agent_harness';
 import {openModal} from 'actions/views/modals';
 import {closeRightHandSide} from 'actions/views/rhs';
 import {getSelectedPostId} from 'selectors/rhs';
 import {
+    areAgentProvidersLoaded,
     getAgentEnvironment,
     getAgentProviderForThread,
     getAgentProviders,
+    getAgentProvidersError,
     getAgentThreadActiveRun,
     getAgentThreadActiveStreamPostId,
     getAgentThreadById,
     getAgentThreadStatus,
+    getEligibleAgentProviders,
     isAgentHarnessEnabled,
     isAgentThreadRunning,
     makeGetAgentThreadPendingRequests,
@@ -69,7 +75,12 @@ import AgentComposer, {
 } from 'components/agent_harness/composer/agent_composer';
 import AgentPendingRequestDrawer from 'components/agent_harness/composer/agent_pending_request_drawer';
 import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
-import AgentProviderIcon from 'components/agent_harness/provider_icon';
+import {
+    getProviderEligibility,
+    getThreadRecoveryState,
+    isManagedProvisioner,
+} from 'components/agent_harness/provider_eligibility';
+import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 import LoadingScreen from 'components/loading_screen';
 import ThreadViewer from 'components/threading/thread_viewer';
 
@@ -115,10 +126,12 @@ const AgentThreadView: React.FC = () => {
     const {team = '', threadId = ''} = useParams<{team?: string; threadId?: string}>();
 
     const harnessEnabled = useSelector(isAgentHarnessEnabled);
-    const currentUserId = useSelector(getCurrentUserId);
     const sendOnCtrlEnter = useSelector((state: GlobalState) => getBool(state, Preferences.CATEGORY_ADVANCED_SETTINGS, 'send_on_ctrl_enter'));
     const thread = useSelector((state: GlobalState) => getAgentThreadById(state, threadId));
     const providers = useSelector(getAgentProviders);
+    const eligibleProviders = useSelector(getEligibleAgentProviders);
+    const providersLoaded = useSelector(areAgentProvidersLoaded);
+    const providersError = useSelector(getAgentProvidersError);
     const environment = useSelector(getAgentEnvironment);
     const matchedProvider = useSelector((state: GlobalState) => getAgentProviderForThread(state, thread));
     const status = useSelector((state: GlobalState) => (thread ? getAgentThreadStatus(state, thread.id) : 'idle'));
@@ -137,6 +150,7 @@ const AgentThreadView: React.FC = () => {
     const [attachments, setAttachments] = useState<AgentComposerAttachment[]>(() => threadAttachmentsStore.get(threadId) || []);
     const [savingSettings, setSavingSettings] = useState(false);
     const [submitting, setSubmitting] = useState(false);
+    const [waking, setWaking] = useState(false);
     const [steering, setSteering] = useState(false);
     const [stopping, setStopping] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
@@ -442,8 +456,20 @@ const AgentThreadView: React.FC = () => {
         updateAttachments((prev) => prev.filter((item) => item.id !== id));
     }, [updateAttachments]);
 
+    const recovery = useMemo(
+        () => getThreadRecoveryState(environment, providers, thread, providersLoaded, providersError),
+        [environment, providers, thread, providersLoaded, providersError],
+    );
+    const managedSuspended = isManagedProvisioner(environment?.provisioner_kind) && environment?.status === 'suspended';
+    const managedSuspendedAutoWake = Boolean(
+        managedSuspended &&
+        recovery.kind === 'workspace_offline' &&
+        getProviderEligibility(matchedProvider).eligible,
+    );
+    const sendRecoveryBlocked = recovery.blocked && !managedSuspendedAutoWake;
+
     const handleSend = useCallback(async () => {
-        if (!thread?.channel_id || !thread?.root_post_id) {
+        if (!thread?.channel_id || !thread?.root_post_id || sendRecoveryBlocked) {
             return;
         }
         const message = draft.trim();
@@ -491,19 +517,15 @@ const AgentThreadView: React.FC = () => {
                         defaultMessage: 'Failed to update thread settings.',
                     }),
                 );
+                dispatch(fetchHarnessProviders());
                 return;
             }
         }
 
-        const post = {
-            channel_id: thread.channel_id,
-            root_id: thread.root_post_id,
-            user_id: currentUserId,
-            message,
-            file_ids: readyFileIds,
-        } as Post;
-
-        const res = await dispatch(createPost(post));
+        const res = await dispatch(startAgentTurn(thread.id, {
+            prompt: message,
+            file_ids: readyFileIds.length > 0 ? readyFileIds : undefined,
+        }));
         setSubmitting(false);
         if (res.error) {
             setErrorText(
@@ -513,12 +535,14 @@ const AgentThreadView: React.FC = () => {
                     defaultMessage: 'Failed to send message. Your draft has been preserved.',
                 }),
             );
+            dispatch(fetchHarnessProviders());
             return;
         }
 
         handleDraftChange('');
         updateAttachments(() => []);
-    }, [thread, matchedProvider, draft, attachments, currentUserId, dispatch, formatMessage, handleDraftChange, updateAttachments]);
+        dispatch(getPostThread(thread.root_post_id));
+    }, [thread, matchedProvider, sendRecoveryBlocked, draft, attachments, dispatch, formatMessage, handleDraftChange, updateAttachments]);
 
     const handleSteer = useCallback(async () => {
         if (!thread) {
@@ -616,14 +640,31 @@ const AgentThreadView: React.FC = () => {
         }
     }, [thread, dispatch, formatMessage]);
 
-    const handleOpenEnvironmentModal = useCallback(() => {
+    const handleOpenSettingsModal = useCallback((options?: {
+        tab?: AgentSettingsModalTab;
+        providerInstanceId?: string;
+        intent?: AgentSettingsModalIntent;
+    }) => {
         setMenuOpen(false);
         dispatch(openModal({
             modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
             dialogType: AgentEnvironmentModal,
-            dialogProps: {},
+            dialogProps: {
+                initialTab: options?.tab ?? 'providers',
+                focusProviderId: options?.providerInstanceId,
+                intent: options?.intent,
+            },
         }));
     }, [dispatch]);
+
+    const handleWakeWorkspace = useCallback(async () => {
+        if (waking) {
+            return;
+        }
+        setWaking(true);
+        await dispatch(wakeHarnessEnvironment());
+        setWaking(false);
+    }, [waking, dispatch]);
 
     const handleCopyLink = useCallback(() => {
         if (!thread || !team) {
@@ -879,7 +920,13 @@ const AgentThreadView: React.FC = () => {
     }
 
     const composerBanner = (() => {
-        if (environment && (environment.status === 'suspended' || environment.status === 'degraded' || environment.status === 'error')) {
+        if (!recovery.kind) {
+            return null;
+        }
+        const providerName = matchedProvider?.display_name || getAgentDriverDisplayName(thread.driver_kind);
+        const targetProviderId = matchedProvider?.id || thread.provider_instance_id;
+
+        if (recovery.kind === 'workspace_offline') {
             return (
                 <div
                     className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
@@ -887,24 +934,81 @@ const AgentThreadView: React.FC = () => {
                 >
                     <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
-                            id='agent_harness.center_view.runner_disconnected'
-                            defaultMessage='Agent runner is not connected.'
+                            id='agent_harness.center_view.workspace_disconnected'
+                            defaultMessage='Your workspace is disconnected.'
+                        />
+                    </span>
+                    {managedSuspended ? (
+                        <button
+                            type='button'
+                            className='AgentCenterView__bannerBtn'
+                            disabled={waking}
+                            onClick={handleWakeWorkspace}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.workspace.wake'
+                                defaultMessage='Wake workspace'
+                            />
+                        </button>
+                    ) : (
+                        <button
+                            type='button'
+                            className='AgentCenterView__bannerBtn'
+                            onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.workspace.open'
+                                defaultMessage='Open workspace'
+                            />
+                        </button>
+                    )}
+                </div>
+            );
+        }
+
+        if (recovery.kind === 'providers_loading') {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='agent-center-providers-loading-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.providers.checking_announcement'
+                            defaultMessage='Checking providers…'
+                        />
+                    </span>
+                </div>
+            );
+        }
+
+        if (recovery.kind === 'providers_error') {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
+                    data-testid='agent-center-providers-error-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.providers.load_failed'
+                            defaultMessage='Couldn’t load workspace providers.'
                         />
                     </span>
                     <button
                         type='button'
                         className='AgentCenterView__bannerBtn'
-                        onClick={handleOpenEnvironmentModal}
+                        onClick={() => dispatch(fetchHarnessProviders())}
                     >
                         <FormattedMessage
-                            id='agent_harness.center_view.open_environment'
-                            defaultMessage='Environment settings'
+                            id='agent_harness.center_view.retry'
+                            defaultMessage='Retry'
                         />
                     </button>
                 </div>
             );
         }
-        if (matchedProvider?.auth_status === 'unauthenticated') {
+
+        if (recovery.kind === 'unauthenticated') {
             return (
                 <div
                     className='AgentCenterView__bannerStrip'
@@ -912,25 +1016,122 @@ const AgentThreadView: React.FC = () => {
                 >
                     <span className='AgentCenterView__bannerText'>
                         <FormattedMessage
-                            id='agent_harness.center_view.provider_unauth'
-                            defaultMessage='{provider} is not authenticated yet.'
-                            values={{provider: matchedProvider.display_name || matchedProvider.driver_kind}}
+                            id='agent_harness.center_view.sign_in_to_continue'
+                            defaultMessage='Sign in to {provider} to continue this thread.'
+                            values={{provider: providerName}}
                         />
                     </span>
                     <button
                         type='button'
                         className='AgentCenterView__bannerBtn'
-                        onClick={handleOpenEnvironmentModal}
+                        onClick={() => handleOpenSettingsModal({
+                            tab: 'providers',
+                            providerInstanceId: targetProviderId,
+                            intent: 'connect',
+                        })}
                     >
                         <FormattedMessage
-                            id='agent_harness.center_view.configure_provider'
-                            defaultMessage='Configure provider'
+                            id='agent_harness.provider_action.sign_in'
+                            defaultMessage='Sign in'
                         />
                     </button>
                 </div>
             );
         }
-        return null;
+
+        if (recovery.kind === 'no_models') {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='agent-center-nomodels-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.center_view.opencode_no_models'
+                            defaultMessage='{provider} has no connected models for this thread.'
+                            values={{provider: providerName}}
+                        />
+                    </span>
+                    <button
+                        type='button'
+                        className='AgentCenterView__bannerBtn'
+                        onClick={() => handleOpenSettingsModal({
+                            tab: 'providers',
+                            providerInstanceId: targetProviderId,
+                            intent: 'connect',
+                        })}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.center_view.configure_connection'
+                            defaultMessage='Configure connection'
+                        />
+                    </button>
+                </div>
+            );
+        }
+
+        if (recovery.kind === 'unknown') {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='agent-center-unknown-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.center_view.verify_failed'
+                            defaultMessage='We couldn’t verify {provider} for this thread.'
+                            values={{provider: providerName}}
+                        />
+                    </span>
+                    <button
+                        type='button'
+                        className='AgentCenterView__bannerBtn'
+                        onClick={() => {
+                            dispatch(probeHarnessProviders());
+                            handleOpenSettingsModal({
+                                tab: 'providers',
+                                providerInstanceId: targetProviderId,
+                                intent: 'details',
+                            });
+                        }}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.center_view.check_connection'
+                            defaultMessage='Check connection'
+                        />
+                    </button>
+                </div>
+            );
+        }
+
+        return (
+            <div
+                className='AgentCenterView__bannerStrip AgentCenterView__bannerStrip--error'
+                data-testid='agent-center-unavailable-banner'
+            >
+                <span className='AgentCenterView__bannerText'>
+                    <FormattedMessage
+                        id='agent_harness.center_view.provider_unavailable'
+                        defaultMessage='{provider} is unavailable in this workspace.'
+                        values={{provider: providerName}}
+                    />
+                </span>
+                <button
+                    type='button'
+                    className='AgentCenterView__bannerBtn'
+                    onClick={() => handleOpenSettingsModal({
+                        tab: 'providers',
+                        providerInstanceId: targetProviderId,
+                        intent: 'details',
+                    })}
+                >
+                    <FormattedMessage
+                        id='agent_harness.center_view.view_provider_settings'
+                        defaultMessage='View provider settings'
+                    />
+                </button>
+            </div>
+        );
     })();
 
     const pendingRequestDrawer = pendingRequest ? (
@@ -1004,16 +1205,19 @@ const AgentThreadView: React.FC = () => {
             <AgentComposer
                 value={draft}
                 onChange={handleDraftChange}
-                providers={providers}
+                providers={eligibleProviders}
+                currentProvider={matchedProvider ?? null}
                 driverKind={thread.driver_kind}
                 providerInstanceId={thread.provider_instance_id}
                 model={thread.model || ''}
                 reasoningEffort={thread.reasoning_effort || ''}
                 runtimeMode={thread.runtime_mode || 'full-access'}
                 onProviderChange={handleProviderChange}
+                onManageProviders={() => handleOpenSettingsModal({tab: 'providers'})}
                 onModelChange={handleModelChange}
                 onReasoningEffortChange={handleReasoningEffortChange}
                 onRuntimeModeChange={handleRuntimeModeChange}
+                sendBlocked={!isRunning && sendRecoveryBlocked}
                 settingsLocked={isRunning}
                 settingsBusy={savingSettings}
                 isRunning={isRunning}
@@ -1283,12 +1487,12 @@ const AgentThreadView: React.FC = () => {
                                 type='button'
                                 role='menuitem'
                                 className='AgentCenterView__menuItem'
-                                onClick={handleOpenEnvironmentModal}
+                                onClick={() => handleOpenSettingsModal({tab: 'providers'})}
                             >
                                 <CogOutlineIcon size={15}/>
                                 <FormattedMessage
-                                    id='agent_harness.center_view.env_settings'
-                                    defaultMessage='Environment & providers'
+                                    id='agent_harness.center_view.agent_settings'
+                                    defaultMessage='Agent settings'
                                 />
                             </button>
                             <div className='AgentCenterView__menuSep'/>

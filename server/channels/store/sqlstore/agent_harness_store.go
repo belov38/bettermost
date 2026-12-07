@@ -469,6 +469,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 	// Only update configuration fields; runtime state (status, connectednodeid,
 	// lastheartbeatat, lastactivityat) and authtokenhash have dedicated mutators
 	// so stale snapshots cannot clobber concurrent heartbeats or token rotations.
+	metaJSON := jsonBytesOrDefault(env.Metadata, "{}")
 	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
@@ -479,7 +480,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 			"k8spvcname":         env.K8sPVCName,
 			"workspaceroot":      env.WorkspaceRoot,
 			"idlesuspendminutes": env.IdleSuspendMinutes,
-			"metadata":           jsonBytesOrDefault(env.Metadata, "{}"),
+			"metadata":           sq.Expr(`CASE WHEN COALESCE(metadata->>'providers_probed', 'false') = 'true' THEN (?::jsonb || '{"providers_probed":true}'::jsonb) ELSE ?::jsonb END`, metaJSON, metaJSON),
 			"updateat":           env.UpdateAt,
 		}).
 		Where(sq.Eq{"id": env.Id, "deleteat": 0}).
@@ -926,12 +927,20 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		return errors.Wrapf(err, "failed to lock AgentEnvironment id=%s", envID)
 	}
 
+	markProbedQuery := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("metadata", sq.Expr(`COALESCE(metadata, '{}'::jsonb) || '{"providers_probed":true}'::jsonb`)).
+		Where(sq.Eq{"id": envID, "deleteat": 0})
+
 	if len(prepared) == 0 {
 		delQuery := s.getQueryBuilder().
 			Delete(agentProviderInstancesTbl).
 			Where(sq.Eq{"environmentid": envID})
 		if _, err = tx.ExecBuilder(delQuery); err != nil {
 			return errors.Wrapf(err, "failed to clear AgentProviderInstances for env=%s", envID)
+		}
+		if _, err = tx.ExecBuilder(markProbedQuery); err != nil {
+			return errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
 		}
 		if err = tx.Commit(); err != nil {
 			return errors.Wrap(err, "commit_transaction")
@@ -1011,6 +1020,10 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		Where(sq.NotEq{"id": keptIDs})
 	if _, err = tx.ExecBuilder(cleanupQuery); err != nil {
 		return errors.Wrapf(err, "failed to prune stale AgentProviderInstances for env=%s", envID)
+	}
+
+	if _, err = tx.ExecBuilder(markProbedQuery); err != nil {
+		return errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
 	}
 
 	if err = tx.Commit(); err != nil {

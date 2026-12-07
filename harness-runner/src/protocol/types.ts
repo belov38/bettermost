@@ -46,6 +46,8 @@ export interface ProviderCapabilities {
   readonly supports_reasoning: boolean;
   readonly supports_resume: boolean;
   readonly supports_attachments: boolean;
+  readonly auth_required?: boolean;
+  readonly auth_env?: Readonly<Record<string, string>>;
   readonly runtime_modes?: ReadonlyArray<AgentRuntimeMode>;
   readonly interaction_modes?: ReadonlyArray<AgentInteractionMode>;
 }

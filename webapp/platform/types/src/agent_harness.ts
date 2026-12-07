@@ -3,7 +3,11 @@
 
 export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
 
-export type AgentProvisionerKind = 'k8s' | 'external';
+export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
+
+export type AgentSettingsModalTab = 'providers' | 'workspace';
+
+export type AgentSettingsModalIntent = 'details' | 'connect';
 
 export type AgentEnvironmentStatus =
     | 'provisioning' |
@@ -64,6 +68,8 @@ export type ProviderCapabilities = {
     supports_reasoning: boolean;
     supports_resume: boolean;
     supports_attachments: boolean;
+    auth_required?: boolean;
+    auth_env?: Record<string, string>;
     runtime_modes?: AgentRuntimeMode[];
     interaction_modes?: AgentInteractionMode[];
 };
@@ -248,6 +254,16 @@ export type AgentThreadCreateRequest = {
     cwd?: string;
     initial_prompt?: string;
     file_ids?: string[];
+};
+
+export type AgentTurnStartRequest = {
+    prompt: string;
+    file_ids?: string[];
+    driver_kind?: AgentDriverKind;
+    model?: string;
+    reasoning_effort?: AgentReasoningEffort;
+    runtime_mode?: AgentRuntimeMode;
+    interaction_mode?: AgentInteractionMode;
 };
 
 export type AgentThreadStatus = 'running' | 'waiting_approval' | 'waiting_input' | 'error' | 'idle';

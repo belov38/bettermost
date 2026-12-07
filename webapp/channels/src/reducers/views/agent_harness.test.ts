@@ -727,4 +727,73 @@ describe('reducers/views/agent_harness', () => {
         });
         expect(s8.unreadThreadIds?.th_bg).toBeUndefined();
     });
+
+    test('ignores stale provider GET snapshot older than a newer WS providers.probed update', () => {
+        const freshProvider = {
+            id: 'p1',
+            environment_id: 'env_1',
+            driver_kind: 'codex' as const,
+            instance_key: 'default',
+            display_name: 'Codex',
+            enabled: true,
+            status: 'ready' as const,
+            auth_status: 'authenticated' as const,
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: false,
+                supports_approvals: true,
+                supports_user_input: true,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: true,
+            },
+            models: [],
+            update_at: 200,
+        };
+        const staleProvider = {
+            ...freshProvider,
+            auth_status: 'unauthenticated' as const,
+            update_at: 100,
+        };
+
+        let s = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_1',
+                status: 'ready',
+                providers: [freshProvider],
+            },
+        });
+        const wsProbedAt = s.providersProbedAt;
+        expect(s.providers[0].auth_status).toBe('authenticated');
+
+        // Late GET with older server update_at must NOT revert authenticated -> unauthenticated
+        s = agentHarnessReducer(s, {
+            type: ActionTypes.AGENT_HARNESS_PROVIDERS_RECEIVED,
+            data: [staleProvider],
+            startedAt: (wsProbedAt || 0) - 50,
+        });
+        expect(s.providers[0].auth_status).toBe('authenticated');
+        expect(s.providersProbedAt).toBe(wsProbedAt);
+
+        // Empty WS inventory must NOT be overwritten by a late GET that started earlier with a removed provider
+        s = agentHarnessReducer(s, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_1',
+                status: 'ready',
+                providers: [],
+            },
+        });
+        const emptyWsTs = s.providersWsReceivedAt;
+        expect(s.providers).toEqual([]);
+
+        s = agentHarnessReducer(s, {
+            type: ActionTypes.AGENT_HARNESS_PROVIDERS_RECEIVED,
+            data: [freshProvider],
+            startedAt: (emptyWsTs || 0) - 10,
+        });
+        expect(s.providers).toEqual([]);
+    });
 });

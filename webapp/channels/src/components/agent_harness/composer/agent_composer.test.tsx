@@ -104,8 +104,8 @@ describe('components/agent_harness/composer/AgentComposer', () => {
             />,
         );
 
-        // Single provider renders static harness identity instead of redundant dropdown
-        expect(screen.getByTestId('agent-composer-provider-static')).toBeInTheDocument();
+        // Single eligible provider remains clickable via menu so Manage providers… stays one click away
+        expect(screen.getByTestId('agent-composer-provider')).toHaveAttribute('aria-haspopup', 'menu');
         expect(screen.getByTestId('agent-composer-runtime-mode')).toHaveAttribute('data-value', 'full-access');
 
         fireEvent.click(screen.getByTestId('agent-composer-runtime-mode'));
@@ -688,8 +688,8 @@ describe('components/agent_harness/composer/AgentComposer', () => {
 
         const providerTrigger = screen.getByTestId('agent-composer-provider');
         fireEvent.keyDown(providerTrigger, {key: 'Enter'});
-        const listbox = screen.getByTestId('agent-composer-provider-listbox');
-        fireEvent.keyDown(listbox, {key: 'Enter'});
+        const menu = screen.getByTestId('agent-composer-provider-menu');
+        fireEvent.keyDown(menu, {key: 'Enter'});
         expect(onProviderChange).not.toHaveBeenCalled();
         expect(document.activeElement).toBe(providerTrigger);
 
@@ -714,5 +714,144 @@ describe('components/agent_harness/composer/AgentComposer', () => {
         );
         expect(screen.getByTestId('agent-composer-provider')).toHaveAttribute('aria-disabled', 'true');
         expect(document.activeElement).toBe(providerTrigger);
+    });
+
+    test('provider menu uses menuitemradio, excludes ineligible providers, and exposes Manage providers…', () => {
+        const onProviderChange = jest.fn();
+        const onManageProviders = jest.fn();
+        const unauthCodex: AgentProviderInstance = {
+            ...codexProvider,
+            auth_status: 'unauthenticated',
+        };
+
+        renderWithContext(
+            <AgentComposer
+                value='Draft preserved'
+                onChange={jest.fn()}
+                providers={[claudeProvider, unauthCodex]}
+                driverKind='claude'
+                providerInstanceId='prov_claude'
+                model='opus'
+                runtimeMode='full-access'
+                sendBlocked={true}
+                onProviderChange={onProviderChange}
+                onManageProviders={onManageProviders}
+                onModelChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+
+        // Textarea remains editable while sendBlocked disables Send
+        expect(screen.getByTestId('agent-composer-input')).not.toBeDisabled();
+        expect(screen.getByTestId('agent-composer-send-btn')).toBeDisabled();
+
+        const trigger = screen.getByTestId('agent-composer-provider');
+        fireEvent.click(trigger);
+
+        const menu = screen.getByRole('menu');
+        expect(menu).toBeInTheDocument();
+        expect(screen.getByRole('menuitemradio', {name: /Claude/i})).toHaveAttribute('aria-checked', 'true');
+        expect(screen.queryByRole('menuitemradio', {name: /Codex/i})).not.toBeInTheDocument();
+
+        const manageItem = screen.getByRole('menuitem', {name: /Manage providers/i});
+        fireEvent.click(manageItem);
+        expect(onManageProviders).toHaveBeenCalledTimes(1);
+        expect(onProviderChange).not.toHaveBeenCalled();
+    });
+
+    test('missing saved provider leaves single replacement unchecked so user can switch, and ArrowUp focuses last menu item', () => {
+        const onProviderChange = jest.fn();
+        renderWithContext(
+            <AgentComposer
+                value='Draft preserved'
+                onChange={jest.fn()}
+                providers={[codexProvider]}
+                driverKind='claude'
+                providerInstanceId='prov_deleted'
+                model=''
+                runtimeMode='full-access'
+                onProviderChange={onProviderChange}
+                onManageProviders={jest.fn()}
+                onModelChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+
+        const trigger = screen.getByTestId('agent-composer-provider');
+
+        // ArrowUp opens menu with focus on the last item (Manage providers…)
+        fireEvent.keyDown(trigger, {key: 'ArrowUp'});
+        const manageItem = screen.getByRole('menuitem', {name: /Manage providers/i});
+        expect(document.activeElement).toBe(manageItem);
+
+        // Single replacement provider (Codex) is NOT checked and selecting it invokes onProviderChange
+        const codexItem = screen.getByRole('menuitemradio', {name: /Codex/i});
+        expect(codexItem).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(codexItem);
+        expect(onProviderChange).toHaveBeenCalledWith({
+            driverKind: 'codex',
+            providerInstanceId: 'prov_codex',
+        });
+    });
+
+    test('legacy thread with empty providerInstanceId and unavailable driver leaves single replacement unchecked', () => {
+        const onProviderChange = jest.fn();
+        renderWithContext(
+            <AgentComposer
+                value='Legacy thread draft'
+                onChange={jest.fn()}
+                providers={[codexProvider]}
+                driverKind='claude'
+                providerInstanceId=''
+                model=''
+                runtimeMode='full-access'
+                onProviderChange={onProviderChange}
+                onManageProviders={jest.fn()}
+                onModelChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId('agent-composer-provider'));
+        const codexItem = screen.getByRole('menuitemradio', {name: /Codex/i});
+        expect(codexItem).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(codexItem);
+        expect(onProviderChange).toHaveBeenCalledWith({
+            driverKind: 'codex',
+            providerInstanceId: 'prov_codex',
+        });
+    });
+
+    test('ambiguous legacy thread passing currentProvider=null leaves sole eligible same-driver instance unchecked and selectable', () => {
+        const onProviderChange = jest.fn();
+        renderWithContext(
+            <AgentComposer
+                value='Ambiguous legacy draft'
+                onChange={jest.fn()}
+                providers={[claudeProvider]}
+                currentProvider={null}
+                driverKind='claude'
+                providerInstanceId=''
+                model=''
+                runtimeMode='full-access'
+                onProviderChange={onProviderChange}
+                onManageProviders={jest.fn()}
+                onModelChange={jest.fn()}
+                onRuntimeModeChange={jest.fn()}
+                onSubmit={jest.fn()}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId('agent-composer-provider'));
+        const claudeItem = screen.getByRole('menuitemradio', {name: /Claude/i});
+        expect(claudeItem).toHaveAttribute('aria-checked', 'false');
+        fireEvent.click(claudeItem);
+        expect(onProviderChange).toHaveBeenCalledWith({
+            driverKind: 'claude',
+            providerInstanceId: 'prov_claude',
+        });
     });
 });

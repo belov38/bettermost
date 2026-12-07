@@ -33,6 +33,12 @@ export type AgentHarnessViewState = {
     runtimeRequestsById: Record<string, AgentRuntimeRequest>;
     environment: AgentEnvironment | null;
     providers: AgentProviderInstance[];
+    providersLoaded?: boolean;
+    providersLoading?: boolean;
+    providersError?: string | null;
+    providersUpdatedAt?: number;
+    providersProbedAt?: number;
+    providersWsReceivedAt?: number;
     secretKeys: string[];
     secretsSupported: boolean;
     threadsById: Record<string, AgentThread>;

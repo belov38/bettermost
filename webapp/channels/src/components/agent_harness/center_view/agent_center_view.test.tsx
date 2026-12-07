@@ -346,7 +346,7 @@ describe('components/agent_harness/center_view', () => {
         jest.spyOn(Client4, 'getChannel').mockResolvedValue({id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0} as any);
         jest.spyOn(Client4, 'getPostThread').mockResolvedValue({order: ['rp_1'], posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}} as any);
         const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockRejectedValue(new Error('Patch failed'));
-        const createPostSpy = jest.spyOn(Client4, 'createPost').mockResolvedValue({id: 'p_new'} as any);
+        const startTurnSpy = jest.spyOn(Client4, 'startHarnessTurn').mockResolvedValue({id: 'run_1'} as any);
 
         renderWithContext(
             <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
@@ -393,7 +393,7 @@ describe('components/agent_harness/center_view', () => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {model: 'opus'});
             expect(screen.getByTestId('agent-composer-error')).toBeInTheDocument();
         });
-        expect(createPostSpy).not.toHaveBeenCalled();
+        expect(startTurnSpy).not.toHaveBeenCalled();
         expect(screen.getByTestId('agent-composer-input')).toHaveValue('Keep this draft');
     });
 
@@ -414,7 +414,7 @@ describe('components/agent_harness/center_view', () => {
             rejectPatch = reject;
         });
         const updateSpy = jest.spyOn(Client4, 'updateHarnessThread').mockReturnValue(patchPromise);
-        const createPostSpy = jest.spyOn(Client4, 'createPost').mockResolvedValue({id: 'p_new'} as any);
+        const startTurnSpy = jest.spyOn(Client4, 'startHarnessTurn').mockResolvedValue({id: 'run_1'} as any);
 
         renderWithContext(
             <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
@@ -465,7 +465,193 @@ describe('components/agent_harness/center_view', () => {
             expect(updateSpy).toHaveBeenCalledWith('th_1', {model: 'sonnet'});
             expect(screen.getByTestId('agent-composer-error')).toBeInTheDocument();
         });
-        expect(createPostSpy).not.toHaveBeenCalled();
+        expect(startTurnSpy).not.toHaveBeenCalled();
         expect(screen.getByTestId('agent-composer-input')).toHaveValue('Draft during pending patch');
+    });
+
+    test('NewAgentThreadView with zero eligible providers shows onboarding CTA, preserves draft, and blocks send', async () => {
+        const unauthCodex: AgentProviderInstance = {
+            ...mockProvider,
+            id: 'prov_codex',
+            driver_kind: 'codex',
+            display_name: 'Codex',
+            auth_status: 'unauthenticated',
+        };
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([unauthCodex]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        const createSpy = jest.spyOn(Client4, 'createHarnessThread').mockResolvedValue(baseThread);
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/new']}>
+                <Route
+                    path='/:team/agents/new'
+                    component={NewAgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                },
+                views: {
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [unauthCodex],
+                        providersLoaded: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        const banner = await screen.findByTestId('new-agent-no-providers-banner');
+        expect(banner).toHaveTextContent('Connect a provider to start a thread.');
+        expect(banner).toHaveTextContent('Connect Codex');
+
+        const input = screen.getByTestId('new-agent-composer-input');
+        fireEvent.change(input, {target: {value: 'Draft while unconfigured'}});
+        expect(input).toHaveValue('Draft while unconfigured');
+        expect(screen.getByTestId('new-agent-composer-send-btn')).toBeDisabled();
+        fireEvent.keyDown(input, {key: 'Enter'});
+        expect(createSpy).not.toHaveBeenCalled();
+    });
+
+    test('AgentThreadView shows Sign in recovery banner when bound provider disconnects while keeping draft editable', async () => {
+        const unauthClaude: AgentProviderInstance = {
+            ...mockProvider,
+            id: 'prov_claude',
+            auth_status: 'unauthenticated',
+        };
+        const readyCodex: AgentProviderInstance = {
+            ...mockProvider,
+            id: 'prov_codex',
+            driver_kind: 'codex',
+            display_name: 'Codex',
+            auth_status: 'authenticated',
+        };
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([unauthClaude, readyCodex]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: baseThread,
+            runs: [],
+            pending_requests: [],
+        });
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
+                <Route
+                    path='/:team/agents/:threadId'
+                    component={AgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                    channels: {channels: {ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0}}},
+                    posts: {posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}},
+                },
+                views: {
+                    rhs: {selectedPostId: ''},
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [unauthClaude, readyCodex],
+                        providersLoaded: true,
+                        threadsById: {th_1: baseThread},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        const banner = await screen.findByTestId('agent-center-unauth-banner');
+        expect(banner).toHaveTextContent('Sign in to Claude to continue this thread.');
+        expect(banner).toHaveTextContent('Sign in');
+
+        const input = screen.getByTestId('agent-composer-input');
+        expect(input).not.toBeDisabled();
+        fireEvent.change(input, {target: {value: 'Keep this draft safe'}});
+        expect(screen.getByTestId('agent-composer-send-btn')).toBeDisabled();
+
+        // Provider menu still lets the user switch to eligible Codex or open Manage providers…
+        fireEvent.click(screen.getByTestId('agent-composer-provider'));
+        expect(screen.getByRole('menuitemradio', {name: /Codex/i})).toBeInTheDocument();
+        expect(screen.queryByRole('menuitemradio', {name: /Claude/i})).not.toBeInTheDocument();
+        expect(screen.getByRole('menuitem', {name: /Manage providers/i})).toBeInTheDocument();
+    });
+
+    test('AgentThreadView preserves draft and shows server admission error when startHarnessTurn rejects', async () => {
+        const listProvidersSpy = jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([mockProvider]);
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue(mockEnvironment);
+        jest.spyOn(Client4, 'getHarnessThread').mockResolvedValue({
+            thread: baseThread,
+            runs: [],
+            pending_requests: [],
+        });
+        const startTurnSpy = jest.spyOn(Client4, 'startHarnessTurn').mockRejectedValue(
+            new Error('Sign in to the selected provider to continue.'),
+        );
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/bettermost/agents/th_1']}>
+                <Route
+                    path='/:team/agents/:threadId'
+                    component={AgentThreadView}
+                />
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'user_1', profiles: {}},
+                    preferences: {myPreferences: {}},
+                    channels: {channels: {ch_dm_1: {id: 'ch_dm_1', name: 'user_1__bot_1', type: 'D', delete_at: 0}}},
+                    posts: {posts: {rp_1: {id: 'rp_1', channel_id: 'ch_dm_1', message: 'hi'}}},
+                },
+                views: {
+                    rhs: {selectedPostId: ''},
+                    agentHarness: {
+                        environment: mockEnvironment,
+                        providers: [mockProvider],
+                        providersLoaded: true,
+                        threadsById: {th_1: baseThread},
+                        threadDetailsById: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        streamsByPostId: {},
+                        secretKeys: [],
+                        secretsSupported: true,
+                    },
+                },
+            } as any,
+        );
+
+        const input = await screen.findByTestId('agent-composer-input');
+        fireEvent.change(input, {target: {value: 'Message when auth expires mid-session'}});
+        fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+
+        await waitFor(() => {
+            expect(startTurnSpy).toHaveBeenCalledWith('th_1', {
+                prompt: 'Message when auth expires mid-session',
+                file_ids: undefined,
+            });
+            expect(screen.getByTestId('agent-composer-error')).toHaveTextContent(
+                'Sign in to the selected provider to continue.',
+            );
+        });
+        expect(input).toHaveValue('Message when auth expires mid-session');
+        expect(listProvidersSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
 });

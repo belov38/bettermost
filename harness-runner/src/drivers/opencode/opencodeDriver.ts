@@ -1,4 +1,7 @@
 import { execFile } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { promisify } from "node:util";
 
 import type {
@@ -33,7 +36,7 @@ import {
   type OpenCodeSseEvent,
   type OpenCodeSseSubscription,
 } from "./client.js";
-import { buildOpenCodeChildEnv } from "./env.js";
+import { buildOpenCodeChildEnv, resolveOpenCodeXdgDirs } from "./env.js";
 import { OpenCodeServerOwner } from "./serverOwner.js";
 
 const execFileAsync = promisify(execFile);
@@ -588,7 +591,14 @@ export class OpenCodeDriver implements HarnessDriver {
     if (this.externalServerUrl) {
       try {
         const conn = await this.serverOwner.ensureRunning();
-        const models = await conn.client.listModels(this.workspaceRoot).catch(() => []);
+        let models: AgentProviderModel[] = [];
+        let authStatus: AgentProviderAuthStatus = "unknown";
+        try {
+          models = await conn.client.listModels(this.workspaceRoot);
+          authStatus = models.length > 0 ? "authenticated" : "unauthenticated";
+        } catch {
+          authStatus = "unknown";
+        }
         return {
           driverKind: "opencode",
           instanceKey: "default",
@@ -596,7 +606,7 @@ export class OpenCodeDriver implements HarnessDriver {
           enabled: true,
           status: "ready",
           ...(conn.version ? { version: conn.version } : {}),
-          authStatus: models.length > 0 ? "authenticated" : "unknown",
+          authStatus,
           capabilities: this.capabilities,
           models,
           updatedAt: Date.now(),
@@ -632,19 +642,34 @@ export class OpenCodeDriver implements HarnessDriver {
     }
 
     let models: AgentProviderModel[] = [];
-    let authStatus: AgentProviderAuthStatus = this.hasAnyProviderApiKey()
-      ? "authenticated"
-      : "unknown";
+    let authStatus: AgentProviderAuthStatus = "unauthenticated";
 
     const runningConn = this.serverOwner.getRunningConnection();
-    if (runningConn) {
+    if (runningConn || this.hasConfiguredOpenCodeCredentials()) {
       try {
-        models = await runningConn.client.listModels(this.workspaceRoot);
-        authStatus = models.length > 0 ? "authenticated" : "unknown";
+        const conn = runningConn ?? (await this.serverOwner.ensureRunning());
+        models = await conn.client.listModels(this.workspaceRoot);
+        authStatus = models.length > 0 ? "authenticated" : "unauthenticated";
       } catch {
-        // Non-fatal: keep version and status ready
+        // Probe could not confirm connected upstream models; treat auth as unknown rather than assuming authenticated.
+        authStatus = "unknown";
+        models = [];
       }
     }
+
+    const probeCaps: DriverCapabilities = (() => {
+      if (!this.opencodeHome) {
+        return this.capabilities;
+      }
+      const xdg = resolveOpenCodeXdgDirs(this.opencodeHome);
+      return {
+        ...this.capabilities,
+        authEnv: {
+          XDG_DATA_HOME: xdg.data,
+          XDG_CONFIG_HOME: xdg.config,
+        },
+      };
+    })();
 
     return {
       driverKind: "opencode",
@@ -654,7 +679,7 @@ export class OpenCodeDriver implements HarnessDriver {
       status: "ready",
       version,
       authStatus,
-      capabilities: this.capabilities,
+      capabilities: probeCaps,
       models,
       updatedAt: Date.now(),
     };
@@ -2486,6 +2511,71 @@ export class OpenCodeDriver implements HarnessDriver {
     } catch {
       return undefined;
     }
+  }
+
+  private hasConfiguredOpenCodeCredentials(): boolean {
+    if (this.hasAnyProviderApiKey()) {
+      return true;
+    }
+    const source = this.baseEnv ?? process.env;
+    const inlineConfig = asString(source.OPENCODE_CONFIG_CONTENT)?.trim();
+    if (inlineConfig && inlineConfig !== "{}") {
+      return true;
+    }
+    const candidateFiles: string[] = [];
+    const explicitConfigFile = asString(source.OPENCODE_CONFIG)?.trim();
+    if (explicitConfigFile) {
+      candidateFiles.push(path.resolve(this.workspaceRoot, explicitConfigFile));
+    }
+    const explicitConfigDir = asString(source.OPENCODE_CONFIG_DIR)?.trim();
+    if (explicitConfigDir) {
+      const resolvedConfigDir = path.resolve(this.workspaceRoot, explicitConfigDir);
+      candidateFiles.push(
+        path.join(resolvedConfigDir, "opencode.json"),
+        path.join(resolvedConfigDir, "opencode.jsonc"),
+      );
+    }
+    if (this.opencodeHome) {
+      const xdg = resolveOpenCodeXdgDirs(this.opencodeHome);
+      candidateFiles.push(
+        path.join(xdg.data, "opencode", "auth.json"),
+        path.join(xdg.config, "opencode", "opencode.json"),
+        path.join(xdg.config, "opencode", "opencode.jsonc"),
+      );
+    } else {
+      const home = asString(source.HOME) ?? os.homedir();
+      const xdgData = asString(source.XDG_DATA_HOME) ?? (home ? path.join(home, ".local", "share") : undefined);
+      const xdgConfig = asString(source.XDG_CONFIG_HOME) ?? (home ? path.join(home, ".config") : undefined);
+      if (xdgData) {
+        candidateFiles.push(path.join(xdgData, "opencode", "auth.json"));
+      }
+      if (xdgConfig) {
+        candidateFiles.push(
+          path.join(xdgConfig, "opencode", "opencode.json"),
+          path.join(xdgConfig, "opencode", "opencode.jsonc"),
+        );
+      }
+    }
+    candidateFiles.push(
+      path.join(this.workspaceRoot, "opencode.json"),
+      path.join(this.workspaceRoot, "opencode.jsonc"),
+    );
+
+    for (const filePath of candidateFiles) {
+      try {
+        if (!fs.existsSync(filePath)) {
+          continue;
+        }
+        const raw = fs.readFileSync(filePath, "utf8").trim();
+        if (!raw || raw === "{}") {
+          continue;
+        }
+        return true;
+      } catch {
+        // Ignore unreadable paths
+      }
+    }
+    return false;
   }
 
   private hasAnyProviderApiKey(): boolean {

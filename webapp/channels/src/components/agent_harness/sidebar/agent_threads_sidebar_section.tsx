@@ -17,6 +17,7 @@ import {
     ChevronRightIcon,
     ClockOutlineIcon,
     PlusIcon,
+    SettingsOutlineIcon,
 } from '@mattermost/compass-icons/components';
 import {WithTooltip} from '@mattermost/shared/components/tooltip';
 import type {AgentThread, AgentThreadStatus} from '@mattermost/types/agent_harness';
@@ -51,6 +52,7 @@ import {
     isAgentHarnessEnabled,
 } from 'selectors/views/agent_harness';
 
+import AgentEnvironmentModal from 'components/agent_harness/environment_modal/agent_environment_modal';
 import NewAgentThreadModal from 'components/agent_harness/new_thread_modal/new_agent_thread_modal';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
@@ -1116,6 +1118,35 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     </div>
                 </button>
                 <div className='AgentSidebarSection__headerActions'>
+                    <WithTooltip
+                        title={
+                            <FormattedMessage
+                                id='agent_harness.sidebar.agent_settings'
+                                defaultMessage='Agent settings'
+                            />
+                        }
+                    >
+                        <button
+                            type='button'
+                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
+                            aria-haspopup='dialog'
+                            aria-label={formatMessage({
+                                id: 'agent_harness.sidebar.agent_settings',
+                                defaultMessage: 'Agent settings',
+                            })}
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                dispatch(openModal({
+                                    modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+                                    dialogType: AgentEnvironmentModal,
+                                    dialogProps: {initialTab: 'providers'},
+                                }));
+                            }}
+                            data-testid='agent-sidebar-settings-btn'
+                        >
+                            <SettingsOutlineIcon size={15}/>
+                        </button>
+                    </WithTooltip>
                     <WithTooltip
                         title={
                             <FormattedMessage

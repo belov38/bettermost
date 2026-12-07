@@ -27,6 +27,12 @@ export const initialAgentHarnessState: AgentHarnessViewState = {
     runtimeRequestsById: {},
     environment: null,
     providers: [],
+    providersLoaded: false,
+    providersLoading: false,
+    providersError: null,
+    providersUpdatedAt: 0,
+    providersProbedAt: 0,
+    providersWsReceivedAt: 0,
     secretKeys: [],
     secretsSupported: true,
     threadsById: {},
@@ -663,10 +669,17 @@ export default function agentHarness(
                     workspace_root: data.workspace_root || state.environment.workspace_root,
                 } :
                 state.environment;
+        const nextProviders = Array.isArray(data.providers) ? data.providers : null;
+        const now = Date.now();
         return {
             ...state,
             environment: nextEnv,
-            providers: Array.isArray(data.providers) ? data.providers : state.providers,
+            providers: nextProviders ?? state.providers,
+            providersLoaded: nextProviders ? true : state.providersLoaded,
+            providersError: nextProviders ? null : state.providersError,
+            providersUpdatedAt: nextProviders ? now : state.providersUpdatedAt,
+            providersProbedAt: nextProviders ? now : state.providersProbedAt,
+            providersWsReceivedAt: nextProviders ? now : state.providersWsReceivedAt,
         };
     }
 
@@ -675,15 +688,71 @@ export default function agentHarness(
             ...state,
             environment: null,
             providers: [],
+            providersLoaded: false,
+            providersLoading: false,
+            providersError: null,
+            providersUpdatedAt: 0,
+            providersProbedAt: 0,
+            providersWsReceivedAt: 0,
             secretKeys: [],
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_PROVIDERS_LOADING: {
+        return {
+            ...state,
+            providersLoading: true,
+            providersError: null,
+        };
+    }
+
+    case ActionTypes.AGENT_HARNESS_PROVIDERS_ERROR: {
+        const data = action.data as {error?: string} | undefined;
+        return {
+            ...state,
+            providersLoading: false,
+            providersError: data?.error || 'Failed to load providers.',
         };
     }
 
     case ActionTypes.AGENT_HARNESS_PROVIDERS_RECEIVED: {
         const providers = Array.isArray(action.data) ? (action.data as AgentProviderInstance[]) : [];
+        const startedAt = typeof (action as {startedAt?: number}).startedAt === 'number' ?
+            (action as {startedAt?: number}).startedAt! :
+            0;
+        const prevMaxUpdateAt = state.providers.reduce((max, p) => Math.max(max, p.update_at || 0), 0);
+        const nextMaxUpdateAt = providers.reduce((max, p) => Math.max(max, p.update_at || 0), 0);
+
+        // Ignore stale GET responses that started before a newer WS providers.probed event
+        // (even if the WS update cleared the list to [] with max update_at === 0)
+        // or carry strictly older server update_at timestamps than the current Redux snapshot.
+        const supersededByNewerWs = Boolean(
+            startedAt > 0 &&
+            state.providersWsReceivedAt &&
+            startedAt < state.providersWsReceivedAt,
+        );
+        const strictlyOlderSnapshot = state.providers.length > 0 && providers.length > 0 && nextMaxUpdateAt < prevMaxUpdateAt;
+        if (supersededByNewerWs || strictlyOlderSnapshot) {
+            return {
+                ...state,
+                providersLoaded: true,
+                providersLoading: false,
+                providersError: null,
+            };
+        }
+
+        const prevSig = state.providers.map((p) => `${p.id}:${p.status}:${p.auth_status}:${p.models?.length ?? 0}`).join('|');
+        const nextSig = providers.map((p) => `${p.id}:${p.status}:${p.auth_status}:${p.models?.length ?? 0}`).join('|');
+        const serverInventoryChanged = nextMaxUpdateAt > prevMaxUpdateAt || (nextMaxUpdateAt >= prevMaxUpdateAt && prevSig !== nextSig);
+        const now = Date.now();
         return {
             ...state,
             providers,
+            providersLoaded: true,
+            providersLoading: false,
+            providersError: null,
+            providersUpdatedAt: now,
+            providersProbedAt: serverInventoryChanged ? now : state.providersProbedAt,
         };
     }
 

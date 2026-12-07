@@ -17,6 +17,11 @@ import type {Channel} from '@mattermost/types/channels';
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
 
+import {
+    filterEligibleProviders,
+    resolveThreadProviderExact,
+} from 'components/agent_harness/provider_eligibility';
+
 import type {GlobalState} from 'types/store';
 import type {AgentPostStreamState} from 'types/store/agent_harness';
 
@@ -83,6 +88,35 @@ export function getAgentEnvironment(state: GlobalState): AgentEnvironment | null
 
 export function getAgentProviders(state: GlobalState): AgentProviderInstance[] {
     return state.views?.agentHarness?.providers ?? EMPTY_PROVIDERS;
+}
+
+export const getEligibleAgentProviders = createSelector(
+    'getEligibleAgentProviders',
+    getAgentProviders,
+    (providers): AgentProviderInstance[] => {
+        const eligible = filterEligibleProviders(providers);
+        return eligible.length > 0 ? eligible : EMPTY_PROVIDERS;
+    },
+);
+
+export function areAgentProvidersLoaded(state: GlobalState): boolean {
+    return Boolean(state.views?.agentHarness?.providersLoaded);
+}
+
+export function areAgentProvidersLoading(state: GlobalState): boolean {
+    return Boolean(state.views?.agentHarness?.providersLoading);
+}
+
+export function getAgentProvidersError(state: GlobalState): string | null {
+    return state.views?.agentHarness?.providersError ?? null;
+}
+
+export function getAgentProvidersUpdatedAt(state: GlobalState): number {
+    return state.views?.agentHarness?.providersUpdatedAt ?? 0;
+}
+
+export function getAgentProvidersProbedAt(state: GlobalState): number {
+    return state.views?.agentHarness?.providersProbedAt ?? 0;
 }
 
 export function getAgentSecretKeys(state: GlobalState): string[] {
@@ -308,20 +342,7 @@ export function getAgentProviderForThread(
     state: GlobalState,
     thread?: Pick<AgentThread, 'driver_kind' | 'provider_instance_id'>,
 ): AgentProviderInstance | undefined {
-    if (!thread) {
-        return undefined;
-    }
-    const providers = getAgentProviders(state);
-    if (providers.length === 0) {
-        return undefined;
-    }
-    if (thread.provider_instance_id) {
-        const exact = providers.find((p) => p.id === thread.provider_instance_id);
-        if (exact) {
-            return exact;
-        }
-    }
-    return providers.find((p) => p.driver_kind === thread.driver_kind);
+    return resolveThreadProviderExact(getAgentProviders(state), thread);
 }
 
 const EMPTY_STATUS_MAP: Record<string, AgentThreadStatus> = {};

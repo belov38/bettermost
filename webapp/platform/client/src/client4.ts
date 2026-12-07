@@ -18,6 +18,7 @@ import type {
     AgentThreadCreateRequest,
     AgentThreadDetail,
     AgentThreadPatch,
+    AgentTurnStartRequest,
 } from '@mattermost/types/agent_harness';
 import type {Agent, LLMService} from '@mattermost/types/agents';
 import type {AppBinding, AppCallRequest, AppCallResponse} from '@mattermost/types/apps';
@@ -4050,6 +4051,13 @@ export default class Client4 {
         return this.doFetch<void>(
             `${this.getHarnessRoute()}/threads/${threadId}/steer`,
             {method: 'post', body: JSON.stringify({message})},
+        );
+    };
+
+    startHarnessTurn = (threadId: string, req: AgentTurnStartRequest) => {
+        return this.doFetch<AgentRun>(
+            `${this.getHarnessRoute()}/threads/${threadId}/turns`,
+            {method: 'post', body: JSON.stringify(req)},
         );
     };
 

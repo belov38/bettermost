@@ -1228,4 +1228,47 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         expect(screen.getByTestId('agent-sidebar-rename-input-th_defer_b')).toBeInTheDocument();
         expect(document.activeElement).toBe(inputB);
     });
+
+    test('renders Agent settings gear button before + even when collapsed and does not toggle collapse on click', () => {
+        (openModal as jest.Mock).mockClear();
+        renderWithContext(
+            <AgentThreadsSidebarSection/>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    teams: {currentTeamId: 'team_1', teams: {team_1: {id: 'team_1', name: 'bettermost'}}},
+                    users: {currentUserId: 'u_1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        const collapseToggle = screen.getByTestId('agent-sidebar-collapse-toggle');
+        fireEvent.click(collapseToggle);
+        expect(collapseToggle).toHaveAttribute('aria-expanded', 'false');
+
+        // Gear button stays visible when collapsed and clicking it does not expand the section
+        const settingsBtn = screen.getByTestId('agent-sidebar-settings-btn');
+        expect(settingsBtn).toBeVisible();
+        fireEvent.click(settingsBtn);
+        expect(collapseToggle).toHaveAttribute('aria-expanded', 'false');
+
+        expect(openModal).toHaveBeenCalledWith(expect.objectContaining({
+            modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+            dialogProps: {initialTab: 'providers'},
+        }));
+    });
 });

@@ -4,6 +4,7 @@
 import type {
     AgentEnvironment,
     AgentProviderInstance,
+    AgentRun,
     AgentRunDetail,
     AgentRuntimeRequest,
     AgentRuntimeRequestStatus,
@@ -11,6 +12,7 @@ import type {
     AgentThreadCreateRequest,
     AgentThreadDetail,
     AgentThreadPatch,
+    AgentTurnStartRequest,
 } from '@mattermost/types/agent_harness';
 
 import {Client4} from 'mattermost-redux/client';
@@ -276,14 +278,21 @@ export function syncHarnessSecrets(
 
 export function fetchHarnessProviders(): ActionFuncAsync<AgentProviderInstance[]> {
     return async (dispatch) => {
+        const startedAt = Date.now();
+        dispatch({type: ActionTypes.AGENT_HARNESS_PROVIDERS_LOADING});
         try {
             const providers = await Client4.listHarnessProviders();
             dispatch({
                 type: ActionTypes.AGENT_HARNESS_PROVIDERS_RECEIVED,
                 data: providers ?? [],
+                startedAt,
             });
             return {data: providers ?? []};
         } catch (error) {
+            dispatch({
+                type: ActionTypes.AGENT_HARNESS_PROVIDERS_ERROR,
+                data: {error: (error as {message?: string})?.message || 'Failed to load providers.'},
+            });
             return {error};
         }
     };
@@ -486,6 +495,17 @@ export function steerAgentThread(threadId: string, message: string): ActionFuncA
         try {
             await Client4.steerHarnessThread(threadId, message);
             return {data: true};
+        } catch (error) {
+            return {error};
+        }
+    };
+}
+
+export function startAgentTurn(threadId: string, req: AgentTurnStartRequest): ActionFuncAsync<AgentRun> {
+    return async () => {
+        try {
+            const run = await Client4.startHarnessTurn(threadId, req);
+            return {data: run};
         } catch (error) {
             return {error};
         }

@@ -269,6 +269,7 @@ type RunnerGateway struct {
 	mu             sync.Mutex
 	nextConnGen    uint64
 	conns          map[string]*runnerConn
+	probedEnvs     map[string]bool
 	graceTimers    map[string]graceEntry
 	suspendingEnvs map[string]struct{}
 	envLocks       map[string]*sync.Mutex
@@ -295,6 +296,7 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 		},
 		seqs:           newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
 		conns:          make(map[string]*runnerConn),
+		probedEnvs:     make(map[string]bool),
 		graceTimers:    make(map[string]graceEntry),
 		suspendingEnvs: make(map[string]struct{}),
 		envLocks:       make(map[string]*sync.Mutex),
@@ -311,6 +313,21 @@ func (g *RunnerGateway) envMutex(envID string) *sync.Mutex {
 		g.envLocks[envID] = mu
 	}
 	return mu
+}
+
+func (g *RunnerGateway) MarkEnvInventoryProbed(envID string) {
+	if envID == "" {
+		return
+	}
+	g.mu.Lock()
+	g.probedEnvs[envID] = true
+	g.mu.Unlock()
+}
+
+func (g *RunnerGateway) HasProbedInventory(envID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.probedEnvs[envID]
 }
 
 // acquireRunLock acquires a reference-counted mutex for an already-authorized (envID, runID)
@@ -850,6 +867,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to persist providers"})
 			return
 		}
+		g.MarkEnvInventoryProbed(conn.envID)
 	}
 
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
