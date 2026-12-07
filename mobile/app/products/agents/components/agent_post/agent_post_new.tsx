@@ -77,6 +77,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
     return {
         container: {
             flex: 1,
+            width: '100%',
         },
         roundSpacing: {
             marginTop: 8,
@@ -248,7 +249,11 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         isHarnessEnabled && (harnessRunId || asString(postProps.harness_thread_id) || harnessDriver || harnessModel || harnessPersistedStatus),
     );
 
-    const {conversation, loading: conversationLoading, error: conversationError} = useConversation(serverUrl, conversationId || undefined);
+    const postRequesterUserId = asString(postProps.llm_requester_user_id);
+    const isHarnessNonOwner = isHarnessPost && Boolean(postRequesterUserId) && Boolean(currentUserId) && postRequesterUserId !== currentUserId;
+    const effectiveConversationId = (conversationId && !isHarnessNonOwner) ? conversationId : undefined;
+
+    const {conversation, loading: conversationLoading, error: conversationError} = useConversation(serverUrl, effectiveConversationId);
 
     const streamingState = useStreamingState(serverUrl, post.id);
     const isGenerating = streamingState?.generating ?? false;
@@ -261,7 +266,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
 
     const fetchedRunIdRef = useRef<string | null>(null);
     useEffect(() => {
-        if (!isHarnessEnabled || !harnessRunId) {
+        if (!isHarnessEnabled || !harnessRunId || isHarnessNonOwner) {
             return;
         }
         if (harnessRunDetail || fetchedRunIdRef.current === harnessRunId) {
@@ -269,15 +274,15 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         }
         fetchedRunIdRef.current = harnessRunId;
         fetchHarnessRunDetail(serverUrl, harnessRunId);
-    }, [isHarnessEnabled, harnessRunId, harnessRunDetail, serverUrl]);
+    }, [isHarnessEnabled, harnessRunId, harnessRunDetail, isHarnessNonOwner, serverUrl]);
 
     const wasGeneratingRef = useRef(isGenerationInProgress);
     useEffect(() => {
-        if (wasGeneratingRef.current && !isGenerationInProgress && isHarnessEnabled && harnessRunId) {
+        if (wasGeneratingRef.current && !isGenerationInProgress && isHarnessEnabled && harnessRunId && !isHarnessNonOwner) {
             fetchHarnessRunDetail(serverUrl, harnessRunId);
         }
         wasGeneratingRef.current = isGenerationInProgress;
-    }, [isGenerationInProgress, isHarnessEnabled, harnessRunId, serverUrl]);
+    }, [isGenerationInProgress, isHarnessEnabled, harnessRunId, isHarnessNonOwner, serverUrl]);
 
     // Persisted rounds derived from the conversation turns (the server truth).
     const persistedRounds = useMemo(
@@ -341,15 +346,15 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
     const staleRefetchRevisionRef = useRef<number | undefined>(undefined);
     useEffect(() => {
         // While streaming state exists the websocket handler owns the refetch.
-        if (!conversation || conversationLoading || conversationError || streamingState) {
+        if (!effectiveConversationId || !conversation || conversationLoading || conversationError || streamingState) {
             return;
         }
         if (post.message === '' || persistedRounds.length > 0 || staleRefetchRevisionRef.current === post.updateAt) {
             return;
         }
         staleRefetchRevisionRef.current = post.updateAt;
-        refetchConversation(serverUrl, conversationId);
-    }, [conversation, conversationLoading, conversationError, streamingState, post.message, post.updateAt, persistedRounds.length, serverUrl, conversationId]);
+        refetchConversation(serverUrl, effectiveConversationId);
+    }, [conversation, conversationLoading, conversationError, streamingState, post.message, post.updateAt, persistedRounds.length, serverUrl, effectiveConversationId]);
 
     // The stream-end refetch is owned by the websocket handler
     // (handleAgentPostUpdate). A tool-approval `continue` resume bumps
@@ -358,15 +363,18 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
     const continueSeq = streamingState?.continueSeq ?? 0;
     const lastContinueSeqRef = useRef(continueSeq);
     useEffect(() => {
+        if (!effectiveConversationId) {
+            return;
+        }
         if (continueSeq > lastContinueSeqRef.current) {
             lastContinueSeqRef.current = continueSeq;
-            refetchConversation(serverUrl, conversationId);
+            refetchConversation(serverUrl, effectiveConversationId);
         } else if (continueSeq < lastContinueSeqRef.current) {
             // Streaming state was cleared (continueSeq reset to 0); realign the
             // ref so a later continue in a fresh stream triggers a refetch again.
             lastContinueSeqRef.current = continueSeq;
         }
-    }, [serverUrl, conversationId, continueSeq]);
+    }, [serverUrl, effectiveConversationId, continueSeq]);
 
     const isRequester = isConversationRequester({post, conversation, currentUserId});
     const canApprove = isRequester;
@@ -433,13 +441,34 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
     }, [isHarnessEnabled, harnessRunDetail?.items]);
 
     const htmlArtifacts = useMemo(() => {
-        const combinedRoundText = renderedRounds.map((r) => r.text).join('\n');
-        const {artifacts} = extractHtmlArtifacts({
-            message: combinedRoundText || post.message,
+        const merged: ReturnType<typeof extractHtmlArtifacts>['artifacts'] = [];
+        const seen = new Set<string>();
+        const pushUnique = (items: ReturnType<typeof extractHtmlArtifacts>['artifacts']) => {
+            for (const item of items) {
+                if (!seen.has(item.id)) {
+                    seen.add(item.id);
+                    merged.push(item);
+                }
+            }
+        };
+
+        // Extract from structured tool_calls / turn items first, then parse each
+        // round and post.message independently so an unclosed streaming fence
+        // cannot swallow a complete fence in another source.
+        const fromStructured = extractHtmlArtifacts({
             toolCallsProp: postProps.tool_calls,
             turnItems: harnessRunDetail?.items,
         });
-        return artifacts;
+        pushUnique(fromStructured.artifacts);
+        for (const round of renderedRounds) {
+            if (round.text) {
+                pushUnique(stripHtmlArtifactFences(round.text).artifacts);
+            }
+        }
+        if (post.message) {
+            pushUnique(stripHtmlArtifactFences(post.message).artifacts);
+        }
+        return merged;
     }, [renderedRounds, post.message, postProps.tool_calls, harnessRunDetail?.items]);
 
     const fallbackHarnessReasoning = useMemo(() => {
@@ -574,7 +603,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                     {harnessErrorText}
                 </Text>
             )}
-            {conversationError && !isGenerating && !conversationLoading ? (
+            {conversationError && !isGenerating && !conversationLoading && !(isHarnessPost && (post.message !== '' || htmlArtifacts.length > 0)) ? (
                 <FormattedText
                     id='agents.conversation.load_error'
                     defaultMessage='Failed to load conversation data'
