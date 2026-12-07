@@ -509,6 +509,39 @@ async function hasConfigDirCredentials(configDir: string): Promise<boolean> {
   return false;
 }
 
+function isPresentClaudeAuthField(value: unknown): boolean {
+  const s = asString(value)?.trim();
+  if (!s) {
+    return false;
+  }
+  const lower = s.toLowerCase();
+  return lower !== "none" && lower !== "unknown";
+}
+
+export function isClaudeAccountAuthenticated(account: unknown): boolean {
+  if (!isRecord(account)) {
+    return false;
+  }
+  if (
+    isPresentClaudeAuthField(account.tokenSource) ||
+    isPresentClaudeAuthField(account.apiKeySource) ||
+    isPresentClaudeAuthField(account.email) ||
+    isPresentClaudeAuthField(account.subscriptionType)
+  ) {
+    return true;
+  }
+  const apiProvider = asString(account.apiProvider)?.trim().toLowerCase();
+  if (
+    apiProvider &&
+    apiProvider !== "firstparty" &&
+    apiProvider !== "none" &&
+    apiProvider !== "unknown"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function parseClaudeInitModels(rawModels: unknown): AgentProviderModel[] {
   if (!Array.isArray(rawModels)) {
     return [];
@@ -729,17 +762,11 @@ export class ClaudeDriver implements HarnessDriver {
         return { models: [] };
       }
       const models = parseClaudeInitModels(initRaw.models);
-      let authStatus: AgentProviderAuthStatus | undefined;
-      if (isRecord(initRaw.account)) {
-        const hasAccountAuth = Boolean(
-          asString(initRaw.account.tokenSource) ||
-            asString(initRaw.account.email) ||
-            asString(initRaw.account.subscriptionType),
-        );
-        if (hasAccountAuth) {
-          authStatus = "authenticated";
-        }
-      }
+      const authStatus: AgentProviderAuthStatus | undefined = isClaudeAccountAuthenticated(
+        initRaw.account,
+      )
+        ? "authenticated"
+        : undefined;
       return { models, ...(authStatus ? { authStatus } : {}) };
     } catch (err) {
       this.log?.("debug", "Claude SDK initialization probe did not return models; using provider default", {
