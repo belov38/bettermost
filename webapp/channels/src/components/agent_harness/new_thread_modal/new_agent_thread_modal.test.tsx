@@ -118,7 +118,7 @@ describe('components/agent_harness/new_thread_modal/NewAgentThreadModal', () => 
         expect(envSpy).not.toHaveBeenCalled();
     });
 
-    test('creates a new agent thread with selected provider, model, runtime mode, cwd, and initial prompt, then opens it', async () => {
+    test('creates a new agent thread with selected provider, model, runtime mode, default workspace (cwd undefined), and initial prompt, then opens it', async () => {
         const createdThread: AgentThread = {
             id: 'th_created',
             owner_user_id: 'u1',
@@ -132,7 +132,7 @@ describe('components/agent_harness/new_thread_modal/NewAgentThreadModal', () => 
             provider_instance_id: 'prov_claude',
             model: 'claude-sonnet-4-5',
             runtime_mode: 'approval-required',
-            cwd: '/workspace/app',
+            cwd: '/workspace/repo',
             archived_at: 0,
             create_at: 100,
             update_at: 100,
@@ -180,10 +180,12 @@ describe('components/agent_harness/new_thread_modal/NewAgentThreadModal', () => 
         expect(screen.getByTestId('new-agent-thread-model-select')).toHaveValue('');
         expect(screen.getByTestId('new-agent-thread-runtime-mode-select')).toHaveValue('');
 
-        // Override model, runtime mode, cwd, and title inside Advanced options
+        // Working directory folder picker is removed so default workspace is always used
+        expect(screen.queryByTestId('new-agent-thread-cwd-input')).not.toBeInTheDocument();
+
+        // Override model, runtime mode, and title inside Advanced options
         await userEvent.selectOptions(screen.getByTestId('new-agent-thread-model-select'), 'claude-sonnet-4-5');
         await userEvent.selectOptions(screen.getByTestId('new-agent-thread-runtime-mode-select'), 'approval-required');
-        await userEvent.type(screen.getByTestId('new-agent-thread-cwd-input'), '/workspace/app');
         await userEvent.type(screen.getByTestId('new-agent-thread-title-input'), 'Fix login bug');
 
         await userEvent.click(screen.getByTestId('new-agent-thread-submit-btn'));
@@ -194,7 +196,7 @@ describe('components/agent_harness/new_thread_modal/NewAgentThreadModal', () => 
                 provider_instance_id: 'prov_claude',
                 model: 'claude-sonnet-4-5',
                 runtime_mode: 'approval-required',
-                cwd: '/workspace/app',
+                cwd: undefined,
                 title: 'Fix login bug',
                 initial_prompt: 'Investigate failing OAuth callback',
             });

@@ -1077,3 +1077,57 @@ func (s *AgentSchedule) Clone() *AgentSchedule {
 	cp := *s
 	return &cp
 }
+
+// AgentHTMLArtifact is a persisted declarative HTML deliverable created by html_render.
+type AgentHTMLArtifact struct {
+	Id          string `json:"id"`
+	ThreadId    string `json:"thread_id,omitempty"`
+	RunId       string `json:"run_id,omitempty"`
+	OwnerUserId string `json:"owner_user_id"`
+	ChannelId   string `json:"channel_id,omitempty"`
+	Title       string `json:"title"`
+	HTML        string `json:"html"`
+	Width       int    `json:"width,omitempty"`
+	Height      int    `json:"height,omitempty"`
+	CreateAt    int64  `json:"create_at"`
+}
+
+func (a *AgentHTMLArtifact) Clone() *AgentHTMLArtifact {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	return &cp
+}
+
+// AgentSecretRequest represents a multi-node persisted human-in-the-loop secret request.
+// Ciphertext is AES-256-GCM encrypted and never exposed via JSON.
+type AgentSecretRequest struct {
+	Id          string `json:"id"`
+	ThreadId    string `json:"thread_id"`
+	RunId       string `json:"run_id,omitempty"`
+	OwnerUserId string `json:"owner_user_id"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	FieldLabel  string `json:"field_label,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	SecretName  string `json:"secret_name"`
+	State       string `json:"state"`
+	SecretRef   string `json:"-"`
+	Ciphertext  []byte `json:"-"`
+	ExpiresAt   int64  `json:"expires_at"`
+	CreateAt    int64  `json:"create_at"`
+	ResolvedAt  int64  `json:"resolved_at,omitempty"`
+	ConsumedAt  int64  `json:"-"`
+}
+
+func (r *AgentSecretRequest) Clone() *AgentSecretRequest {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.Ciphertext != nil {
+		cp.Ciphertext = append([]byte(nil), r.Ciphertext...)
+	}
+	return &cp
+}

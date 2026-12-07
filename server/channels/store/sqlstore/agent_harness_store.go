@@ -2546,15 +2546,16 @@ func (s *SqlAgentHarnessStore) ListDueSchedules(rctx request.CTX, nowMillis int6
 
 // ClaimDueSchedule atomically advances nextrunat from expectedNextRunAt to newNextRunAt.
 // Returns true iff this node won the compare-and-swap claim (preventing HA double-fires).
-func (s *SqlAgentHarnessStore) ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error) {
-	if lastRunAt <= 0 {
-		lastRunAt = model.GetMillis()
+// Intentionally does NOT advance lastrunat (which is written only when a run actually executes),
+// so a skipped overlapping tick preserves the schedule's genuine last-run timestamp.
+func (s *SqlAgentHarnessStore) ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, updateAt int64) (bool, error) {
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
 	}
 	query := s.getQueryBuilder().
 		Update(agentSchedulesTable).
 		Set("nextrunat", newNextRunAt).
-		Set("lastrunat", lastRunAt).
-		Set("updateat", lastRunAt).
+		Set("updateat", updateAt).
 		Where(sq.Eq{
 			"id":        id,
 			"deleteat":  0,

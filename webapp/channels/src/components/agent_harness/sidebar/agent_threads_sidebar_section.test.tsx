@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import type {DragStart, DropResult} from '@hello-pangea/dnd';
 import React from 'react';
 import {MemoryRouter} from 'react-router-dom';
 
@@ -13,10 +14,14 @@ import {loadIfNecessaryAndSwitchToChannelById} from 'actions/views/channel';
 import {openModal} from 'actions/views/modals';
 import {selectPostById} from 'actions/views/rhs';
 
-import AgentThreadsSidebarSection from 'components/agent_harness/sidebar/agent_threads_sidebar_section';
+import AgentThreadsSidebarSection, {
+    UNDO_ARCHIVE_TIMEOUT_MS,
+    playAgentAttentionCue,
+} from 'components/agent_harness/sidebar/agent_threads_sidebar_section';
 import {
     buildThreadOrderStorageKey,
     buildUnreadThreadsStorageKey,
+    loadStoredThreadOrder,
     loadStoredUnreadThreadIds,
     saveStoredThreadOrder,
     saveStoredUnreadThreadIds,
@@ -25,6 +30,24 @@ import {
 import {act, fireEvent, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
 import {getHistory} from 'utils/browser_history';
 import {ModalIdentifiers} from 'utils/constants';
+
+const mockLatestDndHandlers: {
+    onDragStart?: (start: DragStart) => void;
+    onDragEnd?: (result: DropResult) => void;
+} = {};
+
+jest.mock('@hello-pangea/dnd', () => {
+    const actual = jest.requireActual('@hello-pangea/dnd');
+    const ReactLib = jest.requireActual('react');
+    return {
+        ...actual,
+        DragDropContext: (props: Record<string, unknown>) => {
+            mockLatestDndHandlers.onDragStart = props.onDragStart as typeof mockLatestDndHandlers.onDragStart;
+            mockLatestDndHandlers.onDragEnd = props.onDragEnd as typeof mockLatestDndHandlers.onDragEnd;
+            return ReactLib.createElement(actual.DragDropContext, props);
+        },
+    };
+});
 
 jest.mock('actions/views/channel', () => ({
     loadIfNecessaryAndSwitchToChannelById: jest.fn(() => () => Promise.resolve({data: true})),
@@ -62,6 +85,8 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
     beforeEach(() => {
         jest.restoreAllMocks();
         window.localStorage.clear();
+        mockLatestDndHandlers.onDragStart = undefined;
+        mockLatestDndHandlers.onDragEnd = undefined;
         jest.mocked(loadIfNecessaryAndSwitchToChannelById).mockClear();
         jest.mocked(selectPostById).mockClear();
         jest.mocked(openModal).mockClear();
@@ -1270,5 +1295,376 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
             modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
             dialogProps: {initialTab: 'providers'},
         }));
+    });
+
+    test('toggles attention-aware grouping into Needs you, Working, and Active / Done sections while keeping drag handles', async () => {
+        const waitingThread = makeThread({id: 'th_wait', title: 'Approve budget draft', status: 'waiting_approval', update_at: 300});
+        const runningThread = makeThread({id: 'th_run', title: 'Analyze Q4 metrics', status: 'running', update_at: 400});
+        const idleThread = makeThread({id: 'th_idle', title: 'Weekly notes', status: 'idle', update_at: 500});
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/ad-1/channels/town-square']}>
+                <AgentThreadsSidebarSection/>
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'u1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {
+                            th_wait: waitingThread,
+                            th_run: runningThread,
+                            th_idle: idleThread,
+                        },
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        const groupToggle = screen.getByTestId('agent-sidebar-group-toggle');
+        expect(groupToggle).toHaveAttribute('aria-pressed', 'false');
+        expect(screen.queryByTestId('agent-sidebar-group-needs-you')).not.toBeInTheDocument();
+
+        await userEvent.click(groupToggle);
+        expect(groupToggle).toHaveAttribute('aria-pressed', 'true');
+
+        const needsYouGroup = screen.getByTestId('agent-sidebar-group-needs-you');
+        const workingGroup = screen.getByTestId('agent-sidebar-group-working');
+        const activeGroup = screen.getByTestId('agent-sidebar-group-active');
+
+        expect(needsYouGroup).toHaveTextContent('Needs you');
+        expect(needsYouGroup).toHaveTextContent('Approve budget draft');
+        expect(workingGroup).toHaveTextContent('Working');
+        expect(workingGroup).toHaveTextContent('Analyze Q4 metrics');
+        expect(activeGroup).toHaveTextContent('Active / Done');
+        expect(activeGroup).toHaveTextContent('Weekly notes');
+
+        // Drag handles remain available inside grouped sections
+        expect(screen.getByTestId('agent-sidebar-drag-handle-th_wait')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-sidebar-drag-handle-th_run')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-sidebar-drag-handle-th_idle')).toBeInTheDocument();
+    });
+
+    test('shows 5-second inline Archived · Undo bar that restores the thread on Undo and auto-dismisses', async () => {
+        const idleThread = makeThread({id: 'th_undo_1', title: 'Draft announcement', status: 'idle', update_at: 500});
+        const idleThread2 = makeThread({id: 'th_undo_2', title: 'Meeting recap', status: 'idle', update_at: 400});
+
+        jest.spyOn(Client4, 'listHarnessThreads').mockResolvedValue([idleThread, idleThread2]);
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([]);
+        jest.spyOn(Client4, 'archiveHarnessThread').mockImplementation(async (id) => ({
+            ...(id === 'th_undo_1' ? idleThread : idleThread2),
+            archived_at: 999,
+        }));
+        const unarchiveSpy = jest.spyOn(Client4, 'unarchiveHarnessThread').mockResolvedValue({
+            ...idleThread,
+            archived_at: 0,
+        });
+
+        renderWithContext(
+            <MemoryRouter initialEntries={['/ad-1/channels/town-square']}>
+                <AgentThreadsSidebarSection/>
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'u1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {
+                            th_undo_1: idleThread,
+                            th_undo_2: idleThread2,
+                        },
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        await userEvent.click(screen.getByTestId('agent-sidebar-archive-th_undo_1'));
+        const undoBar = await screen.findByTestId('agent-sidebar-undo-archive');
+        expect(undoBar).toHaveTextContent('Archived');
+        expect(undoBar).toHaveTextContent('Undo');
+
+        await userEvent.click(screen.getByTestId('agent-sidebar-undo-archive-btn'));
+        await waitFor(() => {
+            expect(unarchiveSpy).toHaveBeenCalledWith('th_undo_1');
+        });
+        expect(screen.queryByTestId('agent-sidebar-undo-archive')).not.toBeInTheDocument();
+
+        // Auto-dismisses after 5 seconds when not clicked
+        jest.useFakeTimers();
+        try {
+            fireEvent.click(screen.getByTestId('agent-sidebar-archive-th_undo_2'));
+            await waitFor(() => {
+                expect(screen.getByTestId('agent-sidebar-undo-archive')).toBeInTheDocument();
+            });
+            act(() => {
+                jest.advanceTimersByTime(UNDO_ARCHIVE_TIMEOUT_MS + 50);
+            });
+            expect(screen.queryByTestId('agent-sidebar-undo-archive')).not.toBeInTheDocument();
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    test('plays distinct Web Audio dual-tone cues only after user interaction, respects mute toggle, and is silent without AudioContext', () => {
+        const originalAudioContext = (window as unknown as {AudioContext?: unknown}).AudioContext;
+        const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+        try {
+            // Without AudioContext: safely returns false with zero console noise
+            (window as unknown as {AudioContext?: unknown}).AudioContext = undefined;
+            expect(playAgentAttentionCue('needs_attention')).toBe(false);
+            expect(consoleWarnSpy).not.toHaveBeenCalled();
+            expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+            // Mock AudioContext to inspect distinct frequencies
+            const playedFreqs: number[] = [];
+            class MockAudioContext {
+                currentTime = 10;
+                state = 'running';
+                destination = {};
+                createOscillator() {
+                    return {
+                        type: 'sine',
+                        frequency: {
+                            setValueAtTime: (freq: number) => {
+                                playedFreqs.push(freq);
+                            },
+                        },
+                        connect: jest.fn(),
+                        start: jest.fn(),
+                        stop: jest.fn(),
+                    };
+                }
+                createGain() {
+                    return {
+                        gain: {
+                            setValueAtTime: jest.fn(),
+                            exponentialRampToValueAtTime: jest.fn(),
+                        },
+                        connect: jest.fn(),
+                    };
+                }
+                resume() {
+                    return Promise.resolve();
+                }
+            }
+            (window as unknown as {AudioContext?: unknown}).AudioContext = MockAudioContext;
+
+            const thread = makeThread({id: 'th_cue_1', title: 'Audio cue test', status: 'running', update_at: 500});
+            const {store} = renderWithContext(
+                <MemoryRouter initialEntries={['/ad-1/channels/town-square']}>
+                    <AgentThreadsSidebarSection/>
+                </MemoryRouter>,
+                {
+                    entities: {
+                        general: {config: {EnableAgentHarness: 'true'}},
+                        users: {currentUserId: 'u1', profiles: {}},
+                    },
+                    views: {
+                        agentHarness: {
+                            streamsByPostId: {},
+                            runDetailsByRunId: {},
+                            runtimeRequestsById: {},
+                            environment: null,
+                            providers: [],
+                            secretKeys: [],
+                            secretsSupported: true,
+                            threadsById: {th_cue_1: thread},
+                            threadDetailsById: {},
+                            activeThreadsLoaded: true,
+                        },
+                    },
+                },
+            );
+
+            // Transition BEFORE user interaction -> muted by browser gesture gate
+            act(() => {
+                store.dispatch({
+                    type: 'AGENT_HARNESS_THREADS_RECEIVED',
+                    data: [{...thread, status: 'waiting_approval'}],
+                    complete: true,
+                });
+            });
+            expect(playedFreqs).toEqual([]);
+
+            // Simulate user interaction, then transition back to running -> waiting_input -> needs_attention chime
+            act(() => {
+                window.dispatchEvent(new Event('pointerdown'));
+                store.dispatch({
+                    type: 'AGENT_HARNESS_THREADS_RECEIVED',
+                    data: [{...thread, status: 'running'}],
+                    complete: true,
+                });
+            });
+            act(() => {
+                store.dispatch({
+                    type: 'AGENT_HARNESS_THREADS_RECEIVED',
+                    data: [{...thread, status: 'waiting_input'}],
+                    complete: true,
+                });
+            });
+            expect(playedFreqs).toEqual([523.25, 659.25]);
+
+            // Transition to completed -> distinct completed chime
+            playedFreqs.length = 0;
+            act(() => {
+                store.dispatch({
+                    type: 'AGENT_HARNESS_POST_UPDATE',
+                    data: {thread_id: 'th_cue_1', run_id: 'r_done', post_id: 'p_done', control: 'end'},
+                    markUnread: true,
+                });
+            });
+            expect(playedFreqs).toEqual([587.33, 783.99]);
+
+            // Mute via sidebar toggle -> suppresses subsequent chimes
+            playedFreqs.length = 0;
+            fireEvent.click(screen.getByTestId('agent-sidebar-sound-toggle'));
+            expect(screen.getByTestId('agent-sidebar-sound-toggle')).toHaveAttribute('aria-pressed', 'false');
+            act(() => {
+                store.dispatch({
+                    type: 'AGENT_HARNESS_THREADS_RECEIVED',
+                    data: [{...thread, status: 'waiting_approval'}],
+                    complete: true,
+                });
+            });
+            expect(playedFreqs).toEqual([]);
+        } finally {
+            (window as unknown as {AudioContext?: unknown}).AudioContext = originalAudioContext;
+        }
+    });
+
+    test('freezes grouped rows during drag, cancels reorder if group membership changes mid-drag, and reorders against frozen projection when stable', async () => {
+        const runThread1 = makeThread({id: 'th_run_1', title: 'Working alpha', status: 'running', update_at: 600});
+        const runThread2 = makeThread({id: 'th_run_2', title: 'Working beta', status: 'running', update_at: 500});
+        const idleThread1 = makeThread({id: 'th_idle_1', title: 'Idle gamma', status: 'idle', update_at: 400});
+        const orderKey = buildThreadOrderStorageKey('u1', '');
+
+        const {store} = renderWithContext(
+            <MemoryRouter initialEntries={['/ad-1/channels/town-square']}>
+                <AgentThreadsSidebarSection/>
+            </MemoryRouter>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    users: {currentUserId: 'u1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: null,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {
+                            th_run_1: runThread1,
+                            th_run_2: runThread2,
+                            th_idle_1: idleThread1,
+                        },
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        await userEvent.click(screen.getByTestId('agent-sidebar-group-toggle'));
+        expect(screen.getByTestId('agent-sidebar-group-working')).toHaveTextContent('Working alpha');
+        expect(screen.getByTestId('agent-sidebar-group-working')).toHaveTextContent('Working beta');
+        expect(screen.getByTestId('agent-sidebar-group-active')).toHaveTextContent('Idle gamma');
+        expect(screen.getByTestId('agent-sidebar-group-active')).not.toHaveTextContent('Working beta');
+
+        // Start dragging inside the Working group
+        act(() => {
+            mockLatestDndHandlers.onDragStart?.({
+                draggableId: 'agent-thread-th_run_1',
+                type: 'DEFAULT',
+                source: {droppableId: 'agent-active-group-working', index: 0},
+                mode: 'FLUID',
+            });
+        });
+
+        // Mid-drag: th_run_2 finishes and becomes idle in Redux
+        act(() => {
+            store.dispatch({
+                type: 'AGENT_HARNESS_THREADS_RECEIVED',
+                data: [
+                    runThread1,
+                    {...runThread2, status: 'idle'},
+                    idleThread1,
+                ],
+                complete: true,
+            });
+        });
+
+        // Grouped rows MUST remain frozen while drag is active (th_run_2 stays inside Working)
+        expect(screen.getByTestId('agent-sidebar-group-working')).toHaveTextContent('Working alpha');
+        expect(screen.getByTestId('agent-sidebar-group-working')).toHaveTextContent('Working beta');
+        expect(screen.getByTestId('agent-sidebar-group-active')).not.toHaveTextContent('Working beta');
+
+        // Drop completes -> membership changed mid-drag so reorder cancels cleanly and frozen groups unfreeze
+        act(() => {
+            mockLatestDndHandlers.onDragEnd?.({
+                draggableId: 'agent-thread-th_run_1',
+                type: 'DEFAULT',
+                reason: 'DROP',
+                mode: 'FLUID',
+                source: {droppableId: 'agent-active-group-working', index: 0},
+                destination: {droppableId: 'agent-active-group-working', index: 1},
+                combine: null,
+            });
+        });
+
+        expect(loadStoredThreadOrder(orderKey).order).toEqual([]);
+        expect(screen.getByTestId('agent-sidebar-group-working')).not.toHaveTextContent('Working beta');
+        expect(screen.getByTestId('agent-sidebar-group-active')).toHaveTextContent('Working beta');
+        expect(screen.getByTestId('agent-sidebar-group-active')).toHaveTextContent('Idle gamma');
+
+        // Second grouped drag inside Active / Done with stable membership succeeds and persists reordered slice
+        act(() => {
+            mockLatestDndHandlers.onDragStart?.({
+                draggableId: 'agent-thread-th_run_2',
+                type: 'DEFAULT',
+                source: {droppableId: 'agent-active-group-active', index: 0},
+                mode: 'FLUID',
+            });
+        });
+        act(() => {
+            mockLatestDndHandlers.onDragEnd?.({
+                draggableId: 'agent-thread-th_run_2',
+                type: 'DEFAULT',
+                reason: 'DROP',
+                mode: 'FLUID',
+                source: {droppableId: 'agent-active-group-active', index: 0},
+                destination: {droppableId: 'agent-active-group-active', index: 1},
+                combine: null,
+            });
+        });
+
+        expect(loadStoredThreadOrder(orderKey).order).toEqual(['th_run_1', 'th_idle_1', 'th_run_2']);
     });
 });

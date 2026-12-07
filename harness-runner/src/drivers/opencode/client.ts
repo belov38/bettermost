@@ -50,6 +50,7 @@ export interface OpenCodePromptBody {
     readonly modelID: string;
   };
   readonly agent?: string;
+  readonly system?: string;
 }
 
 export interface OpenCodeSseEvent {

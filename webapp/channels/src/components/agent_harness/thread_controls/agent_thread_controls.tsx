@@ -33,7 +33,11 @@ import {
     isAgentThreadRunning,
 } from 'selectors/views/agent_harness';
 
-import {getSupportedReasoningEfforts} from 'components/agent_harness/composer/agent_composer';
+import {
+    getCoworkRuntimeModes,
+    getSupportedReasoningEfforts,
+    isAutonomousRuntimeMode,
+} from 'components/agent_harness/composer/agent_composer';
 import {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
 import Constants from 'utils/constants';
@@ -114,6 +118,24 @@ const AgentThreadControls: React.FC<Props> = ({
         }
         return ALL_RUNTIME_MODES;
     }, [matchedProvider]);
+
+    const coworkRuntimeModes = useMemo(
+        () => getCoworkRuntimeModes(availableRuntimeModes),
+        [availableRuntimeModes],
+    );
+
+    const runtimeModeLabel = useCallback((mode: AgentRuntimeMode): string => {
+        switch (mode) {
+        case 'approval-required':
+            return formatMessage({id: 'agent_harness.runtime_mode.ask_first', defaultMessage: 'Ask first'});
+        case 'full-access':
+        case 'auto':
+        case 'auto-accept-edits':
+            return formatMessage({id: 'agent_harness.runtime_mode.autonomous', defaultMessage: 'Autonomous'});
+        default:
+            return mode;
+        }
+    }, [formatMessage]);
 
     const supportsSteer = matchedProvider ? matchedProvider.capabilities.supports_steer : true;
 
@@ -244,6 +266,17 @@ const AgentThreadControls: React.FC<Props> = ({
     });
     const displayCwd = thread.cwd || fallbackWorkspaceLabel;
 
+    const rawRuntimeMode = thread.runtime_mode || 'full-access';
+    const selectedRuntimeModeValue: AgentRuntimeMode = (() => {
+        if (rawRuntimeMode === 'approval-required' && coworkRuntimeModes.options.includes('approval-required')) {
+            return 'approval-required';
+        }
+        if (isAutonomousRuntimeMode(rawRuntimeMode) && coworkRuntimeModes.preferredAutonomous) {
+            return coworkRuntimeModes.preferredAutonomous;
+        }
+        return rawRuntimeMode;
+    })();
+
     return (
         <div
             className={classNames('AgentThreadControls', {
@@ -344,21 +377,21 @@ const AgentThreadControls: React.FC<Props> = ({
 
                     <select
                         className='AgentThreadControls__select'
-                        value={thread.runtime_mode || 'full-access'}
+                        value={selectedRuntimeModeValue}
                         onChange={handleRuntimeModeChange}
                         disabled={saving || isArchived}
                         aria-label={formatMessage({
                             id: 'agent_harness.thread_controls.runtime_mode',
-                            defaultMessage: 'Runtime mode',
+                            defaultMessage: 'Access mode',
                         })}
                         data-testid='agent-thread-controls-runtime-mode'
                     >
-                        {availableRuntimeModes.map((mode) => (
+                        {coworkRuntimeModes.options.map((mode) => (
                             <option
                                 key={mode}
                                 value={mode}
                             >
-                                {mode}
+                                {runtimeModeLabel(mode)}
                             </option>
                         ))}
                     </select>

@@ -16,14 +16,20 @@ import (
 
 // memHarnessStore is a thread-safe in-memory implementation of store.AgentHarnessStore for unit tests.
 type memHarnessStore struct {
-	mu        sync.RWMutex
-	envs      map[string]*model.AgentEnvironment
-	providers map[string][]*model.AgentProviderInstance
-	threads   map[string]*model.AgentThread
-	runs      map[string]*model.AgentRun
-	items     map[string][]*model.AgentTurnItem
-	requests  map[string]*model.AgentRuntimeRequest
-	schedules map[string]*model.AgentSchedule
+	mu             sync.RWMutex
+	envs           map[string]*model.AgentEnvironment
+	providers      map[string][]*model.AgentProviderInstance
+	threads        map[string]*model.AgentThread
+	runs           map[string]*model.AgentRun
+	items          map[string][]*model.AgentTurnItem
+	requests       map[string]*model.AgentRuntimeRequest
+	schedules      map[string]*model.AgentSchedule
+	scheduleClaims map[string]struct {
+		token string
+		at    int64
+	}
+	htmlArtifacts  map[string]*model.AgentHTMLArtifact
+	secretRequests map[string]*model.AgentSecretRequest
 }
 
 func newMemHarnessStore() *memHarnessStore {
@@ -35,6 +41,12 @@ func newMemHarnessStore() *memHarnessStore {
 		items:     make(map[string][]*model.AgentTurnItem),
 		requests:  make(map[string]*model.AgentRuntimeRequest),
 		schedules: make(map[string]*model.AgentSchedule),
+		scheduleClaims: make(map[string]struct {
+			token string
+			at    int64
+		}),
+		htmlArtifacts:  make(map[string]*model.AgentHTMLArtifact),
+		secretRequests: make(map[string]*model.AgentSecretRequest),
 	}
 }
 
@@ -1039,19 +1051,18 @@ func (m *memHarnessStore) ListDueSchedules(_ request.CTX, nowMillis int64, limit
 	return out, nil
 }
 
-func (m *memHarnessStore) ClaimDueSchedule(_ request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error) {
+func (m *memHarnessStore) ClaimDueSchedule(_ request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, updateAt int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.schedules[id]
 	if !ok || s.DeleteAt != 0 || !s.Enabled || s.NextRunAt != expectedNextRunAt {
 		return false, nil
 	}
-	if lastRunAt <= 0 {
-		lastRunAt = model.GetMillis()
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
 	}
 	s.NextRunAt = newNextRunAt
-	s.LastRunAt = lastRunAt
-	s.UpdateAt = lastRunAt
+	s.UpdateAt = updateAt
 	return true, nil
 }
 
@@ -1070,6 +1081,254 @@ func (m *memHarnessStore) RecordScheduleRunResult(_ request.CTX, id string, last
 	s.LastError = lastError
 	s.UpdateAt = lastRunAt
 	return nil
+}
+
+func (m *memHarnessStore) ClaimScheduleExecution(_ request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.schedules[id]
+	if !ok || s.DeleteAt != 0 {
+		return false, nil
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	if staleAfterMillis <= 0 {
+		staleAfterMillis = 5 * 60 * 1000
+	}
+	if existing, claimed := m.scheduleClaims[id]; claimed && existing.token != "" && existing.at > nowMillis-staleAfterMillis {
+		return false, nil
+	}
+	if s.LastRunId != "" {
+		if run, ok := m.runs[s.LastRunId]; ok && run.Status.IsActive() {
+			return false, nil
+		}
+	}
+	if existing, claimed := m.scheduleClaims[id]; claimed && existing.token != "" {
+		if run, ok := m.runs[existing.token]; ok && run.Status.IsActive() {
+			return false, nil
+		}
+	}
+	m.scheduleClaims[id] = struct {
+		token string
+		at    int64
+	}{token: claimToken, at: nowMillis}
+	return true, nil
+}
+
+func (m *memHarnessStore) ReleaseScheduleClaim(_ request.CTX, id string, claimToken string, lastRunAt int64, lastRunID string, lastError string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, claimed := m.scheduleClaims[id]
+	if !claimed || existing.token != claimToken {
+		return nil
+	}
+	delete(m.scheduleClaims, id)
+	s, ok := m.schedules[id]
+	if !ok {
+		return nil
+	}
+	if lastRunAt <= 0 {
+		lastRunAt = model.GetMillis()
+	}
+	if lastRunID != "" && lastError == "" {
+		s.LastRunId = lastRunID
+		s.LastRunAt = lastRunAt
+	}
+	s.LastError = lastError
+	s.UpdateAt = lastRunAt
+	return nil
+}
+
+func (m *memHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run *model.AgentRun, scheduleID string, claimToken string) (*model.AgentRun, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sched, ok := m.schedules[scheduleID]
+	if !ok || sched.DeleteAt != 0 {
+		return nil, store.NewErrConflict("AgentSchedule", nil, "schedule execution claim expired or was superseded")
+	}
+	existing, claimed := m.scheduleClaims[scheduleID]
+	if !claimed || existing.token == "" || existing.token != claimToken {
+		return nil, store.NewErrConflict("AgentSchedule", nil, "schedule execution claim expired or was superseded")
+	}
+	cp := run.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	m.runs[cp.Id] = cp
+	sched.LastRunId = cp.Id
+	sched.LastRunAt = cp.CreateAt
+	sched.UpdateAt = cp.CreateAt
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) ResumeScheduleWithAllowedRuntimeModes(_ request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.schedules[id]
+	if !ok || s.DeleteAt != 0 || s.UserId != ownerUserID {
+		return nil, false, nil
+	}
+	allowed := false
+	for _, mode := range allowedModes {
+		if s.RuntimeMode == mode {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return nil, false, nil
+	}
+	if updateAt <= 0 {
+		updateAt = model.GetMillis()
+	}
+	if !s.Enabled || s.NextRunAt <= 0 {
+		s.NextRunAt = nextRunAt
+		s.LastError = ""
+	}
+	s.Enabled = true
+	s.UpdateAt = updateAt
+	return s.Clone(), true, nil
+}
+
+func (m *memHarnessStore) SaveHTMLArtifact(_ request.CTX, artifact *model.AgentHTMLArtifact) (*model.AgentHTMLArtifact, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := artifact.Clone()
+	if cp.CreateAt == 0 {
+		cp.CreateAt = model.GetMillis()
+	}
+	m.htmlArtifacts[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetHTMLArtifact(_ request.CTX, id string) (*model.AgentHTMLArtifact, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	art, ok := m.htmlArtifacts[id]
+	if !ok {
+		return nil, store.NewErrNotFound("AgentHTMLArtifact", id)
+	}
+	return art.Clone(), nil
+}
+
+func (m *memHarnessStore) SaveSecretRequest(_ request.CTX, req *model.AgentSecretRequest) (*model.AgentSecretRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := req.Clone()
+	if cp.CreateAt == 0 {
+		cp.CreateAt = model.GetMillis()
+	}
+	m.secretRequests[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
+func (m *memHarnessStore) GetSecretRequest(_ request.CTX, id string) (*model.AgentSecretRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	req, ok := m.secretRequests[id]
+	if !ok {
+		return nil, store.NewErrNotFound("AgentSecretRequest", id)
+	}
+	return req.Clone(), nil
+}
+
+func (m *memHarnessStore) ListPendingSecretRequests(_ request.CTX, threadID string, ownerUserID string, nowMillis int64) ([]*model.AgentSecretRequest, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	out := make([]*model.AgentSecretRequest, 0)
+	for _, r := range m.secretRequests {
+		if r.ThreadId == threadID && r.OwnerUserId == ownerUserID && r.State == "pending" && r.ExpiresAt > nowMillis {
+			cp := r.Clone()
+			cp.Ciphertext = nil
+			cp.SecretRef = ""
+			out = append(out, cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) SubmitSecretRequest(_ request.CTX, id string, ownerUserID string, secretRef string, ciphertext []byte, resolvedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	r, ok := m.secretRequests[id]
+	if !ok || r.OwnerUserId != ownerUserID || r.State != "pending" || r.ExpiresAt <= resolvedAt {
+		return false, nil
+	}
+	r.State = "submitted"
+	r.SecretRef = secretRef
+	r.Ciphertext = append([]byte(nil), ciphertext...)
+	r.ResolvedAt = resolvedAt
+	r.ExpiresAt = resolvedAt + DefaultSecretRefTTL.Milliseconds()
+	return true, nil
+}
+
+func (m *memHarnessStore) DeclineSecretRequest(_ request.CTX, id string, ownerUserID string, resolvedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	r, ok := m.secretRequests[id]
+	if !ok || r.OwnerUserId != ownerUserID || r.State != "pending" || r.ExpiresAt <= resolvedAt {
+		return false, nil
+	}
+	r.State = "declined"
+	r.SecretRef = ""
+	r.Ciphertext = nil
+	r.ResolvedAt = resolvedAt
+	return true, nil
+}
+
+func (m *memHarnessStore) ConsumeSecretRef(_ request.CTX, secretRef string, threadID string, ownerUserID string, nowMillis int64) (*model.AgentSecretRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	for _, r := range m.secretRequests {
+		if r.SecretRef == secretRef && secretRef != "" && r.ThreadId == threadID && r.OwnerUserId == ownerUserID && r.State == "submitted" && r.ConsumedAt == 0 && r.ExpiresAt > nowMillis {
+			cp := r.Clone()
+			cp.ConsumedAt = nowMillis
+			r.ConsumedAt = nowMillis
+			r.Ciphertext = nil
+			r.SecretRef = ""
+			return cp, nil
+		}
+	}
+	return nil, store.NewErrNotFound("AgentSecretRequest", secretRef)
+}
+
+func (m *memHarnessStore) CancelRunSecretRequests(_ request.CTX, runID string, resolvedAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	var n int64
+	for _, r := range m.secretRequests {
+		if r.RunId == runID && r.State == "pending" {
+			r.State = "expired"
+			r.SecretRef = ""
+			r.Ciphertext = nil
+			r.ResolvedAt = resolvedAt
+			n++
+		}
+	}
+	return n, nil
 }
 
 var _ store.AgentHarnessStore = (*memHarnessStore)(nil)

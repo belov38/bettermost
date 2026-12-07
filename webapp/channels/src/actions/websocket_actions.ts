@@ -147,6 +147,8 @@ import {getCurrentUser, getCurrentUserId, getUser, getIsManualStatusForUserId, i
 import {isGuest} from 'mattermost-redux/utils/user_utils';
 
 import {
+    fetchHarnessRunDetail,
+    fetchHarnessThreadDetail,
     handleAgentConversationUpdatedEvent,
     handleAgentEnvironmentStatusUpdatedEvent,
     handleAgentPostUpdateEvent,
@@ -174,8 +176,15 @@ import {openModal, closeModal} from 'actions/views/modals';
 import {closeRightHandSide} from 'actions/views/rhs';
 import {resetWsErrorCount} from 'actions/views/system';
 import {updateThreadLastOpened} from 'actions/views/threads';
+import {
+    AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+    AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE,
+    type AgentPostStreamStateWithSeq,
+    type AgentRunStreamSnapshot,
+} from 'reducers/views/agent_harness';
 import {getCurrentLocale} from 'selectors/i18n';
 import {getSelectedChannelId, getSelectedPost} from 'selectors/rhs';
+import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
 import {isThreadOpen, isThreadManuallyUnread} from 'selectors/views/threads';
 import store from 'stores/redux_store';
 
@@ -214,6 +223,194 @@ const getState = store.getState;
 const MAX_WEBSOCKET_FAILS = 7;
 
 const pluginEventHandlers: Record<string, Record<string, (msg: WebSocketMessages.Unknown) => void>> = {};
+
+let agentStreamVisibilityListenerAttached = false;
+const inFlightAgentStreamSnapshots = new Set<string>();
+const pendingRerunAgentStreamSnapshots = new Set<string>();
+const MAX_CONSECUTIVE_SNAPSHOT_RESYNCS = 3;
+
+async function fetchAgentRunStreamSnapshotBestEffort(runId: string, attempt = 0): Promise<void> {
+    if (!runId || typeof fetch !== 'function' || typeof Client4.getHarnessRoute !== 'function') {
+        return;
+    }
+    if (inFlightAgentStreamSnapshots.has(runId)) {
+        pendingRerunAgentStreamSnapshots.add(runId);
+        return;
+    }
+    inFlightAgentStreamSnapshots.add(runId);
+    let snapshotPostId = '';
+    let fetchedSnapshotSeq = 0;
+    let snapshotUnavailable = false;
+    try {
+        const url = `${Client4.getHarnessRoute()}/runs/${encodeURIComponent(runId)}/stream`;
+        const response = await fetch(url, Client4.getOptions({method: 'get'}));
+        if (response.status === 204) {
+            snapshotUnavailable = true;
+            dispatch({
+                type: AGENT_HARNESS_STREAM_SNAPSHOT_UNAVAILABLE,
+                data: {run_id: runId},
+            });
+            return;
+        }
+        if (response.status !== 200) {
+            return;
+        }
+        const snapshot = (await response.json()) as AgentRunStreamSnapshot | null;
+        if (snapshot && snapshot.post_id) {
+            snapshotPostId = snapshot.post_id;
+            fetchedSnapshotSeq = typeof snapshot.seq === 'number' && Number.isFinite(snapshot.seq) ? snapshot.seq : 0;
+            dispatch({
+                type: AGENT_HARNESS_STREAM_SNAPSHOT_RECEIVED,
+                data: snapshot,
+            });
+        }
+    } catch {
+        // Snapshot endpoint is optional/best-effort; run/thread detail fetches still reconcile terminal state.
+    } finally {
+        inFlightAgentStreamSnapshots.delete(runId);
+        const queuedRerun = pendingRerunAgentStreamSnapshots.delete(runId);
+        if (!snapshotUnavailable && attempt + 1 < MAX_CONSECUTIVE_SNAPSHOT_RESYNCS) {
+            const state = getState();
+            const streams = state?.views?.agentHarness?.streamsByPostId as Record<string, AgentPostStreamStateWithSeq> | undefined;
+            const streamForRun = snapshotPostId ?
+                streams?.[snapshotPostId] :
+                Object.values(streams ?? {}).find((s) => s?.runId === runId);
+            const highestObserved = typeof streamForRun?.highestObservedSeq === 'number' && Number.isFinite(streamForRun.highestObservedSeq) ?
+                streamForRun.highestObservedSeq :
+                0;
+            const stillHasUncoveredGap = Boolean(
+                streamForRun?.isStreaming &&
+                streamForRun.needsResync &&
+                highestObserved > fetchedSnapshotSeq,
+            );
+            if (queuedRerun || stillHasUncoveredGap) {
+                fetchAgentRunStreamSnapshotBestEffort(runId, attempt + 1);
+            }
+        }
+    }
+}
+
+type SequencedAgentStreamEventData = {
+    post_id?: string;
+    run_id?: string;
+    thread_id?: string;
+    control?: string;
+    seq?: number;
+    next?: string;
+    reasoning?: string;
+};
+
+function isIncomingAgentStreamGap(
+    prevStream: AgentPostStreamStateWithSeq | undefined,
+    data: SequencedAgentStreamEventData | undefined,
+): boolean {
+    if (!data?.post_id) {
+        return false;
+    }
+    const control = data.control;
+    if (control === 'start' || control === 'end' || control === 'cancel') {
+        return false;
+    }
+    const incomingSeq = typeof data.seq === 'number' && Number.isFinite(data.seq) ? data.seq : undefined;
+    if (incomingSeq === undefined) {
+        return false;
+    }
+    const prevSeq = typeof prevStream?.lastSeq === 'number' && Number.isFinite(prevStream.lastSeq) ? prevStream.lastSeq : 0;
+    if (prevSeq > 0) {
+        return incomingSeq > prevSeq + 1;
+    }
+    return incomingSeq > 1;
+}
+
+function maybeResyncAgentStreamOnGap(
+    preDispatchGap: boolean,
+    data: SequencedAgentStreamEventData | undefined,
+): void {
+    const postId = data?.post_id;
+    if (!postId) {
+        return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+    }
+    const state = getState();
+    if (!state || !isAgentHarnessEnabled(state)) {
+        return;
+    }
+    const stream = state.views?.agentHarness?.streamsByPostId?.[postId] as AgentPostStreamStateWithSeq | undefined;
+    const needsResync = preDispatchGap || Boolean(stream?.needsResync && stream.isStreaming);
+    if (!needsResync) {
+        return;
+    }
+    const postProps = (state.entities?.posts?.posts?.[postId]?.props ?? {}) as Record<string, unknown>;
+    const runId = data?.run_id || stream?.runId || (typeof postProps.harness_run_id === 'string' ? postProps.harness_run_id : '');
+    if (runId) {
+        fetchAgentRunStreamSnapshotBestEffort(runId);
+    }
+}
+
+export function reconcileStreamingAgentRuns(): void {
+    const state = getState();
+    if (!state || !isAgentHarnessEnabled(state)) {
+        return;
+    }
+    const streamsByPostId = state.views?.agentHarness?.streamsByPostId;
+    if (!streamsByPostId) {
+        return;
+    }
+
+    const activeRunIds = new Set<string>();
+    const activeThreadIds = new Set<string>();
+    const postsById = state.entities?.posts?.posts ?? {};
+
+    for (const [postId, stream] of Object.entries(streamsByPostId)) {
+        if (!stream?.isStreaming) {
+            continue;
+        }
+        const postProps = (postsById[postId]?.props ?? {}) as Record<string, unknown>;
+        const runId = stream.runId || (typeof postProps.harness_run_id === 'string' ? postProps.harness_run_id : '');
+        const threadId = stream.threadId ||
+            (typeof postProps.harness_thread_id === 'string' ? postProps.harness_thread_id : '') ||
+            (typeof postProps.conversation_id === 'string' ? postProps.conversation_id : '');
+        if (runId) {
+            activeRunIds.add(runId);
+        }
+        if (threadId) {
+            activeThreadIds.add(threadId);
+        }
+    }
+
+    for (const runId of activeRunIds) {
+        dispatch(fetchHarnessRunDetail(runId));
+        fetchAgentRunStreamSnapshotBestEffort(runId);
+    }
+
+    for (const threadId of activeThreadIds) {
+        dispatch(fetchHarnessThreadDetail(threadId));
+    }
+}
+
+function handleAgentStreamVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        reconcileStreamingAgentRuns();
+    }
+}
+
+export function attachAgentStreamVisibilityListener(): void {
+    if (typeof document === 'undefined' || agentStreamVisibilityListenerAttached) {
+        return;
+    }
+    document.addEventListener('visibilitychange', handleAgentStreamVisibilityChange);
+    agentStreamVisibilityListenerAttached = true;
+}
+
+export function detachAgentStreamVisibilityListener(): void {
+    if (typeof document === 'undefined' || !agentStreamVisibilityListenerAttached) {
+        return;
+    }
+    document.removeEventListener('visibilitychange', handleAgentStreamVisibilityChange);
+    agentStreamVisibilityListenerAttached = false;
+}
 
 export function initialize() {
     if (!window.WebSocket) {
@@ -263,6 +460,7 @@ export function initialize() {
     WebSocketClient.addReconnectListener(reconnect);
     WebSocketClient.addMissedMessageListener(restart);
     WebSocketClient.addCloseListener(handleClose);
+    attachAgentStreamVisibilityListener();
 
     WebSocketClient.initialize(connUrl, undefined, true);
 }
@@ -275,6 +473,7 @@ export function close() {
     WebSocketClient.removeReconnectListener(reconnect);
     WebSocketClient.removeMissedMessageListener(restart);
     WebSocketClient.removeCloseListener(handleClose);
+    detachAgentStreamVisibilityListener();
 }
 
 const pluginReconnectHandlers: Record<string, () => void> = {};
@@ -399,6 +598,9 @@ export function reconnect() {
 
     // Manifest may have changed; tell the Desktop App to re-fetch it.
     DesktopApp.invalidateSessionAttributeManifest();
+
+    // Reconcile any active streaming agent runs so stale spinners clear immediately on reconnect.
+    reconcileStreamingAgentRuns();
 
     dispatch(resetWsErrorCount());
     dispatch(clearErrors());
@@ -820,12 +1022,28 @@ export function handleEvent(msg: WebSocketMessage) {
     case WebSocketEvents.ShowToast:
         dispatch(handleShowToast(msg));
         break;
-    case WebSocketEvents.AgentsPostUpdate:
+    case WebSocketEvents.AgentsPostUpdate: {
+        const eventData = msg.data as SequencedAgentStreamEventData | undefined;
+        let preStream: AgentPostStreamStateWithSeq | undefined;
+        if (eventData?.post_id) {
+            preStream = getState()?.views?.agentHarness?.streamsByPostId?.[eventData.post_id] as AgentPostStreamStateWithSeq | undefined;
+        }
+        const preDispatchGap = isIncomingAgentStreamGap(preStream, eventData);
         dispatch(handleAgentPostUpdateEvent(msg.data));
+        maybeResyncAgentStreamOnGap(preDispatchGap, eventData);
         break;
-    case WebSocketEvents.AgentsToolCallStatusUpdated:
+    }
+    case WebSocketEvents.AgentsToolCallStatusUpdated: {
+        const eventData = msg.data as SequencedAgentStreamEventData | undefined;
+        let preStream: AgentPostStreamStateWithSeq | undefined;
+        if (eventData?.post_id) {
+            preStream = getState()?.views?.agentHarness?.streamsByPostId?.[eventData.post_id] as AgentPostStreamStateWithSeq | undefined;
+        }
+        const preDispatchGap = isIncomingAgentStreamGap(preStream, eventData);
         dispatch(handleAgentToolCallStatusUpdatedEvent(msg.data));
+        maybeResyncAgentStreamOnGap(preDispatchGap, eventData);
         break;
+    }
     case WebSocketEvents.AgentRuntimeRequestOpened:
     case WebSocketEvents.AgentRuntimeRequestResolved:
         dispatch(handleAgentRuntimeRequestEvent(msg.data));

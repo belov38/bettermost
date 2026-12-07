@@ -320,6 +320,9 @@ type StartTurnRequest struct {
 	InteractionMode       model.AgentInteractionMode `json:"interaction_mode,omitempty"`
 	TriggerPostID         string                     `json:"-"`
 	AllowDuplicateTrigger bool                       `json:"-"`
+	PreallocatedRunID     string                     `json:"-"`
+	ScheduleID            string                     `json:"-"`
+	ScheduleClaimToken    string                     `json:"-"`
 }
 
 type ThreadDetail struct {
@@ -554,6 +557,7 @@ func (o *Orchestrator) IssueScopedRunToken(thread *model.AgentThread, run *model
 		EnvironmentID:  thread.EnvironmentId,
 		OwnerUserID:    thread.OwnerUserId,
 		ChannelID:      thread.ChannelId,
+		RuntimeMode:    thread.RuntimeMode,
 		AllowedFileIDs: allowedFileIDs,
 		Scopes:         scopes,
 	})
@@ -1238,6 +1242,31 @@ func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID stri
 		return nil, err
 	}
 	return o.provisioner.SyncSecrets(rctx.Context(), env, set, del)
+}
+
+// CanApplySecretsDuringRun reports whether live non-disruptive secret persistence is supported
+// for the owner's environment during an active turn. External runners do not support secret sync,
+// Docker recreates the active container, and K8s patches the StatefulSet secrets-hash annotation
+// which rolls (terminates) the running pod. Only a provisioner that explicitly implements
+// NonDisruptiveSecretSyncProvisioner and reports true can apply secrets safely mid-turn.
+func (o *Orchestrator) CanApplySecretsDuringRun(rctx request.CTX, ownerUserID string) (bool, string) {
+	if o == nil || o.provisioner == nil {
+		return false, "workspace secret persistence is unavailable"
+	}
+	nonDisruptive, ok := o.provisioner.(NonDisruptiveSecretSyncProvisioner)
+	if !ok || !nonDisruptive.SupportsNonDisruptiveSecretSync() {
+		return false, fmt.Sprintf("live secret persistence during an active turn is unavailable on %s workspaces because updating secrets restarts the workspace runner; add the secret in Workspace Settings instead", o.provisioner.Kind())
+	}
+	if ownerUserID != "" {
+		env, err := o.GetUserEnvironment(rctx, ownerUserID)
+		if err != nil || env == nil {
+			return false, "workspace environment is unavailable"
+		}
+		if env.ProvisionerKind != o.provisioner.Kind() {
+			return false, fmt.Sprintf("live secret persistence is unavailable on %s workspaces", env.ProvisionerKind)
+		}
+	}
+	return true, ""
 }
 
 func (o *Orchestrator) WakeEnvironment(rctx request.CTX, ownerUserID string) (*model.AgentEnvironment, error) {
@@ -2526,7 +2555,10 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		triggerPostID = triggerPost.Id
 	}
 
-	runID := model.NewId()
+	runID := req.PreallocatedRunID
+	if !model.IsValidId(runID) {
+		runID = model.NewId()
+	}
 	respPost, err := o.host.CreatePost(masterCtx, &model.Post{
 		Type:      model.PostTypeLLMBot,
 		UserId:    thread.BotUserId,
@@ -2552,7 +2584,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Coordinate run admission + activity timestamp under lockEnv (strict lockThread -> lockEnv order)
 	// so SuspendEnvironmentByID cannot race with a newly admitted turn.
 	unlockEnv := o.lockEnv(thread.EnvironmentId)
-	run, err := o.store.SaveRun(masterCtx, &model.AgentRun{
+	runToSave := &model.AgentRun{
 		Id:             runID,
 		AgentThreadId:  thread.Id,
 		TriggerPostId:  triggerPostID,
@@ -2560,7 +2592,13 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		DriverKind:     thread.DriverKind,
 		Model:          thread.Model,
 		Status:         model.AgentRunStatusQueued,
-	})
+	}
+	var run *model.AgentRun
+	if req.ScheduleID != "" && req.ScheduleClaimToken != "" {
+		run, err = o.store.SaveRunIfScheduleClaimHeld(masterCtx, runToSave, req.ScheduleID, req.ScheduleClaimToken)
+	} else {
+		run, err = o.store.SaveRun(masterCtx, runToSave)
+	}
 	if err != nil {
 		unlockEnv()
 		return nil, err
@@ -2997,6 +3035,37 @@ func (o *Orchestrator) GetRunWithThreadByResponsePostID(rctx request.CTX, respon
 	return run, thread, nil
 }
 
+func isAcceptForSessionDecision(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var parsed struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false
+	}
+	d := strings.TrimSpace(parsed.Decision)
+	return d == "acceptForSession" || d == "acceptAlways"
+}
+
+func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.AgentRuntimeMode {
+	if prov != nil && len(prov.Capabilities.RuntimeModes) > 0 {
+		for _, preferred := range []model.AgentRuntimeMode{
+			model.AgentRuntimeModeFullAccess,
+			model.AgentRuntimeModeAuto,
+			model.AgentRuntimeModeAutoAcceptEdits,
+		} {
+			for _, supported := range prov.Capabilities.RuntimeModes {
+				if supported == preferred {
+					return preferred
+				}
+			}
+		}
+	}
+	return model.AgentRuntimeModeFullAccess
+}
+
 // RespondRuntimeRequest serializes per-requestID so at most one answer reaches the runner,
 // performs a synchronous socket write (SendCommandSync) so write failures return 503 without
 // burning the pending request, and persists resolution in Postgres.
@@ -3071,6 +3140,55 @@ func (o *Orchestrator) RespondRuntimeRequest(
 		ResponsePostID: run.ResponsePostId,
 	}
 	o.projector.HandleRequestResolved(meta, req)
+
+	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
+	// approval request, promote the thread's persisted runtime_mode to full-access (or the
+	// provider's highest autonomous mode) so all subsequent turns run autonomously, and
+	// mark any sibling pending approval requests in the same run resolved in lockstep with
+	// the runner's auto-approval of remaining tool calls.
+	if req.Kind == model.AgentRuntimeRequestKindApproval &&
+		status == model.AgentRuntimeRequestStatusApproved &&
+		isAcceptForSessionDecision(response) {
+		unlockThread := o.lockThread(thread.Id)
+		latestThread, getErr := o.store.GetThread(masterCtx, thread.Id)
+		if getErr == nil && latestThread != nil {
+			var prov *model.AgentProviderInstance
+			if latestThread.ProviderInstanceId != "" && latestThread.EnvironmentId != "" {
+				if instances, listErr := o.store.ListProviderInstancesByEnv(masterCtx, latestThread.EnvironmentId); listErr == nil {
+					for _, inst := range instances {
+						if inst != nil && inst.Id == latestThread.ProviderInstanceId {
+							prov = inst
+							break
+						}
+					}
+				}
+			}
+			targetMode := resolveAutonomousModeForProvider(prov)
+			if latestThread.RuntimeMode != targetMode {
+				latestThread.RuntimeMode = targetMode
+				if updated, updErr := o.store.UpdateThread(masterCtx, latestThread); updErr == nil && updated != nil {
+					o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
+				}
+			}
+		}
+		unlockThread()
+
+		if siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, run.Id); listErr == nil {
+			for _, sibling := range siblingReqs {
+				if sibling == nil || sibling.Id == req.Id ||
+					sibling.Kind != model.AgentRuntimeRequestKindApproval ||
+					sibling.Status != model.AgentRuntimeRequestStatusPending {
+					continue
+				}
+				if sibErr := o.store.ResolveRuntimeRequest(masterCtx, sibling.Id, model.AgentRuntimeRequestStatusApproved, response, now); sibErr == nil {
+					sibling.Status = model.AgentRuntimeRequestStatusApproved
+					sibling.Response = response
+					sibling.ResolvedAt = now
+					o.projector.HandleRequestResolved(meta, sibling)
+				}
+			}
+		}
+	}
 
 	return req, nil
 }
@@ -3867,7 +3985,7 @@ func (o *Orchestrator) finalizeRun(
 
 	// Step 1: Persist final assistant post BEFORE UpdateRunStatus (atomic commit point).
 	// If post persistence fails, run stays active in Postgres, stream stays intact, and ACK is withheld.
-	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage)
+	finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, status, finalTextFallback, safeErrorMessage, errorCode)
 	if err != nil {
 		unlockRun()
 		unlockThread()

@@ -92,10 +92,11 @@ type MCPHost interface {
 }
 
 type MCPServerConfig struct {
-	Store  store.AgentHarnessStore
-	Signer *ScopedTokenSigner
-	Host   MCPHost
-	Logger mlog.LoggerIFace
+	Store     store.AgentHarnessStore
+	Signer    *ScopedTokenSigner
+	Host      MCPHost
+	Schedules ScheduleToolBackend
+	Logger    mlog.LoggerIFace
 }
 
 type mcpReplyQuota struct {
@@ -414,7 +415,7 @@ func (s *MCPServer) processSingleRawMessage(rctx request.CTX, verified *Verified
 
 	case "tools/list":
 		return makeJSONRPCResult(req.ID, map[string]any{
-			"tools": mcpToolDefinitions(),
+			"tools": s.mcpToolDefinitionsForRun(rctx, verified),
 		})
 
 	case "tools/call":
@@ -425,7 +426,17 @@ func (s *MCPServer) processSingleRawMessage(rctx request.CTX, verified *Verified
 	}
 }
 
-func mcpToolDefinitions() []mcpToolDefinition {
+func (s *MCPServer) mcpToolDefinitionsForRun(rctx request.CTX, verified *VerifiedRunToken) []mcpToolDefinition {
+	defs := mcpBaseToolDefinitions()
+	defs = append(defs, HTMLRenderToolDefinitions()...)
+	if supported, _ := s.SupportsLiveSecretApply(rctx, verified); supported {
+		defs = append(defs, RequestSecretMCPToolDefinition(), ApplySecretRefMCPToolDefinition())
+	}
+	defs = append(defs, ScheduleTaskMCPToolDefinition())
+	return defs
+}
+
+func mcpBaseToolDefinitions() []mcpToolDefinition {
 	return []mcpToolDefinition{
 		{
 			Name:        "bettermost_get_thread",
@@ -729,7 +740,19 @@ func (s *MCPServer) handleToolsCall(rctx request.CTX, verified *VerifiedRunToken
 		}
 		return makeJSONRPCResult(req.ID, mcpToolTextResult(post))
 
+	case RequestSecretMCPToolName:
+		return s.HandleRequestSecretToolCall(rctx, verified, req.ID, params.Arguments)
+
+	case ApplySecretRefMCPToolName:
+		return s.HandleApplySecretRefToolCall(rctx, verified, req.ID, params.Arguments)
+
+	case BettermostScheduleTaskToolName:
+		return makeJSONRPCResult(req.ID, HandleScheduleTaskTool(rctx, s.cfg.Schedules, verified, params.Arguments))
+
 	default:
+		if resp, handled := s.HandleHTMLRenderToolCall(rctx, verified, params.Name, req.ID, params.Arguments); handled {
+			return resp
+		}
 		return makeJSONRPCError(req.ID, jsonrpcCodeInvalidParams, fmt.Sprintf("unknown tool: %s", params.Name))
 	}
 }

@@ -8,26 +8,26 @@
 
     &__header {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        flex-wrap: wrap;
     }
 
     &__meta {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 6px;
-        flex-wrap: wrap;
     }
 
     &__providerIdentity {
         display: inline-flex;
         align-items: center;
-        gap: 5px;
         color: rgba(var(--center-channel-color-rgb), 0.62);
         font-size: 12px;
         font-weight: 500;
+        gap: 5px;
         text-transform: capitalize;
     }
 
@@ -39,14 +39,14 @@
     &__statusDotLabel {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
         padding: 1px 7px;
         border-radius: 999px;
-        font-size: 11px;
-        font-weight: 500;
-        text-transform: capitalize;
         background: rgba(var(--center-channel-color-rgb), 0.06);
         color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-size: 11px;
+        font-weight: 500;
+        gap: 4px;
+        text-transform: capitalize;
 
         &--running,
         &--queued,
@@ -71,13 +71,13 @@
     &__aiBadge {
         display: inline-flex;
         align-items: center;
-        gap: 4px;
         padding: 1px 6px;
         border-radius: 4px;
         background: rgba(var(--button-bg-rgb), 0.12);
         color: var(--button-bg);
         font-size: 11px;
         font-weight: 600;
+        gap: 4px;
         line-height: 16px;
     }
 
@@ -86,18 +86,18 @@
         border-radius: 4px;
         background: rgba(var(--center-channel-color-rgb), 0.07);
         color: rgba(var(--center-channel-color-rgb), 0.7);
-        font-size: 11px;
         font-family: var(--font-family-monospace, monospace);
+        font-size: 11px;
     }
 
     &__statusPill {
         padding: 1px 7px;
         border-radius: 999px;
+        background: rgba(var(--center-channel-color-rgb), 0.07);
+        color: rgba(var(--center-channel-color-rgb), 0.72);
         font-size: 11px;
         font-weight: 600;
         text-transform: capitalize;
-        background: rgba(var(--center-channel-color-rgb), 0.07);
-        color: rgba(var(--center-channel-color-rgb), 0.72);
 
         &--running,
         &--queued,
@@ -145,23 +145,23 @@
     &__steerForm {
         display: flex;
         align-items: center;
-        gap: 6px;
         padding: 6px 8px;
         border: 1px solid rgba(var(--button-bg-rgb), 0.28);
         border-radius: 8px;
         background: rgba(var(--button-bg-rgb), 0.04);
+        gap: 6px;
     }
 
     &__steerInput {
-        flex: 1;
         min-width: 0;
         height: 28px;
+        flex: 1;
         font-size: 12.5px;
     }
 
     &__steerFeedback {
-        font-size: 12px;
         color: var(--online-indicator);
+        font-size: 12px;
     }
 
     /* T3 Code quiet borderless WorkLog */
@@ -173,20 +173,20 @@
 
     &__workLogToggle {
         display: inline-flex;
-        align-items: center;
-        gap: 5px;
         max-width: 100%;
+        align-items: center;
         padding: 2px 6px 2px 2px;
-        margin-left: -2px;
         border: none;
         border-radius: 6px;
+        margin-left: -2px;
         background: transparent;
         color: rgba(var(--center-channel-color-rgb), 0.56);
+        cursor: pointer;
         font-size: 12.5px;
         font-weight: 500;
+        gap: 5px;
         line-height: 1.4;
         text-align: left;
-        cursor: pointer;
         transition: color 120ms ease, background-color 120ms ease;
 
         &:hover {
@@ -202,33 +202,33 @@
     }
 
     &__reasoningBody {
-        margin: 2px 0 4px 10px;
+        max-height: 220px;
         padding: 4px 10px;
         border-left: 2px solid rgba(var(--center-channel-color-rgb), 0.14);
+        margin: 2px 0 4px 10px;
         color: rgba(var(--center-channel-color-rgb), 0.64);
         font-size: 12.5px;
         line-height: 1.5;
-        white-space: pre-wrap;
-        max-height: 220px;
         overflow-y: auto;
+        white-space: pre-wrap;
     }
 
     &__workLogList {
-        margin: 2px 0 4px 8px;
-        padding: 2px 0 2px 10px;
-        border-left: 1.5px solid rgba(var(--center-channel-color-rgb), 0.11);
-        list-style: none;
         display: flex;
         flex-direction: column;
+        padding: 2px 0 2px 10px;
+        border-left: 1.5px solid rgba(var(--center-channel-color-rgb), 0.11);
+        margin: 2px 0 4px 8px;
         gap: 4px;
+        list-style: none;
     }
 
     &__workLogRow {
         display: flex;
         align-items: flex-start;
-        gap: 7px;
         color: rgba(var(--center-channel-color-rgb), 0.68);
         font-size: 12.5px;
+        gap: 7px;
         line-height: 1.4;
 
         &--error {
@@ -238,19 +238,19 @@
 
     &__workLogRowIcon {
         display: inline-flex;
-        align-items: center;
-        justify-content: center;
         height: 18px;
         flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
         opacity: 0.72;
     }
 
     &__workLogRowText {
         display: flex;
-        flex-direction: column;
-        gap: 2px;
         min-width: 0;
         flex: 1;
+        flex-direction: column;
+        gap: 2px;
     }
 
     &__workLogRowLabel {
@@ -264,10 +264,10 @@
 
     &__workLogRowStatus {
         flex-shrink: 0;
+        color: rgba(var(--center-channel-color-rgb), 0.5);
         font-size: 11px;
         font-weight: 500;
         text-transform: capitalize;
-        color: rgba(var(--center-channel-color-rgb), 0.5);
 
         &--failed,
         &--rejected {
@@ -277,19 +277,19 @@
 
     &__resolvedRow {
         display: inline-flex;
-        align-items: center;
-        gap: 6px;
         width: fit-content;
+        align-items: center;
         padding: 3px 9px;
         border-radius: 999px;
         background: rgba(var(--center-channel-color-rgb), 0.05);
         color: rgba(var(--center-channel-color-rgb), 0.66);
         font-size: 12px;
+        gap: 6px;
 
         &--approved,
         &--answered {
-            color: var(--online-indicator, #00876c);
             background: rgba(61, 184, 135, 0.1);
+            color: var(--online-indicator, #00876c);
         }
 
         &--rejected,
@@ -303,18 +303,18 @@
     }
 
     &__resolvedStatus {
-        text-transform: capitalize;
         opacity: 0.8;
+        text-transform: capitalize;
     }
 
     &__codeBlock {
-        margin: 0;
+        overflow: auto;
+        max-height: 160px;
         padding: 7px 9px;
         border-radius: 7px;
+        margin: 0;
         background: rgba(var(--center-channel-color-rgb), 0.05);
         font-size: 11.5px;
-        max-height: 160px;
-        overflow: auto;
     }
 
     &__requests {
@@ -324,12 +324,12 @@
     }
 
     &__request {
+        display: flex;
+        flex-direction: column;
         padding: 12px 14px;
         border: 1px solid rgba(var(--center-channel-color-rgb), 0.14);
         border-radius: 12px;
         background: rgba(var(--center-channel-color-rgb), 0.02);
-        display: flex;
-        flex-direction: column;
         gap: 8px;
     }
 
@@ -341,24 +341,27 @@
     }
 
     &__requestTitle {
-        font-weight: 600;
-        font-size: 13px;
+        display: inline-flex;
+        align-items: center;
         color: var(--center-channel-color);
+        font-size: 13px;
+        font-weight: 600;
+        gap: 6px;
     }
 
     &__requestReason {
         margin: 0;
-        font-size: 12.5px;
         color: rgba(var(--center-channel-color-rgb), 0.78);
+        font-size: 12.5px;
     }
 
     &__requestDetails {
-        margin: 0;
         padding: 6px 10px 6px 22px;
         border-radius: 6px;
+        margin: 0;
         background: rgba(var(--center-channel-color-rgb), 0.04);
-        font-size: 12px;
         color: rgba(var(--center-channel-color-rgb), 0.78);
+        font-size: 12px;
     }
 
     &__requestActions {
@@ -386,15 +389,15 @@
     }
 
     &__questionHeader {
+        color: rgba(var(--center-channel-color-rgb), 0.58);
         font-size: 11px;
         font-weight: 600;
         text-transform: uppercase;
-        color: rgba(var(--center-channel-color-rgb), 0.58);
     }
 
     &__questionText {
-        font-size: 13px;
         color: var(--center-channel-color);
+        font-size: 13px;
     }
 
     &__questionOptions {
@@ -412,8 +415,8 @@
         border-radius: 8px;
         background: var(--center-channel-bg);
         color: var(--center-channel-color);
-        font-size: 12.5px;
         cursor: pointer;
+        font-size: 12.5px;
 
         &:hover {
             background: rgba(var(--center-channel-color-rgb), 0.04);
@@ -428,9 +431,9 @@
     }
 
     &__optionDesc {
+        color: rgba(var(--center-channel-color-rgb), 0.6);
         font-size: 11px;
         font-weight: 400;
-        color: rgba(var(--center-channel-color-rgb), 0.6);
     }
 
     &__questionInput {
@@ -452,9 +455,9 @@
         width: 7px;
         height: 14px;
         margin-left: 2px;
-        vertical-align: text-bottom;
-        background: var(--button-bg);
         animation: agentPostBlink 1s steps(2, start) infinite;
+        background: var(--button-bg);
+        vertical-align: text-bottom;
     }
 
     &__annotations {
@@ -476,10 +479,232 @@
             text-decoration: underline;
         }
     }
+
+    &__liveThought {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 0;
+        color: rgba(var(--center-channel-color-rgb), 0.68);
+        font-size: 12.5px;
+        gap: 7px;
+    }
+
+    &__liveThoughtDot {
+        width: 7px;
+        height: 7px;
+        flex-shrink: 0;
+        border-radius: 50%;
+        animation: agentPostPulse 1.4s ease-in-out infinite;
+        background: var(--button-bg);
+    }
+
+    &__workLogSummaryBar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+    }
+
+    &__workLogGroups {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+    }
+
+    &__workLogGroupChip {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(var(--center-channel-color-rgb), 0.05);
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+        font-size: 12px;
+        font-weight: 500;
+        gap: 5px;
+        line-height: 1.4;
+
+        &--running {
+            background: rgba(var(--button-bg-rgb), 0.1);
+            color: var(--button-bg);
+        }
+
+        &--error {
+            background: rgba(var(--error-text-color-rgb), 0.1);
+            color: var(--error-text);
+        }
+    }
+
+    &__workLogDetailsBtn,
+    &__techDetailsToggle {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 6px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: rgba(var(--center-channel-color-rgb), 0.56);
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 500;
+        gap: 3px;
+        transition: color 120ms ease, background-color 120ms ease;
+
+        &:hover {
+            background: rgba(var(--center-channel-color-rgb), 0.06);
+            color: rgba(var(--center-channel-color-rgb), 0.84);
+        }
+    }
+
+    &__techDetails {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+    }
+
+    &__techDetailsBody {
+        display: flex;
+        width: 100%;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__errorCard {
+        display: flex;
+        flex-direction: column;
+        padding: 12px 14px;
+        border: 1px solid rgba(var(--error-text-color-rgb), 0.28);
+        border-radius: 12px;
+        background: rgba(var(--error-text-color-rgb), 0.05);
+        gap: 10px;
+
+        &--quota_exceeded,
+        &--rate_limited {
+            border-color: rgba(245, 183, 73, 0.45);
+            background: rgba(245, 183, 73, 0.09);
+        }
+
+        &--auth_expired {
+            border-color: rgba(var(--button-bg-rgb), 0.32);
+            background: rgba(var(--button-bg-rgb), 0.06);
+        }
+    }
+
+    &__errorCardHeader {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+    }
+
+    &__errorCardIcon {
+        display: inline-flex;
+        width: 28px;
+        height: 28px;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        border-radius: 8px;
+        background: rgba(var(--center-channel-color-rgb), 0.06);
+        color: var(--error-text);
+    }
+
+    &__errorCard--quota_exceeded &__errorCardIcon,
+    &__errorCard--rate_limited &__errorCardIcon {
+        color: var(--away-indicator, #9a5b08);
+    }
+
+    &__errorCard--auth_expired &__errorCardIcon {
+        color: var(--button-bg);
+    }
+
+    &__errorCardCopy {
+        display: flex;
+        min-width: 0;
+        flex: 1;
+        flex-direction: column;
+        gap: 3px;
+    }
+
+    &__errorCardTitle {
+        color: var(--center-channel-color);
+        font-size: 13.5px;
+        font-weight: 600;
+    }
+
+    &__errorCardDesc {
+        margin: 0;
+        color: rgba(var(--center-channel-color-rgb), 0.78);
+        font-size: 12.5px;
+        line-height: 1.45;
+    }
+
+    &__errorCardHint {
+        margin: 2px 0 0;
+        color: rgba(var(--center-channel-color-rgb), 0.66);
+        font-size: 12px;
+        font-weight: 500;
+    }
+
+    &__errorCardActions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+    }
+}
+
+.HighlightCite {
+    position: relative;
+
+    &__button {
+        position: absolute;
+        z-index: 20;
+        display: inline-flex;
+        align-items: center;
+        padding: 5px 10px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: 8px;
+        background: var(--center-channel-bg);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+        color: var(--center-channel-color);
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+        gap: 5px;
+        line-height: 1.2;
+        transition: background-color 120ms ease, transform 120ms ease;
+        white-space: nowrap;
+
+        &:hover {
+            background: rgba(var(--button-bg-rgb), 0.1);
+            color: var(--button-bg);
+            transform: translateY(-1px);
+        }
+    }
 }
 
 @keyframes agentPostBlink {
     to {
         visibility: hidden;
+    }
+}
+
+@keyframes agentPostPulse {
+    0%,
+    100% {
+        opacity: 0.35;
+        transform: scale(0.9);
+    }
+
+    50% {
+        opacity: 1;
+        transform: scale(1.1);
     }
 }

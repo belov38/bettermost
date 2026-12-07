@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {DragDropContext, Draggable, Droppable} from '@hello-pangea/dnd';
-import type {DraggableProvided, DraggableStateSnapshot, DropResult} from '@hello-pangea/dnd';
+import type {DragStart, DraggableProvided, DraggableStateSnapshot, DropResult} from '@hello-pangea/dnd';
 import classNames from 'classnames';
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
@@ -13,9 +13,13 @@ import {
     AlertCircleOutlineIcon,
     ArchiveArrowUpOutlineIcon,
     ArchiveOutlineIcon,
+    BellOffOutlineIcon,
+    BellOutlineIcon,
     ChevronDownIcon,
     ChevronRightIcon,
     ClockOutlineIcon,
+    CloseIcon,
+    LayersOutlineIcon,
     PlusIcon,
     SettingsOutlineIcon,
 } from '@mattermost/compass-icons/components';
@@ -79,6 +83,128 @@ import {
 } from './sidebar_thread_order';
 
 import './agent_threads_sidebar_section.scss';
+
+export const UNDO_ARCHIVE_TIMEOUT_MS = 5000;
+
+const GROUP_PREF_KEY_PREFIX = 'bm_agent_sidebar_group_v1:';
+const SOUND_PREF_KEY_PREFIX = 'bm_agent_sidebar_sound_v1:';
+
+export type AttentionGroupKey = 'needs_you' | 'working' | 'active';
+
+export type AttentionGroupedThreads = {
+    needs_you: AgentThread[];
+    working: AgentThread[];
+    active: AgentThread[];
+};
+
+export function groupThreadsByAttention(
+    threads: readonly AgentThread[],
+    statusById: Record<string, AgentThreadStatus>,
+): AttentionGroupedThreads {
+    const grouped: AttentionGroupedThreads = {
+        needs_you: [],
+        working: [],
+        active: [],
+    };
+    for (const thread of threads) {
+        const status = statusById[thread.id] ?? 'idle';
+        if (status === 'waiting_input' || status === 'waiting_approval') {
+            grouped.needs_you.push(thread);
+        } else if (status === 'running') {
+            grouped.working.push(thread);
+        } else {
+            grouped.active.push(thread);
+        }
+    }
+    return grouped;
+}
+
+export type AgentCueKind = 'needs_attention' | 'completed';
+
+type WindowWithWebkitAudio = Window & {
+    AudioContext?: typeof AudioContext;
+    webkitAudioContext?: typeof AudioContext;
+};
+
+let cachedCueAudioCtx: AudioContext | null = null;
+let cachedCueAudioCtor: typeof AudioContext | null = null;
+
+/**
+ * Plays a gentle dual-tone Web Audio chime for Cowork attention events:
+ * - `needs_attention`: soft rising C5 -> E5 pair when an agent waits for input/approval
+ * - `completed`: warm D5 -> G5 resolution pair when a background thread finishes
+ * Silently no-ops if AudioContext is unavailable or blocked, with zero console noise.
+ */
+export function playAgentAttentionCue(kind: AgentCueKind): boolean {
+    if (typeof window === 'undefined') {
+        return false;
+    }
+    try {
+        const win = window as WindowWithWebkitAudio;
+        const AudioCtx = win.AudioContext || win.webkitAudioContext;
+        if (typeof AudioCtx !== 'function') {
+            return false;
+        }
+        if (!cachedCueAudioCtx || cachedCueAudioCtor !== AudioCtx || cachedCueAudioCtx.state === 'closed') {
+            cachedCueAudioCtx = new AudioCtx();
+            cachedCueAudioCtor = AudioCtx;
+        }
+        const ctx = cachedCueAudioCtx;
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+            ctx.resume().catch(() => {});
+        }
+        const now = ctx.currentTime;
+        const notes = kind === 'needs_attention' ?
+            [{freq: 523.25, offset: 0, peak: 0.045, duration: 0.19}, {freq: 659.25, offset: 0.11, peak: 0.045, duration: 0.22}] :
+            [{freq: 587.33, offset: 0, peak: 0.04, duration: 0.18}, {freq: 783.99, offset: 0.1, peak: 0.04, duration: 0.24}];
+
+        for (const note of notes) {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(note.freq, now + note.offset);
+            gain.gain.setValueAtTime(0.0001, now + note.offset);
+            gain.gain.exponentialRampToValueAtTime(note.peak, now + note.offset + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + note.offset + note.duration);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + note.offset);
+            osc.stop(now + note.offset + note.duration + 0.01);
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function loadBooleanPref(key: string, fallback: boolean): boolean {
+    if (!key || typeof window === 'undefined') {
+        return fallback;
+    }
+    try {
+        const raw = window.localStorage.getItem(key);
+        if (raw === 'true') {
+            return true;
+        }
+        if (raw === 'false') {
+            return false;
+        }
+        return fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+function saveBooleanPref(key: string, value: boolean): void {
+    if (!key || typeof window === 'undefined') {
+        return;
+    }
+    try {
+        window.localStorage.setItem(key, value ? 'true' : 'false');
+    } catch {
+        // Ignore storage errors gracefully.
+    }
+}
 
 const DragGripIcon: React.FC = () => (
     <svg
@@ -608,9 +734,22 @@ const AgentThreadsSidebarSection: React.FC = () => {
         return buildUnreadThreadsStorageKey(currentUserId, basePath);
     }, [currentUserId]);
 
+    const groupPrefKey = useMemo(
+        () => (currentUserId ? `${GROUP_PREF_KEY_PREFIX}${currentUserId}` : ''),
+        [currentUserId],
+    );
+    const soundPrefKey = useMemo(
+        () => (currentUserId ? `${SOUND_PREF_KEY_PREFIX}${currentUserId}` : ''),
+        [currentUserId],
+    );
+
     const [collapsed, setCollapsed] = useState(false);
     const [showAllActive, setShowAllActive] = useState(false);
     const [archivedExpanded, setArchivedExpanded] = useState(false);
+    const [groupByAttention, setGroupByAttention] = useState<boolean>(() => loadBooleanPref(groupPrefKey, false));
+    const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadBooleanPref(soundPrefKey, true));
+    const [undoArchive, setUndoArchive] = useState<{threadId: string; title: string} | null>(null);
+    const undoArchiveTimerRef = useRef<number | null>(null);
     const [busyThreads, setBusyThreads] = useState<Record<string, boolean>>({});
     const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
     const sidebarEditSessionRef = useRef(0);
@@ -620,20 +759,60 @@ const AgentThreadsSidebarSection: React.FC = () => {
     const [storedUnreadById, setStoredUnreadById] = useState<Record<string, true>>(() => loadStoredUnreadThreadIds(unreadStorageKey));
 
     const prevStatusByIdRef = useRef<Record<string, AgentThreadStatus>>({});
+    const hasInitializedStatusRef = useRef(false);
+    const cuedCompletedIdsRef = useRef<Set<string>>(new Set());
+    const userInteractedRef = useRef(false);
+    const soundEnabledRef = useRef(soundEnabled);
+    soundEnabledRef.current = soundEnabled;
     const pendingOutcomeThreadIdsRef = useRef<Set<string>>(new Set());
     const storageVersionRef = useRef(0);
     const dragSnapshotRef = useRef<{
         visibleIds: string[];
+        droppableId: string;
+        groupKey?: AttentionGroupKey;
+        groupedThreads?: AttentionGroupedThreads;
         storageVersion: number;
     } | null>(null);
     const [frozenDragVisibleIds, setFrozenDragVisibleIds] = useState<string[] | null>(null);
+    const [frozenGroupedThreads, setFrozenGroupedThreads] = useState<AttentionGroupedThreads | null>(null);
     const lastAutoExpandedArchivedIdRef = useRef<string>('');
 
-    // Reload stored manual order & unread markers whenever the active account / storageKey changes.
+    // Reload stored manual order, unread markers & UI preferences whenever the active account changes.
     useEffect(() => {
         storageVersionRef.current += 1;
         setManualOrder(loadStoredThreadOrder(storageKey).order);
     }, [storageKey]);
+
+    useEffect(() => {
+        setGroupByAttention(loadBooleanPref(groupPrefKey, false));
+    }, [groupPrefKey]);
+
+    useEffect(() => {
+        setSoundEnabled(loadBooleanPref(soundPrefKey, true));
+    }, [soundPrefKey]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') {
+            return undefined;
+        }
+        const markInteracted = () => {
+            userInteractedRef.current = true;
+        };
+        window.addEventListener('pointerdown', markInteracted, {passive: true});
+        window.addEventListener('keydown', markInteracted, {passive: true});
+        return () => {
+            window.removeEventListener('pointerdown', markInteracted);
+            window.removeEventListener('keydown', markInteracted);
+        };
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            if (undoArchiveTimerRef.current !== null) {
+                window.clearTimeout(undoArchiveTimerRef.current);
+            }
+        };
+    }, []);
 
     useEffect(() => {
         pendingOutcomeThreadIdsRef.current.clear();
@@ -677,20 +856,38 @@ const AgentThreadsSidebarSection: React.FC = () => {
             saveStoredUnreadThreadIds(unreadStorageKey, fresh);
             setStoredUnreadById(fresh);
         }
+        const uncuedReduxCompleted = newlyAdded.filter((id) => !cuedCompletedIdsRef.current.has(id));
+        if (uncuedReduxCompleted.length > 0 && hasInitializedStatusRef.current && userInteractedRef.current && soundEnabledRef.current) {
+            for (const id of uncuedReduxCompleted) {
+                cuedCompletedIdsRef.current.add(id);
+            }
+            playAgentAttentionCue('completed');
+        }
     }, [reduxUnreadById, activeStatusById, selectedThreadId, unreadStorageKey, storedUnreadById]);
 
     // Detect background threads transitioning from running/waiting -> idle (e.g. via poll/detail refresh)
     // and mark them as completed-unread ONLY once a terminal 'completed' outcome is confirmed.
-    // If status flips to 'idle' before the outcome event/detail arrives, hold the thread ID in
-    // pendingOutcomeThreadIdsRef and reconcile once lastOutcomeById[id] arrives.
+    // Also trigger optional gentle Web Audio cue on attention/completion transitions after user interaction.
     useEffect(() => {
         const prev = prevStatusByIdRef.current;
+        const initialized = hasInitializedStatusRef.current;
         const pending = pendingOutcomeThreadIdsRef.current;
         const newlyCompleted: string[] = [];
+        let newlyNeedsAttention = false;
 
         for (const [id, nextStatus] of Object.entries(activeStatusById)) {
             const prevStatus = prev[id];
             const outcome = lastOutcomeById[id];
+
+            if (isBusyAgentThreadStatus(nextStatus)) {
+                cuedCompletedIdsRef.current.delete(id);
+            }
+
+            const isWaiting = nextStatus === 'waiting_input' || nextStatus === 'waiting_approval';
+            const wasWaiting = prevStatus === 'waiting_input' || prevStatus === 'waiting_approval';
+            if (initialized && isWaiting && !wasWaiting) {
+                newlyNeedsAttention = true;
+            }
 
             if (id === selectedThreadId || isBusyAgentThreadStatus(nextStatus)) {
                 pending.delete(id);
@@ -723,6 +920,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
         }
 
         prevStatusByIdRef.current = activeStatusById;
+        hasInitializedStatusRef.current = true;
 
         if (newlyCompleted.length > 0) {
             for (const id of newlyCompleted) {
@@ -739,6 +937,20 @@ const AgentThreadsSidebarSection: React.FC = () => {
             if (changed) {
                 saveStoredUnreadThreadIds(unreadStorageKey, fresh);
                 setStoredUnreadById(fresh);
+            }
+        }
+
+        if (initialized && userInteractedRef.current && soundEnabledRef.current) {
+            if (newlyNeedsAttention) {
+                playAgentAttentionCue('needs_attention');
+            } else {
+                const uncuedCompleted = newlyCompleted.filter((id) => !cuedCompletedIdsRef.current.has(id));
+                if (uncuedCompleted.length > 0) {
+                    for (const id of uncuedCompleted) {
+                        cuedCompletedIdsRef.current.add(id);
+                    }
+                    playAgentAttentionCue('completed');
+                }
             }
         }
     }, [activeStatusById, lastOutcomeById, selectedThreadId, dispatch, unreadStorageKey]);
@@ -900,31 +1112,92 @@ const AgentThreadsSidebarSection: React.FC = () => {
     );
 
     const visibleActiveThreads = useMemo(() => {
-        if (frozenDragVisibleIds) {
+        if (frozenDragVisibleIds && dragSnapshotRef.current?.droppableId === 'agent-active-threads') {
             const byId = new Map(orderedActiveThreads.map((t) => [t.id, t]));
             return frozenDragVisibleIds.map((id) => byId.get(id)).filter((t): t is AgentThread => Boolean(t));
         }
         return activeProjection.visible;
     }, [frozenDragVisibleIds, activeProjection.visible, orderedActiveThreads]);
 
-    const handleDragStart = useCallback(() => {
+    const liveGroupedVisibleThreads = useMemo(
+        () => groupThreadsByAttention(visibleActiveThreads, activeStatusById),
+        [visibleActiveThreads, activeStatusById],
+    );
+
+    const groupedVisibleThreads = useMemo<AttentionGroupedThreads>(() => {
+        if (!frozenGroupedThreads) {
+            return liveGroupedVisibleThreads;
+        }
+        const byId = new Map(orderedActiveThreads.map((t) => [t.id, t]));
+        const hydrate = (rows: AgentThread[]) => rows.map((row) => byId.get(row.id) ?? row);
+        return {
+            needs_you: hydrate(frozenGroupedThreads.needs_you),
+            working: hydrate(frozenGroupedThreads.working),
+            active: hydrate(frozenGroupedThreads.active),
+        };
+    }, [frozenGroupedThreads, liveGroupedVisibleThreads, orderedActiveThreads]);
+
+    const needsYouCount = useMemo(
+        () => activeThreads.filter((t) => {
+            const st = activeStatusById[t.id];
+            return st === 'waiting_input' || st === 'waiting_approval';
+        }).length,
+        [activeThreads, activeStatusById],
+    );
+
+    const handleDragStart = useCallback((start: DragStart) => {
+        const droppableId = start.source.droppableId;
+        let groupKey: AttentionGroupKey | undefined;
+        if (droppableId === 'agent-active-group-needs_you') {
+            groupKey = 'needs_you';
+        } else if (droppableId === 'agent-active-group-working') {
+            groupKey = 'working';
+        } else if (droppableId === 'agent-active-group-active') {
+            groupKey = 'active';
+        }
+
+        if (groupKey) {
+            const snapshotGroups: AttentionGroupedThreads = {
+                needs_you: [...liveGroupedVisibleThreads.needs_you],
+                working: [...liveGroupedVisibleThreads.working],
+                active: [...liveGroupedVisibleThreads.active],
+            };
+            const visibleIds = snapshotGroups[groupKey].map((t) => t.id);
+            dragSnapshotRef.current = {
+                visibleIds,
+                droppableId,
+                groupKey,
+                groupedThreads: snapshotGroups,
+                storageVersion: storageVersionRef.current,
+            };
+            setFrozenDragVisibleIds(visibleIds);
+            setFrozenGroupedThreads(snapshotGroups);
+            return;
+        }
+
         const visibleIds = activeProjection.visible.map((t) => t.id);
         dragSnapshotRef.current = {
             visibleIds,
+            droppableId,
             storageVersion: storageVersionRef.current,
         };
         setFrozenDragVisibleIds(visibleIds);
-    }, [activeProjection.visible]);
+        setFrozenGroupedThreads(null);
+    }, [activeProjection.visible, liveGroupedVisibleThreads]);
 
     const handleDragEnd = useCallback((result: DropResult) => {
         const snapshot = dragSnapshotRef.current;
         dragSnapshotRef.current = null;
         setFrozenDragVisibleIds(null);
+        setFrozenGroupedThreads(null);
 
         if (!snapshot || !result.destination) {
             return;
         }
         if (result.source.droppableId !== result.destination.droppableId) {
+            return;
+        }
+        if (result.source.droppableId !== snapshot.droppableId) {
             return;
         }
         if (result.source.index === result.destination.index) {
@@ -934,6 +1207,18 @@ const AgentThreadsSidebarSection: React.FC = () => {
         // Cancel without saving if another tab changed the order mid-drag.
         if (snapshot.storageVersion !== storageVersionRef.current) {
             return;
+        }
+
+        // In grouped mode, cancel cleanly if the dragged group's live membership changed mid-drag.
+        if (snapshot.groupKey) {
+            const currentGroupIds = liveGroupedVisibleThreads[snapshot.groupKey].map((t) => t.id);
+            const snapshotIdSet = new Set(snapshot.visibleIds);
+            const membershipChanged =
+                currentGroupIds.length !== snapshot.visibleIds.length ||
+                currentGroupIds.some((id) => !snapshotIdSet.has(id));
+            if (membershipChanged) {
+                return;
+            }
         }
 
         const fullOrderIds = orderedActiveThreads.map((t) => t.id);
@@ -948,17 +1233,34 @@ const AgentThreadsSidebarSection: React.FC = () => {
         }
         setActionError(null);
         persistManualOrder(nextFullOrder);
-    }, [orderedActiveThreads, persistManualOrder]);
+    }, [liveGroupedVisibleThreads, orderedActiveThreads, persistManualOrder]);
 
-    const handleToggleArchivedDisclosure = useCallback(() => {
-        setArchivedExpanded((prev) => {
+    const handleToggleGroupByAttention = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        setGroupByAttention((prev) => {
             const next = !prev;
-            if (next && !archivedLoaded && !archivedLoading) {
-                dispatch(fetchHarnessThreads(true));
-            }
+            saveBooleanPref(groupPrefKey, next);
             return next;
         });
-    }, [dispatch, archivedLoaded, archivedLoading]);
+    }, [groupPrefKey]);
+
+    const handleToggleSound = useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation();
+        userInteractedRef.current = true;
+        setSoundEnabled((prev) => {
+            const next = !prev;
+            saveBooleanPref(soundPrefKey, next);
+            return next;
+        });
+    }, [soundPrefKey]);
+
+    const handleToggleArchivedDisclosure = useCallback(() => {
+        const next = !archivedExpanded;
+        setArchivedExpanded(next);
+        if (next && !archivedLoaded && !archivedLoading) {
+            dispatch(fetchHarnessThreads(true));
+        }
+    }, [archivedExpanded, dispatch, archivedLoaded, archivedLoading]);
 
     const handleRetryArchived = useCallback(() => {
         dispatch(fetchHarnessThreads(true));
@@ -1007,7 +1309,16 @@ const AgentThreadsSidebarSection: React.FC = () => {
         dispatch(openAgentThread(thread));
     }, [dispatch, unreadStorageKey, storedUnreadById]);
 
+    const dismissUndoArchive = useCallback(() => {
+        if (undoArchiveTimerRef.current !== null) {
+            window.clearTimeout(undoArchiveTimerRef.current);
+            undoArchiveTimerRef.current = null;
+        }
+        setUndoArchive(null);
+    }, []);
+
     const performArchiveThread = useCallback(async (threadId: string) => {
+        const archivedTitle = activeThreads.find((t) => t.id === threadId)?.title || '';
         setConfirmArchiveThread(null);
         setActionError(null);
         setBusyThreads((prev) => ({...prev, [threadId]: true}));
@@ -1031,6 +1342,16 @@ const AgentThreadsSidebarSection: React.FC = () => {
             return next;
         });
 
+        // Show brief 5-second inline "Archived · Undo" bar so accidental archive is one click to reverse.
+        if (undoArchiveTimerRef.current !== null) {
+            window.clearTimeout(undoArchiveTimerRef.current);
+        }
+        setUndoArchive({threadId, title: archivedTitle});
+        undoArchiveTimerRef.current = window.setTimeout(() => {
+            setUndoArchive(null);
+            undoArchiveTimerRef.current = null;
+        }, UNDO_ARCHIVE_TIMEOUT_MS);
+
         // Follow the selected thread into Archived so selection remains visible.
         if (threadId === selectedThreadId) {
             setArchivedExpanded(true);
@@ -1038,7 +1359,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                 dispatch(fetchHarnessThreads(true));
             }
         }
-    }, [dispatch, formatMessage, storageKey, selectedThreadId, archivedLoaded, archivedLoading]);
+    }, [activeThreads, dispatch, formatMessage, storageKey, selectedThreadId, archivedLoaded, archivedLoading]);
 
     const handleArchiveRequest = useCallback((thread: AgentThread, status: AgentThreadStatus) => {
         if (isBusyAgentThreadStatus(status)) {
@@ -1049,6 +1370,9 @@ const AgentThreadsSidebarSection: React.FC = () => {
     }, [performArchiveThread]);
 
     const handleUnarchiveThread = useCallback(async (threadId: string) => {
+        if (undoArchive?.threadId === threadId) {
+            dismissUndoArchive();
+        }
         setActionError(null);
         setBusyThreads((prev) => ({...prev, [threadId]: true}));
         const res = await dispatch(unarchiveHarnessThread(threadId));
@@ -1066,7 +1390,16 @@ const AgentThreadsSidebarSection: React.FC = () => {
 
         // Restored threads appear at the top of the active list while preserving URL and selection.
         persistManualOrder(prependThreadIdToOrder(orderedActiveThreads.map((t) => t.id), threadId));
-    }, [dispatch, formatMessage, persistManualOrder, orderedActiveThreads]);
+    }, [undoArchive?.threadId, dismissUndoArchive, dispatch, formatMessage, persistManualOrder, orderedActiveThreads]);
+
+    const handleUndoArchive = useCallback(() => {
+        if (!undoArchive) {
+            return;
+        }
+        const targetId = undoArchive.threadId;
+        dismissUndoArchive();
+        handleUnarchiveThread(targetId);
+    }, [undoArchive, dismissUndoArchive, handleUnarchiveThread]);
 
     // Merge selected archived thread (from route detail) into displayed archived rows even before archive list finishes loading.
     const displayedArchivedThreads = useMemo(() => {
@@ -1082,6 +1415,72 @@ const AgentThreadsSidebarSection: React.FC = () => {
     if (!enabled) {
         return null;
     }
+
+    const renderDraggableThreadRow = (thread: AgentThread, index: number) => {
+        const isSelected = Boolean(selectedThreadId && selectedThreadId === thread.id);
+        const isOpenInCenter = Boolean(activeRouteThreadId && activeRouteThreadId === thread.id);
+        const status = activeStatusById[thread.id] ?? 'idle';
+        const isUnread = Boolean(effectiveUnreadById[thread.id]);
+        return (
+            <Draggable
+                key={thread.id}
+                draggableId={`agent-thread-${thread.id}`}
+                index={index}
+                isDragDisabled={editingThreadId === thread.id}
+            >
+                {(draggableProvided, draggableSnapshot) => (
+                    <AgentSidebarThreadRow
+                        thread={thread}
+                        status={status}
+                        isSelected={isSelected}
+                        isOpenInCenter={isOpenInCenter}
+                        isUnread={isUnread}
+                        isEditing={editingThreadId === thread.id}
+                        sidebarEditSessionRef={sidebarEditSessionRef}
+                        busy={Boolean(busyThreads[thread.id])}
+                        draggableProvided={draggableProvided}
+                        draggableSnapshot={draggableSnapshot}
+                        onOpen={handleOpenThread}
+                        onStartRename={handleStartRename}
+                        onEndRename={handleEndRename}
+                        onRename={handleRenameThread}
+                        onArchiveRequest={handleArchiveRequest}
+                        onUnarchive={handleUnarchiveThread}
+                    />
+                )}
+            </Draggable>
+        );
+    };
+
+    const attentionSections: Array<{
+        key: AttentionGroupKey;
+        droppableId: string;
+        testId: string;
+        label: string;
+        threads: AgentThread[];
+    }> = [
+        {
+            key: 'needs_you',
+            droppableId: 'agent-active-group-needs_you',
+            testId: 'agent-sidebar-group-needs-you',
+            label: formatMessage({id: 'agent_harness.sidebar.group.needs_you', defaultMessage: 'Needs you'}),
+            threads: groupedVisibleThreads.needs_you,
+        },
+        {
+            key: 'working',
+            droppableId: 'agent-active-group-working',
+            testId: 'agent-sidebar-group-working',
+            label: formatMessage({id: 'agent_harness.sidebar.group.working', defaultMessage: 'Working'}),
+            threads: groupedVisibleThreads.working,
+        },
+        {
+            key: 'active',
+            droppableId: 'agent-active-group-active',
+            testId: 'agent-sidebar-group-active',
+            label: formatMessage({id: 'agent_harness.sidebar.group.active', defaultMessage: 'Active / Done'}),
+            threads: groupedVisibleThreads.active,
+        },
+    ];
 
     const archivedDisclosureLabel = archivedLoaded ?
         formatMessage(
@@ -1118,6 +1517,70 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     </div>
                 </button>
                 <div className='AgentSidebarSection__headerActions'>
+                    <WithTooltip
+                        title={
+                            groupByAttention ? (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.ungroup_threads'
+                                    defaultMessage='Show flat list'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.group_by_status'
+                                    defaultMessage='Group by status'
+                                />
+                            )
+                        }
+                    >
+                        <button
+                            type='button'
+                            className={classNames('SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn', {
+                                'AgentSidebarSection__headerBtn--active': groupByAttention,
+                            })}
+                            aria-pressed={groupByAttention}
+                            aria-label={groupByAttention ?
+                                formatMessage({id: 'agent_harness.sidebar.ungroup_threads', defaultMessage: 'Show flat list'}) :
+                                formatMessage({id: 'agent_harness.sidebar.group_by_status', defaultMessage: 'Group by status'})}
+                            onClick={handleToggleGroupByAttention}
+                            data-testid='agent-sidebar-group-toggle'
+                        >
+                            <LayersOutlineIcon size={14}/>
+                            {!groupByAttention && needsYouCount > 0 && (
+                                <span
+                                    className='AgentSidebarSection__attentionDot'
+                                    aria-hidden='true'
+                                />
+                            )}
+                        </button>
+                    </WithTooltip>
+                    <WithTooltip
+                        title={
+                            soundEnabled ? (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.mute_chimes'
+                                    defaultMessage='Mute status chimes'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.sidebar.enable_chimes'
+                                    defaultMessage='Enable status chimes'
+                                />
+                            )
+                        }
+                    >
+                        <button
+                            type='button'
+                            className='SidebarChannelGroupHeader_addButton AgentSidebarSection__headerBtn'
+                            aria-pressed={soundEnabled}
+                            aria-label={soundEnabled ?
+                                formatMessage({id: 'agent_harness.sidebar.mute_chimes', defaultMessage: 'Mute status chimes'}) :
+                                formatMessage({id: 'agent_harness.sidebar.enable_chimes', defaultMessage: 'Enable status chimes'})}
+                            onClick={handleToggleSound}
+                            data-testid='agent-sidebar-sound-toggle'
+                        >
+                            {soundEnabled ? <BellOutlineIcon size={14}/> : <BellOffOutlineIcon size={14}/>}
+                        </button>
+                    </WithTooltip>
                     <WithTooltip
                         title={
                             <FormattedMessage
@@ -1184,6 +1647,53 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     </div>
                 )}
 
+                {!collapsed && undoArchive && (
+                    <div
+                        className='AgentSidebarSection__undoBar'
+                        role='status'
+                        data-testid='agent-sidebar-undo-archive'
+                    >
+                        <span
+                            className='AgentSidebarSection__undoText'
+                            title={undoArchive.title}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.sidebar.archived_notice'
+                                defaultMessage='Archived'
+                            />
+                        </span>
+                        <span
+                            className='AgentSidebarSection__undoSep'
+                            aria-hidden='true'
+                        >
+                            {'·'}
+                        </span>
+                        <button
+                            type='button'
+                            className='AgentSidebarSection__undoBtn'
+                            disabled={Boolean(busyThreads[undoArchive.threadId])}
+                            onClick={handleUndoArchive}
+                            data-testid='agent-sidebar-undo-archive-btn'
+                        >
+                            <FormattedMessage
+                                id='agent_harness.sidebar.undo'
+                                defaultMessage='Undo'
+                            />
+                        </button>
+                        <button
+                            type='button'
+                            className='AgentSidebarSection__undoDismiss'
+                            onClick={dismissUndoArchive}
+                            aria-label={formatMessage({
+                                id: 'agent_harness.sidebar.dismiss_undo',
+                                defaultMessage: 'Dismiss',
+                            })}
+                        >
+                            <CloseIcon size={12}/>
+                        </button>
+                    </div>
+                )}
+
                 {confirmArchiveThread && (
                     <div
                         className='AgentSidebarSection__confirm'
@@ -1222,7 +1732,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     </div>
                 )}
 
-                {visibleActiveThreads.length === 0 ? (
+                {visibleActiveThreads.length === 0 && !frozenGroupedThreads ? (
                     !collapsed && (
                         <div
                             className='AgentSidebarSection__empty'
@@ -1239,54 +1749,62 @@ const AgentThreadsSidebarSection: React.FC = () => {
                         onDragStart={handleDragStart}
                         onDragEnd={handleDragEnd}
                     >
-                        <Droppable droppableId='agent-active-threads'>
-                            {(droppableProvided) => (
-                                <ul
-                                    id='agent-active-threads-list'
-                                    ref={droppableProvided.innerRef}
-                                    {...droppableProvided.droppableProps}
-                                    className='NavGroupContent AgentSidebarSection__list'
-                                    data-testid='agent-sidebar-active-list'
-                                >
-                                    {visibleActiveThreads.map((thread, index) => {
-                                        const isSelected = Boolean(selectedThreadId && selectedThreadId === thread.id);
-                                        const isOpenInCenter = Boolean(activeRouteThreadId && activeRouteThreadId === thread.id);
-                                        const status = activeStatusById[thread.id] ?? 'idle';
-                                        const isUnread = Boolean(effectiveUnreadById[thread.id]);
-                                        return (
-                                            <Draggable
-                                                key={thread.id}
-                                                draggableId={`agent-thread-${thread.id}`}
-                                                index={index}
-                                                isDragDisabled={editingThreadId === thread.id}
-                                            >
-                                                {(draggableProvided, draggableSnapshot) => (
-                                                    <AgentSidebarThreadRow
-                                                        thread={thread}
-                                                        status={status}
-                                                        isSelected={isSelected}
-                                                        isOpenInCenter={isOpenInCenter}
-                                                        isUnread={isUnread}
-                                                        isEditing={editingThreadId === thread.id}
-                                                        sidebarEditSessionRef={sidebarEditSessionRef}
-                                                        busy={Boolean(busyThreads[thread.id])}
-                                                        draggableProvided={draggableProvided}
-                                                        draggableSnapshot={draggableSnapshot}
-                                                        onOpen={handleOpenThread}
-                                                        onStartRename={handleStartRename}
-                                                        onEndRename={handleEndRename}
-                                                        onRename={handleRenameThread}
-                                                        onArchiveRequest={handleArchiveRequest}
-                                                        onUnarchive={handleUnarchiveThread}
-                                                    />
+                        {groupByAttention && !collapsed ? (
+                            <div
+                                id='agent-active-threads-list'
+                                className='AgentSidebarSection__groupedContainer'
+                                data-testid='agent-sidebar-active-list'
+                            >
+                                {attentionSections.map((section) => {
+                                    if (section.threads.length === 0) {
+                                        return null;
+                                    }
+                                    return (
+                                        <div
+                                            key={section.key}
+                                            className={`AgentSidebarSection__group AgentSidebarSection__group--${section.key}`}
+                                            data-testid={section.testId}
+                                        >
+                                            <div className='AgentSidebarSection__groupLabel'>
+                                                <span className='AgentSidebarSection__groupLabelText'>
+                                                    {section.label}
+                                                </span>
+                                                <span className='AgentSidebarSection__groupCount'>
+                                                    {section.threads.length}
+                                                </span>
+                                            </div>
+                                            <Droppable droppableId={section.droppableId}>
+                                                {(droppableProvided) => (
+                                                    <ul
+                                                        ref={droppableProvided.innerRef}
+                                                        {...droppableProvided.droppableProps}
+                                                        className='NavGroupContent AgentSidebarSection__list'
+                                                    >
+                                                        {section.threads.map((thread, index) => renderDraggableThreadRow(thread, index))}
+                                                        {droppableProvided.placeholder}
+                                                    </ul>
                                                 )}
-                                            </Draggable>
-                                        );
-                                    })}
-                                    {droppableProvided.placeholder}
-                                </ul>
-                            )}
-                        </Droppable>
+                                            </Droppable>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        ) : (
+                            <Droppable droppableId='agent-active-threads'>
+                                {(droppableProvided) => (
+                                    <ul
+                                        id='agent-active-threads-list'
+                                        ref={droppableProvided.innerRef}
+                                        {...droppableProvided.droppableProps}
+                                        className='NavGroupContent AgentSidebarSection__list'
+                                        data-testid='agent-sidebar-active-list'
+                                    >
+                                        {visibleActiveThreads.map((thread, index) => renderDraggableThreadRow(thread, index))}
+                                        {droppableProvided.placeholder}
+                                    </ul>
+                                )}
+                            </Droppable>
+                        )}
                     </DragDropContext>
                 )}
 
@@ -1311,6 +1829,35 @@ const AgentThreadsSidebarSection: React.FC = () => {
                                 values={{count: activeProjection.hiddenCount}}
                             />
                         )}
+                    </button>
+                )}
+
+                {!collapsed && (
+                    <button
+                        type='button'
+                        className='AgentSidebarSection__disclosureBtn AgentSidebarSection__archivedToggle'
+                        aria-haspopup='dialog'
+                        onClick={() => {
+                            dispatch(openModal({
+                                modalId: ModalIdentifiers.AGENT_ENVIRONMENT,
+                                dialogType: AgentEnvironmentModal,
+                                dialogProps: {initialTab: 'schedules'},
+                            }));
+                        }}
+                        data-testid='agent-sidebar-schedules-btn'
+                    >
+                        <span
+                            className='AgentSidebarSection__disclosureChevron'
+                            aria-hidden='true'
+                        >
+                            <ClockOutlineIcon size={13}/>
+                        </span>
+                        <span>
+                            <FormattedMessage
+                                id='agent_harness.sidebar.schedules'
+                                defaultMessage='Schedules'
+                            />
+                        </span>
                     </button>
                 )}
 

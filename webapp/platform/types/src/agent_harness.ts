@@ -5,7 +5,7 @@ export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
 
 export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
 
-export type AgentSettingsModalTab = 'providers' | 'workspace';
+export type AgentSettingsModalTab = 'providers' | 'workspace' | 'schedules';
 
 export type AgentSettingsModalIntent = 'details' | 'connect';
 

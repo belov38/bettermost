@@ -177,7 +177,24 @@ type AgentHarnessStore interface {
 	DeleteSchedule(rctx request.CTX, id string, deleteAt int64) error
 	ListDueSchedules(rctx request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error)
 	ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error)
+	ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error)
+	ReleaseScheduleClaim(rctx request.CTX, id string, claimToken string, lastRunAt int64, lastRunID string, lastError string) error
+	SaveRunIfScheduleClaimHeld(rctx request.CTX, run *model.AgentRun, scheduleID string, claimToken string) (*model.AgentRun, error)
+	ResumeScheduleWithAllowedRuntimeModes(rctx request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error)
 	RecordScheduleRunResult(rctx request.CTX, id string, lastRunAt int64, lastRunID string, lastError string) error
+
+	// HTML Deliverables (HA-persistent)
+	SaveHTMLArtifact(rctx request.CTX, artifact *model.AgentHTMLArtifact) (*model.AgentHTMLArtifact, error)
+	GetHTMLArtifact(rctx request.CTX, id string) (*model.AgentHTMLArtifact, error)
+
+	// Human-in-the-Loop Secret Requests (HA-persistent, encrypted ciphertext only)
+	SaveSecretRequest(rctx request.CTX, req *model.AgentSecretRequest) (*model.AgentSecretRequest, error)
+	GetSecretRequest(rctx request.CTX, id string) (*model.AgentSecretRequest, error)
+	ListPendingSecretRequests(rctx request.CTX, threadID string, ownerUserID string, nowMillis int64) ([]*model.AgentSecretRequest, error)
+	SubmitSecretRequest(rctx request.CTX, id string, ownerUserID string, secretRef string, ciphertext []byte, resolvedAt int64) (bool, error)
+	DeclineSecretRequest(rctx request.CTX, id string, ownerUserID string, resolvedAt int64) (bool, error)
+	ConsumeSecretRef(rctx request.CTX, secretRef string, threadID string, ownerUserID string, nowMillis int64) (*model.AgentSecretRequest, error)
+	CancelRunSecretRequests(rctx request.CTX, runID string, resolvedAt int64) (int64, error)
 }
 
 type HealthFindingStore interface {

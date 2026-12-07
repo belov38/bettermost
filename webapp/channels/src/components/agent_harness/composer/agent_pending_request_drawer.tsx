@@ -8,6 +8,7 @@ import {FormattedMessage, useIntl} from 'react-intl';
 import {
     CheckIcon,
     ChevronDownIcon,
+    ChevronRightIcon,
     ChevronUpIcon,
     CloseIcon,
     HelpCircleOutlineIcon,
@@ -19,6 +20,82 @@ import {
     extractQuestionsFromRequest,
     getRuntimeRequestMeta,
 } from 'components/agent_harness/runtime_request_utils';
+
+function asString(value: unknown): string {
+    return typeof value === 'string' ? value : '';
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return value as Record<string, unknown>;
+    }
+    return undefined;
+}
+
+export function supportsThreadApproval(request: AgentRuntimeRequest): boolean {
+    if (request.kind !== 'approval') {
+        return false;
+    }
+    const payload = asRecord(request.payload);
+    if (!payload) {
+        return true;
+    }
+    if (
+        payload.suppress_always_allow === true ||
+        payload.suppressAlwaysAllowRule === true ||
+        payload.allow_session === false ||
+        payload.supports_session_approval === false ||
+        payload.allow_for_thread === false
+    ) {
+        return false;
+    }
+    return true;
+}
+
+export function buildHumanApprovalSummary(
+    request: AgentRuntimeRequest,
+    meta: {title: string; command: string; reason: string; details: string[]},
+): string {
+    if (meta.reason) {
+        return meta.reason;
+    }
+    const payload = asRecord(request.payload);
+    const approvalType = asString(payload?.approval_type);
+    const toolName = (asString(payload?.tool_name) || asString(payload?.toolName)).toLowerCase();
+
+    if (approvalType === 'file_change' || toolName.includes('edit') || toolName.includes('write')) {
+        if (meta.details.length === 1) {
+            return `The assistant wants to update a file in your workspace (${meta.details[0]}).`;
+        }
+        if (meta.details.length > 1) {
+            return `The assistant wants to update ${meta.details.length} files in your workspace.`;
+        }
+        return 'The assistant wants to edit files in your workspace.';
+    }
+    if (approvalType === 'permissions') {
+        return 'The assistant is asking for additional workspace permissions to continue.';
+    }
+    if (meta.command) {
+        return 'The assistant wants to run an action in your workspace to complete your request.';
+    }
+    if (toolName.includes('web') || toolName.includes('fetch') || toolName.includes('search')) {
+        return 'The assistant wants to look up external information for your request.';
+    }
+    return 'The assistant is asking for your permission before continuing this step.';
+}
+
+export function extractTechnicalArgumentsPreview(request: AgentRuntimeRequest): string {
+    const payload = asRecord(request.payload);
+    const args = asRecord(payload?.arguments) || asRecord(payload?.input);
+    if (!args || Object.keys(args).length === 0) {
+        return '';
+    }
+    try {
+        return JSON.stringify(args, null, 2);
+    } catch {
+        return '';
+    }
+}
 
 type RequestDraftState = {
     questionIndex: number;
@@ -57,7 +134,9 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
     const [errorText, setErrorText] = useState<string | null>(null);
     const [draftsByRequestId, setDraftsByRequestId] = useState<Record<string, RequestDraftState>>({});
     const [expandedDetailsByRequestId, setExpandedDetailsByRequestId] = useState<Record<string, boolean>>({});
+    const [techDetailsOpenByRequestId, setTechDetailsOpenByRequestId] = useState<Record<string, boolean>>({});
     const detailsExpanded = Boolean(expandedDetailsByRequestId[request.id]);
+    const techDetailsOpen = Boolean(techDetailsOpenByRequestId[request.id]);
 
     const currentDraft = draftsByRequestId[request.id] ?? EMPTY_DRAFT;
 
@@ -201,12 +280,22 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
         formatMessage({id: 'agent_harness.request.approval', defaultMessage: 'Approval required'});
 
     const meta = getRuntimeRequestMeta(request, defaultTitle);
+    const plainSummary = useMemo(() => buildHumanApprovalSummary(request, meta), [request, meta]);
+    const allowForThread = useMemo(() => supportsThreadApproval(request), [request]);
+    const technicalArgsPreview = useMemo(() => extractTechnicalArgumentsPreview(request), [request]);
+    const hasTechnicalDetails = Boolean(meta.command || meta.details.length > 0 || technicalArgsPreview);
+
+    // Legacy plan_review requests are never rendered as generic approvals in Bettermost cowork.
+    if (request.kind === 'plan_review') {
+        return null;
+    }
+
     const headerLabel = (request.kind === 'user_input' && activeQuestion?.header) ?
         activeQuestion.header :
         meta.title;
     const collapsedPreview = request.kind === 'user_input' ?
         (activeQuestion?.question || meta.reason || defaultTitle) :
-        (meta.command || meta.details[0] || meta.reason || defaultTitle);
+        plainSummary;
 
     const isUserInput = request.kind === 'user_input';
     const currentSelected = activeQuestion ? (currentDraft.selectedByQuestion[activeQuestion.id] ?? []) : [];
@@ -423,67 +512,104 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
             {!collapsed && !isUserInput && (
                 <div className='AgentPendingDrawer__approval'>
                     <div className='AgentPendingDrawer__scrollBody'>
-                        {meta.reason && (
-                            <p className='AgentPendingDrawer__question'>{meta.reason}</p>
-                        )}
-                        {meta.command && (
-                            <pre
-                                className='AgentPendingDrawer__command'
-                                data-testid={`agent-drawer-command-${request.id}`}
-                            >
-                                <code>{meta.command}</code>
-                            </pre>
-                        )}
-                        {meta.details.length > 0 && (() => {
-                            const COLLAPSED_DETAIL_LIMIT = 4;
-                            const hasOverflow = meta.details.length > COLLAPSED_DETAIL_LIMIT;
-                            const visibleDetails = hasOverflow && !detailsExpanded ?
-                                meta.details.slice(0, COLLAPSED_DETAIL_LIMIT) :
-                                meta.details;
-                            return (
-                                <div className='AgentPendingDrawer__detailsWrap'>
-                                    <ul
-                                        className='AgentPendingDrawer__details'
-                                        data-testid={`agent-drawer-details-${request.id}`}
-                                    >
-                                        {visibleDetails.map((line, index) => (
-                                            <li key={`${index}-${line}`}>{line}</li>
-                                        ))}
-                                    </ul>
-                                    {hasOverflow && (
-                                        <button
-                                            type='button'
-                                            className='AgentPendingDrawer__detailsToggle'
-                                            onClick={() => setExpandedDetailsByRequestId((prev) => ({
-                                                ...prev,
-                                                [request.id]: !prev[request.id],
-                                            }))}
-                                            data-testid={`agent-drawer-details-toggle-${request.id}`}
-                                        >
-                                            {detailsExpanded ? (
-                                                <FormattedMessage
-                                                    id='agent_harness.request.show_fewer_details'
-                                                    defaultMessage='Show fewer'
-                                                />
-                                            ) : (
-                                                <FormattedMessage
-                                                    id='agent_harness.request.show_all_details'
-                                                    defaultMessage='Show all {count} items'
-                                                    values={{count: meta.details.length}}
-                                                />
-                                            )}
-                                        </button>
+                        <p
+                            className='AgentPendingDrawer__question'
+                            data-testid={`agent-request-summary-${request.id}`}
+                        >
+                            {plainSummary}
+                        </p>
+                        {hasTechnicalDetails && (
+                            <div className='AgentPendingDrawer__detailsWrap'>
+                                <button
+                                    type='button'
+                                    className='AgentPendingDrawer__detailsToggle'
+                                    aria-expanded={techDetailsOpen}
+                                    onClick={() => setTechDetailsOpenByRequestId((prev) => ({
+                                        ...prev,
+                                        [request.id]: !prev[request.id],
+                                    }))}
+                                    data-testid={`agent-request-tech-toggle-${request.id}`}
+                                >
+                                    {techDetailsOpen ? <ChevronDownIcon size={14}/> : <ChevronRightIcon size={14}/>}
+                                    {techDetailsOpen ? (
+                                        <FormattedMessage
+                                            id='agent_harness.request.hide_technical_details'
+                                            defaultMessage='Hide technical details'
+                                        />
+                                    ) : (
+                                        <FormattedMessage
+                                            id='agent_harness.request.show_technical_details'
+                                            defaultMessage='Show technical details'
+                                        />
                                     )}
-                                </div>
-                            );
-                        })()}
-                        {!meta.reason && !meta.command && meta.details.length === 0 && (
-                            <p className='AgentPendingDrawer__question'>
-                                <FormattedMessage
-                                    id='agent_harness.request.generic_approval_summary'
-                                    defaultMessage='The agent is requesting permission to continue this action.'
-                                />
-                            </p>
+                                </button>
+                                {techDetailsOpen && (
+                                    <div
+                                        className='AgentPendingDrawer__detailsWrap'
+                                        data-testid={`agent-request-tech-body-${request.id}`}
+                                    >
+                                        {meta.command && (
+                                            <pre
+                                                className='AgentPendingDrawer__command'
+                                                data-testid={`agent-drawer-command-${request.id}`}
+                                            >
+                                                <code>{meta.command}</code>
+                                            </pre>
+                                        )}
+                                        {meta.details.length > 0 && (() => {
+                                            const COLLAPSED_DETAIL_LIMIT = 4;
+                                            const hasOverflow = meta.details.length > COLLAPSED_DETAIL_LIMIT;
+                                            const visibleDetails = hasOverflow && !detailsExpanded ?
+                                                meta.details.slice(0, COLLAPSED_DETAIL_LIMIT) :
+                                                meta.details;
+                                            return (
+                                                <>
+                                                    <ul
+                                                        className='AgentPendingDrawer__details'
+                                                        data-testid={`agent-drawer-details-${request.id}`}
+                                                    >
+                                                        {visibleDetails.map((line, index) => (
+                                                            <li key={`${index}-${line}`}>{line}</li>
+                                                        ))}
+                                                    </ul>
+                                                    {hasOverflow && (
+                                                        <button
+                                                            type='button'
+                                                            className='AgentPendingDrawer__detailsToggle'
+                                                            onClick={() => setExpandedDetailsByRequestId((prev) => ({
+                                                                ...prev,
+                                                                [request.id]: !prev[request.id],
+                                                            }))}
+                                                            data-testid={`agent-drawer-details-toggle-${request.id}`}
+                                                        >
+                                                            {detailsExpanded ? (
+                                                                <FormattedMessage
+                                                                    id='agent_harness.request.show_fewer_details'
+                                                                    defaultMessage='Show fewer'
+                                                                />
+                                                            ) : (
+                                                                <FormattedMessage
+                                                                    id='agent_harness.request.show_all_details'
+                                                                    defaultMessage='Show all {count} items'
+                                                                    values={{count: meta.details.length}}
+                                                                />
+                                                            )}
+                                                        </button>
+                                                    )}
+                                                </>
+                                            );
+                                        })()}
+                                        {!meta.command && meta.details.length === 0 && technicalArgsPreview && (
+                                            <pre
+                                                className='AgentPendingDrawer__command'
+                                                data-testid={`agent-drawer-args-${request.id}`}
+                                            >
+                                                <code>{technicalArgsPreview}</code>
+                                            </pre>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
                         )}
                         {errorText && (
                             <div
@@ -509,19 +635,35 @@ const AgentPendingRequestDrawer: React.FC<Props> = ({
                                 defaultMessage='Deny'
                             />
                         </button>
-                        <button
-                            type='button'
-                            className='AgentPendingDrawer__primaryBtn'
-                            disabled={disabled || submitting}
-                            onClick={() => handleAction('approved', {decision: 'accept'})}
-                            data-testid={`agent-request-approve-${request.id}`}
-                        >
-                            <CheckIcon size={14}/>
-                            <FormattedMessage
-                                id='agent_harness.request.approve'
-                                defaultMessage='Approve'
-                            />
-                        </button>
+                        <div className='AgentPendingDrawer__actionsRight'>
+                            {allowForThread && (
+                                <button
+                                    type='button'
+                                    className='AgentPendingDrawer__ghostBtn'
+                                    disabled={disabled || submitting}
+                                    onClick={() => handleAction('approved', {decision: 'acceptForSession'})}
+                                    data-testid={`agent-request-allow-thread-${request.id}`}
+                                >
+                                    <FormattedMessage
+                                        id='agent_harness.request.allow_for_thread'
+                                        defaultMessage='Allow for this thread'
+                                    />
+                                </button>
+                            )}
+                            <button
+                                type='button'
+                                className='AgentPendingDrawer__primaryBtn'
+                                disabled={disabled || submitting}
+                                onClick={() => handleAction('approved', {decision: 'accept'})}
+                                data-testid={`agent-request-approve-${request.id}`}
+                            >
+                                <CheckIcon size={14}/>
+                                <FormattedMessage
+                                    id='agent_harness.request.approve'
+                                    defaultMessage='Approve'
+                                />
+                            </button>
+                        </div>
                     </div>
                 </div>
             )}

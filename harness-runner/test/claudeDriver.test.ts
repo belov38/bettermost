@@ -1383,5 +1383,112 @@ describe("ClaudeDriver", () => {
     });
     await waitForEvent(events, (e) => e.run_id === "run_claude_mcp_2" && e.kind === "run.completed");
     expect(capturedOptions[1]!.mcpServers).toBeUndefined();
+    expect(capturedOptions[0]!.systemPrompt).toMatchObject({
+      type: "preset",
+      preset: "claude_code",
+    });
+    expect(String((capturedOptions[0]!.systemPrompt as { append?: string }).append)).toContain(
+      "html_render",
+    );
+    expect(capturedOptions[1]!.systemPrompt).toBeUndefined();
+  });
+
+  it("auto-approves subsequent normal tool calls in the same turn after acceptForSession while still prompting on AskUserQuestion", async () => {
+    const capturedResults: Array<{ toolName: string; behavior: string }> = [];
+
+    const mockQuery: ClaudeQueryFn = ({ options }) => {
+      async function* stream() {
+        yield { type: "system", subtype: "init", session_id: "claude_sess_thread_allow" };
+        const canUseTool = options?.canUseTool!;
+        const controller = new AbortController();
+
+        const res1 = await canUseTool(
+          "Bash",
+          { command: "echo first" },
+          { signal: controller.signal, toolUseID: "toolu_allow_1", requestId: "req_allow_1" },
+        );
+        capturedResults.push({ toolName: "Bash", behavior: String((res1 as { behavior?: string } | null)?.behavior ?? "") });
+
+        // Subsequent normal tool call should be auto-approved immediately with no second request.opened!
+        const res2 = await canUseTool(
+          "mcp__bettermost__html_render",
+          { title: "Widget", html: "<div>ok</div>" },
+          { signal: controller.signal, toolUseID: "toolu_allow_2", requestId: "req_allow_2" },
+        );
+        capturedResults.push({ toolName: "mcp__bettermost__html_render", behavior: String((res2 as { behavior?: string } | null)?.behavior ?? "") });
+
+        // AskUserQuestion must still prompt the user!
+        const res3 = await canUseTool(
+          "AskUserQuestion",
+          { questions: [{ question: "Proceed?", options: [{ label: "Yes" }] }] },
+          { signal: controller.signal, toolUseID: "toolu_ask_3", requestId: "req_ask_3" },
+        );
+        capturedResults.push({ toolName: "AskUserQuestion", behavior: String((res3 as { behavior?: string } | null)?.behavior ?? "") });
+
+        yield {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          session_id: "claude_sess_thread_allow",
+          result: "done",
+        };
+      }
+      return makeMockQueryHandle(stream());
+    };
+
+    driver = new ClaudeDriver({
+      workspaceRoot: tmpDir,
+      claudeConfigDir: path.join(tmpDir, "cfg-thread-allow"),
+      queryFn: mockQuery,
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run_thread_allow",
+      threadId: "th_thread_allow",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      cwd: tmpDir,
+      prompt: "Build widget",
+    });
+
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_allow_1",
+    );
+    await driver.respondRequest({
+      requestId: "r_allow_1",
+      runId: "run_thread_allow",
+      threadId: "th_thread_allow",
+      nativeRequestId: "toolu_allow_1",
+      status: "approved",
+      response: { decision: "acceptForSession" },
+    });
+
+    // Should jump straight to AskUserQuestion without opening a request for toolu_allow_2
+    await waitForEvent(
+      events,
+      (e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_ask_3",
+    );
+    expect(
+      events.some((e) => e.kind === "request.opened" && e.data.native_request_id === "toolu_allow_2"),
+    ).toBe(false);
+
+    await driver.respondRequest({
+      requestId: "r_ask_3",
+      runId: "run_thread_allow",
+      threadId: "th_thread_allow",
+      nativeRequestId: "toolu_ask_3",
+      status: "answered",
+      response: { answers: { "Proceed?": "Yes" } },
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(capturedResults).toEqual([
+      { toolName: "Bash", behavior: "allow" },
+      { toolName: "mcp__bettermost__html_render", behavior: "allow" },
+      { toolName: "AskUserQuestion", behavior: "allow" },
+    ]);
   });
 });

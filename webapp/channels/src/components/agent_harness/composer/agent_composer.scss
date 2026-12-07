@@ -1002,6 +1002,53 @@ input.AgentComposer__fileInput {
     background: currentColor;
 }
 
+.AgentComposer__notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    margin-top: 6px;
+    padding: 5px 10px;
+    border: 1px solid rgba(var(--center-channel-color-rgb), 0.1);
+    border-radius: 10px;
+    background: rgba(var(--center-channel-color-rgb), 0.04);
+    color: rgba(var(--center-channel-color-rgb), 0.78);
+    font-size: 12px;
+    line-height: 1.4;
+
+    &--warning {
+        border-color: rgba(var(--away-indicator-rgb, 255, 188, 31), 0.36);
+        background: rgba(var(--away-indicator-rgb, 255, 188, 31), 0.1);
+        color: var(--center-channel-color);
+    }
+}
+
+.AgentComposer__noticeText {
+    flex: 1;
+    min-width: 0;
+}
+
+.AgentComposer__noticeDismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: rgba(var(--center-channel-color-rgb), 0.56);
+    cursor: pointer;
+
+    &:hover {
+        background: rgba(var(--center-channel-color-rgb), 0.08);
+        color: var(--center-channel-color);
+    }
+}
+
 .AgentComposer__feedback {
     flex-shrink: 0;
     margin-top: 6px;
