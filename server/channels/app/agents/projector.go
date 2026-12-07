@@ -4,6 +4,7 @@
 package agents
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -1285,17 +1286,17 @@ func BuildConversationResponse(
 
 func turnItemToToolCall(item *model.AgentTurnItem) AgentsToolCall {
 	var payload struct {
-		Name        string `json:"name"`
-		ToolName    string `json:"tool_name"`
-		Tool        string `json:"tool"`
-		Server      string `json:"server"`
-		Description string `json:"description"`
-		Arguments   any    `json:"arguments"`
-		Input       any    `json:"input"`
-		Command     string `json:"command"`
-		Result      string `json:"result"`
-		Output      string `json:"output"`
-		Stdout      string `json:"stdout"`
+		Name        string          `json:"name"`
+		ToolName    string          `json:"tool_name"`
+		Tool        string          `json:"tool"`
+		Server      string          `json:"server"`
+		Description string          `json:"description"`
+		Arguments   any             `json:"arguments"`
+		Input       any             `json:"input"`
+		Command     string          `json:"command"`
+		Result      json.RawMessage `json:"result"`
+		Output      json.RawMessage `json:"output"`
+		Stdout      json.RawMessage `json:"stdout"`
 	}
 	_ = json.Unmarshal(item.Payload, &payload)
 
@@ -1328,12 +1329,12 @@ func turnItemToToolCall(item *model.AgentTurnItem) AgentsToolCall {
 	if args == nil && payload.Command != "" {
 		args = map[string]any{"command": payload.Command}
 	}
-	res := payload.Result
+	res := rawJSONFieldToString(payload.Result)
 	if res == "" {
-		res = payload.Output
+		res = rawJSONFieldToString(payload.Output)
 	}
 	if res == "" {
-		res = payload.Stdout
+		res = rawJSONFieldToString(payload.Stdout)
 	}
 
 	return AgentsToolCall{
@@ -1344,6 +1345,18 @@ func turnItemToToolCall(item *model.AgentTurnItem) AgentsToolCall {
 		Result:      res,
 		Status:      itemStatusToToolCallStatus(item.Status),
 	}
+}
+
+func rawJSONFieldToString(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err == nil {
+		return s
+	}
+	return string(trimmed)
 }
 
 func turnItemToAnnotation(item *model.AgentTurnItem) AgentsAnnotation {

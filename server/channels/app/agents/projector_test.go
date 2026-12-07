@@ -1237,3 +1237,32 @@ func TestProjectorApprovalRedactionForToolNameAndConversationMerge(t *testing.T)
 	assert.NotContains(t, serialized, "TOP_SECRET_HTML_PAYLOAD")
 	assert.Contains(t, serialized, "Exec Dashboard")
 }
+
+func TestTurnItemToToolCallPreservesStructuredMCPResult(t *testing.T) {
+	// Claude MCP tool_result payloads emit result as a JSON array of content blocks,
+	// whereas Codex/OpenCode may emit either a JSON object or plain string.
+	claudeMCP := turnItemToToolCall(&model.AgentTurnItem{
+		Id:     "i_mcp_arr",
+		Kind:   model.AgentTurnItemKindToolCall,
+		Status: model.AgentTurnItemStatusCompleted,
+		Title:  "mcp__bettermost__html_render",
+		Payload: json.RawMessage(`{
+			"tool_name": "mcp__bettermost__html_render",
+			"arguments": {"title": "Spend Dashboard", "html": "<div>secret</div>"},
+			"result": [{"type": "text", "text": "{\"artifact_id\":\"kb4r4jmpmtr7tpfughognp486a\",\"title\":\"Spend Dashboard\",\"height\":640}"}]
+		}`),
+	})
+	assert.Equal(t, "mcp__bettermost__html_render", claudeMCP.Name)
+	assert.Contains(t, claudeMCP.Result, "kb4r4jmpmtr7tpfughognp486a")
+
+	sanitized := sanitizeToolCallForProjection(claudeMCP)
+	assert.Contains(t, sanitized.Result, "kb4r4jmpmtr7tpfughognp486a")
+
+	plainStr := turnItemToToolCall(&model.AgentTurnItem{
+		Id:      "i_str",
+		Kind:    model.AgentTurnItemKindToolCall,
+		Status:  model.AgentTurnItemStatusCompleted,
+		Payload: json.RawMessage(`{"tool_name":"Bash","result":"hello world"}`),
+	})
+	assert.Equal(t, "hello world", plainStr.Result)
+}
