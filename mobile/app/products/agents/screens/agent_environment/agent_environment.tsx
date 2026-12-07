@@ -735,7 +735,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                     <View style={styles.headerCenter}>
                         <FormattedText
                             id='agents.harness.env.title'
-                            defaultMessage='AI Agent Environment'
+                            defaultMessage='AI Agents'
                             style={styles.headerTitle}
                         />
                     </View>
@@ -764,7 +764,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                     >
                         <FormattedText
                             id='agents.harness.tab.environment'
-                            defaultMessage='Sandbox'
+                            defaultMessage='Workspace'
                             style={[styles.tabText, activeTab === 'environment' && styles.tabTextActive]}
                         />
                     </Pressable>

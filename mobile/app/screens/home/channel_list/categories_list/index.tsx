@@ -31,9 +31,10 @@ const enchanced = withObservables([], ({database}: WithDatabaseArgs) => {
         switchMap((scheduledPosts) => of(hasScheduledPostError(scheduledPosts))),
     );
     const scheduledPostsEnabled = observeScheduledPostEnabled(database);
+    const isHarnessEnabled = observeIsAgentHarnessEnabled(database);
     const agentsEnabled = combineLatest([
         observeIsAgentsEnabled(database),
-        observeIsAgentHarnessEnabled(database),
+        isHarnessEnabled,
     ]).pipe(
         switchMap(([pluginEnabled, harnessEnabled]) => of(pluginEnabled || harnessEnabled)),
     );
@@ -52,6 +53,7 @@ const enchanced = withObservables([], ({database}: WithDatabaseArgs) => {
         scheduledPostHasError,
         scheduledPostsEnabled,
         agentsEnabled,
+        isHarnessEnabled,
         showPlaybooksButton,
     };
 });

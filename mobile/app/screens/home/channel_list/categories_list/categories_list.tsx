@@ -8,6 +8,7 @@ import {SafeAreaView, type Edge} from 'react-native-safe-area-context';
 
 import {handleTeamChange} from '@actions/remote/team';
 import AgentsButton from '@agents/components/agents_button';
+import SchedulesButton from '@agents/components/schedules_button';
 import {ROW_HEIGHT} from '@components/channel_item/channel_item';
 import DraftsButton from '@components/drafts_buttton';
 import Loading from '@components/loading';
@@ -41,7 +42,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     },
 }));
 
-type ScreenType = typeof Screens.GLOBAL_DRAFTS | typeof Screens.GLOBAL_THREADS | typeof Screens.CHANNEL | typeof Screens.PARTICIPANT_PLAYBOOKS | typeof Screens.AGENT_CHAT;
+type ScreenType = typeof Screens.GLOBAL_DRAFTS | typeof Screens.GLOBAL_THREADS | typeof Screens.CHANNEL | typeof Screens.PARTICIPANT_PLAYBOOKS | typeof Screens.AGENT_CHAT | typeof Screens.AGENT_SCHEDULES;
 
 type ChannelListProps = {
     hasChannels: boolean;
@@ -54,6 +55,7 @@ type ChannelListProps = {
     lastChannelId?: ScreenType;
     scheduledPostsEnabled?: boolean;
     agentsEnabled?: boolean;
+    isHarnessEnabled?: boolean;
     showPlaybooksButton?: boolean;
 };
 
@@ -74,6 +76,7 @@ const CategoriesList = ({
     lastChannelId,
     scheduledPostsEnabled,
     agentsEnabled,
+    isHarnessEnabled,
     showPlaybooksButton,
 }: ChannelListProps) => {
     const theme = useTheme();
@@ -123,7 +126,7 @@ const CategoriesList = ({
 
     useEffect(() => {
         const listener = DeviceEventEmitter.addListener(Events.ACTIVE_SCREEN, (screen: string) => {
-            if (screen === Screens.GLOBAL_DRAFTS || screen === Screens.GLOBAL_THREADS || screen === Screens.PARTICIPANT_PLAYBOOKS || screen === Screens.AGENT_CHAT) {
+            if (screen === Screens.GLOBAL_DRAFTS || screen === Screens.GLOBAL_THREADS || screen === Screens.PARTICIPANT_PLAYBOOKS || screen === Screens.AGENT_CHAT || screen === Screens.AGENT_SCHEDULES) {
                 setActiveScreen(screen);
             } else {
                 setActiveScreen(Screens.CHANNEL);
@@ -185,6 +188,18 @@ const CategoriesList = ({
         );
     }, [agentsEnabled, activeScreen]);
 
+    const schedulesButtonComponent = useMemo(() => {
+        if (!isHarnessEnabled) {
+            return null;
+        }
+
+        return (
+            <SchedulesButton
+                shouldHighlightActive={activeScreen === Screens.AGENT_SCHEDULES}
+            />
+        );
+    }, [isHarnessEnabled, activeScreen]);
+
     const playbooksButtonComponent = useMemo(() => {
         if (!showPlaybooksButton) {
             return null;
@@ -200,11 +215,11 @@ const CategoriesList = ({
 
     const onListLayout = useCallback((event: LayoutChangeEvent) => {
         const {height} = event.nativeEvent.layout;
-        const items = [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, playbooksButtonComponent].reduce((result, item) => {
+        const items = [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, schedulesButtonComponent, playbooksButtonComponent].reduce((result, item) => {
             return result + (Boolean(item) ? 1 : 0);
         }, 0);
         setListHeight(height - (items * ROW_HEIGHT));
-    }, [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, playbooksButtonComponent]);
+    }, [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, schedulesButtonComponent, playbooksButtonComponent]);
 
     const content = useMemo(() => {
         if (!hasChannels && !isInitialSync) {
@@ -219,7 +234,7 @@ const CategoriesList = ({
             return (<LoadChannelsError/>);
         }
 
-        const components = [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, playbooksButtonComponent,
+        const components = [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, schedulesButtonComponent, playbooksButtonComponent,
             <Categories
                 key='categories'
                 isTablet={isTablet}
@@ -243,7 +258,7 @@ const CategoriesList = ({
                 />
             </SafeAreaView>
         );
-    }, [agentsButtonComponent, draftsButtonComponent, hasChannels, isInitialSync, isTablet, isTeamLoading, listHeight, onListLayout, playbooksButtonComponent, styles.flex, threadButtonComponent]);
+    }, [agentsButtonComponent, draftsButtonComponent, hasChannels, isInitialSync, isTablet, isTeamLoading, listHeight, onListLayout, playbooksButtonComponent, schedulesButtonComponent, styles.flex, threadButtonComponent]);
 
     return (
         <Animated.View style={[styles.container, tabletStyle]}>

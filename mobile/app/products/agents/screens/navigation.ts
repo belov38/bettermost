@@ -15,3 +15,7 @@ export function goToAgentThreadsList() {
 export function goToAgentEnvironment() {
     navigateToScreen(AgentScreens.AGENT_ENVIRONMENT);
 }
+
+export function goToAgentSchedules() {
+    navigateToScreen(AgentScreens.AGENT_SCHEDULES);
+}

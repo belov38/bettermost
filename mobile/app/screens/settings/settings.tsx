@@ -74,11 +74,6 @@ const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: Sett
                 optionName='display'
                 testID='settings.display.option'
             />
-            <SettingItem
-                onPress={goToAdvancedSettings}
-                optionName='advanced_settings'
-                testID='settings.advanced_settings.option'
-            />
             {isHarnessEnabled && (
                 <SettingItem
                     onPress={openAgentEnvironment}
@@ -86,6 +81,11 @@ const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: Sett
                     testID='settings.agent_environment.option'
                 />
             )}
+            <SettingItem
+                onPress={goToAdvancedSettings}
+                optionName='advanced_settings'
+                testID='settings.advanced_settings.option'
+            />
             <SettingItem
                 icon='information-outline'
                 label={intl.formatMessage({id: 'settings.about', defaultMessage: 'About {appTitle}'}, {appTitle: serverName})}

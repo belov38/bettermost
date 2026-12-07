@@ -10,6 +10,8 @@ export function loadAgentsScreen(screenName: string | number) {
             return withServerDatabase(require('@agents/screens/agent_chat').default);
         case Screens.AGENT_ENVIRONMENT:
             return withServerDatabase(require('@agents/screens/agent_environment').default);
+        case Screens.AGENT_SCHEDULES:
+            return withServerDatabase(require('@agents/screens/agent_schedules').default);
         case Screens.AGENT_THREADS_LIST:
             return withServerDatabase(require('@agents/screens/agent_threads_list').default);
         case Screens.AGENTS_SELECTOR:
