@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Dev tool (not run in CI): records real `agy acp` wire traffic that does not need a signed-in
 // account into test/fixtures/antigravity/. Usage: node scripts/record-agy-fixtures.mjs /path/to/agy
+// prompt-turn.jsonl and permission.jsonl are hand-maintained synthetic fixtures; this script does not regenerate them.
 // Always uses a fresh temp GEMINI_HOME so no real profile or credentials are touched.
 import { spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +18,7 @@ const outDir = join(dirname(fileURLToPath(import.meta.url)), "..", "test", "fixt
 mkdirSync(outDir, { recursive: true });
 const realHome = process.env.HOME ?? "\0";
 const home = mkdtempSync(join(tmpdir(), "agy-fixture-"));
+const realHomeDir = realpathSync(home);
 const repo = join(home, "repo");
 mkdirSync(repo);
 const env = {
@@ -34,6 +36,7 @@ const baseArgs = ["acp", "--gemini-dir", env.GEMINI_HOME, "--app-data-dir", "ant
 
 function scrub(text) {
   return text
+    .split(realHomeDir).join("/home/runner/work")
     .split(home).join("/home/runner/work")
     .replaceAll(realHome, "/home/runner")
     .replace(/ya29\.[\w.-]+/g, "ya29.REDACTED")
