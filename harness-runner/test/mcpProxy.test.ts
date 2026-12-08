@@ -111,7 +111,7 @@ describe("LocalMcpProxy", () => {
     });
     expect(res2.status).toBe(200);
     expect(upstreamCalls).toHaveLength(2);
-    expect(upstreamCalls[1].auth).toBe(`Bearer ${token2}`);
+    expect(upstreamCalls[1]?.auth).toBe(`Bearer ${token2}`);
 
     // Late deactivateRun for run_1 must NOT clear active run_2
     proxy.deactivateRun("th_1", "run_1");
