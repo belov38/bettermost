@@ -83,7 +83,7 @@ spec:
             - name: MM_HARNESSSETTINGS_RUNNERIMAGE
               value: "ghcr.io/belov38/bettermost-runner:v0.2.0"
             - name: MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL
-              value: "wss://chat.bettermost.org"
+              value: "wss://chat.bettermost.org/api/v4/harness/runner/ws"
             - name: MM_HARNESSSETTINGS_K8S_ENABLE
               value: "true"
             - name: MM_HARNESSSETTINGS_K8S_NAMESPACE
