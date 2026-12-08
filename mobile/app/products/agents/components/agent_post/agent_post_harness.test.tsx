@@ -13,6 +13,7 @@ import {
 } from '@agents/actions/remote/harness';
 import harnessStore from '@agents/store/harness_store';
 import streamingStore from '@agents/store/streaming_store';
+import {BlockType, ToolCallStatusString, type AgentRunDetail, type AgentRuntimeRequest} from '@agents/types';
 import {Screens} from '@constants';
 import {fireEvent, renderWithIntlAndTheme, waitFor} from '@test/intl-test-helper';
 import TestHelper from '@test/test_helper';
@@ -20,7 +21,6 @@ import TestHelper from '@test/test_helper';
 import AgentPostLegacy from './agent_post_legacy';
 import AgentPostNew from './agent_post_new';
 
-import type {AgentRunDetail, AgentRuntimeRequest} from '@agents/types';
 import type PostModel from '@typings/database/models/servers/post';
 
 const SERVER_URL = 'https://test.mattermost.com';
@@ -252,6 +252,78 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
             fireEvent.press(getByTestId('agents.controls_bar.stop_button'));
         });
         expect(cancelHarnessTurn).toHaveBeenCalledWith(SERVER_URL, 'post1', 'th1');
+    });
+
+    describe('tool calls carried by both the run steps and the conversation rounds', () => {
+        const toolConversation = {
+            id: 'th1',
+            user_id: 'userA',
+            bot_id: 'bot1',
+            channel_id: 'dm1',
+            root_post_id: 'post1',
+            title: 'Harness thread',
+            operation: 'dm',
+            turns: [
+                {id: 't0', post_id: null, role: 'user', content: [], sequence: 0, tokens_in: 0, tokens_out: 0},
+                {
+                    id: 't1',
+                    post_id: 'post1',
+                    role: 'assistant',
+                    sequence: 1,
+                    tokens_in: 0,
+                    tokens_out: 0,
+                    content: [
+                        {type: BlockType.Text, text: 'Ran the suite.'},
+                        {
+                            type: BlockType.ToolUse,
+                            id: 'tu_run_tests',
+                            name: 'run_command',
+                            input: {cmd: 'npm test'},
+                            status: ToolCallStatusString.Success,
+                        },
+                    ],
+                },
+            ],
+        };
+
+        it('should list each tool call once, in the steps timeline, when the run has steps', async () => {
+            mockGetConversation.mockResolvedValueOnce(toolConversation);
+            harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+
+            const {getByTestId, findByText, queryByTestId} = renderWithIntlAndTheme(
+                <AgentPostNew
+                    post={makeHarnessPost({message: 'Ran the suite.'})}
+                    conversationId='th1'
+                    currentUserId='userA'
+                    location={Screens.CHANNEL}
+                    isDM={true}
+                    isHarnessEnabled={true}
+                />,
+            );
+
+            expect(await findByText('Ran the suite.')).toBeTruthy();
+            expect(getByTestId('agents.harness.steps.post1.toggle')).toBeTruthy();
+            expect(queryByTestId('agents.tool_card.tu_run_tests')).toBeNull();
+        });
+
+        it('should keep the conversation tool rows when the run has no steps to show', async () => {
+            mockGetConversation.mockResolvedValueOnce(toolConversation);
+            harnessStore.setRunDetail(SERVER_URL, {...sampleRunDetail, items: []});
+
+            const {findByTestId, queryByTestId} = renderWithIntlAndTheme(
+                <AgentPostNew
+                    post={makeHarnessPost({message: 'Ran the suite.'})}
+                    conversationId='th1'
+                    currentUserId='userA'
+                    location={Screens.CHANNEL}
+                    isDM={true}
+                    isHarnessEnabled={true}
+                />,
+            );
+
+            expect(await findByTestId('agents.tool_card.tu_run_tests')).toBeTruthy();
+            expect(queryByTestId('agents.harness.steps.post1.toggle')).toBeNull();
+        });
     });
 
     it('submits structured answers for user_input runtime requests', async () => {

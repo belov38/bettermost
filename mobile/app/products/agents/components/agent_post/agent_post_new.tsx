@@ -159,6 +159,10 @@ interface RoundViewProps {
     isReasoningLoading: boolean;
     isFirst: boolean;
     stripInlineCitations: boolean;
+
+    // Harness posts list their tool calls in the run's steps timeline; the
+    // conversation rounds carry the same calls, so they are hidden here.
+    hideToolCalls: boolean;
 }
 
 // Renders one assistant round as a vertical sequence reasoning -> text -> tools,
@@ -176,6 +180,7 @@ const RoundView = ({
     isReasoningLoading,
     isFirst,
     stripInlineCitations,
+    hideToolCalls,
 }: RoundViewProps) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
@@ -208,7 +213,7 @@ const RoundView = ({
                     )}
                 </View>
             )}
-            {round.toolCalls.length > 0 && (
+            {!hideToolCalls && round.toolCalls.length > 0 && (
                 <ToolApprovalSet
                     postId={postId}
                     conversationId={conversationId}
@@ -440,6 +445,8 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         return harnessRunDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
     }, [isHarnessEnabled, harnessRunDetail?.items]);
 
+    const hideRoundToolCalls = isHarnessPost && harnessStepItems.length > 0;
+
     const htmlArtifacts = useMemo(() => {
         const merged: ReturnType<typeof extractHtmlArtifacts>['artifacts'] = [];
         const seen = new Set<string>();
@@ -662,6 +669,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                         isReasoningLoading={isLive && isReasoningLoading}
                         isFirst={idx === 0}
                         stripInlineCitations={stripInlineCitations}
+                        hideToolCalls={hideRoundToolCalls}
                     />
                 );
             })}
