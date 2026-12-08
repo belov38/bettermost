@@ -288,6 +288,20 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	if err != nil {
 		return err
 	}
+
+	// A stopped container keeps the image it was created with; recreate it (preserving token,
+	// user secrets and the volume) so waking applies the currently configured runner image.
+	existing, err := p.inspectContainer(ctx, names.container)
+	if err != nil && !isDockerNotFound(err) {
+		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
+	}
+	if existing != nil && !existing.State.Running && existing.Config.Image != p.cfg.RunnerImage {
+		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
+		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
+			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
+		}
+		return nil
+	}
 	return p.startContainer(ctx, names.container)
 }
 

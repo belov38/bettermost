@@ -534,3 +534,89 @@ func TestParseDockerEnvVarsForContainerFiltersBaseImageEnv(t *testing.T) {
 	assert.Equal(t, "bmrn_secret_token", tokEmpty)
 	assert.Empty(t, secretsEmpty)
 }
+
+func newImageSwapDockerFixture(t *testing.T, running bool) (*fakeDockerDaemon, *DockerProvisioner, *model.AgentEnvironment, string) {
+	t.Helper()
+	daemon := newFakeDockerDaemon()
+	srv := httptest.NewServer(daemon)
+	t.Cleanup(srv.Close)
+
+	newProv := func(image string) *DockerProvisioner {
+		prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+			BaseURL:         srv.URL,
+			HTTPClient:      srv.Client(),
+			RunnerImage:     image,
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.NoError(t, err)
+		return prov
+	}
+
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+	ctx := context.Background()
+	oldProv := newProv("old")
+	require.NoError(t, oldProv.EnsureEnvironment(ctx, env, "tok-initial-123"))
+	_, err := oldProv.SyncSecrets(ctx, env, map[string]string{"FOO": "bar"}, nil)
+	require.NoError(t, err)
+	if !running {
+		require.NoError(t, oldProv.Suspend(ctx, env))
+	}
+
+	daemon.mu.Lock()
+	daemon.calls = nil
+	daemon.mu.Unlock()
+
+	name := "bettermost-agent-" + strings.ToLower(env.OwnerUserId)
+	return daemon, newProv("new"), env, name
+}
+
+func TestDockerProvisioner_EnsureRunning_RecreatesStoppedContainerOnImageChange(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+
+	idx := func(method, substr string) int {
+		for i, c := range daemon.calls {
+			if strings.HasPrefix(c, method+" ") && strings.Contains(c, substr) {
+				return i
+			}
+		}
+		return -1
+	}
+	del := idx("DELETE", "/containers/"+name)
+	create := idx("POST", "/containers/create")
+	start := idx("POST", "/containers/"+name+"/start")
+	require.GreaterOrEqual(t, del, 0, "calls: %v", daemon.calls)
+	require.Greater(t, create, del, "calls: %v", daemon.calls)
+	require.Greater(t, start, create, "calls: %v", daemon.calls)
+
+	c := daemon.containers[name]
+	require.NotNil(t, c)
+	assert.Equal(t, "new", c.req.Image)
+	assert.True(t, c.running)
+	token, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+}
+
+func TestDockerProvisioner_EnsureRunning_DoesNotRecreateRunningContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	for _, c := range daemon.calls {
+		assert.False(t, strings.HasPrefix(c, "DELETE "), "unexpected %s", c)
+		assert.False(t, strings.Contains(c, "/containers/create"), "unexpected %s", c)
+	}
+	assert.Equal(t, "old", daemon.containers[name].req.Image)
+}

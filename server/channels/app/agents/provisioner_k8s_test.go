@@ -1860,3 +1860,80 @@ func TestK8sProvisioner_RefusesHTTPRedirects(t *testing.T) {
 	assert.Contains(t, err.Error(), "redirect")
 	assert.False(t, redirected, "K8s client must never follow HTTP redirects")
 }
+
+func newImageSwapK8sProvisioner(t *testing.T, image string, mock *mockK8sServer, caPEM []byte) *K8sProvisioner {
+	t.Helper()
+	p, err := NewK8sProvisioner(K8sProvisionerConfig{
+		APIServerURL:    mock.srv.URL,
+		BearerToken:     "tok",
+		CAData:          caPEM,
+		Namespace:       "bettermost-runners",
+		RunnerServerURL: "https://chat.example.com",
+		RunnerImage:     image,
+	})
+	require.NoError(t, err)
+	return p
+}
+
+func TestK8sProvisioner_Wake_PatchesImageBeforeScale(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	oldP := newImageSwapK8sProvisioner(t, "old", mock, caPEM)
+	env := &model.AgentEnvironment{Id: "envimgswap34567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, oldP.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, oldP.Suspend(context.Background(), env))
+
+	mock.mu.Lock()
+	hashBefore := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"]
+	mock.requests = nil
+	mock.mu.Unlock()
+	require.NotEmpty(t, hashBefore)
+
+	newP := newImageSwapK8sProvisioner(t, "new", mock, caPEM)
+	require.NoError(t, newP.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	var patchIdx, scaleIdx = -1, -1
+	for i, req := range mock.requests {
+		if req.Method != http.MethodPatch {
+			continue
+		}
+		if strings.HasSuffix(req.Path, "/scale") {
+			scaleIdx = i
+		} else if strings.HasSuffix(req.Path, "/statefulsets/"+env.K8sStatefulSetName) {
+			patchIdx = i
+			assert.Equal(t, "application/merge-patch+json", req.ContentType)
+		}
+	}
+	require.GreaterOrEqual(t, patchIdx, 0)
+	require.Greater(t, scaleIdx, patchIdx, "image patch must precede scale-up")
+
+	sts := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)
+	tpl := sts["template"].(map[string]any)
+	containers := tpl["spec"].(map[string]any)["containers"].([]any)
+	assert.Equal(t, "new", containers[0].(map[string]any)["image"])
+	assert.Equal(t, hashBefore, tpl["metadata"].(map[string]any)["annotations"].(map[string]any)["bettermost.io/secrets-hash"])
+	assert.Equal(t, float64(1), sts["replicas"])
+}
+
+func TestK8sProvisioner_Wake_NoPatchWhenImageMatches(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	p := newImageSwapK8sProvisioner(t, "same", mock, caPEM)
+	env := &model.AgentEnvironment{Id: "envimgsame4567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, p.Suspend(context.Background(), env))
+
+	mock.mu.Lock()
+	mock.requests = nil
+	mock.mu.Unlock()
+	require.NoError(t, p.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	for _, req := range mock.requests {
+		if req.Method == http.MethodPatch {
+			assert.True(t, strings.HasSuffix(req.Path, "/scale"), "unexpected patch %s", req.Path)
+		}
+	}
+	assert.Equal(t, float64(1), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"])
+}

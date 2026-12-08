@@ -371,6 +371,28 @@ func (p *K8sProvisioner) Wake(ctx context.Context, env *model.AgentEnvironment) 
 	if err != nil {
 		return err
 	}
+
+	// A suspended StatefulSet keeps its old pod template; apply the configured runner image
+	// before scaling up. Running StatefulSets (replicas unset or > 0) are left untouched.
+	var sts k8sStatefulSet
+	if err := p.client.doJSON(ctx, http.MethodGet, p.statefulSetPath(names.statefulSet), "", nil, &sts); err != nil {
+		return fmt.Errorf("get k8s statefulset %s: %w", names.statefulSet, err)
+	}
+	containers := sts.Spec.Template.Spec.Containers
+	if sts.Spec.Replicas != nil && *sts.Spec.Replicas == 0 &&
+		len(containers) > 0 && containers[0].Image != p.cfg.RunnerImage {
+		// Reuse the current secrets-hash so this patch never changes it.
+		secretsHash := sts.Spec.Template.Metadata.Annotations[k8sSecretsHashAnnotation]
+		desired := p.buildStatefulSet(env, names, buildResourceLabels(env), secretsHash)
+		patch := map[string]any{
+			"spec": map[string]any{
+				"template": desired.Spec.Template,
+			},
+		}
+		if err := p.client.doJSON(ctx, http.MethodPatch, p.statefulSetPath(names.statefulSet), "application/merge-patch+json", patch, nil); err != nil {
+			return fmt.Errorf("patch k8s statefulset %s runner image: %w", names.statefulSet, err)
+		}
+	}
 	return p.scaleStatefulSet(ctx, names.statefulSet, 1)
 }
 
