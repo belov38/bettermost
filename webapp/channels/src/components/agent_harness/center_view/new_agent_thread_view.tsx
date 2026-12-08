@@ -53,6 +53,7 @@ import {
 import {
     getProviderEligibility,
     hasSingleConfigurableProvider,
+    isEnvironmentAutoWakeable,
     isEnvironmentOfflineBlocking,
 } from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
@@ -418,6 +419,16 @@ const NewAgentThreadView: React.FC = () => {
     }
 
     const runnerReady = environment?.status === 'ready';
+    const runnerWaking = environment?.status === 'waking';
+
+    // An auto-wakeable sleeping workspace is a neutral resting state, not "offline".
+    const runnerResting = runnerWaking || isEnvironmentAutoWakeable(environment);
+    let runnerPillKind = 'disconnected';
+    if (runnerReady) {
+        runnerPillKind = 'ready';
+    } else if (runnerResting) {
+        runnerPillKind = 'idle';
+    }
     const currentDriverKind = activeProvider?.driver_kind || selectedDriver;
     const singleConfigurableProvider = hasSingleConfigurableProvider(providers);
 
@@ -589,17 +600,29 @@ const NewAgentThreadView: React.FC = () => {
                     {environment && (
                         <button
                             type='button'
-                            className={`AgentCenterView__statusPill AgentCenterView__statusPill--${runnerReady ? 'ready' : 'disconnected'}`}
+                            className={`AgentCenterView__statusPill AgentCenterView__statusPill--${runnerPillKind}`}
                             onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
                             style={{border: 'none', cursor: 'pointer'}}
                             data-testid='new-agent-thread-env-pill'
                         >
-                            {runnerReady ? (
+                            {runnerPillKind === 'ready' && (
                                 <FormattedMessage
                                     id='agent_harness.new_view.runner_ready'
                                     defaultMessage='Runner ready'
                                 />
+                            )}
+                            {runnerPillKind === 'idle' && (runnerWaking ? (
+                                <FormattedMessage
+                                    id='agent_harness.new_view.runner_waking'
+                                    defaultMessage='Runner starting...'
+                                />
                             ) : (
+                                <FormattedMessage
+                                    id='agent_harness.new_view.runner_idle'
+                                    defaultMessage='Runner idle'
+                                />
+                            ))}
+                            {runnerPillKind === 'disconnected' && (
                                 <FormattedMessage
                                     id='agent_harness.new_view.runner_offline'
                                     defaultMessage='Runner offline'

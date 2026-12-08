@@ -816,8 +816,11 @@ const AgentPost: React.FC<Props> = ({
 
     const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
 
+    // getAgentEnvironment is the viewer's own workspace; another requester's run
+    // (shared-channel mention) executes in their workspace, so never infer its
+    // wake state from ours.
     const environment = useSelector(getAgentEnvironment);
-    const workspaceWaking = isActive && !stream?.isStreaming && (
+    const workspaceWaking = isActive && !stream?.isStreaming && !isHarnessNonOwner && (
         environment?.status === 'waking' || isEnvironmentAutoWakeable(environment)
     );
     const showWakingStatus = useDelayedFlag(workspaceWaking, WAKING_STATUS_DELAY_MS);

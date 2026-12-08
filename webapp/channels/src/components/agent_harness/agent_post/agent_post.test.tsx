@@ -874,9 +874,12 @@ describe('components/agent_harness/AgentPost', () => {
             delete_at: 0,
             ...overrides,
         });
-        const renderQueued = (environment: AgentEnvironment) => renderWithContext(
-            <AgentPost post={queuedPost}/>,
+        const renderQueued = (environment: AgentEnvironment, post: Post = queuedPost) => renderWithContext(
+            <AgentPost post={post}/>,
             {
+                entities: {
+                    users: {currentUserId: 'u_1', profiles: {}},
+                },
                 views: {
                     agentHarness: {
                         streamsByPostId: {},
@@ -917,6 +920,19 @@ describe('components/agent_harness/AgentPost', () => {
                 jest.advanceTimersByTime(1);
             });
             expect(placeholder).toHaveTextContent('Waking up workspace...');
+        });
+
+        test('never infers wake state from the viewer workspace for another requester run', () => {
+            const otherUsersPost = {
+                ...queuedPost,
+                props: {...queuedPost.props, llm_requester_user_id: 'u_other'},
+            } as unknown as Post;
+            renderQueued(makeEnv({status: 'waking'}), otherUsersPost);
+
+            act(() => {
+                jest.advanceTimersByTime(WAKING_STATUS_DELAY_MS * 2);
+            });
+            expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
         });
 
         test('never mentions waking when the workspace is already ready', () => {
