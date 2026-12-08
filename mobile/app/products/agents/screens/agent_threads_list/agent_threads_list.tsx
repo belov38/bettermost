@@ -10,6 +10,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import {fetchAIBots} from '@agents/actions/remote/bots';
 import {fetchAIThreads} from '@agents/actions/remote/threads';
+import HarnessThreadsListView from '@agents/screens/agent_threads_list/harness_threads_list';
 import ThreadItem from '@agents/screens/agent_threads_list/thread_item';
 import CompassIcon from '@components/compass_icon';
 import FormattedText from '@components/formatted_text';
@@ -28,6 +29,7 @@ import type AiThreadModel from '@agents/types/database/models/ai_thread';
 type Props = {
     threads: AiThreadModel[];
     bots: AiBotModel[];
+    isHarnessEnabled?: boolean;
 };
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
@@ -116,7 +118,27 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
 const AgentThreadsList = ({
     threads,
     bots,
+    isHarnessEnabled = false,
 }: Props) => {
+    if (isHarnessEnabled) {
+        return <HarnessThreadsListView/>;
+    }
+
+    return (
+        <LegacyAgentThreadsList
+            threads={threads}
+            bots={bots}
+        />
+    );
+};
+
+const LegacyAgentThreadsList = ({
+    threads,
+    bots,
+}: {
+    threads: AiThreadModel[];
+    bots: AiBotModel[];
+}) => {
     const intl = useIntl();
     const theme = useTheme();
     const serverUrl = useServerUrl();

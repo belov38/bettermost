@@ -8,8 +8,11 @@ export function goToAgentChat() {
     navigateToScreen(AgentScreens.AGENT_CHAT);
 }
 
-export function goToAgentThreadsList() {
-    navigateToScreen(AgentScreens.AGENT_THREADS_LIST);
+export function goToAgentThreadsList(options?: {openComposer?: boolean}) {
+    navigateToScreen(
+        AgentScreens.AGENT_THREADS_LIST,
+        options?.openComposer ? {openComposer: '1'} : undefined,
+    );
 }
 
 export function goToAgentEnvironment() {

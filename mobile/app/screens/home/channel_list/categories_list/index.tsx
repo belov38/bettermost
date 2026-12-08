@@ -32,12 +32,7 @@ const enchanced = withObservables([], ({database}: WithDatabaseArgs) => {
     );
     const scheduledPostsEnabled = observeScheduledPostEnabled(database);
     const isHarnessEnabled = observeIsAgentHarnessEnabled(database);
-    const agentsEnabled = combineLatest([
-        observeIsAgentsEnabled(database),
-        isHarnessEnabled,
-    ]).pipe(
-        switchMap(([pluginEnabled, harnessEnabled]) => of(pluginEnabled || harnessEnabled)),
-    );
+    const agentsEnabled = observeIsAgentsEnabled(database);
     const showPlaybooksButton = currentTeamId.pipe(
         switchMap((teamId) => combineLatest([
             observeIsPlaybooksEnabled(database),

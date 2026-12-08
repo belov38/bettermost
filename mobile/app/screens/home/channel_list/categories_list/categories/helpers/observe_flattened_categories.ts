@@ -4,6 +4,11 @@
 import {of as of$, combineLatest, type Observable} from 'rxjs';
 import {switchMap, map, distinctUntilChanged} from 'rxjs/operators';
 
+import {
+    isHiddenAgentDmChannel,
+    observeIsAgentHarnessEnabled,
+    observeSystemAgentBotUserId,
+} from '@agents/queries/harness';
 import {Preferences} from '@constants';
 import {DMS_CATEGORY, MANAGED_LOCAL_CATEGORY_PREFIX, UNREADS_CATEGORY} from '@constants/categories';
 import {getSidebarPreferenceAsBool} from '@helpers/api/preference';
@@ -61,6 +66,8 @@ const observeCategoryData = (
     currentUserId: string,
     locale: string,
     isTablet: boolean,
+    isHarnessEnabled$: Observable<boolean>,
+    agentBotUserId$: Observable<string>,
 ): Observable<CategoryData> => {
     const categoryMyChannels = category.myChannels.observeWithColumns(['last_post_at', 'is_unread']);
     const channelsWithMyChannel = observeCategoryChannels(category, categoryMyChannels);
@@ -117,15 +124,20 @@ const observeCategoryData = (
         autoclosePrefs,
         deactivated,
         limit,
+        isHarnessEnabled$,
+        agentBotUserId$,
     ]).pipe(
-        map(([cwms, catData, channelId, unreadId, notifyProps, manuallyClosedDms, autoclose, deactivatedUsers, maxDms]) => {
-            let channelsW = cwms;
+        map(([cwms, catData, channelId, unreadId, notifyProps, manuallyClosedDms, autoclose, deactivatedUsers, maxDms, isHarnessEnabled, agentBotUserId]) => {
+            const visibleCwms = isHarnessEnabled ?
+                cwms.filter((cwm) => !isHiddenAgentDmChannel(cwm.channel, currentUserId, agentBotUserId, true)) :
+                cwms;
+            let channelsW = visibleCwms;
             channelsW = filterArchivedChannels(channelsW, channelId);
             channelsW = filterManuallyClosedDms(channelsW, notifyProps, manuallyClosedDms, currentUserId, unreadId);
             channelsW = filterAutoclosedDMs(catData.type, maxDms, currentUserId, channelId, channelsW, autoclose, notifyProps, deactivatedUsers, unreadId);
 
             const sortedChannels = sortChannels(catData.sorting, channelsW, notifyProps, locale);
-            const unreadIds = getUnreadIds(cwms, notifyProps, unreadId);
+            const unreadIds = getUnreadIds(visibleCwms, notifyProps, unreadId);
             const allUnreadChannels = sortedChannels.filter((c) => unreadIds.has(c.id));
 
             return {
@@ -146,6 +158,7 @@ export type FlattenedCategoriesData = {
 // Observable for onlyUnreads mode - flat list of unread channels sorted by lastPostAt
 const observeFlattenedUnreads = (
     database: Database,
+    currentUserId: string,
     currentTeamId: string,
     isTablet: boolean,
 ): Observable<FlattenedCategoriesData> => {
@@ -159,13 +172,16 @@ const observeFlattenedUnreads = (
     const notifyProps = myUnreadChannels.pipe(switchMap((cs) => observeNotifyPropsByChannels(database, cs)));
     const channels = myUnreadChannels.pipe(switchMap((myChannels) => observeChannelsByLastPostAt(database, myChannels)));
     const channelsMap = channels.pipe(switchMap((cs) => of$(makeChannelsMap(cs))));
+    const isHarnessEnabled$ = observeIsAgentHarnessEnabled(database);
+    const agentBotUserId$ = observeSystemAgentBotUserId(database);
 
-    return combineLatest([myUnreadChannels, channelsMap, notifyProps, lastUnread]).pipe(
-        map(([myChannels, chMap, nProps, lastUnreadChannel]) => {
-            const filtered = filterAndSortMyChannels([myChannels, chMap, nProps]);
+    return combineLatest([myUnreadChannels, channelsMap, notifyProps, lastUnread, isHarnessEnabled$, agentBotUserId$]).pipe(
+        map(([myChannels, chMap, nProps, lastUnreadChannel, isHarnessEnabled, agentBotUserId]) => {
+            const filtered = filterAndSortMyChannels([myChannels, chMap, nProps]).
+                filter((c) => !isHiddenAgentDmChannel(c, currentUserId, agentBotUserId, isHarnessEnabled));
 
             let sortedChannels = filtered;
-            if (lastUnreadChannel && isTablet) {
+            if (lastUnreadChannel && isTablet && !isHiddenAgentDmChannel(lastUnreadChannel, currentUserId, agentBotUserId, isHarnessEnabled)) {
                 sortedChannels = filtered.filter((c) => c && c.id !== lastUnreadChannel.id);
                 sortedChannels.unshift(lastUnreadChannel);
             }
@@ -193,7 +209,8 @@ const observeFlattenedUnreads = (
 };
 
 const processCategoriesData = (categoriesData: CategoryData[], unreadsOnTopValue: boolean): FlattenedCategoriesData => {
-    const filtered = filterManagedDuplicates(categoriesData);
+    const filtered = filterManagedDuplicates(categoriesData).
+        filter((catData) => !(catData.category.type === DMS_CATEGORY && catData.sortedChannels.length === 0));
 
     const unreadChannelIds = new Set<string>();
     for (const catData of filtered) {
@@ -258,8 +275,11 @@ const observeFlattenedCategoriesNormal = (
             switchMap((prefs: PreferenceModel[]) => of$(getSidebarPreferenceAsBool(prefs, Preferences.CHANNEL_SIDEBAR_GROUP_UNREADS))),
         );
 
+    const isHarnessEnabled$ = observeIsAgentHarnessEnabled(database);
+    const agentBotUserId$ = observeSystemAgentBotUserId(database);
+
     const categoryDataObservables = categories.map((category) =>
-        observeCategoryData(category, database, currentUserId, locale, isTablet),
+        observeCategoryData(category, database, currentUserId, locale, isTablet, isHarnessEnabled$, agentBotUserId$),
     );
 
     return combineLatest([combineLatest(categoryDataObservables), unreadsOnTop]).pipe(
@@ -322,7 +342,7 @@ export const observeFlattenedCategories = (
     currentTeamId: string,
 ): Observable<FlattenedCategoriesData> => {
     if (onlyUnreads) {
-        return observeFlattenedUnreads(database, currentTeamId, isTablet);
+        return observeFlattenedUnreads(database, currentUserId, currentTeamId, isTablet);
     }
 
     // Observe categories for the current team
