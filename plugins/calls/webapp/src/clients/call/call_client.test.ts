@@ -3579,6 +3579,31 @@ describe('CallClient', () => {
             expect(listener).toHaveBeenCalledWith('me-session', 'me-id');
         });
 
+        it('mute is forwarded to LiveKit while an unmute is still pending', async () => {
+            await client.connect({channelID: 'test-channel'});
+
+            let finishUnmute: () => void = () => {};
+            const mockPub = {
+                isMuted: true,
+                unmute: jest.fn(() => new Promise<void>((resolve) => {
+                    finishUnmute = resolve;
+                })),
+                mute: jest.fn().mockResolvedValue(undefined),
+            };
+            mockRoom.localParticipant.getTrackPublication.mockReturnValue(mockPub);
+            const muteListener = jest.fn();
+            client.on(CALL_EVENT.MUTE, muteListener);
+
+            const unmuting = client.unmute();
+            await client.mute();
+
+            expect(mockPub.mute).toHaveBeenCalledTimes(1);
+            expect(muteListener).not.toHaveBeenCalled();
+
+            finishUnmute();
+            await unmuting;
+        });
+
         it('unmute is a no-op when no mic track is published', async () => {
             await client.connect({channelID: 'test-channel'});
 

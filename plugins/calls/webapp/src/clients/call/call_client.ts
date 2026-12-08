@@ -504,20 +504,29 @@ export default class CallClient extends EventEmitter {
         this.emit(CALL_EVENT.DEVICE_CHANGE, this.audioDevices);
     }
 
+    private pendingMicOps = 0;
+
     public async mute(): Promise<void> {
         const pub = this.room?.localParticipant.getTrackPublication(Track.Source.Microphone);
         if (!pub) {
             logWarn('CallClient: mute called with no mic track published');
             return;
         }
-        if (pub.isMuted) {
+
+        // While a mute or unmute is in flight, isMuted does not reflect where the track
+        // will end up (an unmute capturing a new device still reports muted), so the
+        // command goes to LiveKit, which serializes it behind the pending operation.
+        if (pub.isMuted && this.pendingMicOps === 0) {
             this.reEmitLocalMicState(true);
             return;
         }
+        this.pendingMicOps++;
         try {
             await pub.mute();
         } catch (err) {
             logErr('CallClient: muting microphone failed', err);
+        } finally {
+            this.pendingMicOps--;
         }
     }
 
@@ -527,14 +536,17 @@ export default class CallClient extends EventEmitter {
             logWarn('CallClient: unmute called with no mic track published');
             return;
         }
-        if (!pub.isMuted) {
+        if (!pub.isMuted && this.pendingMicOps === 0) {
             this.reEmitLocalMicState(false);
             return;
         }
+        this.pendingMicOps++;
         try {
             await pub.unmute();
         } catch (err) {
             logErr('CallClient: unmuting microphone failed', err);
+        } finally {
+            this.pendingMicOps--;
         }
     }
 
