@@ -46,13 +46,21 @@ func isEntraIssuer(iss string) bool {
 // token claims. Microsoft Entra ID's sub is pairwise per application, so its
 // object ID is used instead, as the legacy Office 365 sign-in did; every other
 // provider is keyed by sub.
+//
+// Identifiers are compared exactly, untrimmed: sub is case and whitespace
+// sensitive. An empty result means the claims identify no one: every ID token
+// must carry a sub, even when the object ID is used.
 func subjectOf(tokenClaims map[string]any) string {
-	if isEntraIssuer(claimString(tokenClaims, "iss")) {
-		if oid := claimString(tokenClaims, "oid"); oid != "" {
+	sub, _ := tokenClaims["sub"].(string)
+	if sub == "" {
+		return ""
+	}
+	if iss, _ := tokenClaims["iss"].(string); isEntraIssuer(iss) {
+		if oid, _ := tokenClaims["oid"].(string); oid != "" {
 			return oid
 		}
 	}
-	return claimString(tokenClaims, "sub")
+	return sub
 }
 
 // userFromClaims builds the user the claims describe, identified by subject.

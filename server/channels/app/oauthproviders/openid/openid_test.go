@@ -10,6 +10,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -397,6 +398,11 @@ func TestEntraIDTenantIssuer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "00000000-0000-0000-0000-0000000000aa", *user.AuthData, "Entra ID users are keyed by object ID")
 
+	noSub := maps.Clone(claims)
+	delete(noSub, "sub")
+	_, err = p.GetUserFromIdToken(rctx, idp.signRSA(t, noSub))
+	require.Error(t, err, "an ID token without sub is rejected even when keyed by object ID")
+
 	claims["tid"] = "tenant-2"
 	_, err = p.GetUserFromIdToken(rctx, idp.signRSA(t, claims))
 	require.Error(t, err, "issuer must match the token's tenant")
@@ -447,6 +453,12 @@ func TestGetUserFromJSON(t *testing.T) {
 		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"`+sub+`","preferred_username":"bobby@corp"}`), tokenUser(t, nil), &s)
 		require.NoError(t, err)
 		assert.Equal(t, "bobby", user.Username)
+	})
+
+	t.Run("keeps sub exactly as issued", func(t *testing.T) {
+		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{}`), tokenUser(t, map[string]any{"sub": " alice"}), settings)
+		require.NoError(t, err)
+		assert.Equal(t, " alice", *user.AuthData)
 	})
 
 	t.Run("keys other providers by sub even with an oid claim", func(t *testing.T) {
