@@ -39,6 +39,12 @@ type ChannelUnarchiveEvent = {
 
 const pendingChannelUnarchives = new Map<string, Promise<void>>();
 
+// Channels archived again while their unarchive recovery was still fetching; the
+// recovery must not commit the stale active channel over the newer archive.
+const archivedDuringUnarchive = new Set<string>();
+
+const channelUnarchiveKey = (serverUrl: string, channelId: string) => JSON.stringify([serverUrl, channelId]);
+
 // Received when current user created a channel in a different client
 export async function handleChannelCreatedEvent(serverUrl: string, msg: any) {
     const {team_id: teamId, channel_id: channelId} = msg.data;
@@ -80,7 +86,7 @@ export async function handleChannelCreatedEvent(serverUrl: string, msg: any) {
 }
 
 export async function handleChannelUnarchiveEvent(serverUrl: string, msg: ChannelUnarchiveEvent) {
-    const key = JSON.stringify([serverUrl, msg.data.channel_id]);
+    const key = channelUnarchiveKey(serverUrl, msg.data.channel_id);
     const pending = pendingChannelUnarchives.get(key);
     if (pending) {
         logDebug('handleChannelUnarchiveEvent: recovery already in progress', msg.data.channel_id);
@@ -94,6 +100,7 @@ export async function handleChannelUnarchiveEvent(serverUrl: string, msg: Channe
         await operation;
     } finally {
         pendingChannelUnarchives.delete(key);
+        archivedDuringUnarchive.delete(key);
     }
 }
 
@@ -128,6 +135,10 @@ async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchive
             return;
         }
         models.push(...(category.models ?? []));
+        if (archivedDuringUnarchive.has(channelUnarchiveKey(serverUrl, channelId))) {
+            logDebug('handleChannelUnarchiveEvent: channel was archived again during recovery', channelId);
+            return;
+        }
         await operator.batchRecords(models, 'handleChannelUnarchiveEvent');
         await addChannelToManagedCategoryIfNeeded(serverUrl, restoredChannel);
     } catch (error) {
@@ -499,6 +510,10 @@ export async function handleUserRemovedFromChannelEvent(serverUrl: string, msg: 
 
 export async function handleChannelDeletedEvent(serverUrl: string, msg: WebSocketMessage) {
     const {channel_id: channelId, delete_at: deleteAt} = msg.data;
+    const unarchiveKey = channelUnarchiveKey(serverUrl, channelId);
+    if (pendingChannelUnarchives.has(unarchiveKey)) {
+        archivedDuringUnarchive.add(unarchiveKey);
+    }
     if (EphemeralStore.isLeavingChannel(channelId) || EphemeralStore.isArchivingChannel(channelId)) {
         return;
     }

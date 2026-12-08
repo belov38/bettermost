@@ -9,7 +9,7 @@ import {getChannelById, getMyChannel, queryMyChannelsByTeam} from '@queries/serv
 import EphemeralStore from '@store/ephemeral_store';
 import TestHelper from '@test/test_helper';
 
-import {handleChannelUnarchiveEvent} from './channel';
+import {handleChannelDeletedEvent, handleChannelUnarchiveEvent} from './channel';
 
 jest.mock('@database/manager');
 
@@ -117,6 +117,23 @@ describe('channel unarchive persistence (GH-26673)', () => {
 
         expect(await getMyChannel(database, channelId)).toBeDefined();
         expect(getChannelMember).toHaveBeenCalledTimes(2);
+    });
+
+    it('should not restore the channel when it is archived again while recovery is fetching', async () => {
+        const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        let releaseChannel: (value: Channel) => void = () => {};
+        getChannel.mockReturnValueOnce(new Promise<Channel>((resolve) => {
+            releaseChannel = resolve;
+        }));
+
+        const recovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
+        releaseChannel(channel);
+        await recovery;
+
+        expect(await getChannelById(database, channelId)).toBeUndefined();
+        expect(await getMyChannel(database, channelId)).toBeUndefined();
+        expect(await database.get(CATEGORY_CHANNEL).query().fetchCount()).toBe(0);
     });
 
     it('should ignore the event while the channel is being archived locally', async () => {
