@@ -3,14 +3,14 @@
 
 import React from 'react';
 
-import type {AgentRunDetail, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
+import type {AgentEnvironment, AgentRunDetail, AgentRuntimeRequest} from '@mattermost/types/agent_harness';
 import type {Post} from '@mattermost/types/posts';
 
 import {Client4} from 'mattermost-redux/client';
 
-import AgentPost from 'components/agent_harness/agent_post/agent_post';
+import AgentPost, {WAKING_STATUS_DELAY_MS} from 'components/agent_harness/agent_post/agent_post';
 
-import {renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
+import {act, renderWithContext, screen, userEvent, waitFor} from 'tests/react_testing_utils';
 
 jest.mock('components/post_markdown', () => {
     return jest.fn((props: any) => <div data-testid='post-markdown'>{props.message}</div>);
@@ -838,5 +838,110 @@ describe('components/agent_harness/AgentPost', () => {
         expect(screen.queryByTestId('agent-runtime-request-req_plan_streaming')).not.toBeInTheDocument();
         expect(screen.getAllByRole('status')[0]).toHaveTextContent('running');
         expect(screen.queryByText('waiting approval')).not.toBeInTheDocument();
+    });
+
+    describe('waking workspace status', () => {
+        const queuedPost = {
+            ...basePost,
+            message: '',
+            props: {...basePost.props, harness_status: 'queued', llm_reasoning: '', annotations: undefined},
+        } as unknown as Post;
+        const queuedRun: AgentRunDetail = {
+            run: {
+                id: 'run_1',
+                agent_thread_id: 'th_1',
+                driver_kind: 'codex',
+                status: 'queued',
+                started_at: 0,
+                completed_at: 0,
+                create_at: 100,
+            },
+            items: [],
+            requests: [],
+        };
+        const makeEnv = (overrides: Partial<AgentEnvironment>): AgentEnvironment => ({
+            id: 'env_1',
+            owner_user_id: 'u_1',
+            name: 'Default',
+            provisioner_kind: 'k8s',
+            status: 'waking',
+            workspace_root: '/workspace',
+            idle_suspend_minutes: 30,
+            last_activity_at: 1,
+            last_heartbeat_at: 1,
+            create_at: 1,
+            update_at: 1,
+            delete_at: 0,
+            ...overrides,
+        });
+        const renderQueued = (environment: AgentEnvironment, post: Post = queuedPost) => renderWithContext(
+            <AgentPost post={post}/>,
+            {
+                entities: {
+                    users: {currentUserId: 'u_1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {run_1: queuedRun},
+                        runtimeRequestsById: {},
+                        environment,
+                        providers: [],
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                    },
+                },
+            },
+        );
+
+        beforeEach(() => {
+            jest.useFakeTimers();
+            jest.spyOn(Client4, 'getHarnessRun').mockResolvedValue(queuedRun);
+        });
+
+        afterEach(() => {
+            jest.useRealTimers();
+        });
+
+        test('keeps the normal Working status during a fast wake and mentions the wake only once it is slow', () => {
+            renderQueued(makeEnv({status: 'waking'}));
+
+            const placeholder = screen.getByTestId('agent-post-placeholder-post_ai_1');
+            expect(placeholder).toHaveTextContent('Working...');
+
+            act(() => {
+                jest.advanceTimersByTime(WAKING_STATUS_DELAY_MS - 1);
+            });
+            expect(placeholder).toHaveTextContent('Working...');
+
+            act(() => {
+                jest.advanceTimersByTime(1);
+            });
+            expect(placeholder).toHaveTextContent('Waking up workspace...');
+        });
+
+        test('never infers wake state from the viewer workspace for another requester run', () => {
+            const otherUsersPost = {
+                ...queuedPost,
+                props: {...queuedPost.props, llm_requester_user_id: 'u_other'},
+            } as unknown as Post;
+            renderQueued(makeEnv({status: 'waking'}), otherUsersPost);
+
+            act(() => {
+                jest.advanceTimersByTime(WAKING_STATUS_DELAY_MS * 2);
+            });
+            expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
+        });
+
+        test('never mentions waking when the workspace is already ready', () => {
+            renderQueued(makeEnv({status: 'ready'}));
+
+            act(() => {
+                jest.advanceTimersByTime(WAKING_STATUS_DELAY_MS * 2);
+            });
+            expect(screen.getByTestId('agent-post-placeholder-post_ai_1')).toHaveTextContent('Working...');
+        });
     });
 });

@@ -64,7 +64,7 @@ import {
     subscribeAgentSoundPreference,
 } from 'components/agent_harness/agent_sound_preference';
 import NewAgentThreadModal from 'components/agent_harness/new_thread_modal/new_agent_thread_modal';
-import {isEnvironmentOffline} from 'components/agent_harness/provider_eligibility';
+import {isEnvironmentOfflineBlocking} from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 
 import {getHistory} from 'utils/browser_history';
@@ -1674,7 +1674,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
             </div>
 
             <div className='SidebarChannelGroup_content'>
-                {!collapsed && environment && isEnvironmentOffline(environment) && (
+                {!collapsed && environment && isEnvironmentOfflineBlocking(environment) && (
                     <button
                         type='button'
                         className='AgentSidebarSection__blockerChip AgentSidebarSection__blockerChip--warning'
@@ -1691,7 +1691,7 @@ const AgentThreadsSidebarSection: React.FC = () => {
                     </button>
                 )}
 
-                {!collapsed && !(environment && isEnvironmentOffline(environment)) && providersLoaded && eligibleProviders.length === 0 && (
+                {!collapsed && !(environment && isEnvironmentOfflineBlocking(environment)) && providersLoaded && eligibleProviders.length === 0 && (
                     <button
                         type='button'
                         className='AgentSidebarSection__blockerChip'

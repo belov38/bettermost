@@ -1385,6 +1385,49 @@ describe('components/agent_harness/sidebar/AgentThreadsSidebarSection', () => {
         }));
     });
 
+    test('hides the Workspace offline chip while a managed workspace is suspended because it wakes automatically', () => {
+        renderWithContext(
+            <AgentThreadsSidebarSection/>,
+            {
+                entities: {
+                    general: {config: {EnableAgentHarness: 'true'}},
+                    teams: {currentTeamId: 'team_1', teams: {team_1: {id: 'team_1', name: 'bettermost'}}},
+                    users: {currentUserId: 'u_1', profiles: {}},
+                },
+                views: {
+                    agentHarness: {
+                        streamsByPostId: {},
+                        runDetailsByRunId: {},
+                        runtimeRequestsById: {},
+                        environment: {
+                            id: 'env_1',
+                            owner_user_id: 'u_1',
+                            name: 'Default',
+                            provisioner_kind: 'k8s',
+                            workspace_root: '/workspace',
+                            idle_suspend_minutes: 30,
+                            last_activity_at: 1,
+                            last_heartbeat_at: 1,
+                            status: 'suspended',
+                            create_at: 1,
+                            update_at: 1,
+                            delete_at: 0,
+                        },
+                        providers: [],
+                        providersLoaded: false,
+                        secretKeys: [],
+                        secretsSupported: true,
+                        threadsById: {},
+                        threadDetailsById: {},
+                        activeThreadsLoaded: true,
+                    },
+                },
+            },
+        );
+
+        expect(screen.queryByTestId('agent-sidebar-blocker-offline')).not.toBeInTheDocument();
+    });
+
     test('toggles attention-aware grouping into Needs you, Working, and Active / Done sections while keeping drag handles', async () => {
         const waitingThread = makeThread({id: 'th_wait', title: 'Approve budget draft', status: 'waiting_approval', update_at: 300});
         const runningThread = makeThread({id: 'th_run', title: 'Analyze Q4 metrics', status: 'running', update_at: 400});

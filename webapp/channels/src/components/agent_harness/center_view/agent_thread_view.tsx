@@ -49,7 +49,6 @@ import {
     steerAgentThread,
     unarchiveHarnessThread,
     updateHarnessThread,
-    wakeHarnessEnvironment,
 } from 'actions/agent_harness';
 import {selectLhsItem} from 'actions/views/lhs';
 import {closeRightHandSide} from 'actions/views/rhs';
@@ -83,9 +82,7 @@ import {
     setMemoryComposerDraft,
 } from 'components/agent_harness/composer/composer_drafts';
 import {
-    getProviderEligibility,
     getThreadRecoveryState,
-    isManagedProvisioner,
 } from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 import {SecretRequestCardList} from 'components/agent_harness/secrets/secret_request_card';
@@ -175,7 +172,6 @@ const AgentThreadView: React.FC = () => {
     }
     const [savingSettings, setSavingSettings] = useState(false);
     const [submitting, setSubmitting] = useState(false);
-    const [waking, setWaking] = useState(false);
     const [steering, setSteering] = useState(false);
     const [stopping, setStopping] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
@@ -502,13 +498,10 @@ const AgentThreadView: React.FC = () => {
         () => getThreadRecoveryState(environment, providers, thread, providersLoaded, providersError),
         [environment, providers, thread, providersLoaded, providersError],
     );
-    const managedSuspended = isManagedProvisioner(environment?.provisioner_kind) && environment?.status === 'suspended';
-    const managedSuspendedAutoWake = Boolean(
-        managedSuspended &&
-        recovery.kind === 'workspace_offline' &&
-        getProviderEligibility(matchedProvider).eligible,
-    );
-    const sendRecoveryBlocked = recovery.blocked && !managedSuspendedAutoWake;
+
+    // A suspended managed workspace is not reported as offline by
+    // getThreadRecoveryState: the server wakes it transparently on send.
+    const sendRecoveryBlocked = recovery.blocked;
 
     const handleSend = useCallback(async () => {
         if (!thread?.channel_id || !thread?.root_post_id || sendRecoveryBlocked) {
@@ -711,15 +704,6 @@ const AgentThreadView: React.FC = () => {
             intent: options?.intent,
         }));
     }, [dispatch]);
-
-    const handleWakeWorkspace = useCallback(async () => {
-        if (waking) {
-            return;
-        }
-        setWaking(true);
-        await dispatch(wakeHarnessEnvironment());
-        setWaking(false);
-    }, [waking, dispatch]);
 
     const handleCopyLink = useCallback(() => {
         if (!thread || !team) {
@@ -993,30 +977,16 @@ const AgentThreadView: React.FC = () => {
                             defaultMessage='Your workspace is disconnected.'
                         />
                     </span>
-                    {managedSuspended ? (
-                        <button
-                            type='button'
-                            className='AgentCenterView__bannerBtn'
-                            disabled={waking}
-                            onClick={handleWakeWorkspace}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.workspace.wake'
-                                defaultMessage='Wake workspace'
-                            />
-                        </button>
-                    ) : (
-                        <button
-                            type='button'
-                            className='AgentCenterView__bannerBtn'
-                            onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.workspace.open'
-                                defaultMessage='Open workspace'
-                            />
-                        </button>
-                    )}
+                    <button
+                        type='button'
+                        className='AgentCenterView__bannerBtn'
+                        onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.workspace.open'
+                            defaultMessage='Open workspace'
+                        />
+                    </button>
                 </div>
             );
         }

@@ -46,6 +46,7 @@ import {
     steerAgentThread,
 } from 'actions/agent_harness';
 import {
+    getAgentEnvironment,
     getAgentPostStream,
     getAgentProviders,
     getAgentRunDetail,
@@ -65,6 +66,7 @@ import {
     extractHTMLArtifactsFromToolCalls,
     mergeHTMLArtifacts,
 } from 'components/agent_harness/deliverables/html_render_card';
+import {isEnvironmentAutoWakeable} from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon from 'components/agent_harness/provider_icon';
 import {
     buildWorkLogEntries,
@@ -91,6 +93,24 @@ const ACTIVE_RUN_STATUSES = new Set<string>([
     'waiting_approval',
     'waiting_input',
 ]);
+
+// Waking a suspended managed workspace normally takes ~2s, which is
+// indistinguishable from the agent starting up. Only mention the wake when it
+// takes noticeably longer than that.
+export const WAKING_STATUS_DELAY_MS = 3000;
+
+function useDelayedFlag(active: boolean, delayMs: number): boolean {
+    const [elapsed, setElapsed] = useState(false);
+    useEffect(() => {
+        if (!active) {
+            setElapsed(false);
+            return undefined;
+        }
+        const timer = setTimeout(() => setElapsed(true), delayMs);
+        return () => clearTimeout(timer);
+    }, [active, delayMs]);
+    return active && elapsed;
+}
 
 export type Props = {
     post: Post;
@@ -796,6 +816,15 @@ const AgentPost: React.FC<Props> = ({
 
     const isActive = Boolean(stream?.isStreaming) || ACTIVE_RUN_STATUSES.has(effectiveStatus);
 
+    // getAgentEnvironment is the viewer's own workspace; another requester's run
+    // (shared-channel mention) executes in their workspace, so never infer its
+    // wake state from ours.
+    const environment = useSelector(getAgentEnvironment);
+    const workspaceWaking = isActive && !stream?.isStreaming && !isHarnessNonOwner && (
+        environment?.status === 'waking' || isEnvironmentAutoWakeable(environment)
+    );
+    const showWakingStatus = useDelayedFlag(workspaceWaking, WAKING_STATUS_DELAY_MS);
+
     const matchedProvider = useMemo(() => {
         if (providers.length === 0) {
             return undefined;
@@ -1372,11 +1401,21 @@ const AgentPost: React.FC<Props> = ({
                         </HighlightCite>
                     ) : (
                         htmlArtifacts.length === 0 && isActive && !hasPendingRequest && (
-                            <span className='AgentPost__placeholder'>
-                                <FormattedMessage
-                                    id='agent_harness.post.working'
-                                    defaultMessage='Working...'
-                                />
+                            <span
+                                className='AgentPost__placeholder'
+                                data-testid={`agent-post-placeholder-${post.id}`}
+                            >
+                                {showWakingStatus ? (
+                                    <FormattedMessage
+                                        id='agent_harness.post.waking_workspace'
+                                        defaultMessage='Waking up workspace...'
+                                    />
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.post.working'
+                                        defaultMessage='Working...'
+                                    />
+                                )}
                             </span>
                         )
                     )}

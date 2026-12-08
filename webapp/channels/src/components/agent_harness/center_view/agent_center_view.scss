@@ -178,7 +178,8 @@
         color: var(--error-text);
     }
 
-    &--archived {
+    &--archived,
+    &--idle {
         background: rgba(var(--center-channel-color-rgb), 0.08);
         color: rgba(var(--center-channel-color-rgb), 0.68);
     }

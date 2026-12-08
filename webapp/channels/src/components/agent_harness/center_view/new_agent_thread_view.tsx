@@ -26,7 +26,6 @@ import {
     fetchHarnessProviders,
     getAgentThreadRoute,
     openAgentSettings,
-    wakeHarnessEnvironment,
 } from 'actions/agent_harness';
 import {
     areAgentProvidersLoaded,
@@ -54,8 +53,8 @@ import {
 import {
     getProviderEligibility,
     hasSingleConfigurableProvider,
-    isEnvironmentOffline,
-    isManagedProvisioner,
+    isEnvironmentAutoWakeable,
+    isEnvironmentOfflineBlocking,
 } from 'components/agent_harness/provider_eligibility';
 import AgentProviderIcon, {getAgentDriverDisplayName} from 'components/agent_harness/provider_icon';
 
@@ -147,7 +146,6 @@ const NewAgentThreadView: React.FC = () => {
     const [selectedReasoningEffort, setSelectedReasoningEffort] = useState<AgentReasoningEffort>('');
     const [selectedRuntimeMode, setSelectedRuntimeMode] = useState<AgentRuntimeMode | null>(null);
     const [submitting, setSubmitting] = useState(false);
-    const [waking, setWaking] = useState(false);
     const [errorText, setErrorText] = useState<string | null>(null);
 
     useEffect(() => {
@@ -322,23 +320,10 @@ const NewAgentThreadView: React.FC = () => {
         }));
     }, [dispatch]);
 
-    const handleWakeWorkspace = useCallback(async () => {
-        if (waking) {
-            return;
-        }
-        setWaking(true);
-        await dispatch(wakeHarnessEnvironment());
-        setWaking(false);
-    }, [waking, dispatch]);
-
-    const workspaceOffline = isEnvironmentOffline(environment);
-    const managedSuspendedAutoWake = Boolean(
-        isManagedProvisioner(environment?.provisioner_kind) &&
-        environment?.status === 'suspended' &&
-        activeEligibleProvider,
-    );
-    const workspaceBlocked = workspaceOffline && !managedSuspendedAutoWake;
-    const sendBlocked = workspaceBlocked || !activeEligibleProvider;
+    // A suspended managed workspace wakes transparently on submit, so only
+    // offline states that need the user's attention block or show a banner.
+    const workspaceOffline = isEnvironmentOfflineBlocking(environment);
+    const sendBlocked = workspaceOffline || !activeEligibleProvider;
 
     const handleSubmit = useCallback(async () => {
         if (submitting || sendBlocked || !activeEligibleProvider) {
@@ -434,9 +419,18 @@ const NewAgentThreadView: React.FC = () => {
     }
 
     const runnerReady = environment?.status === 'ready';
+    const runnerWaking = environment?.status === 'waking';
+
+    // An auto-wakeable sleeping workspace is a neutral resting state, not "offline".
+    const runnerResting = runnerWaking || isEnvironmentAutoWakeable(environment);
+    let runnerPillKind = 'disconnected';
+    if (runnerReady) {
+        runnerPillKind = 'ready';
+    } else if (runnerResting) {
+        runnerPillKind = 'idle';
+    }
     const currentDriverKind = activeProvider?.driver_kind || selectedDriver;
     const singleConfigurableProvider = hasSingleConfigurableProvider(providers);
-    const managedSuspended = isManagedProvisioner(environment?.provisioner_kind) && environment?.status === 'suspended';
 
     const banner = (() => {
         if (workspaceOffline) {
@@ -451,30 +445,16 @@ const NewAgentThreadView: React.FC = () => {
                             defaultMessage='Your workspace is disconnected.'
                         />
                     </span>
-                    {managedSuspended ? (
-                        <button
-                            type='button'
-                            className='AgentCenterView__bannerBtn'
-                            disabled={waking}
-                            onClick={handleWakeWorkspace}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.workspace.wake'
-                                defaultMessage='Wake workspace'
-                            />
-                        </button>
-                    ) : (
-                        <button
-                            type='button'
-                            className='AgentCenterView__bannerBtn'
-                            onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
-                        >
-                            <FormattedMessage
-                                id='agent_harness.workspace.open'
-                                defaultMessage='Open workspace'
-                            />
-                        </button>
-                    )}
+                    <button
+                        type='button'
+                        className='AgentCenterView__bannerBtn'
+                        onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.workspace.open'
+                            defaultMessage='Open workspace'
+                        />
+                    </button>
                 </div>
             );
         }
@@ -620,17 +600,29 @@ const NewAgentThreadView: React.FC = () => {
                     {environment && (
                         <button
                             type='button'
-                            className={`AgentCenterView__statusPill AgentCenterView__statusPill--${runnerReady ? 'ready' : 'disconnected'}`}
+                            className={`AgentCenterView__statusPill AgentCenterView__statusPill--${runnerPillKind}`}
                             onClick={() => handleOpenSettingsModal({tab: 'workspace'})}
                             style={{border: 'none', cursor: 'pointer'}}
                             data-testid='new-agent-thread-env-pill'
                         >
-                            {runnerReady ? (
+                            {runnerPillKind === 'ready' && (
                                 <FormattedMessage
                                     id='agent_harness.new_view.runner_ready'
                                     defaultMessage='Runner ready'
                                 />
+                            )}
+                            {runnerPillKind === 'idle' && (runnerWaking ? (
+                                <FormattedMessage
+                                    id='agent_harness.new_view.runner_waking'
+                                    defaultMessage='Runner starting...'
+                                />
                             ) : (
+                                <FormattedMessage
+                                    id='agent_harness.new_view.runner_idle'
+                                    defaultMessage='Runner idle'
+                                />
+                            ))}
+                            {runnerPillKind === 'disconnected' && (
                                 <FormattedMessage
                                     id='agent_harness.new_view.runner_offline'
                                     defaultMessage='Runner offline'
