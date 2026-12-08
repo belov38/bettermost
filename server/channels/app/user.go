@@ -1569,7 +1569,6 @@ func (a *App) sendUpdatedUserEvent(user *model.User) {
 	a.Publish(message)
 
 	sourceUserCopyOfUser.Sanitize(nil)
-	a.DecorateSelfUserWithAgentHarnessAccess(request.EmptyContext(a.Log()), sourceUserCopyOfUser)
 	sourceUserMessage := model.NewWebSocketEvent(model.WebsocketEventUserUpdated, "", "", sourceUserCopyOfUser.Id, nil, "")
 	sourceUserMessage.Add("user", sourceUserCopyOfUser)
 	a.Publish(sourceUserMessage)

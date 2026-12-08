@@ -950,6 +950,10 @@ func (a *App) DecorateSelfUserWithAgentHarnessAccess(rctx request.CTX, user *mod
 	if user == nil || user.Id == "" {
 		return
 	}
+	if user.IsBot || user.DeleteAt != 0 {
+		stripProtectedUserProps(user)
+		return
+	}
 	override, err := a.GetUserAgentHarnessAccessOverride(rctx, user.Id)
 	if err != nil {
 		a.Log().Warn("Failed to read user AI Agents access override; omitting projection from self profile",
