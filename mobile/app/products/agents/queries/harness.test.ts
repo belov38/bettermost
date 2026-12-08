@@ -7,10 +7,13 @@ import {
     AGENT_HARNESS_USER_ACCESS_PROP_KEY,
     fetchIsAgentHarnessEnabled,
     getUserAgentHarnessAccessOverride,
+    isHiddenAgentDmChannel,
     normalizeAgentHarnessAccessMode,
     observeIsAgentHarnessEnabled,
     resolveAgentHarnessAccess,
+    SYSTEM_AGENT_BOT_USERNAME,
 } from '@agents/queries/harness';
+import {General} from '@constants';
 import * as SystemQueries from '@queries/servers/system';
 import * as UserQueries from '@queries/servers/user';
 
@@ -26,6 +29,7 @@ jest.mock('@queries/servers/system', () => ({
 jest.mock('@queries/servers/user', () => ({
     getCurrentUser: jest.fn(),
     observeCurrentUser: jest.fn(),
+    queryUsersByUsername: jest.fn(),
 }));
 
 const mockDb = {} as Database;
@@ -155,5 +159,18 @@ describe('agents/queries/harness per-user access', () => {
             update_at: 1000,
             status: 'online',
         })).toBe(false);
+    });
+
+    test('isHiddenAgentDmChannel hides @bettermost-agent DM only when harness is enabled', () => {
+        const botDmByName = {type: General.DM_CHANNEL, name: 'user1__bot1', displayName: 'AI Agent'};
+        const botDmByDisplayName = {type: General.DM_CHANNEL, name: 'user1__unknown', displayName: SYSTEM_AGENT_BOT_USERNAME};
+        const humanDm = {type: General.DM_CHANNEL, name: 'user1__user2', displayName: 'alice'};
+        const publicChannel = {type: General.OPEN_CHANNEL, name: SYSTEM_AGENT_BOT_USERNAME, displayName: SYSTEM_AGENT_BOT_USERNAME};
+
+        expect(isHiddenAgentDmChannel(botDmByName, 'user1', 'bot1', true)).toBe(true);
+        expect(isHiddenAgentDmChannel(botDmByDisplayName, 'user1', '', true)).toBe(true);
+        expect(isHiddenAgentDmChannel(botDmByName, 'user1', 'bot1', false)).toBe(false);
+        expect(isHiddenAgentDmChannel(humanDm, 'user1', 'bot1', true)).toBe(false);
+        expect(isHiddenAgentDmChannel(publicChannel, 'user1', 'bot1', true)).toBe(false);
     });
 });

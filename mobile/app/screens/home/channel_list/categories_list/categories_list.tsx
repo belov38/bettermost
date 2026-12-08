@@ -8,6 +8,7 @@ import {SafeAreaView, type Edge} from 'react-native-safe-area-context';
 
 import {handleTeamChange} from '@actions/remote/team';
 import AgentsButton from '@agents/components/agents_button';
+import HarnessAgentsSection from '@agents/components/harness_agents_section';
 import SchedulesButton from '@agents/components/schedules_button';
 import {ROW_HEIGHT} from '@components/channel_item/channel_item';
 import DraftsButton from '@components/drafts_buttton';
@@ -177,7 +178,7 @@ const CategoriesList = ({
     }, [activeScreen, draftsCount, isTablet, scheduledPostCount, scheduledPostHasError, scheduledPostsEnabled]);
 
     const agentsButtonComponent = useMemo(() => {
-        if (!agentsEnabled) {
+        if (!agentsEnabled || isHarnessEnabled) {
             return null;
         }
 
@@ -186,7 +187,17 @@ const CategoriesList = ({
                 shouldHighlightActive={activeScreen === Screens.AGENT_CHAT}
             />
         );
-    }, [agentsEnabled, activeScreen]);
+    }, [agentsEnabled, isHarnessEnabled, activeScreen]);
+
+    const harnessAgentsSectionComponent = useMemo(() => {
+        if (!isHarnessEnabled) {
+            return null;
+        }
+
+        return (
+            <HarnessAgentsSection key='harness_agents'/>
+        );
+    }, [isHarnessEnabled]);
 
     const schedulesButtonComponent = useMemo(() => {
         if (!isHarnessEnabled) {
@@ -234,7 +245,7 @@ const CategoriesList = ({
             return (<LoadChannelsError/>);
         }
 
-        const components = [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, schedulesButtonComponent, playbooksButtonComponent,
+        const components = [threadButtonComponent, draftsButtonComponent, agentsButtonComponent, schedulesButtonComponent, playbooksButtonComponent, harnessAgentsSectionComponent,
             <Categories
                 key='categories'
                 isTablet={isTablet}
@@ -258,7 +269,7 @@ const CategoriesList = ({
                 />
             </SafeAreaView>
         );
-    }, [agentsButtonComponent, draftsButtonComponent, hasChannels, isInitialSync, isTablet, isTeamLoading, listHeight, onListLayout, playbooksButtonComponent, schedulesButtonComponent, styles.flex, threadButtonComponent]);
+    }, [agentsButtonComponent, draftsButtonComponent, harnessAgentsSectionComponent, hasChannels, isInitialSync, isTablet, isTeamLoading, listHeight, onListLayout, playbooksButtonComponent, schedulesButtonComponent, styles.flex, threadButtonComponent]);
 
     return (
         <Animated.View style={[styles.container, tabletStyle]}>
