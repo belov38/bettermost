@@ -24,6 +24,9 @@ const (
 	// jwksMinRefreshInterval bounds how often an unknown key ID makes the key
 	// set be fetched again, so forged tokens cannot hammer the provider.
 	jwksMinRefreshInterval = time.Minute
+	// jwksMaxStale bounds how long a cached key set keeps verifying tokens
+	// while the provider's signing keys cannot be fetched again.
+	jwksMaxStale = 24 * time.Hour
 	// clockSkew is the leeway allowed on exp, iat and nbf.
 	clockSkew = 2 * time.Minute
 )
@@ -145,28 +148,52 @@ func (p *Provider) keysFor(jwksURI, kid, kty string) ([]any, error) {
 		return out
 	}
 
+	// stale serves a key set that could not be refreshed, for at most
+	// jwksMaxStale after it was fetched.
+	stale := func(set *cachedKeySet, err error) ([]any, error) {
+		if set != nil && p.now().Sub(set.fetchedAt) < jwksMaxStale {
+			if keys := match(set); len(keys) > 0 {
+				return keys, nil
+			}
+		}
+		return nil, err
+	}
+
 	p.mu.RLock()
 	cached := p.jwks[jwksURI]
 	p.mu.RUnlock()
+	if cached != nil && p.now().Sub(cached.fetchedAt) < jwksTTL {
+		if keys := match(cached); len(keys) > 0 {
+			return keys, nil
+		}
+	}
 
+	// One refresh at a time, and at most one attempt, successful or not, per
+	// jwksMinRefreshInterval, so that neither forged key IDs nor an outage of
+	// the provider make every sign-in fetch the key set.
+	p.jwksFetchMu.Lock()
+	defer p.jwksFetchMu.Unlock()
+
+	p.mu.RLock()
+	cached = p.jwks[jwksURI]
+	lastAttempt := p.jwksAttempts[jwksURI]
+	p.mu.RUnlock()
 	now := p.now()
 	if cached != nil && now.Sub(cached.fetchedAt) < jwksTTL {
 		if keys := match(cached); len(keys) > 0 {
 			return keys, nil
 		}
-		if now.Sub(cached.fetchedAt) < jwksMinRefreshInterval {
-			return nil, fmt.Errorf("no signing key matches kid %q", kid)
-		}
+	}
+	if now.Sub(lastAttempt) < jwksMinRefreshInterval {
+		return stale(cached, fmt.Errorf("no signing key matches kid %q", kid))
 	}
 
+	p.mu.Lock()
+	p.jwksAttempts[jwksURI] = now
+	p.mu.Unlock()
 	fresh, err := p.fetchKeySet(jwksURI)
 	if err != nil {
-		if cached != nil {
-			if keys := match(cached); len(keys) > 0 {
-				return keys, nil
-			}
-		}
-		return nil, err
+		return stale(cached, err)
 	}
 	p.mu.Lock()
 	p.jwks[jwksURI] = fresh
@@ -258,7 +285,7 @@ func (p *Provider) verifyIDToken(raw string, v *verifier) (jwt.MapClaims, error)
 	}
 	// OpenID Connect Core 3.1.3.7: an authorized party, when present, must be
 	// this client.
-	if azp, ok := claims["azp"].(string); ok && azp != "" && azp != v.clientID {
+	if azp, ok := claims["azp"]; ok && azp != v.clientID {
 		return nil, errors.New("invalid ID token: unexpected authorized party")
 	}
 	return claims, nil

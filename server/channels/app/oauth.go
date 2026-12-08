@@ -1174,6 +1174,12 @@ func (a *App) AuthorizeOAuthUser(rctx request.CTX, w http.ResponseWriter, r *htt
 		}
 	}
 
+	if *sso.UserAPIEndpoint == "" && userFromToken != nil {
+		// An OpenID Connect provider without a user info endpoint: the
+		// verified ID token alone describes the user.
+		return &OAuthAuthorization{UserInfo: io.NopCloser(strings.NewReader("{}")), IDToken: ar.IdToken, TokenUser: userFromToken}, stateProps, nil
+	}
+
 	req, requestErr = http.NewRequest("GET", *sso.UserAPIEndpoint, strings.NewReader(""))
 	if requestErr != nil {
 		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.service.app_error", map[string]any{"Service": service}, "", http.StatusInternalServerError).Wrap(requestErr)

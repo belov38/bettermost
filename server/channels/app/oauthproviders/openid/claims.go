@@ -29,21 +29,38 @@ func claimString(claims map[string]any, name string) string {
 	return ""
 }
 
-// subjectOf returns the stable identifier of the user. Microsoft Entra ID's
-// sub is pairwise per application, so its object ID is used instead, as the
-// legacy Office 365 sign-in did; every other provider is keyed by sub.
-func subjectOf(claims map[string]any) string {
-	if oid := claimString(claims, "oid"); oid != "" {
-		return oid
+// entraIssuerPrefixes are the issuers of Microsoft Entra ID's v2.0 and v1.0
+// endpoints.
+var entraIssuerPrefixes = []string{"https://login.microsoftonline.com/", "https://sts.windows.net/"}
+
+func isEntraIssuer(iss string) bool {
+	for _, prefix := range entraIssuerPrefixes {
+		if strings.HasPrefix(iss, prefix) {
+			return true
+		}
 	}
-	return claimString(claims, "sub")
+	return false
 }
 
-// userFromClaims builds the user the claims describe. settings may be nil.
-func userFromClaims(claims map[string]any, settings *model.SSOSettings) *model.User {
+// subjectOf returns the stable identifier of the user, read from verified ID
+// token claims. Microsoft Entra ID's sub is pairwise per application, so its
+// object ID is used instead, as the legacy Office 365 sign-in did; every other
+// provider is keyed by sub.
+func subjectOf(tokenClaims map[string]any) string {
+	if isEntraIssuer(claimString(tokenClaims, "iss")) {
+		if oid := claimString(tokenClaims, "oid"); oid != "" {
+			return oid
+		}
+	}
+	return claimString(tokenClaims, "sub")
+}
+
+// userFromClaims builds the user the claims describe, identified by subject.
+// settings may be nil.
+func userFromClaims(claims map[string]any, subject string, settings *model.SSOSettings) *model.User {
 	user := &model.User{}
 
-	authData := subjectOf(claims)
+	authData := subject
 	user.AuthData = &authData
 	user.Email = strings.ToLower(claimString(claims, "email"))
 

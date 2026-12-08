@@ -19,6 +19,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -77,17 +78,22 @@ type Provider struct {
 	// configured with it, so that an ID token can be checked against the
 	// service it was issued for.
 	verifiers map[string]*verifier
-	now       func() time.Time
+	// jwksAttempts records when each key set was last fetched or tried.
+	jwksAttempts map[string]time.Time
+	// jwksFetchMu serializes key set refreshes.
+	jwksFetchMu sync.Mutex
+	now         func() time.Time
 }
 
 // New returns an OpenID Connect provider. It uses a plain HTTP client until an
 // HTTP service is injected with SetHTTPService.
 func New() *Provider {
 	return &Provider{
-		discovery: make(map[string]*cachedDiscovery),
-		jwks:      make(map[string]*cachedKeySet),
-		verifiers: make(map[string]*verifier),
-		now:       time.Now,
+		discovery:    make(map[string]*cachedDiscovery),
+		jwks:         make(map[string]*cachedKeySet),
+		verifiers:    make(map[string]*verifier),
+		jwksAttempts: make(map[string]time.Time),
+		now:          time.Now,
 	}
 }
 
@@ -148,10 +154,9 @@ func (p *Provider) GetSSOSettings(rctx request.CTX, config *model.Config, servic
 	settings := *configured
 	discoveryEndpoint := discoveryEndpointFor(config, service, &settings)
 	if discoveryEndpoint == "" {
-		if model.SafeDereference(settings.AuthEndpoint) == "" || model.SafeDereference(settings.TokenEndpoint) == "" || model.SafeDereference(settings.UserAPIEndpoint) == "" {
-			return nil, fmt.Errorf("no discovery endpoint is configured for %s, and its endpoints are incomplete", service)
-		}
-		return &settings, nil
+		// ID tokens can only be verified against the issuer and signing keys
+		// the discovery document publishes.
+		return nil, fmt.Errorf("no discovery endpoint is configured for %s", service)
 	}
 
 	doc, err := p.getDiscovery(discoveryEndpoint)
@@ -202,11 +207,39 @@ func (p *Provider) getDiscovery(endpoint string) (*discoveryDocument, error) {
 	if doc.Issuer == "" || doc.AuthorizationEndpoint == "" || doc.TokenEndpoint == "" || doc.JwksURI == "" {
 		return nil, errors.New("the OpenID Connect discovery document is missing issuer, authorization_endpoint, token_endpoint or jwks_uri")
 	}
+	if err := checkNoDowngrade(endpoint, &doc); err != nil {
+		return nil, err
+	}
 
 	p.mu.Lock()
 	p.discovery[endpoint] = &cachedDiscovery{doc: &doc, fetchedAt: p.now()}
 	p.mu.Unlock()
 	return &doc, nil
+}
+
+// checkNoDowngrade rejects a discovery document served over HTTPS that points
+// at plain HTTP endpoints, which would send the client secret, the access
+// token or the authorization code in cleartext.
+func checkNoDowngrade(discoveryEndpoint string, doc *discoveryDocument) error {
+	base, err := url.Parse(discoveryEndpoint)
+	if err != nil || base.Scheme != "https" {
+		return nil
+	}
+	for name, endpoint := range map[string]string{
+		"authorization_endpoint": doc.AuthorizationEndpoint,
+		"token_endpoint":         doc.TokenEndpoint,
+		"userinfo_endpoint":      doc.UserinfoEndpoint,
+		"jwks_uri":               doc.JwksURI,
+	} {
+		if endpoint == "" {
+			continue
+		}
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" {
+			return fmt.Errorf("the OpenID Connect discovery document is served over HTTPS, but its %s is not an HTTPS URL", name)
+		}
+	}
+	return nil
 }
 
 func (p *Provider) fetchJSON(url string, v any) error {
@@ -241,8 +274,8 @@ func (p *Provider) GetUserFromIdToken(_ request.CTX, idToken string) (*model.Use
 	if err != nil {
 		return nil, err
 	}
-	user := userFromClaims(claims, nil)
-	if user.AuthData == nil || *user.AuthData == "" {
+	user := userFromClaims(claims, subjectOf(claims), nil)
+	if *user.AuthData == "" {
 		return nil, errors.New("the ID token has no sub claim")
 	}
 	encoded, err := json.Marshal(map[string]any(claims))
@@ -253,26 +286,43 @@ func (p *Provider) GetUserFromIdToken(_ request.CTX, idToken string) (*model.Use
 	return user, nil
 }
 
+// mergeUserInfo merges the user info response over the verified ID token
+// claims. OpenID Connect Core 5.3.2: a non-empty user info response must carry
+// the ID token's sub, or it must not be used.
+func mergeUserInfo(tokenClaims, userInfo map[string]any) (map[string]any, error) {
+	merged := maps.Clone(tokenClaims)
+	if len(userInfo) == 0 {
+		return merged, nil
+	}
+	tokenSub, _ := tokenClaims["sub"].(string)
+	sub, _ := userInfo["sub"].(string)
+	if tokenSub == "" || sub != tokenSub {
+		return nil, errors.New("the sub claim of the user info response does not match the ID token")
+	}
+	maps.Copy(merged, userInfo)
+	return merged, nil
+}
+
 // GetUserFromJSON builds the user from the user info response merged over the
-// claims of the verified ID token, if any.
+// claims of the verified ID token. The user is identified by the ID token
+// alone.
 func (p *Provider) GetUserFromJSON(_ request.CTX, data io.Reader, tokenUser *model.User, settings *model.SSOSettings) (*model.User, error) {
 	var userInfo map[string]any
 	if err := json.NewDecoder(io.LimitReader(data, maxDocumentSize)).Decode(&userInfo); err != nil {
 		return nil, errors.Wrap(err, "failed to parse the user info response")
 	}
 
-	claims := tokenClaims(tokenUser)
-	if claims == nil {
-		claims = map[string]any{}
-	} else if tokenSub, sub := claimString(claims, "sub"), claimString(userInfo, "sub"); sub != "" && sub != tokenSub {
-		// OpenID Connect Core 5.3.2: the user info response must not be used
-		// when its sub differs from the ID token's.
-		return nil, errors.New("the sub claim of the user info response does not match the ID token")
+	idClaims := tokenClaims(tokenUser)
+	if idClaims == nil {
+		return nil, errors.New("the identity provider did not return an ID token")
 	}
-	maps.Copy(claims, userInfo)
+	claims, err := mergeUserInfo(idClaims, userInfo)
+	if err != nil {
+		return nil, err
+	}
 
-	user := userFromClaims(claims, settings)
-	if user.AuthData == nil || *user.AuthData == "" {
+	user := userFromClaims(claims, subjectOf(idClaims), settings)
+	if *user.AuthData == "" {
 		return nil, errors.New("the identity provider did not return a sub claim")
 	}
 	if user.Email == "" {
@@ -293,40 +343,36 @@ func (p *Provider) IsSameUser(_ request.CTX, dbUser, oauthUser *model.User) bool
 // GetClaimValues returns the values of claimPaths, read from the verified ID
 // token merged with the user info response, the latter winning on conflict.
 func (p *Provider) GetClaimValues(rctx request.CTX, in einterfaces.OAuthClaimsInput, claimPaths []string) (map[string][]string, error) {
-	claims := map[string]any{}
-
-	if in.IDToken != "" {
-		if in.Config == nil {
-			return nil, errors.New("no configuration to verify the ID token against")
-		}
-		settings, err := p.GetSSOSettings(rctx, in.Config, in.Service)
-		if err != nil {
-			return nil, err
-		}
-		p.mu.RLock()
-		v := p.verifiers[discoveryEndpointFor(in.Config, in.Service, settings)]
-		p.mu.RUnlock()
-		if v == nil {
-			return nil, errors.New("no discovery document to verify the ID token against")
-		}
-		tokenClaims, err := p.verifyIDToken(strings.TrimSpace(in.IDToken), v)
-		if err != nil {
-			return nil, err
-		}
-		maps.Copy(claims, tokenClaims)
+	if in.IDToken == "" {
+		return nil, errors.New("no ID token to read claims from")
+	}
+	if in.Config == nil {
+		return nil, errors.New("no configuration to verify the ID token against")
+	}
+	settings, err := p.GetSSOSettings(rctx, in.Config, in.Service)
+	if err != nil {
+		return nil, err
+	}
+	p.mu.RLock()
+	v := p.verifiers[discoveryEndpointFor(in.Config, in.Service, settings)]
+	p.mu.RUnlock()
+	if v == nil {
+		return nil, errors.New("no discovery document to verify the ID token against")
+	}
+	idClaims, err := p.verifyIDToken(strings.TrimSpace(in.IDToken), v)
+	if err != nil {
+		return nil, err
 	}
 
+	var userInfo map[string]any
 	if len(in.UserInfo) > 0 {
-		var userInfo map[string]any
-		if err := json.Unmarshal(in.UserInfo, &userInfo); err != nil {
-			return nil, errors.Wrap(err, "failed to parse the user info response")
+		if jsonErr := json.Unmarshal(in.UserInfo, &userInfo); jsonErr != nil {
+			return nil, errors.Wrap(jsonErr, "failed to parse the user info response")
 		}
-		if tokenSub, ok := claims["sub"]; ok {
-			if sub, ok := userInfo["sub"]; ok && sub != tokenSub {
-				return nil, errors.New("the sub claim of the user info response does not match the ID token")
-			}
-		}
-		maps.Copy(claims, userInfo)
+	}
+	claims, err := mergeUserInfo(idClaims, userInfo)
+	if err != nil {
+		return nil, err
 	}
 
 	values := make(map[string][]string, len(claimPaths))

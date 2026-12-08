@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,13 +179,29 @@ func TestGetSSOSettings(t *testing.T) {
 		assert.Equal(t, idp.issuerURL()+"/protocol/openid-connect/token", *settings.TokenEndpoint)
 	})
 
-	t.Run("fails without discovery or endpoints", func(t *testing.T) {
+	t.Run("fails without a discovery endpoint, even with explicit endpoints", func(t *testing.T) {
 		idp := newFakeIdP(t)
 		cfg := testConfig(idp)
 		cfg.OpenIdSettings.DiscoveryEndpoint = new("")
+		cfg.OpenIdSettings.AuthEndpoint = new(idp.issuerURL() + "/protocol/openid-connect/auth")
+		cfg.OpenIdSettings.TokenEndpoint = new(idp.issuerURL() + "/protocol/openid-connect/token")
+		cfg.OpenIdSettings.UserAPIEndpoint = new(idp.issuerURL() + "/protocol/openid-connect/userinfo")
 
 		_, err := New().GetSSOSettings(request.TestContext(t), cfg, model.ServiceOpenid)
 		require.Error(t, err)
+	})
+
+	t.Run("rejects an HTTPS discovery document pointing at HTTP endpoints", func(t *testing.T) {
+		doc := &discoveryDocument{
+			Issuer:                "https://idp.example.com",
+			AuthorizationEndpoint: "https://idp.example.com/auth",
+			TokenEndpoint:         "http://idp.example.com/token",
+			JwksURI:               "https://idp.example.com/certs",
+		}
+		require.Error(t, checkNoDowngrade("https://idp.example.com/.well-known/openid-configuration", doc))
+		require.NoError(t, checkNoDowngrade("http://localhost:8080/.well-known/openid-configuration", doc))
+		doc.TokenEndpoint = "https://idp.example.com/token"
+		require.NoError(t, checkNoDowngrade("https://idp.example.com/.well-known/openid-configuration", doc))
 	})
 
 	t.Run("fails on an unreachable discovery endpoint", func(t *testing.T) {
@@ -250,6 +267,12 @@ func TestGetUserFromIdToken(t *testing.T) {
 		"foreign authorized party": func() string {
 			return idp.signRSA(t, idp.claims(map[string]any{"azp": "other-client"}))
 		},
+		"empty authorized party": func() string {
+			return idp.signRSA(t, idp.claims(map[string]any{"azp": ""}))
+		},
+		"non-string authorized party": func() string {
+			return idp.signRSA(t, idp.claims(map[string]any{"azp": 42}))
+		},
 		"signed by another key": func() string {
 			other, err := rsa.GenerateKey(rand.Reader, 2048)
 			require.NoError(t, err)
@@ -303,6 +326,59 @@ func TestGetUserFromIdToken(t *testing.T) {
 	})
 }
 
+func TestKeySetRefresh(t *testing.T) {
+	p, idp, _, rctx := setup(t)
+	_, err := p.GetUserFromIdToken(rctx, idp.signRSA(t, idp.claims(nil)))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, idp.jwksRequests.Load())
+
+	at := func(d time.Duration) {
+		p.now = func() time.Time { return time.Now().Add(d) }
+	}
+	tokenAt := func(d time.Duration) string {
+		return idp.signRSA(t, idp.claims(map[string]any{
+			"exp": time.Now().Add(d + 5*time.Minute).Unix(),
+			"iat": time.Now().Add(d).Unix(),
+		}))
+	}
+	t.Cleanup(func() { p.now = time.Now })
+
+	t.Run("throttles refreshes for unknown key IDs, concurrent or not", func(t *testing.T) {
+		at(2 * jwksMinRefreshInterval)
+		var wg sync.WaitGroup
+		for range 10 {
+			wg.Go(func() {
+				_, _ = p.keysFor(idp.issuerURL()+"/protocol/openid-connect/certs", "unknown", "RSA")
+			})
+		}
+		wg.Wait()
+		assert.EqualValues(t, 2, idp.jwksRequests.Load())
+	})
+
+	// Make the key set unreachable: refreshes fail from here on.
+	jwksURI := idp.issuerURL() + "/protocol/openid-connect/certs"
+	p.mu.Lock()
+	for k, v := range p.verifiers {
+		v2 := *v
+		v2.jwksURI = idp.server.URL + "/gone"
+		p.verifiers[k] = &v2
+		p.jwks[v2.jwksURI] = p.jwks[jwksURI]
+	}
+	p.mu.Unlock()
+
+	t.Run("keeps a stale key set while the provider is unreachable", func(t *testing.T) {
+		at(3 * jwksTTL)
+		_, err := p.GetUserFromIdToken(rctx, tokenAt(3*jwksTTL))
+		require.NoError(t, err)
+	})
+
+	t.Run("stops trusting a key set that could not be refreshed for too long", func(t *testing.T) {
+		at(jwksMaxStale + time.Hour)
+		_, err := p.GetUserFromIdToken(rctx, tokenAt(jwksMaxStale+time.Hour))
+		require.Error(t, err)
+	})
+}
+
 func TestEntraIDTenantIssuer(t *testing.T) {
 	idp := newFakeIdP(t)
 	idp.issuer = "https://login.microsoftonline.com/{tenantid}/v2.0"
@@ -330,52 +406,71 @@ func TestGetUserFromJSON(t *testing.T) {
 	p, idp, cfg, rctx := setup(t)
 	settings, err := p.GetSSOSettings(rctx, cfg, model.ServiceOpenid)
 	require.NoError(t, err)
-
-	t.Run("builds the user from user info alone", func(t *testing.T) {
-		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"abc","email":"Bob@Example.com","name":"Bob van Dijk"}`), nil, settings)
+	const sub = "f1b2c3d4-0000-4000-8000-000000000001"
+	tokenUser := func(t *testing.T, overrides map[string]any) *model.User {
+		t.Helper()
+		u, err := p.GetUserFromIdToken(rctx, idp.signRSA(t, idp.claims(overrides)))
 		require.NoError(t, err)
-		assert.Equal(t, "abc", *user.AuthData)
-		assert.Equal(t, "bob@example.com", user.Email)
-		assert.Equal(t, "bob", user.Username)
-		assert.Equal(t, "Bob", user.FirstName)
-		assert.Equal(t, "van Dijk", user.LastName)
+		return u
+	}
+
+	t.Run("completes ID token claims with user info", func(t *testing.T) {
+		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"`+sub+`","given_name":"Janet"}`), tokenUser(t, nil), settings)
+		require.NoError(t, err)
+		assert.Equal(t, sub, *user.AuthData)
+		assert.Equal(t, "jane.doe@example.com", user.Email)
+		assert.Equal(t, "jane.doe", user.Username)
+		assert.Equal(t, "Janet", user.FirstName, "user info wins")
+		assert.Equal(t, "Doe", user.LastName)
 		assert.Empty(t, user.AuthService, "the app sets the service")
 		assert.Empty(t, user.Props)
+	})
+
+	t.Run("splits the name claim", func(t *testing.T) {
+		u := tokenUser(t, map[string]any{"given_name": nil, "family_name": nil, "name": "Bob van Dijk"})
+		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{}`), u, settings)
+		require.NoError(t, err)
+		assert.Equal(t, "Bob", user.FirstName)
+		assert.Equal(t, "van Dijk", user.LastName)
+	})
+
+	t.Run("signs in from the ID token alone without user info", func(t *testing.T) {
+		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{}`), tokenUser(t, nil), settings)
+		require.NoError(t, err)
+		assert.Equal(t, sub, *user.AuthData)
+		assert.Equal(t, "jane.doe@example.com", user.Email)
 	})
 
 	t.Run("uses the preferred username when enabled", func(t *testing.T) {
 		s := *settings
 		s.UsePreferredUsername = new(true)
-		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"abc","email":"bob@example.com","preferred_username":"bobby@corp"}`), nil, &s)
+		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"`+sub+`","preferred_username":"bobby@corp"}`), tokenUser(t, nil), &s)
 		require.NoError(t, err)
 		assert.Equal(t, "bobby", user.Username)
 	})
 
-	t.Run("completes user info with ID token claims", func(t *testing.T) {
-		tokenUser, err := p.GetUserFromIdToken(rctx, idp.signRSA(t, idp.claims(map[string]any{"oid": "object-id"})))
+	t.Run("keys other providers by sub even with an oid claim", func(t *testing.T) {
+		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"`+sub+`","oid":"from-user-info"}`), tokenUser(t, map[string]any{"oid": "object-id"}), settings)
 		require.NoError(t, err)
-		user, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"f1b2c3d4-0000-4000-8000-000000000001","given_name":"Janet"}`), tokenUser, settings)
-		require.NoError(t, err)
-		assert.Equal(t, "object-id", *user.AuthData)
-		assert.Equal(t, "jane.doe@example.com", user.Email)
-		assert.Equal(t, "Janet", user.FirstName, "user info wins")
-		assert.Equal(t, "Doe", user.LastName)
-		assert.Empty(t, user.Props)
+		assert.Equal(t, sub, *user.AuthData)
 	})
 
 	t.Run("rejects user info about another subject", func(t *testing.T) {
-		tokenUser, err := p.GetUserFromIdToken(rctx, idp.signRSA(t, idp.claims(nil)))
-		require.NoError(t, err)
-		_, err = p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"someone-else","email":"x@example.com"}`), tokenUser, settings)
+		_, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"someone-else","email":"x@example.com"}`), tokenUser(t, nil), settings)
 		require.Error(t, err)
 	})
 
-	t.Run("requires sub and email", func(t *testing.T) {
-		_, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"email":"x@example.com"}`), nil, settings)
+	t.Run("rejects user info without a subject", func(t *testing.T) {
+		_, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"email":"x@example.com"}`), tokenUser(t, nil), settings)
 		require.Error(t, err)
-		_, err = p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"abc"}`), nil, settings)
+	})
+
+	t.Run("requires an ID token and an email", func(t *testing.T) {
+		_, err := p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"abc","email":"x@example.com"}`), nil, settings)
 		require.Error(t, err)
-		_, err = p.GetUserFromJSON(rctx, strings.NewReader(`not json`), nil, settings)
+		_, err = p.GetUserFromJSON(rctx, strings.NewReader(`{"sub":"`+sub+`"}`), tokenUser(t, map[string]any{"email": nil}), settings)
+		require.Error(t, err)
+		_, err = p.GetUserFromJSON(rctx, strings.NewReader(`not json`), tokenUser(t, nil), settings)
 		require.Error(t, err)
 	})
 }
@@ -424,6 +519,20 @@ func TestGetClaimValues(t *testing.T) {
 	t.Run("rejects user info about another subject", func(t *testing.T) {
 		_, err := p.GetClaimValues(rctx, einterfaces.OAuthClaimsInput{
 			Service: model.ServiceOpenid, UserInfo: []byte(`{"sub":"other"}`), IDToken: idToken, Config: cfg,
+		}, []string{"department"})
+		require.Error(t, err)
+	})
+
+	t.Run("rejects user info without a subject", func(t *testing.T) {
+		_, err := p.GetClaimValues(rctx, einterfaces.OAuthClaimsInput{
+			Service: model.ServiceOpenid, UserInfo: []byte(`{"department":"Sales"}`), IDToken: idToken, Config: cfg,
+		}, []string{"department"})
+		require.Error(t, err)
+	})
+
+	t.Run("requires an ID token", func(t *testing.T) {
+		_, err := p.GetClaimValues(rctx, einterfaces.OAuthClaimsInput{
+			Service: model.ServiceOpenid, UserInfo: userInfo, Config: cfg,
 		}, []string{"department"})
 		require.Error(t, err)
 	})
