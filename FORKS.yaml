@@ -26,5 +26,115 @@ ignored_forks:
   - repo: belov38/bettermost
     reason: "Bettermost itself."
 
+  - repo: ahctsllc/mattermost
+    reason: "Dependabot-only branches."
+
+  - repo: yvettejade/mattermost
+    reason: "Cursor/Grok AI pipeline experiments; no license, fork-specific."
+
+  - repo: jyaghob/mattermost
+    reason: "Tag sync only."
+
+  - repo: ceo-chaeum-ai/chaeum-messenger-server
+    reason: "Korean rebrand plus license-check removal; touches server/enterprise, no license."
+
+  - repo: jdefaver/mattermost
+    reason: "Internal patches (disables unlicensed user limit); touches server/enterprise."
+
+  - repo: artslabcreatives/mattermost
+    reason: "Copilot-generated Uppy upload experiment; no license."
+
+  - repo: Taruvi-ai/mattermost
+    reason: "README/deploy workflow only."
+
+  - repo: tnir/mattermost
+    reason: "Mirror of upstream release branches (backports already upstream)."
+
+  - repo: VinuSoftware/mattermost-mobile
+    reason: "Mirror of upstream release branch."
+
+  - repo: friscojosh/ifl-chat-mobile
+    reason: "Rebrand fork tracking upstream releases."
+
+  - repo: ytret/mattermost-desktop
+    reason: "Version bumps and upstream merges only."
+
+  - repo: myappx-platform/myappx-desktop
+    reason: "Different product built on desktop (Stagehand/ZK automation)."
+
+  - repo: YunLv-L/mattermost-mobile
+    reason: "AI-patch styling experiments."
+
 # Fork commits/branches already audited (cherry-picked, adapted, or skipped).
-reviewed_commits: []
+reviewed_commits:
+  - repo: thegabrielobo/mattermost-mobile
+    sha: 13d63e6c
+    status: cherry-picked
+    date: "2026-12-09"
+    notes: "Ported as ef9db90c; dropped the fork's .github workflow."
+
+  - repo: TinkerNorth/mattermost-android
+    sha: fb6e3b95
+    status: cherry-picked
+    date: "2026-12-09"
+    notes: "Ported as 35b39d66; retry push-proxy verification until verified."
+
+  - repo: andrewwutw/desktop
+    sha: eadebc05
+    status: skipped
+    date: "2026-12-09"
+    notes: "Non-ASCII team names in Calls pop-out regex: Bettermost/Mattermost server only allows [a-z0-9-] team names, so not reachable."
+
+  - repo: famjankalaelina-debug/desktop
+    sha: b346d186
+    status: skipped
+    date: "2026-12-09"
+    notes: "Chromium PDF viewer subframe allowlist already present in Bettermost desktop."
+
+  - repo: nihar777/mattermost-mobile
+    sha: 0c049fd3
+    status: skipped
+    date: "2026-12-09"
+    notes: "Security regression: skips the URL scheme allowlist entirely when no CustomUrlSchemes are configured, letting unknown schemes become clickable."
+
+  - repo: nihar777/mattermost-mobile
+    sha: 10e0f094
+    status: skipped
+    date: "2026-12-09"
+    notes: "Same change as mattermost-mobile#10356, already ported (adapted)."
+
+  - repo: thegabrielobo/mattermost-mobile
+    sha: 1e982740
+    status: skipped
+    date: "2026-12-09"
+    notes: "Branch head (merge of 13d63e6c); reviewed."
+
+  - repo: TinkerNorth/mattermost-android
+    sha: b52adef5
+    status: skipped
+    date: "2026-12-09"
+    notes: "Branch head: release automation on top of fb6e3b95 (ported); rest is fork-specific CI."
+
+  - repo: TinkerNorth/mattermost-android
+    sha: 78c6fe12
+    status: skipped
+    date: "2026-12-09"
+    notes: "Branch head: fork release automation only."
+
+  - repo: nihar777/mattermost-mobile
+    sha: 0cd4d97a
+    status: skipped
+    date: "2026-12-09"
+    notes: "Branch head: merge of 10e0f094 (already ported via #10356)."
+
+  - repo: andrewwutw/desktop
+    sha: 4db14d97
+    status: skipped
+    date: "2026-12-09"
+    notes: "Same non-ASCII team-name fix on release-6.4.0 branch; not reachable."
+
+  - repo: andrewwutw/desktop
+    sha: ced5a032
+    status: skipped
+    date: "2026-12-09"
+    notes: "Same non-ASCII team-name fix on release-6.3.2 branch; not reachable."
