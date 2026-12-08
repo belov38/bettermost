@@ -619,8 +619,9 @@ func TestAuthorizeOAuthUser(t *testing.T) {
 
 	t.Run("with an oversized token response", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, err := w.Write([]byte(strings.Repeat("a", 2*maxOAuthTokenResponseSize)))
-			require.NoError(t, err)
+			// The client stops reading at maxOAuthTokenResponseSize and hangs
+			// up, so this write may fail with a broken pipe.
+			_, _ = w.Write([]byte(strings.Repeat("a", 2*maxOAuthTokenResponseSize)))
 		}))
 		defer server.Close()
 

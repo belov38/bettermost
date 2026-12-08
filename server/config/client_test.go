@@ -935,6 +935,40 @@ func TestGetLimitedClientConfig(t *testing.T) {
 			},
 		},
 		{
+			"SSO through OpenID Connect providers without a license",
+			&model.Config{
+				GitLabSettings: model.SSOSettings{
+					Enable:      new(true),
+					ButtonText:  new("Company GitLab"),
+					ButtonColor: new("#FC6D26"),
+				},
+				GoogleSettings: model.SSOSettings{
+					Enable: new(true),
+				},
+				Office365Settings: model.Office365Settings{
+					Enable: new(true),
+				},
+				OpenIdSettings: model.SSOSettings{
+					Enable:      new(true),
+					ButtonText:  new("Keycloak"),
+					ButtonColor: new("#4D4D4D"),
+				},
+			},
+			"",
+			nil,
+			map[string]string{
+				"EnableSignUpWithGitLab":    "true",
+				"GitLabButtonText":          "Company GitLab",
+				"GitLabButtonColor":         "#FC6D26",
+				"EnableSignUpWithGoogle":    "true",
+				"EnableSignUpWithOffice365": "true",
+				"EnableSignUpWithOpenId":    "true",
+				"OpenIdButtonText":          "Keycloak",
+				"OpenIdButtonColor":         "#4D4D4D",
+			},
+			nil,
+		},
+		{
 			"password settings",
 			&model.Config{
 				PasswordSettings: model.PasswordSettings{

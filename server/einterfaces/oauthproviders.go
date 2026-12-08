@@ -5,6 +5,7 @@ package einterfaces
 
 import (
 	"io"
+	"sync"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
@@ -42,13 +43,20 @@ type OAuthClaimsProvider interface {
 	GetClaimValues(rctx request.CTX, in OAuthClaimsInput, claimPaths []string) (map[string][]string, error)
 }
 
-var oauthProviders = make(map[string]OAuthProvider)
+var (
+	oauthProvidersMu sync.RWMutex
+	oauthProviders   = make(map[string]OAuthProvider)
+)
 
 func RegisterOAuthProvider(name string, newProvider OAuthProvider) {
+	oauthProvidersMu.Lock()
+	defer oauthProvidersMu.Unlock()
 	oauthProviders[name] = newProvider
 }
 
 func GetOAuthProvider(name string) OAuthProvider {
+	oauthProvidersMu.RLock()
+	defer oauthProvidersMu.RUnlock()
 	provider, ok := oauthProviders[name]
 	if ok {
 		return provider

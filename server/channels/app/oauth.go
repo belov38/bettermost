@@ -769,6 +769,35 @@ func oauthAuthorizationScope(service string, sso *model.SSOSettings) string {
 	return scope
 }
 
+// errOAuthRedirectDowngrade stops a redirect that would carry OAuth
+// credentials from HTTPS to plain HTTP.
+var errOAuthRedirectDowngrade = errors.New("refusing to follow a redirect from HTTPS to HTTP")
+
+// oauthHTTPClient returns the client for the code exchange and the user info
+// request. It refuses redirects from HTTPS to HTTP, which would resend the
+// client secret or the access token in cleartext.
+func (a *App) oauthHTTPClient() *http.Client {
+	client := a.HTTPService().MakeClient(false)
+	client.CheckRedirect = oauthCheckRedirect
+	return client
+}
+
+func oauthCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL.Scheme == "https" {
+		return nil
+	}
+	// Once any hop has used HTTPS, never fall back to HTTP.
+	for _, prev := range via {
+		if prev.URL.Scheme == "https" {
+			return errOAuthRedirectDowngrade
+		}
+	}
+	return nil
+}
+
 func (a *App) getSSOProvider(service string) (einterfaces.OAuthProvider, *model.AppError) {
 	sso := a.Config().GetSSOService(service)
 	if sso == nil || !*sso.Enable {
@@ -1137,7 +1166,7 @@ func (a *App) AuthorizeOAuthUser(rctx request.CTX, w http.ResponseWriter, r *htt
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := a.HTTPService().MakeClient(false).Do(req)
+	resp, err := a.oauthHTTPClient().Do(req)
 	if err != nil {
 		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.token_failed.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
@@ -1174,6 +1203,12 @@ func (a *App) AuthorizeOAuthUser(rctx request.CTX, w http.ResponseWriter, r *htt
 		}
 	}
 
+	if *sso.UserAPIEndpoint == "" && userFromToken != nil {
+		// An OpenID Connect provider without a user info endpoint: the
+		// verified ID token alone describes the user.
+		return &OAuthAuthorization{UserInfo: io.NopCloser(strings.NewReader("{}")), IDToken: ar.IdToken, TokenUser: userFromToken}, stateProps, nil
+	}
+
 	req, requestErr = http.NewRequest("GET", *sso.UserAPIEndpoint, strings.NewReader(""))
 	if requestErr != nil {
 		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.service.app_error", map[string]any{"Service": service}, "", http.StatusInternalServerError).Wrap(requestErr)
@@ -1183,7 +1218,7 @@ func (a *App) AuthorizeOAuthUser(rctx request.CTX, w http.ResponseWriter, r *htt
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+ar.AccessToken)
 
-	resp, err = a.HTTPService().MakeClient(false).Do(req)
+	resp, err = a.oauthHTTPClient().Do(req)
 	if err != nil {
 		return nil, stateProps, model.NewAppError("AuthorizeOAuthUser", "api.user.authorize_oauth_user.service.app_error", map[string]any{"Service": service}, "", http.StatusInternalServerError).Wrap(err)
 	} else if resp.StatusCode != http.StatusOK {

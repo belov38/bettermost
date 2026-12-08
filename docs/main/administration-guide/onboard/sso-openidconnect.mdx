@@ -1,7 +1,8 @@
 ---
 title: "OpenID Connect Single Sign-On"
 ---
-<PlanAvailability slug="all-commercial" />
+
+Bettermost includes its own OpenID Connect provider, so OpenID Connect sign-in needs no license.
 
 Mattermost provides OpenID Connect support for [GitLab](/administration-guide/onboard/sso-gitlab), [Google Apps](/administration-guide/onboard/sso-google), and [Entra ID](/administration-guide/onboard/sso-entraid). With OpenID Connect, users can also use their login to Keycloak, Atlassian Crowd, Apple, Microsoft, Salesforce, Auth0, Ory.sh, Facebook, Okta, OneLogin, and Azure AD, as well as others, as a Single Sign-on (SSO) service for team creation, account creation, and user login.
 
@@ -21,14 +22,42 @@ Follow these steps to configure a service provider using OpenID Connect.
 4.  Enter the **Client ID**.
 5.  Enter the **Client Secret**.
 6.  Specify a **Button Name** and **Button Color** for the OpenID Connect option on the Mattermost login page.
-7.  Select **Save**.
-8.  Restart your Mattermost server to see the changes take effect.
+7.  Select **Save**. The sign-in button appears on the login page without a server restart.
 
 <Note>
 
 \- When Mattermost is configured to use OpenID Connect for user authentication, the following user attribute changes can't be made through the Mattermost API: first name, last name, or username. OpenID Connect must be the authoritative source for these user attributes. - Admins can configure Mattermost to use the `preferred_username` claim from the OpenID token as the Mattermost username. Enable the **Use preferred username** option in the provider's settings under **System Console \> Authentication \> OpenID Connect**. See the [authentication configuration settings](/administration-guide/configure/authentication-configuration-settings#openid-connect) for details. - The **Discovery Endpoint** setting can be used to determine the connectivity and availability of arbitrary hosts. System admins concerned about this can use custom admin roles to limit access to modifying these settings. See the [delegated granular administration](/administration-guide/onboard/delegated-granular-administration#edit-privileges-of-admin-roles-advanced)) documentation for details.
 
 </Note>
+
+## Example: Keycloak
+
+1.  In the Keycloak admin console, select your realm, then go to **Clients \> Create client**.
+    - **Client type**: `OpenID Connect`. **Client ID**: for example `bettermost`.
+    - Turn on **Client authentication** and keep **Standard flow** enabled.
+    - **Valid redirect URIs**: `{your-bettermost-url}/signup/openid/complete`.
+2.  On the client's **Credentials** tab, copy the **Client secret**.
+3.  In Bettermost, go to **System Console \> Authentication \> OpenID Connect**, select **OpenID Connect (Other)**, and enter:
+    - **Discovery Endpoint**: `https://{keycloak-host}/realms/{realm}/.well-known/openid-configuration`
+    - **Client ID** and **Client Secret** from the steps above.
+    - **Button Name**, for example `Keycloak`.
+4.  Select **Save**, sign out, and select the new button on the login page.
+
+How Bettermost uses what Keycloak sends:
+
+- Users are matched by the `sub` claim, so renaming a user or changing their email in Keycloak keeps their Bettermost account.
+- The `email` claim is required. Mark email addresses as verified in Keycloak, and don't allow self-registration with unverified emails, because Bettermost trusts the email address the provider sends.
+- The username is the part of the email address before the `@`, or the `preferred_username` claim when **Use Preferred Username** is on.
+- The ID token signature, issuer, audience and expiry are verified against the keys in the provider's discovery document. RS, PS, ES and HS (client secret) algorithms are supported.
+- A discovery endpoint is required, and the provider must return an ID token. A discovery document served over HTTPS must list only HTTPS endpoints. Providers without a UserInfo endpoint are supported: the ID token claims are used alone.
+
+<Note>
+
+Bettermost connects to the identity provider under the same rules as other outgoing requests. If Keycloak runs on a private network address or on `localhost`, add its host name to [Allow untrusted internal connections to](/administration-guide/configure/environment-configuration-settings#allow-untrusted-internal-connections) (`ServiceSettings.AllowedUntrustedInternalConnections`), or sign-in fails while fetching the discovery document or exchanging the code.
+
+</Note>
+
+The same steps work for other OpenID Connect providers such as Authentik, Zitadel, Authelia, Dex, Okta and Auth0: create a confidential client with the redirect URI above, and enter its discovery endpoint, client ID and secret.
 
 ## Sync user attributes from OpenID Connect claims
 
