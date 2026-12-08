@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -150,6 +150,26 @@ describe("ManagedCliInstaller", () => {
     writeFileSync(path.join(root, "antigravity", ".lock"), "2147483646");
     await mk().ensure(register("a.tgz", goodTar("1"), "1.0.0"));
     expect(readdirSync(path.join(root, "antigravity")).includes(".lock")).toBe(false);
+  });
+
+  it.each([
+    ["own pid (pid reuse after container restart)", () => JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() })],
+    ["other hostname", () => JSON.stringify({ pid: process.ppid, hostname: "some-other-pod", startedAt: new Date().toISOString() })],
+    ["older than 15 minutes", () => JSON.stringify({ pid: process.ppid, hostname: hostname(), startedAt: new Date(Date.now() - 16 * 60_000).toISOString() })],
+    ["legacy bare pid", () => String(process.pid)],
+  ])("treats a lock as stale: %s", async (_n, content) => {
+    mkdirSync(path.join(root, "antigravity"), { recursive: true });
+    writeFileSync(path.join(root, "antigravity", ".lock"), content());
+    await mk().ensure(register("a.tgz", goodTar("1"), "1.0.0"));
+    expect(readdirSync(path.join(root, "antigravity")).includes(".lock")).toBe(false);
+  });
+
+  it("does not load or trust a non-executable file as current", async () => {
+    const inst = mk();
+    await inst.ensure(register("a.tgz", goodTar("1"), "1.0.0"));
+    const exe = (await inst.currentExecutable())!;
+    chmodSync(exe, 0o644);
+    expect(await inst.currentExecutable()).toBeUndefined();
   });
 
   it("single-flight: two concurrent ensure() share one download", async () => {

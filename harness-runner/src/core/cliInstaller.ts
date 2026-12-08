@@ -2,7 +2,8 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { chmod, mkdir, open, readdir, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -33,6 +34,7 @@ const ANTIGRAVITY_STORAGE_PREFIX = "https://storage.googleapis.com/antigravity-p
 const ANTIGRAVITY_EXECUTABLE = "antigravity";
 const MARKER = ".install-complete.json";
 const LOCK_WAIT_MS = 60_000;
+const LOCK_MAX_AGE_MS = 15 * 60_000;
 
 export function antigravityTarget(platform: NodeJS.Platform, arch: string, musl: boolean): string | undefined {
   if (platform !== "linux" || (arch !== "x64" && arch !== "arm64")) return undefined;
@@ -84,7 +86,7 @@ interface Marker {
 }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const exists = (p: string) => readFile(p).then(() => true, () => false);
+const isExecutableFile = (p: string) => stat(p).then((st) => st.isFile() && (st.mode & 0o111) !== 0, () => false);
 
 function runTar(args: string[], stdoutTo?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -93,8 +95,13 @@ function runTar(args: string[], stdoutTo?: string): Promise<string> {
     let err = "";
     child.stderr.on("data", (d: Buffer) => (err += d.toString()));
     let written: Promise<void> | undefined;
-    if (stdoutTo) written = pipeline(child.stdout, createWriteStream(stdoutTo, { mode: 0o755 }));
-    else child.stdout.on("data", (d: Buffer) => (out += d.toString()));
+    if (stdoutTo) {
+      written = pipeline(child.stdout, createWriteStream(stdoutTo, { mode: 0o755 }));
+      written.catch((e) => {
+        child.kill();
+        reject(e);
+      });
+    } else child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.on("error", reject);
     child.on("close", (code) => {
       if (code !== 0) return reject(new Error(`tar failed (${code}): ${err.trim()}`));
@@ -146,7 +153,7 @@ export class ManagedCliInstaller {
   private async readMarker(dir: string): Promise<Marker | undefined> {
     try {
       const m = JSON.parse(await readFile(path.join(dir, MARKER), "utf8")) as Marker;
-      return typeof m.executableName === "string" && (await exists(path.join(dir, m.executableName))) ? m : undefined;
+      return typeof m.executableName === "string" && (await isExecutableFile(path.join(dir, m.executableName))) ? m : undefined;
     } catch {
       return undefined;
     }
@@ -258,31 +265,41 @@ export class ManagedCliInstaller {
     }
   }
 
+  private lockIsStale(raw: string): boolean {
+    try {
+      const l = JSON.parse(raw) as { pid?: unknown; hostname?: unknown; startedAt?: unknown };
+      if (typeof l.pid !== "number" || !Number.isInteger(l.pid) || l.pid <= 0) return true;
+      if (l.hostname !== hostname() || l.pid === process.pid) return true;
+      const started = typeof l.startedAt === "string" ? Date.parse(l.startedAt) : Number.NaN;
+      if (!(Date.now() - started < LOCK_MAX_AGE_MS)) return true;
+      try {
+        process.kill(l.pid, 0);
+      } catch (e) {
+        return (e as NodeJS.ErrnoException).code !== "EPERM";
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
   private async acquireLock(): Promise<() => Promise<void>> {
     const lock = path.join(this.toolDir, ".lock");
+    const tmp = path.join(this.toolDir, `.lock.${process.pid}.tmp`);
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
+      // Write the full content first, then link(2) it into place so readers never see a half-written lock.
+      await writeFile(tmp, JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() }));
       try {
-        const fh = await open(lock, "wx");
-        await fh.writeFile(String(process.pid));
-        await fh.close();
+        await link(tmp, lock);
+        await unlink(tmp);
         return () => unlink(lock).catch(() => undefined);
       } catch (e) {
+        await unlink(tmp).catch(() => undefined);
         if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       }
-      const pid = Number.parseInt(await readFile(lock, "utf8").catch(() => ""), 10);
-      let alive = true;
-      if (Number.isInteger(pid) && pid > 0) {
-        try {
-          process.kill(pid, 0);
-        } catch (e) {
-          alive = (e as NodeJS.ErrnoException).code === "EPERM";
-        }
-      } else {
-        // Empty/garbled lock: a writer may be mid-write; only stale once it has sat there a while.
-        alive = await stat(lock).then((st) => Date.now() - st.mtimeMs < 5_000, () => false);
-      }
-      if (!alive) {
+      const raw = await readFile(lock, "utf8").catch(() => undefined);
+      if (raw === undefined || this.lockIsStale(raw)) {
         await unlink(lock).catch(() => undefined);
         continue;
       }
