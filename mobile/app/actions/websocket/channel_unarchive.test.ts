@@ -27,6 +27,13 @@ describe('channel unarchive persistence (GH-26673)', () => {
     let channel: Channel;
     let member: ChannelMembership;
 
+    const waitForChannelFetch = async () => {
+        while (getChannel.mock.calls.length === 0) {
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+    };
+
     beforeEach(async () => {
         await DatabaseManager.init([serverUrl]);
         const {operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
@@ -127,6 +134,7 @@ describe('channel unarchive persistence (GH-26673)', () => {
         }));
 
         const recovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await waitForChannelFetch();
         await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
         releaseChannel(channel);
         await recovery;
@@ -144,6 +152,7 @@ describe('channel unarchive persistence (GH-26673)', () => {
         }));
 
         const firstRecovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await waitForChannelFetch();
         await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
         const secondRecovery = handleChannelUnarchiveEvent(serverUrl, msg);
         releaseChannel(channel);
@@ -152,6 +161,27 @@ describe('channel unarchive persistence (GH-26673)', () => {
         expect((await getChannelById(database, channelId))?.deleteAt).toBe(0);
         expect(await getMyChannel(database, channelId)).toBeDefined();
         expect(getChannel).toHaveBeenCalledTimes(2);
+    });
+
+    it('should drop a queued unarchive when a newer archive arrives before it runs', async () => {
+        const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        let releaseChannel: (value: Channel) => void = () => {};
+        getChannel.mockReturnValueOnce(new Promise<Channel>((resolve) => {
+            releaseChannel = resolve;
+        }));
+        const archived = {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage;
+
+        const firstRecovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await waitForChannelFetch();
+        await handleChannelDeletedEvent(serverUrl, archived);
+        const secondRecovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await handleChannelDeletedEvent(serverUrl, archived);
+        releaseChannel(channel);
+        await Promise.all([firstRecovery, secondRecovery]);
+
+        expect(await getChannelById(database, channelId)).toBeUndefined();
+        expect(await getMyChannel(database, channelId)).toBeUndefined();
+        expect(getChannel).toHaveBeenCalledTimes(1);
     });
 
     it('should ignore the event while the channel is being archived locally', async () => {

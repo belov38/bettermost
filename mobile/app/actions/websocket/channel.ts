@@ -37,11 +37,12 @@ type ChannelUnarchiveEvent = {
     };
 };
 
-const pendingChannelUnarchives = new Map<string, Promise<void>>();
-
-// Channels archived again while their unarchive recovery was still fetching; the
-// recovery must not commit the stale active channel over the newer archive.
-const archivedDuringUnarchive = new Set<string>();
+// Unarchive recoveries run one at a time per channel, in arrival order. Each one is
+// superseded, and commits nothing, if the channel is archived after it started, so a
+// stale active channel never overwrites a newer archive.
+let channelLifecycleSeq = 0;
+const channelUnarchiveQueue = new Map<string, Promise<void>>();
+const lastChannelArchiveSeq = new Map<string, number>();
 
 const channelUnarchiveKey = (serverUrl: string, channelId: string) => JSON.stringify([serverUrl, channelId]);
 
@@ -87,32 +88,32 @@ export async function handleChannelCreatedEvent(serverUrl: string, msg: any) {
 
 export async function handleChannelUnarchiveEvent(serverUrl: string, msg: ChannelUnarchiveEvent) {
     const key = channelUnarchiveKey(serverUrl, msg.data.channel_id);
-    const pending = pendingChannelUnarchives.get(key);
-    if (pending) {
-        // An unarchive that follows an archive of the same pending recovery is newer
-        // than both; run it again once the invalidated recovery has finished.
-        const rerun = archivedDuringUnarchive.has(key);
-        logDebug('handleChannelUnarchiveEvent: recovery already in progress', msg.data.channel_id);
-        await pending;
-        if (rerun) {
-            await handleChannelUnarchiveEvent(serverUrl, msg);
-        }
-        return;
-    }
+    const startSeq = ++channelLifecycleSeq;
+    const isSuperseded = () => (lastChannelArchiveSeq.get(key) ?? 0) > startSeq;
 
-    const operation = recoverUnarchivedChannel(serverUrl, msg);
-    pendingChannelUnarchives.set(key, operation);
+    const previous = channelUnarchiveQueue.get(key);
+    if (previous) {
+        logDebug('handleChannelUnarchiveEvent: recovery already in progress, queued', msg.data.channel_id);
+    }
+    const operation = (previous ?? Promise.resolve()).then(() => recoverUnarchivedChannel(serverUrl, msg, isSuperseded));
+    channelUnarchiveQueue.set(key, operation);
     try {
         await operation;
     } finally {
-        pendingChannelUnarchives.delete(key);
-        archivedDuringUnarchive.delete(key);
+        if (channelUnarchiveQueue.get(key) === operation) {
+            channelUnarchiveQueue.delete(key);
+            lastChannelArchiveSeq.delete(key);
+        }
     }
 }
 
-async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchiveEvent) {
+async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchiveEvent, isSuperseded: () => boolean) {
     try {
         const channelId = msg.data.channel_id;
+        if (isSuperseded()) {
+            logDebug('handleChannelUnarchiveEvent: channel was archived again before recovery ran', channelId);
+            return;
+        }
         if (EphemeralStore.isArchivingChannel(channelId)) {
             logDebug('handleChannelUnarchiveEvent: channel is being archived locally', channelId);
             return;
@@ -141,7 +142,7 @@ async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchive
             return;
         }
         models.push(...(category.models ?? []));
-        if (archivedDuringUnarchive.has(channelUnarchiveKey(serverUrl, channelId))) {
+        if (isSuperseded()) {
             logDebug('handleChannelUnarchiveEvent: channel was archived again during recovery', channelId);
             return;
         }
@@ -517,8 +518,8 @@ export async function handleUserRemovedFromChannelEvent(serverUrl: string, msg: 
 export async function handleChannelDeletedEvent(serverUrl: string, msg: WebSocketMessage) {
     const {channel_id: channelId, delete_at: deleteAt} = msg.data;
     const unarchiveKey = channelUnarchiveKey(serverUrl, channelId);
-    if (pendingChannelUnarchives.has(unarchiveKey)) {
-        archivedDuringUnarchive.add(unarchiveKey);
+    if (channelUnarchiveQueue.has(unarchiveKey)) {
+        lastChannelArchiveSeq.set(unarchiveKey, ++channelLifecycleSeq);
     }
     if (EphemeralStore.isLeavingChannel(channelId) || EphemeralStore.isArchivingChannel(channelId)) {
         return;
