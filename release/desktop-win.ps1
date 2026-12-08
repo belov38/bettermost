@@ -22,7 +22,7 @@ $meta.CorrelationId = 'bettermost-desktop'
 $meta | ConvertTo-Json | Set-Content $md -Encoding ascii
 $env:WIN_SIGN_METADATA = $md
 Set-Location "$Src\desktop"
-function Run { $exe, $rest = $args; & $exe @rest; if ($LASTEXITCODE -ne 0) { throw "$args failed: $LASTEXITCODE" } }
+function Run { $exe = $args[0]; [string[]]$rest = if ($args.Count -gt 1) { $args[1..($args.Count - 1)] } else { @() }; & $exe @rest; if ($LASTEXITCODE -ne 0) { throw "$args failed: $LASTEXITCODE" } }
 if (-not $SkipBuild) {
   Run npm.cmd ci
   Run npm.cmd run build-prod
