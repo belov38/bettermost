@@ -29,6 +29,7 @@ export class FakeCallClient extends EventEmitter {
     unmute = jest.fn();
     raiseHand = jest.fn();
     unraiseHand = jest.fn();
+    reSyncMuteAndHandState = jest.fn();
     startAudio = jest.fn(async () => undefined);
     sendDTMF = jest.fn(async (_digit: string) => undefined);
     enableCamera = jest.fn(async () => undefined);
@@ -46,7 +47,6 @@ export class FakeCallClient extends EventEmitter {
     getMicStatus = jest.fn(() => this.micStatus);
     getAudioDevices = jest.fn(() => this.audioDevices);
     getCameraTrack = jest.fn((sessionID: string): CameraTrack => this.cameras.get(sessionID) ?? {state: CameraState.Off, track: null});
-
     setCamera(sessionID: string, camera: CameraTrack) {
         this.cameras.set(sessionID, camera);
         this.emit(CALL_EVENT.CAMERA_CHANGED, sessionID, `user-${sessionID}`, camera.state);

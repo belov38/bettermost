@@ -504,16 +504,29 @@ export default class CallClient extends EventEmitter {
         this.emit(CALL_EVENT.DEVICE_CHANGE, this.audioDevices);
     }
 
+    private pendingMicOps = 0;
+
     public async mute(): Promise<void> {
         const pub = this.room?.localParticipant.getTrackPublication(Track.Source.Microphone);
         if (!pub) {
             logWarn('CallClient: mute called with no mic track published');
             return;
         }
+
+        // While a mute or unmute is in flight, isMuted does not reflect where the track
+        // will end up (an unmute capturing a new device still reports muted), so the
+        // command goes to LiveKit, which serializes it behind the pending operation.
+        if (pub.isMuted && this.pendingMicOps === 0) {
+            this.reEmitLocalMicState(true);
+            return;
+        }
+        this.pendingMicOps++;
         try {
             await pub.mute();
         } catch (err) {
             logErr('CallClient: muting microphone failed', err);
+        } finally {
+            this.pendingMicOps--;
         }
     }
 
@@ -523,11 +536,26 @@ export default class CallClient extends EventEmitter {
             logWarn('CallClient: unmute called with no mic track published');
             return;
         }
+        if (!pub.isMuted && this.pendingMicOps === 0) {
+            this.reEmitLocalMicState(false);
+            return;
+        }
+        this.pendingMicOps++;
         try {
             await pub.unmute();
         } catch (err) {
             logErr('CallClient: unmuting microphone failed', err);
+        } finally {
+            this.pendingMicOps--;
         }
+    }
+
+    // LiveKit drops a mute or unmute that matches the track's current state without
+    // emitting anything, so a UI showing the wrong state would never be corrected.
+    private reEmitLocalMicState(muted: boolean) {
+        const {userID, sessionID} = this.parseUserIdAndSessionIdFromIdentity(this.room!.localParticipant);
+        logWarn(`CallClient: mic already ${muted ? 'muted' : 'unmuted'}, re-emitting state`);
+        this.emit(muted ? CALL_EVENT.MUTE : CALL_EVENT.UNMUTE, sessionID, userID);
     }
 
     public async raiseHand(): Promise<void> {
@@ -1223,6 +1251,8 @@ export default class CallClient extends EventEmitter {
         const raisedHand = Number(participant.attributes?.[CALL_ATTRIBUTES.RAISED_HAND]);
         if (raisedHand > 0) {
             this.emit(CALL_EVENT.RAISE_HAND, sessionID, userID, raisedHand);
+        } else {
+            this.emit(CALL_EVENT.LOWER_HAND, sessionID, userID);
         }
 
         this.emitCameraState(participant, {force: true});

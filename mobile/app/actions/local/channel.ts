@@ -144,12 +144,15 @@ export async function removeCurrentUserFromChannel(serverUrl: string, channelId:
     }
 }
 
-export async function setChannelDeleteAt(serverUrl: string, channelId: string, deleteAt: number) {
+export async function setChannelDeleteAt(serverUrl: string, channelId: string, deleteAt: number, shouldAbort?: () => boolean) {
     try {
         const {operator, database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const channel = await getChannelById(database, channelId);
         if (!channel) {
             return {error: `channel with id ${channelId} not found`};
+        }
+        if (shouldAbort?.()) {
+            return {models: []};
         }
 
         const model = channel.prepareUpdate((c) => {

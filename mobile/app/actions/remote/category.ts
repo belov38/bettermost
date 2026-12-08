@@ -50,15 +50,19 @@ export const fetchCategories = async (serverUrl: string, teamId: string, prune =
     }
 };
 
-export async function addChannelToManagedCategoryIfNeeded(serverUrl: string, channel: Channel | ChannelModel) {
+export async function addChannelToManagedCategoryIfNeeded(
+    serverUrl: string,
+    channel: Channel | ChannelModel,
+    shouldAbort?: () => boolean,
+) {
     const teamId = 'teamId' in channel ? channel.teamId : channel.team_id;
-    if (!teamId || isDMorGM(channel)) {
+    if (!teamId || isDMorGM(channel) || shouldAbort?.()) {
         return;
     }
     try {
-        const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const managedEnabled = await getConfigValue(database, 'EnableManagedChannelCategories');
-        if (managedEnabled !== 'true') {
+        if (managedEnabled !== 'true' || shouldAbort?.()) {
             return;
         }
         const channelId = channel.id;
@@ -68,6 +72,9 @@ export async function addChannelToManagedCategoryIfNeeded(serverUrl: string, cha
             'channel',
             channelId,
         );
+        if (shouldAbort?.()) {
+            return;
+        }
         const categoryValue = values[0];
         if (!categoryValue?.value || String(categoryValue.value).length === 0) {
             return;
@@ -125,6 +132,25 @@ export async function addChannelToManagedCategoryIfNeeded(serverUrl: string, cha
             channel_ids: channelIds,
         };
         categoriesToStore.push(managedCwc);
+
+        if (shouldAbort) {
+            if (shouldAbort()) {
+                return;
+            }
+            const {models} = await storeCategories(serverUrl, categoriesToStore, false, true);
+            if (shouldAbort()) {
+                for (const model of models ?? []) {
+                    if (model._preparedState === 'update') {
+                        model.cancelPrepareUpdate();
+                    }
+                }
+                return;
+            }
+            if (models?.length) {
+                await operator.batchRecords(models, 'addChannelToManagedCategoryIfNeeded');
+            }
+            return;
+        }
 
         await storeCategories(serverUrl, categoriesToStore);
     } catch (error) {

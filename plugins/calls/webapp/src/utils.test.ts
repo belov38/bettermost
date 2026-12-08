@@ -25,6 +25,7 @@ import {
     lowerHandOnUnmute,
     maxAttemptsReachedErr,
     mirrorSelfView,
+    resyncLiveCallState,
     runWithRetry,
     selfFirstSortSessions,
     shouldRenderCallsIncoming,
@@ -630,6 +631,35 @@ describe('utils', () => {
         });
     });
 
+    describe('resyncLiveCallState', () => {
+        beforeEach(() => {
+            delete window.callsClient;
+        });
+        afterEach(() => {
+            delete window.callsClient;
+        });
+
+        test('re-syncs the client of the call in the channel', () => {
+            const reSyncMuteAndHandState = jest.fn();
+            window.callsClient = {channelID: 'channelID', reSyncMuteAndHandState} as unknown as CallClient;
+
+            resyncLiveCallState('channelID');
+
+            expect(reSyncMuteAndHandState).toHaveBeenCalledTimes(1);
+        });
+
+        test('does nothing for another channel or without a client', () => {
+            const reSyncMuteAndHandState = jest.fn();
+            window.callsClient = {channelID: 'other-channel', reSyncMuteAndHandState} as unknown as CallClient;
+
+            resyncLiveCallState('channelID');
+            delete window.callsClient;
+            resyncLiveCallState('channelID');
+
+            expect(reSyncMuteAndHandState).not.toHaveBeenCalled();
+        });
+    });
+
     describe('getWebappUtils', () => {
         test('undefined', () => {
             const utils = getWebappUtils();
@@ -957,6 +987,28 @@ describe('utils', () => {
             await getScreenStream('', false);
 
             expect(getDisplayMedia).toHaveBeenCalledWith({video: true, audio: false});
+        });
+
+        test('the desktop app re-throws a denied capture so the caller can show the permission warning', async () => {
+            const denied = Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'});
+            const getUserMedia = jest.fn().mockRejectedValue(denied);
+            Object.defineProperty(navigator, 'mediaDevices', {
+                value: {getDisplayMedia, getUserMedia},
+                configurable: true,
+                writable: true,
+            });
+            window.desktop = {version: '5.13.0'};
+
+            try {
+                await expect(getScreenStream('screen:1:0', false)).rejects.toBe(denied);
+            } finally {
+                delete window.desktop;
+                Object.defineProperty(navigator, 'mediaDevices', {
+                    value: {getDisplayMedia},
+                    configurable: true,
+                    writable: true,
+                });
+            }
         });
     });
 });

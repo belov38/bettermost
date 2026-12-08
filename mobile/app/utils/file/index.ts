@@ -15,7 +15,6 @@ import keyMirror from '@utils/key_mirror';
 import {logDebug, logError} from '@utils/log';
 import {getIOSAppGroupDetails} from '@utils/mattermost_managed';
 import {urlSafeBase64Encode} from '@utils/security';
-import {safeDecodeURIComponent} from '@utils/url';
 
 import type {PastedFile} from '@mattermost/react-native-paste-input';
 import type {DocumentPickerResponse} from '@react-native-documents/picker';
@@ -641,27 +640,41 @@ export const pathWithPrefix = (prefix: string, path: string) => {
     return `${p}${path}`;
 };
 
+// Decodes valid %XX runs exactly once, as the native file URI parsers do, and
+// leaves stray '%' characters (e.g. "50% off.pdf") untouched. Returns undefined
+// when a run is not valid UTF-8 so the caller can fail closed.
+const decodeFileUriOnce = (uri: string) => {
+    try {
+        return uri.replace(/(?:%[0-9a-f]{2})+/gi, (run) => decodeURIComponent(run));
+    } catch {
+        return undefined;
+    }
+};
+
 export const isCacheFilePath = (path: string) => {
     if (!path) {
         return false;
     }
 
-    const cachePrefix = Paths.cache.uri.endsWith('/') ? Paths.cache.uri : `${Paths.cache.uri}/`;
-    let uri = pathWithPrefix('file://', path);
-    for (let i = 0; i < 3; i++) {
-        const decoded = safeDecodeURIComponent(uri);
-        if (decoded === uri) {
-            break;
-        }
-        uri = decoded;
-    }
-
-    if (/[\u0000?#\\]/.test(uri) || !uri.startsWith(cachePrefix)) {
+    // Native URL parsing ends the path at a raw '?' or '#', so the checked string
+    // would not be the deleted one. Backslashes are rejected defensively.
+    const raw = pathWithPrefix('file://', path);
+    if (/[\u0000?#\\]/.test(raw)) {
         return false;
     }
 
-    const relative = uri.slice(cachePrefix.length);
-    return relative.length > 0 && !relative.split('/').includes('..');
+    // Decode exactly once, like native, then resolve '.'/'..' with Paths.normalize.
+    // Double-encoded '.', '/', backslash or NUL is rejected rather than decoded again:
+    // a second decode would check a different path than the one native deletes.
+    const decoded = decodeFileUriOnce(raw);
+    if (decoded === undefined || /[\u0000\\]|%(?:2e|2f|5c|00)/i.test(decoded)) {
+        return false;
+    }
+
+    const cacheUri = Paths.cache.uri.endsWith('/') ? Paths.cache.uri : `${Paths.cache.uri}/`;
+    const cachePrefix = Paths.normalize(decodeFileUriOnce(cacheUri) ?? cacheUri);
+    const uri = Paths.normalize(decoded);
+    return uri.startsWith(cachePrefix) && uri.length > cachePrefix.length;
 };
 
 export const deleteFile = (path: string) => {

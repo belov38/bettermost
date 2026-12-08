@@ -12,8 +12,10 @@ import {
     ParticipantKind,
     Room,
     RoomEvent,
+    ScreenSharePresets,
     Track,
     TrackEvent,
+    VideoPresets,
 } from 'livekit-client';
 import RestClient from 'src/clients/rest';
 import {AudioInputPermissionsErr} from 'src/components/error_modal/error_messages';
@@ -1759,16 +1761,19 @@ describe('CallClient', () => {
             const muteListener = jest.fn();
             const unmuteListener = jest.fn();
             const raiseListener = jest.fn();
+            const lowerListener = jest.fn();
             client.on(CALL_EVENT.USER_JOINED, userJoinedListener);
             client.on(CALL_EVENT.MUTE, muteListener);
             client.on(CALL_EVENT.UNMUTE, unmuteListener);
             client.on(CALL_EVENT.RAISE_HAND, raiseListener);
+            client.on(CALL_EVENT.LOWER_HAND, lowerListener);
 
             client.reSyncMuteAndHandState();
 
             expect(unmuteListener).toHaveBeenCalledWith('me-session', 'me-id');
             expect(muteListener).toHaveBeenCalledWith('r1-session', 'remote-1');
             expect(raiseListener).toHaveBeenCalledWith('r1-session', 'remote-1', 1700000000999);
+            expect(lowerListener).toHaveBeenCalledWith('me-session', 'me-id');
 
             // Must NOT re-create sessions — that would reset voice/reaction state.
             expect(userJoinedListener).not.toHaveBeenCalled();
@@ -2929,7 +2934,7 @@ describe('CallClient', () => {
                 expect(sources).toEqual([Track.Source.ScreenShare, Track.Source.ScreenShareAudio]);
             });
 
-            it('returns capture-error without publishing when getScreenStream yields no stream (user cancelled)', async () => {
+            it('returns capture-error without publishing when getScreenStream yields no stream', async () => {
                 await client.connect({channelID: 'test-channel'});
 
                 (getScreenStream as jest.Mock).mockResolvedValue(null);
@@ -2937,6 +2942,17 @@ describe('CallClient', () => {
                 const result = await client.shareScreen('screen:1:0', false);
 
                 expect(result).toEqual([null, 'capture-error']);
+                expect(mockRoom.localParticipant.publishTrack).not.toHaveBeenCalled();
+            });
+
+            it('returns permission-denied when the desktop capture is denied', async () => {
+                await client.connect({channelID: 'test-channel'});
+
+                (getScreenStream as jest.Mock).mockRejectedValue(Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'}));
+
+                const result = await client.shareScreen('screen:1:0', false);
+
+                expect(result).toEqual([null, 'permission-denied']);
                 expect(mockRoom.localParticipant.publishTrack).not.toHaveBeenCalled();
             });
         });
@@ -3410,13 +3426,16 @@ describe('CallClient', () => {
             expect(errorListener).not.toHaveBeenCalled();
         });
 
-        it('shareScreen returns permission-denied and does NOT emit ERROR when the picker is cancelled/denied (PermissionDenied)', async () => {
+        // Dismissing the screen picker rejects getDisplayMedia with NotAllowedError, which LiveKit
+        // re-throws from createScreenTracks. Browsers use the same error for a real block.
+        test.each([
+            ['the picker was closed', 'Permission denied by user'],
+            ['the browser gives no reason', 'Permission denied'],
+            ['the system blocked capture', 'Permission denied by system'],
+        ])('shareScreen returns permission-denied and does not emit ERROR when %s', async (_, message) => {
             await client.connect({channelID: 'test-channel'});
 
-            // Dismissing the screen picker rejects getDisplayMedia with NotAllowedError, which
-            // LiveKit re-throws from createScreenTracks. MediaDeviceFailure classifies that as
-            // PermissionDenied (it reads err.name), so we must NOT raise the global error modal.
-            const notAllowed = Object.assign(new Error('Permission denied'), {name: 'NotAllowedError'});
+            const notAllowed = Object.assign(new Error(message), {name: 'NotAllowedError'});
             mockRoom.localParticipant.createScreenTracks.mockRejectedValueOnce(notAllowed);
             const errorListener = jest.fn();
             client.on(CALL_EVENT.ERROR, errorListener);
@@ -3524,7 +3543,7 @@ describe('CallClient', () => {
         it('unmute calls pub.unmute() on the existing mic publication', async () => {
             await client.connect({channelID: 'test-channel'});
 
-            const mockPub = {mute: jest.fn().mockResolvedValue(undefined), unmute: jest.fn().mockResolvedValue(undefined)};
+            const mockPub = {isMuted: true, mute: jest.fn().mockResolvedValue(undefined), unmute: jest.fn().mockResolvedValue(undefined)};
             mockRoom.localParticipant.getTrackPublication.mockReturnValueOnce(mockPub);
 
             await client.unmute();
@@ -3535,12 +3554,54 @@ describe('CallClient', () => {
         it('mute calls pub.mute() on the existing mic publication', async () => {
             await client.connect({channelID: 'test-channel'});
 
-            const mockPub = {mute: jest.fn().mockResolvedValue(undefined), unmute: jest.fn().mockResolvedValue(undefined)};
+            const mockPub = {isMuted: false, mute: jest.fn().mockResolvedValue(undefined), unmute: jest.fn().mockResolvedValue(undefined)};
             mockRoom.localParticipant.getTrackPublication.mockReturnValueOnce(mockPub);
 
             await client.mute();
 
             expect(mockPub.mute).toHaveBeenCalledTimes(1);
+        });
+
+        test.each([
+            {action: 'unmute', isMuted: false, event: CALL_EVENT.UNMUTE},
+            {action: 'mute', isMuted: true, event: CALL_EVENT.MUTE},
+        ] as const)('$action re-emits the local mic state when the track is already in it', async ({action, isMuted, event}) => {
+            await client.connect({channelID: 'test-channel'});
+
+            const mockPub = {isMuted, mute: jest.fn(), unmute: jest.fn()};
+            mockRoom.localParticipant.getTrackPublication.mockReturnValueOnce(mockPub);
+            const listener = jest.fn();
+            client.on(event, listener);
+
+            await client[action]();
+
+            expect(mockPub[action]).not.toHaveBeenCalled();
+            expect(listener).toHaveBeenCalledWith('me-session', 'me-id');
+        });
+
+        it('mute is forwarded to LiveKit while an unmute is still pending', async () => {
+            await client.connect({channelID: 'test-channel'});
+
+            let finishUnmute: () => void = () => {};
+            const mockPub = {
+                isMuted: true,
+                unmute: jest.fn(() => new Promise<void>((resolve) => {
+                    finishUnmute = resolve;
+                })),
+                mute: jest.fn().mockResolvedValue(undefined),
+            };
+            mockRoom.localParticipant.getTrackPublication.mockReturnValue(mockPub);
+            const muteListener = jest.fn();
+            client.on(CALL_EVENT.MUTE, muteListener);
+
+            const unmuting = client.unmute();
+            await client.mute();
+
+            expect(mockPub.mute).toHaveBeenCalledTimes(1);
+            expect(muteListener).not.toHaveBeenCalled();
+
+            finishUnmute();
+            await unmuting;
         });
 
         it('unmute is a no-op when no mic track is published', async () => {
@@ -3559,6 +3620,7 @@ describe('CallClient', () => {
             await client.connect({channelID: 'test-channel'});
 
             const mockPub = {
+                isMuted: false,
                 mute: jest.fn().mockRejectedValue(new Error('device in use')),
                 unmute: jest.fn().mockRejectedValue(new Error('device in use')),
             };
@@ -3568,8 +3630,11 @@ describe('CallClient', () => {
             client.on(CALL_EVENT.ERROR, errorListener);
 
             await expect(client.mute()).resolves.toBeUndefined();
+            mockPub.isMuted = true;
             await expect(client.unmute()).resolves.toBeUndefined();
 
+            expect(mockPub.mute).toHaveBeenCalledTimes(1);
+            expect(mockPub.unmute).toHaveBeenCalledTimes(1);
             expect(errorListener).not.toHaveBeenCalled();
         });
     });
@@ -3789,11 +3854,19 @@ describe('CallClient', () => {
             }));
         });
 
-        test('publishes the camera as a single 720p stream without simulcast', () => {
+        test('publishes the camera as a single 720p stream without simulcast, at low priority', () => {
             expect(CAMERA_PUBLISH_OPTIONS).toEqual({
                 simulcast: false,
-                videoEncoding: expect.objectContaining({maxBitrate: expect.any(Number)}),
+                videoEncoding: {...VideoPresets.h720.encoding, priority: 'low'},
             });
+        });
+
+        test('publishes screen share at 1080p 15fps with priority over the camera', () => {
+            expect(Room).toHaveBeenCalledWith(expect.objectContaining({
+                publishDefaults: expect.objectContaining({
+                    screenShareEncoding: {...ScreenSharePresets.h1080fps15.encoding, priority: 'high'},
+                }),
+            }));
         });
 
         test('captures nothing from the camera on connect, and reports it as off', async () => {
