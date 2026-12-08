@@ -786,8 +786,14 @@ func oauthCheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
 	}
-	if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
-		return errOAuthRedirectDowngrade
+	if req.URL.Scheme == "https" {
+		return nil
+	}
+	// Once any hop has used HTTPS, never fall back to HTTP.
+	for _, prev := range via {
+		if prev.URL.Scheme == "https" {
+			return errOAuthRedirectDowngrade
+		}
 	}
 	return nil
 }

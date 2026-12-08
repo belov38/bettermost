@@ -48,6 +48,17 @@ func TestOAuthCheckRedirect(t *testing.T) {
 		assert.Zero(t, plainHits.Load(), "the credentials must not reach the HTTP endpoint")
 	})
 
+	t.Run("refuses an HTTP to HTTPS to HTTP chain", func(t *testing.T) {
+		mk := func(raw string) *http.Request {
+			r, err := http.NewRequest(http.MethodPost, raw, nil)
+			require.NoError(t, err)
+			return r
+		}
+		via := []*http.Request{mk("http://idp.example.com/token"), mk("https://idp.example.com/token")}
+		require.ErrorIs(t, oauthCheckRedirect(mk("http://other.example.com/token"), via), errOAuthRedirectDowngrade)
+		require.NoError(t, oauthCheckRedirect(mk("http://idp.example.com/token2"), via[:1]), "HTTP-only chains stay allowed")
+	})
+
 	t.Run("follows a redirect that stays on HTTPS", func(t *testing.T) {
 		resp, err := post("/to-https")
 		require.NoError(t, err)
