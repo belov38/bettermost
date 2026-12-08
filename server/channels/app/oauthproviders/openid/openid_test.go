@@ -556,3 +556,29 @@ func TestGetClaimValues(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestFetchRefusesRedirectDowngrade(t *testing.T) {
+	var plainHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+		_, _ = w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/to-http" {
+			http.Redirect(w, r, plain.URL+"/certs", http.StatusFound)
+			return
+		}
+		http.Redirect(w, r, "/final", http.StatusFound)
+	}))
+	defer secure.Close()
+
+	p := New()
+	var v map[string]any
+	err := p.fetchJSONWith(secure.Client(), secure.URL+"/to-http", &v)
+	require.ErrorIs(t, err, errRedirectDowngrade)
+	assert.Zero(t, plainHits.Load())
+
+	var doc map[string]any
+	require.NoError(t, p.fetchJSONWith(&http.Client{}, plain.URL+"/certs", &doc), "HTTP-only providers stay allowed")
+}

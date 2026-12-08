@@ -119,10 +119,30 @@ func (p *Provider) httpClient() *http.Client {
 	p.mu.RLock()
 	hs := p.httpService
 	p.mu.RUnlock()
+	client := &http.Client{Timeout: defaultHTTPTimeout}
 	if hs != nil {
-		return hs.MakeClient(false)
+		client = hs.MakeClient(false)
 	}
-	return &http.Client{Timeout: defaultHTTPTimeout}
+	return client
+}
+
+// errRedirectDowngrade stops a redirect from HTTPS to plain HTTP, which would
+// let anyone on the path substitute the discovery document or signing keys.
+var errRedirectDowngrade = errors.New("refusing to follow a redirect from HTTPS to HTTP")
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if req.URL.Scheme == "https" {
+		return nil
+	}
+	for _, prev := range via {
+		if prev.URL.Scheme == "https" {
+			return errRedirectDowngrade
+		}
+	}
+	return nil
 }
 
 // discoveryEndpointFor returns the discovery endpoint configured for service,
@@ -243,13 +263,20 @@ func checkNoDowngrade(discoveryEndpoint string, doc *discoveryDocument) error {
 }
 
 func (p *Provider) fetchJSON(url string, v any) error {
+	return p.fetchJSONWith(p.httpClient(), url, v)
+}
+
+// fetchJSONWith fetches url with client, applying the provider's redirect
+// policy to it.
+func (p *Provider) fetchJSONWith(client *http.Client, url string, v any) error {
+	client.CheckRedirect = checkRedirect
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := p.httpClient().Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
