@@ -42,6 +42,8 @@ type Props = {
     onRefreshProviders: () => void;
     onAnnounce: (msg: string) => void;
     onSigningInChange?: (providerId: string, active: boolean) => void;
+    onWakeWorkspace?: () => void;
+    waking?: boolean;
 };
 
 export function isHttpsOrigin(): boolean {
@@ -116,6 +118,8 @@ const ProviderAuthPanel: React.FC<Props> = ({
     onRefreshProviders,
     onAnnounce,
     onSigningInChange,
+    onWakeWorkspace,
+    waking,
 }) => {
     const {formatMessage} = useIntl();
 
@@ -996,10 +1000,67 @@ const ProviderAuthPanel: React.FC<Props> = ({
     }
 
     // Old runner without interactive auth methods -> clean Phase 1 terminal fallback
-    if (!hasInteractiveAuth || !runnerOnline) {
+    if (!hasInteractiveAuth) {
         return (
             <div className='AgentSettings__setupPanel'>
                 {renderTerminalFallback()}
+            </div>
+        );
+    }
+
+    // Runner supports browser sign-in, but workspace is currently sleeping/offline -> prompt to wake it
+    if (!runnerOnline) {
+        return (
+            <div
+                className='AgentSettings__setupPanel'
+                data-testid={`agent-provider-runner-offline-${provider.driver_kind}`}
+            >
+                <div className='AgentSettings__authStartBox'>
+                    <p className='AgentSettings__setupText'>
+                        <FormattedMessage
+                            id='agent_harness.provider_auth.runner_offline_notice'
+                            defaultMessage='Your workspace is currently sleeping. Wake it to sign in with {provider} in your browser.'
+                            values={{provider: displayName}}
+                        />
+                    </p>
+                    {onWakeWorkspace && (
+                        <button
+                            type='button'
+                            className='btn btn-primary btn-sm'
+                            disabled={waking}
+                            onClick={onWakeWorkspace}
+                            data-testid={`agent-provider-wake-btn-${provider.driver_kind}`}
+                        >
+                            {waking ? (
+                                <FormattedMessage
+                                    id='agent_harness.modal.waking_btn'
+                                    defaultMessage='Waking workspace…'
+                                />
+                            ) : (
+                                <FormattedMessage
+                                    id='agent_harness.modal.wake'
+                                    defaultMessage='Wake workspace'
+                                />
+                            )}
+                        </button>
+                    )}
+                </div>
+                {setupCommand && (
+                    <div className='AgentSettings__terminalToggle'>
+                        <button
+                            type='button'
+                            className='btn btn-tertiary btn-xs'
+                            onClick={() => setShowTerminalFallback((prev) => !prev)}
+                            aria-expanded={showTerminalFallback}
+                        >
+                            <FormattedMessage
+                                id='agent_harness.provider_auth.use_terminal_instead'
+                                defaultMessage='Or sign in from terminal'
+                            />
+                        </button>
+                        {showTerminalFallback && renderTerminalFallback()}
+                    </div>
+                )}
             </div>
         );
     }

@@ -80,6 +80,15 @@ func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status mode
 	return nil
 }
 
+func (s *stubStore) TouchEnvironmentActivity(_ request.CTX, id string, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env != nil && s.env.Id == id && at > s.env.LastActivityAt {
+		s.env.LastActivityAt = at
+	}
+	return nil
+}
+
 func (s *stubStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, _ string, workspaceRoot string, _ int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

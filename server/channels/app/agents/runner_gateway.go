@@ -947,14 +947,25 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	if !g.isCurrentConn(conn) {
 		return
 	}
+	prevEnv, prevEnvErr := g.cfg.Store.GetEnvironment(rctx, conn.envID)
 	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, model.AgentEnvStatusReady, g.cfg.NodeID, now); err != nil {
 		g.logger().Error("Failed to mark environment ready on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to update environment status"})
 		return
 	}
+	// Reset idle timer when an environment first connects or transitions into ready from a non-ready state
+	// (e.g. provisioning/waking/suspended) so IdleReaper does not immediately suspend a freshly started runner.
+	if prevEnvErr == nil && prevEnv != nil && (prevEnv.LastActivityAt == 0 || prevEnv.Status != model.AgentEnvStatusReady) {
+		if touchErr := g.cfg.Store.TouchEnvironmentActivity(rctx, conn.envID, now); touchErr != nil {
+			g.logger().Warn("Failed to touch environment activity on runner.hello",
+				mlog.String("env_id", conn.envID),
+				mlog.Err(touchErr),
+			)
+		}
+	}
 
 	effectiveWorkspaceRoot := ""
-	if env, envErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); envErr == nil && env != nil {
+	if env := prevEnv; prevEnvErr == nil && env != nil {
 		effectiveWorkspaceRoot = strings.TrimSpace(env.WorkspaceRoot)
 		if !isManagedProvisionerKind(env.ProvisionerKind) {
 			if reportedRoot, ok := validateReportedExternalWorkspaceRoot(hello.WorkspaceRoot); ok {
