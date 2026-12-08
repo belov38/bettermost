@@ -3,6 +3,7 @@ const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]"],
   [/\b(ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, "[REDACTED]"],
   [/\b(bmrt_[A-Za-z0-9._-]{16,})\b/g, "[REDACTED]"],
+  [/\b(bmlm_[A-Za-z0-9._-]{16,})\b/g, "[REDACTED]"],
   [/\b(bmr_[A-Za-z0-9]{16,})\b/g, "[REDACTED]"],
   [
     /\b((?:OPENAI_API_KEY|ANTHROPIC_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)\s*[=:]\s*)[^\s"',;]+/gi,
