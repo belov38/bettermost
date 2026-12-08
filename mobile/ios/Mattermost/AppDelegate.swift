@@ -36,6 +36,8 @@ class AppDelegate: ExpoAppDelegate, OrientationLockable {
     var reactNativeFactory: RCTReactNativeFactory?
 
     private var databaseLockProtectionToken: String?
+    private var savedLaunchOptions: [UIApplication.LaunchOptionsKey: Any]?
+    private var didStartReactNative = false
 
     override func application(
         _ application: UIApplication,
@@ -117,23 +119,11 @@ class AppDelegate: ExpoAppDelegate, OrientationLockable {
 
         reactNativeDelegate = delegate
         reactNativeFactory = factory
-
-        #if os(iOS) || os(tvOS)
-        window = UIWindow(frame: UIScreen.main.bounds)
-        factory.startReactNative(
-            withModuleName: "Mattermost",
-            in: window,
-            launchOptions: launchOptions
-        )
-        #endif
+        savedLaunchOptions = launchOptions
 
         let result = super.application(application, didFinishLaunchingWithOptions: launchOptions)
 
         os_log("Mattermost started!!")
-
-        if let factory = reactNativeFactory {
-            PasteInputModule.setup(factory.rootViewFactory)
-        }
 
         #if canImport(mattermost_intune)
         // Restore enrollments if needed (silent, non-blocking)
@@ -141,6 +131,45 @@ class AppDelegate: ExpoAppDelegate, OrientationLockable {
         #endif
 
         return result
+    }
+
+    // MARK: - UIScene Lifecycle (required on iOS 27 SDK)
+
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: "Default Configuration", sessionRole: connectingSceneSession.role)
+        config.delegateClass = SceneDelegate.self
+        return config
+    }
+
+    func startReactNativeIfNeeded(in targetWindow: UIWindow, connectionOptions: UIScene.ConnectionOptions) {
+        self.window = targetWindow
+        guard !didStartReactNative, let factory = reactNativeFactory else {
+            return
+        }
+        didStartReactNative = true
+
+        var mergedLaunchOptions = savedLaunchOptions ?? [:]
+        if mergedLaunchOptions[.url] == nil, let firstURL = connectionOptions.urlContexts.first?.url {
+            mergedLaunchOptions[.url] = firstURL
+        }
+
+        #if os(iOS) || os(tvOS)
+        factory.startReactNative(
+            withModuleName: "Mattermost",
+            in: targetWindow,
+            launchOptions: mergedLaunchOptions
+        )
+        #endif
+
+        PasteInputModule.setup(factory.rootViewFactory)
+
+        for activity in connectionOptions.userActivities {
+            _ = application(UIApplication.shared, continue: activity, restorationHandler: { _ in })
+        }
     }
 
     // MARK: - Remote Notifications
@@ -330,6 +359,72 @@ class AppDelegate: ExpoAppDelegate, OrientationLockable {
 
     @objc private func sendFindChannels(_ sender: UIKeyCommand) {
         MattermostHardwareKeyboardWrapper.findChannels()
+    }
+}
+
+// MARK: - SceneDelegate
+
+@objc(BettermostSceneDelegate)
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let windowScene = scene as? UIWindowScene else { return }
+        let window = UIWindow(windowScene: windowScene)
+        self.window = window
+
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.startReactNativeIfNeeded(in: window, connectionOptions: connectionOptions)
+        }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.applicationDidBecomeActive(UIApplication.shared)
+        }
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.applicationWillResignActive(UIApplication.shared)
+        }
+    }
+
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.applicationWillEnterForeground(UIApplication.shared)
+        }
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            appDelegate.applicationDidEnterBackground(UIApplication.shared)
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
+        for context in URLContexts {
+            var options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+            if let sourceApp = context.options.sourceApplication {
+                options[.sourceApplication] = sourceApp
+            }
+            if let annotation = context.options.annotation {
+                options[.annotation] = annotation
+            }
+            options[.openInPlace] = context.options.openInPlace
+            _ = appDelegate.application(UIApplication.shared, open: context.url, options: options)
+        }
+    }
+
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+            _ = appDelegate.application(UIApplication.shared, continue: userActivity, restorationHandler: { _ in })
+        }
     }
 }
 
