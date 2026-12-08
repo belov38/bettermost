@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import type {AgentToolCall, AgentTurnItem} from 'types/agent_harness';
+import type {AgentToolCall, AgentTurnItem} from '@mattermost/types/agent_harness';
 
 import {buildWorkLogEntries} from './runtime_request_utils';
 
@@ -29,7 +29,7 @@ describe('runtime_request_utils buildWorkLogEntries', () => {
             {
                 id: 'item-1',
                 run_id: 'run-1',
-                thread_id: 'th-1',
+                ordinal: 0,
                 native_item_id: 'call-1',
                 kind: 'tool_call',
                 status: 'failed',
