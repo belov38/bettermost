@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { loadConfig } from "../src/config.js";
+import { resolveBundledClaudeBinary } from "../src/drivers/claude/env.js";
 
 describe("loadConfig", () => {
   it("loads required env vars and applies defaults", () => {
@@ -25,7 +26,7 @@ describe("loadConfig", () => {
     expect(config.idleTtlMs).toBeUndefined();
     expect(config.podName).toBe("");
     expect(config.nodeName).toBe("");
-    expect(config.claudeBin).toBe("claude");
+    expect(config.claudeBin).toBe(resolveBundledClaudeBinary() ?? "claude");
     expect(config.claudeConfigDir).toBe(path.join(os.homedir(), ".bettermost-runner", "claude"));
     expect(config.opencodeBin).toBe("opencode");
     expect(config.opencodeHome).toBe(path.join(os.homedir(), ".bettermost-runner", "opencode"));
@@ -61,7 +62,9 @@ describe("loadConfig", () => {
       BETTERMOST_WORKSPACE_ROOT: "/primary/ws",
       WORKSPACE_ROOT: "/alias/ws",
     });
-    expect(withPrimaryOverride.bettermostUrl).toBe("wss://primary.example/api/v4/harness/runner/ws");
+    expect(withPrimaryOverride.bettermostUrl).toBe(
+      "wss://primary.example/api/v4/harness/runner/ws",
+    );
     expect(withPrimaryOverride.envId).toBe("env-primary");
     expect(withPrimaryOverride.podName).toBe("pod-primary");
     expect(withPrimaryOverride.nodeName).toBe("node-primary");
@@ -153,7 +156,10 @@ describe("loadConfig", () => {
       /BETTERMOST_URL/,
     );
     expect(() =>
-      loadConfig({ BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws", BM_ENV_ID: "e1" }),
+      loadConfig({
+        BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+        BM_ENV_ID: "e1",
+      }),
     ).toThrow(/BETTERMOST_RUNNER_TOKEN/);
     expect(() =>
       loadConfig({
@@ -218,5 +224,16 @@ describe("loadConfig", () => {
         OPENCODE_START_TIMEOUT_MS: "0",
       }),
     ).toThrow(/OPENCODE_START_TIMEOUT_MS/);
+  });
+
+  it("CLAUDE_BIN overrides the bundled binary", () => {
+    expect(
+      loadConfig({
+        BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+        BETTERMOST_RUNNER_TOKEN: "t",
+        BM_ENV_ID: "e",
+        CLAUDE_BIN: "/opt/claude",
+      }).claudeBin,
+    ).toBe("/opt/claude");
   });
 });

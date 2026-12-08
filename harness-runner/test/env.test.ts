@@ -3,7 +3,11 @@ import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { buildSanitizedChildEnv, parseLaunchArgs } from "../src/core/env.js";
-import { buildClaudeChildEnv, resolveClaudeConfigDir } from "../src/drivers/claude/env.js";
+import {
+  buildClaudeChildEnv,
+  resolveBundledClaudeBinary,
+  resolveClaudeConfigDir,
+} from "../src/drivers/claude/env.js";
 import { buildCodexChildEnv } from "../src/drivers/codex/env.js";
 import { buildOpenCodeChildEnv } from "../src/drivers/opencode/env.js";
 
@@ -163,5 +167,67 @@ describe("OpenCode & Codex child env", () => {
     expect(env.OPENAI_API_KEY).toBe("sk-codex");
     expect(env.CODEX_HOME).toBe("/state/codex");
     expect(env.BETTERMOST_RUNNER_TOKEN).toBeUndefined();
+  });
+});
+
+describe("bundled Claude binary + auto-update", () => {
+  it("resolves the glibc SDK binary first on linux", () => {
+    const seen: string[] = [];
+    const p = resolveBundledClaudeBinary({
+      platform: "linux",
+      arch: "x64",
+      preferMusl: false,
+      resolve: (id) => {
+        seen.push(id);
+        if (id.endsWith("linux-x64/claude")) return "/m/x64/claude";
+        throw new Error("nf");
+      },
+    });
+    expect(p).toBe("/m/x64/claude");
+    expect(seen[0]).toBe("@anthropic-ai/claude-agent-sdk-linux-x64/claude");
+  });
+  it("tries musl first when preferred, and falls back to the other", () => {
+    const seen: string[] = [];
+    const p = resolveBundledClaudeBinary({
+      platform: "linux",
+      arch: "arm64",
+      preferMusl: true,
+      resolve: (id) => {
+        seen.push(id);
+        if (id.endsWith("linux-arm64/claude")) return "/m/arm64/claude";
+        throw new Error("nf");
+      },
+    });
+    expect(seen[0]).toBe("@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude");
+    expect(p).toBe("/m/arm64/claude");
+  });
+  it("uses the plain platform package off linux", () => {
+    const seen: string[] = [];
+    resolveBundledClaudeBinary({
+      platform: "darwin",
+      arch: "arm64",
+      resolve: (id) => {
+        seen.push(id);
+        return "/d/claude";
+      },
+    });
+    expect(seen).toEqual(["@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"]);
+  });
+  it("returns undefined when no platform package is installed", () => {
+    expect(
+      resolveBundledClaudeBinary({
+        platform: "linux",
+        arch: "arm64",
+        resolve: () => {
+          throw new Error("nf");
+        },
+      }),
+    ).toBeUndefined();
+  });
+  it("sets DISABLE_AUTOUPDATER=1 unless the parent set it", () => {
+    expect(buildClaudeChildEnv({ sourceEnv: {} }).DISABLE_AUTOUPDATER).toBe("1");
+    expect(
+      buildClaudeChildEnv({ sourceEnv: { DISABLE_AUTOUPDATER: "0" } }).DISABLE_AUTOUPDATER,
+    ).toBe("0");
   });
 });
