@@ -56,6 +56,23 @@ export function isEnvironmentOffline(environment: AgentEnvironment | null | unde
 }
 
 /**
+ * A managed (k8s/docker) workspace that idled into `suspended` is woken
+ * transparently by the server on the next turn (~2s on k3s), so it is a normal
+ * resting state, not something the user has to act on.
+ */
+export function isEnvironmentAutoWakeable(environment: AgentEnvironment | null | undefined): boolean {
+    return Boolean(environment && isManagedProvisioner(environment.provisioner_kind) && environment.status === 'suspended');
+}
+
+/**
+ * Offline in a way that needs the user's attention: excludes auto-wakeable
+ * suspended managed workspaces.
+ */
+export function isEnvironmentOfflineBlocking(environment: AgentEnvironment | null | undefined): boolean {
+    return isEnvironmentOffline(environment) && !isEnvironmentAutoWakeable(environment);
+}
+
+/**
  * Shared eligibility contract used across Composer, New Thread, Center Thread,
  * RHS Thread Controls, and Agent Settings so every surface agrees on which
  * provider instances can start a turn right now.
@@ -137,6 +154,7 @@ export function resolveThreadProviderExact(
 /**
  * Evaluates whether an existing thread needs recovery before starting a new turn.
  * Workspace offline status always takes precedence over provider-specific issues.
+ * An auto-wakeable (managed, suspended) workspace is not treated as offline.
  */
 export function getThreadRecoveryState(
     environment: AgentEnvironment | null | undefined,
@@ -145,7 +163,7 @@ export function getThreadRecoveryState(
     providersLoaded = true,
     providersError: string | null = null,
 ): ThreadRecoveryState {
-    if (isEnvironmentOffline(environment)) {
+    if (isEnvironmentOfflineBlocking(environment)) {
         return {
             blocked: true,
             kind: 'workspace_offline',

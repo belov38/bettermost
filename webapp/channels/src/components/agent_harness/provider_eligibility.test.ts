@@ -8,6 +8,8 @@ import {
     getProviderEligibility,
     getProviderSetupCommand,
     getThreadRecoveryState,
+    isEnvironmentAutoWakeable,
+    isEnvironmentOfflineBlocking,
     resolveThreadProviderExact,
 } from './provider_eligibility';
 
@@ -163,5 +165,32 @@ describe('components/agent_harness/provider_eligibility', () => {
             false,
             'Network error',
         )).toMatchObject({blocked: true, kind: 'providers_error'});
+    });
+
+    test('suspended managed workspaces auto-wake and are not treated as blocking offline', () => {
+        const k8sSuspended: AgentEnvironment = {...readyEnv, provisioner_kind: 'k8s', status: 'suspended'};
+        const dockerSuspended: AgentEnvironment = {...readyEnv, provisioner_kind: 'docker', status: 'suspended'};
+        const externalSuspended: AgentEnvironment = {...readyEnv, provisioner_kind: 'external', status: 'suspended'};
+        const k8sError: AgentEnvironment = {...readyEnv, provisioner_kind: 'k8s', status: 'error'};
+
+        expect(isEnvironmentAutoWakeable(k8sSuspended)).toBe(true);
+        expect(isEnvironmentAutoWakeable(dockerSuspended)).toBe(true);
+        expect(isEnvironmentAutoWakeable(externalSuspended)).toBe(false);
+        expect(isEnvironmentAutoWakeable(k8sError)).toBe(false);
+        expect(isEnvironmentAutoWakeable(null)).toBe(false);
+
+        expect(isEnvironmentOfflineBlocking(k8sSuspended)).toBe(false);
+        expect(isEnvironmentOfflineBlocking(externalSuspended)).toBe(true);
+        expect(isEnvironmentOfflineBlocking(k8sError)).toBe(true);
+        expect(isEnvironmentOfflineBlocking({...readyEnv, provisioner_kind: 'k8s', status: 'degraded'})).toBe(true);
+
+        const codex = makeProvider({id: 'x1', driver_kind: 'codex'});
+        const thread = {driver_kind: 'codex' as const, provider_instance_id: 'x1'};
+        expect(getThreadRecoveryState(k8sSuspended, [codex], thread, true)).toMatchObject({blocked: false, kind: null});
+        expect(getThreadRecoveryState(externalSuspended, [codex], thread, true)).toMatchObject({blocked: true, kind: 'workspace_offline'});
+
+        // Provider problems still surface while the managed workspace sleeps
+        const unauthCodex = makeProvider({id: 'x1', driver_kind: 'codex', auth_status: 'unauthenticated'});
+        expect(getThreadRecoveryState(k8sSuspended, [unauthCodex], thread, true)).toMatchObject({blocked: true, kind: 'unauthenticated'});
     });
 });
