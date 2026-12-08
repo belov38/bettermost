@@ -283,6 +283,9 @@ func (p *Provider) verifyIDToken(raw string, v *verifier) (jwt.MapClaims, error)
 	if !issuerMatches(v.issuer, claims) {
 		return nil, errors.New("invalid ID token: unexpected issuer")
 	}
+	if sub, _ := claims["sub"].(string); sub == "" {
+		return nil, errors.New("invalid ID token: missing sub")
+	}
 	// OpenID Connect Core 3.1.3.7: an authorized party, when present, must be
 	// this client.
 	if azp, ok := claims["azp"]; ok && azp != v.clientID {

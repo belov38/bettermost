@@ -542,6 +542,13 @@ func TestGetClaimValues(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("rejects an ID token without a subject", func(t *testing.T) {
+		_, err := p.GetClaimValues(rctx, einterfaces.OAuthClaimsInput{
+			Service: model.ServiceOpenid, IDToken: idp.signRSA(t, idp.claims(map[string]any{"sub": nil})), Config: cfg,
+		}, []string{"department"})
+		require.Error(t, err)
+	})
+
 	t.Run("requires an ID token", func(t *testing.T) {
 		_, err := p.GetClaimValues(rctx, einterfaces.OAuthClaimsInput{
 			Service: model.ServiceOpenid, UserInfo: userInfo, Config: cfg,
