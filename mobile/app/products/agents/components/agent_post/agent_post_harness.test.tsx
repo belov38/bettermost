@@ -324,6 +324,44 @@ describe('AgentPostNew — Native Agent Harness integration', () => {
             expect(await findByTestId('agents.tool_card.tu_run_tests')).toBeTruthy();
             expect(queryByTestId('agents.harness.steps.post1.toggle')).toBeNull();
         });
+
+        it('should keep a pending tool call and its approve action when the run has steps', async () => {
+            const [userTurn, assistantTurn] = toolConversation.turns;
+            mockGetConversation.mockResolvedValueOnce({
+                ...toolConversation,
+                turns: [userTurn, {
+                    ...assistantTurn,
+                    approval_state: 'call',
+                    content: [
+                        ...assistantTurn.content,
+                        {
+                            type: BlockType.ToolUse,
+                            id: 'tu_pending',
+                            name: 'delete_branch',
+                            input: {branch: 'old'},
+                            status: ToolCallStatusString.Pending,
+                        },
+                    ],
+                }],
+            });
+            harnessStore.setRunDetail(SERVER_URL, sampleRunDetail);
+
+            const {findByTestId, getByTestId, queryByTestId} = renderWithIntlAndTheme(
+                <AgentPostNew
+                    post={makeHarnessPost({message: 'Ran the suite.'})}
+                    conversationId='th1'
+                    currentUserId='userA'
+                    location={Screens.CHANNEL}
+                    isDM={true}
+                    isHarnessEnabled={true}
+                />,
+            );
+
+            expect(await findByTestId('agents.tool_card.tu_pending')).toBeTruthy();
+            expect(getByTestId('agents.tool_card.tu_pending.approve')).toBeTruthy();
+            expect(getByTestId('agents.harness.steps.post1.toggle')).toBeTruthy();
+            expect(queryByTestId('agents.tool_card.tu_run_tests')).toBeNull();
+        });
     });
 
     it('submits structured answers for user_input runtime requests', async () => {

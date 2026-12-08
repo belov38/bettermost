@@ -24,6 +24,7 @@ import {
 } from '@agents/turn_content';
 import {
     ToolApprovalStage,
+    ToolCallStatus,
     type AgentRunStatus,
     type AgentRuntimeRequestDecisionStatus,
     type AgentTurnItem,
@@ -161,8 +162,9 @@ interface RoundViewProps {
     stripInlineCitations: boolean;
 
     // Harness posts list their tool calls in the run's steps timeline; the
-    // conversation rounds carry the same calls, so they are hidden here.
-    hideToolCalls: boolean;
+    // conversation rounds carry the same calls, so settled ones are hidden
+    // here. Pending calls stay so their approve/reject actions remain.
+    hideSettledToolCalls: boolean;
 }
 
 // Renders one assistant round as a vertical sequence reasoning -> text -> tools,
@@ -180,15 +182,21 @@ const RoundView = ({
     isReasoningLoading,
     isFirst,
     stripInlineCitations,
-    hideToolCalls,
+    hideSettledToolCalls,
 }: RoundViewProps) => {
     const theme = useTheme();
     const styles = getStyleSheet(theme);
+    const toolCalls = useMemo(() => {
+        if (!hideSettledToolCalls) {
+            return round.toolCalls;
+        }
+        return round.toolCalls.filter((call) => call.status === ToolCallStatus.Pending);
+    }, [hideSettledToolCalls, round.toolCalls]);
 
     // The server filters per-user already, so non-DMs hide tools whose
     // arguments/results were redacted for this viewer.
-    const showArguments = isDM || anyToolHasArguments(round.toolCalls);
-    const showResults = isDM || anyToolHasResult(round.toolCalls);
+    const showArguments = isDM || anyToolHasArguments(toolCalls);
+    const showResults = isDM || anyToolHasResult(toolCalls);
     const rawDisplayText = stripInlineCitations ? stripOpenAICitations(round.text) : round.text;
     const displayText = stripHtmlArtifactFences(rawDisplayText).cleanedText;
 
@@ -213,11 +221,11 @@ const RoundView = ({
                     )}
                 </View>
             )}
-            {!hideToolCalls && round.toolCalls.length > 0 && (
+            {toolCalls.length > 0 && (
                 <ToolApprovalSet
                     postId={postId}
                     conversationId={conversationId}
-                    toolCalls={round.toolCalls}
+                    toolCalls={toolCalls}
                     approvalStage={approvalStage}
                     canApprove={canApprove}
                     canExpand={canExpand}
@@ -445,7 +453,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         return harnessRunDetail.items.filter((item) => item.kind !== 'text' && item.kind !== 'reasoning');
     }, [isHarnessEnabled, harnessRunDetail?.items]);
 
-    const hideRoundToolCalls = isHarnessPost && harnessStepItems.length > 0;
+    const hideSettledRoundToolCalls = isHarnessPost && harnessStepItems.length > 0;
 
     const htmlArtifacts = useMemo(() => {
         const merged: ReturnType<typeof extractHtmlArtifacts>['artifacts'] = [];
@@ -669,7 +677,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
                         isReasoningLoading={isLive && isReasoningLoading}
                         isFirst={idx === 0}
                         stripInlineCitations={stripInlineCitations}
-                        hideToolCalls={hideRoundToolCalls}
+                        hideSettledToolCalls={hideSettledRoundToolCalls}
                     />
                 );
             })}
