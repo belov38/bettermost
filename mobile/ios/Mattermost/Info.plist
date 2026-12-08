@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>AppGroupIdentifier</key>
-	<string>group.app.bettermost.mobile</string>
+	<string>group.org.bettermost.mobile</string>
 	<key>BundleEntryFilename</key>
 	<string>index.js</string>
 	<key>CFBundleDevelopmentRegion</key>
@@ -28,7 +28,7 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>app.bettermost</string>
+			<string>org.bettermost</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>bettermost</string>

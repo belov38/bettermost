@@ -5,18 +5,18 @@
     "name": "Bettermost",
     "slug": "bettermost",
     "description": "Bettermost is an open source, self-hosted team messaging platform with built-in AI features.",
-    "reverseDnsPrefix": "app.bettermost",
-    "domain": "bettermost.app",
-    "websiteUrl": "https://bettermost.app",
+    "reverseDnsPrefix": "org.bettermost",
+    "domain": "bettermost.org",
+    "websiteUrl": "https://bettermost.org",
     "repositoryUrl": "https://github.com/belov38/bettermost",
-    "supportEmail": "support@bettermost.app",
+    "supportEmail": "support@bettermost.org",
     "author": "Bettermost Contributors",
     "upstreamAttribution": "Based on Mattermost (Copyright 2015-present Mattermost, Inc., licensed under AGPL v3 / Apache 2.0)."
   },
   "urls": {
-    "termsOfService": "https://bettermost.app/terms",
-    "privacyPolicy": "https://bettermost.app/privacy",
-    "about": "https://bettermost.app/about",
+    "termsOfService": "https://bettermost.org/terms",
+    "privacyPolicy": "https://bettermost.org/privacy",
+    "about": "https://bettermost.org/about",
     "help": "https://github.com/belov38/bettermost#readme",
     "reportAProblem": "https://github.com/belov38/bettermost/issues",
     "releases": "https://github.com/belov38/bettermost/releases",
@@ -33,39 +33,39 @@
     "displayName": "Bettermost",
     "betaDisplayName": "Bettermost Beta",
     "ios": {
-      "bundleId": "app.bettermost.mobile",
-      "bundleIdBeta": "app.bettermost.mobile.beta",
-      "notificationServiceBundleId": "app.bettermost.mobile.NotificationService",
-      "notificationServiceBundleIdBeta": "app.bettermost.mobile.beta.NotificationService",
-      "shareExtensionBundleId": "app.bettermost.mobile.Share",
-      "shareExtensionBundleIdBeta": "app.bettermost.mobile.beta.Share",
-      "appGroup": "group.app.bettermost.mobile",
-      "appGroupBeta": "group.app.bettermost.mobile.beta",
-      "keychainAccessGroup": "$(AppIdentifierPrefix)app.bettermost.mobile",
-      "iCloudContainer": "iCloud.app.bettermost.mobile",
-      "iCloudContainerBeta": "iCloud.app.bettermost.mobile.beta",
-      "urlName": "app.bettermost"
+      "bundleId": "org.bettermost.mobile",
+      "bundleIdBeta": "org.bettermost.mobile.beta",
+      "notificationServiceBundleId": "org.bettermost.mobile.NotificationService",
+      "notificationServiceBundleIdBeta": "org.bettermost.mobile.beta.NotificationService",
+      "shareExtensionBundleId": "org.bettermost.mobile.Share",
+      "shareExtensionBundleIdBeta": "org.bettermost.mobile.beta.Share",
+      "appGroup": "group.org.bettermost.mobile",
+      "appGroupBeta": "group.org.bettermost.mobile.beta",
+      "keychainAccessGroup": "$(AppIdentifierPrefix)org.bettermost.mobile",
+      "iCloudContainer": "iCloud.org.bettermost.mobile",
+      "iCloudContainerBeta": "iCloud.org.bettermost.mobile.beta",
+      "urlName": "org.bettermost"
     },
     "android": {
-      "applicationId": "app.bettermost.mobile",
-      "applicationIdBeta": "app.bettermost.mobile.beta",
-      "namespace": "app.bettermost.mobile",
-      "fileProviderAuthority": "app.bettermost.mobile.provider",
-      "shareTaskAffinity": "app.bettermost.mobile.share"
+      "applicationId": "org.bettermost.mobile",
+      "applicationIdBeta": "org.bettermost.mobile.beta",
+      "namespace": "org.bettermost.mobile",
+      "fileProviderAuthority": "org.bettermost.mobile.provider",
+      "shareTaskAffinity": "org.bettermost.mobile.share"
     }
   },
   "desktop": {
     "packageName": "bettermost-desktop",
     "productName": "Bettermost",
-    "appId": "app.bettermost.desktop",
+    "appId": "org.bettermost.desktop",
     "linuxExecutableName": "bettermost-desktop",
-    "linuxDesktopName": "app.bettermost.desktop",
-    "windowsAppUserModelId": "app.bettermost.desktop",
+    "linuxDesktopName": "org.bettermost.desktop",
+    "windowsAppUserModelId": "org.bettermost.desktop",
     "windowsRegistryPolicyPath": "SOFTWARE\\Policies\\Bettermost",
     "windowsMsiUpgradeCode": "{4A7E9C12-8B3F-4D6A-9E21-7C5F0B8A3D4E}"
   },
   "pushProxy": {
-    "apnsTopicRelease": "app.bettermost.mobile",
-    "apnsTopicBeta": "app.bettermost.mobile.beta"
+    "apnsTopicRelease": "org.bettermost.mobile",
+    "apnsTopicBeta": "org.bettermost.mobile.beta"
   }
 }

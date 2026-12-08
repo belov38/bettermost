@@ -107,7 +107,7 @@
         android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
         android:windowSoftInputMode="adjustResize"
         android:theme="@style/AppTheme"
-        android:taskAffinity="app.bettermost.mobile.share"
+        android:taskAffinity="org.bettermost.mobile.share"
         android:exported="true"
       >
           <intent-filter>

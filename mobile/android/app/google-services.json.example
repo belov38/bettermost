@@ -10,7 +10,7 @@
       "client_info": {
         "mobilesdk_app_id": "1:YOUR_PROJECT_NUMBER:android:YOUR_APP_ID",
         "android_client_info": {
-          "package_name": "app.bettermost.mobile"
+          "package_name": "org.bettermost.mobile"
         }
       },
       "oauth_client": [
@@ -35,7 +35,7 @@
               "client_id": "YOUR_OAUTH_CLIENT_ID.apps.googleusercontent.com",
               "client_type": 2,
               "ios_info": {
-                "bundle_id": "app.bettermost.mobile"
+                "bundle_id": "org.bettermost.mobile"
               }
             }
           ]
@@ -46,7 +46,7 @@
       "client_info": {
         "mobilesdk_app_id": "1:YOUR_PROJECT_NUMBER:android:YOUR_APP_ID",
         "android_client_info": {
-          "package_name": "app.bettermost.mobile.beta"
+          "package_name": "org.bettermost.mobile.beta"
         }
       },
       "oauth_client": [
@@ -71,7 +71,7 @@
               "client_id": "YOUR_OAUTH_CLIENT_ID.apps.googleusercontent.com",
               "client_type": 2,
               "ios_info": {
-                "bundle_id": "app.bettermost.mobile"
+                "bundle_id": "org.bettermost.mobile"
               }
             }
           ]

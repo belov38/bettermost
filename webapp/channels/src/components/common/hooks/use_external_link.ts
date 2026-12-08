@@ -51,7 +51,7 @@ export function useExternalLink(href: string, location: string = '', overwriteQu
             return [href, {}];
         }
 
-        if (parsedUrl.hostname !== 'bettermost.app' && !parsedUrl.hostname.endsWith('.bettermost.app')) {
+        if (parsedUrl.hostname !== 'bettermost.org' && !parsedUrl.hostname.endsWith('.bettermost.org')) {
             return [href, {}];
         }
 

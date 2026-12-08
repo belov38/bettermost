@@ -1,4 +1,4 @@
-package app.bettermost.mobile
+package org.bettermost.mobile
 
 
 import android.annotation.SuppressLint

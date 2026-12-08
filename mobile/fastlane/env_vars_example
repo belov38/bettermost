@@ -29,7 +29,7 @@ export FASTLANE_PASSWORD=<itunes connect password>
 export MATCH_PASSWORD=<itunes connect password>
 export MATCH_KEYCHAIN_PASSWORD=<the password of the user running the build in the build machine>
 export MATCH_GIT_URL=<private git repository to allow match sync the provisioning profiles>
-export MATCH_APP_IDENTIFIER=app.bettermost.mobile.NotificationService,app.bettermost.mobile.Share,app.bettermost.mobile
+export MATCH_APP_IDENTIFIER=org.bettermost.mobile.NotificationService,org.bettermost.mobile.Share,org.bettermost.mobile
 export MATCH_TYPE=appstore
 export MATCH_SHALLOW_CLONE=true
 export MATCH_SKIP_DOCS=true
@@ -42,7 +42,7 @@ export PILOT_SKIP_WAITING_FOR_BUILD_PROCESSING=true
 
 ############ NEEDED TO UPLOAD THE BUILD TO GOOGLE PLAY ############
 export SUPPLY_TRACK=alpha
-export SUPPLY_PACKAGE_NAME=app.bettermost.mobile
+export SUPPLY_PACKAGE_NAME=org.bettermost.mobile
 export SUPPLY_JSON_KEY=<The path to the service account json file used to authenticate with Google>
 export SUPPLY_VALIDATE_ONLY=false
 
@@ -52,11 +52,11 @@ export BUILD_FOR_RELEASE=true
 export REPLACE_ASSETS=false
 
 ############ APP IDENTIFIERS ############
-export MAIN_APP_IDENTIFIER=app.bettermost.mobile
-export EXTENSION_APP_IDENTIFIER=app.bettermost.mobile.Share
-export NOTIFICATION_SERVICE_IDENTIFIER=app.bettermost.mobile.NotificationService
-export IOS_APP_GROUP=group.app.bettermost.mobile
-export IOS_ICLOUD_CONTAINER=iCloud.app.bettermost.mobile
+export MAIN_APP_IDENTIFIER=org.bettermost.mobile
+export EXTENSION_APP_IDENTIFIER=org.bettermost.mobile.Share
+export NOTIFICATION_SERVICE_IDENTIFIER=org.bettermost.mobile.NotificationService
+export IOS_APP_GROUP=group.org.bettermost.mobile
+export IOS_ICLOUD_CONTAINER=iCloud.org.bettermost.mobile
 export IOS_BUILD_EXPORT_METHOD=app-store
 
 ############ SET TO TRUE TO UPLOAD THE BUILDS TO TESTFLIGH AND GOOGLE PLAY ############

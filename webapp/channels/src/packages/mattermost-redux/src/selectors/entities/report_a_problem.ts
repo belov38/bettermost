@@ -10,7 +10,7 @@ import {getConfig, isFreeEdition} from './general';
 import {getCurrentTeamId} from './teams';
 import {getCurrentUserId} from './users';
 
-const MATTERMOST_REPORT_PROBLEM_EMAIL = 'support@bettermost.app';
+const MATTERMOST_REPORT_PROBLEM_EMAIL = 'support@bettermost.org';
 
 export function getReportAProblemLink(state: GlobalState): string {
     const config = getConfig(state);

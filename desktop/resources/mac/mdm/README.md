@@ -7,13 +7,13 @@ This folder contains an example plist you can install so the Bettermost desktop 
 1. Copy the plist into Managed Preferences using the app’s bundle ID as the filename:
 
    ```bash
-   sudo cp example-managed-preferences.plist "/Library/Managed Preferences/app.bettermost.desktop.plist"
+   sudo cp example-managed-preferences.plist "/Library/Managed Preferences/org.bettermost.desktop.plist"
    ```
 
 2. Ensure the file is readable by the user running the app:
 
    ```bash
-   sudo chmod 644 "/Library/Managed Preferences/app.bettermost.desktop.plist"
+   sudo chmod 644 "/Library/Managed Preferences/org.bettermost.desktop.plist"
    ```
 
 3. Launch (or relaunch) the Bettermost desktop app. It will read `DefaultServerList`, `EnableServerManagement`, `EnableAutoUpdater`, and `TrustedEmbeddedMediaOrigins` from this plist via CFPreferences.
@@ -21,7 +21,7 @@ This folder contains an example plist you can install so the Bettermost desktop 
 ## Uninstall
 
 ```bash
-sudo rm "/Library/Managed Preferences/app.bettermost.desktop.plist"
+sudo rm "/Library/Managed Preferences/org.bettermost.desktop.plist"
 ```
 
 ## Customizing the example
@@ -33,4 +33,4 @@ Edit `example-managed-preferences.plist` before copying:
 - **EnableAutoUpdater**: `true` or `false`.
 - **TrustedEmbeddedMediaOrigins**: Array of dicts with `serverOrigin` (string) and `embeddedOrigin` (string). Add one entry for each embedded media origin that should be allowed to reuse media permissions granted to the matching Bettermost server origin.
 
-The bundle ID (`app.bettermost.desktop`) must match the built app; it comes from `electron-builder.ts` (`appId`).
+The bundle ID (`org.bettermost.desktop`) must match the built app; it comes from `electron-builder.ts` (`appId`).

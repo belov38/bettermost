@@ -22,20 +22,20 @@ If you decide to rename the product or move to a different domain later, update 
 | **Brand** | Product Name | `Bettermost` | `branding.config.json`, `mobile/app.json`, `desktop/package.json`, `server/public/model/config.go` |
 | **Deep Link Scheme** | Custom URL Scheme | `bettermost://` | `mobile/ios/Mattermost/Info.plist`, `mobile/android/app/src/main/AndroidManifest.xml`, `mobile/app.json`, `desktop/electron-builder.ts`, `desktop/src/common/constants.ts`, `desktop/src/common/config/buildConfig.ts`, `webapp/channels/src/packages/mattermost-redux/src/constants/general.ts` |
 | **Mobile SSO Scheme** | Release / Beta Auth Scheme | `bmauth://` / `bmauthbeta://` | `mobile/assets/base/config.json`, `mobile/ios/Mattermost/Info.plist`, `mobile/android/app/src/main/AndroidManifest.xml`, `server/public/model/config.go` (`GetDefaultAppCustomURLSchemes`) |
-| **iOS Main App** | `PRODUCT_BUNDLE_IDENTIFIER` | `app.bettermost.mobile` (beta: `app.bettermost.mobile.beta`) | `mobile/ios/Mattermost.xcodeproj/project.pbxproj`, `mobile/fastlane/.env.ios.*` |
-| **iOS NotificationService** | Extension Bundle ID | `app.bettermost.mobile.NotificationService` | `mobile/ios/Mattermost.xcodeproj/project.pbxproj`, `mobile/fastlane/.env.ios.*` |
-| **iOS Share Extension** | Extension Bundle ID | `app.bettermost.mobile.Share` | `mobile/ios/Mattermost.xcodeproj/project.pbxproj`, `mobile/fastlane/.env.ios.*` |
-| **iOS App Group** | Shared Container | `group.app.bettermost.mobile` (beta: `group.app.bettermost.mobile.beta`) | `mobile/ios/Mattermost/Info.plist`, `mobile/ios/Mattermost/Mattermost.entitlements`, `mobile/ios/NotificationService/*`, `mobile/ios/MattermostShare/*` |
-| **iOS Keychain Group** | Keychain Access Group | `$(AppIdentifierPrefix)app.bettermost.mobile` | `mobile/ios/Mattermost/Mattermost.entitlements` |
-| **iOS iCloud Container** | Ubiquity Container | `iCloud.$(CFBundleIdentifier)` (`iCloud.app.bettermost.mobile`) | `mobile/ios/Mattermost/Mattermost.entitlements`, `mobile/fastlane/.env.ios.*` |
-| **Android App** | `applicationId` & `namespace` | `app.bettermost.mobile` (beta: `app.bettermost.mobile.beta`) | `mobile/android/app/build.gradle`, `mobile/android/app/src/main/java/app/bettermost/mobile/*`, `mobile/android/app/google-services.json.example` |
-| **Android FileProvider** | Provider Authority | `${applicationId}.provider` (`app.bettermost.mobile.provider`) | `mobile/android/app/src/main/AndroidManifest.xml` |
-| **Android Share** | Task Affinity | `app.bettermost.mobile.share` | `mobile/android/app/src/main/AndroidManifest.xml` |
-| **Desktop** | `appId` (macOS / MAS / Win / Linux) | `app.bettermost.desktop` | `desktop/electron-builder.ts`, `desktop/package.json` (`desktopName`), `desktop/src/main/app/initialize.ts`, `desktop/src/main/notifications/dnd-windows.ts`, `desktop/src/main/utils.ts` |
+| **iOS Main App** | `PRODUCT_BUNDLE_IDENTIFIER` | `org.bettermost.mobile` (beta: `org.bettermost.mobile.beta`) | `mobile/ios/Mattermost.xcodeproj/project.pbxproj`, `mobile/fastlane/.env.ios.*` |
+| **iOS NotificationService** | Extension Bundle ID | `org.bettermost.mobile.NotificationService` | `mobile/ios/Mattermost.xcodeproj/project.pbxproj`, `mobile/fastlane/.env.ios.*` |
+| **iOS Share Extension** | Extension Bundle ID | `org.bettermost.mobile.Share` | `mobile/ios/Mattermost.xcodeproj/project.pbxproj`, `mobile/fastlane/.env.ios.*` |
+| **iOS App Group** | Shared Container | `group.org.bettermost.mobile` (beta: `group.org.bettermost.mobile.beta`) | `mobile/ios/Mattermost/Info.plist`, `mobile/ios/Mattermost/Mattermost.entitlements`, `mobile/ios/NotificationService/*`, `mobile/ios/MattermostShare/*` |
+| **iOS Keychain Group** | Keychain Access Group | `$(AppIdentifierPrefix)org.bettermost.mobile` | `mobile/ios/Mattermost/Mattermost.entitlements` |
+| **iOS iCloud Container** | Ubiquity Container | `iCloud.$(CFBundleIdentifier)` (`iCloud.org.bettermost.mobile`) | `mobile/ios/Mattermost/Mattermost.entitlements`, `mobile/fastlane/.env.ios.*` |
+| **Android App** | `applicationId` & `namespace` | `org.bettermost.mobile` (beta: `org.bettermost.mobile.beta`) | `mobile/android/app/build.gradle`, `mobile/android/app/src/main/java/app/bettermost/mobile/*`, `mobile/android/app/google-services.json.example` |
+| **Android FileProvider** | Provider Authority | `${applicationId}.provider` (`org.bettermost.mobile.provider`) | `mobile/android/app/src/main/AndroidManifest.xml` |
+| **Android Share** | Task Affinity | `org.bettermost.mobile.share` | `mobile/android/app/src/main/AndroidManifest.xml` |
+| **Desktop** | `appId` (macOS / MAS / Win / Linux) | `org.bettermost.desktop` | `desktop/electron-builder.ts`, `desktop/package.json` (`desktopName`), `desktop/src/main/app/initialize.ts`, `desktop/src/main/notifications/dnd-windows.ts`, `desktop/src/main/utils.ts` |
 | **Desktop** | Package / Executable Name | `bettermost-desktop` | `desktop/package.json` (`name`), `desktop/electron-builder.ts` (`linux.executableName`) |
 | **Desktop Windows** | MSI `upgradeCode` GUID | `{4A7E9C12-8B3F-4D6A-9E21-7C5F0B8A3D4E}` | `desktop/electron-builder.ts` |
 | **Desktop Windows** | GPO Registry Policy Path | `SOFTWARE\Policies\Bettermost` | `desktop/src/common/config/policyConfigLoader.ts`, `desktop/resources/windows/gpo/mattermost.admx` |
-| **Push Proxy** | APNs Topic (`apple_rn` / `apple_rnbeta`) | `app.bettermost.mobile` / `app.bettermost.mobile.beta` | `push-proxy/config/mattermost-push-proxy.sample.json` |
+| **Push Proxy** | APNs Topic (`apple_rn` / `apple_rnbeta`) | `org.bettermost.mobile` / `org.bettermost.mobile.beta` | `push-proxy/config/mattermost-push-proxy.sample.json` |
 | **User-Agent** | Mobile / Desktop / Server Bot | `Bettermost Mobile/<ver>`, `Bettermost/<ver>`, `Bettermost-Bot/1.1` | `mobile/app/managers/network_manager.ts`, `desktop/src/main/utils.ts`, `server/public/shared/httpservice/client.go` |
 
 > **Note on Internal Compatibility IDs:** Internal Go module paths (`github.com/mattermost/mattermost/...`) and server plugin IDs (`com.mattermost.calls`, `com.mattermost.apps`, `com.mattermost.nps`) are intentionally preserved so API, WebSocket, and plugin compatibility remain intact. None of these are exposed as store identifiers or user-facing brand marks.
@@ -50,10 +50,10 @@ Before cutting a production release, provision the following credentials in your
 
 - [ ] **Apple Developer Program membership** & **Team ID** (10-character ID; `DEVELOPMENT_TEAM` in `project.pbxproj` is intentionally blank `""`).
 - [ ] **App IDs (Identifiers) in Apple Developer Portal:**
-  - `app.bettermost.mobile` — Capabilities: **App Groups** (`group.app.bettermost.mobile`), **Push Notifications**, **iCloud** (`iCloud.app.bettermost.mobile`), **Communication Notifications**, **Access Wi-Fi Information** (if keeping Wi-Fi SSID session attributes), and optionally **Associated Domains** (if configuring Universal Links).
-  - `app.bettermost.mobile.NotificationService` — Capabilities: **App Groups** (`group.app.bettermost.mobile`).
-  - `app.bettermost.mobile.Share` — Capabilities: **App Groups** (`group.app.bettermost.mobile`), **Access Wi-Fi Information** (if enabled on main app).
-  - `app.bettermost.desktop` (if publishing to **Mac App Store**).
+  - `org.bettermost.mobile` — Capabilities: **App Groups** (`group.org.bettermost.mobile`), **Push Notifications**, **iCloud** (`iCloud.org.bettermost.mobile`), **Communication Notifications**, **Access Wi-Fi Information** (if keeping Wi-Fi SSID session attributes), and optionally **Associated Domains** (if configuring Universal Links).
+  - `org.bettermost.mobile.NotificationService` — Capabilities: **App Groups** (`group.org.bettermost.mobile`).
+  - `org.bettermost.mobile.Share` — Capabilities: **App Groups** (`group.org.bettermost.mobile`), **Access Wi-Fi Information** (if enabled on main app).
+  - `org.bettermost.desktop` (if publishing to **Mac App Store**).
 - [ ] **Provisioning Profiles:**
   - App Store Distribution profiles for all 3 iOS bundle IDs (configure via Fastlane `match` or Xcode automatic signing).
   - Mac App Store profile saved as `desktop/mas.provisionprofile` (and replace `YOUR_APPLE_TEAM_ID` in `desktop/resources/mac/entitlements.mas.plist` with your actual Apple Team ID).
@@ -76,9 +76,9 @@ Before cutting a production release, provision the following credentials in your
   - `BETTERMOST_RELEASE_STORE_PASSWORD`
   - `BETTERMOST_RELEASE_KEY_ALIAS`
   - `BETTERMOST_RELEASE_KEY_PASSWORD`
-- [ ] **Google Play Console** app created with package name `app.bettermost.mobile`, plus Play App Signing enrolled and a **Service Account JSON** (`SUPPLY_JSON_KEY`) for Fastlane `supply`.
+- [ ] **Google Play Console** app created with package name `org.bettermost.mobile`, plus Play App Signing enrolled and a **Service Account JSON** (`SUPPLY_JSON_KEY`) for Fastlane `supply`.
 - [ ] **Firebase Project** (FCM):
-  - Register Android app `app.bettermost.mobile` (and optionally `app.bettermost.mobile.beta`).
+  - Register Android app `org.bettermost.mobile` (and optionally `org.bettermost.mobile.beta`).
   - Download `google-services.json` and place at `mobile/android/app/google-services.json` (gitignored).
   - Generate a **Firebase Admin SDK Service Account JSON** for `push-proxy` (`AndroidPushSettings[].ServiceFileLocation`).
 
@@ -93,7 +93,7 @@ Before cutting a production release, provision the following credentials in your
 ### Self-Hosted Push Proxy & Server
 
 - [ ] Copy `push-proxy/config/mattermost-push-proxy.sample.json` to `mattermost-push-proxy.json`, set:
-  - `ApplePushSettings` (`Type: "apple_rn"`): `ApplePushTopic: "app.bettermost.mobile"`, `AppleAuthKeyFile`, `AppleAuthKeyID`, `AppleTeamID`.
+  - `ApplePushSettings` (`Type: "apple_rn"`): `ApplePushTopic: "org.bettermost.mobile"`, `AppleAuthKeyFile`, `AppleAuthKeyID`, `AppleTeamID`.
   - `AndroidPushSettings` (`Type: "android_rn"`): `ServiceFileLocation` pointing to your Firebase Admin Service Account JSON.
 - [ ] Deploy your Push Proxy at e.g. `https://push.yourdomain.com` and configure your Bettermost server:
   - `EmailSettings.SendPushNotifications = true`
@@ -117,7 +117,7 @@ Before cutting a production release, provision the following credentials in your
 
 ### Items to Verify Before Store Submission
 
-- [ ] **Privacy Policy & Terms of Service URLs:** Publish live pages at `https://bettermost.app/privacy` and `https://bettermost.app/terms` (or update `branding.config.json`, `mobile/app/constants/about_links.ts`, `webapp/channels/src/utils/constants.tsx`, and `server/public/model/config.go` to your actual domain). Both Apple App Store and Google Play reject apps whose Privacy Policy URL returns 404.
+- [ ] **Privacy Policy & Terms of Service URLs:** Publish live pages at `https://bettermost.org/privacy` and `https://bettermost.org/terms` (or update `branding.config.json`, `mobile/app/constants/about_links.ts`, `webapp/channels/src/utils/constants.tsx`, and `server/public/model/config.go` to your actual domain). Both Apple App Store and Google Play reject apps whose Privacy Policy URL returns 404.
 - [ ] **Account Deletion (Apple Guideline 5.1.1(v) / Google Play Policy):** Because Bettermost connects to self-hosted servers managed by organizations, document in App Review Notes that accounts are provisioned/managed by each user's self-hosted server administrator (or enable account deactivation if offering a hosted public instance).
 - [ ] **Demo Server Credentials for Reviewers:** Provide Apple & Google reviewers with a working test server URL and non-admin demo account credentials in App Review Notes.
 - [ ] **ATS (`NSAllowsArbitraryLoads`) & Android `usesCleartextTraffic`:** Enabled so users can connect to self-hosted enterprise/LAN instances over HTTP or private CAs. Include a short justification in App Store Review Notes ("Users connect to arbitrary self-hosted Bettermost servers, including internal/LAN servers").
@@ -125,7 +125,7 @@ Before cutting a production release, provision the following credentials in your
 - [ ] **Google Play Data Safety Form & Foreground Service Declaration:**
   - Declare that Bettermost does not sell user data or collect third-party analytics/advertising data, and that messages/files are transmitted strictly to the user's chosen self-hosted server (encrypted in transit over HTTPS when configured).
   - In Play Console → App Content → Foreground Service permissions, declare `microphone` (active voice calls) and `dataSync` (uploading shared attachments from Share Extension).
-- [ ] **Universal Links / App Links (Optional):** If you want `https://your-server.example.com/...` URLs to open directly in the mobile app, host `/.well-known/apple-app-site-association` (with `<TEAM_ID>.app.bettermost.mobile`) and `/.well-known/assetlinks.json` (with `app.bettermost.mobile` + Play App Signing SHA-256 fingerprint), and add `com.apple.developer.associated-domains` to `Mattermost.entitlements`.
+- [ ] **Universal Links / App Links (Optional):** If you want `https://your-server.example.com/...` URLs to open directly in the mobile app, host `/.well-known/apple-app-site-association` (with `<TEAM_ID>.org.bettermost.mobile`) and `/.well-known/assetlinks.json` (with `org.bettermost.mobile` + Play App Signing SHA-256 fingerprint), and add `com.apple.developer.associated-domains` to `Mattermost.entitlements`.
 
 ---
 

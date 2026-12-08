@@ -4,10 +4,10 @@
   "version": "6.5.0-develop.1",
   "description": "Bettermost Desktop App",
   "main": "dist/index.js",
-  "author": "Bettermost Contributors <support@bettermost.app>",
+  "author": "Bettermost Contributors <support@bettermost.org>",
   "license": "Apache-2.0",
-  "desktopName": "app.bettermost.desktop",
-  "homepage": "https://bettermost.app",
+  "desktopName": "org.bettermost.desktop",
+  "homepage": "https://bettermost.org",
   "engines": {
     "node": ">=24.0.0"
   },

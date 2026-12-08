@@ -54,7 +54,7 @@ const AllowedDomainsSelect = ({allowedDomains, setAllowedDomains, setHasChanges,
                 })}
                 description={formatMessage({
                     id: 'general_tab.AllowedDomainsInfo',
-                    defaultMessage: 'When enabled, users can only join the team if their email matches a specific domain (e.g. "bettermost.app")',
+                    defaultMessage: 'When enabled, users can only join the team if their email matches a specific domain (e.g. "bettermost.org")',
                 })}
                 descriptionAboveContent={true}
                 inputFieldData={{
@@ -67,7 +67,7 @@ const AllowedDomainsSelect = ({allowedDomains, setAllowedDomains, setHasChanges,
             {showAllowedDomains &&
             <SelectTextInput
                 id='allowedDomains'
-                placeholder={formatMessage({id: 'general_tab.AllowedDomainsExample', defaultMessage: 'corp.bettermost.app, bettermost.app'})}
+                placeholder={formatMessage({id: 'general_tab.AllowedDomainsExample', defaultMessage: 'corp.bettermost.org, bettermost.org'})}
                 aria-label={formatMessage({id: 'general_tab.allowedDomains.ariaLabel', defaultMessage: 'Allowed Domains'})}
                 value={allowedDomains}
                 onChange={handleOnChangeDomains}

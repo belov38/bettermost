@@ -1,4 +1,4 @@
-package app.bettermost.mobile;
+package org.bettermost.mobile;
 
 import com.wix.detox.Detox;
 import com.wix.detox.config.DetoxConfig;

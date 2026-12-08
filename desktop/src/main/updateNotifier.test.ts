@@ -43,7 +43,7 @@ jest.mock('common/config', () => ({
 jest.mock('common/config/buildConfig', () => ({
     __esModule: true,
     default: {
-        updateNotificationURL: 'https://releases.bettermost.app/desktop',
+        updateNotificationURL: 'https://releases.bettermost.org/desktop',
     },
 }));
 

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bettermost — Open-Source Self-Hosted Team Messaging &amp; Native AI Agents</title>
+  <meta name="description" content="Bettermost is an open-source, self-hosted team messaging platform with voice calls and native isolated AI coding agents. 100% AGPL/Apache-2.0, zero telemetry.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
+          <rect width="100" height="100" rx="22" fill="#1E1B4B"/>
+          <path fill="#2EF2C5" d="M21 21H83Q89 21 86 27L76 43Q74 46 70 46H15Q11 46 12 42L17 25Q18 21 21 21Z"/>
+          <path fill="#BAABFF" d="M17 54H76Q82 54 79 60L72 71Q70 74 66 74H36L19 84Q15 86 15 82V74H12Q8 74 9 70L13 57Q14 54 17 54Z"/>
+        </svg>
+        Bettermost
+      </a>
+      <nav class="nav-links">
+        <a class="hide-sm" href="#features">Features</a>
+        <a class="hide-sm" href="#downloads">Downloads</a>
+        <a class="hide-sm" href="#self-host">Self-Host</a>
+        <a href="/privacy">Privacy</a>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="badge">v0.2.0 Released &middot; AGPL v3 / Apache 2.0</div>
+        <h1>Team messaging built for <span class="accent">humans and AI agents</span></h1>
+        <p class="lead">
+          Open-source, self-hosted chat, voice calls, and isolated per-user AI agents (Codex, Claude Code, OpenCode) in one unified platform — with zero vendor lock-in and zero default telemetry.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="#downloads">Download Clients</a>
+          <a class="btn btn-secondary" href="#self-host">Self-Host with Docker</a>
+          <a class="btn btn-secondary" href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">View Source</a>
+        </div>
+        <div class="code-pill">
+          <span>$</span>
+          <code>docker pull ghcr.io/belov38/bettermost:latest</code>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <h2 class="section-title">Everything your team needs, on your own infrastructure</h2>
+        <p class="section-sub">
+          An independent open-source fork of Mattermost with commercial license gates and proprietary code removed, rebuilt for modern engineering teams.
+        </p>
+        <div class="grid-3">
+          <div class="card">
+            <span class="tag tag-mint">Native AI Agents</span>
+            <h3>Isolated Sandboxes per User</h3>
+            <p>
+              Run Codex, Claude Code, and OpenCode natively inside channels, DMs, and scheduled jobs. Each employee gets an isolated Kubernetes StatefulSet or Docker container with automatic idle suspend and System Console access control.
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag">Team Messaging &amp; Calls</span>
+            <h3>Channels, Threads &amp; Voice</h3>
+            <p>
+              Real-time channels, threaded discussions, file search, markdown, interactive HTML widgets, and self-hosted WebRTC voice calls via the open-source Calls plugin — backed by PostgreSQL 18.
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag tag-mint">Privacy First</span>
+            <h3>Zero Default Telemetry</h3>
+            <p>
+              All data stays on your server. Diagnostics, crash reporting, and external update pings are off by default. Optional push notifications via <code>push.bettermost.org</code> support ID-Only mode so message text never leaves your server.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads">
+      <div class="container">
+        <h2 class="section-title">Downloads</h2>
+        <p class="section-sub">
+          Signed desktop installers, mobile apps, server binaries, and multi-arch container images are published with verified <code>SHA256SUMS</code> on GitHub Releases.
+        </p>
+        <div class="grid-3">
+          <div class="card">
+            <span class="tag tag-mint">Desktop</span>
+            <h3>macOS, Windows &amp; Linux</h3>
+            <ul>
+              <li>macOS (`.dmg`, `.zip`) — Apple Silicon, Intel &amp; Universal, Developer ID signed &amp; notarized</li>
+              <li>Windows (`.msi`, `.zip`) — x64 &amp; ARM64, Authenticode signed</li>
+              <li>Linux (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`) — x64 &amp; ARM64</li>
+            </ul>
+            <p style="margin-top: 16px;">
+              <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/releases/latest" target="_blank" rel="noopener">Get Desktop Releases &rarr;</a>
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag">Mobile</span>
+            <h3>iOS &amp; Android</h3>
+            <ul>
+              <li>Full channel, thread, voice call, and native AI Agent support</li>
+              <li>Signed Android APK available on GitHub Releases</li>
+              <li>iOS TestFlight &amp; App Store / Google Play builds rolling out</li>
+            </ul>
+            <p style="margin-top: 16px;">
+              <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/releases/latest" target="_blank" rel="noopener">Get Mobile Builds &rarr;</a>
+            </p>
+          </div>
+          <div class="card">
+            <span class="tag tag-mint">Server &amp; Runner</span>
+            <h3>Docker &amp; Linux Binaries</h3>
+            <ul>
+              <li>Server: <code>ghcr.io/belov38/bettermost:latest</code> (amd64 &amp; arm64)</li>
+              <li>AI Agent Runner: <code>ghcr.io/belov38/bettermost-runner:latest</code></li>
+              <li>Push Proxy &amp; Calls plugin tarballs on GitHub Releases</li>
+            </ul>
+            <p style="margin-top: 16px;">
+              <a class="btn btn-secondary btn-sm" href="https://github.com/belov38/bettermost/releases/latest" target="_blank" rel="noopener">All Release Assets &rarr;</a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="self-host">
+      <div class="container">
+        <h2 class="section-title">Quick Self-Host Setup</h2>
+        <p class="section-sub">
+          Deploy Bettermost Server with PostgreSQL 18 and connect to our stateless push relay (<code>https://push.bettermost.org</code>) in ID-Only privacy mode — or host your own <code>bettermost-push-proxy</code>.
+        </p>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Container Images</h3>
+            <pre>docker pull ghcr.io/belov38/bettermost:latest
+docker pull ghcr.io/belov38/bettermost-runner:latest
+docker pull ghcr.io/belov38/bettermost-push-proxy:latest</pre>
+          </div>
+          <div class="card">
+            <h3>Recommended Push Settings</h3>
+            <pre>MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS=true
+MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER=https://push.bettermost.org
+MM_EMAILSETTINGS_PUSHNOTIFICATIONCONTENTS=id_loaded</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        &copy; Bettermost Contributors. Independent open-source fork based on Mattermost (AGPL v3 / Apache 2.0).
+      </div>
+      <div class="footer-links">
+        <a href="/about">About</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms of Service</a>
+        <a href="https://github.com/belov38/bettermost/issues" target="_blank" rel="noopener">Support</a>
+        <a href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

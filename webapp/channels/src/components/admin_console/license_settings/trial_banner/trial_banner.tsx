@@ -24,7 +24,7 @@ export const EmbargoedEntityTrialError = () => {
     return (
         <FormattedMessage
             id='admin.license.trial-request.embargoed'
-            defaultMessage='We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.app for questions around export limitations.'
+            defaultMessage='We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.org for questions around export limitations.'
             values={{
                 link: (text) => (
                     <ExternalLink
@@ -79,7 +79,7 @@ const TrialBanner = ({
             return formatMessage(
                 {
                     id: 'admin.license.trial-request.embargoed',
-                    defaultMessage: 'We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.app for questions around export limitations.',
+                    defaultMessage: 'We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.org for questions around export limitations.',
                 },
                 {
                     link: (text) => (

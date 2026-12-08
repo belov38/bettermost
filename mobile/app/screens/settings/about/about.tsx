@@ -33,7 +33,7 @@ import Subtitle from './subtitle';
 import Title from './title';
 import TosPrivacyContainer from './tos_privacy';
 
-const BETTERMOST_BUNDLE_IDS = ['app.bettermost.mobile', 'app.bettermost.mobile.beta'];
+const BETTERMOST_BUNDLE_IDS = ['org.bettermost.mobile', 'org.bettermost.mobile.beta'];
 
 const TABLET_EXTRA_PADDING = 20;
 

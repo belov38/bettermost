@@ -30,7 +30,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://bettermost.app'
+                href='https://bettermost.org'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -42,7 +42,7 @@ describe('components/external_link', () => {
         expect(linkElement).toBeInTheDocument();
         expect(linkElement).toHaveAttribute('target', '_blank');
         expect(linkElement).toHaveAttribute('rel', 'noopener noreferrer');
-        expect(linkElement).toHaveAttribute('href', expect.stringContaining('https://bettermost.app'));
+        expect(linkElement).toHaveAttribute('href', expect.stringContaining('https://bettermost.org'));
     });
 
     it('should attach parameters', () => {
@@ -61,7 +61,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://bettermost.app'
+                href='https://bettermost.org'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -97,7 +97,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://bettermost.app'
+                href='https://bettermost.org'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -126,7 +126,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://bettermost.app?test=true'
+                href='https://bettermost.org?test=true'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -135,11 +135,11 @@ describe('components/external_link', () => {
 
         expect(screen.queryByText('Click Me')).toHaveAttribute(
             'href',
-            'https://bettermost.app/?utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=&test=true',
+            'https://bettermost.org/?utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=&test=true',
         );
     });
 
-    it("should not attach parameters if href isn't *.bettermost.app enabled", () => {
+    it("should not attach parameters if href isn't *.bettermost.org enabled", () => {
         const state = {
             ...initialState,
             entities: {
@@ -219,7 +219,7 @@ describe('components/external_link', () => {
         renderWithContext(
             <ExternalLink
                 location='test'
-                href='https://bettermost.app#desktop'
+                href='https://bettermost.org#desktop'
             >
                 {'Click Me'}
             </ExternalLink>,
@@ -228,7 +228,7 @@ describe('components/external_link', () => {
 
         expect(screen.queryByText('Click Me')).toHaveAttribute(
             'href',
-            'https://bettermost.app/?utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=#desktop',
+            'https://bettermost.org/?utm_source=bettermost&utm_medium=in-product&utm_content=test&uid=currentUserId&sid=&edition=team&server_version=#desktop',
         );
     });
 });

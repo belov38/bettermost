@@ -127,8 +127,8 @@ const HelpMessaging = (): JSX.Element => {
                                 <td><code className='Help__inline-code'>{'In-line code'}</code></td>
                             </tr>
                             <tr>
-                                <td><code>{'[hyperlink](https://bettermost.app)'}</code></td>
-                                <td><a href='https://bettermost.app'>{'hyperlink'}</a></td>
+                                <td><code>{'[hyperlink](https://bettermost.org)'}</code></td>
+                                <td><a href='https://bettermost.org'>{'hyperlink'}</a></td>
                             </tr>
                             <tr>
                                 <td><code>{'![embedded image](travis-ci.org/mattermost/platform.svg)'}</code></td>

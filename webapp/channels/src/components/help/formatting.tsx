@@ -284,8 +284,8 @@ const HelpFormatting = (): JSX.Element => {
                         </thead>
                         <tbody>
                             <tr>
-                                <td><code>{'[Check out Bettermost!](https://bettermost.app/)'}</code></td>
-                                <td><a href='https://bettermost.app/'>{'Check out Bettermost!'}</a></td>
+                                <td><code>{'[Check out Bettermost!](https://bettermost.org/)'}</code></td>
+                                <td><a href='https://bettermost.org/'>{'Check out Bettermost!'}</a></td>
                             </tr>
                         </tbody>
                     </table>
