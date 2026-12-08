@@ -341,13 +341,25 @@ func getUser(c *Context, w http.ResponseWriter, r *http.Request) {
 	}
 
 	etag := user.Etag(*c.App.Config().PrivacySettings.ShowFullName, *c.App.Config().PrivacySettings.ShowEmailAddress)
+	isSelf := c.AppContext.Session().UserId == user.Id
+	selfHarnessOverride := model.UserAgentHarnessAccessInherit
+	if isSelf {
+		ov, ovErr := c.App.GetUserAgentHarnessAccessOverride(c.AppContext, user.Id)
+		if ovErr != nil {
+			c.Err = ovErr
+			return
+		}
+		selfHarnessOverride = ov
+		etag = fmt.Sprintf("%s.%s", etag, selfHarnessOverride)
+	}
 
 	if c.HandleEtag(etag, "Get User", w, r) {
 		return
 	}
 
-	if c.AppContext.Session().UserId == user.Id {
+	if isSelf {
 		user.Sanitize(map[string]bool{})
+		c.App.ApplyUserAgentHarnessAccessToSelfProfile(user, selfHarnessOverride)
 	} else {
 		c.App.SanitizeProfile(user, c.IsSystemAdmin())
 	}
@@ -404,13 +416,25 @@ func getUserByUsername(c *Context, w http.ResponseWriter, r *http.Request) {
 	}
 
 	etag := user.Etag(*c.App.Config().PrivacySettings.ShowFullName, *c.App.Config().PrivacySettings.ShowEmailAddress)
+	isSelf := c.AppContext.Session().UserId == user.Id
+	selfHarnessOverride := model.UserAgentHarnessAccessInherit
+	if isSelf {
+		ov, ovErr := c.App.GetUserAgentHarnessAccessOverride(c.AppContext, user.Id)
+		if ovErr != nil {
+			c.Err = ovErr
+			return
+		}
+		selfHarnessOverride = ov
+		etag = fmt.Sprintf("%s.%s", etag, selfHarnessOverride)
+	}
 
 	if c.HandleEtag(etag, "Get User", w, r) {
 		return
 	}
 
-	if c.AppContext.Session().UserId == user.Id {
+	if isSelf {
 		user.Sanitize(map[string]bool{})
+		c.App.ApplyUserAgentHarnessAccessToSelfProfile(user, selfHarnessOverride)
 	} else {
 		c.App.SanitizeProfile(user, c.IsSystemAdmin())
 	}
@@ -1565,6 +1589,10 @@ func updateUser(c *Context, w http.ResponseWriter, r *http.Request) {
 	auditRec.AddEventResultState(ruser)
 	c.LogAudit("")
 
+	if c.AppContext.Session().UserId == ruser.Id {
+		c.App.DecorateSelfUserWithAgentHarnessAccess(c.AppContext, ruser)
+	}
+
 	if err := json.NewEncoder(w).Encode(ruser); err != nil {
 		c.Logger.Warn("Error while writing response", mlog.Err(err))
 	}
@@ -1655,6 +1683,10 @@ func patchUser(c *Context, w http.ResponseWriter, r *http.Request) {
 	auditRec.Success()
 	auditRec.AddEventResultState(ruser)
 	c.LogAudit("")
+
+	if c.AppContext.Session().UserId == ruser.Id {
+		c.App.DecorateSelfUserWithAgentHarnessAccess(c.AppContext, ruser)
+	}
 
 	if err := json.NewEncoder(w).Encode(ruser); err != nil {
 		c.Logger.Warn("Error while writing response", mlog.Err(err))

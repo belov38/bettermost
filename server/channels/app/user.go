@@ -1396,7 +1396,25 @@ func (a *App) SanitizeProfile(user *model.User, asAdmin bool) {
 	user.SanitizeProfile(options, asAdmin)
 }
 
+func stripProtectedUserProps(target *model.User) {
+	if target == nil || target.Props == nil {
+		return
+	}
+	if _, ok := target.Props[model.UserPropsKeyAgentHarnessAccess]; !ok {
+		return
+	}
+	copied := make(model.StringMap, len(target.Props)-1)
+	for k, v := range target.Props {
+		if k != model.UserPropsKeyAgentHarnessAccess {
+			copied[k] = v
+		}
+	}
+	target.Props = copied
+}
+
 func (a *App) UpdateUserAsUser(rctx request.CTX, user *model.User, asAdmin bool) (*model.User, *model.AppError) {
+	stripProtectedUserProps(user)
+
 	updatedUser, err := a.UpdateUser(rctx, user, true)
 	if err != nil {
 		return nil, err
@@ -1494,6 +1512,7 @@ func (a *App) PatchUser(rctx request.CTX, userID string, patch *model.UserPatch,
 	}
 
 	user.Patch(patch)
+	stripProtectedUserProps(user)
 
 	updatedUser, err := a.UpdateUser(rctx, user, true)
 	if err != nil {
@@ -1550,6 +1569,7 @@ func (a *App) sendUpdatedUserEvent(user *model.User) {
 	a.Publish(message)
 
 	sourceUserCopyOfUser.Sanitize(nil)
+	a.DecorateSelfUserWithAgentHarnessAccess(request.EmptyContext(a.Log()), sourceUserCopyOfUser)
 	sourceUserMessage := model.NewWebSocketEvent(model.WebsocketEventUserUpdated, "", "", sourceUserCopyOfUser.Id, nil, "")
 	sourceUserMessage.Add("user", sourceUserCopyOfUser)
 	a.Publish(sourceUserMessage)

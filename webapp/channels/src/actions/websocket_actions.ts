@@ -2165,13 +2165,18 @@ export async function handleUserUpdatedEvent(msg: WebSocketMessages.UserUpdated)
     }
 
     if (currentUser.id === user.id) {
-        if (user.update_at > currentUser.update_at) {
+        const incomingHarnessAccess = user.props?.agent_harness_access;
+        const harnessAccessChanged = typeof incomingHarnessAccess === 'string' &&
+            incomingHarnessAccess !== (currentUser.props?.agent_harness_access ?? 'inherit');
+        if (user.update_at > currentUser.update_at || harnessAccessChanged) {
             // update user to unsanitized user data received from websocket message
             dispatch({
                 type: UserTypes.RECEIVED_ME,
                 data: user,
             });
-            dispatch(loadRolesIfNeeded(user.roles.split(' ')));
+            if (user.update_at > currentUser.update_at) {
+                dispatch(loadRolesIfNeeded(user.roles.split(' ')));
+            }
         }
         const autotranslationIsEnabled = getConfig(state)?.EnableAutoTranslation === 'true';
         if (autotranslationIsEnabled && user.locale !== currentUser.locale) {

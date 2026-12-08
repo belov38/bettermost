@@ -35,8 +35,9 @@ type fakeAppHost struct {
 	channelErr    error
 	posts         map[string]*model.Post
 	users         map[string]*model.User
-	files         map[string]*model.FileInfo
-	updatePostErr error
+	files                  map[string]*model.FileInfo
+	harnessAccessOverrides map[string]string
+	updatePostErr          error
 	getPostErr    error
 	getPostCalls  int
 }
@@ -51,10 +52,20 @@ func newFakeAppHost() *fakeAppHost {
 		logger:   logger,
 		pub:      &fakeEventPublisher{},
 		channels: make(map[string]*model.Channel),
-		posts:    make(map[string]*model.Post),
-		users:    make(map[string]*model.User),
-		files:    make(map[string]*model.FileInfo),
+		posts:                  make(map[string]*model.Post),
+		users:                  make(map[string]*model.User),
+		files:                  make(map[string]*model.FileInfo),
+		harnessAccessOverrides: make(map[string]string),
 	}
+}
+
+func (f *fakeAppHost) GetUserAgentHarnessAccessOverride(_ request.CTX, userID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.harnessAccessOverrides == nil {
+		return model.UserAgentHarnessAccessInherit, nil
+	}
+	return model.NormalizeUserAgentHarnessAccess(f.harnessAccessOverrides[userID]), nil
 }
 
 func (h *fakeAppHost) Config() *model.Config           { return h.cfg }

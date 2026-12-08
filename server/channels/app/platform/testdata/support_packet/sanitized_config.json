@@ -727,6 +727,7 @@
     },
     "HarnessSettings": {
         "Enable": null,
+        "AccessMode": null,
         "EnableChannelMentions": null,
         "ProvisionerMode": null,
         "RunnerImage": null,

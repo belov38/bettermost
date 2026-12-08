@@ -1411,6 +1411,38 @@ func (s *TimerLayerAgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.C
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListActiveRunsByEnvironment(rctx, envID, includePendingRevoked)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListActiveRunsByEnvironment", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.FinalizePendingRevokedRuns(rctx, envID, runIDs)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.FinalizePendingRevokedRuns", success, elapsed)
+	}
+	return err
+}
+
 func (s *TimerLayerAgentHarnessStore) ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error) {
 	start := time.Now()
 

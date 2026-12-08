@@ -19,8 +19,9 @@ import (
 )
 
 const (
-	agentHarnessSystemBotIDKey = "agent_harness_system_bot_id"
-	agentHarnessSystemBotOwner = "bettermost-agent-harness"
+	agentHarnessSystemBotIDKey                = "agent_harness_system_bot_id"
+	agentHarnessSystemBotOwner                = "bettermost-agent-harness"
+	clusterEventAgentHarnessEnforceUserAccess = model.ClusterEvent("agent_harness_enforce_user_access")
 )
 
 type skipHarnessPostHookKey struct{}
@@ -56,6 +57,14 @@ func (h *harnessAppHost) Logger() mlog.LoggerIFace {
 
 func (h *harnessAppHost) Publish(evt *model.WebSocketEvent) {
 	h.app().Publish(evt)
+}
+
+func (h *harnessAppHost) GetUserAgentHarnessAccessOverride(rctx request.CTX, userID string) (string, error) {
+	override, appErr := h.app().GetUserAgentHarnessAccessOverride(rctx, userID)
+	if appErr != nil {
+		return "", appErr
+	}
+	return override, nil
 }
 
 // EnsureSystemAgentBot resolves the trusted system-owned native AI agent bot ID from the System store,
@@ -866,6 +875,198 @@ func (a *App) AgentHarness() *agents.Orchestrator {
 
 func (a *App) AgentHarnessMCP() *agents.MCPServer {
 	return a.ch.agentHarnessMCP
+}
+
+// GetUserAgentHarnessAccessOverride returns the authoritative local admin-managed override
+// ("inherit", "enabled", or "disabled") stored in the Systems table for userID.
+func (a *App) GetUserAgentHarnessAccessOverride(rctx request.CTX, userID string) (string, *model.AppError) {
+	if userID == "" {
+		return model.UserAgentHarnessAccessInherit, nil
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	row, err := a.Srv().Store().System().GetByNameWithContext(masterCtx, model.SystemKeyAgentHarnessAccessPrefix+userID)
+	if err != nil {
+		var nf *store.ErrNotFound
+		if errors.As(err, &nf) {
+			return model.UserAgentHarnessAccessInherit, nil
+		}
+		return "", model.NewAppError("GetUserAgentHarnessAccessOverride", "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)
+	}
+	if row == nil {
+		return model.UserAgentHarnessAccessInherit, nil
+	}
+	return model.NormalizeUserAgentHarnessAccess(row.Value), nil
+}
+
+// ListUserAgentHarnessAccessOverrides returns all authoritative per-user overrides stored in Systems.
+func (a *App) ListUserAgentHarnessAccessOverrides(rctx request.CTX) (map[string]string, *model.AppError) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	allSys, err := a.Srv().Store().System().GetWithContext(masterCtx)
+	if err != nil {
+		return nil, model.NewAppError("ListUserAgentHarnessAccessOverrides", "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)
+	}
+	out := make(map[string]string)
+	for k, v := range allSys {
+		if !strings.HasPrefix(k, model.SystemKeyAgentHarnessAccessPrefix) {
+			continue
+		}
+		uid := strings.TrimPrefix(k, model.SystemKeyAgentHarnessAccessPrefix)
+		if uid == "" {
+			continue
+		}
+		norm := model.NormalizeUserAgentHarnessAccess(v)
+		if norm == model.UserAgentHarnessAccessEnabled || norm == model.UserAgentHarnessAccessDisabled {
+			out[uid] = norm
+		}
+	}
+	return out, nil
+}
+
+// ApplyUserAgentHarnessAccessToSelfProfile projects the authoritative local override
+// ("inherit", "enabled", or "disabled") onto an in-memory self user DTO (for /users/me
+// and self-only user_updated WebSocket events). Always setting the canonical value lets
+// web and mobile clients unambiguously distinguish authoritative self payloads from bulk
+// profile responses (including admin profile lists that retain notify_props).
+// It never writes to Users.Props in the database.
+func (a *App) ApplyUserAgentHarnessAccessToSelfProfile(user *model.User, rawOverride string) {
+	if user == nil {
+		return
+	}
+	norm := model.NormalizeUserAgentHarnessAccess(rawOverride)
+	cloned := make(model.StringMap, len(user.Props)+1)
+	for k, v := range user.Props {
+		if k != model.UserPropsKeyAgentHarnessAccess {
+			cloned[k] = v
+		}
+	}
+	cloned[model.UserPropsKeyAgentHarnessAccess] = norm
+	user.Props = cloned
+}
+
+// DecorateSelfUserWithAgentHarnessAccess attaches the authoritative local override to a self user DTO.
+// If the Systems store read fails, the projection is omitted (rather than defaulting to "inherit")
+// so connected clients preserve their last known override instead of treating a transient error as a reset.
+func (a *App) DecorateSelfUserWithAgentHarnessAccess(rctx request.CTX, user *model.User) {
+	if user == nil || user.Id == "" {
+		return
+	}
+	override, err := a.GetUserAgentHarnessAccessOverride(rctx, user.Id)
+	if err != nil {
+		a.Log().Warn("Failed to read user AI Agents access override; omitting projection from self profile",
+			mlog.String("user_id", user.Id),
+			mlog.Err(err),
+		)
+		stripProtectedUserProps(user)
+		return
+	}
+	a.ApplyUserAgentHarnessAccessToSelfProfile(user, override)
+}
+
+// IsUserAgentHarnessEnabled reports whether userID is permitted to use the native AI agent harness
+// under the current server configuration and authoritative local per-user admin override.
+func (a *App) IsUserAgentHarnessEnabled(rctx request.CTX, userID string) bool {
+	if !model.SafeDereference(a.Config().HarnessSettings.Enable) || userID == "" {
+		return false
+	}
+	user, err := a.GetUser(rctx, userID)
+	if err != nil || user == nil {
+		return false
+	}
+	override, ovErr := a.GetUserAgentHarnessAccessOverride(rctx, userID)
+	if ovErr != nil {
+		return false
+	}
+	return model.ResolveAgentHarnessAccess(a.Config(), user, override)
+}
+
+// SetUserAgentHarnessAccess atomically updates a user's authoritative per-user AI Agents access override
+// ("inherit", "enabled", or "disabled") in the Systems table, sends a targeted self-only user_updated
+// WebSocket event so connected clients react immediately, and best-effort suspends any EXISTING running
+// agent environment when access becomes disabled (without ever provisioning a new environment).
+func (a *App) SetUserAgentHarnessAccess(rctx request.CTX, userID, rawAccess string) (*model.User, string, bool, *model.AppError) {
+	normalized := strings.ToLower(strings.TrimSpace(rawAccess))
+	switch normalized {
+	case "", model.UserAgentHarnessAccessInherit:
+		normalized = model.UserAgentHarnessAccessInherit
+	case model.UserAgentHarnessAccessEnabled, model.UserAgentHarnessAccessDisabled:
+	default:
+		return nil, "", false, model.NewAppError("SetUserAgentHarnessAccess", "api.agent_harness.invalid_input.app_error", nil, "access must be one of inherit, enabled, or disabled", http.StatusBadRequest)
+	}
+
+	user, appErr := a.GetUser(rctx, userID)
+	if appErr != nil {
+		return nil, "", false, appErr
+	}
+	if user.IsBot || user.DeleteAt != 0 {
+		return nil, "", false, model.NewAppError("SetUserAgentHarnessAccess", "api.agent_harness.invalid_input.app_error", nil, "cannot configure AI Agents access for bot or deactivated users", http.StatusBadRequest)
+	}
+
+	sysKey := model.SystemKeyAgentHarnessAccessPrefix + user.Id
+	if normalized == model.UserAgentHarnessAccessInherit {
+		if _, err := a.Srv().Store().System().PermanentDeleteByName(sysKey); err != nil {
+			return nil, "", false, model.NewAppError("SetUserAgentHarnessAccess", "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)
+		}
+	} else {
+		if err := a.Srv().Store().System().SaveOrUpdate(&model.System{
+			Name:  sysKey,
+			Value: normalized,
+		}); err != nil {
+			return nil, "", false, model.NewAppError("SetUserAgentHarnessAccess", "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)
+		}
+	}
+
+	// Notify the target user's own connected sessions immediately without leaking the override to peers.
+	selfCopy := user.DeepCopy()
+	selfCopy.Sanitize(nil)
+	a.ApplyUserAgentHarnessAccessToSelfProfile(selfCopy, normalized)
+	selfEvent := model.NewWebSocketEvent(model.WebsocketEventUserUpdated, "", "", selfCopy.Id, nil, "")
+	selfEvent.Add("user", selfCopy)
+	a.Publish(selfEvent)
+
+	effective := model.ResolveAgentHarnessAccess(a.Config(), user, normalized)
+	if !effective {
+		targetUID := user.Id
+		if a.AgentHarness() != nil {
+			orch := a.AgentHarness()
+			a.Srv().Go(func() {
+				if suspErr := orch.SuspendExistingEnvironmentIfDisallowed(request.EmptyContext(a.Log()), targetUID); suspErr != nil {
+					a.Log().Warn("Failed to suspend existing agent environment after revoking user access",
+						mlog.String("user_id", targetUID),
+						mlog.Err(suspErr),
+					)
+				}
+			})
+		}
+		if cluster := a.Srv().Platform().Cluster(); cluster != nil {
+			cluster.SendClusterMessage(&model.ClusterMessage{
+				Event:            clusterEventAgentHarnessEnforceUserAccess,
+				SendType:         model.ClusterSendReliable,
+				WaitForAllToSend: false,
+				Data:             []byte(targetUID),
+			})
+		}
+	}
+
+	return user, normalized, effective, nil
+}
+
+func (ch *Channels) clusterEnforceAgentHarnessUserAccessHandler(msg *model.ClusterMessage) {
+	if ch == nil || ch.agentHarness == nil || msg == nil {
+		return
+	}
+	targetUID := strings.TrimSpace(string(msg.Data))
+	if !model.IsValidId(targetUID) {
+		return
+	}
+	orch := ch.agentHarness
+	ch.srv.Go(func() {
+		if suspErr := orch.SuspendExistingEnvironmentIfDisallowed(request.EmptyContext(ch.srv.Log()), targetUID); suspErr != nil {
+			ch.srv.Log().Warn("Failed to enforce cluster user access revocation for agent environment",
+				mlog.String("user_id", targetUID),
+				mlog.Err(suspErr),
+			)
+		}
+	})
 }
 
 // SetNativeAgentsPluginHandler registers the fallback HTTP handler serving /plugins/mattermost-ai/...

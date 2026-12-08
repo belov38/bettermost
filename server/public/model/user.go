@@ -75,7 +75,12 @@ const (
 
 	UserAuthServiceMagicLink = "magic_link"
 
-	UserPropsKeyImportedInactive = "importedInactive"
+	UserPropsKeyImportedInactive   = "importedInactive"
+	UserPropsKeyAgentHarnessAccess = "agent_harness_access"
+
+	UserAgentHarnessAccessInherit  = "inherit"
+	UserAgentHarnessAccessEnabled  = "enabled"
+	UserAgentHarnessAccessDisabled = "disabled"
 )
 
 // ErrPasswordTooLong is returned when the password exceeds
@@ -777,6 +782,17 @@ func (u *User) SanitizeInput(isAdmin bool) {
 		u.AuthData = new("")
 		u.AuthService = ""
 		u.EmailVerified = false
+		if u.Props != nil {
+			if _, ok := u.Props[UserPropsKeyAgentHarnessAccess]; ok {
+				copied := make(StringMap, len(u.Props)-1)
+				for k, v := range u.Props {
+					if k != UserPropsKeyAgentHarnessAccess {
+						copied[k] = v
+					}
+				}
+				u.Props = copied
+			}
+		}
 	}
 	u.RemoteId = new("")
 	u.CreateAt = 0
@@ -804,6 +820,15 @@ func (u *User) ClearNonProfileFields(asAdmin bool) {
 		u.AuthData = new("")
 		u.NotifyProps = StringMap{}
 		u.FailedAttempts = 0
+		if _, hasAgentAccess := u.Props[UserPropsKeyAgentHarnessAccess]; hasAgentAccess {
+			propsCopy := make(StringMap, len(u.Props)-1)
+			for k, v := range u.Props {
+				if k != UserPropsKeyAgentHarnessAccess {
+					propsCopy[k] = v
+				}
+			}
+			u.Props = propsCopy
+		}
 	}
 }
 

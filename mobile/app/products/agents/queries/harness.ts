@@ -1,19 +1,97 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {combineLatest, type Observable} from 'rxjs';
+import {distinctUntilChanged, map} from 'rxjs/operators';
+
 import DatabaseManager from '@database/manager';
-import {getConfigValue, observeConfigBooleanValue} from '@queries/servers/system';
+import {getConfigValue, observeConfigBooleanValue, observeConfigValue} from '@queries/servers/system';
+import {getCurrentUser, observeCurrentUser} from '@queries/servers/user';
 
 import type {Database} from '@nozbe/watermelondb';
-import type {Observable} from 'rxjs';
 
-export function observeIsAgentHarnessEnabled(database: Database): Observable<boolean> {
+export const AGENT_HARNESS_USER_ACCESS_PROP_KEY = 'agent_harness_access';
+
+export type AgentHarnessAccessMode = 'all' | 'allowlist';
+export type AgentHarnessUserAccessOverride = 'inherit' | 'enabled' | 'disabled';
+
+export function normalizeAgentHarnessAccessMode(raw?: string | null): AgentHarnessAccessMode {
+    return (raw || '').trim().toLowerCase() === 'allowlist' ? 'allowlist' : 'all';
+}
+
+export function getUserAgentHarnessAccessOverride(props?: Record<string, unknown> | null): AgentHarnessUserAccessOverride {
+    const raw = props?.[AGENT_HARNESS_USER_ACCESS_PROP_KEY];
+    if (typeof raw !== 'string') {
+        return 'inherit';
+    }
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === 'enabled' || normalized === 'disabled') {
+        return normalized;
+    }
+    return 'inherit';
+}
+
+export function resolveAgentHarnessAccess(
+    serverEnabled: boolean,
+    accessMode: AgentHarnessAccessMode,
+    override: AgentHarnessUserAccessOverride,
+): boolean {
+    if (!serverEnabled) {
+        return false;
+    }
+    if (override === 'enabled') {
+        return true;
+    }
+    if (override === 'disabled') {
+        return false;
+    }
+    return accessMode !== 'allowlist';
+}
+
+export function observeIsAgentHarnessServerEnabled(database: Database): Observable<boolean> {
     return observeConfigBooleanValue(database, 'EnableAgentHarness', false);
 }
 
+export function observeIsAgentHarnessEnabled(database: Database): Observable<boolean> {
+    return combineLatest([
+        observeConfigBooleanValue(database, 'EnableAgentHarness', false),
+        observeConfigValue(database, 'AgentHarnessAccessMode'),
+        observeCurrentUser(database),
+    ]).pipe(
+        map(([serverEnabled, accessModeRaw, currentUser]) => {
+            if (!serverEnabled) {
+                return false;
+            }
+            if (currentUser?.isBot || (currentUser?.deleteAt ?? 0) !== 0) {
+                return false;
+            }
+            return resolveAgentHarnessAccess(
+                true,
+                normalizeAgentHarnessAccessMode(accessModeRaw),
+                getUserAgentHarnessAccessOverride(currentUser?.props as Record<string, unknown> | null | undefined),
+            );
+        }),
+        distinctUntilChanged(),
+    );
+}
+
 export async function fetchIsAgentHarnessEnabled(database: Database): Promise<boolean> {
-    const value = await getConfigValue(database, 'EnableAgentHarness');
-    return value === 'true';
+    const [enabledVal, accessModeVal, currentUser] = await Promise.all([
+        getConfigValue(database, 'EnableAgentHarness'),
+        getConfigValue(database, 'AgentHarnessAccessMode'),
+        getCurrentUser(database),
+    ]);
+    if (enabledVal !== 'true') {
+        return false;
+    }
+    if (currentUser?.isBot || (currentUser?.deleteAt ?? 0) !== 0) {
+        return false;
+    }
+    return resolveAgentHarnessAccess(
+        true,
+        normalizeAgentHarnessAccessMode(accessModeVal),
+        getUserAgentHarnessAccessOverride(currentUser?.props as Record<string, unknown> | null | undefined),
+    );
 }
 
 export async function isAgentHarnessEnabledForServer(serverUrl: string): Promise<boolean> {

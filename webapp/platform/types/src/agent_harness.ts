@@ -3,6 +3,38 @@
 
 export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
 
+export type AgentHarnessAccessMode = 'all' | 'allowlist';
+
+export type AgentHarnessUserAccessOverride = 'inherit' | 'enabled' | 'disabled';
+
+export type AdminUserHarnessAccessResponse = {
+    user_id: string;
+    access: AgentHarnessUserAccessOverride;
+    access_mode: AgentHarnessAccessMode;
+    server_enabled: boolean;
+    effective_enabled: boolean;
+};
+
+export type AdminUserHarnessAccessEntry = {
+    user_id: string;
+    username: string;
+    email: string;
+    first_name: string;
+    last_name: string;
+    nickname: string;
+    access: AgentHarnessUserAccessOverride;
+    effective_enabled: boolean;
+};
+
+export type AdminUsersHarnessAccessListResponse = {
+    users: AdminUserHarnessAccessEntry[];
+    access_mode: AgentHarnessAccessMode;
+    server_enabled: boolean;
+    page: number;
+    per_page: number;
+    has_more: boolean;
+};
+
 export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
 
 export type AgentSettingsModalTab = 'providers' | 'workspace';

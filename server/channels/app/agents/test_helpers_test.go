@@ -613,6 +613,58 @@ func (m *memHarnessStore) ListQueuedRunsByEnvironment(_ request.CTX, envID strin
 	return out, nil
 }
 
+func (m *memHarnessStore) ListActiveRunsByEnvironment(_ request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		isPendingRevoked := includePendingRevoked &&
+			run.Status == model.AgentRunStatusInterrupted &&
+			run.ErrorCode == "access_revoked_pending"
+		if !run.Status.IsActive() && !isPendingRevoked {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		out = append(out, run.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) FinalizePendingRevokedRuns(_ request.CTX, envID string, runIDs []string) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(runIDs))
+	for _, id := range runIDs {
+		allowed[id] = struct{}{}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, run := range m.runs {
+		if _, ok := allowed[run.Id]; !ok {
+			continue
+		}
+		if run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != "access_revoked_pending" {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		run.ErrorCode = "access_revoked"
+	}
+	return nil
+}
+
 func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

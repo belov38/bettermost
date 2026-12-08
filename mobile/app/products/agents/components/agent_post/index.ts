@@ -5,7 +5,7 @@ import {withDatabase, withObservables} from '@nozbe/watermelondb/react';
 import {of as of$} from 'rxjs';
 import {switchMap} from 'rxjs/operators';
 
-import {observeIsAgentHarnessEnabled} from '@agents/queries/harness';
+import {observeIsAgentHarnessEnabled, observeIsAgentHarnessServerEnabled} from '@agents/queries/harness';
 import {General} from '@constants';
 import {observeChannel} from '@queries/servers/channel';
 
@@ -26,10 +26,12 @@ const enhanced = withObservables(['post'], ({post, database}: OwnProps & WithDat
         switchMap((channel) => of$(channel?.type === General.DM_CHANNEL)),
     );
     const isHarnessEnabled = observeIsAgentHarnessEnabled(database);
+    const isHarnessServerEnabled = observeIsAgentHarnessServerEnabled(database);
 
     return {
         isDM,
         isHarnessEnabled,
+        isHarnessServerEnabled,
     };
 });
 

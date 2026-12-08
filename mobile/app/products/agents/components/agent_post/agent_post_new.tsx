@@ -244,27 +244,30 @@ export interface AgentPostNewProps {
     location: AvailableScreens;
     isDM: boolean;
     isHarnessEnabled?: boolean;
+    isHarnessServerEnabled?: boolean;
 }
 
-const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHarnessEnabled = false}: AgentPostNewProps) => {
+const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHarnessEnabled = false, isHarnessServerEnabled}: AgentPostNewProps) => {
     const intl = useIntl();
     const theme = useTheme();
     const styles = getStyleSheet(theme);
     const serverUrl = useServerUrl();
 
+    const serverHarnessEnabled = Boolean(isHarnessServerEnabled || isHarnessEnabled);
     const postProps = (post.props ?? {}) as Record<string, unknown>;
-    const harnessRunId = isHarnessEnabled ? asString(postProps.harness_run_id) : '';
-    const harnessThreadId = isHarnessEnabled ? (asString(postProps.harness_thread_id) || conversationId) : '';
-    const harnessDriver = isHarnessEnabled ? asString(postProps.harness_driver) : '';
-    const harnessModel = isHarnessEnabled ? asString(postProps.harness_model) : '';
-    const harnessPersistedStatus = isHarnessEnabled ? (asString(postProps.harness_status) as AgentRunStatus | '') : '';
+    const harnessRunId = serverHarnessEnabled ? asString(postProps.harness_run_id) : '';
+    const harnessThreadId = serverHarnessEnabled ? (asString(postProps.harness_thread_id) || conversationId) : '';
+    const harnessDriver = serverHarnessEnabled ? asString(postProps.harness_driver) : '';
+    const harnessModel = serverHarnessEnabled ? asString(postProps.harness_model) : '';
+    const harnessPersistedStatus = serverHarnessEnabled ? (asString(postProps.harness_status) as AgentRunStatus | '') : '';
     const isHarnessPost = Boolean(
-        isHarnessEnabled && (harnessRunId || asString(postProps.harness_thread_id) || harnessDriver || harnessModel || harnessPersistedStatus),
+        serverHarnessEnabled && (harnessRunId || asString(postProps.harness_thread_id) || harnessDriver || harnessModel || harnessPersistedStatus),
     );
 
     const postRequesterUserId = asString(postProps.llm_requester_user_id);
     const isHarnessNonOwner = isHarnessPost && Boolean(postRequesterUserId) && Boolean(currentUserId) && postRequesterUserId !== currentUserId;
-    const effectiveConversationId = (conversationId && !isHarnessNonOwner) ? conversationId : undefined;
+    const isHarnessReadOnly = isHarnessPost && (isHarnessNonOwner || !isHarnessEnabled);
+    const effectiveConversationId = (conversationId && !isHarnessReadOnly) ? conversationId : undefined;
 
     const {conversation, loading: conversationLoading, error: conversationError} = useConversation(serverUrl, effectiveConversationId);
 
@@ -389,7 +392,7 @@ const AgentPostNew = ({post, conversationId, currentUserId, location, isDM, isHa
         }
     }, [serverUrl, effectiveConversationId, continueSeq]);
 
-    const isRequester = isConversationRequester({post, conversation, currentUserId});
+    const isRequester = isConversationRequester({post, conversation, currentUserId}) && (!isHarnessPost || isHarnessEnabled);
     const canApprove = isRequester;
     const canExpand = isRequester;
 

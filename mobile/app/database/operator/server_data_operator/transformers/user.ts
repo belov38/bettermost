@@ -24,6 +24,12 @@ export const transformUserRecord = ({action, database, value}: TransformerArgs<U
 
     // id of user comes from server response
     const fieldsMapper = (user: UserModel) => {
+        // Capture existing values BEFORE mutating user (which aliases record on UPDATE).
+        const existingNotifyProps = isCreateAction ? null : user.notifyProps;
+        const existingHarnessAccess = isCreateAction ?
+            undefined :
+            (user.props as Record<string, string> | null | undefined)?.agent_harness_access;
+
         user._raw.id = isCreateAction ? (raw?.id ?? user.id) : record?.id || '';
         user.authService = raw.auth_service;
         user.deleteAt = raw.delete_at;
@@ -38,7 +44,8 @@ export const transformUserRecord = ({action, database, value}: TransformerArgs<U
         user.position = raw?.position ?? '';
         user.roles = raw.roles;
         user.username = raw.username;
-        user.notifyProps = raw.notify_props;
+        const incomingHasNotifyProps = Boolean(raw.notify_props && Object.keys(raw.notify_props).length > 0);
+        user.notifyProps = incomingHasNotifyProps ? raw.notify_props : (existingNotifyProps ?? raw.notify_props);
         user.timezone = raw.timezone || null;
         user.isBot = raw.is_bot ?? false;
         user.remoteId = raw?.remote_id ?? null;
@@ -62,7 +69,19 @@ export const transformUserRecord = ({action, database, value}: TransformerArgs<U
             };
         }
 
-        user.props = raw.props || null;
+        let nextProps = raw.props ? {...raw.props} : null;
+
+        // Authoritative self payloads always carry an explicit props.agent_harness_access
+        // ("inherit" | "enabled" | "disabled"). Bulk profile responses (including admin lists)
+        // omit this key, so preserve the existing self projection across repeated bulk updates.
+        if (typeof existingHarnessAccess === 'string' && typeof nextProps?.agent_harness_access !== 'string') {
+            nextProps = {
+                ...(nextProps || {}),
+                agent_harness_access: existingHarnessAccess,
+            };
+        }
+
+        user.props = nextProps;
     };
 
     return prepareBaseRecord({

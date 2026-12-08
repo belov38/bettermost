@@ -62,6 +62,17 @@ func sanitizeUserForSync(user *model.User) *model.User {
 	user.FailedAttempts = 0
 	user.MfaActive = false
 	user.MfaSecret = ""
+	if user.Props != nil {
+		if _, ok := user.Props[model.UserPropsKeyAgentHarnessAccess]; ok {
+			cleaned := make(model.StringMap, len(user.Props)-1)
+			for k, v := range user.Props {
+				if k != model.UserPropsKeyAgentHarnessAccess {
+					cleaned[k] = v
+				}
+			}
+			user.Props = cleaned
+		}
+	}
 
 	return user
 }

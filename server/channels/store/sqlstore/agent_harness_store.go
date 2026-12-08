@@ -1667,6 +1667,80 @@ func (s *SqlAgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, env
 	return runs, nil
 }
 
+func (s *SqlAgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
+	if envID == "" {
+		return []*model.AgentRun{}, nil
+	}
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"environmentid": envID}).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build thread subquery for ListActiveRunsByEnvironment")
+	}
+
+	statusFilter := sq.Sqlizer(sq.Eq{"status": activeAgentRunStatuses})
+	if includePendingRevoked {
+		statusFilter = sq.Or{
+			sq.Eq{"status": activeAgentRunStatuses},
+			sq.Eq{
+				"status":    string(model.AgentRunStatusInterrupted),
+				"errorcode": "access_revoked_pending",
+			},
+		}
+	}
+
+	query := s.runSelectBuilder().
+		Where(statusFilter).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...)).
+		OrderBy("createat ASC", "id ASC")
+
+	var rows []agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list active AgentRuns for env=%s", envID)
+	}
+
+	runs := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		r, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+func (s *SqlAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+	if envID == "" || len(runIDs) == 0 {
+		return nil
+	}
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"environmentid": envID}).
+		ToSql()
+	if err != nil {
+		return errors.Wrap(err, "failed to build thread subquery for FinalizePendingRevokedRuns")
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("errorcode", "access_revoked").
+		Where(sq.Eq{
+			"id":        runIDs,
+			"status":    string(model.AgentRunStatusInterrupted),
+			"errorcode": "access_revoked_pending",
+		}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+
+	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
+		return errors.Wrapf(err, "failed to finalize pending revoked AgentRuns for env=%s", envID)
+	}
+	return nil
+}
+
 func (s *SqlAgentHarnessStore) UpdateRunStatus(
 	rctx request.CTX,
 	id string,

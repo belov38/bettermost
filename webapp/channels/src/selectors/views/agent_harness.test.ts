@@ -4,15 +4,20 @@
 import type {AgentProviderInstance, AgentThread} from '@mattermost/types/agent_harness';
 
 import {
+    AGENT_HARNESS_USER_ACCESS_PROP_KEY,
     getActiveAgentThreads,
     getActivePrivateAgentThreads,
+    getAgentHarnessAccessMode,
     getAgentProviderForThread,
     getAgentThreadForContext,
     getAgentThreadStatus,
     getArchivedAgentThreads,
     getHiddenAgentDmChannelIds,
+    getUserAgentHarnessAccessOverride,
     isAgentHarnessEnabled,
+    isAgentHarnessServerEnabled,
     isAgentThreadRunning,
+    resolveAgentHarnessAccess,
 } from 'selectors/views/agent_harness';
 
 import type {GlobalState} from 'types/store';
@@ -41,6 +46,44 @@ describe('selectors/views/agent_harness', () => {
         expect(isAgentHarnessEnabled({entities: {general: {config: {EnableAgentHarness: 'true'}}}} as unknown as GlobalState)).toBe(true);
         expect(isAgentHarnessEnabled({entities: {general: {config: {EnableAgentHarness: 'false'}}}} as unknown as GlobalState)).toBe(false);
         expect(isAgentHarnessEnabled({entities: {general: {config: {}}}} as unknown as GlobalState)).toBe(false);
+    });
+
+    test('isAgentHarnessEnabled resolves per-user access across all and allowlist modes', () => {
+        const mkState = (config: Record<string, string>, user?: Record<string, unknown>) => ({
+            entities: {
+                general: {config},
+                users: user ? {
+                    currentUserId: 'u1',
+                    profiles: {u1: user},
+                } : undefined,
+            },
+        }) as unknown as GlobalState;
+
+        // Mode: all
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'all'}, {id: 'u1', props: {}}))).toBe(true);
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'all'}, {id: 'u1', props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'disabled'}}))).toBe(false);
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'all'}, {id: 'u1', props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'enabled'}}))).toBe(true);
+
+        // Mode: allowlist
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'allowlist'}, {id: 'u1', props: {}}))).toBe(false);
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'allowlist'}, {id: 'u1', props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'enabled'}}))).toBe(true);
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'allowlist'}, {id: 'u1', props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'disabled'}}))).toBe(false);
+
+        // Server disabled overrides per-user enabled
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'false', AgentHarnessAccessMode: 'all'}, {id: 'u1', props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'enabled'}}))).toBe(false);
+        expect(isAgentHarnessServerEnabled(mkState({EnableAgentHarness: 'true'}))).toBe(true);
+        expect(getAgentHarnessAccessMode(mkState({AgentHarnessAccessMode: 'allowlist'}))).toBe('allowlist');
+        expect(getAgentHarnessAccessMode(mkState({}))).toBe('all');
+
+        // Bot and deactivated users are always denied
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'all'}, {id: 'u1', is_bot: true, props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'enabled'}}))).toBe(false);
+        expect(isAgentHarnessEnabled(mkState({EnableAgentHarness: 'true', AgentHarnessAccessMode: 'all'}, {id: 'u1', delete_at: 123, props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'enabled'}}))).toBe(false);
+
+        // Pure helper checks
+        expect(getUserAgentHarnessAccessOverride({props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: ' ENABLED '}})).toBe('enabled');
+        expect(getUserAgentHarnessAccessOverride({props: {[AGENT_HARNESS_USER_ACCESS_PROP_KEY]: 'unknown'}})).toBe('inherit');
+        expect(resolveAgentHarnessAccess(true, 'allowlist', 'inherit')).toBe(false);
+        expect(resolveAgentHarnessAccess(true, 'allowlist', 'enabled')).toBe(true);
     });
 
     test('separates active and archived threads and resolves context by rootPostId then channelId', () => {

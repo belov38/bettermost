@@ -8,7 +8,7 @@ import {FormattedMessage, defineMessage, defineMessages} from 'react-intl';
 import {Link} from 'react-router-dom';
 import semver from 'semver';
 
-import {AccountMultipleOutlineIcon, ChartBarIcon, CogOutlineIcon, CreditCardOutlineIcon, FlaskOutlineIcon, FormatListBulletedIcon, InformationOutlineIcon, PowerPlugOutlineIcon, ServerVariantIcon, ShieldOutlineIcon, SitemapIcon, TableLargeIcon} from '@mattermost/compass-icons/components';
+import {AccountMultipleOutlineIcon, ChartBarIcon, CogOutlineIcon, CreationOutlineIcon, CreditCardOutlineIcon, FlaskOutlineIcon, FormatListBulletedIcon, InformationOutlineIcon, PowerPlugOutlineIcon, ServerVariantIcon, ShieldOutlineIcon, SitemapIcon, TableLargeIcon} from '@mattermost/compass-icons/components';
 
 import {Posts} from 'mattermost-redux/constants';
 import {RESOURCE_KEYS} from 'mattermost-redux/constants/permissions_sysconsole';
@@ -49,6 +49,7 @@ import AccessControlPolicyJobs from './access_control/jobs';
 import PolicyDetails from './access_control/policy_details';
 import * as DefinitionConstants from './admin_definition_constants';
 import {getRestrictedIndicator, it, usesLegacyOauth, validators} from './admin_definition_helpers';
+import AiAgentsUserAccess from './ai_agents/ai_agents_user_access';
 import AuditLoggingCertificateUploadSetting from './audit_logging';
 import Audits from './audits';
 import {searchableStrings as auditSearchableStrings} from './audits/audits';
@@ -6082,6 +6083,150 @@ const AdminDefinition: AdminDefinitionType = {
                     ],
                 },
                 restrictedIndicator: getRestrictedIndicator(true),
+            },
+        },
+    },
+    ai_agents: {
+        icon: (
+            <CreationOutlineIcon
+                size={14}
+                color={'currentColor'}
+            />
+        ),
+        sectionTitle: defineMessage({id: 'admin.sidebar.aiAgents', defaultMessage: 'AI Agents'}),
+        id: 'ai_agents',
+        isHidden: it.not(it.isSystemAdmin),
+        subsections: {
+            configuration: {
+                url: 'ai_agents/configuration',
+                title: defineMessage({id: 'admin.aiAgents.configuration', defaultMessage: 'Configuration & Access'}),
+                isHidden: it.not(it.isSystemAdmin),
+                isDisabled: it.not(it.isSystemAdmin),
+                schema: {
+                    id: 'HarnessSettings',
+                    name: defineMessage({id: 'admin.aiAgents.title', defaultMessage: 'AI Agents'}),
+                    settings: [
+                        {
+                            type: 'bool',
+                            key: 'HarnessSettings.Enable',
+                            label: defineMessage({id: 'admin.aiAgents.enableTitle', defaultMessage: 'Enable AI Agents:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.enableDesc', defaultMessage: 'When true, Bettermost native AI Agents are enabled on this server. Takes effect immediately without restarting.'}),
+                            isDisabled: it.not(it.isSystemAdmin),
+                        },
+                        {
+                            type: 'dropdown',
+                            key: 'HarnessSettings.AccessMode',
+                            label: defineMessage({id: 'admin.aiAgents.accessModeTitle', defaultMessage: 'User Access Policy:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.accessModeDesc', defaultMessage: 'Choose whether AI Agents are enabled for all active users by default (with optional per-user exclusions) or restricted to explicitly allowed users only.'}),
+                            isDisabled: it.not(it.isSystemAdmin),
+                            options: [
+                                {
+                                    value: 'all',
+                                    display_name: defineMessage({id: 'admin.aiAgents.accessMode.all', defaultMessage: 'All users (except explicitly disabled)'}),
+                                },
+                                {
+                                    value: 'allowlist',
+                                    display_name: defineMessage({id: 'admin.aiAgents.accessMode.allowlist', defaultMessage: 'Selected users only (allowlist)'}),
+                                },
+                            ],
+                        },
+                        {
+                            type: 'bool',
+                            key: 'HarnessSettings.EnableChannelMentions',
+                            label: defineMessage({id: 'admin.aiAgents.enableChannelMentionsTitle', defaultMessage: 'Allow @mentions in Shared Channels:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.enableChannelMentionsDesc', defaultMessage: 'When true, enabled users can invoke the AI Agent by mentioning it in public, private, and group channels.'}),
+                            isDisabled: it.not(it.isSystemAdmin),
+                        },
+                        {
+                            type: 'dropdown',
+                            key: 'HarnessSettings.DefaultDriver',
+                            label: defineMessage({id: 'admin.aiAgents.defaultDriverTitle', defaultMessage: 'Default Agent Driver:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.defaultDriverDesc', defaultMessage: 'Default coding agent driver assigned to new threads when a user has not selected a specific provider.'}),
+                            isDisabled: it.any(
+                                it.not(it.isSystemAdmin),
+                                it.stateIsFalse('HarnessSettings.Enable'),
+                            ),
+                            options: [
+                                {
+                                    value: 'codex',
+                                    display_name: defineMessage({id: 'admin.aiAgents.driver.codex', defaultMessage: 'Codex'}),
+                                },
+                                {
+                                    value: 'claude',
+                                    display_name: defineMessage({id: 'admin.aiAgents.driver.claude', defaultMessage: 'Claude'}),
+                                },
+                                {
+                                    value: 'opencode',
+                                    display_name: defineMessage({id: 'admin.aiAgents.driver.opencode', defaultMessage: 'OpenCode'}),
+                                },
+                            ],
+                        },
+                        {
+                            type: 'dropdown',
+                            key: 'HarnessSettings.DefaultRuntimeMode',
+                            label: defineMessage({id: 'admin.aiAgents.defaultRuntimeModeTitle', defaultMessage: 'Default Runtime Permission Mode:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.defaultRuntimeModeDesc', defaultMessage: 'Default execution approval mode for agent runs.'}),
+                            isDisabled: it.any(
+                                it.not(it.isSystemAdmin),
+                                it.stateIsFalse('HarnessSettings.Enable'),
+                            ),
+                            options: [
+                                {
+                                    value: 'approval-required',
+                                    display_name: defineMessage({id: 'admin.aiAgents.runtimeMode.approvalRequired', defaultMessage: 'Approval required'}),
+                                },
+                                {
+                                    value: 'auto-accept-edits',
+                                    display_name: defineMessage({id: 'admin.aiAgents.runtimeMode.autoAcceptEdits', defaultMessage: 'Auto-accept edits'}),
+                                },
+                                {
+                                    value: 'auto',
+                                    display_name: defineMessage({id: 'admin.aiAgents.runtimeMode.auto', defaultMessage: 'Auto'}),
+                                },
+                                {
+                                    value: 'full-access',
+                                    display_name: defineMessage({id: 'admin.aiAgents.runtimeMode.fullAccess', defaultMessage: 'Full access'}),
+                                },
+                            ],
+                        },
+                        {
+                            type: 'number',
+                            key: 'HarnessSettings.MaxActiveRunsPerUser',
+                            label: defineMessage({id: 'admin.aiAgents.maxActiveRunsTitle', defaultMessage: 'Max Active Runs Per User:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.maxActiveRunsDesc', defaultMessage: 'Maximum number of concurrent agent runs a single user can have in progress.'}),
+                            isDisabled: it.any(
+                                it.not(it.isSystemAdmin),
+                                it.stateIsFalse('HarnessSettings.Enable'),
+                            ),
+                            validate: validators.minValue(
+                                1,
+                                defineMessage({id: 'admin.aiAgents.maxActiveRunsMinError', defaultMessage: 'Max Active Runs Per User must be at least 1.'}),
+                            ),
+                        },
+                        {
+                            type: 'number',
+                            key: 'HarnessSettings.DefaultIdleSuspendMinutes',
+                            label: defineMessage({id: 'admin.aiAgents.idleSuspendTitle', defaultMessage: 'Idle Environment Suspend Timeout (minutes):'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.idleSuspendDesc', defaultMessage: 'Number of idle minutes before a user agent workspace container is automatically suspended.'}),
+                            isDisabled: it.any(
+                                it.not(it.isSystemAdmin),
+                                it.stateIsFalse('HarnessSettings.Enable'),
+                            ),
+                            validate: validators.minValue(
+                                1,
+                                defineMessage({id: 'admin.aiAgents.idleSuspendMinError', defaultMessage: 'Idle suspend timeout must be at least 1 minute.'}),
+                            ),
+                        },
+                        {
+                            type: 'custom',
+                            key: 'AiAgentsUserAccess',
+                            label: defineMessage({id: 'admin.aiAgents.userAccessTitle', defaultMessage: 'Per-User Access:'}),
+                            showTitle: true,
+                            component: AiAgentsUserAccess,
+                            isDisabled: it.not(it.isSystemAdmin),
+                        },
+                    ],
+                },
             },
         },
     },

@@ -3,6 +3,8 @@
 
 import type {
     AgentEnvironment,
+    AgentHarnessAccessMode,
+    AgentHarnessUserAccessOverride,
     AgentProviderInstance,
     AgentRun,
     AgentRunDetail,
@@ -14,6 +16,7 @@ import type {
     AgentThreadStatus,
 } from '@mattermost/types/agent_harness';
 import type {Channel} from '@mattermost/types/channels';
+import type {UserProfile} from '@mattermost/types/users';
 
 import {createSelector} from 'mattermost-redux/selectors/create_selector';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
@@ -47,8 +50,56 @@ const EMPTY_REQUESTS: AgentRuntimeRequest[] = [];
 const EMPTY_SCHEDULES: AgentSchedule[] = [];
 const EMPTY_THREADS: AgentThread[] = [];
 
-export function isAgentHarnessEnabled(state: GlobalState): boolean {
+export const AGENT_HARNESS_USER_ACCESS_PROP_KEY = 'agent_harness_access';
+
+export function isAgentHarnessServerEnabled(state: GlobalState): boolean {
     return state.entities?.general?.config?.EnableAgentHarness === 'true';
+}
+
+export function getAgentHarnessAccessMode(state: GlobalState): AgentHarnessAccessMode {
+    const raw = (state.entities?.general?.config?.AgentHarnessAccessMode || '').trim().toLowerCase();
+    return raw === 'allowlist' ? 'allowlist' : 'all';
+}
+
+export function getUserAgentHarnessAccessOverride(user?: Pick<UserProfile, 'props'> | null): AgentHarnessUserAccessOverride {
+    const raw = (user?.props?.[AGENT_HARNESS_USER_ACCESS_PROP_KEY] || '').trim().toLowerCase();
+    if (raw === 'enabled' || raw === 'disabled') {
+        return raw;
+    }
+    return 'inherit';
+}
+
+export function resolveAgentHarnessAccess(
+    serverEnabled: boolean,
+    accessMode: AgentHarnessAccessMode,
+    override: AgentHarnessUserAccessOverride,
+): boolean {
+    if (!serverEnabled) {
+        return false;
+    }
+    if (override === 'enabled') {
+        return true;
+    }
+    if (override === 'disabled') {
+        return false;
+    }
+    return accessMode !== 'allowlist';
+}
+
+export function isAgentHarnessEnabled(state: GlobalState): boolean {
+    if (!isAgentHarnessServerEnabled(state)) {
+        return false;
+    }
+    const currentUserId = state.entities?.users?.currentUserId;
+    const currentUser = currentUserId ? state.entities?.users?.profiles?.[currentUserId] : undefined;
+    if (currentUser?.is_bot || (currentUser?.delete_at ?? 0) !== 0) {
+        return false;
+    }
+    return resolveAgentHarnessAccess(
+        true,
+        getAgentHarnessAccessMode(state),
+        getUserAgentHarnessAccessOverride(currentUser),
+    );
 }
 
 export function getAgentPostStream(state: GlobalState, postId: string): AgentPostStreamState | undefined {

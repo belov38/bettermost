@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -79,6 +80,11 @@ func (api *API) InitAgentHarness() {
 	api.BaseRoutes.Harness.Handle("/schedules/{schedule_id:[A-Za-z0-9]+}", api.APISessionRequired(updateHarnessSchedule)).Methods(http.MethodPatch)
 	api.BaseRoutes.Harness.Handle("/schedules/{schedule_id:[A-Za-z0-9]+}", api.APISessionRequired(deleteHarnessSchedule)).Methods(http.MethodDelete)
 	api.BaseRoutes.Harness.Handle("/schedules/{schedule_id:[A-Za-z0-9]+}/run", api.APISessionRequired(runHarnessScheduleNow)).Methods(http.MethodPost)
+
+	// System Admin per-user AI Agents access management
+	api.BaseRoutes.Harness.Handle("/admin/users/access", api.APISessionRequired(listAdminUsersHarnessAccess)).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.Handle("/admin/users/{user_id:[A-Za-z0-9]+}/access", api.APISessionRequired(getAdminUserHarnessAccess)).Methods(http.MethodGet)
+	api.BaseRoutes.Harness.Handle("/admin/users/{user_id:[A-Za-z0-9]+}/access", api.APISessionRequired(setAdminUserHarnessAccess)).Methods(http.MethodPut)
 
 	// Agents 2.x native compatibility routes mounted on /api/v4/agents/...
 	api.registerAgentsCompatRoutes(api.BaseRoutes.Agents)
@@ -176,6 +182,10 @@ func (api *API) authenticateScopedRunRequest(w http.ResponseWriter, r *http.Requ
 	}
 
 	a := app.New(app.ServerConnector(api.srv.Channels()))
+	if !a.IsUserAgentHarnessEnabled(rctx, verified.Claims.OwnerUserID) {
+		agents.WriteLocalizedAppError(w, r, where, "api.agent_harness.user_access_disabled.app_error", http.StatusForbidden)
+		return nil, nil, nil, nil
+	}
 	return verified, rctx, a, orch
 }
 
@@ -572,12 +582,305 @@ func (api *API) handleHarnessMCP(w http.ResponseWriter, r *http.Request) {
 	mcpSrv.ServeHTTP(w, r)
 }
 
-func requireHarnessEnabled(c *Context) bool {
+func requireHarnessServerEnabled(c *Context) bool {
 	if !model.SafeDereference(c.App.Config().HarnessSettings.Enable) || c.App.AgentHarness() == nil {
 		c.Err = model.NewAppError("AgentHarness", "api.agent_harness.disabled.app_error", nil, "", http.StatusNotFound)
 		return false
 	}
 	return true
+}
+
+func requireHarnessEnabled(c *Context) bool {
+	if !requireHarnessServerEnabled(c) {
+		return false
+	}
+	if !c.App.IsUserAgentHarnessEnabled(c.AppContext, c.AppContext.Session().UserId) {
+		c.Err = model.NewAppError("AgentHarness", "api.agent_harness.user_access_disabled.app_error", nil, "", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+type adminUserHarnessAccessResponse struct {
+	UserID           string `json:"user_id"`
+	Access           string `json:"access"`
+	AccessMode       string `json:"access_mode"`
+	ServerEnabled    bool   `json:"server_enabled"`
+	EffectiveEnabled bool   `json:"effective_enabled"`
+}
+
+type adminUserHarnessAccessEntry struct {
+	UserID           string `json:"user_id"`
+	Username         string `json:"username"`
+	Email            string `json:"email"`
+	FirstName        string `json:"first_name"`
+	LastName         string `json:"last_name"`
+	Nickname         string `json:"nickname"`
+	Access           string `json:"access"`
+	EffectiveEnabled bool   `json:"effective_enabled"`
+}
+
+type adminUsersHarnessAccessListResponse struct {
+	Users         []adminUserHarnessAccessEntry `json:"users"`
+	AccessMode    string                        `json:"access_mode"`
+	ServerEnabled bool                          `json:"server_enabled"`
+	Page          int                           `json:"page"`
+	PerPage       int                           `json:"per_page"`
+	HasMore       bool                          `json:"has_more"`
+}
+
+func matchesAdminHarnessUserSearch(user *model.User, lowerSearch string) bool {
+	if lowerSearch == "" {
+		return true
+	}
+	fullName := strings.TrimSpace(user.FirstName + " " + user.LastName)
+	return strings.Contains(strings.ToLower(user.Username), lowerSearch) ||
+		strings.Contains(strings.ToLower(user.Email), lowerSearch) ||
+		strings.Contains(strings.ToLower(user.FirstName), lowerSearch) ||
+		strings.Contains(strings.ToLower(user.LastName), lowerSearch) ||
+		strings.Contains(strings.ToLower(fullName), lowerSearch) ||
+		strings.Contains(strings.ToLower(user.Nickname), lowerSearch)
+}
+
+func listAdminUsersHarnessAccess(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !c.App.SessionHasPermissionTo(*c.AppContext.Session(), model.PermissionManageSystem) {
+		c.SetPermissionError(model.PermissionManageSystem)
+		return
+	}
+
+	q := r.URL.Query()
+	filter := strings.ToLower(strings.TrimSpace(q.Get("filter")))
+	if filter == "" {
+		filter = "all"
+	}
+	if filter != "all" && filter != model.UserAgentHarnessAccessEnabled && filter != model.UserAgentHarnessAccessDisabled {
+		c.SetInvalidParam("filter")
+		return
+	}
+
+	search := strings.TrimSpace(q.Get("search"))
+	lowerSearch := strings.ToLower(search)
+
+	page := 0
+	if rawPage := strings.TrimSpace(q.Get("page")); rawPage != "" {
+		if parsed, err := strconv.Atoi(rawPage); err == nil && parsed >= 0 {
+			page = parsed
+		}
+	}
+	perPage := 50
+	if rawPerPage := strings.TrimSpace(q.Get("per_page")); rawPerPage != "" {
+		if parsed, err := strconv.Atoi(rawPerPage); err == nil && parsed > 0 {
+			perPage = parsed
+		}
+	}
+	if perPage > 200 {
+		perPage = 200
+	}
+
+	overrides, appErr := c.App.ListUserAgentHarnessAccessOverrides(c.AppContext)
+	if appErr != nil {
+		c.Err = appErr
+		return
+	}
+
+	cfg := c.App.Config()
+	serverEnabled := model.SafeDereference(cfg.HarnessSettings.Enable)
+	accessMode := model.NormalizeHarnessAccessMode(model.SafeDereference(cfg.HarnessSettings.AccessMode))
+
+	var pageUsers []*model.User
+	hasMore := false
+
+	if filter == model.UserAgentHarnessAccessEnabled || filter == model.UserAgentHarnessAccessDisabled {
+		matchingIDs := make([]string, 0, len(overrides))
+		for uid, ov := range overrides {
+			if ov == filter {
+				matchingIDs = append(matchingIDs, uid)
+			}
+		}
+		var loaded []*model.User
+		if len(matchingIDs) > 0 {
+			var loadErr *model.AppError
+			loaded, loadErr = c.App.GetUsers(c.AppContext, matchingIDs)
+			if loadErr != nil {
+				c.Err = loadErr
+				return
+			}
+		}
+		filtered := make([]*model.User, 0, len(loaded))
+		for _, u := range loaded {
+			if u == nil || u.IsBot || u.DeleteAt != 0 {
+				continue
+			}
+			if !matchesAdminHarnessUserSearch(u, lowerSearch) {
+				continue
+			}
+			filtered = append(filtered, u)
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			li := strings.ToLower(filtered[i].Username)
+			lj := strings.ToLower(filtered[j].Username)
+			if li != lj {
+				return li < lj
+			}
+			return filtered[i].Id < filtered[j].Id
+		})
+		start := page * perPage
+		if start < len(filtered) {
+			end := start + perPage
+			if end < len(filtered) {
+				hasMore = true
+			} else {
+				end = len(filtered)
+			}
+			pageUsers = filtered[start:end]
+		}
+	} else {
+		// Scan active profiles in batches while filtering out bots and applying optional search
+		// BEFORE computing page offset and has_more, avoiding bot undercounting and hard caps.
+		skip := page * perPage
+		need := perPage + 1
+		collected := make([]*model.User, 0, need)
+		batchSize := perPage
+		if batchSize < 100 {
+			batchSize = 100
+		}
+		for rawPage := 0; len(collected) < need; rawPage++ {
+			batch, batchErr := c.App.Srv().Store().User().GetAllProfiles(&model.UserGetOptions{
+				Page:    rawPage,
+				PerPage: batchSize,
+				Active:  true,
+			})
+			if batchErr != nil {
+				c.Err = model.NewAppError("listAdminUsersHarnessAccess", "api.agent_harness.internal.app_error", nil, batchErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			for _, u := range batch {
+				if u == nil || u.IsBot || u.DeleteAt != 0 {
+					continue
+				}
+				if !matchesAdminHarnessUserSearch(u, lowerSearch) {
+					continue
+				}
+				if skip > 0 {
+					skip--
+					continue
+				}
+				collected = append(collected, u)
+				if len(collected) >= need {
+					break
+				}
+			}
+			if len(batch) < batchSize {
+				break
+			}
+		}
+		if len(collected) > perPage {
+			hasMore = true
+			pageUsers = collected[:perPage]
+		} else {
+			pageUsers = collected
+		}
+	}
+
+	entries := make([]adminUserHarnessAccessEntry, 0, len(pageUsers))
+	for _, u := range pageUsers {
+		override := model.UserAgentHarnessAccessInherit
+		if ov, ok := overrides[u.Id]; ok {
+			override = ov
+		}
+		entries = append(entries, adminUserHarnessAccessEntry{
+			UserID:           u.Id,
+			Username:         u.Username,
+			Email:            u.Email,
+			FirstName:        u.FirstName,
+			LastName:         u.LastName,
+			Nickname:         u.Nickname,
+			Access:           override,
+			EffectiveEnabled: model.ResolveAgentHarnessAccess(cfg, u, override),
+		})
+	}
+
+	writeJSONResponse(c, w, http.StatusOK, adminUsersHarnessAccessListResponse{
+		Users:         entries,
+		AccessMode:    accessMode,
+		ServerEnabled: serverEnabled,
+		Page:          page,
+		PerPage:       perPage,
+		HasMore:       hasMore,
+	})
+}
+
+func getAdminUserHarnessAccess(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !c.App.SessionHasPermissionTo(*c.AppContext.Session(), model.PermissionManageSystem) {
+		c.SetPermissionError(model.PermissionManageSystem)
+		return
+	}
+	userID := strings.TrimSpace(mux.Vars(r)["user_id"])
+	if !model.IsValidId(userID) {
+		c.SetInvalidParam("user_id")
+		return
+	}
+	user, appErr := c.App.GetUser(c.AppContext, userID)
+	if appErr != nil {
+		c.Err = appErr
+		return
+	}
+	override, ovErr := c.App.GetUserAgentHarnessAccessOverride(c.AppContext, user.Id)
+	if ovErr != nil {
+		c.Err = ovErr
+		return
+	}
+	cfg := c.App.Config()
+	writeJSONResponse(c, w, http.StatusOK, adminUserHarnessAccessResponse{
+		UserID:           user.Id,
+		Access:           override,
+		AccessMode:       model.NormalizeHarnessAccessMode(model.SafeDereference(cfg.HarnessSettings.AccessMode)),
+		ServerEnabled:    model.SafeDereference(cfg.HarnessSettings.Enable),
+		EffectiveEnabled: model.ResolveAgentHarnessAccess(cfg, user, override),
+	})
+}
+
+func setAdminUserHarnessAccess(c *Context, w http.ResponseWriter, r *http.Request) {
+	if !c.App.SessionHasPermissionTo(*c.AppContext.Session(), model.PermissionManageSystem) {
+		c.SetPermissionError(model.PermissionManageSystem)
+		return
+	}
+	userID := strings.TrimSpace(mux.Vars(r)["user_id"])
+	if !model.IsValidId(userID) {
+		c.SetInvalidParam("user_id")
+		return
+	}
+
+	var req struct {
+		Access string `json:"access"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		c.SetInvalidParamWithErr("access", err)
+		return
+	}
+
+	auditRec := c.MakeAuditRecord("setAdminUserHarnessAccess", model.AuditStatusFail)
+	auditRec.AddMeta("target_user_id", userID)
+	auditRec.AddMeta("access", req.Access)
+	defer c.LogAuditRec(auditRec)
+
+	user, normalized, effective, appErr := c.App.SetUserAgentHarnessAccess(c.AppContext, userID, req.Access)
+	if appErr != nil {
+		c.Err = appErr
+		return
+	}
+
+	auditRec.Success()
+	auditRec.AddMeta("effective_enabled", effective)
+
+	cfg := c.App.Config()
+	writeJSONResponse(c, w, http.StatusOK, adminUserHarnessAccessResponse{
+		UserID:           user.Id,
+		Access:           normalized,
+		AccessMode:       model.NormalizeHarnessAccessMode(model.SafeDereference(cfg.HarnessSettings.AccessMode)),
+		ServerEnabled:    model.SafeDereference(cfg.HarnessSettings.Enable),
+		EffectiveEnabled: effective,
+	})
 }
 
 func writeJSONResponse(c *Context, w http.ResponseWriter, statusCode int, v any) {

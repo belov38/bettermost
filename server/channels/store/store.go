@@ -149,6 +149,8 @@ type AgentHarnessStore interface {
 	GetRunByResponsePostID(rctx request.CTX, responsePostID string) (*model.AgentRun, error)
 	ListRunsByThread(rctx request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error)
 	ListQueuedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error)
+	ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error)
+	FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error
 	UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error
 	CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error)
 	InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error)

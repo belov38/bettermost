@@ -360,6 +360,11 @@
     "description": "API error returned when an AI agent harness endpoint is called while HarnessSettings.Enable is disabled."
   },
   {
+    "id": "api.agent_harness.user_access_disabled.app_error",
+    "translation": "AI Agents are not enabled for your account. Contact your system administrator.",
+    "description": "API error returned when a user without AI Agents access attempts to use an AI agent harness endpoint."
+  },
+  {
     "id": "api.agent_harness.internal.app_error",
     "translation": "An internal error occurred while processing the agent harness request.",
     "description": "Generic API error returned when an unexpected server error occurs inside the native AI agent harness subsystem."
@@ -18758,6 +18763,11 @@
     "id": "model.config.is_valid.guest_accounts.cannot_enforce_multifactor_authentication_when_guest_magic_link_is_enabled.app_error",
     "translation": "You cannot enforce multifactor authentication for guest accounts when magic link authentication is enabled.",
     "description": "Config validation error shown to system admins configuring guest accounts; MFA enforcement conflicts with magic-link (emailed sign-in link) authentication for guests."
+  },
+  {
+    "id": "model.config.is_valid.harness.access_mode.app_error",
+    "translation": "Invalid agent harness access mode. Must be 'all' or 'allowlist'.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.AccessMode; 'all' and 'allowlist' are literal mode identifiers and must not be translated."
   },
   {
     "id": "model.config.is_valid.harness.default_driver.app_error",

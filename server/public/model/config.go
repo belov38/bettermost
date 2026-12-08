@@ -3148,9 +3148,64 @@ func (s *AgentsProviderSettings) SetDefaults() {
 	}
 }
 
+const (
+	HarnessAccessModeAll       = "all"
+	HarnessAccessModeAllowlist = "allowlist"
+)
+
+const (
+	// SystemKeyAgentHarnessAccessPrefix namespaces per-user AI Agents access overrides
+	// stored in the admin-only Systems table ("agent_harness_access:<user_id>").
+	SystemKeyAgentHarnessAccessPrefix = "agent_harness_access:"
+)
+
+// NormalizeHarnessAccessMode returns a canonical HarnessSettings.AccessMode value.
+func NormalizeHarnessAccessMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case HarnessAccessModeAllowlist:
+		return HarnessAccessModeAllowlist
+	default:
+		return HarnessAccessModeAll
+	}
+}
+
+// NormalizeUserAgentHarnessAccess normalizes a per-user AI Agents access override
+// to one of "inherit", "enabled", or "disabled".
+func NormalizeUserAgentHarnessAccess(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case UserAgentHarnessAccessEnabled:
+		return UserAgentHarnessAccessEnabled
+	case UserAgentHarnessAccessDisabled:
+		return UserAgentHarnessAccessDisabled
+	default:
+		return UserAgentHarnessAccessInherit
+	}
+}
+
+// ResolveAgentHarnessAccess reports whether the given user is allowed to use Bettermost's
+// native AI agent harness under the current server configuration and authoritative local
+// per-user override (never read from user-writable User.Props).
+func ResolveAgentHarnessAccess(cfg *Config, user *User, rawOverride string) bool {
+	if cfg == nil || !SafeDereference(cfg.HarnessSettings.Enable) {
+		return false
+	}
+	if user == nil || user.DeleteAt != 0 || user.IsBot {
+		return false
+	}
+	switch NormalizeUserAgentHarnessAccess(rawOverride) {
+	case UserAgentHarnessAccessEnabled:
+		return true
+	case UserAgentHarnessAccessDisabled:
+		return false
+	default:
+		return NormalizeHarnessAccessMode(SafeDereference(cfg.HarnessSettings.AccessMode)) != HarnessAccessModeAllowlist
+	}
+}
+
 // HarnessSettings configures Bettermost's native AI agent harness subsystem.
 type HarnessSettings struct {
 	Enable                        *bool                     `access:"manage_system_write,cloud_restrictable"`
+	AccessMode                    *string                   `access:"manage_system_write,cloud_restrictable"`
 	EnableChannelMentions         *bool                     `access:"manage_system_write,cloud_restrictable"`
 	ProvisionerMode               *string                   `access:"manage_system_write,cloud_restrictable"`
 	RunnerImage                   *string                   `access:"manage_system_write,cloud_restrictable"`
@@ -3203,6 +3258,9 @@ type HarnessTailscaleSettings struct {
 func (s *HarnessSettings) SetDefaults() {
 	if s.Enable == nil {
 		s.Enable = new(false)
+	}
+	if s.AccessMode == nil || strings.TrimSpace(*s.AccessMode) == "" {
+		s.AccessMode = new(HarnessAccessModeAll)
 	}
 	if s.EnableChannelMentions == nil {
 		s.EnableChannelMentions = new(false)
@@ -5815,6 +5873,14 @@ func (s *AutoTranslationSettings) isValid() *AppError {
 }
 
 func (s *HarnessSettings) isValid() *AppError {
+	if s.AccessMode != nil && strings.TrimSpace(*s.AccessMode) != "" {
+		switch strings.ToLower(strings.TrimSpace(*s.AccessMode)) {
+		case HarnessAccessModeAll, HarnessAccessModeAllowlist:
+		default:
+			return NewAppError("Config.IsValid", "model.config.is_valid.harness.access_mode.app_error", nil, "", http.StatusBadRequest)
+		}
+	}
+
 	if s.Enable == nil || !*s.Enable {
 		return nil
 	}

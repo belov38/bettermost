@@ -350,6 +350,15 @@ func (ch *Channels) Start() error {
 			if ch.agentScheduler != nil {
 				ch.agentScheduler.Start()
 			}
+		} else if isEnabled {
+			prevMode := model.NormalizeHarnessAccessMode(model.SafeDereference(prevCfg.HarnessSettings.AccessMode))
+			nextMode := model.NormalizeHarnessAccessMode(model.SafeDereference(cfg.HarnessSettings.AccessMode))
+			if prevMode != nextMode && ch.agentHarness != nil {
+				orch := ch.agentHarness
+				ch.srv.Go(func() {
+					orch.EnforceAccessPolicyForConnectedRunners(request.EmptyContext(ch.srv.Log()))
+				})
+			}
 		}
 	})
 

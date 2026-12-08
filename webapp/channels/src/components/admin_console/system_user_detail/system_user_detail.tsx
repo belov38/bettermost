@@ -47,6 +47,8 @@ import LoadingSpinner from 'components/widgets/loading/loading_spinner';
 import {AcceptedProfileImageTypes, Constants, ModalIdentifiers} from 'utils/constants';
 import {fileSizeToString, toTitleCase} from 'utils/utils';
 
+import AiAgentsAccessCard from './ai_agents_access_card';
+
 import type {PropsFromRedux} from './index';
 
 import './system_user_detail.scss';
@@ -1601,6 +1603,18 @@ export class SystemUserDetail extends PureComponent<Props, State> {
                                 />
                             )}
                         </AdminPanel>
+
+                        {this.props.canEditAdminManaged && !this.state.isLoading && this.state.user && !this.state.user.is_bot && this.state.user.delete_at === 0 && (
+                            <AiAgentsAccessCard
+                                user={this.state.user}
+                                disabled={this.state.isSaving}
+                                onUserPropsUpdated={(nextProps) => {
+                                    this.setState((prevState) => ({
+                                        user: prevState.user ? {...prevState.user, props: nextProps} : prevState.user,
+                                    }));
+                                }}
+                            />
+                        )}
                     </div>
                 </div>
 

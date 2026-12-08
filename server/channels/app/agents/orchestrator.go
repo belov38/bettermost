@@ -265,6 +265,13 @@ type AppHost interface {
 	CanUserInvokeChannelAgent(rctx request.CTX, userID, channelID string) (bool, error)
 }
 
+// UserHarnessAccessChecker is an optional AppHost extension that returns the
+// authoritative local per-user AI Agents access override ("inherit", "enabled", or "disabled")
+// from trusted server storage (Systems table), never from user-writable User.Props.
+type UserHarnessAccessChecker interface {
+	GetUserAgentHarnessAccessOverride(rctx request.CTX, userID string) (string, error)
+}
+
 type OrchestratorConfig struct {
 	Store                 store.AgentHarnessStore
 	SystemStore           ScopedTokenKeyStore
@@ -468,32 +475,6 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 			tokenSigner = newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
 		}
 	}
-	if cfg.Host != nil {
-		host := cfg.Host
-		tokenSigner.SetOwnerAccessChecker(func(rctx request.CTX, ownerUserID, channelID string) error {
-			owner, err := host.GetUser(rctx, ownerUserID)
-			if err != nil {
-				if isStoreNotFound(err) {
-					return ErrScopedTokenRevoked
-				}
-				var appErr *model.AppError
-				if errors.As(err, &appErr) && appErr.StatusCode == 404 {
-					return ErrScopedTokenRevoked
-				}
-				return fmt.Errorf("verify scoped run token load owner: %w", err)
-			}
-			if owner == nil || owner.DeleteAt != 0 {
-				return ErrScopedTokenRevoked
-			}
-			if chChecker, ok := host.(ScopedTokenChannelChecker); ok {
-				if err := chChecker.VerifyOwnerChannelReadAccess(rctx, ownerUserID, channelID); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-	}
-
 	orch := &Orchestrator{
 		store:             cfg.Store,
 		host:              cfg.Host,
@@ -518,6 +499,35 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		runUploadQuotas:   make(map[string]*runUploadQuota),
 	}
 
+	if cfg.Host != nil {
+		host := cfg.Host
+		tokenSigner.SetOwnerAccessChecker(func(rctx request.CTX, ownerUserID, channelID string) error {
+			owner, err := host.GetUser(rctx, ownerUserID)
+			if err != nil {
+				if isStoreNotFound(err) {
+					return ErrScopedTokenRevoked
+				}
+				var appErr *model.AppError
+				if errors.As(err, &appErr) && appErr.StatusCode == 404 {
+					return ErrScopedTokenRevoked
+				}
+				return fmt.Errorf("verify scoped run token load owner: %w", err)
+			}
+			if owner == nil || owner.DeleteAt != 0 || owner.IsBot {
+				return ErrScopedTokenRevoked
+			}
+			if !orch.isUserAllowed(rctx, ownerUserID) {
+				return ErrScopedTokenRevoked
+			}
+			if chChecker, ok := host.(ScopedTokenChannelChecker); ok {
+				if err := chChecker.VerifyOwnerChannelReadAccess(rctx, ownerUserID, channelID); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+
 	gw := NewRunnerGateway(RunnerGatewayConfig{
 		Store:                 cfg.Store,
 		Publisher:             cfg.Host,
@@ -525,6 +535,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		NodeID:                nodeID,
 		DisconnectGracePeriod: cfg.DisconnectGracePeriod,
 		IsEnabled:             orch.isEnabled,
+		IsUserAllowed:         orch.isUserAllowed,
 		IsTailscaleEnabled:    orch.isTailscaleEnabled,
 		TailscaleVerifier:     cfg.TailscaleVerifier,
 		OnRunnerReady:          orch.onRunnerReady,
@@ -1334,7 +1345,149 @@ func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, 
 	if err != nil {
 		return nil, err
 	}
-	return o.suspendEnvironmentByID(masterCtx, env.Id, 0, false, force)
+	return o.suspendEnvironmentByID(masterCtx, env.Id, 0, false, force, false)
+}
+
+// interruptConnectedRunsForEnv sends server.interrupt_turn to a connected runner for
+// every locally tracked, active, or pending-revoked run before closing the WebSocket.
+// It returns ONLY the run IDs whose socket write succeeded plus any lookup or delivery errors
+// so callers never finalize undelivered runs.
+func (o *Orchestrator) interruptConnectedRunsForEnv(masterCtx request.CTX, env *model.AgentEnvironment, reason string) ([]string, error) {
+	if o.gateway == nil || env == nil {
+		return nil, nil
+	}
+	type target struct {
+		threadID string
+		runID    string
+	}
+	seen := make(map[string]struct{})
+	targets := make([]target, 0)
+
+	o.mu.Lock()
+	for runID := range o.activeEnvRuns[env.Id] {
+		if meta, ok := o.activeRunMeta[runID]; ok {
+			seen[runID] = struct{}{}
+			targets = append(targets, target{threadID: meta.ThreadID, runID: meta.RunID})
+		}
+	}
+	o.mu.Unlock()
+
+	// Always combine locally tracked runs with all active DB runs for this environment
+	// plus any runs marked "access_revoked_pending" by a non-owner cluster node (with no time cutoff),
+	// so delayed cluster delivery never misses an untracked active turn.
+	includePendingRevoked := reason == "access_revoked"
+	var lookupErr error
+	dbActiveRuns, rErr := o.store.ListActiveRunsByEnvironment(masterCtx, env.Id, includePendingRevoked)
+	if rErr != nil {
+		lookupErr = rErr
+	} else {
+		for _, r := range dbActiveRuns {
+			if r == nil {
+				continue
+			}
+			if _, dup := seen[r.Id]; !dup {
+				seen[r.Id] = struct{}{}
+				targets = append(targets, target{threadID: r.AgentThreadId, runID: r.Id})
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		return nil, lookupErr
+	}
+
+	interruptCtx, cancel := context.WithTimeout(masterCtx.Context(), 1500*time.Millisecond)
+	defer cancel()
+	delivered := make([]string, 0, len(targets))
+	var deliveryErr error
+	for _, tgt := range targets {
+		if err := o.gateway.SendCommandSync(interruptCtx, env.Id, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+			ThreadID: tgt.threadID,
+			RunID:    tgt.runID,
+			Reason:   reason,
+		}); err != nil {
+			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("interrupt run %s: %w", tgt.runID, err))
+			if !errors.Is(err, ErrRunnerNotConnected) {
+				o.host.Logger().Debug("Interrupt_turn before runner disconnect did not complete",
+					mlog.String("env_id", env.Id),
+					mlog.String("run_id", tgt.runID),
+					mlog.Err(err),
+				)
+			}
+			continue
+		}
+		delivered = append(delivered, tgt.runID)
+	}
+	return delivered, errors.Join(lookupErr, deliveryErr)
+}
+
+// SuspendExistingEnvironmentIfDisallowed revokes active runs and suspends an existing environment
+// ONLY if the user is still disallowed when holding the environment lock. Unlike SuspendEnvironment,
+// it looks up the environment row directly and NEVER provisions or creates a new environment.
+func (o *Orchestrator) SuspendExistingEnvironmentIfDisallowed(rctx request.CTX, ownerUserID string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.gateway != nil {
+		o.gateway.NotifyUserAccessChanged()
+	}
+	allowed, allowErr := o.checkUserAllowed(masterCtx, ownerUserID)
+	if allowErr != nil {
+		return allowErr
+	}
+	if allowed {
+		return nil
+	}
+	env, err := o.store.GetEnvironmentByOwner(masterCtx, ownerUserID)
+	if err != nil {
+		if isStoreNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if _, err := o.suspendEnvironmentByID(masterCtx, env.Id, 0, false, true, true); err != nil {
+		return err
+	}
+	return nil
+}
+
+// EnforceAccessPolicyForConnectedRunners disconnects and suspends every currently connected
+// runner or environment with tracked active runs whose owner is no longer allowed under the
+// current HarnessSettings.AccessMode / per-user overrides.
+func (o *Orchestrator) EnforceAccessPolicyForConnectedRunners(rctx request.CTX) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	owners := make(map[string]struct{})
+	if o.gateway != nil {
+		for _, ownerUserID := range o.gateway.BeginAccessSweep() {
+			if ownerUserID != "" {
+				owners[ownerUserID] = struct{}{}
+			}
+		}
+	}
+	o.mu.Lock()
+	for _, meta := range o.activeRunMeta {
+		if meta.OwnerUserID != "" {
+			owners[meta.OwnerUserID] = struct{}{}
+		}
+	}
+	o.mu.Unlock()
+
+	for ownerUserID := range owners {
+		allowed, allowErr := o.checkUserAllowed(masterCtx, ownerUserID)
+		if allowErr != nil {
+			o.host.Logger().Warn("Skipping access policy enforcement due to lookup error",
+				mlog.String("user_id", ownerUserID),
+				mlog.Err(allowErr),
+			)
+			continue
+		}
+		if !allowed {
+			if err := o.SuspendExistingEnvironmentIfDisallowed(masterCtx, ownerUserID); err != nil {
+				o.host.Logger().Warn("Failed to enforce access policy for disallowed user environment",
+					mlog.String("user_id", ownerUserID),
+					mlog.Err(err),
+				)
+			}
+		}
+	}
 }
 
 // SuspendEnvironmentByID suspends a specific environment row under lockEnv using master DB reads.
@@ -1343,11 +1496,11 @@ func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, 
 // LastActivityAt updates including from 0, and IdleSuspendMinutes changes).
 func (o *Orchestrator) SuspendEnvironmentByID(rctx request.CTX, envID string, expectedLastActivityAt int64, force bool) error {
 	masterCtx := store.RequestContextWithMaster(rctx)
-	_, err := o.suspendEnvironmentByID(masterCtx, envID, expectedLastActivityAt, !force, force)
+	_, err := o.suspendEnvironmentByID(masterCtx, envID, expectedLastActivityAt, !force, force, false)
 	return err
 }
 
-func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID string, expectedLastActivityAt int64, useIdleClaim bool, force bool) (*model.AgentEnvironment, error) {
+func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID string, expectedLastActivityAt int64, useIdleClaim bool, force bool, onlyIfDisallowed bool) (*model.AgentEnvironment, error) {
 	unlockEnv := o.lockEnv(envID)
 	defer unlockEnv()
 
@@ -1355,7 +1508,38 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 	if err != nil {
 		return nil, err
 	}
+	// Re-validate revocation under lockEnv so a delayed revocation task never interrupts a re-enabled user.
+	if onlyIfDisallowed {
+		allowed, allowErr := o.checkUserAllowed(masterCtx, env.OwnerUserId)
+		if allowErr != nil {
+			return nil, allowErr
+		}
+		if allowed {
+			return env, nil
+		}
+	}
 	if o.provisioner.Kind() != env.ProvisionerKind {
+		if onlyIfDisallowed {
+			now := model.GetMillis()
+			isSocketOwner := o.gateway != nil && o.gateway.IsConnected(env.Id)
+			// Record active runs as pending BEFORE delivery so any undelivered run remains eligible for retry.
+			_, interruptDBErr := o.store.InterruptAllActiveRuns(masterCtx, env.Id, "access_revoked_pending", sanitizeRunErrorMessage("access_revoked"), now)
+			var deliverErr, finalizeErr error
+			if isSocketOwner {
+				var deliveredIDs []string
+				deliveredIDs, deliverErr = o.interruptConnectedRunsForEnv(masterCtx, env, "access_revoked")
+				if len(deliveredIDs) > 0 {
+					finalizeErr = o.store.FinalizePendingRevokedRuns(masterCtx, env.Id, deliveredIDs)
+				}
+			}
+			_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
+			o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("access_revoked"))
+			o.gateway.CloseEnvironment(env.Id, true)
+			if combinedErr := errors.Join(interruptDBErr, deliverErr, finalizeErr); combinedErr != nil {
+				return env, combinedErr
+			}
+			return env, nil
+		}
 		return nil, ErrProvisionerMismatch
 	}
 
@@ -1405,23 +1589,51 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 	if activeCount > 0 && !force {
 		return nil, ErrActiveRunsExist
 	}
-	if activeCount > 0 && force {
-		_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, "environment_suspended", sanitizeRunErrorMessage("environment_suspended"), now)
-		_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
-		o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("environment_suspended"))
+	var revocationErr error
+	if force {
+		reason := "environment_suspended"
+		errCode := "environment_suspended"
+		isSocketOwner := o.gateway != nil && o.gateway.IsConnected(env.Id)
+		if onlyIfDisallowed {
+			reason = "access_revoked"
+			// Always record active runs as pending BEFORE delivery so undelivered runs stay retryable.
+			errCode = "access_revoked_pending"
+		}
+		var interruptDBErr, deliverErr, finalizeErr error
+		if activeCount > 0 {
+			_, interruptDBErr = o.store.InterruptAllActiveRuns(masterCtx, env.Id, errCode, sanitizeRunErrorMessage(reason), now)
+			_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
+		}
+		// Always interrupt connected runner turns and cancel local streams on forced suspension,
+		// even when activeCount == 0 (e.g. another cluster node already marked the DB rows
+		// access_revoked_pending before this socket-owning node received the cluster revocation).
+		if isSocketOwner {
+			var deliveredIDs []string
+			deliveredIDs, deliverErr = o.interruptConnectedRunsForEnv(masterCtx, env, reason)
+			if onlyIfDisallowed && len(deliveredIDs) > 0 {
+				finalizeErr = o.store.FinalizePendingRevokedRuns(masterCtx, env.Id, deliveredIDs)
+			}
+		}
+		o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage(reason))
+		if onlyIfDisallowed {
+			revocationErr = errors.Join(interruptDBErr, deliverErr, finalizeErr)
+		}
 	}
 
 	o.gateway.CloseEnvironment(env.Id, true)
 	if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
-		return nil, err
+		return nil, errors.Join(err, revocationErr)
 	}
 	if err := o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusSuspended, "", env.LastHeartbeatAt); err != nil {
-		return nil, err
+		return nil, errors.Join(err, revocationErr)
 	}
 	env.Status = model.AgentEnvStatusSuspended
 	env.ConnectedNodeId = ""
 	o.MarkEnvironmentReset(env.Id, HandoffTriggerPodRecreated)
 	o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, env.Status, env.LastHeartbeatAt, nil)
+	if revocationErr != nil {
+		return env, revocationErr
+	}
 	return env, nil
 }
 
@@ -1987,6 +2199,43 @@ func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID strin
 // 1. First root DM messages sent by a human user directly to the trusted system AI bot (Mobile UX),
 // 2. Shared-channel (public, private, GM) @mention triggers when HarnessSettings.EnableChannelMentions is true, and
 // 3. Follow-up replies inside an existing AgentThread owned by the posting user.
+// checkUserAllowed distinguishes confirmed policy denial (false, nil) from transient
+// storage/lookup errors (false, err) so queued runs are retried rather than permanently cancelled on DB hiccups.
+func (o *Orchestrator) checkUserAllowed(rctx request.CTX, userID string) (bool, error) {
+	if !o.isEnabled() || userID == "" {
+		return false, nil
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	user, err := o.host.GetUser(masterCtx, userID)
+	if err != nil {
+		if isStoreNotFound(err) {
+			return false, nil
+		}
+		var appErr *model.AppError
+		if errors.As(err, &appErr) && appErr.StatusCode == 404 {
+			return false, nil
+		}
+		return false, err
+	}
+	if user == nil {
+		return false, nil
+	}
+	override := model.UserAgentHarnessAccessInherit
+	if checker, ok := o.host.(UserHarnessAccessChecker); ok {
+		val, ovErr := checker.GetUserAgentHarnessAccessOverride(masterCtx, userID)
+		if ovErr != nil {
+			return false, ovErr
+		}
+		override = val
+	}
+	return model.ResolveAgentHarnessAccess(o.host.Config(), user, override), nil
+}
+
+func (o *Orchestrator) isUserAllowed(rctx request.CTX, userID string) bool {
+	allowed, err := o.checkUserAllowed(rctx, userID)
+	return err == nil && allowed
+}
+
 func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 	if post == nil || !o.isEnabled() {
 		return
@@ -1995,6 +2244,9 @@ func (o *Orchestrator) HandleUserPost(rctx request.CTX, post *model.Post) {
 		return
 	}
 	if strings.TrimSpace(post.Message) == "" && len(post.FileIds) == 0 {
+		return
+	}
+	if !o.isUserAllowed(rctx, post.UserId) {
 		return
 	}
 
@@ -4136,6 +4388,25 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 	if thread.ArchivedAt != 0 || thread.DeleteAt != 0 {
 		return
 	}
+	allowed, allowErr := o.checkUserAllowed(masterCtx, thread.OwnerUserId)
+	if allowErr != nil {
+		// Transient lookup error: block dispatch and retry instead of discarding queued work.
+		o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
+		return
+	}
+	if !allowed {
+		now := model.GetMillis()
+		if runs, lErr := o.store.ListRunsByThread(masterCtx, thread.Id, 0); lErr == nil {
+			for _, r := range runs {
+				if r.Status == model.AgentRunStatusQueued {
+					if uErr := o.store.UpdateRunStatus(masterCtx, r.Id, model.AgentRunStatusInterrupted, "", "access_revoked", sanitizeRunErrorMessage("access_revoked"), nil, now); uErr == nil {
+						o.untrackRun(thread.EnvironmentId, r.Id, thread, r)
+					}
+				}
+			}
+		}
+		return
+	}
 
 	runs, err := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
 	if err != nil {
@@ -4693,6 +4964,8 @@ func sanitizeRunErrorMessage(errorCode string) string {
 		return "The agent environment was suspended."
 	case "environment_deleted":
 		return "The agent environment was deleted."
+	case "access_revoked", "access_revoked_pending":
+		return "AI Agents access was disabled by an administrator."
 	case "user_stopped", "user_interrupted", "turn_interrupted", "interrupted":
 		return "The agent turn was interrupted."
 	default:
