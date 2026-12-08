@@ -33,6 +33,7 @@ components:
       - CODEOWNERS
       - .coderabbit.yaml
       - .claude/
+      - .cursor/
       - docs/vendor/mattermost-plugin-agents
 
   mobile:
