@@ -136,6 +136,24 @@ describe('channel unarchive persistence (GH-26673)', () => {
         expect(await database.get(CATEGORY_CHANNEL).query().fetchCount()).toBe(0);
     });
 
+    it('should restore the channel when it is unarchived again after an archive during recovery', async () => {
+        const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        let releaseChannel: (value: Channel) => void = () => {};
+        getChannel.mockReturnValueOnce(new Promise<Channel>((resolve) => {
+            releaseChannel = resolve;
+        }));
+
+        const firstRecovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
+        const secondRecovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        releaseChannel(channel);
+        await Promise.all([firstRecovery, secondRecovery]);
+
+        expect((await getChannelById(database, channelId))?.deleteAt).toBe(0);
+        expect(await getMyChannel(database, channelId)).toBeDefined();
+        expect(getChannel).toHaveBeenCalledTimes(2);
+    });
+
     it('should ignore the event while the channel is being archived locally', async () => {
         const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         EphemeralStore.addArchivingChannel(channelId);

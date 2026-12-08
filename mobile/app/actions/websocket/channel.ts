@@ -89,8 +89,14 @@ export async function handleChannelUnarchiveEvent(serverUrl: string, msg: Channe
     const key = channelUnarchiveKey(serverUrl, msg.data.channel_id);
     const pending = pendingChannelUnarchives.get(key);
     if (pending) {
+        // An unarchive that follows an archive of the same pending recovery is newer
+        // than both; run it again once the invalidated recovery has finished.
+        const rerun = archivedDuringUnarchive.has(key);
         logDebug('handleChannelUnarchiveEvent: recovery already in progress', msg.data.channel_id);
         await pending;
+        if (rerun) {
+            await handleChannelUnarchiveEvent(serverUrl, msg);
+        }
         return;
     }
 
