@@ -20,7 +20,7 @@ function getWindowsDoNotDisturb() {
     case 2:
         return true;
     case 1:
-        return !(isPriority('app.bettermost.desktop').value);
+        return !(isPriority('org.bettermost.desktop').value);
     default:
         return false;
     }

@@ -42,7 +42,7 @@ public class GekidouLogger {
 
     private var logHandler: GekidouLogHandler?
     private let lock = NSLock()
-    private let osLog = OSLog(subsystem: "app.bettermost.mobile.Gekidou", category: "default")
+    private let osLog = OSLog(subsystem: "org.bettermost.mobile.Gekidou", category: "default")
 
     private init() {
     }

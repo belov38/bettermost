@@ -1,0 +1,172 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: bettermost-server
+  namespace: bettermost
+  labels:
+    app.kubernetes.io/name: bettermost-server
+    app.kubernetes.io/part-of: bettermost
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bettermost-data
+  namespace: bettermost
+  labels:
+    app.kubernetes.io/name: bettermost-server
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bettermost-server
+  namespace: bettermost
+  labels:
+    app.kubernetes.io/name: bettermost-server
+    app.kubernetes.io/part-of: bettermost
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bettermost-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bettermost-server
+    spec:
+      serviceAccountName: bettermost-server
+      securityContext:
+        fsGroup: 2000
+      containers:
+        - name: bettermost
+          image: ghcr.io/belov38/bettermost:v0.2.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8065
+          env:
+            - name: TZ
+              value: "UTC"
+            - name: MM_SERVICESETTINGS_SITEURL
+              value: "https://chat.bettermost.org"
+            - name: MM_SERVICESETTINGS_LISTENADDRESS
+              value: ":8065"
+            - name: MM_SERVICESETTINGS_ENABLEDEVELOPER
+              value: "false"
+            - name: MM_SQLSETTINGS_DRIVERNAME
+              value: "postgres"
+            - name: MM_SQLSETTINGS_DATASOURCE
+              valueFrom:
+                secretKeyRef:
+                  name: bettermost-db-app
+                  key: uri
+            - name: MM_EMAILSETTINGS_SENDPUSHNOTIFICATIONS
+              value: "true"
+            - name: MM_EMAILSETTINGS_PUSHNOTIFICATIONSERVER
+              value: "http://bettermost-push-proxy.bettermost.svc.cluster.local:8066"
+            - name: MM_EMAILSETTINGS_PUSHNOTIFICATIONCONTENTS
+              value: "id_loaded"
+            - name: MM_PLUGINSETTINGS_ENABLEUPLOADS
+              value: "true"
+            - name: MM_HARNESSSETTINGS_ENABLE
+              value: "true"
+            - name: MM_HARNESSSETTINGS_PROVISIONERMODE
+              value: "k8s"
+            - name: MM_HARNESSSETTINGS_RUNNERIMAGE
+              value: "ghcr.io/belov38/bettermost-runner:v0.2.0"
+            - name: MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL
+              value: "ws://bettermost-server.bettermost.svc.cluster.local:8065"
+            - name: MM_HARNESSSETTINGS_K8S_ENABLE
+              value: "true"
+            - name: MM_HARNESSSETTINGS_K8S_NAMESPACE
+              value: "bettermost-runners"
+            - name: MM_HARNESSSETTINGS_K8S_RUNNERIMAGE
+              value: "ghcr.io/belov38/bettermost-runner:v0.2.0"
+            - name: MM_HARNESSSETTINGS_K8S_STORAGECLASSNAME
+              value: "local-path"
+          readinessProbe:
+            httpGet:
+              path: /api/v4/system/ping
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/v4/system/ping
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 2000m
+              memory: 2Gi
+          volumeMounts:
+            - name: data
+              mountPath: /mattermost/data
+              subPath: data
+            - name: data
+              mountPath: /mattermost/plugins
+              subPath: plugins
+            - name: data
+              mountPath: /mattermost/client/plugins
+              subPath: client-plugins
+            - name: data
+              mountPath: /mattermost/logs
+              subPath: logs
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: bettermost-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bettermost-server
+  namespace: bettermost
+  labels:
+    app.kubernetes.io/name: bettermost-server
+spec:
+  selector:
+    app.kubernetes.io/name: bettermost-server
+  ports:
+    - name: http
+      port: 8065
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bettermost-server
+  namespace: bettermost
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - chat.bettermost.org
+      secretName: chat-bettermost-org-tls
+  rules:
+    - host: chat.bettermost.org
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bettermost-server
+                port:
+                  name: http

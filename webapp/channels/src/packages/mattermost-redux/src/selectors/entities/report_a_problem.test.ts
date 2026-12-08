@@ -106,7 +106,7 @@ describe('getReportAProblemLink', () => {
         } as unknown as GlobalState;
 
         const link = getReportAProblemLink(state);
-        expect(link).toContain('mailto:support@bettermost.app');
+        expect(link).toContain('mailto:support@bettermost.org');
         expect(link).toContain(encodeURIComponent('Problem with Bettermost app'));
         expect(link).toContain(encodeURIComponent('Current User Id: user1'));
         expect(link).toContain(encodeURIComponent('Current Team Id: team1'));
@@ -174,7 +174,7 @@ describe('getDefaultReportAProblemMailtoLink', () => {
 
     it('should include correct metadata in the email body', () => {
         const link = getDefaultReportAProblemMailtoLink(baseState);
-        expect(link).toContain('mailto:support@bettermost.app');
+        expect(link).toContain('mailto:support@bettermost.org');
         expect(link).toContain(encodeURIComponent('Problem with Bettermost app'));
         expect(link).toContain(encodeURIComponent('Current User Id: user1'));
         expect(link).toContain(encodeURIComponent('Current Team Id: team1'));

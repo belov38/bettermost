@@ -24,11 +24,11 @@
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>group.app.bettermost.mobile</string>
+		<string>group.org.bettermost.mobile</string>
 	</array>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)app.bettermost.mobile</string>
+		<string>$(AppIdentifierPrefix)org.bettermost.mobile</string>
 	</array>
 </dict>
 </plist>

@@ -129,7 +129,7 @@ export function resetScreensharePermissionsMacOS() {
     if (process.platform !== 'darwin') {
         return Promise.resolve();
     }
-    return exec('tccutil reset ScreenCapture app.bettermost.desktop',
+    return exec('tccutil reset ScreenCapture org.bettermost.desktop',
         {timeout: 1000});
 }
 

@@ -102,7 +102,7 @@ android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdkVersion rootProject.ext.compileSdkVersion
-    namespace "app.bettermost.mobile"
+    namespace "org.bettermost.mobile"
 
     lintOptions {
         checkReleaseBuilds false
@@ -110,7 +110,7 @@ android {
     }
 
     defaultConfig {
-        applicationId "app.bettermost.mobile"
+        applicationId "org.bettermost.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 843

@@ -6,7 +6,7 @@
     "TestServerUrl": "http://localhost:8065",
     "AutoSelectServerUrl": false,
 
-    "WebsiteURL": "https://bettermost.app",
+    "WebsiteURL": "https://bettermost.org",
     "ServerNoticeURL": "https://github.com/belov38/bettermost/blob/main/NOTICE.txt",
     "MobileNoticeURL": "https://github.com/belov38/bettermost/blob/main/mobile/NOTICE.txt",
 

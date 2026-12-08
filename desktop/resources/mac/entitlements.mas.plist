@@ -22,10 +22,10 @@
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
-		<string>YOUR_APPLE_TEAM_ID.app.bettermost.desktop</string>
+		<string>YOUR_APPLE_TEAM_ID.org.bettermost.desktop</string>
 	</array>
 	<key>com.apple.application-identifier</key>
-	<string>YOUR_APPLE_TEAM_ID.app.bettermost.desktop</string>
+	<string>YOUR_APPLE_TEAM_ID.org.bettermost.desktop</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>YOUR_APPLE_TEAM_ID</string>
 	<key>com.apple.security.files.bookmarks.app-scope</key>

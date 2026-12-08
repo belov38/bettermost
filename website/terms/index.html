@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms of Service — Bettermost</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
+          <rect width="100" height="100" rx="22" fill="#1E1B4B"/>
+          <path fill="#2EF2C5" d="M21 21H83Q89 21 86 27L76 43Q74 46 70 46H15Q11 46 12 42L17 25Q18 21 21 21Z"/>
+          <path fill="#BAABFF" d="M17 54H76Q82 54 79 60L72 71Q70 74 66 74H36L19 84Q15 86 15 82V74H12Q8 74 9 70L13 57Q14 54 17 54Z"/>
+        </svg>
+        Bettermost
+      </a>
+      <nav class="nav-links">
+        <a href="/">Home</a>
+        <a href="/about">About</a>
+        <a href="/privacy">Privacy</a>
+        <a href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="prose">
+    <h1>Terms of Service</h1>
+    <p class="updated">Last updated: December 8, 2026</p>
+
+    <h2>1. Open-Source Software</h2>
+    <p>
+      Bettermost is distributed as open-source software under the GNU Affero General Public License v3.0 (AGPL-3.0) and Apache License 2.0 (see <code>LICENSE.txt</code> and <code>NOTICE.txt</code> in the repository). Software is provided "AS IS", without warranty of any kind.
+    </p>
+
+    <h2>2. Self-Hosted Servers</h2>
+    <p>
+      Each self-hosted Bettermost server is operated independently by its administrator. Bettermost Contributors are not responsible for content, availability, compliance, or administration of third-party self-hosted servers.
+    </p>
+
+    <h2>3. Public Push Relay (<code>push.bettermost.org</code>)</h2>
+    <p>
+      The hosted Bettermost push relay at <code>https://push.bettermost.org</code> is provided on a best-effort basis without an uptime SLA to enable mobile push notifications for self-hosted Bettermost servers.
+    </p>
+    <ul>
+      <li>Automated rate limits apply per source IP to protect service availability.</li>
+      <li>Abuse, spam, denial-of-service traffic, or attempts to circumvent rate limits may result in immediate blocking without notice.</li>
+      <li>Organizations requiring guaranteed SLAs or air-gapped operation may build the mobile apps from source and operate their own <code>bettermost-push-proxy</code>.</li>
+    </ul>
+
+    <h2>4. Contact</h2>
+    <p>
+      Questions regarding these terms may be sent to <a href="mailto:support@bettermost.org">support@bettermost.org</a>.
+    </p>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>&copy; Bettermost Contributors.</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/about">About</a>
+        <a href="/privacy">Privacy Policy</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -3812,7 +3812,7 @@
     "description": "Admin console help text for the Global Relay Email Address field on the Compliance Export admin page."
   },
   "admin.complianceExport.globalRelayEmailAddress.example": {
-    "defaultMessage": "E.g.: \"globalrelay@bettermost.app\"",
+    "defaultMessage": "E.g.: \"globalrelay@bettermost.org\"",
     "description": "Placeholder in the Global Relay Email Address input showing an example email address."
   },
   "admin.complianceExport.globalRelayEmailAddress.title": {
@@ -3824,7 +3824,7 @@
     "description": "Help text under the Sender Address field in System Console > Compliance > Compliance Export, shown when the export format is GlobalRelay. 'From', 'To' and 'SMTP envelope sender' are email header/protocol terms; EML is the exported email file format."
   },
   "admin.complianceExport.globalRelaySenderAddress.example": {
-    "defaultMessage": "E.g.: \"compliance-export@bettermost.app\"",
+    "defaultMessage": "E.g.: \"compliance-export@bettermost.org\"",
     "description": "Placeholder in the GlobalRelay Sender Address input in System Console > Compliance > Compliance Export. 'E.g.:' introduces a sample value; the email address inside the quotes is literal and must not be translated."
   },
   "admin.complianceExport.globalRelaySenderAddress.title": {
@@ -4992,7 +4992,7 @@
     "description": "Help text under the push notification server setting when push notifications are disabled; <link> wraps 'documentation on push notifications'."
   },
   "admin.email.pushServerEx": {
-    "defaultMessage": "E.g.: \"https://push.bettermost.app\"",
+    "defaultMessage": "E.g.: \"https://push.bettermost.org\"",
     "description": "Placeholder in the Push Notification Server URL input showing an example URL."
   },
   "admin.email.pushServerLocationDE": {
@@ -9568,7 +9568,7 @@
     "description": "Legal-terms sentence below the Start trial button in the System Console trial banner; <strong> wraps the button name and the link tags wrap agreement names."
   },
   "admin.license.trial-request.embargoed": {
-    "defaultMessage": "We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.app for questions around export limitations.",
+    "defaultMessage": "We were unable to process the request due to limitations for embargoed countries. <link>Learn more in our documentation</link>, or reach out to support@bettermost.org for questions around export limitations.",
     "description": "Error shown when a trial license request is rejected because the server is in an embargoed country; <link> wraps the documentation link text."
   },
   "admin.license.trial-request.embargoed.button": {
@@ -17580,11 +17580,11 @@
     "description": "Help text for the System Console setting controlling who users can direct message; the quoted phrases are the dropdown option labels and should match their translations."
   },
   "admin.team.restrictExample": {
-    "defaultMessage": "E.g.: \"corp.bettermost.app, bettermost.app\"",
+    "defaultMessage": "E.g.: \"corp.bettermost.org, bettermost.org\"",
     "description": "Placeholder in the restricted email domains input showing an example comma-separated domain list."
   },
   "admin.team.restrictGuestDescription": {
-    "defaultMessage": "New user accounts are restricted to the above specified email domain (e.g. \"bettermost.app\") or list of comma-separated domains (e.g. \"corp.bettermost.app, bettermost.app\"). New teams can only be created by users from the above domain(s). This setting affects email login for users. For Guest users, please add domains under Signup > Guest Access.",
+    "defaultMessage": "New user accounts are restricted to the above specified email domain (e.g. \"bettermost.org\") or list of comma-separated domains (e.g. \"corp.bettermost.org, bettermost.org\"). New teams can only be created by users from the above domain(s). This setting affects email login for users. For Guest users, please add domains under Signup > Guest Access.",
     "description": "Admin console help text for the setting restricting account creation to specific email domains; 'Signup > Guest Access' refers to another System Console page."
   },
   "admin.team.restrictTitle": {
@@ -18484,7 +18484,7 @@
     "description": "Sentence appended to the license renewal banner when renewal fails; <a> wraps 'Contact support' as a mailto link. Keep the trailing period."
   },
   "announcement_bar.warn.contact_support_text": {
-    "defaultMessage": "To renew your license, contact support at support@bettermost.app.",
+    "defaultMessage": "To renew your license, contact support at support@bettermost.org.",
     "description": "Fallback text in the license renewal announcement banner directing admins to email support."
   },
   "announcement_bar.warn.no_internet_connection": {
@@ -24656,11 +24656,11 @@
     "description": "Accessibility label for the allowed email domains setting in the team settings General tab."
   },
   "general_tab.AllowedDomainsExample": {
-    "defaultMessage": "corp.bettermost.app, bettermost.app",
+    "defaultMessage": "corp.bettermost.org, bettermost.org",
     "description": "Placeholder in the allowed email domains input showing example domain values; the domains can stay untranslated."
   },
   "general_tab.AllowedDomainsInfo": {
-    "defaultMessage": "When enabled, users can only join the team if their email matches a specific domain (e.g. \"bettermost.app\")",
+    "defaultMessage": "When enabled, users can only join the team if their email matches a specific domain (e.g. \"bettermost.org\")",
     "description": "Description under the team setting that restricts joining to specific email domains."
   },
   "general_tab.AllowedDomainsTip": {

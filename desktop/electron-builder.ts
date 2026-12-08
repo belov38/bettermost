@@ -26,7 +26,7 @@ function getMacVersions() {
 }
 
 const config = {
-    appId: 'app.bettermost.desktop',
+    appId: 'org.bettermost.desktop',
     artifactName: '${version}/${name}-${version}-${os}-${arch}.${ext}',
     directories: {
         buildResources: 'src/assets',
@@ -101,7 +101,7 @@ const config = {
             'rpm',
             'flatpak',
         ],
-        appId: 'app.bettermost.desktop',
+        appId: 'org.bettermost.desktop',
         executableName: 'bettermost-desktop',
         desktop: {
             entry: {

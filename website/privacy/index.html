@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — Bettermost</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 100 100" aria-hidden="true">
+          <rect width="100" height="100" rx="22" fill="#1E1B4B"/>
+          <path fill="#2EF2C5" d="M21 21H83Q89 21 86 27L76 43Q74 46 70 46H15Q11 46 12 42L17 25Q18 21 21 21Z"/>
+          <path fill="#BAABFF" d="M17 54H76Q82 54 79 60L72 71Q70 74 66 74H36L19 84Q15 86 15 82V74H12Q8 74 9 70L13 57Q14 54 17 54Z"/>
+        </svg>
+        Bettermost
+      </a>
+      <nav class="nav-links">
+        <a href="/">Home</a>
+        <a href="/about">About</a>
+        <a href="/terms">Terms</a>
+        <a href="https://github.com/belov38/bettermost" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="prose">
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: December 8, 2026</p>
+
+    <p>
+      Bettermost is an open-source, self-hosted team messaging platform published by Bettermost Contributors (BELOV.AI LIMITED). This Privacy Policy explains how Bettermost mobile, desktop, and web clients and the optional Bettermost Push Relay (<code>https://push.bettermost.org</code>) handle data.
+    </p>
+
+    <h2>1. Self-Hosted Architecture</h2>
+    <p>
+      Bettermost clients connect exclusively to the self-hosted Bettermost server(s) you configure. Your messages, files, voice calls, user profiles, and AI agent sessions are stored and processed by your organization's or server administrator's infrastructure, under their privacy policy and retention rules — not by Bettermost.
+    </p>
+
+    <h2>2. No Third-Party Tracking or Analytics</h2>
+    <ul>
+      <li>Bettermost does not sell personal data or include third-party advertising SDKs.</li>
+      <li>Usage analytics, telemetry, and crash reporting are disabled by default across Bettermost mobile, desktop, and server builds.</li>
+      <li>Firebase Analytics collection is explicitly deactivated in the Android app.</li>
+    </ul>
+
+    <h2>3. Push Notifications (<code>push.bettermost.org</code>)</h2>
+    <p>
+      To deliver mobile push notifications through Apple Push Notification service (APNs) and Firebase Cloud Messaging (FCM) to official Bettermost mobile apps, self-hosted servers may relay push payloads through our stateless push proxy at <code>https://push.bettermost.org</code> (or through a self-hosted <code>bettermost-push-proxy</code>).
+    </p>
+    <ul>
+      <li><strong>ID-Only Mode (Recommended):</strong> When a server configures <code>PushNotificationContents = "id_loaded"</code>, only opaque identifiers (device token, post/channel ID, badge count, and acknowledgement ID) transit the push relay and Apple/Google networks. The mobile app fetches notification content directly from your self-hosted server.</li>
+      <li><strong>Stateless Relay:</strong> <code>push.bettermost.org</code> does not store message contents in a database. Transient operational logs record only aggregate counts, HTTP status codes, and rate-limiting metadata for abuse prevention.</li>
+    </ul>
+
+    <h2>4. Device Permissions</h2>
+    <p>Depending on the features you choose to use, the Bettermost mobile and desktop apps may request:</p>
+    <ul>
+      <li><strong>Notifications:</strong> to display incoming messages, mentions, and calls.</li>
+      <li><strong>Microphone &amp; Camera:</strong> strictly when you join a voice/video call or capture media to attach to a message.</li>
+      <li><strong>Photos &amp; Files:</strong> strictly when you choose to upload or download attachments.</li>
+      <li><strong>Local Network:</strong> to allow connecting to self-hosted Bettermost servers running on private or corporate networks.</li>
+    </ul>
+
+    <h2>5. Account Management &amp; Deletion</h2>
+    <p>
+      Because Bettermost connects to independent self-hosted servers, user accounts are provisioned, managed, and deactivated/deleted by the administrator of the Bettermost server you belong to. You can remove a server and clear all local cached data from the Bettermost app at any time by logging out or uninstalling the app.
+    </p>
+
+    <h2>6. Contact</h2>
+    <p>
+      For privacy inquiries or security reports, contact <a href="mailto:support@bettermost.org">support@bettermost.org</a> or open an issue at <a href="https://github.com/belov38/bettermost/issues" target="_blank" rel="noopener">github.com/belov38/bettermost/issues</a>.
+    </p>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>&copy; Bettermost Contributors.</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/about">About</a>
+        <a href="/terms">Terms of Service</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -138,9 +138,9 @@ export default function AboutBuildModal(props: Props) {
                             link: (
                                 <ExternalLink
                                     location='about_build_modal'
-                                    href='https://bettermost.app/'
+                                    href='https://bettermost.org/'
                                 >
-                                    {'bettermost.app'}
+                                    {'bettermost.org'}
                                 </ExternalLink>
                             ),
                         }}
@@ -166,9 +166,9 @@ export default function AboutBuildModal(props: Props) {
                             link: (
                                 <ExternalLink
                                     location='about_build_modal'
-                                    href='https://bettermost.app/'
+                                    href='https://bettermost.org/'
                                 >
-                                    {'bettermost.app'}
+                                    {'bettermost.org'}
                                 </ExternalLink>
                             ),
                         }}

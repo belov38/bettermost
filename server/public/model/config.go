@@ -78,7 +78,7 @@ const (
 	GenericNoChannelNotification = "generic_no_channel"
 	GenericNotification          = "generic"
 	GenericNotificationServer    = ""
-	MmSupportAdvisorAddress      = "support@bettermost.app"
+	MmSupportAdvisorAddress      = "support@bettermost.org"
 	FullNotification             = "full"
 	IdLoadedNotification         = "id_loaded"
 
@@ -176,9 +176,9 @@ const (
 
 	EmailSettingsDefaultFeedbackOrganization = ""
 
-	SupportSettingsDefaultTermsOfServiceLink = "https://bettermost.app/terms"
-	SupportSettingsDefaultPrivacyPolicyLink  = "https://bettermost.app/privacy"
-	SupportSettingsDefaultAboutLink          = "https://bettermost.app/about"
+	SupportSettingsDefaultTermsOfServiceLink = "https://bettermost.org/terms"
+	SupportSettingsDefaultPrivacyPolicyLink  = "https://bettermost.org/privacy"
+	SupportSettingsDefaultAboutLink          = "https://bettermost.org/about"
 	SupportSettingsDefaultHelpLink           = "https://github.com/belov38/bettermost#readme"
 	SupportSettingsDefaultReportAProblemLink = "https://github.com/belov38/bettermost/issues"
 	SupportSettingsDefaultSupportEmail       = ""

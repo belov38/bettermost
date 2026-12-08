@@ -12,7 +12,7 @@
             "ApplePushUseDevelopment":false,
             "ApplePushCertPrivate":"",
             "ApplePushCertPassword":"",
-            "ApplePushTopic":"app.bettermost.mobile",
+            "ApplePushTopic":"org.bettermost.mobile",
             "AppleAuthKeyFile": "",
             "AppleAuthKeyID": "",
             "AppleTeamID": ""
@@ -22,7 +22,7 @@
             "ApplePushUseDevelopment":true,
             "ApplePushCertPrivate":"",
             "ApplePushCertPassword":"",
-            "ApplePushTopic":"app.bettermost.mobile.beta",
+            "ApplePushTopic":"org.bettermost.mobile.beta",
             "AppleAuthKeyFile": "",
             "AppleAuthKeyID": "",
             "AppleTeamID": ""

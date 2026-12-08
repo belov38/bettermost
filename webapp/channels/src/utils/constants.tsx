@@ -1084,8 +1084,8 @@ export const DraggingStateTypes = {
 };
 
 export const AboutLinks = {
-    TERMS_OF_SERVICE: 'https://bettermost.app/terms',
-    PRIVACY_POLICY: 'https://bettermost.app/privacy',
+    TERMS_OF_SERVICE: 'https://bettermost.org/terms',
+    PRIVACY_POLICY: 'https://bettermost.org/privacy',
 };
 
 export const CloudLinks = {
@@ -2078,7 +2078,7 @@ export const Constants = {
     MHPNS_US: 'https://us.push.mattermost.com',
     MHPNS_DE: 'https://eu.push.mattermost.com',
     MHPNS_JP: 'https://ap.push.mattermost.com',
-    MTPNS: 'https://push.bettermost.app',
+    MTPNS: 'https://push.bettermost.org',
     MAX_PREV_MSGS: 100,
     POST_COLLAPSE_TIMEOUT: 1000 * 60 * 5, // five minutes
     SAVE_DRAFT_TIMEOUT: 500,

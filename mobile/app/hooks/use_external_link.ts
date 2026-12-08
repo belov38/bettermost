@@ -30,7 +30,7 @@ export function useExternalLink(
     overwriteQueryParams: ExternalLinkQueryParams = {},
 ): [string, Record<string, string>] {
     return useMemo(() => {
-        if (!href?.includes('bettermost.app') || href.startsWith('mailto:')) {
+        if (!href?.includes('bettermost.org') || href.startsWith('mailto:')) {
             return [href, {}];
         }
 

@@ -16,7 +16,7 @@ Otherwise, first locate the extracted directory in your desired directory (e.g. 
 
 ### Desktop launcher
 
-Execute the script file to create an `app.bettermost.desktop.desktop` file.
+Execute the script file to create an `org.bettermost.desktop.desktop` file.
 
 ```
 /opt/bettermost-desktop/create_desktop_file.sh
@@ -25,7 +25,7 @@ Execute the script file to create an `app.bettermost.desktop.desktop` file.
 Then move it to the appropriate directory of your desktop environment. For example, on Ubuntu it's `~/.local/share/applications/` for the current user.
 
 ```
-mv app.bettermost.desktop.desktop ~/.local/share/applications/
+mv org.bettermost.desktop.desktop ~/.local/share/applications/
 ```
 
 ### Terminal command

@@ -3780,7 +3780,7 @@
   },
   {
     "id": "api.license.request_trial_license.app_error",
-    "translation": "Unable to get a trial license. Please try again or contact support@bettermost.app.",
+    "translation": "Unable to get a trial license. Please try again or contact support@bettermost.org.",
     "description": "Error shown to admins when requesting a trial license from Mattermost's servers fails; the support email address should be kept."
   },
   {

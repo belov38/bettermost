@@ -35,7 +35,7 @@ class NotificationService: UNNotificationServiceExtension {
   private var contentHandlerWrapper: ContentHandlerSafeWrapper?
 
   // Thread-safe access to bestAttemptContent
-  private let contentQueue = DispatchQueue(label: "app.bettermost.mobile.notification.content", attributes: .concurrent)
+  private let contentQueue = DispatchQueue(label: "org.bettermost.mobile.notification.content", attributes: .concurrent)
   private var _bestAttemptContent: UNMutableNotificationContent?
 
   var bestAttemptContent: UNMutableNotificationContent? {
