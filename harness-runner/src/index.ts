@@ -1,19 +1,35 @@
 #!/usr/bin/env node
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { loadConfig, type RunnerConfig } from "./config.js";
+import {
+  ANTIGRAVITY_MANIFEST_BASE,
+  antigravityTarget,
+  ManagedCliInstaller,
+  parseAntigravityManifest,
+  pinnedAntigravityAsset,
+  type CliReleaseAsset,
+  type CliVersionsFile,
+} from "./core/cliInstaller.js";
 import type { HarnessDriver } from "./core/driver.js";
 import { ProcessLedger } from "./core/processLedger.js";
 import { redactObject, redactSecrets, registerKnownSecret } from "./core/redact.js";
 import { SessionManager } from "./core/sessionManager.js";
+import { AntigravityDriver } from "./drivers/antigravity/antigravityDriver.js";
+import { buildAntigravityChildEnv, resolveAntigravityHome } from "./drivers/antigravity/env.js";
 import { ClaudeDriver } from "./drivers/claude/claudeDriver.js";
 import { CodexDriver } from "./drivers/codex/codexDriver.js";
 import { OpenCodeDriver } from "./drivers/opencode/opencodeDriver.js";
 import { RunnerWsClient } from "./transport/wsClient.js";
 
+const execFileAsync = promisify(execFile);
 const RUNNER_VERSION = "0.1.0";
+const CLI_VALIDATE_TIMEOUT_MS = 10_000;
+const MANIFEST_FETCH_TIMEOUT_MS = 15_000;
 
 export interface RunnerHandle {
   readonly wsClient: RunnerWsClient;
@@ -48,6 +64,34 @@ function logJson(
     ...(meta !== undefined ? { meta: redactObject(meta) } : {}),
   };
   process.stderr.write(`${JSON.stringify(entry)}\n`);
+}
+
+function isLinuxMusl(): boolean {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const report = process.report?.getReport() as
+    | { header?: { glibcVersionRuntime?: string } }
+    | undefined;
+  return report?.header?.glibcVersionRuntime === undefined;
+}
+
+async function resolveAntigravityAsset(
+  channel: "pinned" | "latest",
+  target: string,
+): Promise<CliReleaseAsset | undefined> {
+  if (channel === "pinned") {
+    const versionsPath = fileURLToPath(new URL("../cli-versions.json", import.meta.url));
+    const parsed = JSON.parse(await fs.promises.readFile(versionsPath, "utf8")) as CliVersionsFile;
+    return pinnedAntigravityAsset(parsed, target);
+  }
+  const res = await fetch(`${ANTIGRAVITY_MANIFEST_BASE}/${target}.json`, {
+    signal: AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    throw new Error(`manifest fetch failed with HTTP ${res.status}`);
+  }
+  return parseAntigravityManifest(await res.json(), target);
 }
 
 export async function startRunner(
@@ -90,6 +134,28 @@ export async function startRunner(
     log: logJson,
   });
 
+  const antigravityGeminiHome = resolveAntigravityHome(config.stateDir);
+  const antigravityInstaller = new ManagedCliInstaller({
+    rootDir: path.join(config.stateDir, "clis"),
+    tool: "antigravity",
+    validate: async (exe) => {
+      const env = buildAntigravityChildEnv({ geminiHome: antigravityGeminiHome });
+      await execFileAsync(exe, ["--version"], { env, timeout: CLI_VALIDATE_TIMEOUT_MS });
+      await execFileAsync(exe, ["acp", "--help"], { env, timeout: CLI_VALIDATE_TIMEOUT_MS });
+    },
+    log: logJson,
+  });
+
+  const antigravityDriver = new AntigravityDriver({
+    installer: antigravityInstaller,
+    ...(config.antigravityBin ? { binaryPath: config.antigravityBin } : {}),
+    stateDir: config.stateDir,
+    workspaceRoot: config.workspaceRoot,
+    processLedger,
+    clientVersion: RUNNER_VERSION,
+    log: logJson,
+  });
+
   let wsClient!: RunnerWsClient;
 
   const sessionManager = new SessionManager({
@@ -98,7 +164,7 @@ export async function startRunner(
     stateDir: config.stateDir,
     allowInsecureHttp: config.allowInsecureWs,
     deltaFlushMs: config.deltaFlushMs,
-    drivers: [codexDriver, claudeDriver, opencodeDriver, ...extraDrivers],
+    drivers: [codexDriver, claudeDriver, opencodeDriver, antigravityDriver, ...extraDrivers],
     sink: {
       sendRunEvent: (payload) => wsClient.sendRunEvent(payload),
       sendRunlessEvent: (payload) => wsClient.sendRunlessEvent(payload),
@@ -145,6 +211,45 @@ export async function startRunner(
     await wsClient.stop();
     await sessionManager.shutdown();
   };
+
+  if (!config.antigravityBin) {
+    const target = antigravityTarget(process.platform, process.arch, isLinuxMusl());
+    if (target) {
+      void (async () => {
+        try {
+          if (shuttingDown || antigravityDriver.hasActiveTurns()) {
+            return;
+          }
+          const asset = await resolveAntigravityAsset(config.antigravityCliChannel, target);
+          if (!asset) {
+            logJson("warn", "No Antigravity CLI release asset found for platform target", {
+              channel: config.antigravityCliChannel,
+              target,
+            });
+            return;
+          }
+          if (shuttingDown || antigravityDriver.hasActiveTurns()) {
+            return;
+          }
+          await antigravityInstaller.ensure(asset);
+        } catch (err) {
+          logJson("warn", "Background Antigravity CLI installation failed", {
+            channel: config.antigravityCliChannel,
+            target,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        } finally {
+          if (!shuttingDown) {
+            await sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
+              logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+          }
+        }
+      })();
+    }
+  }
 
   wsClient.start();
   logJson("info", "bettermost-runner started", {

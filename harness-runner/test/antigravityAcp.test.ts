@@ -45,6 +45,28 @@ describe("openAgyConnection", () => {
     await expect(open({ FAKE_AGY_INIT: path.join(fixtures, "session-new.json"), FAKE_AGY_EXIT_AFTER_MS: "50" })).rejects.toThrow();
   });
 
+  it("ignores non-JSON stdout prelude lines without sending JSON-RPC parse errors to agy", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-prelude-"));
+    const logPath = path.join(tmpDir, "messages.jsonl");
+    const handle = await open({
+      FAKE_AGY_STDOUT_PRELUDE: "Antigravity CLI booting...\n[info] ready\n",
+      FAKE_AGY_LOG: logPath,
+    });
+    try {
+      expect(handle.initialize.agentInfo?.version).toBe("1.5.25");
+      const received = fs
+        .readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { error?: { code?: number }; method?: string });
+      expect(received.some((m) => m.error?.code === -32700)).toBe(false);
+    } finally {
+      await handle.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("registers with a ProcessLedger and replays a scripted turn", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ledger-"));
     const processLedger = await ProcessLedger.create({ stateDir });

@@ -12,8 +12,9 @@
 //   FAKE_AGY_STDERR     optional text written to stderr (line-wise) at startup.
 //   FAKE_AGY_STDOUT_PRELUDE optional text written to stdout verbatim before anything else.
 //   FAKE_AGY_EXIT_AFTER_MS optional; exit(0) after this many ms.
+//   FAKE_AGY_LOG        optional file path; every received JSON-RPC message is appended as JSONL.
 // Fixture lines without `msg` (such as a `_comment` line) are skipped.
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { delimiter } from "node:path";
 
@@ -39,6 +40,7 @@ for (const file of [process.env.FAKE_AGY_INIT, ...(process.env.FAKE_AGY_RESPONSE
   }
 }
 const script = process.env.FAKE_AGY_SCRIPT ? load(process.env.FAKE_AGY_SCRIPT) : [];
+const idMap = new Map();
 let cursor = 0;
 
 if (process.env.FAKE_AGY_STDOUT_PRELUDE) process.stdout.write(process.env.FAKE_AGY_STDOUT_PRELUDE);
@@ -51,10 +53,14 @@ function handleScript(msg) {
     if (e.dir !== "out") continue;
     const matches = msg.method ? e.msg.method === msg.method : isResponse(e.msg) && isResponse(msg);
     if (!matches) return false;
+    if (e.msg.id !== undefined && msg.id !== undefined) idMap.set(e.msg.id, msg.id);
     let j = i + 1;
     for (; j < script.length && script[j].dir === "in"; j++) {
       const out = structuredClone(script[j].msg);
-      if (isResponse(out) && msg.id !== undefined) out.id = msg.id;
+      if (isResponse(out)) {
+        if (out.id !== undefined && idMap.has(out.id)) out.id = idMap.get(out.id);
+        else if (msg.id !== undefined) out.id = msg.id;
+      }
       send(out);
     }
     cursor = j;
@@ -67,6 +73,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   if (!line.trim()) return;
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
+  if (process.env.FAKE_AGY_LOG) appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(msg)}\n`);
   if (handleScript(msg)) return;
   if (msg.method && msg.id !== undefined) {
     const recorded = byMethod.get(msg.method);

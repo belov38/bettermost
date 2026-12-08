@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcess } from "node:child_process";
 import { createInterface } from "node:readline";
-import { Readable, Writable } from "node:stream";
+import { Writable } from "node:stream";
 
 import {
   ndJsonStream,
@@ -52,6 +52,47 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
+function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  let rl: ReturnType<typeof createInterface> | undefined;
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      const safeClose = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // already closed or cancelled
+        }
+      };
+      rl = createInterface({ input: stdout, crlfDelay: Infinity });
+      rl.on("line", (line) => {
+        if (closed) return;
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("{")) {
+          return;
+        }
+        controller.enqueue(encoder.encode(`${trimmed}\n`));
+      });
+      rl.on("close", safeClose);
+      stdout.on("error", (err) => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.error(err);
+        } catch {
+          // already closed or cancelled
+        }
+      });
+    },
+    cancel() {
+      rl?.close();
+    },
+  });
+}
+
 export async function openAgyConnection(
   opts: OpenAgyConnectionOptions,
 ): Promise<AcpConnectionHandle> {
@@ -92,7 +133,7 @@ export async function openAgyConnection(
   const connection = opts.client.connect(
     ndJsonStream(
       Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>,
-      Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>,
+      createJsonLineStream(child.stdout!),
     ),
   );
 

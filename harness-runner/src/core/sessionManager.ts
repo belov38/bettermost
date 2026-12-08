@@ -114,15 +114,7 @@ export class SessionManager {
 
     this.providerAuthManager = new ProviderAuthManager({
       getDriver: (kind) => this.drivers.get(kind),
-      probeAndPublish: async (drivers) => {
-        const providers = await this.probeProviders(drivers);
-        this.sink.sendRunlessEvent({
-          kind: "providers.probed",
-          thread_id: "",
-          data: { providers },
-        });
-        return providers;
-      },
+      probeAndPublish: (drivers) => this.probeAndPublish(drivers),
       emitProgress: (payload) => {
         this.sink.sendProviderAuthProgress?.(payload);
       },
@@ -211,6 +203,18 @@ export class SessionManager {
       inventory.push(toWireProviderInstance(snapshot, this.environmentId || undefined));
     }
     return inventory;
+  }
+
+  async probeAndPublish(
+    requestedDrivers?: ReadonlyArray<AgentDriverKind>,
+  ): Promise<ReadonlyArray<AgentProviderInstance>> {
+    const providers = await this.probeProviders(requestedDrivers);
+    this.sink.sendRunlessEvent({
+      kind: "providers.probed",
+      thread_id: "",
+      data: { providers },
+    });
+    return providers;
   }
 
   async handleServerFrame(frame: ServerFrame): Promise<void> {
@@ -605,12 +609,7 @@ export class SessionManager {
       }
 
       case "server.probe_providers": {
-        const providers = await this.probeProviders(frame.payload.drivers);
-        this.sink.sendRunlessEvent({
-          kind: "providers.probed",
-          thread_id: "",
-          data: { providers },
-        });
+        await this.probeAndPublish(frame.payload.drivers);
         return;
       }
 

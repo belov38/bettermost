@@ -43,6 +43,7 @@ export interface ProviderSnapshot {
   readonly enabled: boolean;
   readonly status: AgentProviderStatus;
   readonly version?: string;
+  readonly error?: string;
   readonly authStatus: AgentProviderAuthStatus;
   readonly capabilities: DriverCapabilities;
   readonly models: ReadonlyArray<AgentProviderModel>;
@@ -107,6 +108,7 @@ export interface DriverAuthRuntimeConfig {
   readonly codexHome?: string;
   readonly claudeConfigDir?: string;
   readonly opencodeHome?: string;
+  readonly geminiHome?: string;
   readonly externalServerUrl?: string;
 }
 

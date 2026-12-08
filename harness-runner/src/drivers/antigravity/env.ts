@@ -62,6 +62,7 @@ export function buildAntigravityChildEnv(opts: {
   readonly geminiHome: string;
   readonly auth?: AntigravityManagedAuth;
   readonly sourceEnv?: NodeJS.ProcessEnv;
+  readonly extraAllowedEnv?: ReadonlyArray<string>;
   /** Injectable for tests; defaults to `fs.existsSync`. */
   readonly exists?: (filePath: string) => boolean;
 }): NodeJS.ProcessEnv {
@@ -98,7 +99,7 @@ export function buildAntigravityChildEnv(opts: {
 
   return buildSanitizedChildEnv({
     sourceEnv: filtered,
-    extraAllowedEnv: ["SSH_CONNECTION"],
+    extraAllowedEnv: ["SSH_CONNECTION", ...(opts.extraAllowedEnv ?? [])],
     overrides,
   });
 }
