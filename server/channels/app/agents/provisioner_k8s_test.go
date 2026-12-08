@@ -1937,3 +1937,53 @@ func TestK8sProvisioner_Wake_NoPatchWhenImageMatches(t *testing.T) {
 	}
 	assert.Equal(t, float64(1), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"])
 }
+
+func TestK8sProvisioner_Wake_DoesNotPatchRunningStatefulSet(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	oldP := newImageSwapK8sProvisioner(t, "old", mock, caPEM)
+	env := &model.AgentEnvironment{Id: "envimgrun34567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, oldP.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, oldP.Wake(context.Background(), env)) // replicas == 1
+
+	mock.mu.Lock()
+	mock.requests = nil
+	mock.mu.Unlock()
+
+	newP := newImageSwapK8sProvisioner(t, "new", mock, caPEM)
+	require.NoError(t, newP.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	for _, req := range mock.requests {
+		if req.Method == http.MethodPatch {
+			assert.True(t, strings.HasSuffix(req.Path, "/scale"), "running StatefulSet must only be scaled, got patch %s", req.Path)
+		}
+	}
+	containers := mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+	assert.Equal(t, "old", containers[0].(map[string]any)["image"])
+}
+
+func TestK8sProvisioner_Wake_ReturnsErrorWhenGetFails(t *testing.T) {
+	mock, caPEM := newMockK8sServer(t, "tok")
+	p := newImageSwapK8sProvisioner(t, "new", mock, caPEM)
+	env := &model.AgentEnvironment{Id: "envimgfail4567890123456789", OwnerUserId: "usr12345678901234567890123"}
+	require.NoError(t, p.EnsureEnvironment(context.Background(), env, "tok-1"))
+	require.NoError(t, p.Suspend(context.Background(), env))
+
+	mock.mu.Lock()
+	mock.customErrorPath = p.statefulSetPath(env.K8sStatefulSetName)
+	mock.customErrorStatus = http.StatusInternalServerError
+	mock.customErrorReason = "InternalError"
+	mock.customErrorMessage = "boom"
+	mock.requests = nil
+	mock.mu.Unlock()
+
+	require.Error(t, p.Wake(context.Background(), env))
+
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	for _, req := range mock.requests {
+		assert.NotEqual(t, http.MethodPatch, req.Method, "no patch may be sent when GET fails: %s", req.Path)
+	}
+	assert.Equal(t, float64(0), mock.statefulSets[env.K8sStatefulSetName]["spec"].(map[string]any)["replicas"])
+}
