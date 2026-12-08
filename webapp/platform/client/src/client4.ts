@@ -6,8 +6,11 @@
 import type {AccessControlPolicy, CELExpressionError, AccessControlTestResult, AccessControlPoliciesResult, AccessControlPolicyChannelsResult, AccessControlVisualAST, AccessControlAttributes, AccessControlPolicyActiveUpdate, PolicySimulationResponse, PolicySimulationByUsersParams} from '@mattermost/types/access_control';
 import type {ClusterInfo, AnalyticsRow, SchemaMigration, LogFilterQuery, LogsByNode} from '@mattermost/types/admin';
 import type {
+    AdminUserHarnessAccessResponse,
+    AdminUsersHarnessAccessListResponse,
     AgentEnvironment,
     AgentEnvironmentPatch,
+    AgentHarnessUserAccessOverride,
     AgentProviderAuthAttempt,
     AgentProviderInstance,
     AgentRun,
@@ -4145,6 +4148,40 @@ export default class Client4 {
                     status,
                     ...(response ? {response} : {}),
                 }),
+            },
+        );
+    };
+
+    getAdminUsersHarnessAccess = (params: {
+        filter?: 'all' | 'enabled' | 'disabled';
+        search?: string;
+        page?: number;
+        perPage?: number;
+    } = {}) => {
+        return this.doFetch<AdminUsersHarnessAccessListResponse>(
+            `${this.getHarnessRoute()}/admin/users/access${buildQueryString({
+                filter: params.filter || 'all',
+                ...(params.search ? {search: params.search} : {}),
+                page: params.page ?? 0,
+                per_page: params.perPage ?? 50,
+            })}`,
+            {method: 'get'},
+        );
+    };
+
+    getAdminUserHarnessAccess = (userId: string) => {
+        return this.doFetch<AdminUserHarnessAccessResponse>(
+            `${this.getHarnessRoute()}/admin/users/${encodeURIComponent(userId)}/access`,
+            {method: 'get'},
+        );
+    };
+
+    setAdminUserHarnessAccess = (userId: string, access: AgentHarnessUserAccessOverride) => {
+        return this.doFetch<AdminUserHarnessAccessResponse>(
+            `${this.getHarnessRoute()}/admin/users/${encodeURIComponent(userId)}/access`,
+            {
+                method: 'put',
+                body: JSON.stringify({access}),
             },
         );
     };

@@ -299,6 +299,9 @@ func (scs *Service) processSyncMessageForRemote(rctx request.CTX, syncMsg *model
 }
 
 func (scs *Service) upsertSyncUser(rctx request.CTX, user *model.User, channel *model.Channel, rc *model.RemoteCluster, canPromote bool) (*model.User, error) {
+	if user != nil && user.Props != nil {
+		delete(user.Props, model.UserPropsKeyAgentHarnessAccess)
+	}
 	var err error
 
 	// Check if user already exists

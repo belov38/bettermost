@@ -22,15 +22,23 @@ func (b *BridgeAdapter) IsEnabled() bool {
 	return b != nil && b.orch != nil && b.orch.isEnabled()
 }
 
-func (b *BridgeAdapter) Status(_ request.CTX) (bool, string) {
-	if b.IsEnabled() {
-		return true, ""
+func (b *BridgeAdapter) Status(rctx request.CTX) (bool, string) {
+	if !b.IsEnabled() {
+		return false, "app.agents.bridge.not_available.plugin_not_active"
 	}
-	return false, "app.agents.bridge.not_available.plugin_not_active"
+	if rctx != nil && rctx.Session() != nil && rctx.Session().UserId != "" {
+		if !b.orch.isUserAllowed(rctx, rctx.Session().UserId) {
+			return false, "api.agent_harness.user_access_disabled.app_error"
+		}
+	}
+	return true, ""
 }
 
-func (b *BridgeAdapter) GetAgents(rctx request.CTX, _ string) ([]model.BridgeAgentInfo, error) {
+func (b *BridgeAdapter) GetAgents(rctx request.CTX, userID string) ([]model.BridgeAgentInfo, error) {
 	if !b.IsEnabled() {
+		return []model.BridgeAgentInfo{}, nil
+	}
+	if userID != "" && !b.orch.isUserAllowed(rctx, userID) {
 		return []model.BridgeAgentInfo{}, nil
 	}
 	bot, err := b.orch.EnsureSystemAgentBot(rctx)
@@ -51,6 +59,9 @@ func (b *BridgeAdapter) GetAgents(rctx request.CTX, _ string) ([]model.BridgeAge
 
 func (b *BridgeAdapter) GetServices(rctx request.CTX, userID string) ([]model.BridgeServiceInfo, error) {
 	if !b.IsEnabled() {
+		return []model.BridgeServiceInfo{}, nil
+	}
+	if userID != "" && !b.orch.isUserAllowed(rctx, userID) {
 		return []model.BridgeServiceInfo{}, nil
 	}
 	if userID != "" {

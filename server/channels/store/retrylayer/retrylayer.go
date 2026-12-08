@@ -1630,6 +1630,48 @@ func (s *RetryLayerAgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.C
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ListActiveRunsByEnvironment(rctx, envID, includePendingRevoked)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.FinalizePendingRevokedRuns(rctx, envID, runIDs)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error) {
 
 	tries := 0

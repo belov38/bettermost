@@ -176,6 +176,19 @@ function receiveUserProfile(state: IDMappedObjects<UserProfile>, received: UserP
         ...received,
     };
 
+    // Authoritative self payloads (/users/me, PUT/PATCH self, self user_updated WS event) always
+    // carry an explicit props.agent_harness_access ("inherit" | "enabled" | "disabled").
+    // Bulk profile responses (including admin lists that retain notify_props) omit this key, so
+    // preserve the existing self projection whenever the incoming payload omits it.
+    const existingHarnessAccess = existing.props?.agent_harness_access;
+    const incomingHarnessAccess = received.props?.agent_harness_access;
+    if (typeof existingHarnessAccess === 'string' && typeof incomingHarnessAccess !== 'string') {
+        merged.props = {
+            ...(merged.props || {}),
+            agent_harness_access: existingHarnessAccess,
+        };
+    }
+
     // If there was a remote_id but not anymore, remove it
     if (existing.remote_id && !received.remote_id) {
         delete merged.remote_id;

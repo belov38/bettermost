@@ -15,6 +15,7 @@ export interface AgentPostProps {
     location: AvailableScreens;
     isDM: boolean;
     isHarnessEnabled?: boolean;
+    isHarnessServerEnabled?: boolean;
 }
 
 // Posts carrying a conversation_id render with the new conversation-entity
@@ -28,12 +29,14 @@ const AgentPost = (props: AgentPostProps) => {
     const harnessThreadId = typeof postProps?.harness_thread_id === 'string' && postProps.harness_thread_id !== '' ? postProps.harness_thread_id : undefined;
     const harnessRunId = typeof postProps?.harness_run_id === 'string' && postProps.harness_run_id !== '' ? postProps.harness_run_id : undefined;
 
-    if (conversationId || (props.isHarnessEnabled && (harnessThreadId || harnessRunId))) {
+    const serverHarnessEnabled = Boolean(props.isHarnessServerEnabled || props.isHarnessEnabled);
+    if (conversationId || (serverHarnessEnabled && (harnessThreadId || harnessRunId))) {
         return (
             <AgentPostNew
                 {...props}
                 conversationId={conversationId ?? harnessThreadId ?? ''}
                 isHarnessEnabled={props.isHarnessEnabled}
+                isHarnessServerEnabled={serverHarnessEnabled}
             />
         );
     }

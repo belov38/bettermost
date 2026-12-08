@@ -36,6 +36,7 @@ import type {
 import type {Post} from '@mattermost/types/posts';
 
 import {Client4} from 'mattermost-redux/client';
+import {getCurrentUserId} from 'mattermost-redux/selectors/entities/users';
 
 import {
     cancelAgentTurn,
@@ -650,13 +651,17 @@ const AgentPost: React.FC<Props> = ({
     options,
     imageProps,
     showPostEditedIndicator,
-    disableInteractions,
+    disableInteractions: disableInteractionsProp,
     onClick,
 }) => {
     const dispatch = useDispatch();
     const {formatMessage} = useIntl();
 
     const postProps = (post.props ?? {}) as Record<string, unknown>;
+    const currentUserId = useSelector(getCurrentUserId);
+    const requesterUserId = asString(postProps.llm_requester_user_id);
+    const isHarnessNonOwner = Boolean(requesterUserId) && Boolean(currentUserId) && requesterUserId !== currentUserId;
+    const disableInteractions = Boolean(disableInteractionsProp) || isHarnessNonOwner;
     const runId = asString(postProps.harness_run_id);
     const threadId = asString(postProps.harness_thread_id) || asString(postProps.conversation_id);
     const driverName = asString(postProps.harness_driver);

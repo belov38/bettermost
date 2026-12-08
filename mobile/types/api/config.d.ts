@@ -47,6 +47,7 @@ interface ClientConfig {
     EmailLoginButtonTextColor: string;
     EmailNotificationContentsType: string;
     EnableAgentHarness?: string;
+    AgentHarnessAccessMode?: string;
     EnableAttributeBasedAccessControl?: string;
     EnableBanner: string;
     EnableBotAccountCreation: string;

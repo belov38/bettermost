@@ -875,6 +875,19 @@ func TestGenerateClientConfigLockProfileFieldsForEmailUsers(t *testing.T) {
 	}
 }
 
+func TestGenerateClientConfigAgentHarnessAccessMode(t *testing.T) {
+	t.Parallel()
+
+	cfg := &model.Config{}
+	cfg.SetDefaults()
+	out := GenerateClientConfig(cfg, "", nil)
+	assert.Equal(t, model.HarnessAccessModeAll, out["AgentHarnessAccessMode"])
+
+	cfg.HarnessSettings.AccessMode = new(model.HarnessAccessModeAllowlist)
+	out = GenerateClientConfig(cfg, "", nil)
+	assert.Equal(t, model.HarnessAccessModeAllowlist, out["AgentHarnessAccessMode"])
+}
+
 func TestGetLimitedClientConfig(t *testing.T) {
 	t.Parallel()
 	testCases := []struct {

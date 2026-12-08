@@ -866,6 +866,48 @@ describe('Reducers.users', () => {
 
                 expect(nextState.profiles).toBe(state.profiles);
             });
+
+            test(`should preserve agent_harness_access on sanitized bulk update and clear it on authoritative self reset (${actionType})`, () => {
+                const user1 = TestHelper.getUserMock({
+                    id: 'user_id1',
+                    props: {agent_harness_access: 'enabled'},
+                });
+
+                const state = deepFreezeAndThrowOnMutation({
+                    profiles: {
+                        [user1.id]: user1,
+                    },
+                });
+
+                // Sanitized profile (omits notify_props and private props) must preserve agent_harness_access.
+                const sanitized: Partial<UserProfile> = sanitizeUser(user1);
+                delete sanitized.props;
+                const afterSanitized = reducer(state, {
+                    type: actionType,
+                    data: sanitized,
+                });
+                expect(afterSanitized.profiles[user1.id].props?.agent_harness_access).toBe('enabled');
+
+                // Admin bulk profile (retains notify_props, omits self-only agent_harness_access) must preserve existing override.
+                const adminBulk: Partial<UserProfile> = {...user1};
+                delete adminBulk.props;
+                const afterAdminBulk = reducer(state, {
+                    type: actionType,
+                    data: adminBulk,
+                });
+                expect(afterAdminBulk.profiles[user1.id].props?.agent_harness_access).toBe('enabled');
+
+                // Authoritative self reset explicitly carries props.agent_harness_access = 'inherit'.
+                const selfReset: UserProfile = {
+                    ...user1,
+                    props: {agent_harness_access: 'inherit'},
+                };
+                const afterSelfReset = reducer(state, {
+                    type: actionType,
+                    data: selfReset,
+                });
+                expect(afterSelfReset.profiles[user1.id].props?.agent_harness_access).toBe('inherit');
+            });
         }
 
         for (const actionType of [UserTypes.RECEIVED_PROFILES, UserTypes.RECEIVED_PROFILES_LIST]) {
@@ -1021,6 +1063,48 @@ describe('Reducers.users', () => {
                 });
 
                 expect(nextState.profiles).toBe(state.profiles);
+            });
+
+            test(`should preserve agent_harness_access on sanitized bulk update and clear it on authoritative self reset (${actionType})`, () => {
+                const user1 = TestHelper.getUserMock({
+                    id: 'user_id1',
+                    props: {agent_harness_access: 'enabled'},
+                });
+
+                const state = deepFreezeAndThrowOnMutation({
+                    profiles: {
+                        [user1.id]: user1,
+                    },
+                });
+
+                // Sanitized profile (omits notify_props and private props) must preserve agent_harness_access.
+                const sanitized: Partial<UserProfile> = sanitizeUser(user1);
+                delete sanitized.props;
+                const afterSanitized = reducer(state, {
+                    type: actionType,
+                    data: usersToData([sanitized as UserProfile]),
+                });
+                expect(afterSanitized.profiles[user1.id].props?.agent_harness_access).toBe('enabled');
+
+                // Admin bulk profile (retains notify_props, omits self-only agent_harness_access) must preserve existing override.
+                const adminBulk: Partial<UserProfile> = {...user1};
+                delete adminBulk.props;
+                const afterAdminBulk = reducer(state, {
+                    type: actionType,
+                    data: usersToData([adminBulk as UserProfile]),
+                });
+                expect(afterAdminBulk.profiles[user1.id].props?.agent_harness_access).toBe('enabled');
+
+                // Authoritative self reset explicitly carries props.agent_harness_access = 'inherit'.
+                const selfReset: UserProfile = {
+                    ...user1,
+                    props: {agent_harness_access: 'inherit'},
+                };
+                const afterSelfReset = reducer(state, {
+                    type: actionType,
+                    data: usersToData([selfReset]),
+                });
+                expect(afterSelfReset.profiles[user1.id].props?.agent_harness_access).toBe('inherit');
             });
         }
 

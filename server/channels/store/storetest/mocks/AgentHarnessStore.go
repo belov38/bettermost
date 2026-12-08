@@ -803,6 +803,54 @@ func (_m *AgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, envID
 	return r0, r1
 }
 
+// ListActiveRunsByEnvironment provides a mock function with given fields: rctx, envID, includePendingRevoked
+func (_m *AgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
+	ret := _m.Called(rctx, envID, includePendingRevoked)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListActiveRunsByEnvironment")
+	}
+
+	var r0 []*model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, bool) ([]*model.AgentRun, error)); ok {
+		return rf(rctx, envID, includePendingRevoked)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, bool) []*model.AgentRun); ok {
+		r0 = rf(rctx, envID, includePendingRevoked)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentRun)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, bool) error); ok {
+		r1 = rf(rctx, envID, includePendingRevoked)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// FinalizePendingRevokedRuns provides a mock function with given fields: rctx, envID, runIDs
+func (_m *AgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+	ret := _m.Called(rctx, envID, runIDs)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FinalizePendingRevokedRuns")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, []string) error); ok {
+		r0 = rf(rctx, envID, runIDs)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
 // ListRequestsByRun provides a mock function with given fields: rctx, runID
 func (_m *AgentHarnessStore) ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error) {
 	ret := _m.Called(rctx, runID)

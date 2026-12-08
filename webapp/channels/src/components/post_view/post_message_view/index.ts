@@ -7,7 +7,7 @@ import {Preferences} from 'mattermost-redux/constants';
 import {getTheme, getBool} from 'mattermost-redux/selectors/entities/preferences';
 import {getCurrentRelativeTeamUrl} from 'mattermost-redux/selectors/entities/teams';
 
-import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
+import {isAgentHarnessEnabled, isAgentHarnessServerEnabled} from 'selectors/views/agent_harness';
 
 import type {GlobalState} from 'types/store';
 
@@ -19,7 +19,8 @@ function mapStateToProps(state: GlobalState) {
         pluginPostTypes: state.plugins.postTypes,
         theme: getTheme(state),
         currentRelativeTeamUrl: getCurrentRelativeTeamUrl(state),
-        isAgentHarnessEnabled: isAgentHarnessEnabled(state),
+        isAgentHarnessEnabled: isAgentHarnessServerEnabled(state),
+        isUserAgentHarnessEnabled: isAgentHarnessEnabled(state),
     };
 }
 

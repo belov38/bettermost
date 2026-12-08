@@ -59,6 +59,9 @@ type RunnerGatewayConfig struct {
 	// IsEnabled is checked under g.mu during registerConn so handshakes racing with runtime disable cannot attach.
 	IsEnabled func() bool
 
+	// IsUserAllowed is checked on runner WebSocket handshake and admission so revoked/non-allowlisted users cannot connect.
+	IsUserAllowed func(rctx request.CTX, userID string) bool
+
 	// Optional Tailscale/Headscale WhoIs peer verification for runner WebSocket handshakes.
 	IsTailscaleEnabled func() bool
 	TailscaleVerifier  TailscalePeerVerifier
@@ -269,9 +272,10 @@ type RunnerGateway struct {
 	upgrader websocket.Upgrader
 	seqs     *seqTracker
 
-	mu             sync.Mutex
-	nextConnGen    uint64
-	conns          map[string]*runnerConn
+	mu               sync.Mutex
+	nextConnGen      uint64
+	accessSweepEpoch uint64
+	conns            map[string]*runnerConn
 	probedEnvs     map[string]bool
 	graceTimers    map[string]graceEntry
 	suspendingEnvs map[string]struct{}
@@ -439,6 +443,11 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if g.cfg.IsUserAllowed != nil && !g.cfg.IsUserAllowed(rctx, env.OwnerUserId) {
+		WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.user_access_disabled.app_error", http.StatusForbidden)
+		return
+	}
+
 	if g.cfg.IsTailscaleEnabled != nil && g.cfg.IsTailscaleEnabled() {
 		if g.cfg.TailscaleVerifier == nil {
 			g.logger().Error("Tailscale runner transport is enabled but no TailscalePeerVerifier is configured; failing closed")
@@ -494,22 +503,44 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 	emu.Lock()
 	defer emu.Unlock()
 
-	g.mu.Lock()
-	if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
+	var prev *runnerConn
+	for {
+		g.mu.Lock()
+		if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
+			g.mu.Unlock()
+			return false
+		}
+		policyEpoch := g.accessSweepEpoch
 		g.mu.Unlock()
-		return false
-	}
-	g.nextConnGen++
-	conn.gen = g.nextConnGen
 
-	if entry, ok := g.graceTimers[conn.envID]; ok {
-		entry.timer.Stop()
-		delete(g.graceTimers, conn.envID)
+		if g.cfg.IsUserAllowed != nil && !g.cfg.IsUserAllowed(store.RequestContextWithMaster(request.EmptyContext(g.logger())), conn.ownerUserID) {
+			return false
+		}
+
+		g.mu.Lock()
+		if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
+			g.mu.Unlock()
+			return false
+		}
+		// If an access policy change or revocation sweep began while we checked IsUserAllowed
+		// outside g.mu, re-evaluate IsUserAllowed so no runner can slip past a concurrent sweep.
+		if g.accessSweepEpoch != policyEpoch {
+			g.mu.Unlock()
+			continue
+		}
+		g.nextConnGen++
+		conn.gen = g.nextConnGen
+
+		if entry, ok := g.graceTimers[conn.envID]; ok {
+			entry.timer.Stop()
+			delete(g.graceTimers, conn.envID)
+		}
+		delete(g.suspendingEnvs, conn.envID)
+		prev = g.conns[conn.envID]
+		g.conns[conn.envID] = conn
+		g.mu.Unlock()
+		break
 	}
-	delete(g.suspendingEnvs, conn.envID)
-	prev := g.conns[conn.envID]
-	g.conns[conn.envID] = conn
-	g.mu.Unlock()
 
 	if prev != nil {
 		if g.cfg.OnRunnerDisconnect != nil {
@@ -546,6 +577,38 @@ func (g *RunnerGateway) IsConnected(envID string) bool {
 	defer g.mu.Unlock()
 	_, ok := g.conns[envID]
 	return ok
+}
+
+// NotifyUserAccessChanged bumps the admission epoch under g.mu so any concurrent
+// registerConn that checked IsUserAllowed before this point must re-check before inserting.
+func (g *RunnerGateway) NotifyUserAccessChanged() {
+	g.mu.Lock()
+	g.accessSweepEpoch++
+	g.mu.Unlock()
+}
+
+// BeginAccessSweep atomically bumps the admission epoch and returns a snapshot of connected
+// envID -> ownerUserID pairs, providing a linearizable barrier between admission and revocation sweeps.
+func (g *RunnerGateway) BeginAccessSweep() map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.accessSweepEpoch++
+	out := make(map[string]string, len(g.conns))
+	for envID, conn := range g.conns {
+		out[envID] = conn.ownerUserID
+	}
+	return out
+}
+
+// ConnectedEnvironments returns a snapshot of connected envID -> ownerUserID pairs.
+func (g *RunnerGateway) ConnectedEnvironments() map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := make(map[string]string, len(g.conns))
+	for envID, conn := range g.conns {
+		out[envID] = conn.ownerUserID
+	}
+	return out
 }
 
 func (g *RunnerGateway) CurrentConnGen(envID string) uint64 {

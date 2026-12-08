@@ -1,0 +1,151 @@
+.AiAgentsUserAccess {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0;
+    gap: 12px;
+
+    &__policyBanner {
+        padding: 10px 12px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+        border-radius: 4px;
+        background: rgba(var(--center-channel-color-rgb), 0.04);
+        color: rgba(var(--center-channel-color-rgb), 0.84);
+        font-size: 13px;
+        line-height: 18px;
+    }
+
+    &__toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+    }
+
+    &__search {
+        min-width: 240px;
+        max-width: 360px;
+        flex: 1 1 240px;
+    }
+
+    &__filters {
+        display: inline-flex;
+        overflow: hidden;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: 4px;
+    }
+
+    &__filterBtn {
+        padding: 6px 12px;
+        border: none;
+        background: transparent;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+
+        &:not(:last-child) {
+            border-right: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        }
+
+        &.is-active {
+            background: rgba(var(--button-bg-rgb), 0.12);
+            color: var(--button-bg);
+        }
+    }
+
+    &__error {
+        margin: 0;
+        font-size: 13px;
+    }
+
+    &__list {
+        max-height: 420px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+        border-radius: 4px;
+        overflow-y: auto;
+    }
+
+    &__empty {
+        padding: 20px 16px;
+        color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-size: 13px;
+        text-align: center;
+    }
+
+    &__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        gap: 12px;
+
+        &:not(:last-child) {
+            border-bottom: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+        }
+    }
+
+    &__userInfo {
+        display: flex;
+        min-width: 0;
+        flex: 1 1 200px;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    &__userName {
+        overflow: hidden;
+        font-size: 14px;
+        font-weight: 600;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__userMeta {
+        overflow: hidden;
+        color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-size: 12px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    &__badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+
+        &.is-enabled {
+            background: rgba(61, 184, 135, 0.16);
+            color: #1f7a55;
+        }
+
+        &.is-disabled {
+            background: rgba(var(--center-channel-color-rgb), 0.1);
+            color: rgba(var(--center-channel-color-rgb), 0.64);
+        }
+    }
+
+    &__select {
+        width: auto;
+        min-width: 210px;
+    }
+
+    &__loadMore {
+        display: flex;
+        justify-content: center;
+        padding: 10px 14px;
+        border-top: 1px solid rgba(var(--center-channel-color-rgb), 0.08);
+    }
+}

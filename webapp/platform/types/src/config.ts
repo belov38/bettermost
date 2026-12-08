@@ -259,6 +259,7 @@ export type ClientConfig = {
 
     // Native Agent Harness Settings
     EnableAgentHarness?: string;
+    AgentHarnessAccessMode?: string;
 };
 
 export type License = {
@@ -1177,6 +1178,19 @@ export type AdminConfig = {
     AutoTranslationSettings: AutoTranslationSettings;
     AIRecapSettings: AIRecapSettings;
     MobileEphemeralModeSettings: MobileEphemeralModeSettings;
+    HarnessSettings?: HarnessSettings;
+};
+
+export type HarnessSettings = {
+    Enable?: boolean;
+    AccessMode?: 'all' | 'allowlist';
+    EnableChannelMentions?: boolean;
+    DefaultDriver?: 'codex' | 'claude' | 'opencode';
+    DefaultRuntimeMode?: 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access';
+    MaxActiveRunsPerUser?: number;
+    DefaultIdleSuspendMinutes?: number;
+    SystemBotUsername?: string;
+    SystemBotDisplayName?: string;
 };
 
 export type ReplicaLagSetting = {

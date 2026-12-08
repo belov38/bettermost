@@ -56,6 +56,7 @@ type Props = {
 
     /** Whether native Bettermost AI Agent Harness UI is enabled. */
     isAgentHarnessEnabled?: boolean;
+    isUserAgentHarnessEnabled?: boolean;
 };
 
 type State = {
@@ -166,7 +167,7 @@ export default class PostMessageView extends React.PureComponent<Props, State> {
                     options={options}
                     imageProps={this.imageProps}
                     showPostEditedIndicator={this.props.showPostEditedIndicator}
-                    disableInteractions={disableInteractions}
+                    disableInteractions={disableInteractions || this.props.isUserAgentHarnessEnabled === false}
                     onClick={this.handleFormattedTextClick}
                 />
             );

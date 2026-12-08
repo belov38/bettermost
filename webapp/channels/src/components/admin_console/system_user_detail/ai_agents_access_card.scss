@@ -1,0 +1,80 @@
+.AiAgentsAccessCard {
+    padding: 16px 24px 20px;
+
+    &__row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+    }
+
+    &__meta {
+        display: flex;
+        min-width: 240px;
+        flex: 1 1 280px;
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    &__statusLine {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    &__statusLabel {
+        font-size: 14px;
+        font-weight: 600;
+    }
+
+    &__badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 2px 8px;
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+
+        &.is-enabled {
+            background: rgba(61, 184, 135, 0.16);
+            color: #1f7a55;
+        }
+
+        &.is-disabled {
+            background: rgba(var(--center-channel-color-rgb), 0.1);
+            color: rgba(var(--center-channel-color-rgb), 0.64);
+        }
+    }
+
+    &__policyNote {
+        margin: 0;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+        font-size: 13px;
+        line-height: 18px;
+    }
+
+    &__control {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    &__select {
+        width: auto;
+        min-width: 220px;
+    }
+
+    &__saved {
+        color: #1f7a55;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    &__error {
+        margin: 12px 0 0;
+        font-size: 13px;
+    }
+}

@@ -964,9 +964,9 @@ func (o *Orchestrator) ExecuteSchedule(rctx request.CTX, schedule *model.AgentSc
 	}
 	masterCtx := store.RequestContextWithMaster(rctx)
 
-	// Fail closed: owning user must exist, be active, and not be a bot.
+	// Fail closed: owning user must exist, be active, not be a bot, and have AI Agents access.
 	owner, uErr := o.host.GetUser(masterCtx, schedule.UserId)
-	if uErr != nil || owner == nil || owner.IsBot || owner.DeleteAt != 0 {
+	if uErr != nil || owner == nil || owner.IsBot || owner.DeleteAt != 0 || !o.isUserAllowed(masterCtx, schedule.UserId) {
 		return nil, ErrScheduleChannelForbidden
 	}
 

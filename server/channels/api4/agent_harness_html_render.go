@@ -65,7 +65,7 @@ func isDownloadRequest(raw string) bool {
 
 func getHarnessHTMLArtifact(c *Context, w http.ResponseWriter, r *http.Request) {
 	const where = "Api4.getHarnessHTMLArtifact"
-	if !requireHarnessEnabled(c) {
+	if !requireHarnessServerEnabled(c) {
 		return
 	}
 
