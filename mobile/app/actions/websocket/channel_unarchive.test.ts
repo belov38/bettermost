@@ -1,15 +1,20 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {CHANNELS_CATEGORY} from '@constants/categories';
+import * as categoryLocalActions from '@actions/local/category';
+import {CHANNELS_CATEGORY, MANAGED_LOCAL_CATEGORY_PREFIX} from '@constants/categories';
 import {MM_TABLES, SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
+import * as channelQueries from '@queries/servers/channel';
 import {getChannelById, getMyChannel, queryMyChannelsByTeam} from '@queries/servers/channel';
 import EphemeralStore from '@store/ephemeral_store';
 import TestHelper from '@test/test_helper';
 
-import {handleChannelDeletedEvent, handleChannelUnarchiveEvent} from './channel';
+import {handleChannelDeletedEvent, handleChannelUnarchiveEvent, handleUserRemovedFromChannelEvent} from './channel';
+
+import type CategoryChannelModel from '@typings/database/models/servers/category_channel';
+import type ChannelModel from '@typings/database/models/servers/channel';
 
 jest.mock('@database/manager');
 
@@ -18,11 +23,12 @@ const teamId = 'unarchive-team';
 const userId = 'unarchive-user';
 const channelId = 'unarchive-channel';
 const categoryId = 'unarchive-category';
-const {CHANNEL, MY_CHANNEL, CATEGORY_CHANNEL} = MM_TABLES.SERVER;
+const {CATEGORY, CHANNEL, MY_CHANNEL, CATEGORY_CHANNEL} = MM_TABLES.SERVER;
 
 describe('channel unarchive persistence (GH-26673)', () => {
     const getChannel = jest.fn();
     const getChannelMember = jest.fn();
+    const getPropertyValues = jest.fn();
     const msg = {data: {channel_id: channelId}};
     let channel: Channel;
     let member: ChannelMembership;
@@ -46,7 +52,12 @@ describe('channel unarchive persistence (GH-26673)', () => {
         member = TestHelper.fakeChannelMember({channel_id: channelId, user_id: userId});
         getChannel.mockReset().mockResolvedValue(channel);
         getChannelMember.mockReset().mockResolvedValue(member);
-        jest.spyOn(NetworkManager, 'getClient').mockReturnValue({getChannel, getChannelMember} as unknown as ReturnType<typeof NetworkManager.getClient>);
+        getPropertyValues.mockReset().mockResolvedValue([]);
+        jest.spyOn(NetworkManager, 'getClient').mockReturnValue({
+            getChannel,
+            getChannelMember,
+            getPropertyValues,
+        } as unknown as ReturnType<typeof NetworkManager.getClient>);
         EphemeralStore.removeArchivingChannel(channelId);
     });
 
@@ -200,5 +211,124 @@ describe('channel unarchive persistence (GH-26673)', () => {
         await expect(handleChannelUnarchiveEvent(serverUrl, msg)).resolves.toBeUndefined();
 
         expect(getChannel).not.toHaveBeenCalled();
+    });
+
+    it('should cancel prepared sibling category updates when recovery is superseded after preparation', async () => {
+        const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        const siblingChannelId = 'existing-channel';
+        await operator.handleChannel({
+            channels: [{...TestHelper.fakeChannelWithId(teamId), id: siblingChannelId, delete_at: 0}],
+            prepareRecordsOnly: false,
+        });
+        await operator.handleCategoryChannels({
+            categoryChannels: [{
+                id: `${teamId}_${siblingChannelId}`,
+                category_id: categoryId,
+                channel_id: siblingChannelId,
+                sort_order: 0,
+            }],
+            prepareRecordsOnly: false,
+        });
+
+        const origAddToDefault = categoryLocalActions.addChannelToDefaultCategory;
+        jest.spyOn(categoryLocalActions, 'addChannelToDefaultCategory').mockImplementationOnce(async (...args) => {
+            const res = await origAddToDefault(...args);
+            await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
+            return res;
+        });
+
+        await handleChannelUnarchiveEvent(serverUrl, msg);
+
+        expect(await getChannelById(database, channelId)).toBeUndefined();
+        const mappings = await database.get<CategoryChannelModel>(CATEGORY_CHANNEL).query().fetch();
+        expect(mappings).toHaveLength(1);
+        expect(mappings[0].channelId).toBe(siblingChannelId);
+        expect(mappings[0].sortOrder).toBe(0);
+        expect(mappings[0]._preparedState).toBeNull();
+    });
+
+    it('should abort managed category creation if the channel is archived during property fetch', async () => {
+        const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        await operator.handleUsers({users: [TestHelper.fakeUser({id: userId})], prepareRecordsOnly: false});
+        await operator.handleConfigs({
+            configs: [{id: 'EnableManagedChannelCategories', value: 'true'}],
+            configsToDelete: [],
+            prepareRecordsOnly: false,
+        });
+
+        let releaseProps: (value: Array<{value: string}>) => void = () => {};
+        getPropertyValues.mockReturnValueOnce(new Promise<Array<{value: string}>>((resolve) => {
+            releaseProps = resolve;
+        }));
+
+        const recovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        while (getPropertyValues.mock.calls.length === 0) {
+            // eslint-disable-next-line no-await-in-loop
+            await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
+        releaseProps([{value: 'Engineering'}]);
+        await recovery;
+
+        const categories = await database.get(CATEGORY).query().fetch();
+        expect(categories.filter((c) => c.id.startsWith(MANAGED_LOCAL_CATEGORY_PREFIX))).toHaveLength(0);
+    });
+
+    it('should not restore the channel if the current user is removed while recovery is fetching', async () => {
+        const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        await operator.handleUsers({users: [TestHelper.fakeUser({id: userId})], prepareRecordsOnly: false});
+
+        let releaseChannel: (value: Channel) => void = () => {};
+        getChannel.mockReturnValueOnce(new Promise<Channel>((resolve) => {
+            releaseChannel = resolve;
+        }));
+
+        const recovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await waitForChannelFetch();
+        await handleUserRemovedFromChannelEvent(serverUrl, {
+            data: {channel_id: channelId},
+            broadcast: {user_id: userId},
+        });
+        releaseChannel(channel);
+        await recovery;
+
+        expect(await getChannelById(database, channelId)).toBeUndefined();
+        expect(await getMyChannel(database, channelId)).toBeUndefined();
+        expect(await database.get(CATEGORY_CHANNEL).query().fetchCount()).toBe(0);
+    });
+
+    it('should not reset deleteAt to 0 if an archive completes while the existing-channel lookup is pending', async () => {
+        const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+        await operator.handleUsers({users: [TestHelper.fakeUser({id: userId})], prepareRecordsOnly: false});
+        await operator.handleConfigs({
+            configs: [{id: 'ExperimentalViewArchivedChannels', value: 'true'}],
+            configsToDelete: [],
+            prepareRecordsOnly: false,
+        });
+        await operator.handleChannel({channels: [{...channel, delete_at: 123}], prepareRecordsOnly: false});
+
+        const existingModel = await getChannelById(database, channelId);
+        const origGetChannelById = channelQueries.getChannelById;
+        let releaseLookup: (value: ChannelModel | undefined) => void = () => {};
+        let markLookupStarted: () => void = () => {};
+        const lookupStarted = new Promise<void>((resolve) => {
+            markLookupStarted = resolve;
+        });
+        jest.spyOn(channelQueries, 'getChannelById').mockImplementationOnce(() => {
+            markLookupStarted();
+            return new Promise<ChannelModel | undefined>((resolve) => {
+                releaseLookup = resolve;
+            });
+        }).mockImplementation(origGetChannelById);
+
+        const recovery = handleChannelUnarchiveEvent(serverUrl, msg);
+        await lookupStarted;
+
+        await handleChannelDeletedEvent(serverUrl, {data: {channel_id: channelId, delete_at: 456}} as WebSocketMessage);
+        releaseLookup(existingModel);
+        await recovery;
+
+        expect((await origGetChannelById(database, channelId))?.deleteAt).toBe(456);
     });
 });

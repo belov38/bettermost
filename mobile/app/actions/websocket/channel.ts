@@ -38,13 +38,28 @@ type ChannelUnarchiveEvent = {
 };
 
 // Unarchive recoveries run one at a time per channel, in arrival order. Each one is
-// superseded, and commits nothing, if the channel is archived after it started, so a
-// stale active channel never overwrites a newer archive.
+// superseded, and commits nothing, if the channel is archived or the current user is
+// removed after it started, so a stale active channel never overwrites newer state.
 let channelLifecycleSeq = 0;
 const channelUnarchiveQueue = new Map<string, Promise<void>>();
-const lastChannelArchiveSeq = new Map<string, number>();
+const lastChannelInvalidationSeq = new Map<string, number>();
 
 const channelUnarchiveKey = (serverUrl: string, channelId: string) => JSON.stringify([serverUrl, channelId]);
+
+const invalidateChannelUnarchive = (serverUrl: string, channelId: string) => {
+    const key = channelUnarchiveKey(serverUrl, channelId);
+    if (channelUnarchiveQueue.has(key)) {
+        lastChannelInvalidationSeq.set(key, ++channelLifecycleSeq);
+    }
+};
+
+const cancelPreparedUpdates = (models: Model[]) => {
+    for (const model of models) {
+        if (model._preparedState === 'update') {
+            model.cancelPrepareUpdate();
+        }
+    }
+};
 
 // Received when current user created a channel in a different client
 export async function handleChannelCreatedEvent(serverUrl: string, msg: any) {
@@ -89,7 +104,7 @@ export async function handleChannelCreatedEvent(serverUrl: string, msg: any) {
 export async function handleChannelUnarchiveEvent(serverUrl: string, msg: ChannelUnarchiveEvent) {
     const key = channelUnarchiveKey(serverUrl, msg.data.channel_id);
     const startSeq = ++channelLifecycleSeq;
-    const isSuperseded = () => (lastChannelArchiveSeq.get(key) ?? 0) > startSeq;
+    const isSuperseded = () => (lastChannelInvalidationSeq.get(key) ?? 0) > startSeq;
 
     const previous = channelUnarchiveQueue.get(key);
     if (previous) {
@@ -102,16 +117,17 @@ export async function handleChannelUnarchiveEvent(serverUrl: string, msg: Channe
     } finally {
         if (channelUnarchiveQueue.get(key) === operation) {
             channelUnarchiveQueue.delete(key);
-            lastChannelArchiveSeq.delete(key);
+            lastChannelInvalidationSeq.delete(key);
         }
     }
 }
 
 async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchiveEvent, isSuperseded: () => boolean) {
+    const models: Model[] = [];
     try {
         const channelId = msg.data.channel_id;
         if (isSuperseded()) {
-            logDebug('handleChannelUnarchiveEvent: channel was archived again before recovery ran', channelId);
+            logDebug('handleChannelUnarchiveEvent: channel was invalidated before recovery ran', channelId);
             return;
         }
         if (EphemeralStore.isArchivingChannel(channelId)) {
@@ -122,7 +138,11 @@ async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchive
         const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const channel = await getChannelById(database, channelId);
         if (channel) {
-            await setChannelDeleteAt(serverUrl, channelId, 0);
+            if (isSuperseded()) {
+                logDebug('handleChannelUnarchiveEvent: channel was invalidated before restore', channelId);
+                return;
+            }
+            await setChannelDeleteAt(serverUrl, channelId, 0, isSuperseded);
             return;
         }
 
@@ -132,23 +152,30 @@ async function recoverUnarchivedChannel(serverUrl: string, msg: ChannelUnarchive
             logDebug('handleChannelUnarchiveEvent: channel or membership could not be fetched', channelId);
             return;
         }
+        if (isSuperseded()) {
+            logDebug('handleChannelUnarchiveEvent: channel was invalidated during fetch', channelId);
+            return;
+        }
 
         const restoredChannel = channels[0];
         const prepare = await prepareMyChannelsForTeam(operator, restoredChannel.team_id, channels, memberships);
-        const models = (await Promise.all(prepare)).flat();
+        models.push(...(await Promise.all(prepare)).flat());
         const category = await addChannelToDefaultCategory(serverUrl, restoredChannel, true);
         if (category.error) {
+            cancelPreparedUpdates(models);
             logDebug('handleChannelUnarchiveEvent: could not prepare category', getFullErrorMessage(category.error));
             return;
         }
         models.push(...(category.models ?? []));
         if (isSuperseded()) {
-            logDebug('handleChannelUnarchiveEvent: channel was archived again during recovery', channelId);
+            cancelPreparedUpdates(models);
+            logDebug('handleChannelUnarchiveEvent: channel was invalidated during recovery', channelId);
             return;
         }
         await operator.batchRecords(models, 'handleChannelUnarchiveEvent');
-        await addChannelToManagedCategoryIfNeeded(serverUrl, restoredChannel);
+        await addChannelToManagedCategoryIfNeeded(serverUrl, restoredChannel, isSuperseded);
     } catch (error) {
+        cancelPreparedUpdates(models);
         logDebug('handleChannelUnarchiveEvent', getFullErrorMessage(error));
     }
 }
@@ -466,6 +493,7 @@ export async function handleUserRemovedFromChannelEvent(serverUrl: string, msg: 
         const channelId = msg.data.channel_id || msg.broadcast.channel_id;
 
         if (EphemeralStore.isLeavingChannel(channelId)) {
+            invalidateChannelUnarchive(serverUrl, channelId);
             if (getCurrentCall()?.channelId === channelId) {
                 leaveCall(userLeftChannelErr);
             }
@@ -475,6 +503,10 @@ export async function handleUserRemovedFromChannelEvent(serverUrl: string, msg: 
         const user = await getCurrentUser(database);
         if (!user) {
             return;
+        }
+
+        if (user.id === userId) {
+            invalidateChannelUnarchive(serverUrl, channelId);
         }
 
         const models: Model[] = [];
@@ -517,10 +549,7 @@ export async function handleUserRemovedFromChannelEvent(serverUrl: string, msg: 
 
 export async function handleChannelDeletedEvent(serverUrl: string, msg: WebSocketMessage) {
     const {channel_id: channelId, delete_at: deleteAt} = msg.data;
-    const unarchiveKey = channelUnarchiveKey(serverUrl, channelId);
-    if (channelUnarchiveQueue.has(unarchiveKey)) {
-        lastChannelArchiveSeq.set(unarchiveKey, ++channelLifecycleSeq);
-    }
+    invalidateChannelUnarchive(serverUrl, channelId);
     if (EphemeralStore.isLeavingChannel(channelId) || EphemeralStore.isArchivingChannel(channelId)) {
         return;
     }

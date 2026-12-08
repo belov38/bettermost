@@ -173,7 +173,7 @@ describe('WebSocket Channel Actions', () => {
 
             await handleChannelUnarchiveEvent(serverUrl, msg);
 
-            expect(setChannelDeleteAt).toHaveBeenCalledWith(serverUrl, channelId, 0);
+            expect(setChannelDeleteAt).toHaveBeenCalledWith(serverUrl, channelId, 0, expect.any(Function));
         });
 
         it('should return if channel is being archived', async () => {
