@@ -123,6 +123,58 @@ func TestRunnerGatewayAuth(t *testing.T) {
 	})
 }
 
+func TestRunnerGatewayHelloTouchesActivityFromNonReady(t *testing.T) {
+	st := newMemHarnessStore()
+	pub := &fakeEventPublisher{}
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	tok, hash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerK8s,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   hash,
+		LastActivityAt:  0,
+	})
+	require.NoError(t, err)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:                 st,
+		Publisher:             pub,
+		Logger:                logger,
+		NodeID:                "node-1",
+		DisconnectGracePeriod: 100 * time.Millisecond,
+	})
+	defer gw.Shutdown()
+
+	srv := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	hdr := http.Header{
+		"Authorization":              []string{"Bearer " + tok},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	}
+	c, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	defer c.Close()
+
+	helloEnv, err := NewEnvelope(MsgRunnerHello, RunnerHelloPayload{
+		EnvironmentID: env.Id,
+		RunnerVersion: "0.2.0",
+	})
+	require.NoError(t, err)
+	require.NoError(t, c.WriteJSON(helloEnv))
+
+	require.Eventually(t, func() bool {
+		cur, getErr := st.GetEnvironment(rctx, env.Id)
+		return getErr == nil && cur.Status == model.AgentEnvStatusReady && cur.LastActivityAt > 0
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
 func TestRunnerGatewayCrossEnvironmentIsolation(t *testing.T) {
 	st := newMemHarnessStore()
 	pub := &fakeEventPublisher{}

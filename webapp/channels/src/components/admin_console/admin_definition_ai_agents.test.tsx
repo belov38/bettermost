@@ -1,10 +1,54 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import Permissions from 'mattermost-redux/constants/permissions';
+import {RESOURCE_KEYS, ResourceToSysConsolePermissionsTable} from 'mattermost-redux/constants/permissions_sysconsole';
+
+import {getConsoleAccess} from 'selectors/admin_console';
+import type {GlobalState} from 'types/store';
+
 import AdminDefinition from './admin_definition';
 import type {AdminDefinitionSetting, AdminDefinitionSubSectionSchema} from './types';
 
 describe('AdminDefinition - AI Agents section', () => {
+    test('every top-level AdminDefinition section is mapped for getConsoleAccess without throwing', () => {
+        for (const key of Object.keys(AdminDefinition)) {
+            const upperKey = key.toUpperCase() as keyof typeof RESOURCE_KEYS;
+            if (upperKey in RESOURCE_KEYS && typeof RESOURCE_KEYS[upperKey] === 'object') {
+                for (const entry of Object.values(RESOURCE_KEYS[upperKey])) {
+                    expect(ResourceToSysConsolePermissionsTable[entry]).toBeDefined();
+                }
+            } else {
+                expect(ResourceToSysConsolePermissionsTable[key]).toBeDefined();
+            }
+        }
+
+        const state = {
+            entities: {
+                users: {
+                    currentUserId: 'admin-1',
+                    profiles: {
+                        'admin-1': {id: 'admin-1', roles: 'system_admin system_user'},
+                    },
+                },
+                roles: {
+                    roles: {
+                        system_admin: {
+                            name: 'system_admin',
+                            permissions: [Permissions.MANAGE_SYSTEM, Permissions.SYSCONSOLE_READ_PLUGINS, Permissions.SYSCONSOLE_WRITE_PLUGINS],
+                        },
+                    },
+                },
+            },
+            plugins: {
+                adminConsoleReducers: {},
+            },
+        } as unknown as GlobalState;
+
+        const access = getConsoleAccess(state);
+        expect(access.read.ai_agents).toBe(true);
+    });
+
     test('exposes AI Agents configuration & access section restricted to system admins', () => {
         const section = AdminDefinition.ai_agents;
         expect(section).toBeDefined();

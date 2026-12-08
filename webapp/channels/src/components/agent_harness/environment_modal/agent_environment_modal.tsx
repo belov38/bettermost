@@ -915,6 +915,8 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                             onRefreshProviders={handleRefreshProvidersList}
                             onAnnounce={setLiveAnnouncement}
                             onSigningInChange={handleSigningInChange}
+                            onWakeWorkspace={handleWake}
+                            waking={busyAction === 'wake'}
                         />
                         {eligibility.eligible && prov.version && (
                             <div className='AgentSettings__detailRow'>

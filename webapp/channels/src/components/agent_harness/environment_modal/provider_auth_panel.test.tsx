@@ -340,6 +340,33 @@ describe('ProviderAuthPanel', () => {
         expect(screen.getByText(/API key saved\. Codex will verify it on your next request\./i)).toBeInTheDocument();
     });
 
+    test('prompts to wake workspace instead of dropping straight to terminal when runner is offline', () => {
+        const onWakeWorkspace = jest.fn();
+        renderWithContext(
+            <ProviderAuthPanel
+                provider={makeProvider()}
+                displayName='Codex'
+                isConnected={false}
+                runnerOnline={false}
+                setupCommand='codex login --device-auth'
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+                onWakeWorkspace={onWakeWorkspace}
+                waking={false}
+            />,
+        );
+
+        expect(screen.getByTestId('agent-provider-runner-offline-codex')).toBeInTheDocument();
+        expect(screen.queryByText('codex login --device-auth')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('agent-provider-wake-btn-codex'));
+        expect(onWakeWorkspace).toHaveBeenCalledTimes(1);
+    });
+
     test('only offers Remove with upstream accessible name for managed OpenCode upstreams (P1-1, P2-7)', () => {
         const oc = makeProvider({
             id: 'prov_oc',
