@@ -644,17 +644,26 @@ describe("SessionManager", () => {
     await sm.shutdown();
   });
 
-  it("forwards validated mcp_url and bmrt_ token to the selected driver (codex/claude/opencode) and rejects insecure mcp_url without leaking token", async () => {
+  it("proxies validated mcp_url and rotates bmrt_ tokens per turn across codex/claude/opencode without leaking raw token", async () => {
     const codex = new FakeDriver("codex");
     const claude = new FakeDriver("claude");
     const opencode = new FakeDriver("opencode");
     const runEvents: RunnerEventPayload[] = [];
+    const upstreamAuthHeaders: string[] = [];
 
     const sm = new SessionManager({
       environmentId: "env_mcp",
       workspaceRoot: tmpWorkspace,
       deltaFlushMs: 10,
       drivers: [codex, claude, opencode],
+      fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        upstreamAuthHeaders.push(headers.get("authorization") ?? "");
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: [] } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }) as typeof fetch,
       sink: {
         sendRunEvent: (ev) => runEvents.push(ev),
         sendRunlessEvent: () => {},
@@ -662,6 +671,7 @@ describe("SessionManager", () => {
     });
 
     const token = "bmrt_mcpscoped.signature1234567890";
+    const token2 = "bmrt_mcpscoped2.signature9876543210";
     const mcpUrl = "https://chat.example.com/api/v4/harness/mcp";
 
     for (const [kind, drv] of [
@@ -684,12 +694,68 @@ describe("SessionManager", () => {
           mcp_url: mcpUrl,
         },
       });
-      expect(drv.lastStartTurn?.mcp).toEqual({
-        url: mcpUrl,
-        bearerToken: token,
-        serverName: "bettermost",
-      });
+      expect(drv.lastStartTurn?.mcp?.serverName).toBe("bettermost");
+      expect(drv.lastStartTurn?.mcp?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/[a-f0-9]{32}$/);
+      expect(drv.lastStartTurn?.mcp?.bearerToken).toMatch(/^bmlm_/);
+      expect(drv.lastStartTurn?.mcp?.bearerToken).not.toBe(token);
     }
+
+    // Cached MCP client on Turn 1 reaches upstream with token1, gets 401 after run completes,
+    // and automatically receives token2 on Turn 2 using the exact same loopback URL & local token.
+    const codexMcp1 = codex.lastStartTurn!.mcp!;
+    const turn1Res = await fetch(codexMcp1.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${codexMcp1.bearerToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    expect(turn1Res.status).toBe(200);
+    expect(upstreamAuthHeaders.at(-1)).toBe(`Bearer ${token}`);
+
+    codex.emit({
+      kind: "run.completed",
+      thread_id: "th_mcp_codex",
+      run_id: "run_mcp_codex",
+      data: {},
+    });
+    const settledRes = await fetch(codexMcp1.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${codexMcp1.bearerToken}`,
+        "Content-Type": "application/json",
+      },
+      body: "{}",
+    });
+    expect(settledRes.status).toBe(401);
+
+    await sm.handleServerFrame({
+      id: "mcp_ok_codex_turn2",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_mcp_codex_2",
+        thread_id: "th_mcp_codex",
+        driver_kind: "codex",
+        runtime_mode: "auto",
+        interaction_mode: "default",
+        prompt: "Turn 2 html_render",
+        scoped_run_token: token2,
+        mcp_url: mcpUrl,
+      },
+    });
+    expect(codex.lastStartTurn?.mcp).toEqual(codexMcp1);
+    const turn2Res = await fetch(codexMcp1.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${codexMcp1.bearerToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "html_render" } }),
+    });
+    expect(turn2Res.status).toBe(200);
+    expect(upstreamAuthHeaders.at(-1)).toBe(`Bearer ${token2}`);
 
     // Insecure remote http:// mcp_url is rejected without calling driver or leaking token
     claude.lastStartTurn = undefined;

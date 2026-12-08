@@ -11,6 +11,7 @@ import {
   type ProviderSnapshot,
 } from "./driver.js";
 import { buildTurnMcpConfig, McpConfigError, type TurnMcpConfig } from "./mcp.js";
+import { LocalMcpProxy } from "./mcpProxy.js";
 import { ProviderAuthManager } from "./providerAuthManager.js";
 import { redactSecrets } from "./redact.js";
 import { resolveWorkspaceCwd, WorkspacePathError } from "./workspace.js";
@@ -94,6 +95,7 @@ export class SessionManager {
   private readonly sink: RunnerEventSink;
   private readonly coalescer: DeltaCoalescer;
   private readonly providerAuthManager: ProviderAuthManager;
+  private readonly mcpProxy: LocalMcpProxy;
   private readonly log?: SessionManagerOptions["log"];
 
   constructor(options: SessionManagerOptions) {
@@ -104,6 +106,11 @@ export class SessionManager {
     this.fetchImpl = options.fetchImpl;
     this.sink = options.sink;
     this.log = options.log;
+
+    this.mcpProxy = new LocalMcpProxy({
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.log ? { log: options.log } : {}),
+    });
 
     this.providerAuthManager = new ProviderAuthManager({
       getDriver: (kind) => this.drivers.get(kind),
@@ -403,6 +410,13 @@ export class SessionManager {
             return;
           }
 
+          let driverMcp: TurnMcpConfig | undefined;
+          if (turnMcp) {
+            driverMcp = await this.mcpProxy.activateTurn(p.thread_id, p.run_id, turnMcp);
+          } else {
+            this.mcpProxy.clearThreadActiveTurn(p.thread_id);
+          }
+
           runEntry.phase = "starting_driver";
           const started = await driver.startTurn({
             runId: p.run_id,
@@ -416,7 +430,7 @@ export class SessionManager {
             prompt: effectivePrompt,
             ...(effectiveAttachments ? { attachments: effectiveAttachments } : {}),
             ...(p.handoff ? { handoff: p.handoff } : {}),
-            ...(turnMcp ? { mcp: turnMcp } : {}),
+            ...(driverMcp ? { mcp: driverMcp } : {}),
           });
 
           if (started.nativeThreadId) {
@@ -559,6 +573,7 @@ export class SessionManager {
         const loaded = this.loadedThreads.get(p.thread_id);
         const nativeThreadId = p.native_thread_id ?? loaded?.nativeThreadId;
         this.loadedThreads.delete(p.thread_id);
+        this.mcpProxy.releaseThread(p.thread_id);
         await this.cleanupThreadAttachments(p.thread_id);
         if (driver) {
           await driver.unloadThread({
@@ -676,6 +691,7 @@ export class SessionManager {
     );
     this.activeRuns.clear();
     this.loadedThreads.clear();
+    await this.mcpProxy.close();
     await this.cleanupAllAttachments();
   }
 
@@ -773,6 +789,11 @@ export class SessionManager {
     }
     if (this.settledRunIds.has(runId)) {
       return;
+    }
+    const active = this.activeRuns.get(runId);
+    const threadId = active?.threadId || event.thread_id;
+    if (threadId) {
+      this.mcpProxy.deactivateRun(threadId, runId);
     }
     this.coalescer.flushRun(runId);
     this.markRunSettled(runId);

@@ -26,11 +26,27 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       bash \
       ca-certificates \
       curl \
+      file \
       git \
+      jq \
       openssh-client \
+      patch \
+      poppler-utils \
+      procps \
+      python3 \
+      python3-venv \
+      python-is-python3 \
       ripgrep \
+      sqlite3 \
       tini \
+      tree \
+      unzip \
+      xz-utils \
+      zip \
     && rm -rf /var/lib/apt/lists/*
+
+# Fast multi-arch Python package & script runner (`uv` / `uvx`) for non-root workspaces
+COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /usr/local/bin/
 
 # Install Wave 1 native agent CLIs globally when enabled
 RUN if [ "$INSTALL_HARNESS_CLIS" = "true" ]; then \
@@ -56,7 +72,8 @@ RUN chmod +x /opt/bettermost-runner/dist/index.js \
 
 ENV NODE_ENV=production \
     BETTERMOST_WORKSPACE_ROOT=/workspace \
-    HARNESS_STATE_DIR=/home/runner/.bettermost-runner
+    HARNESS_STATE_DIR=/home/runner/.bettermost-runner \
+    UV_CACHE_DIR=/workspace/.cache/uv
 
 USER 1000:1000
 WORKDIR /workspace

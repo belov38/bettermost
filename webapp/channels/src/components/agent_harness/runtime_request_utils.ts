@@ -134,10 +134,21 @@ function looksLikeSerializedJson(text: string): boolean {
     return false;
 }
 
+function looksLikeShellCommand(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return false;
+    }
+    return (/^(\/bin\/|\/usr\/bin\/|(?:bash|sh|zsh|pwsh|powershell)\s+)/i).test(trimmed);
+}
+
 function humanizeToolName(raw: string): string {
     const trimmed = raw.trim();
     if (!trimmed) {
         return 'Completed step';
+    }
+    if (trimmed.startsWith('/') || (/\s/).test(trimmed)) {
+        return truncateText(trimmed, 80);
     }
     const parts = trimmed.split('__');
     const base = parts[parts.length - 1] || trimmed;
@@ -253,13 +264,22 @@ function buildHumanToolLabel(
     const descLabel = asString(args?.description).trim() ? truncateText(asString(args?.description), 52) : '';
     const queryLabel = extractQueryFromArgs(args);
 
-    if (kind === 'command' || key === 'bash' || key === 'shell' || key === 'run_command' || key === 'command' || key === 'terminal') {
+    if (
+        kind === 'command' ||
+        key === 'bash' ||
+        key === 'shell' ||
+        key === 'run_command' ||
+        key === 'command' ||
+        key === 'terminal' ||
+        looksLikeShellCommand(toolName)
+    ) {
         const usableTitle = fallbackTitle &&
             !isHiddenInternalToolName(fallbackTitle) &&
             !GENERIC_SHELL_TITLES.has(normalizeToolKey(fallbackTitle)) ?
             truncateText(fallbackTitle, 52) :
             '';
-        const cmd = cmdLabel || descLabel || usableTitle;
+        const fallbackCmd = looksLikeShellCommand(toolName) ? truncateText(toolName, 52) : '';
+        const cmd = cmdLabel || descLabel || usableTitle || fallbackCmd;
         return {
             category: 'command',
             label: cmd ? `Ran ${cmd}` : 'Ran shell command',
@@ -339,12 +359,16 @@ function extractSafeFailureDetail(payload: Record<string, unknown> | undefined):
         return undefined;
     }
     const resultObj = asRecord(payload.result);
+    const errorObj = asRecord(payload.error);
+    const resultErrorObj = asRecord(resultObj?.error);
     const candidates = [
         payload.error_message,
         payload.error,
+        errorObj?.message,
         payload.message,
         resultObj?.error_message,
         resultObj?.error,
+        resultErrorObj?.message,
         resultObj?.message,
     ];
     for (const c of candidates) {
