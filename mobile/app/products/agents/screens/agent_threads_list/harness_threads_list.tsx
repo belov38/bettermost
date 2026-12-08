@@ -23,7 +23,7 @@ import {
     fetchHarnessProviders,
     fetchHarnessThreads,
 } from '@agents/actions/remote/harness';
-import {goToAgentEnvironment} from '@agents/screens/navigation';
+import {consumePendingOpenAgentComposer, goToAgentEnvironment} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import CompassIcon from '@components/compass_icon';
 import FormattedRelativeTime from '@components/formatted_relative_time';
@@ -358,7 +358,7 @@ const HarnessThreadsListView = ({initialOpenComposer = false}: Props) => {
     const [loading, setLoading] = useState(() => Object.keys(threadsById).length === 0);
     const [refreshing, setRefreshing] = useState(false);
     const [showArchived, setShowArchived] = useState(false);
-    const [composerOpen, setComposerOpen] = useState(openParam);
+    const [composerOpen, setComposerOpen] = useState(() => openParam || consumePendingOpenAgentComposer());
     const [selectedDriver, setSelectedDriver] = useState<AgentDriverKind | ''>('');
     const [prompt, setPrompt] = useState('');
     const [creating, setCreating] = useState(false);

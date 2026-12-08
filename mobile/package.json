@@ -1,6 +1,6 @@
 {
   "name": "bettermost-mobile",
-  "version": "2.47.0",
+  "version": "0.2.1",
   "description": "Bettermost Mobile with React Native",
   "main": "index.tsx",
   "repository": "https://github.com/belov38/bettermost.git",

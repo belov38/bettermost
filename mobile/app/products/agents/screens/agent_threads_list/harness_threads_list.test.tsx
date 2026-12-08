@@ -36,6 +36,7 @@ jest.mock('@agents/actions/remote/harness', () => ({
 }));
 
 jest.mock('@agents/screens/navigation', () => ({
+    consumePendingOpenAgentComposer: jest.fn(() => false),
     goToAgentEnvironment: jest.fn(),
 }));
 

@@ -1,7 +1,7 @@
 {
   "name": "bettermost-desktop",
   "productName": "Bettermost",
-  "version": "6.5.0-develop.1",
+  "version": "0.2.1",
   "description": "Bettermost Desktop App",
   "main": "dist/index.js",
   "author": "Bettermost Contributors <support@bettermost.org>",

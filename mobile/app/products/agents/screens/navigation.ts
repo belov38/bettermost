@@ -8,7 +8,16 @@ export function goToAgentChat() {
     navigateToScreen(AgentScreens.AGENT_CHAT);
 }
 
+let pendingOpenAgentComposer = false;
+
+export function consumePendingOpenAgentComposer(): boolean {
+    const val = pendingOpenAgentComposer;
+    pendingOpenAgentComposer = false;
+    return val;
+}
+
 export function goToAgentThreadsList(options?: {openComposer?: boolean}) {
+    pendingOpenAgentComposer = Boolean(options?.openComposer);
     navigateToScreen(
         AgentScreens.AGENT_THREADS_LIST,
         options?.openComposer ? {openComposer: '1'} : undefined,
