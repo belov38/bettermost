@@ -261,6 +261,15 @@ func NewServer(options ...Option) (*Server, error) {
 
 	s.httpService = s.platform.HTTPService()
 
+	// Let OAuth providers that fetch documents from the identity provider
+	// (OpenID Connect discovery and signing keys) go through the server's HTTP
+	// service, under the same untrusted-connection rules as the token exchange.
+	if p, ok := einterfaces.GetOAuthProvider(model.ServiceOpenid).(interface {
+		SetHTTPService(httpservice.HTTPService)
+	}); ok {
+		p.SetHTTPService(s.httpService)
+	}
+
 	// Step 2: Init Enterprise
 	// Depends on step 1 (s.Platform must be non-nil)
 	s.initEnterprise()

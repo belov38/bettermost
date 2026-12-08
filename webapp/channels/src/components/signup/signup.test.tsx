@@ -187,6 +187,18 @@ describe('components/signup/Signup', () => {
         expect(mockHistoryPush).toHaveBeenCalledWith('/should_verify_email?email=jdoe%40mm.com&teamname=teamName');
     });
 
+    it('should offer OpenID Connect, Google and Entra ID sign-up without a license', () => {
+        mockLicense = {IsLicensed: 'false', Cloud: 'false'};
+        mockConfig.OpenIdButtonText = 'Keycloak';
+
+        renderWithContext(<Signup/>, mockState);
+
+        expect(screen.getByText('Keycloak')).toBeInTheDocument();
+        expect(screen.getByText('Google')).toBeInTheDocument();
+        expect(screen.getByText('Entra ID')).toBeInTheDocument();
+        expect(screen.getByText('GitLab')).toBeInTheDocument();
+    });
+
     it('should prefill and lock the username when pre-set by the inviter', () => {
         mockLocation.search = 'd=' + encodeURIComponent(JSON.stringify({
             email: 'dave.roberts@gmail.com',
