@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-export type AgentDriverKind = 'codex' | 'claude' | 'opencode';
+export type AgentDriverKind = 'codex' | 'claude' | 'opencode' | 'antigravity';
 
 export type AgentProvisionerKind = 'k8s' | 'docker' | 'external';
 
@@ -15,7 +15,7 @@ export type AgentEnvironmentStatus =
 
 export type AgentProviderAuthStatus = 'unknown' | 'authenticated' | 'unauthenticated' | 'error';
 
-export type AgentProviderStatus = 'ready' | 'unavailable' | 'error';
+export type AgentProviderStatus = 'ready' | 'unavailable' | 'error' | 'installing';
 
 export type AgentRuntimeMode = 'approval-required' | 'auto-accept-edits' | 'auto' | 'full-access';
 

@@ -243,6 +243,42 @@ describe("protocol codec", () => {
     ).toThrow(/status/);
   });
 
+  it("accepts the antigravity driver kind and installing provider status", () => {
+    const startTurn = decodeServerFrame(
+      JSON.stringify({
+        id: "srv_ag",
+        type: "server.start_turn",
+        ts: 1733270000400,
+        payload: {
+          run_id: "run_ag",
+          thread_id: "th_ag",
+          driver_kind: "antigravity",
+          prompt: "hi",
+        },
+      }),
+    );
+    expect(startTurn.type).toBe("server.start_turn");
+    if (startTurn.type === "server.start_turn") {
+      expect(startTurn.payload.driver_kind).toBe("antigravity");
+    }
+
+    const probed = makeFrame(
+      "runner.event",
+      {
+        thread_id: "",
+        kind: "providers.probed",
+        data: {
+          providers: [{ driver_kind: "antigravity", status: "installing" }],
+        },
+      },
+      { id: "msg_ag", ts: 1733270000500 },
+    );
+    expect(JSON.parse(encodeFrame(probed)).payload.data.providers[0]).toEqual({
+      driver_kind: "antigravity",
+      status: "installing",
+    });
+  });
+
   it("defaults omitted runtime_mode to full-access on server.start_turn", () => {
     const decoded = decodeServerFrame(
       JSON.stringify({

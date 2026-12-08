@@ -157,6 +157,7 @@ const DEFAULT_EFFORTS_BY_DRIVER: Record<AgentDriverKind, AgentReasoningEffort[]>
     claude: ['low', 'medium', 'high', 'max'],
     codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
     opencode: [],
+    antigravity: [],
 };
 
 export type ResolvedConcreteModel = {
