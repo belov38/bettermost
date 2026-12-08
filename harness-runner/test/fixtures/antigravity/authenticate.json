@@ -1,0 +1,24 @@
+[
+  {
+    "dir": "out",
+    "msg": {
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "authenticate",
+      "params": {
+        "methodId": "oauth-personal"
+      }
+    }
+  },
+  {
+    "dir": "in",
+    "msg": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32603,
+        "message": "No browser is available here (this is a remote (SSH) session, so the browser's sign-in redirect can't reach this machine). Run `agy acp --login` in a terminal on this machine, then retry; or use a Gemini API key."
+      },
+      "id": 3
+    }
+  }
+]

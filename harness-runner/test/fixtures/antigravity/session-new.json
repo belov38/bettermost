@@ -1,0 +1,25 @@
+[
+  {
+    "dir": "out",
+    "msg": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "session/new",
+      "params": {
+        "cwd": "/home/runner/work/repo",
+        "mcpServers": []
+      }
+    }
+  },
+  {
+    "dir": "in",
+    "msg": {
+      "jsonrpc": "2.0",
+      "error": {
+        "code": -32000,
+        "message": "Authentication required"
+      },
+      "id": 2
+    }
+  }
+]
