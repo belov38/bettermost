@@ -3202,6 +3202,12 @@ func ResolveAgentHarnessAccess(cfg *Config, user *User, rawOverride string) bool
 	}
 }
 
+// Antigravity CLI update channels for HarnessSettings.AntigravityCliChannel.
+const (
+	AntigravityCliChannelPinned = "pinned"
+	AntigravityCliChannelLatest = "latest"
+)
+
 // HarnessSettings configures Bettermost's native AI agent harness subsystem.
 type HarnessSettings struct {
 	Enable                        *bool                     `access:"manage_system_write,cloud_restrictable"`
@@ -3214,12 +3220,13 @@ type HarnessSettings struct {
 	DockerCPULimit                *string                   `access:"manage_system_write,cloud_restrictable"`
 	DockerMemoryLimit             *string                   `access:"manage_system_write,cloud_restrictable"`
 	DefaultDriver                 *string                   `access:"manage_system_write,cloud_restrictable"`
-	DefaultRuntimeMode            *string                  `access:"manage_system_write,cloud_restrictable"`
-	DefaultIdleSuspendMinutes     *int                     `access:"manage_system_write,cloud_restrictable"`
-	RunnerWSEndpointURL           *string                  `access:"manage_system_write,cloud_restrictable"`
-	RunnerHeartbeatTimeoutSeconds *int                     `access:"manage_system_write,cloud_restrictable"`
-	WakeTimeoutSeconds            *int                     `access:"manage_system_write,cloud_restrictable"`
-	MaxActiveRunsPerUser          *int                     `access:"manage_system_write,cloud_restrictable"`
+	AntigravityCliChannel         *string                   `access:"manage_system_write,cloud_restrictable"`
+	DefaultRuntimeMode            *string                   `access:"manage_system_write,cloud_restrictable"`
+	DefaultIdleSuspendMinutes     *int                      `access:"manage_system_write,cloud_restrictable"`
+	RunnerWSEndpointURL           *string                   `access:"manage_system_write,cloud_restrictable"`
+	RunnerHeartbeatTimeoutSeconds *int                      `access:"manage_system_write,cloud_restrictable"`
+	WakeTimeoutSeconds            *int                      `access:"manage_system_write,cloud_restrictable"`
+	MaxActiveRunsPerUser          *int                      `access:"manage_system_write,cloud_restrictable"`
 	SystemBotUsername             *string                   `access:"manage_system_write,cloud_restrictable"`
 	SystemBotDisplayName          *string                   `access:"manage_system_write,cloud_restrictable"`
 	TrustedProxyCIDRs             []string                  `access:"manage_system_write,cloud_restrictable"`
@@ -3285,6 +3292,9 @@ func (s *HarnessSettings) SetDefaults() {
 	}
 	if s.DefaultDriver == nil {
 		s.DefaultDriver = new(string(AgentDriverCodex))
+	}
+	if s.AntigravityCliChannel == nil {
+		s.AntigravityCliChannel = new(AntigravityCliChannelPinned)
 	}
 	if s.DefaultRuntimeMode == nil {
 		s.DefaultRuntimeMode = new(string(AgentRuntimeModeFullAccess))
@@ -5887,6 +5897,10 @@ func (s *HarnessSettings) isValid() *AppError {
 
 	if s.DefaultDriver == nil || !AgentDriverKind(*s.DefaultDriver).IsValid() {
 		return NewAppError("Config.IsValid", "model.config.is_valid.harness.default_driver.app_error", nil, "", http.StatusBadRequest)
+	}
+
+	if s.AntigravityCliChannel == nil || (*s.AntigravityCliChannel != AntigravityCliChannelPinned && *s.AntigravityCliChannel != AntigravityCliChannelLatest) {
+		return NewAppError("Config.IsValid", "model.config.is_valid.harness.antigravity_cli_channel.app_error", nil, "", http.StatusBadRequest)
 	}
 
 	if s.DefaultRuntimeMode == nil || !AgentRuntimeMode(*s.DefaultRuntimeMode).IsValid() {

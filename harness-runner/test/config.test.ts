@@ -31,6 +31,8 @@ describe("loadConfig", () => {
     expect(config.opencodeHome).toBe(path.join(os.homedir(), ".bettermost-runner", "opencode"));
     expect(config.opencodeServerUrl).toBeUndefined();
     expect(config.opencodeStartTimeoutMs).toBe(15_000);
+    expect(config.antigravityCliChannel).toBe("pinned");
+    expect(config.antigravityBin).toBeUndefined();
   });
 
   it("supports K8s StatefulSet alias env vars and prioritizes primary env vars", () => {
@@ -218,5 +220,24 @@ describe("loadConfig", () => {
         OPENCODE_START_TIMEOUT_MS: "0",
       }),
     ).toThrow(/OPENCODE_START_TIMEOUT_MS/);
+  });
+
+  it("parses the Antigravity CLI channel and optional binary override", () => {
+    const base = {
+      BETTERMOST_URL: "wss://chat.example.com/api/v4/harness/runner/ws",
+      BETTERMOST_RUNNER_TOKEN: "tok",
+      BM_ENV_ID: "env_1",
+    };
+    const config = loadConfig({
+      ...base,
+      BM_ANTIGRAVITY_CLI_CHANNEL: "latest",
+      ANTIGRAVITY_BIN: " ~/bin/agy ",
+    });
+    expect(config.antigravityCliChannel).toBe("latest");
+    expect(config.antigravityBin).toBe(path.join(os.homedir(), "bin", "agy"));
+
+    expect(() => loadConfig({ ...base, BM_ANTIGRAVITY_CLI_CHANNEL: "nightly" })).toThrow(
+      /BM_ANTIGRAVITY_CLI_CHANNEL must be "pinned" or "latest"/,
+    );
   });
 });

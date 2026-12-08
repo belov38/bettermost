@@ -507,6 +507,7 @@ func TestK8sProvisioner_EnsureEnvironment_CreatesHardenedResources(t *testing.T)
 	assert.Equal(t, "/workspace", envByName["BETTERMOST_WORKSPACE_ROOT"]["value"])
 	// State and harness homes remain anchored on the /workspace PVC mount.
 	assert.Equal(t, "/workspace/.bettermost-runner", envByName["HARNESS_STATE_DIR"]["value"])
+	assert.Equal(t, "pinned", envByName["BM_ANTIGRAVITY_CLI_CHANNEL"]["value"])
 	assert.Equal(t, "/workspace/.codex", envByName["CODEX_HOME"]["value"])
 	assert.Equal(t, "/workspace/.claude", envByName["CLAUDE_CONFIG_DIR"]["value"])
 	assert.Equal(t, "/workspace/.opencode", envByName["OPENCODE_HOME"]["value"])
@@ -684,6 +685,7 @@ func TestK8sProvisioner_SyncSecrets_RejectsInvalidAndReservedKeys(t *testing.T) 
 		"BETTERMOST_ENVIRONMENT_ID",
 		"BETTERMOST_WORKSPACE_ROOT",
 		"HARNESS_STATE_DIR",
+		"BM_ANTIGRAVITY_CLI_CHANNEL",
 		"HARNESS_HEARTBEAT_MS",
 		"BM_ENV_ID",
 		"CODEX_BINARY_PATH",
@@ -1859,4 +1861,25 @@ func TestK8sProvisioner_RefusesHTTPRedirects(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "redirect")
 	assert.False(t, redirected, "K8s client must never follow HTTP redirects")
+}
+
+func TestK8sProvisioner_AntigravityCliChannelEnv(t *testing.T) {
+	hs := model.HarnessSettings{}
+	hs.SetDefaults()
+	assert.Equal(t, "pinned", K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil).AntigravityCliChannel)
+
+	hs.AntigravityCliChannel = new("latest")
+	cfg := K8sProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.Equal(t, "latest", cfg.AntigravityCliChannel)
+
+	p := &K8sProvisioner{cfg: cfg, wsEndpoint: "wss://chat.example.com/api/v4/harness/runner/ws"}
+	env := &model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}
+	sts := p.buildStatefulSet(env, k8sEnvResourceNames{}, map[string]string{}, "")
+	var got string
+	for _, e := range sts.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "BM_ANTIGRAVITY_CLI_CHANNEL" {
+			got = e.Value
+		}
+	}
+	assert.Equal(t, "latest", got)
 }

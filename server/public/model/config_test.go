@@ -5530,6 +5530,7 @@ func TestHarnessSettingsDefaultsAndSanitize(t *testing.T) {
 	require.Equal(t, "2000m", *c.HarnessSettings.DockerCPULimit)
 	require.Equal(t, "4Gi", *c.HarnessSettings.DockerMemoryLimit)
 	require.Equal(t, string(AgentDriverCodex), *c.HarnessSettings.DefaultDriver)
+	require.Equal(t, "pinned", *c.HarnessSettings.AntigravityCliChannel)
 	require.Equal(t, string(AgentRuntimeModeFullAccess), *c.HarnessSettings.DefaultRuntimeMode)
 	require.Equal(t, AgentEnvDefaultIdleSuspendMinutes, *c.HarnessSettings.DefaultIdleSuspendMinutes)
 	require.Equal(t, 90, *c.HarnessSettings.RunnerHeartbeatTimeoutSeconds)
@@ -5578,6 +5579,17 @@ func TestHarnessSettingsIsValid(t *testing.T) {
 			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.DefaultDriver = new("bogus") },
 			expectError: true,
 			errorId:     "model.config.is_valid.harness.default_driver.app_error",
+		},
+		{
+			name:        "invalid antigravity cli channel",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.AntigravityCliChannel = new("nightly") },
+			expectError: true,
+			errorId:     "model.config.is_valid.harness.antigravity_cli_channel.app_error",
+		},
+		{
+			name:        "latest antigravity cli channel",
+			mutate:      func(s *HarnessSettings) { s.Enable = new(true); s.AntigravityCliChannel = new("latest") },
+			expectError: false,
 		},
 		{
 			name:        "invalid default runtime mode",

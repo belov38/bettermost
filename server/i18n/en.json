@@ -18770,6 +18770,11 @@
     "description": "Config validation error shown to system admins configuring HarnessSettings.AccessMode; 'all' and 'allowlist' are literal mode identifiers and must not be translated."
   },
   {
+    "id": "model.config.is_valid.harness.antigravity_cli_channel.app_error",
+    "translation": "Invalid Antigravity CLI channel. Must be 'pinned' or 'latest'.",
+    "description": "Config validation error shown to system admins configuring HarnessSettings.AntigravityCliChannel; 'pinned' and 'latest' are literal channel identifiers and must not be translated."
+  },
+  {
     "id": "model.config.is_valid.harness.default_driver.app_error",
     "translation": "Invalid default agent harness driver. Must be 'codex', 'claude', or 'opencode'.",
     "description": "Config validation error shown to system admins configuring HarnessSettings.DefaultDriver; 'codex', 'claude', and 'opencode' are literal driver identifiers and must not be translated."
