@@ -58,6 +58,13 @@ export function getCallsChannelState(state: GlobalState, channelId: string): {en
     return callsState.channels[channelId];
 }
 
+export function isUserInActiveCall(state: GlobalState): boolean {
+    const callsState = pluginState(state);
+    const reduxChannelId = callsState?.clientStateReducer?.channelID;
+    const globalClientChannelId = typeof window === 'undefined' ? undefined : (window as {callsClient?: {channelID?: string}}).callsClient?.channelID;
+    return Boolean(reduxChannelId || globalClientChannelId);
+}
+
 export function callsChannelExplicitlyEnabled(state: GlobalState, channelId: string) {
     return Boolean(getCallsChannelState(state, channelId).enabled);
 }

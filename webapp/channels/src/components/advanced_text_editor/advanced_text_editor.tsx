@@ -17,11 +17,14 @@ import {get, getBool, getInt, getWysiwygEditorPreference} from 'mattermost-redux
 import {haveIChannelPermission} from 'mattermost-redux/selectors/entities/roles';
 import {getCurrentUserId, isCurrentUserGuestUser, getStatusForUserId, getUser, makeGetDisplayName} from 'mattermost-redux/selectors/entities/users';
 
+import {uploadFile} from 'actions/file_actions';
 import * as GlobalActions from 'actions/global_actions';
 import type {CreatePostOptions} from 'actions/post_actions';
 import type {SubmitPostReturnType} from 'actions/views/create_comment';
+import {submitPost} from 'actions/views/create_comment';
 import {removeDraft, updateDraft} from 'actions/views/drafts';
 import {openModal} from 'actions/views/modals';
+import {isUserInActiveCall} from 'selectors/calls';
 import {makeGetDraft} from 'selectors/drafts';
 import {getSelectedPostFocussedAt} from 'selectors/rhs';
 import {connectionErrorCount} from 'selectors/views/system';
@@ -37,6 +40,7 @@ import {useChannelManagementAccess} from 'components/common/hooks/useChannelMana
 import {useChannelWriteAccess} from 'components/common/hooks/useChannelWriteAccess';
 import useDidUpdate from 'components/common/hooks/useDidUpdate';
 import useGetAgentsBridgeEnabled from 'components/common/hooks/useGetAgentsBridgeEnabled';
+import {useRenderPermission} from 'components/common/hooks/useRenderPermission';
 import DeletePostModal from 'components/delete_post_modal';
 import {
     DropOverlayIdCreateComment,
@@ -72,6 +76,7 @@ import {isErrorInvalidSlashCommand} from 'utils/post_utils';
 import {getDraftRepeatDisabledReason} from 'utils/scheduled_post_repeat';
 import {allAtMentions} from 'utils/text_formatting';
 import * as Utils from 'utils/utils';
+import {isVoiceRecordingSupported} from 'utils/voice_message';
 
 import type {GlobalState} from 'types/store';
 import type {PostDraft} from 'types/store/draft';
@@ -102,8 +107,12 @@ import useRewrite from './use_rewrite';
 import useSubmit from './use_submit';
 import useTextboxFocus from './use_textbox_focus';
 import useUploadFiles from './use_upload_files';
+import {useVoiceRecorder, type VoiceRecordingResult} from './voice_recorder/use_voice_recorder';
+import VoiceRecordButton, {type VoiceGestureDrag} from './voice_recorder/voice_record_button';
+import VoiceRecordingBar from './voice_recorder/voice_recording_bar';
 
 import './advanced_text_editor.scss';
+import './voice_recorder/voice_recorder.scss';
 
 export type Props = {
 
@@ -188,7 +197,10 @@ const AdvancedTextEditor = ({
     const draftFromStore = useSelector((state: GlobalState) => getDraftSelector(state, channelId, rootId, storageKey));
     const badConnection = useSelector((state: GlobalState) => connectionErrorCount(state) > 1);
     const maxPostSize = useSelector((state: GlobalState) => parseInt(getConfig(state).MaxPostSize || '', 10) || Constants.DEFAULT_CHARACTER_LIMIT);
+    const maxFileSize = useSelector((state: GlobalState) => parseInt(getConfig(state).MaxFileSize || '', 10) || 0);
     const canUploadFiles = useSelector((state: GlobalState) => canUploadFilesAccordingToConfig(getConfig(state)));
+    const isInActiveCall = useSelector(isUserInActiveCall);
+    const uploadAllowedByPolicy = useRenderPermission({resourceType: 'channel', resourceId: channelId, action: 'upload_file_attachment'}, true);
     const fullWidthTextBox = useSelector((state: GlobalState) => get(state, Preferences.CATEGORY_DISPLAY_SETTINGS, Preferences.CHANNEL_DISPLAY_MODE, Preferences.CHANNEL_DISPLAY_MODE_DEFAULT) === Preferences.CHANNEL_DISPLAY_MODE_FULL_SCREEN);
     const isFormattingBarHidden = useSelector((state: GlobalState) => {
         const preferenceName = getFormattingBarPreferenceName();
@@ -791,21 +803,125 @@ const AdvancedTextEditor = ({
         };
     }, [channelId, rootId]);
 
+    const [voiceDrag, setVoiceDrag] = useState<VoiceGestureDrag>({dx: 0, dy: 0, cancelProgress: 0, lockProgress: 0});
+    const voiceRecordingSupported = useMemo(() => isVoiceRecordingSupported(), []);
+
+    const handleSendVoiceMessage = useCallback(async (result: VoiceRecordingResult) => {
+        const clientId = Utils.generateId();
+        const uploadedFileInfo = await new Promise<PostDraft['fileInfos'][number]>((resolve, reject) => {
+            dispatch(uploadFile({
+                file: result.file,
+                name: result.file.name,
+                type: result.file.type,
+                rootId,
+                channelId,
+                clientId,
+                onProgress: () => {},
+                onSuccess: (response) => {
+                    const fileInfo = response?.file_infos?.[0];
+                    if (fileInfo) {
+                        resolve(fileInfo);
+                    } else {
+                        reject(new Error('Upload succeeded without file info'));
+                    }
+                },
+                onError: (err) => {
+                    reject(err instanceof Error ? err : new Error(String(err)));
+                },
+            }));
+        });
+
+        const voiceDraft: PostDraft = {
+            message: '',
+            fileInfos: [uploadedFileInfo],
+            uploadsInProgress: [],
+            createAt: 0,
+            updateAt: 0,
+            channelId,
+            rootId,
+            props: {
+                voice_message: {
+                    [uploadedFileInfo.id]: result.meta,
+                },
+            },
+        };
+
+        const response = await dispatch(submitPost(channelId, rootId, voiceDraft, afterSubmit, undefined, {keepDraft: true}));
+        if (response?.error) {
+            throw response.error;
+        }
+    }, [afterSubmit, channelId, dispatch, rootId]);
+
+    const voiceRecorder = useVoiceRecorder({
+        channelId,
+        rootId,
+        isInActiveCall,
+        maxFileSize,
+        onSend: handleSendVoiceMessage,
+    });
+
+    const isDraftEmptyForVoice = !draft.message.trim().length && !draft.fileInfos.length && !draft.uploadsInProgress.length;
+    const showVoiceRecordButton = Boolean(
+        voiceRecordingSupported &&
+        !readOnlyChannel &&
+        !isInEditMode &&
+        !isDisabled &&
+        canUploadFiles &&
+        uploadAllowedByPolicy &&
+        (isDraftEmptyForVoice || voiceRecorder.phase === 'holding'),
+    );
+
+    const voiceDisabledReason = useMemo(() => {
+        if (isInActiveCall) {
+            return formatMessage({
+                id: 'voice_message.unavailable_in_call',
+                defaultMessage: 'Voice messages cannot be recorded during an active call.',
+            });
+        }
+        if (voiceRecorder.otherRecorderActive) {
+            return formatMessage({
+                id: 'voice_message.already_recording',
+                defaultMessage: 'Finish the other voice recording first.',
+            });
+        }
+        return undefined;
+    }, [formatMessage, isInActiveCall, voiceRecorder.otherRecorderActive]);
+
     const disableSendButton = Boolean(isDisabled || (!draft.message.trim().length && !draft.fileInfos.length)) || !isDraftSendable;
     const schedulingBlockedReason = composerAttributes.values.length > 0 ? formatMessage({
         id: 'post_attributes.composer.cannot_schedule',
         defaultMessage: 'Messages with attributes can’t be scheduled',
         description: 'Tooltip on the disabled schedule button in the message composer while attributes are attached to the message being written.',
     }) : undefined;
-    const sendButton = readOnlyChannel || isInEditMode ? null : (
-        <SendButton
-            disabled={disableSendButton}
-            handleSubmit={handleSubmitPostAndScheduledMessage}
-            channelId={channelId}
-            repeatDisabledReason={getDraftRepeatDisabledReason(draft)}
-            schedulingBlockedReason={schedulingBlockedReason}
-        />
-    );
+    let sendButton: React.ReactNode = null;
+    if (!readOnlyChannel && !isInEditMode) {
+        if (showVoiceRecordButton) {
+            sendButton = (
+                <VoiceRecordButton
+                    phase={voiceRecorder.phase}
+                    disabled={isInActiveCall || voiceRecorder.otherRecorderActive}
+                    disabledReason={voiceDisabledReason}
+                    onStartHold={voiceRecorder.startHold}
+                    onStartLocked={voiceRecorder.startLocked}
+                    onLock={voiceRecorder.lockRecording}
+                    onCancel={voiceRecorder.cancelRecording}
+                    onReleaseSend={voiceRecorder.finishAndSend}
+                    onDragChange={setVoiceDrag}
+                    drag={voiceDrag}
+                />
+            );
+        } else {
+            sendButton = (
+                <SendButton
+                    disabled={disableSendButton}
+                    handleSubmit={handleSubmitPostAndScheduledMessage}
+                    channelId={channelId}
+                    repeatDisabledReason={getDraftRepeatDisabledReason(draft)}
+                    schedulingBlockedReason={schedulingBlockedReason}
+                />
+            );
+        }
+    }
 
     const showFormatJSX = (disableSendButton || wysiwygEnabled) ? null : (
         <ShowFormat
@@ -1002,6 +1118,20 @@ const AdvancedTextEditor = ({
                     disabled={isDisabled}
                 >
                     {fileUploadOverlay}
+                    {voiceRecorder.isActive && (
+                        <VoiceRecordingBar
+                            phase={voiceRecorder.phase}
+                            elapsedMs={voiceRecorder.elapsedMs}
+                            liveLevels={voiceRecorder.liveLevels}
+                            previewUrl={voiceRecorder.previewUrl}
+                            previewWaveform={voiceRecorder.previewWaveform}
+                            drag={voiceDrag}
+                            onPause={voiceRecorder.pauseRecording}
+                            onResume={voiceRecorder.resumeRecording}
+                            onCancel={voiceRecorder.cancelRecording}
+                            onSend={voiceRecorder.finishAndSend}
+                        />
+                    )}
                     <div
                         ref={editorBodyRef}
                         role='application'
@@ -1084,21 +1214,25 @@ const AdvancedTextEditor = ({
                                 ref={editorActionsRef}
                                 placement='bottom'
                             >
-                                {postAttributesEnabled && !isInEditMode && (
-                                    <PostAttributesButton
-                                        fields={composerAttributes.addable}
-                                        onSelect={stagedAttributes.add}
-                                        disabledReason={addAttributesBlockedReason}
-                                    />
+                                {voiceRecorder.phase !== 'holding' && (
+                                    <>
+                                        {postAttributesEnabled && !isInEditMode && (
+                                            <PostAttributesButton
+                                                fields={composerAttributes.addable}
+                                                onSelect={stagedAttributes.add}
+                                                disabledReason={addAttributesBlockedReason}
+                                            />
+                                        )}
+                                        <ToggleFormattingBar
+                                            onClick={toggleAdvanceTextEditor}
+                                            active={showFormattingBar}
+                                            disabled={showPreview}
+                                        />
+                                        <Separator/>
+                                        {fileUploadJSX}
+                                        {emojiPicker}
+                                    </>
                                 )}
-                                <ToggleFormattingBar
-                                    onClick={toggleAdvanceTextEditor}
-                                    active={showFormattingBar}
-                                    disabled={showPreview}
-                                />
-                                <Separator/>
-                                {fileUploadJSX}
-                                {emojiPicker}
                                 {sendButton}
                             </TexteditorActions>
                         )}
@@ -1114,6 +1248,18 @@ const AdvancedTextEditor = ({
             </div>
             {isInEditMode && containsAtMentionsInMessage && (
                 <MessageWithMentionsFooter/>
+            )}
+            {(voiceRecorder.errorMessage || voiceRecorder.hintMessage) && (
+                <div
+                    className={classNames('VoiceRecorderNotice', {
+                        'VoiceRecorderNotice--error': Boolean(voiceRecorder.errorMessage),
+                    })}
+                    role='status'
+                    aria-live='polite'
+                    data-testid='voice-recorder-notice'
+                >
+                    {voiceRecorder.errorMessage || voiceRecorder.hintMessage}
+                </div>
             )}
             <Footer
                 postError={postError}

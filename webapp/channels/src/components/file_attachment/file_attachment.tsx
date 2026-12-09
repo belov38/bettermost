@@ -20,9 +20,11 @@ import {
     getFileType,
     loadImage,
 } from 'utils/utils';
+import {isAudioFile, type VoiceMessageMeta} from 'utils/voice_message';
 
 import FileThumbnail from './file_thumbnail';
 import FilenameOverlay from './filename_overlay';
+import VoiceAudioPlayer from './voice_audio_player/voice_audio_player';
 
 import type {PropsFromRedux} from './index';
 
@@ -52,6 +54,7 @@ type Props = PropsFromRedux & {
     disableThumbnail?: boolean;
     disableActions?: boolean;
     overrideGenerateFileDownloadUrl?: (fileId: string) => string;
+    voiceMeta?: VoiceMessageMeta;
 };
 
 export default function FileAttachment(props: Props) {
@@ -267,6 +270,18 @@ export default function FileAttachment(props: Props) {
     };
 
     const {compactDisplay, fileInfo} = props;
+
+    if (!compactDisplay && !props.isFileRejected && !props.disablePreview && isAudioFile(fileInfo)) {
+        return (
+            <VoiceAudioPlayer
+                fileInfo={fileInfo}
+                voiceMeta={props.voiceMeta}
+                canDownloadFiles={props.canDownloadFiles}
+                disableActions={props.disableActions}
+                overrideGenerateFileDownloadUrl={props.overrideGenerateFileDownloadUrl}
+            />
+        );
+    }
 
     let fileThumbnail;
     let fileDetail;
