@@ -7,8 +7,10 @@ import {
     ANDROID_PUSH_TOKEN_UPDATED_EVENT,
     getActiveAndroidPushProvider,
     getLoginCompatibleDeviceToken,
+    isAmbiguousTransportError,
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
+    rotateAndroidServerSessionEpoch,
     subscribeAndroidPushTokenUpdates,
     syncAndroidServerTokenWithLease,
 } from './android_push_provider';
@@ -116,8 +118,9 @@ describe('android_push_provider', () => {
                 leaseId: `lease-${++leaseCounter}`,
                 prefixedToken: latestToken,
                 generation: latestGen,
+                sessionEpoch: 1,
             })),
-            completeServerSyncLease: jest.fn(async (_serverUrl: string, _leaseId: string, sentGen: number, succeeded: boolean) => {
+            completeServerSyncLease: jest.fn(async (_serverUrl: string, _leaseId: string, sentGen: number, _sentSessionEpoch: number, succeeded: boolean) => {
                 if (succeeded && sentGen > confirmedGen) {
                     confirmedGen = sentGen;
                 }
@@ -167,5 +170,46 @@ describe('android_push_provider', () => {
         });
         expect(serverHistory).toEqual(['rustore_rn-v2:tok-A', 'rustore_rn-v2:tok-B']);
         expect(confirmedGen).toBe(2);
+    });
+
+    it('should distinguish ambiguous transport errors from definitive HTTP status errors and propagate ambiguousFailure + sessionEpoch', async () => {
+        expect(isAmbiguousTransportError({status_code: 400, message: 'bad request'})).toBe(false);
+        expect(isAmbiguousTransportError({status_code: 500, message: 'server error'})).toBe(false);
+        expect(isAmbiguousTransportError(new Error('timeout waiting for response'))).toBe(true);
+        expect(isAmbiguousTransportError({message: 'Network request failed'})).toBe(true);
+
+        Platform.OS = 'android';
+        const completeMock = jest.fn().mockResolvedValue({
+            superseded: false,
+            latestPrefixedToken: 'rustore_rn-v2:tok-A',
+            latestGeneration: 1,
+            confirmedUpToLatest: false,
+        });
+        const rotateMock = jest.fn().mockResolvedValue(2);
+        NativeModules.AndroidPushProvider = {
+            register: jest.fn(),
+            getActiveProvider: jest.fn(),
+            acquireServerSyncLease: jest.fn().mockResolvedValue({
+                serverUrl: 'https://srv1.example',
+                leaseId: 'lease-1',
+                prefixedToken: 'rustore_rn-v2:tok-A',
+                generation: 1,
+                sessionEpoch: 7,
+            }),
+            completeServerSyncLease: completeMock,
+            rotateServerSessionEpoch: rotateMock,
+            addListener: jest.fn(),
+            removeListeners: jest.fn(),
+        };
+
+        const res = await syncAndroidServerTokenWithLease('https://srv1.example', async () => ({
+            error: new Error('socket timeout after write'),
+        }));
+
+        expect(res.succeeded).toBe(false);
+        expect(completeMock).toHaveBeenCalledWith('https://srv1.example', 'lease-1', 1, 7, false, true);
+
+        await expect(rotateAndroidServerSessionEpoch('https://srv1.example')).resolves.toBe(2);
+        expect(rotateMock).toHaveBeenCalledWith('https://srv1.example');
     });
 });

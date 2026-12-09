@@ -5,11 +5,14 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -681,4 +684,130 @@ func TestRuStoreDisallowsRedirects(t *testing.T) {
 	assert.Equal(t, "rustore push API error (http=302 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
 	assert.EqualValues(t, 1, primaryHits.Load(), "redirects must not be retried")
 	assert.EqualValues(t, 0, redirectTargetHits.Load(), "redirect target must never be contacted or receive Bearer token")
+}
+
+type failingBodyReader struct {
+	prefix []byte
+	read   bool
+}
+
+func (r *failingBodyReader) Read(p []byte) (int, error) {
+	if !r.read {
+		r.read = true
+		n := copy(p, r.prefix)
+		return n, nil
+	}
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (r *failingBodyReader) Close() error { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestRuStoreOversizedOrTruncatedErrorBodyNeverRemovesToken(t *testing.T) {
+	validPrefix := `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`
+
+	t.Run("oversized body exceeding limit fails without REMOVE", func(t *testing.T) {
+		oversized := validPrefix + strings.Repeat(" ", ruStoreMaxErrorBodyBytes)
+		srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(oversized))
+		}, nil, nil)
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: "healthy-token-oversized",
+			Type:     model.PushTypeMessage,
+		})
+		assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=404 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
+	})
+
+	t.Run("mid-read error after valid JSON prefix fails without REMOVE", func(t *testing.T) {
+		logger, err := mlog.NewLogger()
+		require.NoError(t, err)
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ProjectID:    "project-42",
+			ServiceToken: "s2s-secret-token",
+			Endpoint:     "https://vkpns.rustore.ru",
+		}, logger, nil, nil, 30, 8)
+		srv.httpClient = &http.Client{
+			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Body:       &failingBodyReader{prefix: []byte(validPrefix)},
+					Header:     make(http.Header),
+				}, nil
+			}),
+		}
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: "healthy-token-midread",
+			Type:     model.PushTypeMessage,
+		})
+		assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=404 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
+	})
+
+	t.Run("trailing garbage after valid JSON object fails without REMOVE", func(t *testing.T) {
+		srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(validPrefix + ` {"extra":"garbage"}`))
+		}, nil, nil)
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: "healthy-token-trailing",
+			Type:     model.PushTypeMessage,
+		})
+		assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=404 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
+	})
+}
+
+func TestRuStoreSanitizesTransportErrors(t *testing.T) {
+	sensitiveSecret := "secret-location-header-token-xyz"
+	logger, buf := newCapturingLogger(t)
+
+	srv := NewRuStoreNotificationServer(RuStorePushSettings{
+		Type:         pushNotifyRuStoreReactNative,
+		ProjectID:    "project-42",
+		ServiceToken: "super-secret-rustore-s2s-token",
+		Endpoint:     "https://vkpns.rustore.ru",
+	}, logger, nil, nil, 10, 5)
+	srv.httpClient = &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			return nil, errors.New("failed to parse Location header: http://[::1]:" + sensitiveSecret)
+		}),
+	}
+	require.NoError(t, srv.Initialize())
+
+	err := srv.sendOnce(context.Background(), []byte(`{}`))
+	require.Error(t, err)
+	assert.Equal(t, "rustore push transport error", err.Error())
+	assert.NotContains(t, err.Error(), sensitiveSecret)
+
+	resp := srv.SendNotification(2, &model.PushNotification{
+		ServerId: "srv-1",
+		DeviceId: "token-transport-err",
+		Type:     model.PushTypeMessage,
+	})
+	assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+	assert.Equal(t, "rustore push transport error", resp[PUSH_STATUS_ERROR_MSG])
+	assert.NotContains(t, resp[PUSH_STATUS_ERROR_MSG], sensitiveSecret)
+
+	_ = flushLogs(t, logger, buf)
+	assert.NotContains(t, buf.String(), sensitiveSecret)
+
+	// Preserves context timeout & cancellation classification.
+	assert.True(t, errors.Is(sanitizeRuStoreTransportError(context.DeadlineExceeded), context.DeadlineExceeded))
+	assert.True(t, isRuStoreRetryable(sanitizeRuStoreTransportError(context.DeadlineExceeded)))
+	assert.True(t, errors.Is(sanitizeRuStoreTransportError(context.Canceled), context.Canceled))
+	assert.False(t, isRuStoreRetryable(sanitizeRuStoreTransportError(context.Canceled)))
 }

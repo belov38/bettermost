@@ -13,6 +13,7 @@ import DatabaseManager from '@database/manager';
 import {
     clearAndroidDeferredPushSync,
     getLoginCompatibleDeviceToken,
+    rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
 import IntuneManager from '@managers/intune_manager';
 import NetworkManager from '@managers/network_manager';
@@ -170,6 +171,7 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
         const {error} = await loginEntry({serverUrl});
+        await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         if (deviceToken && !getLoginCompatibleDeviceToken(deviceToken)) {
             await setExtraSessionProps(serverUrl);
@@ -241,6 +243,7 @@ export const logout = async (
         }
     }
 
+    rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
     WebsocketManager.getClient(serverUrl)?.close(true);
     if (!skipEvents) {
         DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {serverUrl, removeServer});
@@ -331,6 +334,7 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
         const {error} = await loginEntry({serverUrl});
+        await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
         await DatabaseManager.setActiveServerDatabase(serverUrl, {
             skipMAMEnrollmentCheck: skipChecks,
             skipJailbreakCheck: skipChecks,
@@ -513,6 +517,7 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     try {
         await addPushProxyVerificationStateFromLogin(serverUrlToUse);
         const {error} = await loginEntry({serverUrl: serverUrlToUse});
+        await rotateAndroidServerSessionEpoch(serverUrlToUse).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrlToUse).catch(() => undefined);
         if (magicDeviceId && !getLoginCompatibleDeviceToken(magicDeviceId)) {
             await setExtraSessionProps(serverUrlToUse);

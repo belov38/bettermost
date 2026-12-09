@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -341,17 +342,34 @@ func (me *RuStoreNotificationServer) sendURL() string {
 	return fmt.Sprintf("%s/v1/projects/%s/messages:send", me.endpoint, url.PathEscape(me.projectID))
 }
 
+func sanitizeRuStoreTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("rustore push transport timeout: %w", context.DeadlineExceeded)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("rustore push transport canceled: %w", context.Canceled)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("rustore push transport timeout: %w", context.DeadlineExceeded)
+	}
+	return errors.New("rustore push transport error")
+}
+
 func (me *RuStoreNotificationServer) sendOnce(ctx context.Context, payload []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, me.sendURL(), bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return sanitizeRuStoreTransportError(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+me.serviceToken)
 
 	resp, err := me.httpClient.Do(req)
 	if err != nil {
-		return err
+		return sanitizeRuStoreTransportError(err)
 	}
 	defer resp.Body.Close()
 
@@ -360,7 +378,14 @@ func (me *RuStoreNotificationServer) sendOnce(ctx context.Context, payload []byt
 		return nil
 	}
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, ruStoreMaxErrorBodyBytes))
+	// Read up to limit+1 bytes so truncated/oversized error responses or read errors
+	// are treated as unstructured FAIL and never trigger destructive token REMOVE.
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, ruStoreMaxErrorBodyBytes+1))
+	if readErr != nil || len(body) > ruStoreMaxErrorBodyBytes {
+		return &ruStoreAPIError{
+			HTTPStatus: resp.StatusCode,
+		}
+	}
 	return parseRuStoreAPIError(resp.StatusCode, body)
 }
 
@@ -433,27 +458,34 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 	}
 
 	var env ruStoreErrorEnvelope
-	if len(body) > 0 && json.Unmarshal(body, &env) == nil && env.Error != nil {
-		p := env.Error
-		rawStatus := strings.TrimSpace(p.Status)
-		var rawDetailErrorCode string
-		for _, d := range p.Details {
-			if ec := strings.TrimSpace(d.ErrorCode); ec != "" {
-				rawDetailErrorCode = ec
-				break
+	if len(body) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(body))
+		if dec.Decode(&env) == nil && env.Error != nil {
+			var trailing any
+			if !errors.Is(dec.Decode(&trailing), io.EOF) {
+				return apiErr
 			}
-		}
+			p := env.Error
+			rawStatus := strings.TrimSpace(p.Status)
+			var rawDetailErrorCode string
+			for _, d := range p.Details {
+				if ec := strings.TrimSpace(d.ErrorCode); ec != "" {
+					rawDetailErrorCode = ec
+					break
+				}
+			}
 
-		// Per https://www.rustore.ru/help/en/sdk/push-notifications/send-push-notifications,
-		// genuine RuStore Push API errors include an explicit numeric error.code
-		// matching the HTTP status code alongside status/details. Missing or
-		// mismatched error.code must not be treated as a valid vendor error.
-		if p.Code != 0 && p.Code == statusCode && (rawStatus != "" || rawDetailErrorCode != "") {
-			apiErr.Structured = true
-			apiErr.Code = p.Code
-			apiErr.Status = normalizeRuStoreErrorCode(rawStatus)
-			apiErr.ErrorCode = normalizeRuStoreErrorCode(rawDetailErrorCode)
-			apiErr.message = strings.TrimSpace(p.Message)
+			// Per https://www.rustore.ru/help/en/sdk/push-notifications/send-push-notifications,
+			// genuine RuStore Push API errors include an explicit numeric error.code
+			// matching the HTTP status code alongside status/details. Missing or
+			// mismatched error.code must not be treated as a valid vendor error.
+			if p.Code != 0 && p.Code == statusCode && (rawStatus != "" || rawDetailErrorCode != "") {
+				apiErr.Structured = true
+				apiErr.Code = p.Code
+				apiErr.Status = normalizeRuStoreErrorCode(rawStatus)
+				apiErr.ErrorCode = normalizeRuStoreErrorCode(rawDetailErrorCode)
+				apiErr.message = strings.TrimSpace(p.Message)
+			}
 		}
 	}
 

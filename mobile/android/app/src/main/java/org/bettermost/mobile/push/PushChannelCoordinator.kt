@@ -407,21 +407,28 @@ class PushChannelCoordinator(
         const val RUSTORE_INSTALLER_PACKAGE = "ru.vk.store"
     }
 
-    private val lock = Any()
+    private val stateLock = Any()
+    private val registrationLock = Any()
 
-    fun getActiveProvider(): String? = synchronized(lock) {
+    fun getActiveProvider(): String? = synchronized(stateLock) {
         storage.getActiveProvider() ?: legacyTokenProvider?.getLegacyRegistration()?.first
     }
 
-    fun getPendingCleanupProvider(): String? = synchronized(lock) {
+    fun getPendingCleanupProvider(): String? = synchronized(stateLock) {
         storage.getPendingCleanupProvider()
     }
 
-    fun getPendingCleanupToken(): String? = synchronized(lock) {
+    fun getPendingCleanupToken(): String? = synchronized(stateLock) {
         storage.getPendingCleanupToken()
     }
 
-    fun register(preferRuStore: Boolean): PushRegistration? = synchronized(lock) {
+    /**
+     * Resolves a working push delivery channel WITHOUT holding [stateLock] across
+     * slow SDK IPC (availability check / token fetch), so incoming push callbacks
+     * in RuStorePushMessagingService / BettermostFcmMessagingService never block
+     * behind SDK registration timeouts.
+     */
+    fun register(preferRuStore: Boolean): PushRegistration? = synchronized(registrationLock) {
         val ordered = orderAdapters(preferRuStore)
         for (adapter in ordered) {
             if (!adapter.isConfigured()) {
@@ -450,57 +457,77 @@ class PushChannelCoordinator(
                 continue
             }
 
-            var previousProvider = storage.getActiveProvider()
-            var previousToken = storage.getActiveToken()
-            if (previousProvider == null) {
-                val legacy = legacyTokenProvider?.getLegacyRegistration()
-                if (legacy != null) {
-                    previousProvider = legacy.first
-                    previousToken = legacy.second
-                    logger.debug("PushChannelCoordinator: detected legacy registration provider=$previousProvider for conservative handover")
+            return@synchronized synchronized(stateLock) {
+                var previousProvider = storage.getActiveProvider()
+                var previousToken = storage.getActiveToken()
+                if (previousProvider == null) {
+                    val legacy = legacyTokenProvider?.getLegacyRegistration()
+                    if (legacy != null) {
+                        previousProvider = legacy.first
+                        previousToken = legacy.second
+                        logger.debug("PushChannelCoordinator: detected legacy registration provider=$previousProvider for conservative handover")
+                    }
                 }
-            }
 
-            if (previousProvider != null && previousProvider != adapter.providerId) {
-                storage.setPendingCleanupRegistration(previousProvider, previousToken)
-                logger.debug("PushChannelCoordinator: deferred cleanup for previous provider=$previousProvider until servers sync")
-            } else if (storage.getPendingCleanupProvider() == adapter.providerId) {
-                storage.setPendingCleanupRegistration(null, null)
-            }
+                if (previousProvider != null && previousProvider != adapter.providerId) {
+                    storage.setPendingCleanupRegistration(previousProvider, previousToken)
+                    logger.debug("PushChannelCoordinator: deferred cleanup for previous provider=$previousProvider until servers sync")
+                } else if (storage.getPendingCleanupProvider() == adapter.providerId) {
+                    storage.setPendingCleanupRegistration(null, null)
+                }
 
-            val generation = storage.saveActiveRegistration(adapter.providerId, token)
-            val changed = previousProvider != adapter.providerId || previousToken != token
-            logger.debug("PushChannelCoordinator: selected provider=${adapter.providerId} changed=$changed gen=$generation")
-            return PushRegistration(
-                provider = adapter.providerId,
-                token = token,
-                changed = changed,
-                generation = generation,
-            )
+                val generation = storage.saveActiveRegistration(adapter.providerId, token)
+                val changed = previousProvider != adapter.providerId || previousToken != token
+                logger.debug("PushChannelCoordinator: selected provider=${adapter.providerId} changed=$changed gen=$generation")
+                PushRegistration(
+                    provider = adapter.providerId,
+                    token = token,
+                    changed = changed,
+                    generation = generation,
+                )
+            }
         }
 
         logger.warn("PushChannelCoordinator: no working push delivery channel available")
-        return null
+        null
     }
 
-    fun completePendingCleanup(syncedPrefixedToken: String): Boolean = synchronized(lock) {
-        val pendingProvider = storage.getPendingCleanupProvider() ?: return false
-        val activeProvider = storage.getActiveProvider() ?: return false
-        val activeToken = storage.getActiveToken() ?: return false
-        val currentPrefixed = "$activeProvider-v2:$activeToken"
-        if (syncedPrefixedToken != currentPrefixed) {
-            logger.debug("PushChannelCoordinator: skipping cleanup for stale synced token")
-            return false
+    /**
+     * Completes deferred provider handover ONLY if BOTH [syncedPrefixedToken] AND
+     * [expectedGeneration] match the current active registration under [stateLock]
+     * (preventing premature deletion when a token string repeats across RuStore ->
+     * FCM -> RuStore switches). Deletes the old provider token outside [stateLock].
+     */
+    fun completePendingCleanup(
+        syncedPrefixedToken: String,
+        expectedGeneration: Long? = null,
+    ): Boolean {
+        val providerToDelete: String? = synchronized(stateLock) {
+            val pendingProvider = storage.getPendingCleanupProvider() ?: return false
+            val activeProvider = storage.getActiveProvider() ?: return false
+            val activeToken = storage.getActiveToken() ?: return false
+            val currentGeneration = storage.getTokenGeneration()
+            val currentPrefixed = "$activeProvider-v2:$activeToken"
+            if (syncedPrefixedToken != currentPrefixed) {
+                logger.debug("PushChannelCoordinator: skipping cleanup for stale synced token")
+                return false
+            }
+            if (expectedGeneration != null && currentGeneration != expectedGeneration) {
+                logger.debug("PushChannelCoordinator: skipping cleanup for stale generation=$expectedGeneration current=$currentGeneration")
+                return false
+            }
+
+            storage.setPendingCleanupRegistration(null, null)
+            if (pendingProvider != activeProvider) pendingProvider else null
         }
 
-        if (pendingProvider != activeProvider) {
-            cleanupPreviousProvider(pendingProvider)
+        if (providerToDelete != null) {
+            cleanupPreviousProvider(providerToDelete)
         }
-        storage.setPendingCleanupRegistration(null, null)
         return true
     }
 
-    fun onProviderTokenRotated(providerId: String, rawToken: String): PushRegistration? = synchronized(lock) {
+    fun onProviderTokenRotated(providerId: String, rawToken: String): PushRegistration? = synchronized(stateLock) {
         val token = rawToken.trim()
         if (token.isEmpty()) {
             logger.debug("PushChannelCoordinator: ignoring empty rotated token for provider=$providerId")
@@ -532,7 +559,7 @@ class PushChannelCoordinator(
         )
     }
 
-    fun isProviderAllowedForIncoming(providerId: String): Boolean = synchronized(lock) {
+    fun isProviderAllowedForIncoming(providerId: String): Boolean = synchronized(stateLock) {
         val adapter = adapters.find { it.providerId == providerId } ?: return false
         if (!adapter.isConfigured()) {
             return false
@@ -544,7 +571,7 @@ class PushChannelCoordinator(
             pendingCleanup == providerId
     }
 
-    fun getExpectedTokensForProvider(providerId: String): Set<String> = synchronized(lock) {
+    fun getExpectedTokensForProvider(providerId: String): Set<String> = synchronized(stateLock) {
         val adapter = adapters.find { it.providerId == providerId } ?: return emptySet()
         if (!adapter.isConfigured()) {
             return emptySet()

@@ -47,6 +47,7 @@ import {
     clearAndroidDeferredPushSync,
     confirmAndroidPushTokenSynced,
     getActiveAndroidPushProvider,
+    getLatestAndroidPushTokenSnapshot,
     hasPendingAndroidPushSync,
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
@@ -75,6 +76,8 @@ class PushNotificationsSingleton {
     configured = false;
     activeAndroidProvider?: string;
     lastRegisteredToken?: string;
+    lastStoredAndroidGeneration = 0;
+    localTokenWriteQueue: Promise<void> = Promise.resolve();
     registrationPromise?: Promise<void>;
     pendingSyncServers = new Set<string>();
     appStateSubscription?: {remove: () => void};
@@ -152,7 +155,7 @@ class PushNotificationsSingleton {
                     const registration = await registerAndroidPushChannel();
                     if (registration?.provider && registration?.deviceToken) {
                         this.activeAndroidProvider = registration.provider;
-                        await this.registerDeviceToken(registration.provider, registration.deviceToken);
+                        await this.registerDeviceToken(registration.provider, registration.deviceToken, registration.generation);
                     } else {
                         logDebug('PushNotifications: No working Android push channel available');
                     }
@@ -460,7 +463,7 @@ class PushNotificationsSingleton {
         }
     };
 
-    registerDeviceToken = async (prefix: string, deviceToken: string) => {
+    registerDeviceToken = async (prefix: string, deviceToken: string, generation?: number) => {
         if (!prefix || !deviceToken) {
             logDebug('PushNotifications.registerDeviceToken: ignoring empty prefix or token');
             return;
@@ -468,21 +471,59 @@ class PushNotificationsSingleton {
 
         const token = `${prefix}-v2:${deviceToken}`;
         const isFirstConfig = !this.configured;
-        const nativeHasPending = Platform.OS === 'android' && isAndroidPushProviderAvailable() ?
-            await hasPendingAndroidPushSync().catch(() => false) :
-            false;
+        const useAndroidProvider = Platform.OS === 'android' && isAndroidPushProviderAvailable();
+        const nativeHasPending = useAndroidProvider ? await hasPendingAndroidPushSync().catch(() => false) : false;
         if (!isFirstConfig && this.lastRegisteredToken === token && this.pendingSyncServers.size === 0 && !nativeHasPending) {
             return;
         }
 
-        const storeResult = await storeDeviceToken(token);
-        if (storeResult && 'error' in storeResult && storeResult.error) {
-            logWarning('PushNotifications.registerDeviceToken: failed to store device token', getFullErrorMessage(storeResult.error));
+        let persisted = false;
+        const persistStep = this.localTokenWriteQueue.then(async () => {
+            if (useAndroidProvider) {
+                const latest = await getLatestAndroidPushTokenSnapshot().catch(() => null);
+                if (latest) {
+                    const staleGeneration = generation !== undefined && latest.generation > generation;
+                    const staleToken = latest.prefixedToken !== token;
+                    if (staleGeneration || staleToken) {
+                        logDebug('PushNotifications.registerDeviceToken: skipping stale local token write');
+                        return;
+                    }
+                } else if (generation !== undefined && generation < this.lastStoredAndroidGeneration) {
+                    logDebug('PushNotifications.registerDeviceToken: skipping older generation local token write');
+                    return;
+                }
+            }
+
+            const storeResult = await storeDeviceToken(token);
+            if (storeResult && 'error' in storeResult && storeResult.error) {
+                logWarning('PushNotifications.registerDeviceToken: failed to store device token', getFullErrorMessage(storeResult.error));
+                return;
+            }
+
+            if (useAndroidProvider) {
+                const latestAfter = await getLatestAndroidPushTokenSnapshot().catch(() => null);
+                if (latestAfter && ((generation !== undefined && latestAfter.generation > generation) || latestAfter.prefixedToken !== token)) {
+                    logDebug('PushNotifications.registerDeviceToken: superseded during storeDeviceToken; preserving newer state');
+                    return;
+                }
+                const committedGen = generation ?? latestAfter?.generation ?? this.lastStoredAndroidGeneration;
+                if (committedGen > this.lastStoredAndroidGeneration) {
+                    this.lastStoredAndroidGeneration = committedGen;
+                }
+            }
+
+            this.configured = true;
+            this.lastRegisteredToken = token;
+            persisted = true;
+        });
+
+        this.localTokenWriteQueue = persistStep.catch(() => undefined);
+        await persistStep;
+
+        if (!persisted) {
             return;
         }
 
-        this.configured = true;
-        this.lastRegisteredToken = token;
         const redactedDeviceId = deviceToken.substring(0, 16);
         logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
 
@@ -501,7 +542,7 @@ class PushNotificationsSingleton {
         }
 
         this.activeAndroidProvider = event.provider;
-        await this.registerDeviceToken(event.provider, event.deviceToken);
+        await this.registerDeviceToken(event.provider, event.deviceToken, event.generation);
     };
 
     onRemoteNotificationsRegistered = async (event: Registered) => {

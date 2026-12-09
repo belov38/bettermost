@@ -28,6 +28,7 @@ class AndroidPushProviderModule(
                 val result = Arguments.createMap().apply {
                     putString("provider", registration.provider)
                     putString("deviceToken", registration.token)
+                    putDouble("generation", registration.generation.toDouble())
                 }
                 promise.resolve(result)
             } catch (e: Exception) {
@@ -46,6 +47,24 @@ class AndroidPushProviderModule(
     }
 
     @ReactMethod
+    fun getLatestTokenSnapshot(promise: Promise) {
+        try {
+            val snapshot = AndroidPushChannelManager.getLatestTokenSnapshot(reactApplicationContext)
+            if (snapshot == null) {
+                promise.resolve(null)
+                return
+            }
+            val result = Arguments.createMap().apply {
+                putString("prefixedToken", snapshot.prefixedToken)
+                putDouble("generation", snapshot.generation.toDouble())
+            }
+            promise.resolve(result)
+        } catch (e: Exception) {
+            promise.reject("E_PUSH_SNAPSHOT", e.javaClass.simpleName, e)
+        }
+    }
+
+    @ReactMethod
     fun acquireServerSyncLease(serverUrl: String, promise: Promise) {
         executor.execute {
             try {
@@ -59,6 +78,7 @@ class AndroidPushProviderModule(
                     putString("leaseId", lease.leaseId)
                     putString("prefixedToken", lease.prefixedToken)
                     putDouble("generation", lease.generation.toDouble())
+                    putDouble("sessionEpoch", lease.sessionEpoch.toDouble())
                 }
                 promise.resolve(result)
             } catch (e: Exception) {
@@ -72,7 +92,9 @@ class AndroidPushProviderModule(
         serverUrl: String,
         leaseId: String,
         sentGeneration: Double,
+        sentSessionEpoch: Double,
         succeeded: Boolean,
+        ambiguousFailure: Boolean,
         promise: Promise,
     ) {
         executor.execute {
@@ -82,7 +104,9 @@ class AndroidPushProviderModule(
                     serverUrl = serverUrl,
                     leaseId = leaseId,
                     sentGeneration = sentGeneration.toLong(),
+                    sentSessionEpoch = sentSessionEpoch.toLong(),
                     succeeded = succeeded,
+                    ambiguousFailure = ambiguousFailure,
                 )
                 val result = Arguments.createMap().apply {
                     putBoolean("superseded", completion.superseded)
@@ -93,11 +117,22 @@ class AndroidPushProviderModule(
                     }
                     putDouble("latestGeneration", completion.latestGeneration.toDouble())
                     putBoolean("confirmedUpToLatest", completion.confirmedUpToLatest)
+                    putBoolean("needsDelayedReconciliation", completion.needsDelayedReconciliation)
                 }
                 promise.resolve(result)
             } catch (e: Exception) {
                 promise.reject("E_PUSH_COMPLETE_LEASE", e.javaClass.simpleName, e)
             }
+        }
+    }
+
+    @ReactMethod
+    fun rotateServerSessionEpoch(serverUrl: String, promise: Promise) {
+        try {
+            val epoch = AndroidPushChannelManager.rotateServerSessionEpoch(reactApplicationContext, serverUrl)
+            promise.resolve(epoch.toDouble())
+        } catch (e: Exception) {
+            promise.reject("E_PUSH_SESSION_EPOCH", e.javaClass.simpleName, e)
         }
     }
 
@@ -146,11 +181,13 @@ class AndroidPushProviderModule(
 
     @ReactMethod
     fun scheduleBackgroundTokenSync(promise: Promise) {
-        try {
-            AndroidPushChannelManager.enqueueBackgroundTokenSync(reactApplicationContext)
-            promise.resolve(true)
-        } catch (e: Exception) {
-            promise.reject("E_PUSH_SCHEDULE_SYNC", e.javaClass.simpleName, e)
+        executor.execute {
+            try {
+                val enqueued = AndroidPushChannelManager.enqueueBackgroundTokenSync(reactApplicationContext)
+                promise.resolve(enqueued)
+            } catch (e: Exception) {
+                promise.reject("E_PUSH_SCHEDULE_SYNC", e.javaClass.simpleName, e)
+            }
         }
     }
 

@@ -5,16 +5,18 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import com.facebook.react.bridge.Arguments
-import com.facebook.react.bridge.ReadableMap
 import com.mattermost.helpers.DatabaseHelper
 import com.mattermost.helpers.Network
-import com.mattermost.helpers.ResolvePromise
 import com.mattermost.helpers.database_extension.getActiveServerUrlsOrNull
 import com.mattermost.helpers.database_extension.updateDeviceToken
 import org.bettermost.mobile.BuildConfig
+import java.io.IOException
+import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,6 +29,8 @@ data class TokenSnapshot(
 
 enum class SyncHttpOutcome {
     SUCCESS,
+    PRE_DISPATCH_FAILURE,
+    AMBIGUOUS_TRANSPORT_FAILURE,
     RETRYABLE_FAILURE,
     UNSUPPORTED_OR_REJECTED,
     AUTH_OR_PROXY_REQUIRED,
@@ -36,6 +40,7 @@ enum class BackgroundSyncResult {
     NO_TOKEN,
     SUCCESS,
     DEFERRED_TO_CLIENT_OR_CAPABILITY,
+    RECONCILE_DELAYED,
     RETRY,
 }
 
@@ -44,6 +49,7 @@ data class ServerWriteLease(
     val leaseId: String,
     val prefixedToken: String,
     val generation: Long,
+    val sessionEpoch: Long,
 )
 
 data class LeaseCompletionResult(
@@ -51,17 +57,37 @@ data class LeaseCompletionResult(
     val latestPrefixedToken: String?,
     val latestGeneration: Long,
     val confirmedUpToLatest: Boolean,
+    val needsDelayedReconciliation: Boolean = false,
 )
+
+fun isHttpsServerUrl(serverUrl: String?): Boolean {
+    if (serverUrl.isNullOrBlank()) {
+        return false
+    }
+    return try {
+        val uri = URI(serverUrl.trim())
+        uri.scheme?.equals("https", ignoreCase = true) == true && !uri.host.isNullOrBlank()
+    } catch (_: Exception) {
+        false
+    }
+}
 
 interface PendingSyncStore {
     fun getLatestTokenSnapshot(): TokenSnapshot?
-    fun getConfirmedGeneration(serverUrl: String): Long
-    fun markServerConfirmed(serverUrl: String, generation: Long)
-    fun getDeferredGeneration(serverUrl: String): Long
-    fun markServerDeferred(serverUrl: String, generation: Long)
+    fun getSessionEpoch(serverUrl: String): Long = 0L
+    fun rotateSessionEpoch(serverUrl: String): Long = 0L
+    fun getConfirmedGeneration(serverUrl: String, sessionEpoch: Long = getSessionEpoch(serverUrl)): Long
+    fun markServerConfirmed(serverUrl: String, sessionEpoch: Long, generation: Long)
+    fun getDeferredGeneration(serverUrl: String, sessionEpoch: Long = getSessionEpoch(serverUrl)): Long
+    fun markServerDeferred(serverUrl: String, sessionEpoch: Long, generation: Long)
     fun clearDeferredForServer(serverUrl: String? = null)
+    fun getAmbiguousWatermark(serverUrl: String, sessionEpoch: Long = getSessionEpoch(serverUrl)): Long = 0L
+    fun markServerAmbiguous(serverUrl: String, sessionEpoch: Long, generation: Long) = Unit
+    fun clearAmbiguousWatermark(serverUrl: String, sessionEpoch: Long, reconciledGeneration: Long) = Unit
     fun requiresClientSync(serverUrl: String): Boolean = false
     fun setRequiresClientSync(serverUrl: String, required: Boolean) = Unit
+    fun isEnqueueRetryPending(): Boolean = false
+    fun setEnqueueRetryPending(pending: Boolean) = Unit
 }
 
 interface ServerListProvider {
@@ -75,9 +101,11 @@ interface ServerListProvider {
 
 interface DeviceTokenUpdater {
     /**
-     * Updates local app.db Global.deviceToken and returns true iff the write succeeded.
+     * Conditionally updates local app.db Global.deviceToken ONLY if [expectedGeneration]
+     * is still the latest active generation at commit time. Returns true iff the local
+     * DB is up to date for [expectedGeneration], or false if the write failed or was stale.
      */
-    fun updateLocalDeviceToken(prefixedToken: String): Boolean
+    fun updateLocalDeviceTokenIfCurrent(expectedGeneration: Long, prefixedToken: String): Boolean
 }
 
 interface ServerSessionSyncClient {
@@ -97,10 +125,10 @@ interface ServerSessionSyncClient {
  * Single authoritative, completion-bound per-server write lease manager shared
  * across BOTH native WorkManager sync and JS client sync (`setExtraSessionProps`).
  *
- * Unlike a thread-bound ReentrantLock, leases are held until the underlying
- * network PUT definitively settles (resolved or rejected), so local latch
- * timeouts or worker cancellation NEVER release an older in-flight PUT while it
- * can still commit on the server.
+ * Leases bind both `generation` AND `sessionEpoch` so:
+ * - Local wait timeouts or thread cancellation never release an in-flight PUT.
+ * - A stale in-flight completion from a previous logged-out session at the same
+ *   URL cannot confirm the newly authenticated session.
  */
 class ServerSyncLeaseManager {
     private class Slot {
@@ -122,6 +150,7 @@ class ServerSyncLeaseManager {
             slot.semaphore.release()
             return null
         }
+        val sessionEpoch = store.getSessionEpoch(serverUrl)
         val leaseId = UUID.randomUUID().toString()
         slot.activeLeaseId.set(leaseId)
         return ServerWriteLease(
@@ -129,6 +158,7 @@ class ServerSyncLeaseManager {
             leaseId = leaseId,
             prefixedToken = snapshot.prefixedToken,
             generation = snapshot.generation,
+            sessionEpoch = sessionEpoch,
         )
     }
 
@@ -143,36 +173,77 @@ class ServerSyncLeaseManager {
         serverUrl: String,
         leaseId: String,
         sentGeneration: Long,
+        sentSessionEpoch: Long,
         outcome: SyncHttpOutcome,
         store: PendingSyncStore,
+        isReconciliationPass: Boolean = false,
     ): LeaseCompletionResult {
         val slot = slots[serverUrl]
         if (slot == null || !slot.activeLeaseId.compareAndSet(leaseId, null)) {
             val latest = store.getLatestTokenSnapshot()
             val latestGen = latest?.generation ?: 0L
+            val currentEpoch = store.getSessionEpoch(serverUrl)
             return LeaseCompletionResult(
-                superseded = latestGen > sentGeneration,
+                superseded = latestGen > sentGeneration || currentEpoch != sentSessionEpoch,
                 latestPrefixedToken = latest?.prefixedToken,
                 latestGeneration = latestGen,
-                confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl) >= latestGen,
+                confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen,
             )
         }
         try {
-            // Strictly tie confirmation/deferral ONLY to the exact sentGeneration!
+            val currentEpoch = store.getSessionEpoch(serverUrl)
+            if (currentEpoch != sentSessionEpoch) {
+                // In-flight PUT belonged to an older logged-out session at this URL;
+                // never apply its confirmation or deferral to the current session.
+                val latest = store.getLatestTokenSnapshot()
+                val latestGen = latest?.generation ?: 0L
+                return LeaseCompletionResult(
+                    superseded = true,
+                    latestPrefixedToken = latest?.prefixedToken,
+                    latestGeneration = latestGen,
+                    confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen,
+                )
+            }
+
+            var needsDelayedReconciliation = false
             when (outcome) {
-                SyncHttpOutcome.SUCCESS -> store.markServerConfirmed(serverUrl, sentGeneration)
+                SyncHttpOutcome.SUCCESS -> {
+                    val ambiguous = store.getAmbiguousWatermark(serverUrl, sentSessionEpoch)
+                    store.markServerConfirmed(serverUrl, sentSessionEpoch, sentGeneration)
+                    if (ambiguous > 0L) {
+                        if (isReconciliationPass || ambiguous >= sentGeneration) {
+                            // Either this was the bounded delayed reconciliation pass, or the
+                            // ambiguous attempt itself was for this same (or newer) generation.
+                            store.clearAmbiguousWatermark(serverUrl, sentSessionEpoch, sentGeneration)
+                        } else {
+                            // An earlier generation suffered an ambiguous transport drop and may
+                            // still commit late on the server (UpdateDeviceId has no server-side CAS).
+                            // Trigger one bounded delayed reconciliation pass for the latest token.
+                            needsDelayedReconciliation = true
+                        }
+                    }
+                }
+                SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE -> {
+                    store.markServerAmbiguous(serverUrl, sentSessionEpoch, sentGeneration)
+                }
                 SyncHttpOutcome.UNSUPPORTED_OR_REJECTED,
                 SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
-                -> store.markServerDeferred(serverUrl, sentGeneration)
-                SyncHttpOutcome.RETRYABLE_FAILURE -> Unit
+                -> store.markServerDeferred(serverUrl, sentSessionEpoch, sentGeneration)
+                SyncHttpOutcome.PRE_DISPATCH_FAILURE,
+                SyncHttpOutcome.RETRYABLE_FAILURE,
+                -> Unit
             }
+
             val latest = store.getLatestTokenSnapshot()
             val latestGen = latest?.generation ?: 0L
             return LeaseCompletionResult(
                 superseded = latestGen > sentGeneration,
                 latestPrefixedToken = latest?.prefixedToken,
                 latestGeneration = latestGen,
-                confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl) >= latestGen,
+                confirmedUpToLatest = latest != null &&
+                    store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
+                    store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
+                needsDelayedReconciliation = needsDelayedReconciliation,
             )
         } finally {
             slot.semaphore.release()
@@ -182,10 +253,10 @@ class ServerSyncLeaseManager {
 
 /**
  * Authoritative native handover gate: verifies EVERY active server recorded in
- * app.db has confirmed the current token generation, no per-server write lease
- * is in flight, and local app.db Global.deviceToken is updated before deleting
- * the previous provider's token. Tolerates missing/unready DB or missing
- * credentials without prematurely cutting off the old channel.
+ * app.db has confirmed the current token generation for its current session epoch,
+ * has no pending ambiguous reconciliation, has no active write lease, and local
+ * app.db Global.deviceToken is updated for the exact generation before deleting
+ * the previous provider's token (rechecked under coordinator stateLock).
  */
 class AuthoritativeHandoverGate(
     private val store: PendingSyncStore,
@@ -211,8 +282,8 @@ class AuthoritativeHandoverGate(
             return false
         }
 
-        if (!localUpdater.updateLocalDeviceToken(snapshot.prefixedToken)) {
-            logger.warn("AuthoritativeHandoverGate: local DB deviceToken update failed; refusing handover cleanup")
+        if (!localUpdater.updateLocalDeviceTokenIfCurrent(snapshot.generation, snapshot.prefixedToken)) {
+            logger.warn("AuthoritativeHandoverGate: local DB deviceToken update failed or superseded; refusing handover cleanup")
             return false
         }
 
@@ -221,8 +292,13 @@ class AuthoritativeHandoverGate(
                 logger.debug("AuthoritativeHandoverGate: write lease still in flight; deferring handover cleanup")
                 return false
             }
-            if (store.getConfirmedGeneration(serverUrl) < snapshot.generation) {
+            val epoch = store.getSessionEpoch(serverUrl)
+            if (store.getConfirmedGeneration(serverUrl, epoch) < snapshot.generation) {
                 logger.debug("AuthoritativeHandoverGate: active server in app.db not yet confirmed for latest generation; keeping previous channel alive")
+                return false
+            }
+            if (store.getAmbiguousWatermark(serverUrl, epoch) in 1L until snapshot.generation) {
+                logger.debug("AuthoritativeHandoverGate: ambiguous transport reconciliation still pending; deferring handover cleanup")
                 return false
             }
         }
@@ -232,18 +308,25 @@ class AuthoritativeHandoverGate(
             return false
         }
 
-        return coordinator.completePendingCleanup(expectedPrefixedToken)
+        // Pass exact confirmed generation so PushChannelCoordinator rechecks it under stateLock
+        // even if a token string repeats across RuStore -> FCM -> RuStore switches.
+        return coordinator.completePendingCleanup(expectedPrefixedToken, snapshot.generation)
     }
 
     fun hasPendingSync(): Boolean {
+        if (store.isEnqueueRetryPending()) {
+            return true
+        }
         val snapshot = store.getLatestTokenSnapshot() ?: return false
         val activeServers = serverListProvider.getActiveServerUrls() ?: return true
         if (coordinator.getPendingCleanupProvider() != null) {
             return true
         }
         return activeServers.any { serverUrl ->
+            val epoch = store.getSessionEpoch(serverUrl)
             leaseManager.hasActiveLease(serverUrl) ||
-                store.getConfirmedGeneration(serverUrl) < snapshot.generation
+                store.getConfirmedGeneration(serverUrl, epoch) < snapshot.generation ||
+                store.getAmbiguousWatermark(serverUrl, epoch) in 1L until snapshot.generation
         }
     }
 }
@@ -261,6 +344,7 @@ class BackgroundTokenSyncCoordinator(
     private val leaseManager: ServerSyncLeaseManager = ServerSyncLeaseManager(),
     private val waitTimeoutMs: Long = 35_000L,
     private val onSupersededAfterSettled: (() -> Unit)? = null,
+    private val onNeedsDelayedReconciliation: (() -> Unit)? = null,
     private val onAllServersConfirmed: ((String) -> Unit)? = null,
 ) {
     companion object {
@@ -273,8 +357,8 @@ class BackgroundTokenSyncCoordinator(
             return BackgroundSyncResult.NO_TOKEN
         }
 
-        if (!localUpdater.updateLocalDeviceToken(initialSnapshot.prefixedToken)) {
-            logger.warn("BackgroundTokenSync: failed to persist device token to local DB; retrying without closing handover")
+        if (!localUpdater.updateLocalDeviceTokenIfCurrent(initialSnapshot.generation, initialSnapshot.prefixedToken)) {
+            logger.warn("BackgroundTokenSync: failed to persist device token to local DB (or superseded); retrying without closing handover")
             return BackgroundSyncResult.RETRY
         }
         var lastLocalUpdatedGen = initialSnapshot.generation
@@ -297,6 +381,7 @@ class BackgroundTokenSyncCoordinator(
 
         var needsRetry = false
         var hasDeferredServer = false
+        var needsDelayedReconciliation = false
 
         for (serverUrl in servers) {
             val serverOutcome = syncSingleServer(serverUrl, lastLocalUpdatedGen) { updatedGen ->
@@ -305,6 +390,7 @@ class BackgroundTokenSyncCoordinator(
             when (serverOutcome) {
                 SingleServerOutcome.CONFIRMED -> Unit
                 SingleServerOutcome.DEFERRED -> hasDeferredServer = true
+                SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION -> needsDelayedReconciliation = true
                 SingleServerOutcome.RETRY -> needsRetry = true
                 SingleServerOutcome.NO_TOKEN -> return BackgroundSyncResult.NO_TOKEN
             }
@@ -312,21 +398,31 @@ class BackgroundTokenSyncCoordinator(
 
         val finalSnapshot = store.getLatestTokenSnapshot() ?: return BackgroundSyncResult.NO_TOKEN
         if (finalSnapshot.generation != lastLocalUpdatedGen) {
-            if (!localUpdater.updateLocalDeviceToken(finalSnapshot.prefixedToken)) {
+            if (!localUpdater.updateLocalDeviceTokenIfCurrent(finalSnapshot.generation, finalSnapshot.prefixedToken)) {
                 logger.warn("BackgroundTokenSync: failed to update local DB for latest generation; retrying")
                 return BackgroundSyncResult.RETRY
             }
         }
 
         val anyLeaseInFlight = servers.any { leaseManager.hasActiveLease(it) }
-        val allConfirmed = !anyLeaseInFlight && servers.all { store.getConfirmedGeneration(it) >= finalSnapshot.generation }
-        val anyUnconfirmedDeferred = servers.any {
-            store.getConfirmedGeneration(it) < finalSnapshot.generation &&
-                store.getDeferredGeneration(it) >= finalSnapshot.generation
+        val allConfirmed = !anyLeaseInFlight && servers.all { serverUrl ->
+            val epoch = store.getSessionEpoch(serverUrl)
+            store.getConfirmedGeneration(serverUrl, epoch) >= finalSnapshot.generation &&
+                store.getAmbiguousWatermark(serverUrl, epoch) !in 1L until finalSnapshot.generation
+        }
+        val anyUnconfirmedDeferred = servers.any { serverUrl ->
+            val epoch = store.getSessionEpoch(serverUrl)
+            store.getConfirmedGeneration(serverUrl, epoch) < finalSnapshot.generation &&
+                store.getDeferredGeneration(serverUrl, epoch) >= finalSnapshot.generation
         }
 
-        if (needsRetry || anyLeaseInFlight || (!allConfirmed && !anyUnconfirmedDeferred && !hasDeferredServer)) {
+        if (needsRetry || anyLeaseInFlight || (!allConfirmed && !anyUnconfirmedDeferred && !hasDeferredServer && !needsDelayedReconciliation)) {
             return BackgroundSyncResult.RETRY
+        }
+
+        if (needsDelayedReconciliation) {
+            onNeedsDelayedReconciliation?.invoke()
+            return BackgroundSyncResult.RECONCILE_DELAYED
         }
 
         if (!allConfirmed) {
@@ -341,6 +437,7 @@ class BackgroundTokenSyncCoordinator(
     private enum class SingleServerOutcome {
         CONFIRMED,
         DEFERRED,
+        NEEDS_DELAYED_RECONCILIATION,
         RETRY,
         NO_TOKEN,
     }
@@ -362,25 +459,52 @@ class BackgroundTokenSyncCoordinator(
                 return SingleServerOutcome.RETRY
             } ?: return SingleServerOutcome.NO_TOKEN
 
-            if (store.getConfirmedGeneration(serverUrl) >= lease.generation) {
+            val epoch = lease.sessionEpoch
+            val alreadyConfirmed = store.getConfirmedGeneration(serverUrl, epoch) >= lease.generation
+            val ambiguousWatermark = store.getAmbiguousWatermark(serverUrl, epoch)
+            val isReconciliationPass = alreadyConfirmed && ambiguousWatermark in 1L until lease.generation
+
+            if (alreadyConfirmed && !isReconciliationPass) {
                 leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
                 return SingleServerOutcome.CONFIRMED
             }
 
-            if (store.requiresClientSync(serverUrl)) {
-                logger.debug("BackgroundTokenSync: deferring server that requires client-managed auth headers (e.g. preauth secret)")
-                leaseManager.complete(serverUrl, lease.leaseId, lease.generation, SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED, store)
+            if (!isHttpsServerUrl(serverUrl)) {
+                // Never transmit background bearer credentials over cleartext HTTP (CWE-319).
+                // Defer to foreground client policy without marking this generation confirmed.
+                logger.warn("BackgroundTokenSync: deferring non-HTTPS server URL in background sync")
+                leaseManager.complete(
+                    serverUrl = serverUrl,
+                    leaseId = lease.leaseId,
+                    sentGeneration = lease.generation,
+                    sentSessionEpoch = epoch,
+                    outcome = SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
+                    store = store,
+                )
                 return SingleServerOutcome.DEFERRED
             }
 
-            if (store.getDeferredGeneration(serverUrl) >= lease.generation) {
+            if (store.requiresClientSync(serverUrl)) {
+                logger.debug("BackgroundTokenSync: deferring server that requires client-managed auth headers (e.g. preauth secret)")
+                leaseManager.complete(
+                    serverUrl = serverUrl,
+                    leaseId = lease.leaseId,
+                    sentGeneration = lease.generation,
+                    sentSessionEpoch = epoch,
+                    outcome = SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
+                    store = store,
+                )
+                return SingleServerOutcome.DEFERRED
+            }
+
+            if (!isReconciliationPass && store.getDeferredGeneration(serverUrl, epoch) >= lease.generation) {
                 leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
                 return SingleServerOutcome.DEFERRED
             }
 
             if (lease.generation != currentLocalGen) {
-                if (!localUpdater.updateLocalDeviceToken(lease.prefixedToken)) {
-                    logger.warn("BackgroundTokenSync: local DB update failed before syncing newer generation")
+                if (!localUpdater.updateLocalDeviceTokenIfCurrent(lease.generation, lease.prefixedToken)) {
+                    logger.warn("BackgroundTokenSync: local DB update failed or superseded before syncing newer generation")
                     leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
                     return SingleServerOutcome.RETRY
                 }
@@ -399,14 +523,18 @@ class BackgroundTokenSyncCoordinator(
                         serverUrl = serverUrl,
                         leaseId = lease.leaseId,
                         sentGeneration = lease.generation,
+                        sentSessionEpoch = epoch,
                         outcome = outcome,
                         store = store,
+                        isReconciliationPass = isReconciliationPass,
                     )
                     settledOutcome.set(outcome)
                     settledCompletion.set(completion)
                     settledLatch.countDown()
                     if (completion.superseded) {
                         onSupersededAfterSettled?.invoke()
+                    } else if (completion.needsDelayedReconciliation) {
+                        onNeedsDelayedReconciliation?.invoke()
                     }
                 }
             }
@@ -415,7 +543,7 @@ class BackgroundTokenSyncCoordinator(
                 client.dispatchDeviceTokenSync(serverUrl, lease.prefixedToken, onSettled)
             } catch (e: Exception) {
                 logger.warn("BackgroundTokenSync: dispatch threw ${e.javaClass.simpleName}")
-                onSettled(SyncHttpOutcome.RETRYABLE_FAILURE)
+                onSettled(SyncHttpOutcome.PRE_DISPATCH_FAILURE)
             }
 
             val completed = try {
@@ -426,17 +554,18 @@ class BackgroundTokenSyncCoordinator(
             }
 
             if (!completed) {
-                // Intentionally do NOT release the lease here: the underlying network PUT
-                // may still commit on the server. The lease will be released exclusively
-                // inside `onSettled` once the HTTP call definitively settles.
                 logger.warn("BackgroundTokenSync: wait timed out or interrupted while PUT is still in flight; keeping per-server lease held until network settles")
                 return SingleServerOutcome.RETRY
             }
 
             val completion = settledCompletion.get()
             if (completion != null && completion.superseded) {
-                logger.debug("BackgroundTokenSync: in-flight PUT completed for stale gen=${lease.generation}; replaying latest gen=${completion.latestGeneration}")
+                logger.debug("BackgroundTokenSync: in-flight PUT completed for stale gen=${lease.generation}/epoch=$epoch; replaying latest")
                 continue
+            }
+
+            if (completion != null && completion.needsDelayedReconciliation) {
+                return SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION
             }
 
             return when (settledOutcome.get()) {
@@ -449,7 +578,10 @@ class BackgroundTokenSyncCoordinator(
                     logger.warn("BackgroundTokenSync: server requires client auth/proxy headers (e.g. X-Mattermost-Preauth-Secret); deferring to client sync and keeping previous channel open")
                     SingleServerOutcome.DEFERRED
                 }
-                SyncHttpOutcome.RETRYABLE_FAILURE -> SingleServerOutcome.RETRY
+                SyncHttpOutcome.PRE_DISPATCH_FAILURE,
+                SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE,
+                SyncHttpOutcome.RETRYABLE_FAILURE,
+                -> SingleServerOutcome.RETRY
             }
         }
 
@@ -474,73 +606,85 @@ class DatabaseServerListProvider(
 class DatabaseDeviceTokenUpdater(
     private val context: Context,
 ) : DeviceTokenUpdater {
-    override fun updateLocalDeviceToken(prefixedToken: String): Boolean {
-        return try {
-            val helper = DatabaseHelper.instance ?: return false
-            helper.init(context)
-            helper.updateDeviceToken(prefixedToken)
-        } catch (_: Exception) {
-            false
-        }
+    override fun updateLocalDeviceTokenIfCurrent(expectedGeneration: Long, prefixedToken: String): Boolean {
+        return AndroidPushChannelManager.persistLocalDeviceTokenIfCurrent(
+            context = context,
+            expectedGeneration = expectedGeneration,
+            prefixedToken = prefixedToken,
+        )
     }
 }
 
+/**
+ * Status-only synchronous OkHttp PUT transport executed on a background thread.
+ *
+ * Guarantees reliable lease settlement:
+ * - Refuses non-HTTPS URLs before dispatch (CWE-319).
+ * - Returns PRE_DISPATCH_FAILURE immediately if the API client disappeared (e.g. logout).
+ * - Reads only `response.code` inside `response.use {}` without parsing/converting the
+ *   response body, eliminating dropped promises on mid-body IOExceptions.
+ * - Classifies post-dispatch IOExceptions as AMBIGUOUS_TRANSPORT_FAILURE so bounded
+ *   reconciliation can reconcile the latest token if a stalled server write commits late.
+ */
 class NetworkSessionSyncClient(
     private val context: Context,
+    private val executor: ExecutorService = networkExecutor,
 ) : ServerSessionSyncClient {
     override fun dispatchDeviceTokenSync(
         serverUrl: String,
         prefixedToken: String,
         onSettled: (SyncHttpOutcome) -> Unit,
     ) {
-        Network.init(context)
-
-        val notificationsDisabled = try {
-            !NotificationManagerCompat.from(context).areNotificationsEnabled()
-        } catch (_: Exception) {
-            false
+        if (!isHttpsServerUrl(serverUrl)) {
+            onSettled(SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED)
+            return
         }
 
-        val headers = Arguments.createMap().apply {
-            putString("Content-Type", "application/json")
-        }
-        val body = Arguments.createMap().apply {
-            putString("device_id", prefixedToken)
-            putString("device_notification_disabled", notificationsDisabled.toString())
-            putString("mobile_version", BuildConfig.VERSION_NAME)
-        }
-        val options = Arguments.createMap().apply {
-            putMap("headers", headers)
-            putMap("body", body)
-        }
+        executor.execute {
+            var outcome = SyncHttpOutcome.PRE_DISPATCH_FAILURE
+            try {
+                Network.init(context)
 
-        val promise = object : ResolvePromise() {
-            private fun fail() {
-                onSettled(SyncHttpOutcome.RETRYABLE_FAILURE)
+                val notificationsDisabled = try {
+                    !NotificationManagerCompat.from(context).areNotificationsEnabled()
+                } catch (_: Exception) {
+                    false
+                }
+
+                val headers = Arguments.createMap().apply {
+                    putString("Content-Type", "application/json")
+                }
+                val body = Arguments.createMap().apply {
+                    putString("device_id", prefixedToken)
+                    putString("device_notification_disabled", notificationsDisabled.toString())
+                    putString("mobile_version", BuildConfig.VERSION_NAME)
+                }
+                val options = Arguments.createMap().apply {
+                    putMap("headers", headers)
+                    putMap("body", body)
+                }
+
+                val response = Network.putSync(serverUrl, "/api/v4/users/sessions/device", options)
+                outcome = if (response == null) {
+                    // Client disappeared (e.g. concurrent logout) before dispatch.
+                    SyncHttpOutcome.PRE_DISPATCH_FAILURE
+                } else {
+                    val statusCode = response.use { it.code }
+                    classifyHttpStatus(statusCode)
+                }
+            } catch (_: IOException) {
+                outcome = SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE
+            } catch (_: Exception) {
+                outcome = SyncHttpOutcome.PRE_DISPATCH_FAILURE
+            } finally {
+                onSettled(outcome)
             }
-
-            override fun resolve(value: Any?) {
-                val map = value as? ReadableMap
-                val statusCode = if (map != null && map.hasKey("code")) map.getInt("code") else 0
-                onSettled(classifyHttpStatus(statusCode))
-            }
-
-            override fun reject(code: String) = fail()
-            override fun reject(code: String, message: String?) = fail()
-            override fun reject(code: String, throwable: Throwable?) = fail()
-            override fun reject(code: String, message: String?, throwable: Throwable?) = fail()
-            override fun reject(throwable: Throwable) = fail()
-            override fun reject(throwable: Throwable, userInfo: com.facebook.react.bridge.WritableMap) = fail()
-            override fun reject(code: String, userInfo: com.facebook.react.bridge.WritableMap) = fail()
-            override fun reject(code: String, throwable: Throwable?, userInfo: com.facebook.react.bridge.WritableMap) = fail()
-            override fun reject(code: String, message: String?, userInfo: com.facebook.react.bridge.WritableMap) = fail()
-            override fun reject(code: String?, message: String?, throwable: Throwable?, userInfo: com.facebook.react.bridge.WritableMap?) = fail()
         }
-
-        Network.put(serverUrl, "/api/v4/users/sessions/device", options, promise)
     }
 
     companion object {
+        private val networkExecutor: ExecutorService = Executors.newCachedThreadPool()
+
         fun classifyHttpStatus(statusCode: Int): SyncHttpOutcome = when {
             statusCode in 200..299 -> SyncHttpOutcome.SUCCESS
             statusCode == 401 || statusCode == 403 -> SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED
@@ -559,6 +703,7 @@ class PushTokenSyncWorker(
             BackgroundSyncResult.RETRY -> Result.retry()
             BackgroundSyncResult.SUCCESS,
             BackgroundSyncResult.DEFERRED_TO_CLIENT_OR_CAPABILITY,
+            BackgroundSyncResult.RECONCILE_DELAYED,
             BackgroundSyncResult.NO_TOKEN,
             -> Result.success()
         }

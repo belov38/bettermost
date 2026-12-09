@@ -334,6 +334,46 @@ const sendExtraSessionPropsOnce = async (
     }
 };
 
+const MAX_NON_ANDROID_SYNC_REPLAYS = 4;
+const nonAndroidServerSyncQueues = new Map<string, Promise<void>>();
+
+const runSerializedNonAndroidSync = async (
+    serverUrl: string,
+    groupLabel?: RequestGroupLabel,
+): Promise<{error?: unknown}> => {
+    const previous = nonAndroidServerSyncQueues.get(serverUrl) ?? Promise.resolve();
+    let releaseQueue!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        releaseQueue = resolve;
+    });
+    const nextChain = previous.then(() => gate);
+    nonAndroidServerSyncQueues.set(serverUrl, nextChain);
+
+    await previous;
+    try {
+        /* eslint-disable no-await-in-loop */
+        for (let attempt = 0; attempt < MAX_NON_ANDROID_SYNC_REPLAYS; attempt++) {
+            const tokenBefore = await getDeviceToken();
+            const res = await sendExtraSessionPropsOnce(serverUrl, groupLabel, tokenBefore);
+            if (res && 'error' in res && res.error) {
+                return res;
+            }
+            const tokenAfter = await getDeviceToken();
+            if (tokenAfter && tokenAfter !== tokenBefore) {
+                continue;
+            }
+            return res;
+        }
+        /* eslint-enable no-await-in-loop */
+        return {};
+    } finally {
+        releaseQueue();
+        if (nonAndroidServerSyncQueues.get(serverUrl) === nextChain) {
+            nonAndroidServerSyncQueues.delete(serverUrl);
+        }
+    }
+};
+
 export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
     if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
         const leaseResult = await syncAndroidServerTokenWithLease(
@@ -351,7 +391,7 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
         return {};
     }
 
-    return sendExtraSessionPropsOnce(serverUrl, groupLabel);
+    return runSerializedNonAndroidSync(serverUrl, groupLabel);
 };
 
 export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGroupLabel) {

@@ -302,10 +302,11 @@ describe('actions/remote/entry/common', () => {
                         leaseId,
                         prefixedToken: latestToken,
                         generation: latestGen,
+                        sessionEpoch: 1,
                     };
                 };
 
-                const completeLease = async (_url: string, leaseId: string, sentGen: number, succeeded: boolean) => {
+                const completeLease = async (_url: string, leaseId: string, sentGen: number, _sentSessionEpoch: number, succeeded: boolean) => {
                     if (activeLeaseHolder === leaseId) {
                         if (succeeded && sentGen > confirmedGen) {
                             confirmedGen = sentGen;
@@ -463,9 +464,10 @@ describe('actions/remote/entry/common', () => {
                             leaseId,
                             prefixedToken: snapshot.prefixedToken,
                             generation: snapshot.generation,
+                            sessionEpoch: 1,
                         };
                     }),
-                    completeServerSyncLease: jest.fn(async (_url: string, leaseId: string, sentGen: number, succeeded: boolean) => {
+                    completeServerSyncLease: jest.fn(async (_url: string, leaseId: string, sentGen: number, _sentSessionEpoch: number, succeeded: boolean) => {
                         if (activeLeaseHolder === leaseId) {
                             if (succeeded && sentGen > confirmedGen) {
                                 confirmedGen = sentGen;
@@ -534,6 +536,67 @@ describe('actions/remote/entry/common', () => {
                 mockQuery.fetch.mockReturnValue(['true']);
                 Platform.OS = originalPlatform;
                 NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
+
+        it('should serialize concurrent iOS setExtraSessionProps across APNs token rotation so the newest token always lands last', async () => {
+            const {Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+
+            try {
+                Platform.OS = 'ios';
+                (RESULTS as any).GRANTED = 'granted';
+
+                let currentToken = 'apple_rn-v2:ios-A';
+                jest.mocked(getDeviceToken).mockImplementation(async () => currentToken);
+
+                let resolveFirstPermissions!: (val: {status: string}) => void;
+                let firstStartedResolve!: () => void;
+                const firstStarted = new Promise<void>((resolve) => {
+                    firstStartedResolve = resolve;
+                });
+                let permCall = 0;
+                require('react-native-permissions').checkNotifications = jest.fn(() => {
+                    permCall++;
+                    if (permCall === 1) {
+                        firstStartedResolve();
+                        return new Promise((resolve) => {
+                            resolveFirstPermissions = resolve;
+                        });
+                    }
+                    return Promise.resolve({status: RESULTS.GRANTED});
+                });
+
+                const writtenTokens: string[] = [];
+                mockClient.setExtraSessionProps.mockImplementation(async (deviceId: string) => {
+                    writtenTokens.push(deviceId);
+                    return {};
+                });
+
+                // 1. Initial sync reads ios-A and pauses inside checkNotifications.
+                const firstSync = setExtraSessionProps(serverUrl);
+                await firstStarted;
+
+                // 2. APNs rotates token to ios-B and triggers a second sync while firstSync is still in flight.
+                currentToken = 'apple_rn-v2:ios-B';
+                const rotatedSync = setExtraSessionProps(serverUrl);
+                await Promise.resolve();
+                await Promise.resolve();
+
+                // Second sync MUST wait behind the per-server queue until firstSync finishes.
+                expect(writtenTokens).toEqual([]);
+
+                // 3. First sync completes; serialized replay + queued sync finish with ios-B last.
+                resolveFirstPermissions({status: RESULTS.GRANTED});
+                const [firstRes, rotatedRes] = await Promise.all([firstSync, rotatedSync]);
+
+                expect(firstRes).toEqual({});
+                expect(rotatedRes).toEqual({});
+                expect(writtenTokens[0]).toBe('apple_rn-v2:ios-A');
+                expect(writtenTokens[writtenTokens.length - 1]).toBe('apple_rn-v2:ios-B');
+            } finally {
+                mockQuery.fetch.mockReturnValue(['true']);
+                Platform.OS = originalPlatform;
             }
         });
     });

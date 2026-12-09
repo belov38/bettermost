@@ -12,6 +12,9 @@ import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PushChannelCoordinatorTest {
     private class FakeAdapter(
@@ -556,5 +559,82 @@ class PushChannelCoordinatorTest {
         coordinator.register(preferRuStore = false)
         assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
         assertFalse(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))
+    }
+
+    @Test
+    fun slowSdkRegistrationDoesNotBlockIncomingMessageEligibilityCheck() {
+        val sdkEntered = CountDownLatch(1)
+        val releaseSdk = CountDownLatch(1)
+        val slowRuStore = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_RUSTORE
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean {
+                sdkEntered.countDown()
+                releaseSdk.await(5, TimeUnit.SECONDS)
+                return true
+            }
+            override fun getToken(): String = "rs-slow-tok"
+            override fun deleteToken() = Unit
+        }
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
+        val storage = InMemoryStorage(
+            provider = PushChannelCoordinator.PROVIDER_FCM,
+            token = "fcm-tok-existing",
+        )
+        val coordinator = PushChannelCoordinator(listOf(fcm, slowRuStore), storage, NoOpLogger)
+
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val regFuture = pool.submit<PushRegistration?> { coordinator.register(preferRuStore = true) }
+            assertTrue(sdkEntered.await(5, TimeUnit.SECONDS))
+
+            // Incoming callback must read active/pending eligibility without blocking on slow SDK IPC.
+            val startNanos = System.nanoTime()
+            assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
+            assertEquals(setOf("fcm-tok-existing"), coordinator.getExpectedTokensForProvider(PushChannelCoordinator.PROVIDER_FCM))
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            assertTrue("Expected non-blocking read, took ${elapsedMs}ms", elapsedMs < 500L)
+
+            releaseSdk.countDown()
+            val reg = regFuture.get(5, TimeUnit.SECONDS)
+            assertNotNull(reg)
+            assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg!!.provider)
+        } finally {
+            releaseSdk.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun completePendingCleanupRejectsStaleGenerationEvenWhenTokenStringRepeats() {
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, currentToken = "fcm-tok-1")
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, currentToken = "rs-same-tok")
+        val storage = InMemoryStorage()
+        val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger)
+
+        // Gen 1: RuStore ("rs-same-tok")
+        val gen1 = coordinator.register(preferRuStore = true)
+        assertEquals(1L, gen1?.generation)
+
+        // Gen 2: Switch to FCM ("fcm-tok-1")
+        rustore.available = false
+        val gen2 = coordinator.register(preferRuStore = true)
+        assertEquals(2L, gen2?.generation)
+
+        // Gen 3: Switch back to RuStore with the EXACT SAME token string ("rs-same-tok")
+        rustore.available = true
+        val gen3 = coordinator.register(preferRuStore = true)
+        assertEquals(3L, gen3?.generation)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, storage.getPendingCleanupProvider())
+
+        // Stale confirmation from gen 1 MUST NOT delete FCM even though token string matches!
+        assertFalse(coordinator.completePendingCleanup("rustore_rn-v2:rs-same-tok", expectedGeneration = 1L))
+        assertEquals(0, fcm.deleteTokenCalls)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, storage.getPendingCleanupProvider())
+
+        // Confirmation matching gen 3 succeeds and deletes FCM.
+        assertTrue(coordinator.completePendingCleanup("rustore_rn-v2:rs-same-tok", expectedGeneration = 3L))
+        assertEquals(1, fcm.deleteTokenCalls)
+        assertNull(storage.getPendingCleanupProvider())
     }
 }

@@ -2,11 +2,15 @@ package org.bettermost.mobile.push
 
 import android.content.Context
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.lifecycle.Observer
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import com.facebook.react.ReactApplication
 import com.facebook.react.bridge.Arguments
@@ -22,7 +26,10 @@ import com.mattermost.helpers.database_extension.getDeviceToken
 import com.mattermost.helpers.database_extension.updateDeviceToken
 import com.mattermost.turbolog.TurboLog
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class FcmChannelAdapter(
     private val context: Context,
@@ -108,6 +115,8 @@ class SharedPreferencesPushChannelStorage(
 ) : PushChannelStorage, PendingSyncStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    private fun sessionKey(serverUrl: String, sessionEpoch: Long): String = "$serverUrl#$sessionEpoch"
+
     @Synchronized
     override fun getActiveProvider(): String? = prefs.getString(KEY_ACTIVE_PROVIDER, null)
 
@@ -149,37 +158,55 @@ class SharedPreferencesPushChannelStorage(
     }
 
     @Synchronized
-    override fun getConfirmedGeneration(serverUrl: String): Long {
-        return readLongMap(KEY_CONFIRMED_GENERATIONS)[serverUrl] ?: 0L
+    override fun getSessionEpoch(serverUrl: String): Long {
+        return readLongMap(KEY_SESSION_EPOCHS)[serverUrl] ?: 0L
     }
 
     @Synchronized
-    override fun markServerConfirmed(serverUrl: String, generation: Long) {
+    override fun rotateSessionEpoch(serverUrl: String): Long {
+        val epochs = readLongMap(KEY_SESSION_EPOCHS)
+        val nextEpoch = (epochs[serverUrl] ?: 0L) + 1L
+        epochs[serverUrl] = nextEpoch
+        writeLongMap(KEY_SESSION_EPOCHS, epochs)
+        clearServerPrefixFromMap(KEY_DEFERRED_GENERATIONS, serverUrl)
+        clearServerPrefixFromMap(KEY_AMBIGUOUS_WATERMARKS, serverUrl)
+        return nextEpoch
+    }
+
+    @Synchronized
+    override fun getConfirmedGeneration(serverUrl: String, sessionEpoch: Long): Long {
+        return readLongMap(KEY_CONFIRMED_GENERATIONS)[sessionKey(serverUrl, sessionEpoch)] ?: 0L
+    }
+
+    @Synchronized
+    override fun markServerConfirmed(serverUrl: String, sessionEpoch: Long, generation: Long) {
+        val key = sessionKey(serverUrl, sessionEpoch)
         val confirmed = readLongMap(KEY_CONFIRMED_GENERATIONS)
-        val existing = confirmed[serverUrl] ?: 0L
+        val existing = confirmed[key] ?: 0L
         if (generation > existing) {
-            confirmed[serverUrl] = generation
+            confirmed[key] = generation
             writeLongMap(KEY_CONFIRMED_GENERATIONS, confirmed)
         }
         val deferred = readLongMap(KEY_DEFERRED_GENERATIONS)
-        val existingDeferred = deferred[serverUrl] ?: 0L
+        val existingDeferred = deferred[key] ?: 0L
         if (existingDeferred in 1L..generation) {
-            deferred.remove(serverUrl)
+            deferred.remove(key)
             writeLongMap(KEY_DEFERRED_GENERATIONS, deferred)
         }
     }
 
     @Synchronized
-    override fun getDeferredGeneration(serverUrl: String): Long {
-        return readLongMap(KEY_DEFERRED_GENERATIONS)[serverUrl] ?: 0L
+    override fun getDeferredGeneration(serverUrl: String, sessionEpoch: Long): Long {
+        return readLongMap(KEY_DEFERRED_GENERATIONS)[sessionKey(serverUrl, sessionEpoch)] ?: 0L
     }
 
     @Synchronized
-    override fun markServerDeferred(serverUrl: String, generation: Long) {
+    override fun markServerDeferred(serverUrl: String, sessionEpoch: Long, generation: Long) {
+        val key = sessionKey(serverUrl, sessionEpoch)
         val deferred = readLongMap(KEY_DEFERRED_GENERATIONS)
-        val existing = deferred[serverUrl] ?: 0L
+        val existing = deferred[key] ?: 0L
         if (generation > existing) {
-            deferred[serverUrl] = generation
+            deferred[key] = generation
             writeLongMap(KEY_DEFERRED_GENERATIONS, deferred)
         }
     }
@@ -190,9 +217,33 @@ class SharedPreferencesPushChannelStorage(
             prefs.edit().remove(KEY_DEFERRED_GENERATIONS).apply()
             return
         }
-        val deferred = readLongMap(KEY_DEFERRED_GENERATIONS)
-        if (deferred.remove(serverUrl) != null) {
-            writeLongMap(KEY_DEFERRED_GENERATIONS, deferred)
+        clearServerPrefixFromMap(KEY_DEFERRED_GENERATIONS, serverUrl)
+    }
+
+    @Synchronized
+    override fun getAmbiguousWatermark(serverUrl: String, sessionEpoch: Long): Long {
+        return readLongMap(KEY_AMBIGUOUS_WATERMARKS)[sessionKey(serverUrl, sessionEpoch)] ?: 0L
+    }
+
+    @Synchronized
+    override fun markServerAmbiguous(serverUrl: String, sessionEpoch: Long, generation: Long) {
+        val key = sessionKey(serverUrl, sessionEpoch)
+        val map = readLongMap(KEY_AMBIGUOUS_WATERMARKS)
+        val existing = map[key] ?: 0L
+        if (generation > existing) {
+            map[key] = generation
+            writeLongMap(KEY_AMBIGUOUS_WATERMARKS, map)
+        }
+    }
+
+    @Synchronized
+    override fun clearAmbiguousWatermark(serverUrl: String, sessionEpoch: Long, reconciledGeneration: Long) {
+        val key = sessionKey(serverUrl, sessionEpoch)
+        val map = readLongMap(KEY_AMBIGUOUS_WATERMARKS)
+        val existing = map[key] ?: 0L
+        if (existing in 1L..reconciledGeneration) {
+            map.remove(key)
+            writeLongMap(KEY_AMBIGUOUS_WATERMARKS, map)
         }
     }
 
@@ -209,6 +260,14 @@ class SharedPreferencesPushChannelStorage(
         if (changed) {
             prefs.edit().putStringSet(KEY_CLIENT_SYNC_REQUIRED, current).apply()
         }
+    }
+
+    @Synchronized
+    override fun isEnqueueRetryPending(): Boolean = prefs.getBoolean(KEY_ENQUEUE_RETRY_PENDING, false)
+
+    @Synchronized
+    override fun setEnqueueRetryPending(pending: Boolean) {
+        prefs.edit().putBoolean(KEY_ENQUEUE_RETRY_PENDING, pending).apply()
     }
 
     @Synchronized
@@ -232,6 +291,16 @@ class SharedPreferencesPushChannelStorage(
             }
         }
         editor.apply()
+    }
+
+    private fun clearServerPrefixFromMap(prefKey: String, serverUrl: String) {
+        val map = readLongMap(prefKey)
+        val prefix = "$serverUrl#"
+        val toRemove = map.keys.filter { it == serverUrl || it.startsWith(prefix) }
+        if (toRemove.isNotEmpty()) {
+            toRemove.forEach { map.remove(it) }
+            writeLongMap(prefKey, map)
+        }
     }
 
     private fun readLongMap(key: String): MutableMap<String, Long> {
@@ -265,9 +334,12 @@ class SharedPreferencesPushChannelStorage(
         private const val KEY_TOKEN_GENERATION = "token_generation"
         private const val KEY_PENDING_CLEANUP_PROVIDER = "pending_cleanup_provider"
         private const val KEY_PENDING_CLEANUP_TOKEN = "pending_cleanup_token"
-        private const val KEY_CONFIRMED_GENERATIONS = "confirmed_generations_json"
-        private const val KEY_DEFERRED_GENERATIONS = "deferred_generations_json"
+        private const val KEY_SESSION_EPOCHS = "session_epochs_json"
+        private const val KEY_CONFIRMED_GENERATIONS = "confirmed_generations_v2_json"
+        private const val KEY_DEFERRED_GENERATIONS = "deferred_generations_v2_json"
+        private const val KEY_AMBIGUOUS_WATERMARKS = "ambiguous_watermarks_json"
         private const val KEY_CLIENT_SYNC_REQUIRED = "client_sync_required_servers"
+        private const val KEY_ENQUEUE_RETRY_PENDING = "enqueue_retry_pending"
 
         fun formatPrefixedToken(providerId: String, token: String): String = "$providerId-v2:$token"
     }
@@ -291,8 +363,12 @@ object AndroidPushChannelManager {
     private const val TAG = "AndroidPushChannel"
     private const val UNIQUE_SYNC_WORK_NAME = "bettermost_push_token_sync"
     private const val FOREGROUND_JS_GRACE_DELAY_SECONDS = 5L
+    private const val AMBIGUOUS_RECONCILE_DELAY_SECONDS = 35L
+    private const val ENQUEUE_RESULT_TIMEOUT_SECONDS = 5L
 
     private val leaseManager = ServerSyncLeaseManager()
+    private val localDbWriteLock = Any()
+    private val enqueueExecutor = Executors.newSingleThreadScheduledExecutor()
 
     @Volatile
     private var coordinator: PushChannelCoordinator? = null
@@ -409,25 +485,48 @@ object AndroidPushChannelManager {
         false
     }
 
+    /**
+     * Conditionally persists [prefixedToken] to app.db Global.deviceToken ONLY if
+     * [expectedGeneration] is still the current generation at commit time, preventing
+     * delayed registration/rotation writes from overwriting a newer token.
+     */
+    fun persistLocalDeviceTokenIfCurrent(
+        context: Context,
+        expectedGeneration: Long,
+        prefixedToken: String,
+    ): Boolean = synchronized(localDbWriteLock) {
+        val appContext = context.applicationContext
+        val latest = getStorage(appContext).getLatestTokenSnapshot() ?: return false
+        if (latest.generation != expectedGeneration || latest.prefixedToken != prefixedToken) {
+            TurboLog.d(TAG, "Skipping stale app.db token write (expectedGen=$expectedGeneration currentGen=${latest.generation})")
+            return false
+        }
+        try {
+            val helper = DatabaseHelper.instance ?: return false
+            helper.init(appContext)
+            helper.updateDeviceToken(prefixedToken)
+        } catch (e: Exception) {
+            TurboLog.w(TAG, "Failed to persist device token to app.db: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    fun getLatestTokenSnapshot(context: Context): TokenSnapshot? =
+        getStorage(context.applicationContext).getLatestTokenSnapshot()
+
     fun register(context: Context): PushRegistration? {
         val appContext = context.applicationContext
         val preferRuStore = RuStorePushInitializer.isProjectConfigured() && isInstalledFromRuStore(appContext)
         val registration = getCoordinator(appContext).register(preferRuStore = preferRuStore) ?: return null
 
-        // Persist local DB token best-effort and schedule durable WorkManager sync BEFORE
-        // returning to React so a process crash between register() and JS sync never loses pending work.
         val prefixedToken = SharedPreferencesPushChannelStorage.formatPrefixedToken(
             registration.provider,
             registration.token,
         )
-        try {
-            DatabaseHelper.instance?.init(appContext)
-            DatabaseHelper.instance?.updateDeviceToken(prefixedToken)
-        } catch (e: Exception) {
-            TurboLog.w(TAG, "Failed to persist registered device token to app.db: ${e.javaClass.simpleName}")
-        }
+        persistLocalDeviceTokenIfCurrent(appContext, registration.generation, prefixedToken)
+
         if (registration.changed || hasPendingTokenSync(appContext)) {
-            enqueueBackgroundTokenSync(appContext, initialDelaySeconds = FOREGROUND_JS_GRACE_DELAY_SECONDS)
+            enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = FOREGROUND_JS_GRACE_DELAY_SECONDS)
         }
         return registration
     }
@@ -453,17 +552,32 @@ object AndroidPushChannelManager {
         serverUrl: String,
         leaseId: String,
         sentGeneration: Long,
+        sentSessionEpoch: Long,
         succeeded: Boolean,
+        ambiguousFailure: Boolean = false,
     ): LeaseCompletionResult {
-        val outcome = if (succeeded) SyncHttpOutcome.SUCCESS else SyncHttpOutcome.RETRYABLE_FAILURE
-        return leaseManager.complete(
+        val appContext = context.applicationContext
+        val outcome = when {
+            succeeded -> SyncHttpOutcome.SUCCESS
+            ambiguousFailure -> SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE
+            else -> SyncHttpOutcome.RETRYABLE_FAILURE
+        }
+        val result = leaseManager.complete(
             serverUrl = serverUrl,
             leaseId = leaseId,
             sentGeneration = sentGeneration,
+            sentSessionEpoch = sentSessionEpoch,
             outcome = outcome,
-            store = getStorage(context.applicationContext),
+            store = getStorage(appContext),
         )
+        if (result.needsDelayedReconciliation) {
+            enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = AMBIGUOUS_RECONCILE_DELAY_SECONDS)
+        }
+        return result
     }
+
+    fun rotateServerSessionEpoch(context: Context, serverUrl: String): Long =
+        getStorage(context.applicationContext).rotateSessionEpoch(serverUrl)
 
     fun confirmTokenSynced(context: Context, prefixedToken: String): Boolean =
         getHandoverGate(context).tryCompleteHandover(prefixedToken)
@@ -499,27 +613,29 @@ object AndroidPushChannelManager {
             registration.provider,
             registration.token,
         )
-        try {
-            DatabaseHelper.instance?.init(appContext)
-            DatabaseHelper.instance?.updateDeviceToken(prefixedToken)
-        } catch (e: Exception) {
-            TurboLog.w(TAG, "Failed to persist rotated device token to app.db: ${e.javaClass.simpleName}")
-        }
+        persistLocalDeviceTokenIfCurrent(appContext, registration.generation, prefixedToken)
 
-        // 2. Always enqueue durable WorkManager fallback BEFORE emitting JS event so
-        //    a process crash or missing JS listener never loses the pending generation.
+        // 2. Schedule durable WorkManager fallback off the service thread, observing
+        //    enqueue result and retaining a retry flag if enqueue fails.
         val hasActiveReact = hasActiveReactInstance(appContext)
         if (registration.changed || hasPendingTokenSync(appContext)) {
             val delaySeconds = if (hasActiveReact) FOREGROUND_JS_GRACE_DELAY_SECONDS else 0L
-            enqueueBackgroundTokenSync(appContext, initialDelaySeconds = delaySeconds)
+            enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = delaySeconds)
         }
 
-        // 3. Emit JS event as a fast-path hint, NEVER treating emission as confirmation.
+        // 3. Emit JS event as a fast-path hint (with authoritative generation), NEVER as confirmation.
         emitTokenUpdatedToJS(appContext, registration)
     }
 
-    fun enqueueBackgroundTokenSync(context: Context, initialDelaySeconds: Long = 0L) {
-        try {
+    /**
+     * Synchronously enqueues unique WorkManager sync and awaits the Operation result,
+     * returning `true` ONLY when WorkManager confirms enqueue succeeded.
+     * Must be called off the main/service thread.
+     */
+    fun enqueueBackgroundTokenSync(context: Context, initialDelaySeconds: Long = 0L): Boolean {
+        val appContext = context.applicationContext
+        val store = getStorage(appContext)
+        return try {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
@@ -529,14 +645,82 @@ object AndroidPushChannelManager {
             if (initialDelaySeconds > 0L) {
                 builder.setInitialDelay(initialDelaySeconds, TimeUnit.SECONDS)
             }
-            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            val operation = WorkManager.getInstance(appContext).enqueueUniqueWork(
                 UNIQUE_SYNC_WORK_NAME,
                 ExistingWorkPolicy.APPEND_OR_REPLACE,
                 builder.build(),
             )
-            TurboLog.d(TAG, "Enqueued background push token sync work (delay=${initialDelaySeconds}s)")
+            val confirmed = awaitOperationResult(operation, ENQUEUE_RESULT_TIMEOUT_SECONDS)
+            if (!confirmed) {
+                store.setEnqueueRetryPending(true)
+                TurboLog.w(TAG, "Timed out confirming background push token sync work enqueue")
+                return false
+            }
+            store.setEnqueueRetryPending(false)
+            TurboLog.d(TAG, "Confirmed background push token sync work enqueue (delay=${initialDelaySeconds}s)")
+            true
         } catch (e: Exception) {
+            store.setEnqueueRetryPending(true)
             TurboLog.w(TAG, "Failed to enqueue background push token sync: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private fun awaitOperationResult(operation: Operation, timeoutSeconds: Long): Boolean {
+        val stateLiveData = operation.state
+        val current = stateLiveData.value
+        if (current is Operation.State.SUCCESS) {
+            return true
+        }
+        if (current is Operation.State.FAILURE) {
+            throw current.throwable
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // Avoid blocking the main looper while waiting on main-thread LiveData delivery.
+            return false
+        }
+        val latch = CountDownLatch(1)
+        val terminalState = AtomicReference<Operation.State?>(null)
+        val mainHandler = Handler(Looper.getMainLooper())
+        lateinit var observer: Observer<Operation.State>
+        observer = Observer { state ->
+            if (state is Operation.State.SUCCESS || state is Operation.State.FAILURE) {
+                terminalState.compareAndSet(null, state)
+                stateLiveData.removeObserver(observer)
+                latch.countDown()
+            }
+        }
+        mainHandler.post {
+            stateLiveData.observeForever(observer)
+        }
+        val completed = try {
+            latch.await(timeoutSeconds, TimeUnit.SECONDS)
+        } finally {
+            mainHandler.post {
+                stateLiveData.removeObserver(observer)
+            }
+        }
+        if (!completed) {
+            return false
+        }
+        return when (val finalState = terminalState.get()) {
+            is Operation.State.SUCCESS -> true
+            is Operation.State.FAILURE -> throw finalState.throwable
+            else -> false
+        }
+    }
+
+    private fun enqueueBackgroundTokenSyncAsync(context: Context, initialDelaySeconds: Long) {
+        val appContext = context.applicationContext
+        getStorage(appContext).setEnqueueRetryPending(true)
+        enqueueExecutor.execute {
+            val enqueued = enqueueBackgroundTokenSync(appContext, initialDelaySeconds)
+            if (!enqueued) {
+                // Keep enqueueRetryPending=true and schedule one bounded retry off-thread.
+                enqueueExecutor.schedule({
+                    enqueueBackgroundTokenSync(appContext, initialDelaySeconds = 0L)
+                }, 10L, TimeUnit.SECONDS)
+            }
         }
     }
 
@@ -551,7 +735,10 @@ object AndroidPushChannelManager {
             logger = TurboLogPushChannelLogger,
             leaseManager = leaseManager,
             onSupersededAfterSettled = {
-                enqueueBackgroundTokenSync(appContext, initialDelaySeconds = 0L)
+                enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = 0L)
+            },
+            onNeedsDelayedReconciliation = {
+                enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = AMBIGUOUS_RECONCILE_DELAY_SECONDS)
             },
             onAllServersConfirmed = { syncedToken ->
                 handoverGate.tryCompleteHandover(syncedToken)
@@ -594,6 +781,7 @@ object AndroidPushChannelManager {
             val payload = Arguments.createMap().apply {
                 putString("provider", registration.provider)
                 putString("deviceToken", registration.token)
+                putDouble("generation", registration.generation.toDouble())
             }
             reactContext
                 .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)

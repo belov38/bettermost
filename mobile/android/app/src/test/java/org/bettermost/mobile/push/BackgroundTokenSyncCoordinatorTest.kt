@@ -21,9 +21,14 @@ class BackgroundTokenSyncCoordinatorTest {
         private var generation: Long = if (initialToken != null) 1L else 0L
         private var pendingCleanupProvider: String? = null
         private var pendingCleanupToken: String? = null
+        private val epochs = mutableMapOf<String, Long>()
         private val confirmed = mutableMapOf<String, Long>()
         private val deferred = mutableMapOf<String, Long>()
+        private val ambiguous = mutableMapOf<String, Long>()
         private val clientSyncRequired = mutableSetOf<String>()
+        private var enqueueRetryPending = false
+
+        private fun key(serverUrl: String, epoch: Long) = "$serverUrl#$epoch"
 
         @Synchronized
         fun rotateTo(newPrefixedToken: String): Long {
@@ -74,28 +79,43 @@ class BackgroundTokenSyncCoordinatorTest {
         }
 
         @Synchronized
-        override fun getConfirmedGeneration(serverUrl: String): Long = confirmed[serverUrl] ?: 0L
+        override fun getSessionEpoch(serverUrl: String): Long = epochs[serverUrl] ?: 0L
 
         @Synchronized
-        override fun markServerConfirmed(serverUrl: String, generation: Long) {
-            val existing = confirmed[serverUrl] ?: 0L
+        override fun rotateSessionEpoch(serverUrl: String): Long {
+            val next = (epochs[serverUrl] ?: 0L) + 1L
+            epochs[serverUrl] = next
+            clearDeferredForServer(serverUrl)
+            return next
+        }
+
+        @Synchronized
+        override fun getConfirmedGeneration(serverUrl: String, sessionEpoch: Long): Long =
+            confirmed[key(serverUrl, sessionEpoch)] ?: 0L
+
+        @Synchronized
+        override fun markServerConfirmed(serverUrl: String, sessionEpoch: Long, generation: Long) {
+            val k = key(serverUrl, sessionEpoch)
+            val existing = confirmed[k] ?: 0L
             if (generation > existing) {
-                confirmed[serverUrl] = generation
+                confirmed[k] = generation
             }
-            val existingDeferred = deferred[serverUrl] ?: 0L
+            val existingDeferred = deferred[k] ?: 0L
             if (existingDeferred in 1L..generation) {
-                deferred.remove(serverUrl)
+                deferred.remove(k)
             }
         }
 
         @Synchronized
-        override fun getDeferredGeneration(serverUrl: String): Long = deferred[serverUrl] ?: 0L
+        override fun getDeferredGeneration(serverUrl: String, sessionEpoch: Long): Long =
+            deferred[key(serverUrl, sessionEpoch)] ?: 0L
 
         @Synchronized
-        override fun markServerDeferred(serverUrl: String, generation: Long) {
-            val existing = deferred[serverUrl] ?: 0L
+        override fun markServerDeferred(serverUrl: String, sessionEpoch: Long, generation: Long) {
+            val k = key(serverUrl, sessionEpoch)
+            val existing = deferred[k] ?: 0L
             if (generation > existing) {
-                deferred[serverUrl] = generation
+                deferred[k] = generation
             }
         }
 
@@ -104,7 +124,30 @@ class BackgroundTokenSyncCoordinatorTest {
             if (serverUrl == null) {
                 deferred.clear()
             } else {
-                deferred.remove(serverUrl)
+                val prefix = "$serverUrl#"
+                deferred.keys.removeAll { it == serverUrl || it.startsWith(prefix) }
+            }
+        }
+
+        @Synchronized
+        override fun getAmbiguousWatermark(serverUrl: String, sessionEpoch: Long): Long =
+            ambiguous[key(serverUrl, sessionEpoch)] ?: 0L
+
+        @Synchronized
+        override fun markServerAmbiguous(serverUrl: String, sessionEpoch: Long, generation: Long) {
+            val k = key(serverUrl, sessionEpoch)
+            val existing = ambiguous[k] ?: 0L
+            if (generation > existing) {
+                ambiguous[k] = generation
+            }
+        }
+
+        @Synchronized
+        override fun clearAmbiguousWatermark(serverUrl: String, sessionEpoch: Long, reconciledGeneration: Long) {
+            val k = key(serverUrl, sessionEpoch)
+            val existing = ambiguous[k] ?: 0L
+            if (existing in 1L..reconciledGeneration) {
+                ambiguous.remove(k)
             }
         }
 
@@ -114,6 +157,14 @@ class BackgroundTokenSyncCoordinatorTest {
         @Synchronized
         override fun setRequiresClientSync(serverUrl: String, required: Boolean) {
             if (required) clientSyncRequired.add(serverUrl) else clientSyncRequired.remove(serverUrl)
+        }
+
+        @Synchronized
+        override fun isEnqueueRetryPending(): Boolean = enqueueRetryPending
+
+        @Synchronized
+        override fun setEnqueueRetryPending(pending: Boolean) {
+            enqueueRetryPending = pending
         }
     }
 
@@ -134,6 +185,18 @@ class BackgroundTokenSyncCoordinatorTest {
         override fun debug(message: String) = Unit
         override fun warn(message: String) = Unit
     }
+
+    private fun alwaysOkLocalUpdater(store: PendingSyncStore, recorded: MutableList<String>? = null) =
+        object : DeviceTokenUpdater {
+            override fun updateLocalDeviceTokenIfCurrent(expectedGeneration: Long, prefixedToken: String): Boolean {
+                val latest = store.getLatestTokenSnapshot() ?: return false
+                if (latest.generation != expectedGeneration || latest.prefixedToken != prefixedToken) {
+                    return false
+                }
+                recorded?.add(prefixedToken)
+                return true
+            }
+        }
 
     private fun syncClient(block: (String, String) -> SyncHttpOutcome): ServerSessionSyncClient {
         return object : ServerSessionSyncClient {
@@ -159,12 +222,7 @@ class BackgroundTokenSyncCoordinatorTest {
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls() = listOf("https://s1.example", "https://s2.example")
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String): Boolean {
-                    updatedLocal.add(prefixedToken)
-                    return true
-                }
-            },
+            localUpdater = alwaysOkLocalUpdater(store, updatedLocal),
             client = syncClient { serverUrl, prefixedToken ->
                 sent.add(serverUrl to prefixedToken)
                 SyncHttpOutcome.SUCCESS
@@ -198,9 +256,7 @@ class BackgroundTokenSyncCoordinatorTest {
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls() = listOf("https://s1.example", "https://s2.example")
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = true
-            },
+            localUpdater = alwaysOkLocalUpdater(store),
             client = syncClient { serverUrl, prefixedToken ->
                 sent.add(serverUrl to prefixedToken)
                 if (serverUrl == "https://s2.example" && !s2Online) {
@@ -236,9 +292,7 @@ class BackgroundTokenSyncCoordinatorTest {
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls() = listOf("https://legacy.example", "https://modern.example")
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = true
-            },
+            localUpdater = alwaysOkLocalUpdater(store),
             client = syncClient { serverUrl, _ ->
                 sent.add(serverUrl)
                 if (serverUrl == "https://legacy.example" && !legacyUpgraded) {
@@ -268,6 +322,38 @@ class BackgroundTokenSyncCoordinatorTest {
     }
 
     @Test
+    fun refusesCleartextHttpInBackgroundSyncWithoutSendingCredentialsOrConfirming() {
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
+        val sent = mutableListOf<String>()
+        val completedHandovers = mutableListOf<String>()
+
+        assertTrue(isHttpsServerUrl("https://secure.example"))
+        assertFalse(isHttpsServerUrl("http://cleartext.example"))
+        assertFalse(isHttpsServerUrl("ftp://invalid.example"))
+        assertFalse(isHttpsServerUrl(""))
+
+        val coordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = object : ServerListProvider {
+                override fun getActiveServerUrls() = listOf("http://cleartext.example", "https://secure.example")
+            },
+            localUpdater = alwaysOkLocalUpdater(store),
+            client = syncClient { serverUrl, _ ->
+                sent.add(serverUrl)
+                SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+            onAllServersConfirmed = { completedHandovers.add(it) },
+        )
+
+        assertEquals(BackgroundSyncResult.DEFERRED_TO_CLIENT_OR_CAPABILITY, coordinator.syncPending())
+        assertEquals(listOf("https://secure.example"), sent)
+        assertEquals(0L, store.getConfirmedGeneration("http://cleartext.example"))
+        assertEquals(1L, store.getConfirmedGeneration("https://secure.example"))
+        assertEquals(emptyList<String>(), completedHandovers)
+    }
+
+    @Test
     fun authRequiredOrPreauthSecretServerDefersToClientSyncWithoutClosingHandover() {
         val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
         store.setRequiresClientSync("https://preauth.example", true)
@@ -279,9 +365,7 @@ class BackgroundTokenSyncCoordinatorTest {
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls() = listOf("https://preauth.example", "https://proxy401.example")
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = true
-            },
+            localUpdater = alwaysOkLocalUpdater(store),
             client = syncClient { serverUrl, _ ->
                 sent.add(serverUrl)
                 SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED
@@ -305,6 +389,114 @@ class BackgroundTokenSyncCoordinatorTest {
     }
 
     @Test
+    fun sessionEpochDistinguishesLogoutReloginAtSameUrlAndRejectsOldSessionConfirmation() {
+        val serverUrl = "https://shared.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
+        val leaseManager = ServerSyncLeaseManager()
+        val sent = mutableListOf<Pair<Long, String>>()
+
+        // Account A logs in (epoch 1) and confirms gen 1.
+        val epochA = store.rotateSessionEpoch(serverUrl)
+        val leaseA = leaseManager.acquire(serverUrl, store)!!
+        assertEquals(epochA, leaseA.sessionEpoch)
+        val compA = leaseManager.complete(serverUrl, leaseA.leaseId, leaseA.generation, leaseA.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+        assertTrue(compA.confirmedUpToLatest)
+
+        // Account A starts an in-flight PUT for gen 2, then logs out & Account B logs in at SAME URL (epoch 2 -> 3).
+        store.rotateTo("rustore_rn-v2:tok-2")
+        val staleInFlightLeaseA = leaseManager.acquire(serverUrl, store)!!
+        assertEquals(epochA, staleInFlightLeaseA.sessionEpoch)
+
+        store.rotateSessionEpoch(serverUrl) // logout A
+        val epochB = store.rotateSessionEpoch(serverUrl) // login B
+
+        // Old in-flight completion from Account A MUST be rejected and NOT confirm Account B!
+        val staleComp = leaseManager.complete(
+            serverUrl,
+            staleInFlightLeaseA.leaseId,
+            staleInFlightLeaseA.generation,
+            staleInFlightLeaseA.sessionEpoch,
+            SyncHttpOutcome.SUCCESS,
+            store,
+        )
+        assertTrue(staleComp.superseded)
+        assertFalse(staleComp.confirmedUpToLatest)
+        assertEquals(0L, store.getConfirmedGeneration(serverUrl, epochB))
+
+        // Background worker MUST sync Account B (cannot reuse Account A's confirmation).
+        val coordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = object : ServerListProvider {
+                override fun getActiveServerUrls() = listOf(serverUrl)
+            },
+            localUpdater = alwaysOkLocalUpdater(store),
+            client = syncClient { url, token ->
+                sent.add(store.getSessionEpoch(url) to token)
+                SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+            leaseManager = leaseManager,
+        )
+        assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
+        assertEquals(listOf(epochB to "rustore_rn-v2:tok-2"), sent)
+        assertEquals(2L, store.getConfirmedGeneration(serverUrl, epochB))
+    }
+
+    @Test
+    fun ambiguousTransportFailureTriggersSingleBoundedReconciliationPassForLatestToken() {
+        val serverUrl = "https://s1.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-A")
+        val leaseManager = ServerSyncLeaseManager()
+        val sent = mutableListOf<String>()
+        val reconcileSignals = AtomicInteger(0)
+        val handovers = mutableListOf<String>()
+
+        var failAmbiguously = true
+        val coordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = object : ServerListProvider {
+                override fun getActiveServerUrls() = listOf(serverUrl)
+            },
+            localUpdater = alwaysOkLocalUpdater(store),
+            client = syncClient { _, token ->
+                sent.add(token)
+                if (failAmbiguously && token == "rustore_rn-v2:tok-A") {
+                    SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE
+                } else {
+                    SyncHttpOutcome.SUCCESS
+                }
+            },
+            logger = NoOpLogger,
+            leaseManager = leaseManager,
+            onNeedsDelayedReconciliation = { reconcileSignals.incrementAndGet() },
+            onAllServersConfirmed = { handovers.add(it) },
+        )
+
+        // 1. tok-A suffers ambiguous transport drop (server might still commit A late).
+        assertEquals(BackgroundSyncResult.RETRY, coordinator.syncPending())
+        assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(emptyList<String>(), handovers)
+
+        // 2. Rotation to tok-B (gen 2) succeeds -> triggers ONE bounded delayed reconciliation pass!
+        failAmbiguously = false
+        store.rotateTo("rustore_rn-v2:tok-B")
+        assertEquals(BackgroundSyncResult.RECONCILE_DELAYED, coordinator.syncPending())
+        assertTrue(reconcileSignals.get() >= 1)
+        assertEquals(emptyList<String>(), handovers)
+
+        // 3. Delayed reconciliation pass re-sends tok-B once, clears watermark, closes handover.
+        assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
+        assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(listOf("rustore_rn-v2:tok-B"), handovers)
+        assertEquals(listOf("rustore_rn-v2:tok-A", "rustore_rn-v2:tok-B", "rustore_rn-v2:tok-B"), sent)
+
+        // 4. Further runs are a no-op (strictly bounded, zero infinite retries).
+        sent.clear()
+        assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
+        assertEquals(emptyList<String>(), sent)
+    }
+
+    @Test
     fun localDbWriteFailureOrServerListReadFailureRetriesWithoutClosingHandover() {
         val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
         val completedHandovers = mutableListOf<String>()
@@ -316,7 +508,7 @@ class BackgroundTokenSyncCoordinatorTest {
                 override fun getActiveServerUrls() = emptyList<String>()
             },
             localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = false
+                override fun updateLocalDeviceTokenIfCurrent(expectedGeneration: Long, prefixedToken: String) = false
             },
             client = syncClient { _, _ ->
                 clientCalls++
@@ -334,9 +526,7 @@ class BackgroundTokenSyncCoordinatorTest {
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls(): List<String>? = null
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = true
-            },
+            localUpdater = alwaysOkLocalUpdater(store),
             client = syncClient { _, _ ->
                 clientCalls++
                 SyncHttpOutcome.SUCCESS
@@ -360,9 +550,7 @@ class BackgroundTokenSyncCoordinatorTest {
         val serverList = object : ServerListProvider {
             override fun getActiveServerUrls() = listOf(serverUrl)
         }
-        val localUpdater = object : DeviceTokenUpdater {
-            override fun updateLocalDeviceToken(prefixedToken: String) = true
-        }
+        val localUpdater = alwaysOkLocalUpdater(store)
         val handoverGate = AuthoritativeHandoverGate(store, serverList, localUpdater, leaseManager, channelCoordinator, NoOpLogger)
 
         val serverObservedTokens = mutableListOf<String>()
@@ -382,14 +570,12 @@ class BackgroundTokenSyncCoordinatorTest {
             leaseManager = leaseManager,
         )
 
-        // 1. JS acquires the authoritative per-server lease for generation 1 (tok-A) and holds PUT A in flight.
         val jsLeaseA = leaseManager.acquire(serverUrl, store)
         assertNotNull(jsLeaseA)
         assertEquals("rustore_rn-v2:tok-A", jsLeaseA!!.prefixedToken)
         assertEquals(1L, jsLeaseA.generation)
         assertTrue(handoverGate.hasPendingSync())
 
-        // 2. While JS PUT A is held in flight, rotation B arrives (gen 2) and Native Worker tries to sync B.
         store.rotateTo("rustore_rn-v2:tok-B")
         val pool = Executors.newSingleThreadExecutor()
         try {
@@ -400,30 +586,32 @@ class BackgroundTokenSyncCoordinatorTest {
             assertTrue(nativeStartedWaiting.await(5, TimeUnit.SECONDS))
             Thread.sleep(50)
 
-            // Native worker MUST still be blocked waiting on JS's lease; server has NOT received B yet.
             assertFalse(nativeRun.isDone)
             synchronized(serverObservedTokens) {
                 assertEquals(emptyList<String>(), serverObservedTokens)
             }
 
-            // 3. Held JS PUT A finally finishes on the server and completes its lease (gen 1 ONLY).
             synchronized(serverObservedTokens) {
                 serverObservedTokens.add(jsLeaseA.prefixedToken)
             }
-            val jsCompletion = leaseManager.complete(serverUrl, jsLeaseA.leaseId, jsLeaseA.generation, SyncHttpOutcome.SUCCESS, store)
+            val jsCompletion = leaseManager.complete(
+                serverUrl,
+                jsLeaseA.leaseId,
+                jsLeaseA.generation,
+                jsLeaseA.sessionEpoch,
+                SyncHttpOutcome.SUCCESS,
+                store,
+            )
             assertTrue(jsCompletion.superseded)
             assertFalse(jsCompletion.confirmedUpToLatest)
             assertEquals(1L, store.getConfirmedGeneration(serverUrl))
-            // Pending MUST remain true after stale gen 1 completion because gen 2 is unconfirmed!
             assertTrue(handoverGate.hasPendingSync())
 
-            // 4. Native worker now acquires lease strictly AFTER A settled and writes tok-B.
             assertEquals(BackgroundSyncResult.SUCCESS, nativeRun.get(5, TimeUnit.SECONDS))
         } finally {
             pool.shutdownNow()
         }
 
-        // Exact deterministic server state: [tok-A, tok-B], final token = tok-B, pending = false!
         assertEquals(listOf("rustore_rn-v2:tok-A", "rustore_rn-v2:tok-B"), serverObservedTokens)
         assertEquals(2L, store.getConfirmedGeneration(serverUrl))
         assertFalse(handoverGate.hasPendingSync())
@@ -445,7 +633,6 @@ class BackgroundTokenSyncCoordinatorTest {
                 onSettled: (SyncHttpOutcome) -> Unit,
             ) {
                 if (prefixedToken == "rustore_rn-v2:tok-A") {
-                    // Hold PUT A in flight past waitTimeoutMs!
                     heldPutCallback.set { outcome ->
                         synchronized(serverObservedTokens) {
                             serverObservedTokens.add(prefixedToken)
@@ -466,9 +653,7 @@ class BackgroundTokenSyncCoordinatorTest {
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls() = listOf(serverUrl)
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = true
-            },
+            localUpdater = alwaysOkLocalUpdater(store),
             client = asyncClient,
             logger = NoOpLogger,
             leaseManager = leaseManager,
@@ -476,12 +661,10 @@ class BackgroundTokenSyncCoordinatorTest {
             onSupersededAfterSettled = { supersededSignals.incrementAndGet() },
         )
 
-        // 1. Run 1 dispatches tok-A and hits local waitTimeoutMs BEFORE network settles -> RETRY, lease stays HELD!
         assertEquals(BackgroundSyncResult.RETRY, coordinator.syncPending())
         assertTrue(leaseManager.hasActiveLease(serverUrl))
         assertNotNull(heldPutCallback.get())
 
-        // 2. Rotation tok-B arrives; Run 2 starts on another thread and MUST wait until tok-A actually settles.
         store.rotateTo("rustore_rn-v2:tok-B")
         val pool = Executors.newSingleThreadExecutor()
         try {
@@ -492,11 +675,9 @@ class BackgroundTokenSyncCoordinatorTest {
                 assertEquals(emptyList<String>(), serverObservedTokens)
             }
 
-            // 3. Stale PUT A finally commits on network and fires onSettled -> releases lease & signals superseded.
             heldPutCallback.get()!!.invoke(SyncHttpOutcome.SUCCESS)
             assertEquals(1, supersededSignals.get())
 
-            // 4. Run 2 now acquires lease and sends tok-B strictly AFTER tok-A!
             assertEquals(BackgroundSyncResult.SUCCESS, run2.get(5, TimeUnit.SECONDS))
         } finally {
             pool.shutdownNow()
@@ -515,42 +696,35 @@ class BackgroundTokenSyncCoordinatorTest {
         val leaseManager = ServerSyncLeaseManager()
         val channelCoordinator = PushChannelCoordinator(listOf(fcm, rustore), store, NoOpLogger)
 
-        // Switch FCM -> RuStore (generation becomes 2, pendingCleanupProvider = android_rn).
         val reg = channelCoordinator.register(preferRuStore = true)
         assertNotNull(reg)
         assertEquals(2L, reg!!.generation)
         assertEquals(0, fcm.deleteTokenCalls)
 
-        // app.db has TWO active servers (srv-a and srv-b), even if JS only loaded srv-a at startup!
         var dbServers: List<String>? = listOf("https://srv-a.example", "https://srv-b.example")
         val gate = AuthoritativeHandoverGate(
             store = store,
             serverListProvider = object : ServerListProvider {
                 override fun getActiveServerUrls(): List<String>? = dbServers
             },
-            localUpdater = object : DeviceTokenUpdater {
-                override fun updateLocalDeviceToken(prefixedToken: String) = true
-            },
+            localUpdater = alwaysOkLocalUpdater(store),
             leaseManager = leaseManager,
             coordinator = channelCoordinator,
             logger = NoOpLogger,
         )
 
-        // Only srv-a confirmed gen 2; JS attempts confirmTokenSynced -> native gate MUST REFUSE cleanup!
-        store.markServerConfirmed("https://srv-a.example", 2L)
+        store.markServerConfirmed("https://srv-a.example", 0L, 2L)
         assertFalse(gate.tryCompleteHandover("rustore_rn-v2:rs-new"))
         assertEquals(0, fcm.deleteTokenCalls)
         assertTrue(gate.hasPendingSync())
 
-        // No active DB / DB error -> tolerates gracefully without throwing and REFUSES cleanup!
         dbServers = null
         assertFalse(gate.tryCompleteHandover("rustore_rn-v2:rs-new"))
         assertEquals(0, fcm.deleteTokenCalls)
         assertTrue(gate.hasPendingSync())
 
-        // Once DB is readable and srv-b also confirms gen 2 -> handover closes and deletes old FCM token!
         dbServers = listOf("https://srv-a.example", "https://srv-b.example")
-        store.markServerConfirmed("https://srv-b.example", 2L)
+        store.markServerConfirmed("https://srv-b.example", 0L, 2L)
         assertTrue(gate.tryCompleteHandover("rustore_rn-v2:rs-new"))
         assertEquals(1, fcm.deleteTokenCalls)
         assertFalse(gate.hasPendingSync())

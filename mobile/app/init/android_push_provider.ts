@@ -8,6 +8,12 @@ import {Device} from '@constants';
 export type AndroidPushTokenEvent = {
     provider: string;
     deviceToken: string;
+    generation?: number;
+};
+
+export type AndroidPushTokenSnapshot = {
+    prefixedToken: string;
+    generation: number;
 };
 
 export type AndroidServerSyncLease = {
@@ -15,6 +21,7 @@ export type AndroidServerSyncLease = {
     leaseId: string;
     prefixedToken: string;
     generation: number;
+    sessionEpoch?: number;
 };
 
 export type AndroidServerSyncLeaseCompletion = {
@@ -22,18 +29,23 @@ export type AndroidServerSyncLeaseCompletion = {
     latestPrefixedToken: string | null;
     latestGeneration: number;
     confirmedUpToLatest: boolean;
+    needsDelayedReconciliation?: boolean;
 };
 
 type AndroidPushProviderNativeModule = {
     register: () => Promise<AndroidPushTokenEvent | null>;
     getActiveProvider: () => Promise<string | null>;
+    getLatestTokenSnapshot?: () => Promise<AndroidPushTokenSnapshot | null>;
     acquireServerSyncLease?: (serverUrl: string) => Promise<AndroidServerSyncLease | null>;
     completeServerSyncLease?: (
         serverUrl: string,
         leaseId: string,
         sentGeneration: number,
+        sentSessionEpoch: number,
         succeeded: boolean,
+        ambiguousFailure: boolean,
     ) => Promise<AndroidServerSyncLeaseCompletion>;
+    rotateServerSessionEpoch?: (serverUrl: string) => Promise<number>;
     confirmTokenSynced?: (prefixedToken: string) => Promise<boolean>;
     setServerRequiresClientSync?: (serverUrl: string, required: boolean) => Promise<boolean>;
     clearDeferredSyncForServer?: (serverUrl: string | null) => Promise<boolean>;
@@ -60,6 +72,14 @@ function getNativeModule(): AndroidPushProviderNativeModule | undefined {
     return NativeModules.AndroidPushProvider as AndroidPushProviderNativeModule | undefined;
 }
 
+export function isAmbiguousTransportError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') {
+        return true;
+    }
+    const maybeStatus = (error as {status_code?: unknown}).status_code;
+    return !(typeof maybeStatus === 'number' && maybeStatus >= 100 && maybeStatus <= 599);
+}
+
 export function isAndroidPushProviderAvailable(): boolean {
     const mod = getNativeModule();
     return Boolean(mod && typeof mod.register === 'function');
@@ -79,6 +99,22 @@ export async function getActiveAndroidPushProvider(): Promise<string | null> {
         return null;
     }
     return mod.getActiveProvider();
+}
+
+export async function getLatestAndroidPushTokenSnapshot(): Promise<AndroidPushTokenSnapshot | null> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.getLatestTokenSnapshot !== 'function') {
+        return null;
+    }
+    return mod.getLatestTokenSnapshot();
+}
+
+export async function rotateAndroidServerSessionEpoch(serverUrl: string): Promise<number> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.rotateServerSessionEpoch !== 'function') {
+        return 0;
+    }
+    return mod.rotateServerSessionEpoch(serverUrl);
 }
 
 export async function syncAndroidServerTokenWithLease(
@@ -138,11 +174,13 @@ export async function syncAndroidServerTokenWithLease(
             serverUrl,
             lease.leaseId,
             lease.generation,
+            lease.sessionEpoch ?? 0,
             succeeded,
+            !succeeded && isAmbiguousTransportError(lastError),
         );
 
         if (completion.superseded) {
-            // A newer token generation arrived while our PUT was in flight.
+            // A newer token generation or session epoch arrived while our PUT was in flight.
             // Replay iteratively strictly AFTER the stale PUT completed.
             continue;
         }

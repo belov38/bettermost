@@ -55,6 +55,11 @@ public class Network {
         return clientModule.postSync(baseUrl, endpoint, options);
     }
 
+    public static Response putSync(String baseUrl, String endpoint, ReadableMap options) {
+        createClientIfNeeded(baseUrl);
+        return clientModule.putSync(baseUrl, endpoint, options);
+    }
+
     private static void createClientOptions() {
         WritableMap headers = Arguments.createMap();
         headers.putString("X-Requested-With", "XMLHttpRequest");

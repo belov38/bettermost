@@ -26,6 +26,7 @@ import {
     clearAndroidDeferredPushSync,
     confirmAndroidPushTokenSynced,
     getActiveAndroidPushProvider,
+    getLatestAndroidPushTokenSnapshot,
     hasPendingAndroidPushSync,
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
@@ -86,6 +87,7 @@ jest.mock('./android_push_provider', () => ({
     clearAndroidDeferredPushSync: jest.fn().mockResolvedValue(true),
     confirmAndroidPushTokenSynced: jest.fn().mockResolvedValue(false),
     getActiveAndroidPushProvider: jest.fn().mockResolvedValue(null),
+    getLatestAndroidPushTokenSnapshot: jest.fn().mockResolvedValue(null),
     hasPendingAndroidPushSync: jest.fn().mockResolvedValue(false),
     isAndroidPushProviderAvailable: jest.fn(() => false),
     registerAndroidPushChannel: jest.fn(),
@@ -137,6 +139,7 @@ describe('PushNotifications', () => {
         jest.clearAllMocks();
         jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(false);
         jest.mocked(getActiveAndroidPushProvider).mockResolvedValue(null);
+        jest.mocked(getLatestAndroidPushTokenSnapshot).mockResolvedValue(null);
         jest.mocked(confirmAndroidPushTokenSynced).mockResolvedValue(false);
         jest.mocked(clearAndroidDeferredPushSync).mockResolvedValue(true);
         jest.mocked(hasPendingAndroidPushSync).mockResolvedValue(false);
@@ -146,6 +149,7 @@ describe('PushNotifications', () => {
         jest.mocked(getDeviceToken).mockResolvedValue('');
         pushNotifications = require('./push_notifications').default;
         pushNotifications.pendingSyncServers.clear();
+        pushNotifications.lastStoredAndroidGeneration = 0;
     });
 
     describe('init', () => {
@@ -438,6 +442,71 @@ describe('PushNotifications', () => {
             expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:bg-rotated-tok');
 
             DatabaseManager.serverDatabases = {} as any;
+        });
+
+        it('should prevent stale Android token registration from overwriting a newer generation in local storage while still allowing current-generation retry', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            Platform.OS = 'android';
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+
+            let resolveStalePending!: (val: boolean) => void;
+            let pendingCalls = 0;
+            jest.mocked(hasPendingAndroidPushSync).mockImplementation(() => {
+                pendingCalls++;
+                if (pendingCalls === 1) {
+                    return new Promise<boolean>((resolve) => {
+                        resolveStalePending = resolve;
+                    });
+                }
+                return Promise.resolve(true);
+            });
+
+            let latestSnapshot = {
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                prefixedToken: 'rustore_rn-v2:tok-A',
+                generation: 1,
+            };
+            jest.mocked(getLatestAndroidPushTokenSnapshot).mockImplementation(async () => latestSnapshot);
+
+            // Start older gen-1 registration A; it pauses before persisting.
+            const regA = pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'tok-A',
+                generation: 1,
+            });
+            await Promise.resolve();
+
+            // Newer gen-2 rotation B arrives and persists first (fails once, then retries cleanly).
+            latestSnapshot = {
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                prefixedToken: 'rustore_rn-v2:tok-B',
+                generation: 2,
+            };
+            jest.mocked(storeDeviceToken).mockResolvedValueOnce({error: new Error('transient db lock')});
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'tok-B',
+                generation: 2,
+            });
+            expect(pushNotifications.lastRegisteredToken).toBeUndefined();
+
+            jest.mocked(storeDeviceToken).mockResolvedValueOnce([] as any);
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'tok-B',
+                generation: 2,
+            });
+            expect(pushNotifications.lastRegisteredToken).toBe('rustore_rn-v2:tok-B');
+
+            // Now older gen-1 registration A resumes; it must be skipped and never overwrite tok-B.
+            resolveStalePending(true);
+            await regA;
+
+            expect(storeDeviceToken).toHaveBeenCalledTimes(2);
+            expect(storeDeviceToken).not.toHaveBeenCalledWith('rustore_rn-v2:tok-A');
+            expect(pushNotifications.lastRegisteredToken).toBe('rustore_rn-v2:tok-B');
         });
     });
 
