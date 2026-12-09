@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +27,7 @@ func TestAgentHarnessStore(t *testing.T, rctx request.CTX, ss store.Store) {
 	t.Run("RuntimeRequests", func(t *testing.T) { testAgentHarnessRuntimeRequests(t, rctx, ss) })
 	t.Run("Schedules", func(t *testing.T) { testAgentHarnessSchedules(t, rctx, ss) })
 	t.Run("ProviderAuthAttempts", func(t *testing.T) { testAgentHarnessProviderAuthAttempts(t, rctx, ss) })
+	t.Run("StaleOwnerReclaim", func(t *testing.T) { testAgentHarnessStaleOwnerReclaim(t, rctx, ss) })
 }
 
 func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -1319,4 +1321,379 @@ func testAgentHarnessProviderAuthAttempts(t *testing.T, rctx request.CTX, ss sto
 	require.NoError(t, hs.DeleteProviderAuthAttempt(rctx, attempt2.Id))
 	_, err = hs.GetProviderAuthAttempt(rctx, attempt2.Id)
 	assert.ErrorAs(t, err, &nf)
+}
+
+// staleOwnerFixture is the per-environment work seeded for stale-owner reclaim tests.
+type staleOwnerFixture struct {
+	execRun   *model.AgentRun
+	queuedRun *model.AgentRun
+	request   *model.AgentRuntimeRequest
+	attempt   *model.AgentProviderAuthAttempt
+}
+
+func testAgentHarnessStaleOwnerReclaim(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+
+	const (
+		reclaimErrCode = "server_restarted"
+		reclaimErrMsg  = "The server restarted while this turn was running."
+		listLimit      = 10_000
+	)
+
+	// seedEnv saves an environment owned by nodeID whose updateat (= createat) and
+	// lastheartbeatat are set explicitly so staleness is controlled without raw SQL.
+	seedEnv := func(t *testing.T, nodeID string, updateAt, heartbeatAt int64) *model.AgentEnvironment {
+		t.Helper()
+		env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+			OwnerUserId:     model.NewId(),
+			ProvisionerKind: model.AgentProvisionerK8s,
+			Status:          model.AgentEnvStatusReady,
+			ConnectedNodeId: nodeID,
+			LastHeartbeatAt: heartbeatAt,
+			CreateAt:        updateAt,
+		})
+		require.NoError(t, err)
+		require.Equal(t, updateAt, env.UpdateAt)
+		return env
+	}
+
+	// seedWork creates an executing run, a queued run, a pending request and an active
+	// provider-auth attempt (connected through nodeID) on envID.
+	seedWork := func(t *testing.T, envID, nodeID string) staleOwnerFixture {
+		t.Helper()
+		th, err := hs.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId:   model.NewId(),
+			EnvironmentId: envID,
+			ChannelId:     model.NewId(),
+			RootPostId:    model.NewId(),
+			BotUserId:     model.NewId(),
+			DriverKind:    model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		execRun, err := hs.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id,
+			DriverKind:    model.AgentDriverCodex,
+			Status:        model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+		queuedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id,
+			DriverKind:    model.AgentDriverCodex,
+			Status:        model.AgentRunStatusQueued,
+		})
+		require.NoError(t, err)
+		req, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId:           execRun.Id,
+			AgentThreadId:   th.Id,
+			NativeRequestId: "req_" + model.NewId(),
+			Kind:            model.AgentRuntimeRequestKindApproval,
+			Payload:         json.RawMessage(`{}`),
+		})
+		require.NoError(t, err)
+		now := model.GetMillis()
+		attempt, reserved, err := hs.ReserveProviderAuthAttempt(rctx, &model.AgentProviderAuthAttempt{
+			Id:                 "auth_" + model.NewId(),
+			OwnerUserId:        model.NewId(),
+			SessionId:          model.NewId(),
+			EnvironmentId:      envID,
+			ProviderInstanceId: model.NewId(),
+			DriverKind:         model.AgentDriverCodex,
+			InstanceKey:        "key-" + model.NewId(),
+			Method:             model.ProviderAuthMethodDeviceCode,
+			ConnectedNodeId:    nodeID,
+			ConnGen:            7,
+			State:              "starting",
+			ExpiresAt:          now + 600_000,
+			CreateAt:           now,
+			UpdateAt:           now,
+		}, now, now-300_000)
+		require.NoError(t, err)
+		require.True(t, reserved)
+		return staleOwnerFixture{execRun: execRun, queuedRun: queuedRun, request: req, attempt: attempt}
+	}
+
+	assertWorkUntouched := func(t *testing.T, f staleOwnerFixture) {
+		t.Helper()
+		execRun, err := hs.GetRun(rctx, f.execRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusRunning, execRun.Status)
+		queuedRun, err := hs.GetRun(rctx, f.queuedRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, queuedRun.Status)
+		req, err := hs.GetRuntimeRequest(rctx, f.request.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRuntimeRequestStatusPending, req.Status)
+		attempt, err := hs.GetProviderAuthAttempt(rctx, f.attempt.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "starting", attempt.State)
+	}
+
+	listedIDs := func(t *testing.T, excludeNodeID string, staleBefore int64) map[string]bool {
+		t.Helper()
+		envs, err := hs.ListStaleOwnedEnvironments(rctx, excludeNodeID, staleBefore, listLimit)
+		require.NoError(t, err)
+		ids := make(map[string]bool, len(envs))
+		for _, e := range envs {
+			ids[e.Id] = true
+		}
+		return ids
+	}
+
+	t.Run("lists_only_stale_foreign_owners", func(t *testing.T) {
+		now := model.GetMillis()
+		staleBefore := now - 90_000
+		old := now - 300_000
+		ghost := seedEnv(t, "ghost", old, old)
+		ghost2Fresh := seedEnv(t, "ghost2", old, now)
+		self := seedEnv(t, "self", old, old)
+		unowned := seedEnv(t, "", old, old)
+
+		ids := listedIDs(t, "self", staleBefore)
+		assert.True(t, ids[ghost.Id], "stale foreign owner must be listed")
+		assert.False(t, ids[ghost2Fresh.Id], "fresh foreign owner must not be listed")
+		assert.False(t, ids[self.Id], "excluded node must not be listed")
+		assert.False(t, ids[unowned.Id], "unowned env must not be listed")
+
+		// excludeNodeID == "" excludes nothing extra: self's stale row is listed too.
+		ids = listedIDs(t, "", staleBefore)
+		assert.True(t, ids[ghost.Id])
+		assert.True(t, ids[self.Id])
+		assert.False(t, ids[unowned.Id])
+
+		// limit bounds the result.
+		envs, err := hs.ListStaleOwnedEnvironments(rctx, "", staleBefore, 1)
+		require.NoError(t, err)
+		assert.Len(t, envs, 1)
+	})
+
+	t.Run("stale_by_heartbeat_but_recently_claimed_is_not_stale", func(t *testing.T) {
+		// Given an old-version pod claimed E just now without stamping the heartbeat
+		now := model.GetMillis()
+		env := seedEnv(t, "old-pod", now, 0)
+		work := seedWork(t, env.Id, "old-pod")
+
+		// Then E is neither listed nor reclaimable
+		assert.False(t, listedIDs(t, "self", now-90_000)[env.Id])
+		res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "old-pod", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+		assertWorkUntouched(t, work)
+		got, err := hs.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "old-pod", got.ConnectedNodeId)
+	})
+
+	t.Run("reclaims_stale_env", func(t *testing.T) {
+		// Given E owned by ghost with a stale heartbeat and executing/queued runs, a pending request and an active auth attempt
+		now := model.GetMillis()
+		old := now - 300_000
+		env := seedEnv(t, "ghost", old, old)
+		work := seedWork(t, env.Id, "ghost")
+
+		// When it is reclaimed
+		reclaimAt := model.GetMillis()
+		res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, reclaimAt, reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+
+		// Then all of ghost's work is cleaned up exactly once
+		require.True(t, res.Reclaimed)
+		assert.Equal(t, int64(1), res.InterruptedRuns)
+		assert.Equal(t, int64(1), res.ExpiredRequests)
+		assert.Equal(t, int64(1), res.InvalidatedAuthAttempts)
+
+		execRun, err := hs.GetRun(rctx, work.execRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusInterrupted, execRun.Status)
+		assert.Equal(t, reclaimErrCode, execRun.ErrorCode)
+		assert.Equal(t, reclaimErrMsg, execRun.ErrorMessage)
+		assert.Equal(t, reclaimAt, execRun.CompletedAt)
+
+		queuedRun, err := hs.GetRun(rctx, work.queuedRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, queuedRun.Status)
+
+		req, err := hs.GetRuntimeRequest(rctx, work.request.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRuntimeRequestStatusExpired, req.Status)
+
+		attempt, err := hs.GetProviderAuthAttempt(rctx, work.attempt.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "expired", attempt.State)
+
+		got, err := hs.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "", got.ConnectedNodeId)
+		assert.Equal(t, model.AgentEnvStatusDegraded, got.Status)
+		assert.GreaterOrEqual(t, got.UpdateAt, reclaimAt)
+
+		// And it is no longer listed; a second reclaim is a no-op
+		assert.False(t, listedIDs(t, "", now-90_000)[env.Id])
+		res, err = hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+	})
+
+	t.Run("fresh_owner_untouched", func(t *testing.T) {
+		now := model.GetMillis()
+		env := seedEnv(t, "ghost", now-300_000, now)
+		work := seedWork(t, env.Id, "ghost")
+
+		res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+		assert.Zero(t, res.InterruptedRuns)
+		assert.Zero(t, res.ExpiredRequests)
+		assert.Zero(t, res.InvalidatedAuthAttempts)
+		assertWorkUntouched(t, work)
+
+		got, err := hs.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "ghost", got.ConnectedNodeId)
+		assert.Equal(t, model.AgentEnvStatusReady, got.Status)
+		assert.Equal(t, env.UpdateAt, got.UpdateAt)
+	})
+
+	t.Run("legacy_local", func(t *testing.T) {
+		now := model.GetMillis()
+		old := now - 300_000
+		fresh := seedEnv(t, "local", old, now)
+		freshWork := seedWork(t, fresh.Id, "local")
+		stale := seedEnv(t, "local", old, old)
+		staleWork := seedWork(t, stale.Id, "local")
+
+		ids := listedIDs(t, "self", now-90_000)
+		assert.False(t, ids[fresh.Id])
+		assert.True(t, ids[stale.Id])
+
+		res, err := hs.ReclaimStaleEnvironment(rctx, fresh.Id, "local", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+		assertWorkUntouched(t, freshWork)
+
+		res, err = hs.ReclaimStaleEnvironment(rctx, stale.Id, "local", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.True(t, res.Reclaimed)
+		assert.Equal(t, int64(1), res.InterruptedRuns)
+		run, err := hs.GetRun(rctx, staleWork.execRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusInterrupted, run.Status)
+		got, err := hs.GetEnvironment(rctx, stale.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "", got.ConnectedNodeId)
+		assert.Equal(t, model.AgentEnvStatusDegraded, got.Status)
+	})
+
+	t.Run("reclaimed_by_other_node_after_list", func(t *testing.T) {
+		// Given E stale-owned by ghost and listed by the sweeper
+		now := model.GetMillis()
+		staleBefore := now - 90_000
+		old := now - 300_000
+		env := seedEnv(t, "ghost", old, old)
+		require.True(t, listedIDs(t, "self", staleBefore)[env.Id])
+
+		// When pod B claims E before the reclaim and starts work on it
+		require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusWaking, "B", model.GetMillis()))
+		bWork := seedWork(t, env.Id, "B")
+
+		// Then the reclaim for ghost touches nothing
+		res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", staleBefore, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+		assertWorkUntouched(t, bWork)
+		got, err := hs.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "B", got.ConnectedNodeId)
+		assert.Equal(t, model.AgentEnvStatusWaking, got.Status)
+	})
+
+	t.Run("owner_fence_rejects_mismatched_stale_node", func(t *testing.T) {
+		// Given E is stale but owned by ghost2, not by the node the sweeper names
+		now := model.GetMillis()
+		old := now - 300_000
+		env := seedEnv(t, "ghost2", old, old)
+		work := seedWork(t, env.Id, "ghost2")
+
+		// Then reclaiming it as ghost touches nothing
+		res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+		assertWorkUntouched(t, work)
+		got, err := hs.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "ghost2", got.ConnectedNodeId)
+	})
+
+	t.Run("exactly_once", func(t *testing.T) {
+		now := model.GetMillis()
+		old := now - 300_000
+		env := seedEnv(t, "ghost", old, old)
+		seedWork(t, env.Id, "ghost")
+
+		const workers = 2
+		results := make([]*model.AgentEnvironmentReclaimResult, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range workers {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				results[i], errs[i] = hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		reclaimed := 0
+		var interrupted int64
+		for i := range workers {
+			require.NoError(t, errs[i])
+			if results[i].Reclaimed {
+				reclaimed++
+			}
+			interrupted += results[i].InterruptedRuns
+		}
+		assert.Equal(t, 1, reclaimed, "exactly one concurrent reclaim must win")
+		assert.Equal(t, int64(1), interrupted)
+	})
+
+	t.Run("deleted_between_list_and_reclaim", func(t *testing.T) {
+		now := model.GetMillis()
+		old := now - 300_000
+		env := seedEnv(t, "ghost", old, old)
+		require.True(t, listedIDs(t, "self", now-90_000)[env.Id])
+
+		require.NoError(t, hs.DeleteEnvironment(rctx, env.Id, model.GetMillis()))
+
+		res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, model.GetMillis(), reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.False(t, res.Reclaimed)
+		assert.False(t, listedIDs(t, "self", now-90_000)[env.Id])
+	})
+
+	t.Run("input_guards", func(t *testing.T) {
+		now := model.GetMillis()
+		res, err := hs.ReclaimStaleEnvironment(rctx, "", "ghost", now, now, reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+		res, err = hs.ReclaimStaleEnvironment(rctx, model.NewId(), "", now, now, reclaimErrCode, reclaimErrMsg)
+		require.NoError(t, err)
+		assert.False(t, res.Reclaimed)
+
+		old := now - 300_000
+		env := seedEnv(t, "ghost", old, old)
+		var invErr *store.ErrInvalidInput
+		_, err = hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", now-90_000, now, strings.Repeat("e", model.AgentRunErrorCodeMaxRunes+1), reclaimErrMsg)
+		require.ErrorAs(t, err, &invErr)
+		got, err := hs.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "ghost", got.ConnectedNodeId, "invalid input must not reclaim")
+
+		// limit <= 0 falls back to a default instead of returning nothing
+		envs, err := hs.ListStaleOwnedEnvironments(rctx, "self", now-90_000, 0)
+		require.NoError(t, err)
+		assert.NotEmpty(t, envs)
+	})
 }

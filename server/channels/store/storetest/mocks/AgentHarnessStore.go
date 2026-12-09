@@ -1279,6 +1279,36 @@ func (_m *AgentHarnessStore) ListSchedulesByUser(rctx request.CTX, userID string
 	return r0, r1
 }
 
+// ListStaleOwnedEnvironments provides a mock function with given fields: rctx, excludeNodeID, staleBeforeMillis, limit
+func (_m *AgentHarnessStore) ListStaleOwnedEnvironments(rctx request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error) {
+	ret := _m.Called(rctx, excludeNodeID, staleBeforeMillis, limit)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListStaleOwnedEnvironments")
+	}
+
+	var r0 []*model.AgentEnvironment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, int) ([]*model.AgentEnvironment, error)); ok {
+		return rf(rctx, excludeNodeID, staleBeforeMillis, limit)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, int) []*model.AgentEnvironment); ok {
+		r0 = rf(rctx, excludeNodeID, staleBeforeMillis, limit)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentEnvironment)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64, int) error); ok {
+		r1 = rf(rctx, excludeNodeID, staleBeforeMillis, limit)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListThreadsByOwner provides a mock function with given fields: rctx, ownerUserID, opts
 func (_m *AgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
 	ret := _m.Called(rctx, ownerUserID, opts)
@@ -1332,6 +1362,36 @@ func (_m *AgentHarnessStore) ListTurnItemsByRun(rctx request.CTX, runID string) 
 
 	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
 		r1 = rf(rctx, runID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ReclaimStaleEnvironment provides a mock function with given fields: rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage
+func (_m *AgentHarnessStore) ReclaimStaleEnvironment(rctx request.CTX, envID string, staleNodeID string, staleBeforeMillis int64, nowMillis int64, errorCode string, errorMessage string) (*model.AgentEnvironmentReclaimResult, error) {
+	ret := _m.Called(rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReclaimStaleEnvironment")
+	}
+
+	var r0 *model.AgentEnvironmentReclaimResult
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64, int64, string, string) (*model.AgentEnvironmentReclaimResult, error)); ok {
+		return rf(rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64, int64, string, string) *model.AgentEnvironmentReclaimResult); ok {
+		r0 = rf(rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentEnvironmentReclaimResult)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, int64, int64, string, string) error); ok {
+		r1 = rf(rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage)
 	} else {
 		r1 = ret.Error(1)
 	}

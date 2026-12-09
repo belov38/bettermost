@@ -18,3 +18,11 @@ func (a *App) GetClusterId() string {
 func (a *App) ClusterNodeID() string {
 	return a.Srv().Platform().ClusterNodeID()
 }
+
+func (s *Server) NodeID() string {
+	return s.platform.NodeID()
+}
+
+func (a *App) NodeID() string {
+	return a.Srv().NodeID()
+}

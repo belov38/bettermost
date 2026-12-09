@@ -12,14 +12,22 @@ import (
 	"github.com/mattermost/mattermost/server/v8/channels/app/featureflag"
 )
 
-// SetupFeatureFlags called on startup and when the cluster leader changes.
-// Starts or stops the synchronization of feature flags from upstream management.
+// shouldSyncFeatureFlags reports whether feature flag synchronization with Split should run.
+func shouldSyncFeatureFlags(splitKey string) bool {
+	return splitKey != ""
+}
+
+// SetupFeatureFlags is called on startup and when the cluster leader changes.
+// Starts or stops the synchronization of feature flags from upstream management. It runs on
+// every node, not just the leader: each pod holds its own config and there is no cross-pod
+// config reload until Slice 1A, so every pod must converge its own flags. The sync is
+// idempotent (it derives flags from Split and saves config only on change).
 func (ps *PlatformService) SetupFeatureFlags() {
 	ps.featureFlagSynchronizerMutex.Lock()
 	defer ps.featureFlagSynchronizerMutex.Unlock()
 	splitKey := *ps.Config().ServiceSettings.SplitKey
-	splitConfigured := splitKey != ""
-	syncFeatureFlags := splitConfigured && ps.IsLeader()
+	splitConfigured := shouldSyncFeatureFlags(splitKey)
+	syncFeatureFlags := splitConfigured
 
 	ps.configStore.SetReadOnlyFF(!splitConfigured)
 

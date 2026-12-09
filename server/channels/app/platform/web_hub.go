@@ -113,6 +113,7 @@ type Hub struct {
 	broadcast          chan *model.WebSocketEvent
 	stop               chan struct{}
 	didStop            chan struct{}
+	stopOnce           sync.Once
 	invalidateUser     chan *webConnInvalidateUserMessage
 	invalidateAll      chan struct{}
 	invalidateAllCache chan struct{}
@@ -189,9 +190,13 @@ func (ps *PlatformService) InvalidateCacheForWebhook(webhookID string) {
 func (ps *PlatformService) HubStop() {
 	ps.logger.Info("stopping websocket hub connections")
 
+	// Stop hubs concurrently so the worst-case 1001 close-frame wait is paid
+	// once, not once per hub.
+	var wg sync.WaitGroup
 	for _, hub := range ps.hubs {
-		hub.Stop()
+		wg.Go(hub.Stop)
 	}
+	wg.Wait()
 }
 
 // GetHubForUserId returns the hub for a given user id.
@@ -644,15 +649,17 @@ func (h *Hub) ProcessAsync(f func()) {
 	}()
 }
 
-// Stop stops the hub.
+// Stop stops the hub. It is safe to call more than once.
 func (h *Hub) Stop() {
-	close(h.stop)
-	<-h.didStop
-	// Ensure that all remaining elements are processed
-	// before shutting down.
-	for range hubSemaphoreCount {
-		h.hubSemaphore <- struct{}{}
-	}
+	h.stopOnce.Do(func() {
+		close(h.stop)
+		<-h.didStop
+		// Ensure that all remaining elements are processed
+		// before shutting down.
+		for range hubSemaphoreCount {
+			h.hubSemaphore <- struct{}{}
+		}
+	})
 }
 
 func (h *Hub) recordPostDelivery(marker *model.PostDeliveryMarker, userID string) {
@@ -933,6 +940,14 @@ func (h *Hub) Start() {
 					broadcast(webConn)
 				}
 			case <-h.stop:
+				// Send the 1001 close frames concurrently so slow peers do not
+				// serialize the stop, then close each connection.
+				var closeWG sync.WaitGroup
+				for webConn := range connIndex.All() {
+					closeWG.Go(webConn.closeGoingAway)
+				}
+				closeWG.Wait()
+
 				for webConn := range connIndex.All() {
 					webConn.Close()
 					h.platform.SetStatusOffline(webConn.UserId, false, false)

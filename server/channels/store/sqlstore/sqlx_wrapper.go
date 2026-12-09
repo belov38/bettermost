@@ -175,12 +175,21 @@ func (w *sqlxDBWrapper) Begin() (*sqlxTxWrapper, error) {
 }
 
 func (w *sqlxDBWrapper) BeginWithIsolation(opts *sql.TxOptions) (*sqlxTxWrapper, error) {
-	tx, err := w.db.BeginTxx(context.Background(), opts)
+	return w.BeginWithContext(context.Background(), opts)
+}
+
+func (w *sqlxDBWrapper) BeginWithContext(ctx context.Context, opts *sql.TxOptions) (*sqlxTxWrapper, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := w.db.BeginTxx(ctx, opts)
 	if err != nil {
 		return nil, w.checkErr(err)
 	}
 
-	return newSqlxTxWrapper(tx, w.queryTimeout, w.trace, w), nil
+	tw := newSqlxTxWrapper(tx, w.queryTimeout, w.trace, w)
+	tw.ctx = ctx
+	return tw, nil
 }
 
 func (w *sqlxDBWrapper) Get(dest any, query string, args ...any) error {
@@ -382,6 +391,7 @@ type sqlxTxWrapper struct {
 	queryTimeout time.Duration
 	trace        bool
 	dbw          *sqlxDBWrapper
+	ctx          context.Context
 }
 
 func newSqlxTxWrapper(tx *sqlx.Tx, timeout time.Duration, trace bool, dbw *sqlxDBWrapper) *sqlxTxWrapper {
@@ -391,6 +401,14 @@ func newSqlxTxWrapper(tx *sqlx.Tx, timeout time.Duration, trace bool, dbw *sqlxD
 		trace:        trace,
 		dbw:          dbw,
 	}
+}
+
+func (w *sqlxTxWrapper) queryContext() (context.Context, context.CancelFunc) {
+	base := w.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	return ensureQueryTimeout(base, w.queryTimeout)
 }
 
 func (w *sqlxTxWrapper) Commit() error {
@@ -403,7 +421,7 @@ func (w *sqlxTxWrapper) Rollback() error {
 
 func (w *sqlxTxWrapper) Get(dest any, query string, args ...any) error {
 	query = w.tx.Rebind(query)
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := w.queryContext()
 	defer cancel()
 
 	if w.trace {
@@ -454,7 +472,7 @@ func (w *sqlxTxWrapper) ExecBuilder(builder Builder) (sql.Result, error) {
 // ExecRaw is like Exec but without any rebinding of params. You need to pass
 // the exact param types of your target database.
 func (w *sqlxTxWrapper) ExecRaw(query string, args ...any) (sql.Result, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := w.queryContext()
 	defer cancel()
 
 	if w.trace {
@@ -468,7 +486,7 @@ func (w *sqlxTxWrapper) ExecRaw(query string, args ...any) (sql.Result, error) {
 
 func (w *sqlxTxWrapper) NamedExec(query string, arg any) (sql.Result, error) {
 	query = namedParamRegex.ReplaceAllStringFunc(query, strings.ToLower)
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := w.queryContext()
 	defer cancel()
 
 	if w.trace {
@@ -482,7 +500,7 @@ func (w *sqlxTxWrapper) NamedExec(query string, arg any) (sql.Result, error) {
 
 func (w *sqlxTxWrapper) QueryRow(query string, args ...any) *sqlxRow {
 	query = w.tx.Rebind(query)
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := w.queryContext()
 
 	if w.trace {
 		defer func(then time.Time) {
@@ -495,7 +513,7 @@ func (w *sqlxTxWrapper) QueryRow(query string, args ...any) *sqlxRow {
 
 func (w *sqlxTxWrapper) Query(query string, args ...any) (*sqlxRows, error) {
 	query = w.tx.Rebind(query)
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := w.queryContext()
 
 	if w.trace {
 		defer func(then time.Time) {
@@ -513,7 +531,7 @@ func (w *sqlxTxWrapper) Query(query string, args ...any) (*sqlxRows, error) {
 
 func (w *sqlxTxWrapper) Select(dest any, query string, args ...any) error {
 	query = w.tx.Rebind(query)
-	ctx, cancel := context.WithTimeout(context.Background(), w.queryTimeout)
+	ctx, cancel := w.queryContext()
 	defer cancel()
 
 	if w.trace {
