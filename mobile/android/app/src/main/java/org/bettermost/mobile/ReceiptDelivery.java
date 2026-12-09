@@ -19,7 +19,12 @@ public class ReceiptDelivery {
     private static final String[] ackKeys = new String[]{"post_id", "root_id", "category", "message", "team_id", "channel_id", "channel_name", "type", "sender_id", "sender_name", "version"};
 
     public static Bundle send(final String ackId, final String serverUrl, final String postId, final String type, final boolean isIdLoaded) {
-        TurboLog.Companion.i("ReactNative", String.format("Send receipt delivery ACK=%s TYPE=%s to URL=%s with ID-LOADED=%s", ackId, type, serverUrl, isIdLoaded));
+        return send(ackId, serverUrl, postId, type, isIdLoaded, "android");
+    }
+
+    public static Bundle send(final String ackId, final String serverUrl, final String postId, final String type, final boolean isIdLoaded, final String platform) {
+        final String ackPlatform = (platform == null || platform.isEmpty()) ? "android" : platform;
+        TurboLog.Companion.i("ReactNative", String.format("Send receipt delivery ACK=%s TYPE=%s PLATFORM=%s to URL=%s with ID-LOADED=%s", ackId, type, ackPlatform, serverUrl, isIdLoaded));
         WritableMap options = Arguments.createMap();
         WritableMap headers = Arguments.createMap();
         WritableMap body = Arguments.createMap();
@@ -27,7 +32,7 @@ public class ReceiptDelivery {
         options.putMap("headers", headers);
         body.putString("id", ackId);
         body.putDouble("received_at", System.currentTimeMillis());
-        body.putString("platform", "android");
+        body.putString("platform", ackPlatform);
         body.putString("type", type);
         body.putString("post_id", postId);
         body.putBoolean("is_id_loaded", isIdLoaded);

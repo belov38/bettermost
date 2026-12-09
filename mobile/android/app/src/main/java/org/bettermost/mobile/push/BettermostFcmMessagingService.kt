@@ -42,27 +42,18 @@ class BettermostFcmMessagingService : FcmInstanceIdListenerService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (!AndroidPushChannelManager.isFcmAllowedForIncoming(applicationContext)) {
-            TurboLog.d(TAG, "Ignoring FCM message because another push channel is active")
+        if (!AndroidPushChannelManager.shouldAcceptIncomingMessage(applicationContext, PushChannelCoordinator.PROVIDER_FCM)) {
+            TurboLog.d(TAG, "Ignoring FCM message because no active session uses android_rn")
             return
         }
 
         val bundle = message.toIntent().extras ?: Bundle()
-        // Overwrite any remote-supplied internal delivery marker so signature
-        // verification always binds to the actual transport that delivered it.
-        bundle.putString(
-            AndroidPushChannelManager.EXTRA_DELIVERY_PROVIDER,
-            PushChannelCoordinator.PROVIDER_FCM,
+        PushNotificationDispatcher.dispatch(
+            context = applicationContext,
+            bundle = bundle,
+            providerPrefix = PushChannelCoordinator.PROVIDER_FCM,
+            ackPlatform = "android",
         )
-
-        try {
-            val notification = PushNotification.get(applicationContext, bundle)
-            notification?.onReceived()
-        } catch (e: IPushNotification.InvalidNotificationException) {
-            TurboLog.d(TAG, "FCM message handling aborted: ${e.javaClass.simpleName}")
-        } catch (e: Exception) {
-            TurboLog.w(TAG, "Failed to process FCM push notification: ${e.javaClass.simpleName}")
-        }
     }
 
     override fun onNewToken(token: String) {

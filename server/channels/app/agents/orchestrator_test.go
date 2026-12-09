@@ -613,6 +613,11 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// A dead pod's env (node-3, last active long ago) is recovered by any pod via the
+	// heartbeat-fenced stale-owner sweep.
+	deadNode := newSweepFixture(t, st, rctx, "node-3")
+	backdateEnv(t, st, deadNode.env.Id, 5*time.Minute)
+
 	orch := NewOrchestrator(OrchestratorConfig{
 		Store:       st,
 		Host:        host,
@@ -627,8 +632,12 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 	stillActiveWhenDisabled, err := st.GetRun(rctx, staleRun.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRunStatusRunning, stillActiveWhenDisabled.Status)
+	deadNodeRunWhenDisabled, err := st.GetRun(rctx, deadNode.run.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, deadNodeRunWhenDisabled.Status)
 
-	// Enabled harness recovers ONLY node-1's runs and leaves node-2's live run untouched!
+	// Enabled harness recovers node-1's own rows unconditionally and node-3's stale rows, and
+	// leaves node-2's live (fresh heartbeat) run untouched!
 	host.cfg.HarnessSettings.Enable = new(true)
 	require.NoError(t, orch.Start(rctx))
 
@@ -644,6 +653,17 @@ func TestOrchestratorStartCrashRecoveryAndBridgeAdapter(t *testing.T) {
 	gotReq, err := st.GetRuntimeRequest(rctx, staleReq.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReq.Status)
+
+	gotOwnEnv, err := st.GetEnvironment(rctx, staleEnv.Id)
+	require.NoError(t, err)
+	assert.Empty(t, gotOwnEnv.ConnectedNodeId)
+	assert.Equal(t, model.AgentEnvStatusDegraded, gotOwnEnv.Status)
+
+	gotOtherNodeEnv, err := st.GetEnvironment(rctx, otherNodeEnv.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "node-2", gotOtherNodeEnv.ConnectedNodeId, "a live node keeps its environment")
+
+	assertReclaimed(t, st, rctx, deadNode)
 
 	// BridgeAdapter when HarnessSettings.Enable == true
 	adapter := NewBridgeAdapter(orch)

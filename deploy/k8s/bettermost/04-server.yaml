@@ -42,6 +42,7 @@ spec:
       labels:
         app.kubernetes.io/name: bettermost-server
     spec:
+      terminationGracePeriodSeconds: 45
       serviceAccountName: bettermost-server
       securityContext:
         fsGroup: 2000
@@ -55,6 +56,14 @@ spec:
           env:
             - name: TZ
               value: "UTC"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: MM_SERVICESETTINGS_DRAINDELAYSECONDS
+              value: "5"
+            - name: MM_SERVICESETTINGS_GRACEFULSHUTDOWNTIMEOUTSECONDS
+              value: "25"
             - name: MM_SERVICESETTINGS_SITEURL
               value: "https://chat.bettermost.org"
             - name: MM_SERVICESETTINGS_LISTENADDRESS
@@ -96,10 +105,11 @@ spec:
               value: "local-path"
           readinessProbe:
             httpGet:
-              path: /api/v4/system/ping
+              path: /api/v4/system/ping?readiness=true
               port: http
             initialDelaySeconds: 10
-            periodSeconds: 10
+            periodSeconds: 5
+            failureThreshold: 1
             timeoutSeconds: 5
           livenessProbe:
             httpGet:

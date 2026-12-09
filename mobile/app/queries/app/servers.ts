@@ -48,6 +48,16 @@ export const getServer = async (serverUrl: string) => {
     }
 };
 
+/**
+ * Strict server lookup that distinguishes an absent row (`undefined`) from an
+ * uninitialized app database or SQLite query error (throws).
+ */
+export const getServerStrict = async (serverUrl: string) => {
+    const {database} = DatabaseManager.getAppDatabaseAndOperator();
+    const servers = await database.get<ServerModel>(SERVERS).query(Q.where('url', serverUrl)).fetch();
+    return servers[0];
+};
+
 export const getAllServers = async () => {
     try {
         const {database} = DatabaseManager.getAppDatabaseAndOperator();
@@ -55,6 +65,15 @@ export const getAllServers = async () => {
     } catch {
         return [];
     }
+};
+
+/**
+ * Strict authoritative server list query that distinguishes an empty table
+ * (`[]`) from an uninitialized app database or SQLite query error (throws).
+ */
+export const getAllServersStrict = async () => {
+    const {database} = DatabaseManager.getAppDatabaseAndOperator();
+    return database.get<ServerModel>(MM_TABLES.APP.SERVERS).query().fetch();
 };
 
 export const getActiveServer = async () => {

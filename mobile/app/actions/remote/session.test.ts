@@ -771,5 +771,47 @@ describe('Session Actions', () => {
             );
             jest.mocked(getDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
         });
+
+        it('should omit huawei_rn device token on pre-auth login so older servers do not reject sign-in with HTTP 400', async () => {
+            const {getDeviceToken: getGlobalDeviceToken} = require('@queries/app/global');
+            jest.mocked(getGlobalDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token-123');
+
+            const intuneResult = await nativeEntraLogin(serverUrl, serverDisplayName, serverIdentifier, intuneScope);
+            expect(intuneResult.failed).toBe(false);
+            expect(mockClient.loginByIntune).toHaveBeenCalledWith(
+                mockTokens.accessToken,
+                '',
+                'apple_rn-v2:voip-token',
+            );
+
+            // Password / LDAP login against an older server that rejects huawei_rn in DoLogin.
+            jest.mocked(getGlobalDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token-123');
+            (mockClient.login as jest.Mock).mockImplementationOnce((_loginId: string, _password: string, _mfa: string, deviceId: string) => {
+                if (deviceId.startsWith('huawei_rn')) {
+                    const err = Object.assign(new Error('invalid device id'), {
+                        status_code: 400,
+                        server_error_id: 'api.user.attach_device_id.invalid_device_id.app_error',
+                    });
+                    return Promise.reject(err);
+                }
+                return Promise.resolve(user1);
+            });
+            const loginResult = await login(serverUrl, {
+                loginId: 'user1',
+                password: 'password',
+                config: {DiagnosticId: 'diag-1'} as ClientConfig,
+                license: {},
+                serverDisplayName,
+            });
+            expect(loginResult.failed).toBe(false);
+            expect(mockClient.login).toHaveBeenCalledWith(
+                'user1',
+                'password',
+                undefined,
+                '',
+                'apple_rn-v2:voip-token',
+                false,
+            );
+        });
     });
 });

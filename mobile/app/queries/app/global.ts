@@ -23,6 +23,18 @@ export const getDeviceToken = async (): Promise<string> => {
     }
 };
 
+/**
+ * Strict read of the persisted global device token that distinguishes an
+ * absent row (returns `''`) from an uninitialized app database or SQLite
+ * query failure (throws). Used at token-overwriting boundaries where masking
+ * a read failure as empty would skip legacy seeding.
+ */
+export const getDeviceTokenStrict = async (): Promise<string> => {
+    const {database} = DatabaseManager.getAppDatabaseAndOperator();
+    const records = await database.get<GlobalModel>(GLOBAL).query(Q.where('id', GLOBAL_IDENTIFIERS.DEVICE_TOKEN), Q.take(1)).fetch();
+    return records[0]?.value || '';
+};
+
 export const getVoIPDeviceToken = async (): Promise<string> => {
     try {
         const {database} = DatabaseManager.getAppDatabaseAndOperator();

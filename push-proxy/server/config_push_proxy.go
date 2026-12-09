@@ -20,6 +20,7 @@ type ConfigPushProxy struct {
 	SendTimeoutSec          int
 	RetryTimeoutSec         int
 	ApplePushSettings       []ApplePushSettings
+	HuaweiPushSettings      []HuaweiPushSettings
 	EnableMetrics           bool
 	EnableConsoleLog        bool
 	EnableFileLog           bool
@@ -52,6 +53,18 @@ type RuStorePushSettings struct {
 	ServiceToken     string `json:"ServiceToken"`
 	ServiceTokenFile string `json:"ServiceTokenFile"`
 	Endpoint         string `json:"Endpoint,omitempty"`
+}
+
+type HuaweiPushSettings struct {
+	Type         string
+	AppID        string `json:"AppID"`
+	ClientID     string `json:"ClientID"`
+	ClientSecret string `json:"ClientSecret"`
+	AuthURL      string `json:"AuthURL,omitempty"`
+	APIURL       string `json:"APIURL,omitempty"`
+	Urgency      string `json:"Urgency,omitempty"`
+	Category     string `json:"Category,omitempty"`
+	TTL          string `json:"TTL,omitempty"`
 }
 
 // FindConfigFile searches for the filepath in a list of directories

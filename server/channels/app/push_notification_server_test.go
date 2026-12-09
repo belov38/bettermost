@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	emailmocks "github.com/mattermost/mattermost/server/v8/channels/app/email/mocks"
@@ -189,4 +190,40 @@ func TestSyncPushNotificationServerWithLicense(t *testing.T) {
 		emailServiceMock.AssertNotCalled(t, "InitEmailBatching")
 		assert.Equal(t, model.GenericNotificationServer, *th.App.Config().EmailSettings.PushNotificationServer)
 	})
+}
+
+func TestSyncPushNotificationServerIgnoresLeadership(t *testing.T) {
+	// Given a clustered node that is NOT the leader, with an entitled license
+	clusterMock := &clustermocks.ClusterInterface{}
+	clusterMock.On("IsLeader").Return(false).Maybe()
+	clusterMock.On("GetClusterId").Return("").Maybe()
+	clusterMock.On("SendClusterMessage", mock.Anything).Return().Maybe()
+	clusterMock.On("RegisterClusterMessageHandler", mock.Anything, mock.Anything).Return().Maybe()
+	clusterMock.On("StopInterNodeCommunication").Return().Maybe()
+	clusterMock.On("Shutdown").Return().Maybe()
+	clusterMock.On("ConfigChanged", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	th := SetupWithClusterMock(t, clusterMock)
+	th.App.Srv().SetLicense(model.NewTestLicense("mhpns"))
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.ClusterSettings.Enable = true
+		*cfg.EmailSettings.PushNotificationServer = model.GenericNotificationServer
+	})
+	require.False(t, th.Server.IsLeader(), "precondition: node must not be leader")
+
+	// When the sync runs
+	th.Server.syncPushNotificationServerWithLicense()
+
+	// Then the endpoint is updated despite not being leader
+	assert.Equal(t, model.MHPNSGlobal, *th.App.Config().EmailSettings.PushNotificationServer)
+
+	// And a second call is a no-op (no additional config save)
+	saves := 0
+	listenerID := th.App.AddConfigListener(func(_, _ *model.Config) { saves++ })
+	t.Cleanup(func() { th.App.RemoveConfigListener(listenerID) })
+
+	th.Server.syncPushNotificationServerWithLicense()
+
+	assert.Equal(t, 0, saves, "idempotent second call must not save config")
+	assert.Equal(t, model.MHPNSGlobal, *th.App.Config().EmailSettings.PushNotificationServer)
 }

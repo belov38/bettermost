@@ -21,6 +21,7 @@ import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
+import com.mattermost.helpers.CustomPushNotificationHelper
 import com.mattermost.helpers.DatabaseHelper
 import com.mattermost.helpers.database_extension.getDeviceToken
 import com.mattermost.helpers.database_extension.updateDeviceToken
@@ -439,10 +440,9 @@ object AndroidPushChannelManager {
             }
             val appContext = context.applicationContext
             val created = PushChannelCoordinator(
-                adapters = listOf(
-                    FcmChannelAdapter(appContext),
-                    RuStoreChannelAdapter(),
-                ),
+                adapters = listOf(FcmChannelAdapter(appContext)) +
+                    OptionalPushProviders.createChannelAdapters(appContext) +
+                    listOf(RuStoreChannelAdapter()),
                 storage = getStorage(appContext),
                 logger = TurboLogPushChannelLogger,
                 legacyTokenProvider = DatabaseLegacyDeviceTokenProvider(appContext),
@@ -506,18 +506,74 @@ object AndroidPushChannelManager {
         }
     }
 
-    fun isInstalledFromRuStore(context: Context): Boolean = try {
+    fun getInstallerPackageName(context: Context): String? = try {
         val appContext = context.applicationContext
-        val installSource = appContext.packageManager.getInstallSourceInfo(appContext.packageName)
-        installSource.installingPackageName == PushChannelCoordinator.RUSTORE_INSTALLER_PACKAGE
+        appContext.packageManager.getInstallSourceInfo(appContext.packageName).installingPackageName
     } catch (_: Exception) {
-        false
+        null
+    }
+
+    fun isInstalledFromRuStore(context: Context): Boolean =
+        getInstallerPackageName(context) == PushChannelCoordinator.RUSTORE_INSTALLER_PACKAGE
+
+    /**
+     * Resolves store-based provider preference from the app's actual installer
+     * package (distinct from merely installed store apps and distinct from
+     * vendor service availability, which is still checked per candidate):
+     * - RuStore installer (`ru.vk.store`) + RuStore configured -> `rustore_rn`
+     * - AppGallery installer (`com.huawei.appmarket`) + Huawei configured -> `huawei_rn`
+     * - Google Play (`com.android.vending`), sideload, or unknown -> null (Play/GMS default)
+     */
+    internal fun resolvePreferredProviderForInstaller(
+        installerPackage: String?,
+        rustoreConfigured: Boolean,
+        huaweiConfigured: Boolean,
+    ): String? {
+        return when (installerPackage) {
+            PushChannelCoordinator.RUSTORE_INSTALLER_PACKAGE ->
+                if (rustoreConfigured) PushChannelCoordinator.PROVIDER_RUSTORE else null
+            PushChannelCoordinator.APPGALLERY_INSTALLER_PACKAGE ->
+                if (huaweiConfigured) PushChannelCoordinator.PROVIDER_HUAWEI else null
+            else -> null
+        }
+    }
+
+    /**
+     * Durably seeds pre-existing active servers in [PushProviderManager] with
+     * [previousPrefixedToken] BEFORE overwriting app.db Global.deviceToken, so
+     * offline/secondary servers preserve signed handover on their old token and
+     * newly added servers are never authorized on the old provider.
+     */
+    private fun seedLegacyConfirmedServersIfNeeded(context: Context, newPrefixedToken: String): Boolean {
+        val appContext = context.applicationContext
+        val previousToken = try {
+            val helper = DatabaseHelper.instance ?: return true
+            helper.init(appContext)
+            helper.getDeviceToken()?.trim()?.trim('"').orEmpty()
+        } catch (_: Exception) {
+            return false
+        }
+        if (previousToken.isEmpty() || previousToken == newPrefixedToken) {
+            return true
+        }
+        val activeServers = DatabaseServerListProvider(appContext).getActiveServerUrls() ?: return false
+        if (activeServers.isEmpty()) {
+            return true
+        }
+        val serverUserIds = LinkedHashMap<String, String>(activeServers.size)
+        for (serverUrl in activeServers) {
+            val userId = CustomPushNotificationHelper.queryCurrentActiveUserId(appContext, serverUrl).orEmpty()
+            serverUserIds[serverUrl] = userId
+        }
+        return PushProviderManager.seedServerDeviceTokensIfAbsent(appContext, serverUserIds, previousToken)
     }
 
     /**
      * Conditionally persists [prefixedToken] to app.db Global.deviceToken ONLY if
-     * [expectedGeneration] is still the current generation at commit time, preventing
-     * delayed registration/rotation writes from overwriting a newer token.
+     * [expectedGeneration] is still the current generation at commit time and
+     * pre-existing servers have been durably seeded for handover, preventing
+     * delayed registration/rotation writes from overwriting a newer token or
+     * breaking offline secondary server verification.
      */
     fun persistLocalDeviceTokenIfCurrent(
         context: Context,
@@ -528,6 +584,10 @@ object AndroidPushChannelManager {
         val latest = getStorage(appContext).getLatestTokenSnapshot() ?: return false
         if (latest.generation != expectedGeneration || latest.prefixedToken != prefixedToken) {
             TurboLog.d(TAG, "Skipping stale app.db token write (expectedGen=$expectedGeneration currentGen=${latest.generation})")
+            return false
+        }
+        if (!seedLegacyConfirmedServersIfNeeded(appContext, prefixedToken)) {
+            TurboLog.w(TAG, "Deferring app.db token write because legacy server handover seeding did not persist")
             return false
         }
         try {
@@ -543,10 +603,35 @@ object AndroidPushChannelManager {
     fun getLatestTokenSnapshot(context: Context): TokenSnapshot? =
         getStorage(context.applicationContext).getLatestTokenSnapshot()
 
-    fun register(context: Context): PushRegistration? {
+    fun getLastRegisteredToken(context: Context): PushTokenResult? {
         val appContext = context.applicationContext
-        val preferRuStore = RuStorePushInitializer.isProjectConfigured() && isInstalledFromRuStore(appContext)
-        val registration = getCoordinator(appContext).register(preferRuStore = preferRuStore) ?: return null
+        val activeProvider = getActiveProvider(appContext)
+        val cached = PushProviderManager.getLastCachedToken(activeProvider)
+        if (cached != null) {
+            return cached
+        }
+        val storage = getStorage(appContext)
+        val provider = storage.getActiveProvider()?.trim().orEmpty()
+        val token = storage.getActiveToken()?.trim().orEmpty()
+        if (provider.isEmpty() || token.isEmpty()) {
+            return null
+        }
+        return PushTokenResult(
+            provider = provider,
+            token = token,
+            sequence = storage.getTokenGeneration(),
+            generation = storage.getTokenGeneration(),
+        )
+    }
+
+    fun register(context: Context): PushTokenResult? {
+        val appContext = context.applicationContext
+        val preferredProvider = resolvePreferredProviderForInstaller(
+            installerPackage = getInstallerPackageName(appContext),
+            rustoreConfigured = RuStorePushInitializer.isProjectConfigured(),
+            huaweiConfigured = OptionalPushProviders.isHuaweiConfigured(appContext),
+        )
+        val registration = getCoordinator(appContext).register(preferredProvider = preferredProvider) ?: return null
 
         val prefixedToken = SharedPreferencesPushChannelStorage.formatPrefixedToken(
             registration.provider,
@@ -557,23 +642,40 @@ object AndroidPushChannelManager {
         if (registration.changed || hasPendingTokenSync(appContext)) {
             enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = FOREGROUND_JS_GRACE_DELAY_SECONDS)
         }
-        return registration
+        return PushProviderManager.recordUnifiedToken(
+            providerPrefix = registration.provider,
+            token = registration.token,
+            generation = registration.generation,
+            emitEvent = false,
+        )
     }
 
     fun getActiveProvider(context: Context): String? =
         getCoordinator(context).getActiveProvider()
 
+    fun shouldAcceptIncomingMessage(context: Context, providerId: String): Boolean {
+        val appContext = context.applicationContext
+        if (PushProviderManager.getConfirmedProviders(appContext).contains(providerId)) {
+            return true
+        }
+        return getCoordinator(appContext).isProviderAllowedForIncoming(providerId)
+    }
+
     fun isRuStoreAllowedForIncoming(context: Context): Boolean =
-        getCoordinator(context).isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE)
+        shouldAcceptIncomingMessage(context, PushChannelCoordinator.PROVIDER_RUSTORE)
 
     fun isFcmAllowedForIncoming(context: Context): Boolean =
-        getCoordinator(context).isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM)
+        shouldAcceptIncomingMessage(context, PushChannelCoordinator.PROVIDER_FCM)
 
     fun getExpectedTokensForProvider(context: Context, providerId: String): Set<String> =
         getCoordinator(context).getExpectedTokensForProvider(providerId)
 
     fun acquireServerSyncLease(context: Context, serverUrl: String): ServerWriteLease? {
         return leaseManager.acquire(serverUrl, getStorage(context.applicationContext))
+    }
+
+    fun releaseServerSyncLeaseWithoutMutation(context: Context, serverUrl: String, leaseId: String): Boolean {
+        return leaseManager.releaseWithoutMutation(serverUrl, leaseId)
     }
 
     fun completeServerSyncLease(
@@ -625,6 +727,9 @@ object AndroidPushChannelManager {
     fun handleRuStoreNewToken(context: Context, token: String): Boolean =
         handleProviderTokenRotation(context, PushChannelCoordinator.PROVIDER_RUSTORE, token)
 
+    fun handleHuaweiNewToken(context: Context, token: String): Boolean =
+        handleProviderTokenRotation(context, PushChannelCoordinator.PROVIDER_HUAWEI, token)
+
     fun handleFcmNewToken(context: Context, token: String): Boolean =
         handleProviderTokenRotation(context, PushChannelCoordinator.PROVIDER_FCM, token)
 
@@ -652,8 +757,14 @@ object AndroidPushChannelManager {
             enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = delaySeconds)
         }
 
-        // 3. Emit JS event as a fast-path hint (with authoritative generation), NEVER as confirmation.
-        emitTokenUpdatedToJS(appContext, registration)
+        // 3. Emit unified JS event (`BettermostPushTokenRegistered`) as a fast-path hint
+        //    with monotonic sequence + authoritative generation, NEVER as confirmation.
+        PushProviderManager.recordUnifiedToken(
+            providerPrefix = registration.provider,
+            token = registration.token,
+            generation = registration.generation,
+            emitEvent = true,
+        )
         return true
     }
 
@@ -798,6 +909,19 @@ object AndroidPushChannelManager {
             },
             onNeedsDelayedReconciliation = { delayMs ->
                 enqueueDelayedReconciliationAsync(appContext, delayMs)
+            },
+            onServerConfirmed = { serverUrl, confirmedPrefixedToken ->
+                val activeUserId = CustomPushNotificationHelper.queryCurrentActiveUserId(appContext, serverUrl)
+                    ?: PushProviderManager.getConfirmedServerRegistrations(appContext)[serverUrl]?.userId
+                    ?: ""
+                val clearEpoch = PushProviderManager.getServerClearEpoch(serverUrl)
+                PushProviderManager.confirmServerDeviceToken(
+                    context = appContext,
+                    serverUrl = serverUrl,
+                    fullDeviceToken = confirmedPrefixedToken,
+                    userId = activeUserId,
+                    lifecycleEpoch = clearEpoch,
+                )
             },
             onAllServersConfirmed = { syncedToken ->
                 handoverGate.tryCompleteHandover(syncedToken)

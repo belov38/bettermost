@@ -1840,6 +1840,27 @@ func (s *RetryLayerAgentHarnessStore) ListSchedulesByUser(rctx request.CTX, user
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ListStaleOwnedEnvironments(rctx request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ListStaleOwnedEnvironments(rctx, excludeNodeID, staleBeforeMillis, limit)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
 
 	tries := 0
@@ -1866,6 +1887,27 @@ func (s *RetryLayerAgentHarnessStore) ListTurnItemsByRun(rctx request.CTX, runID
 	tries := 0
 	for {
 		result, err := s.AgentHarnessStore.ListTurnItemsByRun(rctx, runID)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) ReclaimStaleEnvironment(rctx request.CTX, envID string, staleNodeID string, staleBeforeMillis int64, nowMillis int64, errorCode string, errorMessage string) (*model.AgentEnvironmentReclaimResult, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ReclaimStaleEnvironment(rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage)
 		if err == nil {
 			return result, nil
 		}

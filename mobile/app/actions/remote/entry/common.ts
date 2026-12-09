@@ -1,10 +1,6 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {nativeApplicationVersion} from 'expo-application';
-import {AppState, Platform} from 'react-native';
-import {RESULTS, checkNotifications} from 'react-native-permissions';
-
 import {deletePostsForChannel, deletePostsForChannelsWithAutotranslation} from '@actions/local/channel';
 import {fetchChannelById, fetchMyChannelsForTeam, handleKickFromChannel, type MyChannelsRequest} from '@actions/remote/channel';
 import {type MyPreferencesRequest, fetchMyPreferences} from '@actions/remote/preference';
@@ -19,14 +15,9 @@ import DatabaseManager from '@database/manager';
 import {getPreferenceValue} from '@helpers/api/preference';
 import {selectDefaultTeam} from '@helpers/api/team';
 import {DEFAULT_LOCALE} from '@i18n';
-import {
-    confirmAndroidPushTokenSynced,
-    isAndroidPushProviderAvailable,
-    syncAndroidServerTokenWithLease,
-} from '@init/android_push_provider';
-import {syncAndroidBackgroundEligibility} from '@init/credentials';
+import {cancelForegroundPushReconciliation, syncSessionPropsForServer} from '@init/push_provider';
 import NetworkManager from '@managers/network_manager';
-import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
+import {getDeviceToken} from '@queries/app/global';
 import {getChannelById, queryChannelsById, queryMyChannelsByChannelIds} from '@queries/servers/channel';
 import {prepareEntryModels, truncateCrtRelatedTables} from '@queries/servers/entry';
 import {getHasCRTChanged} from '@queries/servers/preference';
@@ -37,7 +28,7 @@ import {getCurrentUser} from '@queries/servers/user';
 import {NavigationStore} from '@store/navigation_store';
 import {isDefaultChannel, isDMorGM, sortChannelsByDisplayName} from '@utils/channel';
 import {getFullErrorMessage, getServerError} from '@utils/errors';
-import {isMinimumServerVersion, isTablet} from '@utils/helpers';
+import {isTablet} from '@utils/helpers';
 import {logDebug, logError} from '@utils/log';
 import {processIsCRTEnabled} from '@utils/thread';
 
@@ -307,190 +298,10 @@ export async function entryInitialChannelId(database: Database, requestedChannel
     return myFirstTeamChannel?.id || '';
 }
 
-const sendExtraSessionPropsOnce = async (
-    serverUrl: string,
-    groupLabel?: RequestGroupLabel,
-    deviceTokenOverride?: string,
-    foregroundOnly = false,
-) => {
-    try {
-        if (foregroundOnly && AppState.currentState !== 'active') {
-            return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
-        }
-        const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
-        const serverVersion = await getConfigValue(database, 'Version');
-        const deviceToken = deviceTokenOverride ?? await getDeviceToken();
-        const voipDeviceToken = await getVoIPDeviceToken();
-
-        // For new servers, we want to send all the information.
-        // For old servers, we only want to send the information when there
-        // is a device token. Sending the rest of the information should not
-        // create any issue.
-        if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
-            const res = await checkNotifications();
-            if (foregroundOnly && AppState.currentState !== 'active') {
-                // App left active state while acquiring lease/permissions; postpone dispatch
-                // cleanly with non-ambiguous status so the watermark remains pending for resume.
-                return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
-            }
-            const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
-            const client = NetworkManager.getClient(serverUrl);
-            await client.setExtraSessionProps(deviceToken, !granted, nativeApplicationVersion, voipDeviceToken || undefined, groupLabel);
-        }
-        return {};
-    } catch (error) {
-        logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
-        return {error};
-    }
-};
-
-const MAX_NON_ANDROID_SYNC_REPLAYS = 4;
-const nonAndroidServerSyncQueues = new Map<string, Promise<void>>();
-
-const runSerializedNonAndroidSync = async (
-    serverUrl: string,
-    groupLabel?: RequestGroupLabel,
-    foregroundOnly = false,
-): Promise<{error?: unknown}> => {
-    const previous = nonAndroidServerSyncQueues.get(serverUrl) ?? Promise.resolve();
-    let releaseQueue!: () => void;
-    const gate = new Promise<void>((resolve) => {
-        releaseQueue = resolve;
-    });
-    const nextChain = previous.then(() => gate);
-    nonAndroidServerSyncQueues.set(serverUrl, nextChain);
-
-    await previous;
-    try {
-        /* eslint-disable no-await-in-loop */
-        for (let attempt = 0; attempt < MAX_NON_ANDROID_SYNC_REPLAYS; attempt++) {
-            if (foregroundOnly && AppState.currentState !== 'active') {
-                return {error: {status_code: 499, message: 'Foreground sync postponed: app not active'}};
-            }
-            const tokenBefore = await getDeviceToken();
-            const res = await sendExtraSessionPropsOnce(serverUrl, groupLabel, tokenBefore, foregroundOnly);
-            if (res && 'error' in res && res.error) {
-                return res;
-            }
-            const tokenAfter = await getDeviceToken();
-            if (tokenAfter && tokenAfter !== tokenBefore) {
-                continue;
-            }
-            return res;
-        }
-        /* eslint-enable no-await-in-loop */
-        return {};
-    } finally {
-        releaseQueue();
-        if (nonAndroidServerSyncQueues.get(serverUrl) === nextChain) {
-            nonAndroidServerSyncQueues.delete(serverUrl);
-        }
-    }
-};
-
-const DEFAULT_FOREGROUND_RECONCILE_DELAY_MS = 35_000;
-const MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES = 3;
-const FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS = 5_000;
-const foregroundPushReconcileTimers = new Map<string, {timer: ReturnType<typeof setTimeout>; dueAtMs: number}>();
-const foregroundReconcileTransientRetries = new Map<string, number>();
-
-export const cancelForegroundPushReconciliation = (serverUrl: string) => {
-    const existing = foregroundPushReconcileTimers.get(serverUrl);
-    if (existing !== undefined) {
-        clearTimeout(existing.timer);
-        foregroundPushReconcileTimers.delete(serverUrl);
-    }
-    foregroundReconcileTransientRetries.delete(serverUrl);
-};
-
-const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: number, isTransientFailure = false) => {
-    if (AppState.currentState !== 'active') {
-        return;
-    }
-
-    let boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
-    if (isTransientFailure) {
-        const nextRetry = (foregroundReconcileTransientRetries.get(serverUrl) ?? 0) + 1;
-        if (nextRetry > MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES) {
-            return;
-        }
-        foregroundReconcileTransientRetries.set(serverUrl, nextRetry);
-
-        // When due time has already passed (delayMs <= 1), back off boundedly; otherwise arm at the actual due time.
-        if ((delayMs ?? 0) <= 1) {
-            boundedDelayMs = Math.min(FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS * nextRetry, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS);
-        }
-    } else {
-        foregroundReconcileTransientRetries.delete(serverUrl);
-    }
-
-    const targetDueAtMs = Date.now() + boundedDelayMs;
-    const existing = foregroundPushReconcileTimers.get(serverUrl);
-    if (existing !== undefined) {
-        if (existing.dueAtMs >= targetDueAtMs) {
-            return;
-        }
-        clearTimeout(existing.timer);
-        foregroundPushReconcileTimers.delete(serverUrl);
-    }
-
-    const timer = setTimeout(() => {
-        foregroundPushReconcileTimers.delete(serverUrl);
-        if (AppState.currentState !== 'active' || !DatabaseManager.serverDatabases?.[serverUrl]) {
-            // App left foreground before due timer fired; keep watermark durably pending
-            // so PushNotifications.onAppStateChange('active') reconciles on resume.
-            return;
-        }
-        setExtraSessionProps(serverUrl, undefined, true).catch((error) => {
-            logDebug('setExtraSessionProps.foregroundReconciliation', getFullErrorMessage(error));
-        });
-    }, boundedDelayMs);
-    foregroundPushReconcileTimers.set(serverUrl, {timer, dueAtMs: targetDueAtMs});
-};
+export {cancelForegroundPushReconciliation};
 
 export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel, foregroundOnly = false) => {
-    if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
-        if (foregroundOnly && AppState.currentState !== 'active') {
-            return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
-        }
-        const requiresClientSync = await syncAndroidBackgroundEligibility(serverUrl).catch(() => true);
-
-        const effectiveForegroundOnly = foregroundOnly || requiresClientSync || !serverUrl.trim().toLowerCase().startsWith('https://');
-        if (effectiveForegroundOnly && AppState.currentState !== 'active') {
-            return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
-        }
-
-        const leaseResult = await syncAndroidServerTokenWithLease(
-            serverUrl,
-            (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken, effectiveForegroundOnly),
-        );
-        if (!leaseResult.succeeded) {
-            const errStatus = (leaseResult.error as {status_code?: number} | undefined)?.status_code;
-            const isPostponedForBackground = errStatus === 499;
-            if (!isPostponedForBackground && leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
-                // Ambiguous transport failure or transient miss on a foreground-only server:
-                // arm a single bounded foreground retry at the actual due time while active.
-                scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs, true);
-            }
-            return {error: leaseResult.error};
-        }
-        if (leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
-            // Preauth/HTTP servers cannot run native background WorkManager reconciliation without
-            // bypassing client auth headers or exposing credentials over cleartext HTTP; schedule a
-            // single bounded foreground reconciliation pass after the durable deadline instead.
-            scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs, false);
-            return {};
-        }
-        cancelForegroundPushReconciliation(serverUrl);
-        if (leaseResult.latestToken) {
-            await confirmAndroidPushTokenSynced(leaseResult.latestToken).catch((error) => {
-                logDebug('setExtraSessionProps.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
-            });
-        }
-        return {};
-    }
-
-    return runSerializedNonAndroidSync(serverUrl, groupLabel, foregroundOnly);
+    return syncSessionPropsForServer(serverUrl, {force: true, groupLabel, foregroundOnly});
 };
 
 export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGroupLabel) {

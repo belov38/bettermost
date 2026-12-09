@@ -432,6 +432,7 @@ class BackgroundTokenSyncCoordinator(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onSupersededAfterSettled: (() -> Unit)? = null,
     private val onNeedsDelayedReconciliation: ((Long) -> Unit)? = null,
+    private val onServerConfirmed: ((String, String) -> Unit)? = null,
     private val onAllServersConfirmed: ((String) -> Unit)? = null,
 ) {
     companion object {
@@ -650,6 +651,9 @@ class BackgroundTokenSyncCoordinator(
                         outcome = outcome,
                         store = store,
                     )
+                    if (outcome == SyncHttpOutcome.SUCCESS && store.getSessionEpoch(serverUrl) == epoch) {
+                        onServerConfirmed?.invoke(serverUrl, lease.prefixedToken)
+                    }
                     settledOutcome.set(outcome)
                     settledCompletion.set(completion)
                     settledLatch.countDown()

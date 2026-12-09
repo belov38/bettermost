@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -686,12 +687,12 @@ func TestRuStoreDisallowsRedirects(t *testing.T) {
 	assert.EqualValues(t, 0, redirectTargetHits.Load(), "redirect target must never be contacted or receive Bearer token")
 }
 
-type failingBodyReader struct {
+type ruStoreFailingBodyReader struct {
 	prefix []byte
 	read   bool
 }
 
-func (r *failingBodyReader) Read(p []byte) (int, error) {
+func (r *ruStoreFailingBodyReader) Read(p []byte) (int, error) {
 	if !r.read {
 		r.read = true
 		n := copy(p, r.prefix)
@@ -700,11 +701,11 @@ func (r *failingBodyReader) Read(p []byte) (int, error) {
 	return 0, io.ErrUnexpectedEOF
 }
 
-func (r *failingBodyReader) Close() error { return nil }
+func (r *ruStoreFailingBodyReader) Close() error { return nil }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+type ruStoreRoundTripFunc func(*http.Request) (*http.Response, error)
 
-func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+func (f ruStoreRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestRuStoreOversizedOrTruncatedErrorBodyNeverRemovesToken(t *testing.T) {
 	validPrefix := `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`
@@ -736,10 +737,10 @@ func TestRuStoreOversizedOrTruncatedErrorBodyNeverRemovesToken(t *testing.T) {
 			Endpoint:     "https://vkpns.rustore.ru",
 		}, logger, nil, nil, 30, 8)
 		srv.httpClient = &http.Client{
-			Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			Transport: ruStoreRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusNotFound,
-					Body:       &failingBodyReader{prefix: []byte(validPrefix)},
+					Body:       &ruStoreFailingBodyReader{prefix: []byte(validPrefix)},
 					Header:     make(http.Header),
 				}, nil
 			}),
@@ -782,7 +783,7 @@ func TestRuStoreSanitizesTransportErrors(t *testing.T) {
 		Endpoint:     "https://vkpns.rustore.ru",
 	}, logger, nil, nil, 10, 5)
 	srv.httpClient = &http.Client{
-		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		Transport: ruStoreRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			return nil, errors.New("failed to parse Location header: http://[::1]:" + sensitiveSecret)
 		}),
 	}
@@ -892,3 +893,56 @@ func TestRuStoreDuplicateJSONKeysNeverRemoveToken(t *testing.T) {
 	validExact400 := parseRuStoreAPIError(http.StatusBadRequest, []byte(`{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token"}}`))
 	assert.True(t, isRuStoreInvalidToken(validExact400))
 }
+
+func TestServerRoutesRuStoreHuaweiFcmAndApnsIndependently(t *testing.T) {
+	logger, err := mlog.NewLogger()
+	require.NoError(t, err)
+	s := New(&ConfigPushProxy{}, logger)
+
+	var routed []string
+	makeStub := func(label string) NotificationServer {
+		return stubNotificationServer(func(appVersion int, msg *model.PushNotification) PushResponse {
+			routed = append(routed, fmt.Sprintf("%s:v%d:%s", label, appVersion, msg.DeviceId))
+			return NewOkPushResponse()
+		})
+	}
+	s.pushTargets[pushNotifyRuStoreReactNative] = makeStub("rustore")
+	s.pushTargets["huawei_rn"] = makeStub("huawei")
+	s.pushTargets[model.PushNotifyAndroidReactNative] = makeStub("fcm")
+	s.pushTargets[model.PushNotifyAppleReactNative] = makeStub("apns")
+
+	inputs := []model.PushNotification{
+		{ServerId: "srv-1", Platform: "rustore_rn-v2", DeviceId: "rs-tok", Type: model.PushTypeMessage},
+		{ServerId: "srv-1", Platform: "huawei_rn-v2", DeviceId: "hw-tok", Type: model.PushTypeMessage},
+		{ServerId: "srv-1", Platform: "android_rn-v2", DeviceId: "fcm-tok", Type: model.PushTypeMessage},
+		{ServerId: "srv-1", Platform: "apple_rn-v2", DeviceId: "apns-tok", Type: model.PushTypeMessage},
+	}
+
+	for _, msg := range inputs {
+		body, err := json.Marshal(msg)
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/send_push", bytes.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleSendNotification(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+
+		var resp PushResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+	}
+
+	assert.Equal(t, []string{
+		"rustore:v2:rs-tok",
+		"huawei:v2:hw-tok",
+		"fcm:v2:fcm-tok",
+		"apns:v2:apns-tok",
+	}, routed)
+}
+
+type stubNotificationServer func(appVersion int, msg *model.PushNotification) PushResponse
+
+func (f stubNotificationServer) SendNotification(appVersion int, msg *model.PushNotification) PushResponse {
+	return f(appVersion, msg)
+}
+
+func (f stubNotificationServer) Initialize() error { return nil }

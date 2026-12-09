@@ -12,9 +12,9 @@ import {HTTP_UNAUTHORIZED} from '@constants/network';
 import DatabaseManager from '@database/manager';
 import {
     clearAndroidDeferredPushSync,
-    getLoginCompatibleDeviceToken,
     rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
+import {getDeviceTokenForLogin} from '@init/push_provider';
 import IntuneManager from '@managers/intune_manager';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
@@ -133,7 +133,7 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
     try {
         const client = NetworkManager.getClient(serverUrl);
         deviceToken = await getDeviceToken();
-        const loginDeviceToken = getLoginCompatibleDeviceToken(deviceToken);
+        const loginDeviceToken = getDeviceTokenForLogin(deviceToken);
         const voipDeviceToken = await getVoIPDeviceToken();
         user = await client.login(
             loginId,
@@ -173,7 +173,7 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
         await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         const {error} = await loginEntry({serverUrl});
-        if (deviceToken && !getLoginCompatibleDeviceToken(deviceToken)) {
+        if (deviceToken && !getDeviceTokenForLogin(deviceToken)) {
             await setExtraSessionProps(serverUrl);
         }
         await DatabaseManager.setActiveServerDatabase(serverUrl);
@@ -378,7 +378,7 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
         // Step 2: POST accessToken to /oauth/intune to exchange for session token
         const client = NetworkManager.getClient(serverUrl);
         const deviceToken = await getDeviceToken();
-        const loginDeviceToken = getLoginCompatibleDeviceToken(deviceToken);
+        const loginDeviceToken = getDeviceTokenForLogin(deviceToken);
         const voipDeviceToken = await getVoIPDeviceToken();
         let csrfToken: string;
         let userData: UserProfile | undefined;
@@ -474,7 +474,7 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
         const client = await NetworkManager.createClient(serverUrlToUse, undefined);
         const config = await client.getClientConfigOld();
         magicDeviceId = await getDeviceToken();
-        const loginDeviceId = getLoginCompatibleDeviceToken(magicDeviceId);
+        const loginDeviceId = getDeviceTokenForLogin(magicDeviceId);
         const voipDeviceId = await getVoIPDeviceToken();
         const serverDisplayName = config.SiteName;
 
@@ -521,7 +521,7 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
         await rotateAndroidServerSessionEpoch(serverUrlToUse).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrlToUse).catch(() => undefined);
         const {error} = await loginEntry({serverUrl: serverUrlToUse});
-        if (magicDeviceId && !getLoginCompatibleDeviceToken(magicDeviceId)) {
+        if (magicDeviceId && !getDeviceTokenForLogin(magicDeviceId)) {
             await setExtraSessionProps(serverUrlToUse);
         }
         await DatabaseManager.setActiveServerDatabase(serverUrlToUse);

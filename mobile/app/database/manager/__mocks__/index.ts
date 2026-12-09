@@ -42,12 +42,22 @@ if (__DEV__) {
     logger.silence();
 }
 
+type ExpectedServerDatabaseTarget = {
+    expectedDatabase: Database;
+    expectedLifecycleEpoch: number;
+};
+
 class DatabaseManagerSingleton {
     public appDatabase?: AppDatabase;
     public serverDatabases: ServerDatabases = {};
+    private serverLifecycleEpochs: Map<string, number> = new Map();
     private readonly appModels: Models;
     private readonly databaseDirectory: string | null;
     private readonly serverModels: Models;
+
+    public getServerLifecycleEpoch = (serverUrl: string): number => {
+        return this.serverLifecycleEpochs.get(serverUrl) ?? 0;
+    };
 
     constructor() {
         this.appModels = [InfoModel, GlobalModel, ServersModel];
@@ -117,6 +127,7 @@ class DatabaseManagerSingleton {
         const {dbName, displayName, identifier, serverUrl} = config;
 
         if (serverUrl) {
+            this.serverLifecycleEpochs.set(serverUrl, (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1);
             try {
                 const databaseFilePath = this.getDatabaseFilePath(dbName);
                 const migrations = ServerDatabaseMigrations;
@@ -316,11 +327,14 @@ class DatabaseManagerSingleton {
         }
     };
 
-    public deleteServerDatabase = async (serverUrl: string): Promise<void> => {
+    public deleteServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
         const database = this.appDatabase?.database;
         if (database) {
             const server = await this.getServer(serverUrl);
             if (server) {
+                if (expectedTarget && (this.serverDatabases[serverUrl]?.database !== expectedTarget.expectedDatabase || this.getServerLifecycleEpoch(serverUrl) !== expectedTarget.expectedLifecycleEpoch)) {
+                    return false;
+                }
                 await database.write(async () => {
                     await server.update((record) => {
                         record.lastActiveAt = 0;
@@ -328,25 +342,36 @@ class DatabaseManagerSingleton {
                     });
                 });
 
+                if (expectedTarget && (this.serverDatabases[serverUrl]?.database !== expectedTarget.expectedDatabase || this.getServerLifecycleEpoch(serverUrl) !== expectedTarget.expectedLifecycleEpoch)) {
+                    return false;
+                }
+
                 delete this.serverDatabases[serverUrl];
+                this.serverLifecycleEpochs.set(serverUrl, (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1);
                 await this.deleteServerDatabaseFiles(serverUrl);
             }
         }
+        return true;
     };
 
-    public destroyServerDatabase = async (serverUrl: string): Promise<void> => {
+    public destroyServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
         const database = this.appDatabase?.database;
         if (database) {
             const server = await this.getServer(serverUrl);
             if (server) {
+                if (expectedTarget && (this.serverDatabases[serverUrl]?.database !== expectedTarget.expectedDatabase || this.getServerLifecycleEpoch(serverUrl) !== expectedTarget.expectedLifecycleEpoch)) {
+                    return false;
+                }
                 database.write(async () => {
                     await server.destroyPermanently();
                 });
 
                 delete this.serverDatabases[serverUrl];
+                this.serverLifecycleEpochs.set(serverUrl, (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1);
                 this.deleteServerDatabaseFiles(serverUrl);
             }
         }
+        return true;
     };
 
     public deleteServerDatabaseFiles = async (serverUrl: string): Promise<void> => {

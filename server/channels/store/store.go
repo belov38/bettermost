@@ -128,6 +128,8 @@ type AgentHarnessStore interface {
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
 	ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error)
 	ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error)
+	ListStaleOwnedEnvironments(rctx request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error)
+	ReclaimStaleEnvironment(rctx request.CTX, envID, staleNodeID string, staleBeforeMillis, nowMillis int64, errorCode, errorMessage string) (*model.AgentEnvironmentReclaimResult, error)
 	DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error
 
 	// ProviderInstances

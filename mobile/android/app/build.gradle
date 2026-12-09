@@ -71,6 +71,9 @@ def enableSeparateBuildPerCPUArchitecture = project.hasProperty('separateApk') ?
 def enableUniversalBuild = project.hasProperty('universalApk') ? project.property('universalApk').toBoolean() : false
 def rustoreProjectId = (findProperty('RUSTORE_PROJECT_ID') ?: System.getenv('RUSTORE_PROJECT_ID') ?: '').toString().trim()
 def rustorePushEnabled = !rustoreProjectId.isEmpty()
+def agConnectFile = file("agconnect-services.json")
+def enableHuaweiPush = agConnectFile.exists() || (findProperty("enableHuaweiPush")?.toString()?.toBoolean() == true)
+def huaweiPushVersion = "6.13.0.300"
 
 /**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
@@ -111,6 +114,10 @@ android {
         abortOnError false
     }
 
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
     defaultConfig {
         applicationId "org.bettermost.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -128,12 +135,6 @@ android {
         // tell Gradle to resolve `:detox` dependencies against the `full` flavor
         // (which is what the prebuilt AAR also corresponds to).
         missingDimensionStrategy 'detox', 'full'
-    }
-
-    sourceSets {
-        main {
-            java.srcDirs += [rustorePushEnabled ? 'src/rustoreEnabled/java' : 'src/rustoreDisabled/java']
-        }
     }
 
     signingConfigs {
@@ -190,6 +191,27 @@ android {
         }
     }
 
+    sourceSets {
+        main {
+            def rustoreSrc = rustorePushEnabled ? 'src/rustoreEnabled/java' : 'src/rustoreDisabled/java'
+            java.srcDirs += [rustoreSrc]
+            kotlin.srcDirs += [rustoreSrc]
+            if (enableHuaweiPush) {
+                java.srcDirs += ['src/huawei/java']
+                kotlin.srcDirs += ['src/huawei/java']
+            } else {
+                java.srcDirs += ['src/noHuawei/java']
+                kotlin.srcDirs += ['src/noHuawei/java']
+            }
+        }
+        test {
+            if (enableHuaweiPush) {
+                java.srcDirs += ['src/huawei/test']
+                kotlin.srcDirs += ['src/huawei/test']
+            }
+        }
+    }
+
     // applicationVariants are e.g. debug, release
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
@@ -210,6 +232,9 @@ repositories {
         url 'https://maven.google.com'
     }
     maven { url 'https://jitpack.io' }
+    if (enableHuaweiPush) {
+        maven { url 'https://developer.huawei.com/repo/' }
+    }
 }
 
 dependencies {
@@ -232,6 +257,9 @@ dependencies {
         implementation("ru.rustore.sdk:pushclient:$rustorePushVersion") {
             exclude group: 'ru.ok.tracer'
         }
+    }
+    if (enableHuaweiPush) {
+        implementation "com.huawei.hms:push:${huaweiPushVersion}"
     }
     testImplementation 'junit:junit:4.13.2'
     // Detox: build from source via the `:detox` Gradle subproject defined in
@@ -298,6 +326,114 @@ configurations.all {
 tasks.register('copyDownloadableDepsToLibs', Copy) {
     from configurations.implementation
     into 'libs'
+}
+
+abstract class SanitizeHuaweiAgConnectTask extends DefaultTask {
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getInputFile()
+
+    @Input
+    abstract Property<String> getExpectedPackageName()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void sanitize() {
+        def sourceFile = inputFile.get().asFile
+        def expectedPkg = expectedPackageName.get()
+        def parsed = new groovy.json.JsonSlurper().parse(sourceFile)
+        if (!(parsed instanceof Map)) {
+            throw new GradleException("agconnect-services.json must be a JSON object")
+        }
+
+        def pickStrings = { Object section, List<String> allowedKeys ->
+            def out = new LinkedHashMap<String, Object>()
+            if (section instanceof Map) {
+                allowedKeys.each { key ->
+                    def val = section.get(key)
+                    if (val instanceof String && !val.trim().isEmpty()) {
+                        out.put(key, val)
+                    }
+                }
+            }
+            return out
+        }
+
+        def sanitized = new LinkedHashMap<String, Object>()
+        if (parsed.get("configuration_version") instanceof String) {
+            sanitized.put("configuration_version", parsed.get("configuration_version"))
+        }
+        if (parsed.get("region") instanceof String) {
+            sanitized.put("region", parsed.get("region"))
+        }
+
+        def agcgw = pickStrings(parsed.get("agcgw"), ["url", "backurl", "websocketurl", "websocketbackurl"])
+        if (!agcgw.isEmpty()) {
+            sanitized.put("agcgw", agcgw)
+        }
+
+        if (parsed.get("agcgw_all") instanceof Map) {
+            def agcgwAll = new LinkedHashMap<String, String>()
+            parsed.get("agcgw_all").each { k, v ->
+                if (k instanceof String && v instanceof String && !v.trim().isEmpty()) {
+                    agcgwAll.put(k, v)
+                }
+            }
+            if (!agcgwAll.isEmpty()) {
+                sanitized.put("agcgw_all", agcgwAll)
+            }
+        }
+
+        // Strictly allowlist non-secret client fields only: never bundle client_secret or api_key.
+        def client = pickStrings(parsed.get("client"), ["app_id", "cp_id", "product_id", "project_id", "client_id", "package_name"])
+        def appInfo = pickStrings(parsed.get("app_info"), ["app_id", "package_name"])
+
+        def appId = client.get("app_id") ?: appInfo.get("app_id")
+        if (!appId) {
+            throw new GradleException("agconnect-services.json is missing required client.app_id")
+        }
+        def pkg = client.get("package_name") ?: appInfo.get("package_name")
+        if (pkg && pkg != expectedPkg) {
+            throw new GradleException("agconnect-services.json package_name '${pkg}' does not match applicationId '${expectedPkg}'")
+        }
+
+        if (!client.isEmpty()) {
+            sanitized.put("client", client)
+        }
+        if (!appInfo.isEmpty()) {
+            sanitized.put("app_info", appInfo)
+        }
+
+        def jsonOut = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(sanitized))
+        if (jsonOut.contains('"client_secret"') || jsonOut.contains('"api_key"')) {
+            throw new GradleException("Refusing to bundle Huawei secrets into APK assets")
+        }
+
+        def outDir = outputDir.get().asFile
+        outDir.mkdirs()
+        new File(outDir, "agconnect-services.json").setText(jsonOut + "\n", "UTF-8")
+    }
+}
+
+if (enableHuaweiPush) {
+    androidComponents {
+        onVariants(selector().all()) { variant ->
+            variant.sources.manifests.addStaticManifestFile("src/huawei/AndroidManifest.xml")
+            if (agConnectFile.exists()) {
+                def taskName = "sanitize${variant.name.capitalize()}HuaweiAgConnectConfig"
+                def sanitizeTask = tasks.register(taskName, SanitizeHuaweiAgConnectTask) { task ->
+                    task.inputFile.set(agConnectFile)
+                    task.expectedPackageName.set(android.defaultConfig.applicationId)
+                }
+                variant.sources.assets.addGeneratedSourceDirectory(
+                    sanitizeTask,
+                    { it.outputDir }
+                )
+            }
+        }
+    }
 }
 
 apply plugin: 'com.google.gms.google-services'

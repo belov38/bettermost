@@ -9,6 +9,7 @@
 #   make build          build everything that can be built on this machine
 #   make build-ios-sim  build the iOS app for the simulator (macOS + Xcode, ad-hoc signed)
 #   make build-android  build the Android debug APK (needs the Android SDK, see README)
+#   make tag-stable VERSION=vX.Y.Z  tag the newest nightly's commit as a stable version
 #   make release VERSION=vX.Y.Z  build, sign and publish a tagged release (see release/README.md)
 #
 # Server tests need Docker (Postgres, MinIO, ...). If host port 5432 is taken,
@@ -20,7 +21,7 @@ MISE := mise exec --
 .PHONY: help setup setup-server setup-webapp setup-mobile setup-desktop setup-calls setup-push-proxy setup-harness-runner \
 	test test-server test-server-quick test-webapp test-mobile test-desktop test-calls test-push-proxy test-harness-runner \
 	build build-server build-webapp build-desktop build-calls build-push-proxy build-harness-runner build-ios-sim setup-ios \
-	setup-android build-android check release
+	setup-android build-android check release tag-stable
 
 help:
 	@sed -n 's/^#   //p' $(firstword $(MAKEFILE_LIST))
@@ -146,3 +147,7 @@ build-android: setup-android
 # release. Machine-specific signing settings: release/local.env (see local.env.example).
 release:
 	@release/release.sh $(VERSION)
+
+# Promotes the newest published nightly (or FROM=<nightly tag>) to a stable tag.
+tag-stable:
+	@release/tag-stable.sh $(VERSION) $(FROM)

@@ -4,8 +4,8 @@
 #   1. checks the tag exists locally and on origin
 #   2. makes a clean worktree of the tag (other commits on the checkout cannot leak in)
 #   3. builds every artifact in parallel, logs in release/out/logs-<version>/
-#   4. pushes the server image, creates the GitHub release with notes from the commit
-#      log since the previous tag, and uploads the artifacts. Asks first unless YES=1.
+#   4. pushes the server image, creates the GitHub release with notes from release/notes.py
+#      (PR release notes since the previous stable tag), and uploads the artifacts. Asks first unless YES=1.
 #
 # ONLY="server calls push-proxy desktop-mac desktop-win desktop-linux android" limits
 # the build step; SKIP_PUBLISH=1 stops after building; PUBLISH_ONLY=1 publishes what an
@@ -25,7 +25,7 @@ if [[ ! -d $wt ]]; then
 fi
 # The scripts and local settings come from this checkout, so fixes to them apply to old tags too.
 mkdir -p "$wt/release"
-cp "$here"/*.sh "$here"/*.js "$here"/*.ps1 "$here"/Dockerfile.server "$wt/release/"
+cp "$here"/*.sh "$here"/*.py "$here"/*.js "$here"/*.ps1 "$here"/Dockerfile.server "$wt/release/"
 [[ -f $here/local.env ]] && cp "$here/local.env" "$wt/release/local.env"
 export VERSION
 . "$wt/release/lib.sh"
@@ -70,9 +70,9 @@ if [[ ${YES:-} != 1 ]]; then
 fi
 "$ROOT/release/docker.sh"
 if ! gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
-  prev=$(git -C "$ROOT" describe --tags --abbrev=0 "$VERSION^" 2>/dev/null || true)
   notes=$(mktemp)
-  { echo "## Changes${prev:+ since $prev}"; git -C "$ROOT" log --no-merges --format='- %s' ${prev:+"$prev.."}"$VERSION"; } > "$notes"
+  # release-note blocks of the PRs since the previous stable tag, then the full PR list.
+  (cd "$ROOT" && python3 "$here/notes.py" "$VERSION" --repo "$REPO") > "$notes"
   gh release create "$VERSION" --repo "$REPO" --title "$VERSION" --notes-file "$notes" --verify-tag
   rm -f "$notes"
 fi

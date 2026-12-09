@@ -741,11 +741,9 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 }
 
 func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
-	nodeID := "local"
+	nodeID := ""
 	if ch.srv != nil && ch.srv.Platform() != nil {
-		if id := ch.srv.Platform().GetClusterId(); id != "" {
-			nodeID = id
-		}
+		nodeID = ch.srv.Platform().NodeID()
 	}
 	tsVerifier := agents.NewLocalAPITailscaleVerifier(agents.LocalAPITailscaleConfig{
 		SocketPathFunc: func() string {
@@ -786,6 +784,8 @@ func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
 		Provisioner:       ch.newAgentHarnessProvisioner(),
 		TailscaleVerifier: tsVerifier,
 		NodeID:            nodeID,
+		// The periodic stale-owner sweep takes a cluster.Mutex so at most one pod runs it at a time.
+		SweepMutexAPI: serverMutexAPI{a: New(ServerConnector(ch))},
 	})
 }
 
@@ -835,6 +835,8 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 			case model.AgentProvisionerDocker:
 				// Local Docker daemons are node-scoped; keep leader-only reaping so a non-leader
 				// never claims and marks suspended a container running on another host's daemon.
+				// The Docker provisioner is single-host and Bettermost HA is Kubernetes-only, so this
+				// intentionally stays leader-gated (IsLeader is true on a non-clustered server) (S31).
 				return ch.srv.Platform().IsLeader()
 			default:
 				return false

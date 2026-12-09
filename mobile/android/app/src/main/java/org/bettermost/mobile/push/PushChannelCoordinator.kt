@@ -7,6 +7,8 @@ import java.util.Base64
 
 interface PushChannelAdapter {
     val providerId: String
+    val supportsAsyncEmptyToken: Boolean
+        get() = false
     fun isConfigured(): Boolean
     fun isAvailable(): Boolean
     fun getToken(): String?
@@ -402,14 +404,18 @@ class PushChannelCoordinator(
 ) {
     companion object {
         const val PROVIDER_FCM = "android_rn"
+        const val PROVIDER_HUAWEI = "huawei_rn"
         const val PROVIDER_RUSTORE = "rustore_rn"
         const val RUSTORE_INSTALLER_PACKAGE = "ru.vk.store"
+        const val APPGALLERY_INSTALLER_PACKAGE = "com.huawei.appmarket"
+        const val PLAY_INSTALLER_PACKAGE = "com.android.vending"
     }
 
     private val stateLock = Any()
     private val sdkLock = Any()
     private var registrationCandidateProvider: String? = null
     private var candidateRotatedToken: String? = null
+    private var asyncPendingProvider: String? = null
 
     fun getActiveProvider(): String? = synchronized(stateLock) {
         storage.getActiveProvider() ?: legacyTokenProvider?.getLegacyRegistration()?.first
@@ -426,13 +432,14 @@ class PushChannelCoordinator(
     /**
      * Resolves a working push delivery channel WITHOUT holding [stateLock] across
      * slow SDK IPC (availability check / token fetch), so incoming push callbacks
-     * in RuStorePushMessagingService / BettermostFcmMessagingService never block
-     * behind SDK registration timeouts. Serialized against [completePendingCleanup]
-     * via [sdkLock] so an in-flight token deletion can never delete a newly
-     * re-selected active token.
+     * never block behind SDK registration timeouts. Serialized via [sdkLock].
      */
-    fun register(preferRuStore: Boolean): PushRegistration? = synchronized(sdkLock) {
-        val ordered = orderAdapters(preferRuStore)
+    fun register(preferRuStore: Boolean): PushRegistration? =
+        register(preferredProvider = if (preferRuStore) PROVIDER_RUSTORE else null)
+
+    fun register(preferredProvider: String? = null): PushRegistration? = synchronized(sdkLock) {
+        val ordered = orderAdapters(preferredProvider)
+        var asyncEmptyFallbackProvider: String? = null
         for (adapter in ordered) {
             if (!adapter.isConfigured()) {
                 logger.debug("PushChannelCoordinator: skipping unconfigured provider=${adapter.providerId}")
@@ -445,6 +452,7 @@ class PushChannelCoordinator(
             val (generationBeforeFetch, providerBeforeFetch, tokenBeforeFetch) = synchronized(stateLock) {
                 registrationCandidateProvider = adapter.providerId
                 candidateRotatedToken = null
+                asyncPendingProvider = null
                 Triple(
                     storage.getTokenGeneration(),
                     storage.getActiveProvider(),
@@ -465,14 +473,30 @@ class PushChannelCoordinator(
                     continue
                 }
 
+                var fetchThrew = false
                 val fetchedToken = try {
                     adapter.getToken()?.trim()
                 } catch (e: Exception) {
+                    fetchThrew = true
                     logger.warn("PushChannelCoordinator: token fetch failed for provider=${adapter.providerId}: ${e.javaClass.simpleName}")
                     null
                 }
-                if (fetchedToken.isNullOrEmpty()) {
-                    logger.warn("PushChannelCoordinator: empty token returned by provider=${adapter.providerId}")
+                if (fetchThrew) {
+                    continue
+                }
+                val bufferedCandidate = synchronized(stateLock) { candidateRotatedToken }
+                val effectiveFetched = if (fetchedToken.isNullOrEmpty()) {
+                    if (adapter.supportsAsyncEmptyToken) bufferedCandidate?.takeIf { it.isNotEmpty() } else null
+                } else {
+                    fetchedToken
+                }
+                if (effectiveFetched.isNullOrEmpty()) {
+                    if (adapter.supportsAsyncEmptyToken && asyncEmptyFallbackProvider == null) {
+                        asyncEmptyFallbackProvider = adapter.providerId
+                        logger.debug("PushChannelCoordinator: provider=${adapter.providerId} returned empty token asynchronously; trying remaining candidates before awaiting callback")
+                    } else {
+                        logger.warn("PushChannelCoordinator: empty token returned by provider=${adapter.providerId}")
+                    }
                     continue
                 }
 
@@ -480,6 +504,7 @@ class PushChannelCoordinator(
                     val rotatedCandidateToken = candidateRotatedToken
                     registrationCandidateProvider = null
                     candidateRotatedToken = null
+                    asyncPendingProvider = null
                     clearCandidateInFinally = false
 
                     val currentGeneration = storage.getTokenGeneration()
@@ -507,7 +532,7 @@ class PushChannelCoordinator(
 
                     // Prefer a fresher rotation delivered via onNewToken while this provider was
                     // the active registration candidate (during availability or getToken).
-                    val effectiveToken = rotatedCandidateToken?.takeIf { it.isNotEmpty() } ?: fetchedToken
+                    val effectiveToken = rotatedCandidateToken?.takeIf { it.isNotEmpty() } ?: effectiveFetched
 
                     var previousProvider = currentProvider
                     var previousToken = currentToken
@@ -547,6 +572,14 @@ class PushChannelCoordinator(
                     }
                 }
             }
+        }
+
+        if (asyncEmptyFallbackProvider != null) {
+            synchronized(stateLock) {
+                asyncPendingProvider = asyncEmptyFallbackProvider
+            }
+            logger.debug("PushChannelCoordinator: awaiting asynchronous token callback from provider=$asyncEmptyFallbackProvider")
+            return@synchronized null
         }
 
         logger.warn("PushChannelCoordinator: no working push delivery channel available")
@@ -612,7 +645,15 @@ class PushChannelCoordinator(
                 logger.debug("PushChannelCoordinator: buffered rotated token for in-flight candidate provider=$providerId")
                 return null
             }
-            if (activeProvider != null) {
+            if (asyncPendingProvider == providerId) {
+                asyncPendingProvider = null
+                val legacy = legacyTokenProvider?.getLegacyRegistration()
+                val previousProvider = storage.getActiveProvider() ?: legacy?.first
+                val previousToken = storage.getActiveToken() ?: legacy?.second
+                if (previousProvider != null && previousProvider != providerId) {
+                    storage.setPendingCleanupRegistration(previousProvider, previousToken)
+                }
+            } else if (activeProvider != null) {
                 logger.debug("PushChannelCoordinator: ignoring rotated token from inactive provider=$providerId active=$activeProvider")
                 return null
             }
@@ -644,7 +685,8 @@ class PushChannelCoordinator(
         val pendingCleanup = storage.getPendingCleanupProvider()
         return activeProvider == null ||
             activeProvider == providerId ||
-            pendingCleanup == providerId
+            pendingCleanup == providerId ||
+            asyncPendingProvider == providerId
     }
 
     fun getExpectedTokensForProvider(providerId: String): Set<String> = synchronized(stateLock) {
@@ -674,12 +716,12 @@ class PushChannelCoordinator(
         return tokens
     }
 
-    private fun orderAdapters(preferRuStore: Boolean): List<PushChannelAdapter> {
-        if (!preferRuStore) {
+    private fun orderAdapters(preferredProvider: String?): List<PushChannelAdapter> {
+        if (preferredProvider.isNullOrBlank()) {
             return adapters
         }
-        val ruStore = adapters.filter { it.providerId == PROVIDER_RUSTORE }
-        val others = adapters.filter { it.providerId != PROVIDER_RUSTORE }
-        return ruStore + others
+        val preferred = adapters.filter { it.providerId == preferredProvider }
+        val others = adapters.filter { it.providerId != preferredProvider }
+        return preferred + others
     }
 }

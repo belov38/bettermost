@@ -160,7 +160,7 @@ func (me *AndroidNotificationServer) checkCredentialExpiry() {
 	)
 }
 
-func (me *AndroidNotificationServer) SendNotification(_ int, msg *model.PushNotification) PushResponse {
+func buildAndroidNotificationData(msg *model.PushNotification) map[string]string {
 	pushType := msg.Type
 	data := map[string]string{
 		"ack_id":         msg.AckId,
@@ -205,6 +205,13 @@ func (me *AndroidNotificationServer) SendNotification(_ int, msg *model.PushNoti
 		data["override_icon_url"] = msg.OverrideIconURL
 		data["from_webhook"] = msg.FromWebhook
 	}
+
+	return data
+}
+
+func (me *AndroidNotificationServer) SendNotification(_ int, msg *model.PushNotification) PushResponse {
+	pushType := msg.Type
+	data := buildAndroidNotificationData(msg)
 
 	if me.metrics != nil {
 		me.metrics.incrementNotificationTotal(model.PushNotifyAndroid, pushType, model.PushTransportStandard)

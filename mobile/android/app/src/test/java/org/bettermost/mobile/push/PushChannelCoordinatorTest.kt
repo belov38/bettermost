@@ -1,7 +1,9 @@
 package org.bettermost.mobile.push
 
+import com.mattermost.helpers.CustomPushNotificationHelper
 import io.jsonwebtoken.Jwts
 import kotlinx.coroutines.runBlocking
+import org.bettermost.mobile.CustomPushNotification
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -23,6 +25,7 @@ class PushChannelCoordinatorTest {
         var available: Boolean = true,
         var currentToken: String? = null,
         var getTokenError: Exception? = null,
+        override val supportsAsyncEmptyToken: Boolean = false,
     ) : PushChannelAdapter {
         var getTokenCalls = 0
 
@@ -988,5 +991,362 @@ class PushChannelCoordinatorTest {
             releaseFcmAvail.countDown()
             pool.shutdownNow()
         }
+    }
+
+    @Test
+    fun combinedInstallerPreferenceAndDeterministicFallbackAcrossFcmHuaweiAndRuStore() {
+        // Verify installer -> preferred provider mapping (distinguishes installer vs mere store presence).
+        assertNull(
+            AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                installerPackage = PushChannelCoordinator.PLAY_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            ),
+        )
+        assertNull(
+            AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                installerPackage = null,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            ),
+        )
+        assertEquals(
+            PushChannelCoordinator.PROVIDER_RUSTORE,
+            AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                installerPackage = PushChannelCoordinator.RUSTORE_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            ),
+        )
+        assertNull(
+            AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                installerPackage = PushChannelCoordinator.RUSTORE_INSTALLER_PACKAGE,
+                rustoreConfigured = false,
+                huaweiConfigured = true,
+            ),
+        )
+        assertEquals(
+            PushChannelCoordinator.PROVIDER_HUAWEI,
+            AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                installerPackage = PushChannelCoordinator.APPGALLERY_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            ),
+        )
+        assertNull(
+            AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                installerPackage = PushChannelCoordinator.APPGALLERY_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = false,
+            ),
+        )
+
+        // 1. All 3 providers available, Play/unknown installer -> FCM chosen once; Huawei & RuStore not called.
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = true, currentToken = "fcm-1")
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "hms-1", supportsAsyncEmptyToken = true)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = true, currentToken = "rs-1")
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), InMemoryStorage(), NoOpLogger)
+            val pref = AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                PushChannelCoordinator.PLAY_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            )
+            val reg = coordinator.register(preferredProvider = pref)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, reg?.provider)
+            assertEquals("fcm-1", reg?.token)
+            assertEquals(1, fcm.getTokenCalls)
+            assertEquals(0, huawei.getTokenCalls)
+            assertEquals(0, rustore.getTokenCalls)
+        }
+
+        // 2. All 3 providers available, RuStore installer -> RuStore chosen once; FCM & Huawei not called.
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = true, currentToken = "fcm-1")
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "hms-1", supportsAsyncEmptyToken = true)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = true, currentToken = "rs-1")
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), InMemoryStorage(), NoOpLogger)
+            val pref = AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                PushChannelCoordinator.RUSTORE_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            )
+            val reg = coordinator.register(preferredProvider = pref)
+            assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg?.provider)
+            assertEquals("rs-1", reg?.token)
+            assertEquals(1, rustore.getTokenCalls)
+            assertEquals(0, fcm.getTokenCalls)
+            assertEquals(0, huawei.getTokenCalls)
+        }
+
+        // 3. All 3 providers available, AppGallery installer -> Huawei chosen once; FCM & RuStore not called.
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = true, currentToken = "fcm-1")
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "hms-1", supportsAsyncEmptyToken = true)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = true, currentToken = "rs-1")
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), InMemoryStorage(), NoOpLogger)
+            val pref = AndroidPushChannelManager.resolvePreferredProviderForInstaller(
+                PushChannelCoordinator.APPGALLERY_INSTALLER_PACKAGE,
+                rustoreConfigured = true,
+                huaweiConfigured = true,
+            )
+            val reg = coordinator.register(preferredProvider = pref)
+            assertEquals(PushChannelCoordinator.PROVIDER_HUAWEI, reg?.provider)
+            assertEquals("hms-1", reg?.token)
+            assertEquals(1, huawei.getTokenCalls)
+            assertEquals(0, fcm.getTokenCalls)
+            assertEquals(0, rustore.getTokenCalls)
+        }
+
+        // 4. RuStore installer, but RuStore vendor service unavailable -> falls back to FCM (or Huawei when no GMS).
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false, currentToken = "fcm-1")
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "hms-fallback", supportsAsyncEmptyToken = true)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = false, currentToken = "rs-1")
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), InMemoryStorage(), NoOpLogger)
+            val reg = coordinator.register(preferredProvider = PushChannelCoordinator.PROVIDER_RUSTORE)
+            assertEquals(PushChannelCoordinator.PROVIDER_HUAWEI, reg?.provider)
+            assertEquals("hms-fallback", reg?.token)
+            assertEquals(0, rustore.getTokenCalls)
+            assertEquals(0, fcm.getTokenCalls)
+            assertEquals(1, huawei.getTokenCalls)
+        }
+
+        // 5. No GMS + HMS token fetch throws -> deterministic fallback to RuStore.
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false, currentToken = "fcm-1")
+            val huawei = FakeAdapter(
+                PushChannelCoordinator.PROVIDER_HUAWEI,
+                available = true,
+                getTokenError = IllegalStateException("HMS IPC failed"),
+                supportsAsyncEmptyToken = true,
+            )
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = true, currentToken = "rs-fallback")
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), InMemoryStorage(), NoOpLogger)
+            val reg = coordinator.register(preferredProvider = null)
+            assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg?.provider)
+            assertEquals("rs-fallback", reg?.token)
+            assertEquals(1, huawei.getTokenCalls)
+            assertEquals(1, rustore.getTokenCalls)
+        }
+
+        // 6. No GMS + no RuStore + EMUI async empty Huawei token -> arms async callback and commits on onNewToken.
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "", supportsAsyncEmptyToken = true)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = false)
+            val storage = InMemoryStorage()
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), storage, NoOpLogger)
+
+            assertNull(coordinator.register(preferredProvider = PushChannelCoordinator.PROVIDER_HUAWEI))
+            assertNull(storage.getActiveProvider())
+            assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_HUAWEI))
+
+            val asyncReg = coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_HUAWEI, "hms-emui-async")
+            assertNotNull(asyncReg)
+            assertEquals(PushChannelCoordinator.PROVIDER_HUAWEI, asyncReg?.provider)
+            assertEquals("hms-emui-async", asyncReg?.token)
+            assertEquals(PushChannelCoordinator.PROVIDER_HUAWEI, storage.getActiveProvider())
+        }
+
+        // 7. No GMS + no HMS + no RuStore available -> returns null, no active provider.
+        run {
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = false)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = false)
+            val storage = InMemoryStorage()
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), storage, NoOpLogger)
+            assertNull(coordinator.register(preferredProvider = null))
+            assertNull(storage.getActiveProvider())
+        }
+    }
+
+    @Test
+    fun signedMultiServerHandoverAcrossRuStoreAndHuaweiDeduplicatesVerifiedBannersWithoutCollapsingClear() {
+        PushProviderManager.resetForTesting()
+        val (privateKey, pubKeyBase64) = generateEcKeyPair()
+        val serverA = "https://server-a.example"
+        val serverB = "https://server-b.example"
+        val memPrefs = object : android.content.SharedPreferences {
+            private val values = LinkedHashMap<String, Any?>()
+            override fun getAll(): MutableMap<String, *> = LinkedHashMap(values)
+            override fun getString(key: String?, defValue: String?): String? = (values[key] as? String) ?: defValue
+            @Suppress("UNCHECKED_CAST")
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = (values[key] as? MutableSet<String>) ?: defValues
+            override fun getInt(key: String?, defValue: Int): Int = (values[key] as? Int) ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long = (values[key] as? Long) ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float = (values[key] as? Float) ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean = (values[key] as? Boolean) ?: defValue
+            override fun contains(key: String?): Boolean = values.containsKey(key)
+            override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+                private val staged = LinkedHashMap<String, Any?>()
+                private val removed = LinkedHashSet<String>()
+                private var cleared = false
+                override fun putString(k: String?, v: String?) = apply { if (k != null) staged[k] = v }
+                override fun putStringSet(k: String?, v: MutableSet<String>?) = apply { if (k != null) staged[k] = v }
+                override fun putInt(k: String?, v: Int) = apply { if (k != null) staged[k] = v }
+                override fun putLong(k: String?, v: Long) = apply { if (k != null) staged[k] = v }
+                override fun putFloat(k: String?, v: Float) = apply { if (k != null) staged[k] = v }
+                override fun putBoolean(k: String?, v: Boolean) = apply { if (k != null) staged[k] = v }
+                override fun remove(k: String?) = apply { if (k != null) removed.add(k) }
+                override fun clear() = apply { cleared = true }
+                override fun commit(): Boolean {
+                    if (cleared) values.clear()
+                    removed.forEach { values.remove(it) }
+                    values.putAll(staged)
+                    return true
+                }
+                override fun apply() { commit() }
+            }
+        }
+        val fakeCtx = object : android.content.ContextWrapper(null) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = memPrefs
+        }
+
+        // Server A already migrated to rustore_rn; Server B is still confirmed on huawei_rn (offline secondary).
+        val globalToken = "rustore_rn-v2:rs-tok-1"
+        assertTrue(PushProviderManager.confirmServerDeviceToken(fakeCtx, serverA, "rustore_rn-v2:rs-tok-1", "user-a", 0L))
+        assertTrue(PushProviderManager.confirmServerDeviceToken(fakeCtx, serverB, "huawei_rn-v2:hw-tok-1", "user-b", 0L))
+
+        // Unsigned RuStore and unsigned Huawei pushes are both strictly REJECTED.
+        assertEquals(
+            CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+            CustomPushNotificationHelper.evaluatePushSignature(
+                fakeCtx, null, serverA, "ack-rs-null", PushChannelCoordinator.PROVIDER_RUSTORE,
+                "message", true, false, "9.4.0", pubKeyBase64, globalToken, "user-a",
+            ),
+        )
+        assertEquals(
+            CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+            CustomPushNotificationHelper.evaluatePushSignature(
+                fakeCtx, "NO_SIGNATURE", serverB, "ack-hw-nosig", PushChannelCoordinator.PROVIDER_HUAWEI,
+                "message", true, false, "9.4.0", pubKeyBase64, globalToken, "user-b",
+            ),
+        )
+
+        // Server A already confirmed RuStore -> old Huawei push for Server A is REJECTED.
+        val hwSigForServerA = signPushJwt(privateKey, "ack-a-old-hw", "hw-tok-1")
+        assertEquals(
+            CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+            CustomPushNotificationHelper.evaluatePushSignature(
+                fakeCtx, hwSigForServerA, serverA, "ack-a-old-hw", PushChannelCoordinator.PROVIDER_HUAWEI,
+                "message", true, false, "10.5.0", pubKeyBase64, globalToken, "user-a",
+            ),
+        )
+
+        // Server B still migrating Huawei -> RuStore: BOTH Huawei (confirmed) and RuStore (global)
+        // verify for Server B, while cross-channel persistent banner dedupe displays post-1 ONCE
+        // even with distinct ack_ids, and never collapses clear pushes.
+        val bannerStore = InMemoryBannerDedupeStore()
+        val dedupe = PersistentBannerDeduplicator(bannerStore)
+        val dispatched = mutableListOf<String>()
+        val acks = mutableListOf<String>()
+
+        val hwOutcomeB = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+            fakeCtx,
+            signPushJwt(privateKey, "ack-b-hw-1", "hw-tok-1"),
+            serverB,
+            "ack-b-hw-1",
+            PushChannelCoordinator.PROVIDER_HUAWEI,
+            "message",
+            true,
+            false,
+            "10.5.0",
+            pubKeyBase64,
+            globalToken,
+            "user-b",
+        )
+        assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, hwOutcomeB.result)
+
+        val rsOutcomeB = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+            fakeCtx,
+            signPushJwt(privateKey, "ack-b-rs-2", "rs-tok-1"),
+            serverB,
+            "ack-b-rs-2",
+            PushChannelCoordinator.PROVIDER_RUSTORE,
+            "message",
+            true,
+            false,
+            "10.5.0",
+            pubKeyBase64,
+            globalToken,
+            "user-b",
+        )
+        assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, rsOutcomeB.result)
+
+        val clearOutcomeB = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+            fakeCtx,
+            signPushJwt(privateKey, "ack-b-clear", "rs-tok-1"),
+            serverB,
+            "ack-b-clear",
+            PushChannelCoordinator.PROVIDER_RUSTORE,
+            "clear",
+            true,
+            false,
+            "10.5.0",
+            pubKeyBase64,
+            globalToken,
+            "user-b",
+        )
+        assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, clearOutcomeB.result)
+
+        runBlocking {
+            val d1 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = hwOutcomeB,
+                serverUrl = serverB,
+                type = "message",
+                ackId = "ack-b-hw-1",
+                isIdLoaded = false,
+                verifiedClearEpoch = 0L,
+                onSendReceiptAck = { acks.add("ack-b-hw-1"); null },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { "user-b" },
+                onStampVerifiedSessionUserId = {},
+                onDispatch = { dispatched.add("msg-hw") },
+                shouldSuppressVerifiedBanner = { !dedupe.shouldDisplayBanner("message", serverB, "user-b", "post-42") },
+            )
+            assertTrue(d1)
+
+            // Same post-42 arrives on RuStore with a different ack_id -> verified + ACKed, duplicate banner suppressed.
+            val d2 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = rsOutcomeB,
+                serverUrl = serverB,
+                type = "message",
+                ackId = "ack-b-rs-2",
+                isIdLoaded = false,
+                verifiedClearEpoch = 0L,
+                onSendReceiptAck = { acks.add("ack-b-rs-2"); null },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { "user-b" },
+                onStampVerifiedSessionUserId = {},
+                onDispatch = { dispatched.add("msg-rs-dup") },
+                shouldSuppressVerifiedBanner = { !dedupe.shouldDisplayBanner("message", serverB, "user-b", "post-42") },
+            )
+            assertFalse(d2)
+
+            // Clear push is NEVER collapsed by banner dedupe.
+            val d3 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = clearOutcomeB,
+                serverUrl = serverB,
+                type = "clear",
+                ackId = "ack-b-clear",
+                isIdLoaded = false,
+                verifiedClearEpoch = 0L,
+                onSendReceiptAck = { acks.add("ack-b-clear"); null },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { "user-b" },
+                onStampVerifiedSessionUserId = {},
+                onDispatch = { dispatched.add("clear") },
+                shouldSuppressVerifiedBanner = { !dedupe.shouldDisplayBanner("clear", serverB, "user-b", "post-42") },
+            )
+            assertTrue(d3)
+        }
+
+        assertEquals(listOf("ack-b-hw-1", "ack-b-rs-2", "ack-b-clear"), acks)
+        assertEquals(listOf("msg-hw", "clear"), dispatched)
+        PushProviderManager.resetForTesting()
     }
 }

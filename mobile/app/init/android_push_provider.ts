@@ -8,6 +8,7 @@ import {Device} from '@constants';
 export type AndroidPushTokenEvent = {
     provider: string;
     deviceToken: string;
+    sequence?: number;
     generation?: number;
 };
 
@@ -35,10 +36,16 @@ export type AndroidServerSyncLeaseCompletion = {
 };
 
 type AndroidPushProviderNativeModule = {
-    register: () => Promise<AndroidPushTokenEvent | null>;
-    getActiveProvider: () => Promise<string | null>;
+    register?: () => Promise<AndroidPushTokenEvent | null>;
+    getActiveProvider?: () => Promise<string | null>;
+    getLastRegisteredToken?: () => Promise<AndroidPushTokenEvent | null>;
     getLatestTokenSnapshot?: () => Promise<AndroidPushTokenSnapshot | null>;
+    seedServerDeviceTokensIfAbsent?: (serverUserIds: Record<string, string>, deviceToken: string) => Promise<boolean | void>;
+    getConfirmedServerDeviceTokens?: () => Promise<Record<string, {token: string; userId: string} | string> | null>;
+    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string, lifecycleEpoch?: number) => Promise<boolean | void> | boolean | void;
+    clearConfirmedServerDeviceToken?: (serverUrl: string, lifecycleEpoch?: number) => void;
     acquireServerSyncLease?: (serverUrl: string) => Promise<AndroidServerSyncLease | null>;
+    releaseServerSyncLeaseWithoutMutation?: (serverUrl: string, leaseId: string) => Promise<boolean>;
     completeServerSyncLease?: (
         serverUrl: string,
         leaseId: string,
@@ -53,11 +60,11 @@ type AndroidPushProviderNativeModule = {
     clearDeferredSyncForServer?: (serverUrl: string | null) => Promise<boolean>;
     hasPendingTokenSync?: () => Promise<boolean>;
     scheduleBackgroundTokenSync?: () => Promise<boolean>;
-    addListener: (eventName: string) => void;
-    removeListeners: (count: number) => void;
+    addListener?: (eventName: string) => void;
+    removeListeners?: (count: number) => void;
 };
 
-export const ANDROID_PUSH_TOKEN_UPDATED_EVENT = 'AndroidPushTokenUpdated';
+export const ANDROID_PUSH_TOKEN_UPDATED_EVENT = 'BettermostPushTokenRegistered';
 
 const MAX_LEASE_REPLAYS = 8;
 
@@ -67,11 +74,15 @@ const LEGACY_LOGIN_DEVICE_PLATFORMS = new Set<string>([
     Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE,
 ]);
 
-function getNativeModule(): AndroidPushProviderNativeModule | undefined {
+export function getNativeAndroidPushProvider(): AndroidPushProviderNativeModule | undefined {
     if (Platform.OS !== 'android') {
         return undefined;
     }
-    return NativeModules.AndroidPushProvider as AndroidPushProviderNativeModule | undefined;
+    return (NativeModules.BettermostPushProvider ?? NativeModules.AndroidPushProvider) as AndroidPushProviderNativeModule | undefined;
+}
+
+function getNativeModule(): AndroidPushProviderNativeModule | undefined {
+    return getNativeAndroidPushProvider();
 }
 
 export function isAmbiguousTransportError(error: unknown): boolean {
@@ -248,6 +259,11 @@ export async function scheduleAndroidBackgroundTokenSync(): Promise<boolean> {
     return mod.scheduleBackgroundTokenSync();
 }
 
+export function hasNativeAndroidSyncLease(): boolean {
+    const mod = getNativeModule();
+    return Boolean(mod && typeof mod.acquireServerSyncLease === 'function' && typeof mod.completeServerSyncLease === 'function');
+}
+
 export function subscribeAndroidPushTokenUpdates(
     listener: (event: AndroidPushTokenEvent) => void,
 ): EmitterSubscription | undefined {
@@ -255,7 +271,7 @@ export function subscribeAndroidPushTokenUpdates(
     if (!mod) {
         return undefined;
     }
-    const emitter = new NativeEventEmitter(mod);
+    const emitter = new NativeEventEmitter(mod as ConstructorParameters<typeof NativeEventEmitter>[0]);
     return emitter.addListener(ANDROID_PUSH_TOKEN_UPDATED_EVENT, listener);
 }
 

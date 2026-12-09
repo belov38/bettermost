@@ -442,6 +442,16 @@ type AgentEnvironment struct {
 	DeleteAt           int64                  `json:"delete_at"`
 }
 
+// AgentEnvironmentReclaimResult reports what a stale-owner reclaim of one environment did.
+// Reclaimed is false when the fenced row lock found nothing to reclaim (owner changed,
+// heartbeat fresh, or environment deleted); the counts are zero in that case.
+type AgentEnvironmentReclaimResult struct {
+	Reclaimed               bool
+	InterruptedRuns         int64
+	ExpiredRequests         int64
+	InvalidatedAuthAttempts int64
+}
+
 func (e *AgentEnvironment) PreSave() {
 	if e.Id == "" {
 		e.Id = NewId()

@@ -354,6 +354,20 @@ func (wc *WebConn) pluginPostedConsumer(wg *sync.WaitGroup) {
 	}
 }
 
+// wsGoingAwayWriteDeadline bounds how long a 1001 close frame write may block.
+const wsGoingAwayWriteDeadline = 250 * time.Millisecond
+
+// closeGoingAway writes a 1001 Going Away close frame to the peer, best effort.
+// It does not close the connection; callers follow up with Close. WriteControl
+// may be called concurrently with the write pump.
+func (wc *WebConn) closeGoingAway() {
+	_ = wc.WebSocket.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"),
+		time.Now().Add(wsGoingAwayWriteDeadline),
+	)
+}
+
 // Close closes the WebConn.
 func (wc *WebConn) Close() {
 	wc.WebSocket.Close()

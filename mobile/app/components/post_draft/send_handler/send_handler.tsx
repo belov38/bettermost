@@ -54,6 +54,9 @@ type Props = {
     draftReceiverUserName?: string;
     onPostCreated?: (postId: string) => void;
     location?: AvailableScreens;
+    canUploadFiles?: boolean;
+    canUploadFilesByPolicy?: boolean;
+    maxFileSize?: number;
 }
 
 export const INITIAL_PRIORITY = {
@@ -97,6 +100,9 @@ export default function SendHandler({
     onPostCreated,
     postBoRConfig,
     location,
+    canUploadFiles,
+    canUploadFilesByPolicy,
+    maxFileSize,
 }: Props) {
     const serverUrl = useServerUrl();
 
@@ -182,6 +188,10 @@ export default function SendHandler({
             persistentNotificationMaxRecipients={persistentNotificationMaxRecipients}
             setIsFocused={setIsFocused}
             location={location}
+            canUploadFiles={canUploadFiles}
+            canUploadFilesByPolicy={canUploadFilesByPolicy}
+            maxFileSize={maxFileSize}
+            onPostCreated={onPostCreated}
         />
     );
 }

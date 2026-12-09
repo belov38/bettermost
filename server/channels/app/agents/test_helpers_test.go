@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
@@ -322,6 +323,56 @@ func (m *memHarnessStore) ListEnvironmentsByNode(_ request.CTX, nodeID string, _
 		}
 	}
 	return out, nil
+}
+
+func (m *memHarnessStore) ListStaleOwnedEnvironments(_ request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 {
+		limit = 100
+	}
+	out := []*model.AgentEnvironment{}
+	for _, env := range m.envs {
+		if env.DeleteAt != 0 || env.ConnectedNodeId == "" || (excludeNodeID != "" && env.ConnectedNodeId == excludeNodeID) {
+			continue
+		}
+		if max(env.LastHeartbeatAt, env.UpdateAt) >= staleBeforeMillis {
+			continue
+		}
+		out = append(out, env.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Id < out[j].Id })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memHarnessStore) ReclaimStaleEnvironment(_ request.CTX, envID, staleNodeID string, staleBeforeMillis, nowMillis int64, errorCode, errorMessage string) (*model.AgentEnvironmentReclaimResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	result := &model.AgentEnvironmentReclaimResult{}
+	if envID == "" || staleNodeID == "" {
+		return result, nil
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return nil, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 || env.ConnectedNodeId != staleNodeID || max(env.LastHeartbeatAt, env.UpdateAt) >= staleBeforeMillis {
+		return result, nil
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	result.InterruptedRuns = m.interruptExecutingRunsLocked(envID, errorCode, errorMessage, nowMillis)
+	result.ExpiredRequests = m.expirePendingRequestsLocked(envID, nowMillis)
+	result.InvalidatedAuthAttempts = m.invalidateProviderAuthAttemptsLocked(envID, staleNodeID, 0, 0, nowMillis)
+	env.ConnectedNodeId = ""
+	env.Status = model.AgentEnvStatusDegraded
+	env.UpdateAt = max(env.UpdateAt, nowMillis)
+	result.Reclaimed = true
+	return result, nil
 }
 
 func (m *memHarnessStore) DeleteEnvironment(_ request.CTX, id string, deleteAt int64) error {
@@ -778,6 +829,12 @@ func (m *memHarnessStore) InterruptExecutingRunsForNode(_ request.CTX, envID str
 	if completedAt <= 0 {
 		completedAt = model.GetMillis()
 	}
+	return m.interruptExecutingRunsLocked(envID, errorCode, errorMessage, completedAt), nil
+}
+
+// interruptExecutingRunsLocked interrupts envID's executing (non-queued) runs. Caller holds m.mu
+// and has checked the environment's owner fence.
+func (m *memHarnessStore) interruptExecutingRunsLocked(envID string, errorCode string, errorMessage string, completedAt int64) int64 {
 	var count int64
 	for _, run := range m.runs {
 		if !run.Status.IsActive() || run.Status == model.AgentRunStatusQueued {
@@ -793,7 +850,7 @@ func (m *memHarnessStore) InterruptExecutingRunsForNode(_ request.CTX, envID str
 		run.CompletedAt = completedAt
 		count++
 	}
-	return count, nil
+	return count
 }
 
 func (m *memHarnessStore) UpsertTurnItem(_ request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
@@ -848,6 +905,11 @@ func (m *memHarnessStore) SaveRuntimeRequest(_ request.CTX, req *model.AgentRunt
 	cp.PreSave()
 	if err := cp.IsValid(); err != nil {
 		return nil, err
+	}
+	if cp.Status == model.AgentRuntimeRequestStatusPending && cp.RunId != "" {
+		if run, exists := m.runs[cp.RunId]; exists && run.AgentThreadId == cp.AgentThreadId && run.Status.IsTerminal() {
+			return nil, store.NewErrConflict("AgentRuntimeRequest", nil, "run is already "+string(run.Status))
+		}
 	}
 	if cp.NativeRequestId != "" {
 		for _, existing := range m.requests {
@@ -964,6 +1026,12 @@ func (m *memHarnessStore) ExpireAllPendingRequestsForNode(_ request.CTX, envID s
 	if resolvedAt <= 0 {
 		resolvedAt = model.GetMillis()
 	}
+	return m.expirePendingRequestsLocked(envID, resolvedAt), nil
+}
+
+// expirePendingRequestsLocked expires envID's pending requests. Caller holds m.mu and has
+// checked the environment's owner fence.
+func (m *memHarnessStore) expirePendingRequestsLocked(envID string, resolvedAt int64) int64 {
 	var count int64
 	for _, req := range m.requests {
 		if req.Status != model.AgentRuntimeRequestStatusPending {
@@ -977,7 +1045,7 @@ func (m *memHarnessStore) ExpireAllPendingRequestsForNode(_ request.CTX, envID s
 		req.ResolvedAt = resolvedAt
 		count++
 	}
-	return count, nil
+	return count
 }
 
 func (m *memHarnessStore) SaveSchedule(_ request.CTX, schedule *model.AgentSchedule) (*model.AgentSchedule, error) {
@@ -1507,6 +1575,11 @@ func (m *memHarnessStore) InvalidateProviderAuthAttemptsForEnv(_ request.CTX, en
 	if nowMillis <= 0 {
 		nowMillis = model.GetMillis()
 	}
+	return m.invalidateProviderAuthAttemptsLocked(envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis), nil
+}
+
+// invalidateProviderAuthAttemptsLocked holds InvalidateProviderAuthAttemptsForEnv's logic. Caller holds m.mu.
+func (m *memHarnessStore) invalidateProviderAuthAttemptsLocked(envID string, connectedNodeID string, onlyConnGen uint64, exceptConnGen uint64, nowMillis int64) int64 {
 	var count int64
 	for _, a := range m.providerAuthAttempts {
 		if a.EnvironmentId != envID || isProviderAuthTerminalState(a.State) {
@@ -1536,7 +1609,7 @@ func (m *memHarnessStore) InvalidateProviderAuthAttemptsForEnv(_ request.CTX, en
 		a.TerminalAt = nowMillis
 		count++
 	}
-	return count, nil
+	return count
 }
 
 func (m *memHarnessStore) ExpireStaleProviderAuthAttempts(_ request.CTX, nowMillis int64, retentionCutoffMillis int64) (int64, error) {
