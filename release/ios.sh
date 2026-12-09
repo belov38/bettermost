@@ -21,6 +21,14 @@
 UPLOAD=${UPLOAD:-1}
 IOS_BUNDLE_ID=${IOS_BUNDLE_ID:-org.bettermost.mobile}
 SKIP_SETUP=${SKIP_SETUP:-0}
+orig_pwd=$PWD
+
+abs_path() {
+  case $1 in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$orig_pwd" "$1" ;;
+  esac
+}
 
 work_dir=$(mktemp -d)
 plist_backup="$work_dir/plists"
@@ -43,7 +51,7 @@ trap cleanup EXIT
 key_path=
 if [[ -n ${APPLE_API_KEY_PATH:-} ]]; then
   [[ -f $APPLE_API_KEY_PATH ]] || { echo "missing APPLE_API_KEY_PATH: $APPLE_API_KEY_PATH" >&2; exit 1; }
-  key_path="$(cd "$(dirname "$APPLE_API_KEY_PATH")" && pwd)/$(basename "$APPLE_API_KEY_PATH")"
+  key_path=$(abs_path "$APPLE_API_KEY_PATH")
 elif [[ -n ${APPLE_API_KEY:-} ]]; then
   key_path="$work_dir/AuthKey_${APPLE_API_KEY_ID:-key}.p8"
   (umask 077; printf '%s\n' "$APPLE_API_KEY" > "$key_path")
@@ -104,8 +112,10 @@ done
 
 default_archive="$work_dir/Bettermost.xcarchive"
 [[ $UPLOAD != 1 ]] && default_archive="$OUT/Bettermost-$VERSION.xcarchive"
-archive_path=${ARCHIVE_PATH:-$default_archive}
+archive_path=$(abs_path "${ARCHIVE_PATH:-$default_archive}")
 rm -rf "$archive_path"
+build_number_out=
+[[ -n ${BUILD_NUMBER_OUT:-} ]] && build_number_out=$(abs_path "$BUILD_NUMBER_OUT")
 
 # Ad-hoc archive with entitlements preserved; -exportArchive re-signs via Apple's
 # Cloud-Managed Distribution certificate (no local .p12 or keychain required).
@@ -137,8 +147,8 @@ fi
 log "ios: archive ($IOS_BUNDLE_ID build $build_number)"
 (cd "$ROOT/mobile" && MISE_DISABLE_TOOLS=java $MISE xcodebuild archive "${archive_args[@]}")
 
-if [[ -n ${BUILD_NUMBER_OUT:-} ]]; then
-  printf '%s\n' "$build_number" > "$BUILD_NUMBER_OUT"
+if [[ -n $build_number_out ]]; then
+  printf '%s\n' "$build_number" > "$build_number_out"
 fi
 
 if [[ $UPLOAD != 1 ]]; then

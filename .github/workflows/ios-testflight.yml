@@ -141,7 +141,8 @@ jobs:
         if: steps.creds.outputs.skip != 'true' && github.event_name == 'workflow_run'
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/ios-testflight-upload
+          path: release/out/ios-testflight-upload
+          enableCrossOsArchive: true
           key: ios-testflight-upload-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ios-testflight-upload-v1-
@@ -153,6 +154,7 @@ jobs:
           UPLOAD: ${{ steps.target.outputs.upload }}
           SHA: ${{ steps.target.outputs.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
           SCRIPTS_HASH: ${{ hashFiles('release/ios.sh', 'release/asc-next-build-number.mjs', '.github/workflows/ios-testflight.yml') }}
         run: |
           set -euo pipefail
@@ -162,12 +164,12 @@ jobs:
           fi
 
           mobile_tree=$(git rev-parse HEAD:mobile)
-          identity="${mobile_tree}-${SCRIPTS_HASH:0:16}"
+          identity="${mobile_tree}-${SCRIPTS_HASH:0:16}-${MARKETING_VERSION:-default}"
 
           # On automatic runs, skip launching a macOS runner if mobile/ and the release scripts
           # match the newest recorded upload (within 30 days; TestFlight builds expire at 90).
           if [[ $EVENT_NAME == workflow_run ]]; then
-            record="$RUNNER_TEMP/ios-testflight-upload"
+            record="release/out/ios-testflight-upload"
             last_identity="$(cat "$record/identity" 2>/dev/null || true)"
             uploaded_at="$(cat "$record/uploaded-at" 2>/dev/null || echo 0)"
             if [[ $last_identity == "$identity" ]] && (( $(date +%s) - uploaded_at <= 30 * 24 * 3600 )); then
@@ -285,7 +287,8 @@ jobs:
       - name: Restore last upload record
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/ios-testflight-upload
+          path: release/out/ios-testflight-upload
+          enableCrossOsArchive: true
           key: ios-testflight-upload-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             ios-testflight-upload-v1-
@@ -302,7 +305,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
-          LAST_UPLOADED_BUILD="$(cat "$RUNNER_TEMP/ios-testflight-upload/build" 2>/dev/null || true)"
+          LAST_UPLOADED_BUILD="$(cat "release/out/ios-testflight-upload/build" 2>/dev/null || true)"
           export LAST_UPLOADED_BUILD
           next_build=$(cd mobile && mise exec -- node ../release/asc-next-build-number.mjs)
           echo "value=$next_build" >> "$GITHUB_OUTPUT"
@@ -318,7 +321,7 @@ jobs:
           NEXT_BUILD: ${{ steps.build_number.outputs.value }}
         run: |
           set -euo pipefail
-          record="$RUNNER_TEMP/ios-testflight-upload"
+          record="release/out/ios-testflight-upload"
           if [[ "$(cat "$record/identity" 2>/dev/null || true)" != "$IDENTITY" ]]; then
             exit 0
           fi
@@ -401,7 +404,7 @@ jobs:
           TARGET_SHA: ${{ needs.resolve.outputs.sha }}
         run: |
           set -euo pipefail
-          record="$RUNNER_TEMP/ios-testflight-upload"
+          record="release/out/ios-testflight-upload"
           rm -rf "$record" && mkdir -p "$record"
           printf '%s\n' "$IDENTITY" > "$record/identity"
           printf '%s\n' "$NEXT_BUILD" > "$record/build"
@@ -412,5 +415,6 @@ jobs:
         if: steps.shipped.outputs.unchanged != 'true'
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/ios-testflight-upload
+          path: release/out/ios-testflight-upload
+          enableCrossOsArchive: true
           key: ios-testflight-upload-v1-${{ github.run_id }}-${{ github.run_attempt }}
