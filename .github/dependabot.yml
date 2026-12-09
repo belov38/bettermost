@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /harness-runner
+    schedule:
+      interval: weekly
+    groups:
+      agent-clis:
+        patterns:
+          - "@anthropic-ai/*"
+  - package-ecosystem: npm
+    directory: /harness-runner/clis
+    schedule:
+      interval: weekly
+    groups:
+      agent-clis:
+        patterns:
+          - "*"

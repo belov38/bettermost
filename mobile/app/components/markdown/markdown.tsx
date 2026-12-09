@@ -526,6 +526,10 @@ const Markdown = ({
             return <Text>{children}</Text>;
         }
 
+        if (!isValidAutoLink(href, customUrlSchemes)) {
+            return <Text>{children}</Text>;
+        }
+
         return (
             <MarkdownLink
                 href={href}
@@ -534,7 +538,7 @@ const Markdown = ({
                 {children}
             </MarkdownLink>
         );
-    }, [allowInlineActions, baseTextStyle, disableLinks, integrationFormat, isUnsafeLinksPost, mmBlocksActionCookie, onLinkLongPress, postId, renderText]);
+    }, [allowInlineActions, baseTextStyle, customUrlSchemes, disableLinks, integrationFormat, isUnsafeLinksPost, mmBlocksActionCookie, onLinkLongPress, postId, renderText]);
 
     const renderList = useCallback(({children, start, tight, type}: any) => {
         return (

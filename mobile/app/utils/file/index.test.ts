@@ -241,10 +241,10 @@ describe('Image utils', () => {
 
     describe('getLocalFilePathFromFile', () => {
         it('should return correct local file path from file', () => {
-            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid', name: 'image.png', extension: 'png'} as unknown as FileInfo)).toBe(`file://test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/image-someid.png`);
-            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid', name: 'image.png'} as unknown as FileInfo)).toBe(`file://test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/image-someid.png`);
-            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid', extension: 'png'} as unknown as FileInfo)).toBe(`file://test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/someid.png`);
-            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid'} as unknown as FileInfo)).toBe(`file://test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/someid`);
+            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid', name: 'image.png', extension: 'png'} as unknown as FileInfo)).toBe(`file:///test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/image-someid.png`);
+            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid', name: 'image.png'} as unknown as FileInfo)).toBe(`file:///test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/image-someid.png`);
+            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid', extension: 'png'} as unknown as FileInfo)).toBe(`file:///test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/someid.png`);
+            expect(getLocalFilePathFromFile('http://server.com', {id: 'someid'} as unknown as FileInfo)).toBe(`file:///test-cache-directory/${urlSafeBase64Encode('http://server.com')}/Files/someid`);
             expect(() => getLocalFilePathFromFile('http://server.com', {extension: 'png'} as unknown as FileInfo)).toThrow('File path could not be set');
         });
     });
@@ -343,27 +343,68 @@ describe('Image utils', () => {
     });
 
     describe('isCacheFilePath', () => {
+        const originalNormalize = Paths.normalize;
+
+        beforeAll(() => {
+            // The global expo-file-system mock has no path logic, so use the real normalize
+            Paths.normalize = jest.requireActual('../../../node_modules/expo-file-system/src/pathUtilities').PathUtilities.normalize;
+        });
+
+        afterAll(() => {
+            Paths.normalize = originalNormalize;
+        });
+
         it('should accept a path returned by getLocalFilePathFromFile', () => {
             expect(isCacheFilePath(getLocalFilePathFromFile('http://server.com', {id: 'someid'} as unknown as FileInfo))).toBe(true);
+            expect(isCacheFilePath(getLocalFilePathFromFile('http://server.com', {id: 'someid', name: 'my..report 50% off.pdf', extension: 'pdf'} as unknown as FileInfo))).toBe(true);
+        });
+
+        it('should accept a cache path without the file scheme', () => {
+            expect(isCacheFilePath(`${Paths.cache.uri.replace('file://', '')}a.pdf`)).toBe(true);
         });
 
         it('should reject a path outside the cache directory', () => {
             expect(isCacheFilePath('/storage/emulated/0/DCIM/Mattermost/a.png')).toBe(false);
         });
 
+        it('should accept a path whose traversal stays inside the cache directory', () => {
+            expect(isCacheFilePath(`${Paths.cache.uri}a/../b.pdf`)).toBe(true);
+            expect(isCacheFilePath(`${Paths.cache.uri}a/./b.pdf`)).toBe(true);
+            expect(isCacheFilePath(`${Paths.cache.uri}a%2Fb/../../c.pdf`)).toBe(true);
+        });
+
         it('should reject traversal out of the cache directory', () => {
             expect(isCacheFilePath(`${Paths.cache.uri}../x`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}a/../../x`)).toBe(false);
         });
 
         it('should reject encoded traversal out of the cache directory', () => {
             expect(isCacheFilePath(`${Paths.cache.uri}%2e%2e/x`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}a%2F..%2F..%2Fx`)).toBe(false);
         });
 
-        it('should reject double-encoded traversal, backslashes, and empty or root paths', () => {
+        it('should reject encoded traversal hidden behind a malformed escape', () => {
+            expect(isCacheFilePath(`${Paths.cache.uri}%2e%2e/%2e%2e/x%zz`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}%2e%2e/x%ff`)).toBe(false);
+        });
+
+        it('should reject traversal hidden behind a query or fragment', () => {
+            expect(isCacheFilePath(`${Paths.cache.uri}../x?/../test-cache-directory/y`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}../x#/../test-cache-directory/y`)).toBe(false);
+        });
+
+        it('should reject double-encoded paths, NULs and backslashes', () => {
             expect(isCacheFilePath(`${Paths.cache.uri}%252e%252e/x`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}a%252Fb/../../x`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}a%00/b`)).toBe(false);
             expect(isCacheFilePath(`${Paths.cache.uri}..\\x`)).toBe(false);
+        });
+
+        it('should reject empty, cache root and sibling paths', () => {
             expect(isCacheFilePath('')).toBe(false);
             expect(isCacheFilePath(Paths.cache.uri)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}.`)).toBe(false);
+            expect(isCacheFilePath(`${Paths.cache.uri}a/..`)).toBe(false);
             expect(isCacheFilePath(`${Paths.cache.uri.replace(/\/$/, '')}-sibling/x`)).toBe(false);
         });
     });

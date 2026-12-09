@@ -235,9 +235,9 @@ const (
 	titleExcerptMaxRunes        = 500
 	defaultHeartbeatTimeoutSecs = 90
 
-	MaxAttachmentsPerRun       = 20
-	MaxAttachmentBytesPerRun   = 200 * 1024 * 1024 // 200 MiB
-	maxTrackedUploadQuotaRuns  = 10000
+	MaxAttachmentsPerRun      = 20
+	MaxAttachmentBytesPerRun  = 200 * 1024 * 1024 // 200 MiB
+	maxTrackedUploadQuotaRuns = 10000
 )
 
 // ScopedTokenChannelChecker is optionally implemented by AppHost to enforce live
@@ -422,11 +422,11 @@ type dispatchedHandoffInfo struct {
 // turn queuing/steering, approvals, auto-titling, crash recovery, and Agents 2.x projections.
 // Strict lock ordering: lockThread -> lockEnv -> lockRun -> lockRequest -> o.mu.
 type Orchestrator struct {
-	store       store.AgentHarnessStore
-	host        AppHost
-	provisioner EnvironmentProvisioner
-	gateway     *RunnerGateway
-	projector   *Projector
+	store        store.AgentHarnessStore
+	host         AppHost
+	provisioner  EnvironmentProvisioner
+	gateway      *RunnerGateway
+	projector    *Projector
 	tokenSigner  *ScopedTokenSigner
 	providerAuth *providerAuthManager
 	nodeID       string
@@ -529,15 +529,15 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	}
 
 	gw := NewRunnerGateway(RunnerGatewayConfig{
-		Store:                 cfg.Store,
-		Publisher:             cfg.Host,
-		Logger:                cfg.Host.Logger(),
-		NodeID:                nodeID,
-		DisconnectGracePeriod: cfg.DisconnectGracePeriod,
-		IsEnabled:             orch.isEnabled,
-		IsUserAllowed:         orch.isUserAllowed,
-		IsTailscaleEnabled:    orch.isTailscaleEnabled,
-		TailscaleVerifier:     cfg.TailscaleVerifier,
+		Store:                  cfg.Store,
+		Publisher:              cfg.Host,
+		Logger:                 cfg.Host.Logger(),
+		NodeID:                 nodeID,
+		DisconnectGracePeriod:  cfg.DisconnectGracePeriod,
+		IsEnabled:              orch.isEnabled,
+		IsUserAllowed:          orch.isUserAllowed,
+		IsTailscaleEnabled:     orch.isTailscaleEnabled,
+		TailscaleVerifier:      cfg.TailscaleVerifier,
 		OnRunnerReady:          orch.onRunnerReady,
 		OnRunnerDisconnect:     orch.onRunnerDisconnect,
 		OnHeartbeat:            orch.onRunnerHeartbeat,
@@ -550,8 +550,8 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 	return orch
 }
 
-func (o *Orchestrator) Gateway() *RunnerGateway       { return o.gateway }
-func (o *Orchestrator) Projector() *Projector         { return o.projector }
+func (o *Orchestrator) Gateway() *RunnerGateway         { return o.gateway }
+func (o *Orchestrator) Projector() *Projector           { return o.projector }
 func (o *Orchestrator) TokenSigner() *ScopedTokenSigner { return o.tokenSigner }
 
 // IssueScopedRunToken mints a short-lived HMAC-signed per-run token scoped to thread/run/allowedFileIDs.
@@ -1252,6 +1252,8 @@ func (o *Orchestrator) SyncEnvironmentSecrets(rctx request.CTX, ownerUserID stri
 	if err != nil {
 		return nil, err
 	}
+	unlockEnv := o.lockEnv(env.Id)
+	defer unlockEnv()
 	return o.provisioner.SyncSecrets(rctx.Context(), env, set, del)
 }
 
@@ -2818,15 +2820,15 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		RootId:    thread.RootPostId,
 		Message:   "",
 		Props: model.StringInterface{
-			"llm_requester_user_id":            thread.OwnerUserId,
-			"conversation_id":                  thread.Id,
-			"harness_thread_id":                thread.Id,
-			"harness_run_id":                   runID,
-			"harness_driver":                   string(thread.DriverKind),
-			"harness_model":                    thread.Model,
-			"harness_reasoning_effort":         thread.ReasoningEffort,
-			"harness_status":                   string(model.AgentRunStatusQueued),
-			model.PostPropsSilentNotification:  true,
+			"llm_requester_user_id":           thread.OwnerUserId,
+			"conversation_id":                 thread.Id,
+			"harness_thread_id":               thread.Id,
+			"harness_run_id":                  runID,
+			"harness_driver":                  string(thread.DriverKind),
+			"harness_model":                   thread.Model,
+			"harness_reasoning_effort":        thread.ReasoningEffort,
+			"harness_status":                  string(model.AgentRunStatusQueued),
+			model.PostPropsSilentNotification: true,
 		},
 	})
 	if err != nil {
