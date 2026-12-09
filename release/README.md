@@ -10,13 +10,14 @@
 - **stable** — promotes a nightly's commit, never `main` HEAD:
 
 ```
-make tag-stable VERSION=v0.3.0            # tags the newest published nightly's commit and pushes the tag
-make tag-stable VERSION=v0.3.0 FROM=v0.2.1-nightly.20261210.4   # or a specific nightly
+make tag-stable VERSION=v0.3.0 FROM=v0.2.1-nightly.20261210.4   # the nightly you tested
 make release VERSION=v0.3.0
 ```
 
-Run the nightly you promote first (deploy the `:nightly` image, smoke-test upgrades from the
-last stable). Hotfix without waiting a day: merge the fix, run **Nightly** from the Actions tab,
+Run the nightly you promote first (deploy its `:<tag>` image, not the moving `:nightly`, and
+smoke-test upgrades from the last stable), then pass that tag as `FROM`. Without `FROM` the
+newest published nightly is used, which may be newer than the one you tested. Stable rebuilds
+from the promoted commit; it does not reuse the nightly image. Hotfix without waiting a day: merge the fix, run **Nightly** from the Actions tab,
 then promote that nightly.
 
 Release notes (`release/notes.py`) list the `release-note` blocks of every PR since the previous

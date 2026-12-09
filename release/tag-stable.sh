@@ -16,6 +16,7 @@ if [[ -z $FROM ]]; then
   FROM=$(gh release list --limit 50 --json tagName,isDraft,isPrerelease \
     --jq '[.[] | select(.isPrerelease and (.isDraft | not) and (.tagName | test("-nightly\\.")))][0].tagName // empty')
   [[ -n $FROM ]] || { echo "no published nightly release found; pass FROM=<tag>" >&2; exit 1; }
+  echo "    no FROM given: using the newest published nightly; pass FROM=<the nightly you tested> to pin it." >&2
 fi
 [[ $FROM == *-nightly.* ]] || { echo "FROM=$FROM is not a nightly tag" >&2; exit 1; }
 # Only a nightly whose release finished publishing (the workflow un-drafts it last).

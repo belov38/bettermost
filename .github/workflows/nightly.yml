@@ -174,12 +174,15 @@ jobs:
       - name: Remove a half-published nightly
         if: failure() && env.PUSHED_TAG == '1'
         run: |
-          draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
-          case $draft in
-            true) gh release delete "$VERSION" --yes --cleanup-tag ;;
-            missing) git push origin ":refs/tags/$VERSION" ;;
-            *) echo "$VERSION is published; leaving it" ;;
-          esac
+          # Mutate only on a definite answer: an unknown lookup result leaves everything in place.
+          if draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/err"); then
+            if [[ $draft == true ]]; then gh release delete "$VERSION" --yes --cleanup-tag
+            else echo "$VERSION is published; leaving it"; fi
+          elif grep -qi 'release not found' "$RUNNER_TEMP/err"; then
+            git push origin ":refs/tags/$VERSION"
+          else
+            echo "::warning::Could not read release $VERSION ($(cat "$RUNNER_TEMP/err")); left tag and release as they are."
+          fi
       - name: Prune old nightlies
         run: |
           set -euo pipefail

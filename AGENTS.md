@@ -82,7 +82,7 @@ Most code changes need no documentation change. Agents and maintainers can read 
 Two channels, both built from `main`:
 
 - **nightly** — `.github/workflows/nightly.yml` runs daily (and on demand). When `main` moved since the last nightly it tags `vX.Y.Z-nightly.YYYYMMDD.<run>` (X.Y.Z = next patch after the last stable tag), builds the server tarballs and pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly`, then publishes a GitHub prerelease with `SHA256SUMS` and notes. It keeps the 10 newest nightlies.
-- **stable** — **promotes the commit of a nightly that has been run**, never `main` HEAD: `make tag-stable VERSION=vX.Y.Z` tags the latest nightly's commit (or `FROM=<nightly tag>`), then `make release VERSION=vX.Y.Z` builds and signs every artifact. Stable only ships code that nightly users already ran.
+- **stable** — **promotes the commit of a nightly that has been run**, never `main` HEAD: `make tag-stable VERSION=vX.Y.Z FROM=<the nightly tag you tested>` tags that nightly's commit (without `FROM`, the newest published nightly), then `make release VERSION=vX.Y.Z` builds and signs every artifact. Stable only ships code that nightly users already ran.
 
 Release notes come from `release/notes.py`: the `release-note` blocks of the PRs in the range first, then the full PR list. Details in `release/README.md`.
 
