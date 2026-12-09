@@ -42,8 +42,8 @@ components:
     branch: main
     initial_tag: v2.46.2
     initial_commit: abc2c164
-    watermark_commit: bd642761
-    watermark_date: "2026-12-03"
+    watermark_commit: c8741c60
+    watermark_date: "2026-12-08"
     bettermost_commit: 659f0b9e
     excludes:
       - .github/
@@ -57,9 +57,9 @@ components:
     branch: master
     initial_tag: v6.4.0
     initial_commit: 8bc5c9ca
-    watermark_commit: 38053597
-    watermark_date: "2026-12-03"
-    bettermost_commit: 00d709d7
+    watermark_commit: 07925032
+    watermark_date: "2026-12-08"
+    bettermost_commit: 7d9a39a0
     excludes:
       - .github/
       - .coderabbit.yaml
@@ -71,9 +71,9 @@ components:
     branch: v2
     initial_tag: v2.0.16
     initial_commit: 1b2337f4
-    watermark_commit: 08497bde
-    watermark_date: "2026-12-02"
-    bettermost_commit: 0fdc1db4
+    watermark_commit: e7933d5c
+    watermark_date: "2026-12-08"
+    bettermost_commit: 1399e865
     excludes:
       - server/enterprise/
 
@@ -106,19 +106,21 @@ tracked_prs:
   - repo: mattermost/mattermost
     pr: 40200
     status: cherry-picked
-    category: security
+    category: bugfix
     upstream_state_at_import: open
+    upstream_state: closed
     upstream_head_sha: e5edd0ee4311b0f2a6aa2c9db72b5e775d042879
     bettermost_commit: 485265aa
     date: "2026-12-04"
     title: "fix(markdown): avoid slice-bounds panic on autolinks with invalid UTF-8"
-    notes: "Applied cleanly to server/public/shared/markdown/autolink.go and autolink_test.go."
+    notes: "Applied cleanly to server/public/shared/markdown/autolink.go and autolink_test.go. Upstream closed the PR unmerged on 2026-12-07 ('Not a bug in the product': REST-submitted posts are already valid UTF-8); issue #39099 is still open and there is no superseding fix (master autolink.go last changed in 791ab8f0f4 / #38474). The panic still reproduces on upstream master (2026-12-09) for RenderHTML/Inspect input with invalid UTF-8 after an autolink (e.g. \"www.\\x80\"), reachable by plugins and other callers of the public markdown package. Kept as a Bettermost-only fix; re-check if upstream #38220 (autolink rewrite) merges."
 
   - repo: mattermost/mattermost
     pr: 39313
     status: cherry-picked
     category: security
     upstream_state_at_import: open
+    upstream_state: merged
     upstream_head_sha: 7ad0020ef47bb2c506b45c91a9caf0fa155c26b9
     bettermost_commit: 485265aa
     date: "2026-12-04"
@@ -130,11 +132,11 @@ tracked_prs:
     status: adapted
     category: security
     upstream_state_at_import: open
-    upstream_head_sha: 2d398dc2c94a6be37c5dbf478b60c44eeb248085
-    bettermost_commit: 0fcefd12
+    upstream_head_sha: 663f884b85191db6fcdbb8b00ce14f46ed6b214d
+    bettermost_commit: "0fcefd12, 7cae52af"
     date: "2026-12-04"
     title: "Apply URL scheme allowlist to markdown autolinks and block unsafe links"
-    notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl."
+    notes: "Substantially reworked vs upstream PR (which had CHANGES_REQUESTED): wired urlFilter into @mattermost/commonmark Parser so rejected tokens stay plain text, added distinctUntilChanged for CustomUrlSchemes, normalized control chars before scheme check, enforced isUrlSafe() + x-* neutralized scheme blocking across renderLink/openLink/parseCitationUrl. Synced 2026-12-09 to head 663f884b: renderLink also renders explicit [label](scheme:) links with unconfigured schemes as plain text (upstream 8853b039 behaviour) and imports upstream's CustomUrlSchemes wiring test."
 
   - repo: mattermost/mattermost-push-proxy
     pr: 172
@@ -196,18 +198,19 @@ tracked_prs:
     status: adapted
     category: security
     upstream_state_at_import: open
-    upstream_head_sha: d6b17fd4f3c25b27fc2ff35c5aadcda3e9e68183
-    bettermost_commit: bc605bf9
+    upstream_head_sha: 9992dcbc8177a80a8d18a4b7b8d43cfe31ffd44d
+    bettermost_commit: "bc605bf9, f2b11a5e"
     date: "2026-12-04"
     title: "Handle links opened from outside the app only through deep link parsing"
-    notes: "Adapted for Bettermost Sso.REDIRECT_URL_SCHEME* schemes (case-insensitive check in launch.ts and +native-intent.ts) and hardened isCacheFilePath() with trailing-slash normalization, iterative percent-decoding, and null/query/fragment/backslash/root rejection."
+    notes: "Adapted for Bettermost Sso.REDIRECT_URL_SCHEME* schemes (case-insensitive check in launch.ts and +native-intent.ts) and hardened isCacheFilePath(). Synced 2026-12-09 to head 9992dcbc: uses upstream's Paths.normalize (in-cache '..' paths now allowed) but, unlike upstream, decodes %XX exactly once (fail-closed on invalid UTF-8, like native URI parsing) and rejects raw ?/#/NUL/backslash, double-encoded %2e/%2f/%5c/%00, the cache root and sibling prefixes, closing malformed-escape (%2e%2e/..%zz) and query/fragment traversal bypasses present in upstream."
 
   - repo: mattermost/desktop
     pr: 4125
     status: cherry-picked
     category: bugfix
     upstream_state_at_import: open
-    upstream_head_sha: d8040f9df074bc4ca01836afaca52982f38d751a
+    upstream_state: merged
+    upstream_head_sha: 01039f52462d8e6e5c4b6b088043c4ffd745adb4
     bettermost_commit: 7beffed8
     date: "2026-12-04"
     title: "[MM-72634] Fix \"Download all\" saving a 0 B cancelled zip"
@@ -218,11 +221,162 @@ tracked_prs:
     status: cherry-picked
     category: ux
     upstream_state_at_import: open
+    upstream_state: merged
     upstream_head_sha: fac7fe425542e9714f59bd5f654af9f31ec4987c
     bettermost_commit: 06f97036
     date: "2026-12-04"
     title: "Default lower-hand-on-unmute to enabled"
     notes: "Applied cleanly to plugins/calls/webapp."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1426
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 98352008
+    date: "2026-12-09"
+    title: "Keep local mute state in sync with LiveKit after loading call state"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1424
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 2bd33886
+    date: "2026-12-09"
+    title: "Add /call list-all and /call end-all admin commands"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1418
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: eda4b16b
+    date: "2026-12-09"
+    title: "Show camera video in the expanded call window"
+    notes: "Applied after rebranding Mattermost->Bettermost context lines in i18n/en.json and tests."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1437
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: 04be7fd4
+    date: "2026-12-09"
+    title: "Don't send public.JobType in the transcriber timeout websocket event"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1429
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: a48f9aa5
+    date: "2026-12-09"
+    title: "Expose LiveKit Prometheus metrics and add a v2 load-test client"
+    notes: "Applied cleanly (.github excluded)."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1423
+    status: adapted
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 9713dd70
+    date: "2026-12-09"
+    title: "Log call attendance when a call ends"
+    notes: "Resolved session_test.go log-mock hunk against Bettermost TestRemoveUserSessionPhoneCall setup."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1434
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 61965c21
+    date: "2026-12-09"
+    title: "Show camera video in call recordings"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1436
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 1399e865
+    date: "2026-12-09"
+    title: "E2E tests for 1:1 video calls & give screenshare bandwidth priority over video"
+    notes: "Applied cleanly (.github excluded)."
+
+  - repo: mattermost/mattermost
+    pr: 40618
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 036076ca
+    date: "2026-12-09"
+    title: "Add HasPermissionToChannelAction to server plugin API"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40632
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: ffc229a4
+    date: "2026-12-09"
+    title: "Skip clear and badge pushes when push notifications are disabled"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40511
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: d978f642
+    date: "2026-12-09"
+    title: "Return 400 for duplicate user IDs when adding custom group members"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/mattermost
+    pr: 40742
+    status: cherry-picked
+    category: deps
+    upstream_state_at_import: merged
+    bettermost_commit: 721b27a0
+    date: "2026-12-09"
+    title: "Update server Go dependencies (2026-12, mid-month)"
+    notes: "Applied cleanly; go directive stays 1.27.4."
+
+  - repo: mattermost/mattermost
+    pr: 40592
+    status: adapted
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: e52262d5
+    date: "2026-12-09"
+    title: "Fix code theme reverting to GitHub after reload in Firefox"
+    notes: "Test imports adjusted (copyToClipboard from unported #40467 absent)."
+
+  - repo: mattermost/desktop
+    pr: 4128
+    status: cherry-picked
+    category: bugfix
+    upstream_state_at_import: merged
+    bettermost_commit: d58e2578
+    date: "2026-12-09"
+    title: "Release the pinned native theme when the active server follows the OS"
+    notes: "Applied cleanly."
+
+  - repo: mattermost/desktop
+    pr: 4121
+    status: cherry-picked
+    category: feature
+    upstream_state_at_import: merged
+    bettermost_commit: 7d9a39a0
+    date: "2026-12-09"
+    title: "Support Calls plugins other than com.mattermost.calls in the calls widget"
+    notes: "Applied cleanly (incl. api-types bump)."
 
 # Upstream PRs explicitly reviewed and rejected/skipped so they are not re-audited.
   - repo: mattermost/mattermost
@@ -385,3 +539,388 @@ skipped_prs:
     pr: 40530
     date: "2026-12-08"
     reason: "DEFERRED, revisit together with composer redesign #40133 (f8fa9df9) + Compass menu migrations. agentMode/onStop builds on #40133 ('+ menu') and does not apply without it; Bettermost's own AgentComposer (agent_harness/composer) + ThreadViewer footer already cover stop/steer and would not use it. Take it right after #40133 in one sync PR, keeping our virtualized_thread_viewer footer branch."
+
+  - repo: mattermost/mattermost
+    pr: 40571
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40570
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40633
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40631
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40660
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40494
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40651
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 39902
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40612
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40734
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40764
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40639
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40580
+    date: "2026-12-09"
+    reason: "Tests/E2E/test-tooling only; no product change for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40593
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 40635
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 40219
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 38636
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 39906
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 39839
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 40367
+    date: "2026-12-09"
+    reason: "Docs only."
+
+  - repo: mattermost/mattermost
+    pr: 40577
+    date: "2026-12-09"
+    reason: "Internal \"drip\" refactor with no behaviour change; not worth the merge churn."
+
+  - repo: mattermost/mattermost
+    pr: 40427
+    date: "2026-12-09"
+    reason: "Internal \"drip\" refactor with no behaviour change; not worth the merge churn."
+
+  - repo: mattermost/mattermost
+    pr: 40741
+    date: "2026-12-09"
+    reason: "Go 1.27.4 already pinned in Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40282
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40584
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40611
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40733
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 39856
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 39858
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40294
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40529
+    date: "2026-12-09"
+    reason: "ABAC / channel & property attribute (Enterprise Advanced) feature work; not used by Bettermost AGPL build."
+
+  - repo: mattermost/mattermost
+    pr: 40148
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40630
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40628
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40626
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40684
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40573
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40627
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40390
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40760
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40237
+    date: "2026-12-09"
+    reason: "Site Health / Support Packet / compliance tooling for licensed deployments; low value for Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40675
+    date: "2026-12-09"
+    reason: "SAML feature flag; SAML is enterprise-only and absent in Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40368
+    date: "2026-12-09"
+    reason: "Bulk indexing fix for enterprise Elasticsearch/OpenSearch; not present in Bettermost."
+
+  - repo: mattermost/mattermost
+    pr: 40659
+    date: "2026-12-09"
+    reason: "Commercial license SKU handling; Bettermost has no license gates."
+
+  - repo: mattermost/mattermost
+    pr: 40652
+    date: "2026-12-09"
+    reason: "Prepackaged plugin version bump; Bettermost does not ship upstream prepackaged plugins."
+
+  - repo: mattermost/mattermost
+    pr: 40748
+    date: "2026-12-09"
+    reason: "Prepackaged plugin version bump; Bettermost does not ship upstream prepackaged plugins."
+
+  - repo: mattermost/mattermost
+    pr: 40551
+    date: "2026-12-09"
+    reason: "Prepackaged plugin version bump; Bettermost does not ship upstream prepackaged plugins."
+
+  - repo: mattermost/mattermost
+    pr: 40678
+    date: "2026-12-09"
+    reason: "Upstream translation pipeline / weekly translations; conflicts with Bettermost rebranded strings, sync translations separately."
+
+  - repo: mattermost/mattermost
+    pr: 40695
+    date: "2026-12-09"
+    reason: "Upstream translation pipeline / weekly translations; conflicts with Bettermost rebranded strings, sync translations separately."
+
+  - repo: mattermost/mattermost
+    pr: 40133
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40578
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40585
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40614
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40621
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40622
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40625
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40656
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 39036
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40531
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40467
+    date: "2026-12-09"
+    reason: "DEFERRED: Compass UI / composer redesign chain (with #40530). Port together in one dedicated sync PR."
+
+  - repo: mattermost/mattermost
+    pr: 40601
+    date: "2026-12-09"
+    reason: "DEFERRED: large i18n source-string cleanup; take together with the next translations sync."
+
+  - repo: mattermost/mattermost
+    pr: 40297
+    date: "2026-12-09"
+    reason: "DEFERRED: dead-code removal (legacy Boards / preview features); low risk but large diff, take with a future bulk sync."
+
+  - repo: mattermost/mattermost
+    pr: 40644
+    date: "2026-12-09"
+    reason: "DEFERRED: dead-code removal (legacy Boards / preview features); low risk but large diff, take with a future bulk sync."
+
+  - repo: mattermost/mattermost
+    pr: 40450
+    date: "2026-12-09"
+    reason: "DEFERRED: db migrate/downgrade file-store TLS verification (mmctl/db tooling); evaluate with next server sync."
+
+  - repo: mattermost/mattermost
+    pr: 40694
+    date: "2026-12-09"
+    reason: "DEFERRED: webpack root.html quoting + E2E trigger tweak; verify against Bettermost branding build before taking."
+
+  - repo: mattermost/mattermost
+    pr: 39960
+    date: "2026-12-09"
+    reason: "DEFERRED: interactive dialog preview element feature; revisit with webapp feature sync."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10434
+    date: "2026-12-09"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10433
+    date: "2026-12-09"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10431
+    date: "2026-12-09"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10430
+    date: "2026-12-09"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10428
+    date: "2026-12-09"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10427
+    date: "2026-12-09"
+    reason: "Upstream E2E/CI only."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10420
+    date: "2026-12-09"
+    reason: "Upstream build number bump; Bettermost manages its own build numbers."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10437
+    date: "2026-12-09"
+    reason: "DEFERRED: Bettermost adopted UIScene independently (#33). Upstream additionally starts React Native immediately when launched in background (applicationState == .background, e.g. push wake) and replays URL/user-activity on re-attach; evaluate on device before porting."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1431
+    date: "2026-12-09"
+    reason: "Upstream CI/E2E workflow renames only."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1441
+    date: "2026-12-09"
+    reason: "Upstream CI/E2E workflow renames only."
+
+  - repo: mattermost/mattermost-plugin-calls
+    pr: 1432
+    date: "2026-12-09"
+    reason: "FIPS-mode gating of recordings/transcriptions; Bettermost ships no FIPS build."

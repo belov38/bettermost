@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -15,6 +16,49 @@ export function readManagedClaudeApiKey(configDir: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+function detectMusl(): boolean {
+  if (process.platform !== "linux") return false;
+  try {
+    const report = process.report?.getReport() as
+      { header?: { glibcVersionRuntime?: string } } | undefined;
+    return report?.header?.glibcVersionRuntime === undefined;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Locates the native `claude` executable shipped in the Agent SDK's platform
+ * optional dependency. Mirrors the SDK's own resolution order.
+ */
+export function resolveBundledClaudeBinary(
+  opts: {
+    readonly platform?: NodeJS.Platform;
+    readonly arch?: string;
+    readonly preferMusl?: boolean;
+    readonly resolve?: (id: string) => string;
+  } = {},
+): string | undefined {
+  const platform = opts.platform ?? process.platform;
+  const arch = opts.arch ?? process.arch;
+  const resolve = opts.resolve ?? createRequire(import.meta.url).resolve;
+  const base = "@anthropic-ai/claude-agent-sdk";
+  const candidates: string[] =
+    platform === "linux"
+      ? (opts.preferMusl ?? detectMusl())
+        ? [`${base}-linux-${arch}-musl/claude`, `${base}-linux-${arch}/claude`]
+        : [`${base}-linux-${arch}/claude`, `${base}-linux-${arch}-musl/claude`]
+      : [`${base}-${platform}-${arch}/claude`];
+  for (const id of candidates) {
+    try {
+      return resolve(id);
+    } catch {
+      // try next candidate
+    }
+  }
+  return undefined;
 }
 
 const CLAUDE_ALLOWED_PREFIXES: ReadonlyArray<string> = [
@@ -69,6 +113,8 @@ export function buildClaudeChildEnv(options: {
   const src = options.sourceEnv ?? process.env;
   const overrides: Record<string, string | undefined> = {
     CLAUDE_CONFIG_DIR: configDir,
+    // Image-pinned binary: never self-update. Not covered by the allow-prefixes, so set via overrides.
+    DISABLE_AUTOUPDATER: src.DISABLE_AUTOUPDATER ?? "1",
   };
   if (!src.ANTHROPIC_API_KEY?.trim() && !src.ANTHROPIC_AUTH_TOKEN?.trim()) {
     const managedKey = readManagedClaudeApiKey(configDir);

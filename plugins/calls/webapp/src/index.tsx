@@ -2,6 +2,8 @@
 // See LICENSE.txt for license information.
 
 /* eslint-disable max-lines */
+import '@mattermost/compass-ui/styles';
+
 import {CallChannelState} from '@mattermost/calls-common/lib/types';
 import {PluginAnalyticsRow} from '@mattermost/types/admin';
 import {GlobalState} from '@mattermost/types/store';
@@ -178,6 +180,7 @@ import {
     isDMChannel,
     logClientEnvironment,
     playSound,
+    resyncLiveCallState,
     sendDesktopEvent,
     setCallsGlobalCSSVars,
     shouldRenderDesktopWidget,
@@ -1027,10 +1030,12 @@ export default class Plugin {
                 resolveInitialStateLoaded();
             }
 
-            // If indeed we are in a call, fetch up-to-date state via HTTP.
+            // If indeed we are in a call, fetch up-to-date state via HTTP. The server's
+            // mute and raised hand are stale, so read the live values once that has landed.
             if (currentCallChannelID) {
                 logDebug('fetching call state via HTTP');
-                store.dispatch(fetchCallState(currentCallChannelID));
+                await store.dispatch(fetchCallState(currentCallChannelID));
+                resyncLiveCallState(currentCallChannelID);
             }
         };
 

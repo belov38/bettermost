@@ -13,7 +13,7 @@ import {fetchMyTeams, handleKickFromTeam, type MyTeamsRequest} from '@actions/re
 import {fetchMe, type MyUserRequest} from '@actions/remote/user';
 import {Events, General, Preferences, Screens, ServerErrors} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
-import {PUSH_PROXY_RESPONSE_NOT_AVAILABLE, PUSH_PROXY_RESPONSE_UNKNOWN, PUSH_PROXY_STATUS_NOT_AVAILABLE, PUSH_PROXY_STATUS_UNKNOWN, PUSH_PROXY_STATUS_VERIFIED} from '@constants/push_proxy';
+import {PUSH_PROXY_RESPONSE_NOT_AVAILABLE, PUSH_PROXY_RESPONSE_VERIFIED, PUSH_PROXY_STATUS_NOT_AVAILABLE, PUSH_PROXY_STATUS_VERIFIED} from '@constants/push_proxy';
 import DatabaseManager from '@database/manager';
 import {getPreferenceValue} from '@helpers/api/preference';
 import {selectDefaultTeam} from '@helpers/api/team';
@@ -334,24 +334,25 @@ export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGro
         const {database, operator} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
 
         const ppVerification = await getPushVerificationStatus(database);
-        if (
-            ppVerification !== PUSH_PROXY_STATUS_UNKNOWN &&
-            ppVerification !== ''
-        ) {
+        if (ppVerification === PUSH_PROXY_STATUS_VERIFIED) {
             return;
         }
 
         const client = NetworkManager.getClient(serverUrl);
         const response = await client.ping(deviceId, undefined, groupLabel);
-        const canReceiveNotifications = response?.data?.CanReceiveNotifications;
-        switch (canReceiveNotifications) {
+        let status: string;
+        switch (String(response?.data?.CanReceiveNotifications)) {
+            case PUSH_PROXY_RESPONSE_VERIFIED:
+                status = PUSH_PROXY_STATUS_VERIFIED;
+                break;
             case PUSH_PROXY_RESPONSE_NOT_AVAILABLE:
-                operator.handleSystem({systems: [{id: SYSTEM_IDENTIFIERS.PUSH_VERIFICATION_STATUS, value: PUSH_PROXY_STATUS_NOT_AVAILABLE}], prepareRecordsOnly: false});
-                return;
-            case PUSH_PROXY_RESPONSE_UNKNOWN:
-                return;
+                status = PUSH_PROXY_STATUS_NOT_AVAILABLE;
+                break;
             default:
-                operator.handleSystem({systems: [{id: SYSTEM_IDENTIFIERS.PUSH_VERIFICATION_STATUS, value: PUSH_PROXY_STATUS_VERIFIED}], prepareRecordsOnly: false});
+                return;
+        }
+        if (status !== ppVerification) {
+            await operator.handleSystem({systems: [{id: SYSTEM_IDENTIFIERS.PUSH_VERIFICATION_STATUS, value: status}], prepareRecordsOnly: false});
         }
     } catch (error) {
         logDebug('error on verifyPushProxy', getFullErrorMessage(error));

@@ -18,9 +18,6 @@ FROM node:24-slim AS runtime
 
 # Configurable Wave 1 harness CLI versions
 ARG INSTALL_HARNESS_CLIS=true
-ARG CODEX_CLI_VERSION=latest
-ARG CLAUDE_CODE_VERSION=latest
-ARG OPENCODE_VERSION=latest
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bash \
@@ -48,14 +45,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Fast multi-arch Python package & script runner (`uv` / `uvx`) for non-root workspaces
 COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /uvx /usr/local/bin/
 
-# Install Wave 1 native agent CLIs globally when enabled
+# Lockfile-pinned codex/opencode CLIs (versions live in clis/package.json)
+COPY clis/package.json clis/package-lock.json /opt/harness-clis/
 RUN if [ "$INSTALL_HARNESS_CLIS" = "true" ]; then \
-      npm install -g --no-audit --no-fund \
-        "@openai/codex@${CODEX_CLI_VERSION}" \
-        "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-        "opencode-ai@${OPENCODE_VERSION}" \
+      cd /opt/harness-clis \
+      && npm ci --omit=dev --no-audit --no-fund \
       && npm cache clean --force; \
     fi
+ENV PATH=/opt/harness-clis/node_modules/.bin:$PATH
 
 # Rename default node user (UID/GID 1000) to non-root `runner` (UID/GID 1000)
 RUN groupmod --new-name runner node \
@@ -71,6 +68,9 @@ COPY --chown=1000:1000 NOTICE.txt /opt/bettermost-runner/NOTICE.txt
 
 RUN chmod +x /opt/bettermost-runner/dist/index.js \
     && ln -sf /opt/bettermost-runner/dist/index.js /usr/local/bin/bettermost-runner
+
+# Claude Code: the Agent SDK's bundled native binary (always present, independent of INSTALL_HARNESS_CLIS)
+RUN ln -sf "$(node -e "console.log(require.resolve('@anthropic-ai/claude-agent-sdk-linux-'+process.arch+'/claude',{paths:['/opt/bettermost-runner']}))")" /usr/local/bin/claude
 
 ENV NODE_ENV=production \
     BETTERMOST_WORKSPACE_ROOT=/workspace \

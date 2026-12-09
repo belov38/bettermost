@@ -2,6 +2,8 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { resolveBundledClaudeBinary } from "./drivers/claude/env.js";
+
 export interface RunnerConfig {
   readonly bettermostUrl: string;
   readonly runnerToken: string;
@@ -127,7 +129,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   const rawStateDir = readEnv(env, "HARNESS_STATE_DIR") || "~/.bettermost-runner";
   const stateDir = path.resolve(expandHomePath(rawStateDir));
 
-  const claudeBin = readEnv(env, "CLAUDE_BIN", "CLAUDE_BINARY_PATH") || "claude";
+  const claudeBin =
+    readEnv(env, "CLAUDE_BIN", "CLAUDE_BINARY_PATH") || resolveBundledClaudeBinary() || "claude";
   const rawClaudeConfigDir = readEnv(env, "CLAUDE_CONFIG_DIR");
   const claudeConfigDir = rawClaudeConfigDir
     ? path.resolve(expandHomePath(rawClaudeConfigDir))

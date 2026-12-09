@@ -156,7 +156,7 @@ def main() -> int:
     for item in tracked_prs:
         repo = item["repo"]
         pr = item["pr"]
-        saved_state = item.get("upstream_state_at_import", "")
+        saved_state = item.get("upstream_state") or item.get("upstream_state_at_import", "")
         saved_head = item.get("upstream_head_sha", "")
         try:
             live = gh_api(f"repos/{repo}/pulls/{pr}")

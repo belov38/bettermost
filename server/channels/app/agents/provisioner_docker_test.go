@@ -92,6 +92,15 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such volume"})
 			return
 		}
+		for ctrName, ctr := range d.containers {
+			for _, b := range ctr.req.HostConfig.Binds {
+				if strings.HasPrefix(b, name+":") {
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]string{"message": "volume is in use by " + ctrName})
+					return
+				}
+			}
+		}
 		delete(d.volumes, name)
 		w.WriteHeader(http.StatusNoContent)
 
@@ -148,6 +157,24 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.running = true
+		w.WriteHeader(http.StatusNoContent)
+
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/rename"):
+		oldName := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/rename")
+		newName := r.URL.Query().Get("name")
+		c, ok := d.containers[oldName]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such container"})
+			return
+		}
+		if _, exists := d.containers[newName]; exists {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "target container name already in use"})
+			return
+		}
+		delete(d.containers, oldName)
+		d.containers[newName] = c
 		w.WriteHeader(http.StatusNoContent)
 
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/stop"):
@@ -547,4 +574,189 @@ func TestDockerProvisioner_AntigravityCliChannelEnv(t *testing.T) {
 	require.NoError(t, err)
 	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
 	assert.Contains(t, envList, "BM_ANTIGRAVITY_CLI_CHANNEL=latest")
+}
+
+func newImageSwapDockerFixture(t *testing.T, running bool) (*fakeDockerDaemon, *DockerProvisioner, *model.AgentEnvironment, string) {
+	t.Helper()
+	daemon := newFakeDockerDaemon()
+	srv := httptest.NewServer(daemon)
+	t.Cleanup(srv.Close)
+
+	newProv := func(image string) *DockerProvisioner {
+		prov, err := NewDockerProvisioner(DockerProvisionerConfig{
+			BaseURL:         srv.URL,
+			HTTPClient:      srv.Client(),
+			RunnerImage:     image,
+			RunnerServerURL: "https://chat.example.com",
+		})
+		require.NoError(t, err)
+		return prov
+	}
+
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     model.NewId(),
+		ProvisionerKind: model.AgentProvisionerDocker,
+		WorkspaceRoot:   "/workspace",
+	}
+	ctx := context.Background()
+	oldProv := newProv("old")
+	require.NoError(t, oldProv.EnsureEnvironment(ctx, env, "tok-initial-123"))
+	_, err := oldProv.SyncSecrets(ctx, env, map[string]string{"FOO": "bar"}, nil)
+	require.NoError(t, err)
+	if !running {
+		require.NoError(t, oldProv.Suspend(ctx, env))
+	}
+
+	daemon.mu.Lock()
+	daemon.calls = nil
+	daemon.mu.Unlock()
+
+	name := "bettermost-agent-" + strings.ToLower(env.OwnerUserId)
+	return daemon, newProv("new"), env, name
+}
+
+func TestDockerProvisioner_EnsureRunning_RecreatesStoppedContainerOnImageChange(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+
+	idx := func(method, substr string) int {
+		for i, c := range daemon.calls {
+			if strings.HasPrefix(c, method+" ") && strings.Contains(c, substr) {
+				return i
+			}
+		}
+		return -1
+	}
+	rename := idx("POST", "/containers/"+name+"/rename")
+	create := idx("POST", "/containers/create")
+	delBackup := -1
+	for i := create + 1; i < len(daemon.calls); i++ {
+		if strings.HasPrefix(daemon.calls[i], "DELETE ") && strings.Contains(daemon.calls[i], "/containers/"+name+"-old") {
+			delBackup = i
+			break
+		}
+	}
+	start := idx("POST", "/containers/"+name+"/start")
+	require.GreaterOrEqual(t, rename, 0, "calls: %v", daemon.calls)
+	require.Greater(t, create, rename, "calls: %v", daemon.calls)
+	require.Greater(t, delBackup, create, "calls: %v", daemon.calls)
+	require.Greater(t, start, delBackup, "calls: %v", daemon.calls)
+
+	c := daemon.containers[name]
+	require.NotNil(t, c)
+	assert.Equal(t, "new", c.req.Image)
+	assert.True(t, c.running)
+	token, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+}
+
+func TestDockerProvisioner_EnsureRunning_RetainsOldContainerOnCreateFailure(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+
+	daemon.mu.Lock()
+	daemon.failOnMatch = "/containers/create"
+	daemon.failStatus = http.StatusInternalServerError
+	daemon.mu.Unlock()
+
+	err := prov.EnsureRunning(context.Background(), env)
+	require.Error(t, err)
+
+	// Old container must be restored under its canonical name so subsequent wakes recover cleanly.
+	daemon.mu.Lock()
+	restored := daemon.containers[name]
+	daemon.failOnMatch = ""
+	daemon.mu.Unlock()
+	require.NotNil(t, restored, "old container must be retained when replacement create fails")
+	assert.Equal(t, "old", restored.req.Image)
+	token, secrets := parseDockerEnvVarsForContainer(restored.req.Env, restored.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+
+	// Retry once Docker recovers -> upgrades cleanly to "new" preserving secrets.
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+	daemon.mu.Lock()
+	upgraded := daemon.containers[name]
+	daemon.mu.Unlock()
+	require.NotNil(t, upgraded)
+	assert.Equal(t, "new", upgraded.req.Image)
+	assert.True(t, upgraded.running)
+	token, secrets = parseDockerEnvVarsForContainer(upgraded.req.Env, upgraded.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+}
+
+func TestDockerProvisioner_EnsureRunning_SerializesWithSyncSecrets(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var wakeErr, syncErr error
+	go func() {
+		defer wg.Done()
+		wakeErr = prov.EnsureRunning(context.Background(), env)
+	}()
+	go func() {
+		defer wg.Done()
+		_, syncErr = prov.SyncSecrets(context.Background(), env, map[string]string{"FOO": "updated"}, nil)
+	}()
+	wg.Wait()
+
+	require.NoError(t, wakeErr)
+	require.NoError(t, syncErr)
+
+	daemon.mu.Lock()
+	c := daemon.containers[name]
+	daemon.mu.Unlock()
+	require.NotNil(t, c)
+	assert.Equal(t, "new", c.req.Image)
+	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
+	assert.Equal(t, "updated", secrets["FOO"])
+}
+
+func TestDockerProvisioner_Destroy_CleansUpLeftoverBackupContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	backupName := dockerBackupContainerName(name)
+
+	// Simulate a leftover backup container still referencing the workspace volume after a transient delete failure.
+	daemon.mu.Lock()
+	daemon.containers[backupName] = &fakeDockerContainer{
+		req: dockerContainerCreateRequest{
+			Image: "old",
+			HostConfig: dockerHostConfig{
+				Binds: []string{name + ":/workspace"},
+			},
+		},
+	}
+	daemon.mu.Unlock()
+
+	require.NoError(t, prov.Destroy(context.Background(), env))
+
+	daemon.mu.Lock()
+	_, hasCtr := daemon.containers[name]
+	_, hasBackup := daemon.containers[backupName]
+	_, hasVol := daemon.volumes[name]
+	daemon.mu.Unlock()
+	assert.False(t, hasCtr, "canonical container must be removed")
+	assert.False(t, hasBackup, "leftover backup container must be removed")
+	assert.False(t, hasVol, "workspace volume must be removed once backup is gone")
+}
+
+func TestDockerProvisioner_EnsureRunning_DoesNotRecreateRunningContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, true)
+
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+
+	daemon.mu.Lock()
+	defer daemon.mu.Unlock()
+	for _, c := range daemon.calls {
+		assert.False(t, strings.HasPrefix(c, "DELETE "), "unexpected %s", c)
+		assert.False(t, strings.Contains(c, "/containers/create"), "unexpected %s", c)
+	}
+	assert.Equal(t, "old", daemon.containers[name].req.Image)
 }
