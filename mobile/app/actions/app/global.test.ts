@@ -5,6 +5,7 @@ import {Tutorial} from '@constants';
 import DatabaseManager from '@database/manager';
 import {
     getDeviceToken,
+    getDeviceTokenStrict,
     getDontAskForReview,
     getFirstLaunch,
     getLastAskedForReview,
@@ -69,6 +70,45 @@ describe('/app/actions/app/global', () => {
 
         storedValue = await getDeviceToken();
         expect(storedValue).toBe(inputValue);
+    });
+
+    test('storeDeviceToken restores cached raw record on adapter.batch failure and allows subsequent retry', async () => {
+        await storeDeviceToken('tok-A');
+        await expect(getDeviceTokenStrict()).resolves.toBe('tok-A');
+
+        const {database} = DatabaseManager.getAppDatabaseAndOperator();
+        const collection = database.get('Global');
+        const createSpy = jest.spyOn(collection, 'create');
+
+        // Reject at adapter.batch (AFTER Model.prepareUpdate mutates _raw and
+        // Database.batch nulls __original) to verify the cached GlobalModel is
+        // restored to tok-A rather than retaining failed tok-B or branching to create().
+        const batchSpy = jest.spyOn(database.adapter, 'batch').mockRejectedValueOnce(new Error('adapter batch failed'));
+
+        const failedResult = await storeDeviceToken('tok-B');
+        expect(failedResult).toEqual({error: expect.any(Error)});
+        expect(createSpy).not.toHaveBeenCalled();
+        await expect(getDeviceTokenStrict()).resolves.toBe('tok-A');
+
+        batchSpy.mockRestore();
+        createSpy.mockRestore();
+
+        // Retry with tok-B now succeeds cleanly.
+        const retryResult = await storeDeviceToken('tok-B');
+        expect(Array.isArray(retryResult)).toBe(true);
+        await expect(getDeviceTokenStrict()).resolves.toBe('tok-B');
+    });
+
+    test('getDeviceTokenStrict distinguishes absent row from database read error', async () => {
+        const current = await getDeviceTokenStrict();
+        expect(typeof current).toBe('string');
+
+        const {database} = DatabaseManager.getAppDatabaseAndOperator();
+        const getSpy = jest.spyOn(database, 'get').mockImplementationOnce(() => {
+            throw new Error('app db locked');
+        });
+        await expect(getDeviceTokenStrict()).rejects.toThrow('app db locked');
+        getSpy.mockRestore();
     });
 
     test('storeOnboardingViewedValue', async () => {

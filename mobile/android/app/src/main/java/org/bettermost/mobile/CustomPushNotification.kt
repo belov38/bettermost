@@ -20,6 +20,8 @@ import com.wix.reactnativenotifications.core.notification.PushNotification
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import org.bettermost.mobile.push.PushNotificationDispatcher
+import org.bettermost.mobile.push.PushProviderManager
 
 class CustomPushNotification(
         context: Context,
@@ -42,6 +44,12 @@ class CustomPushNotification(
     @OptIn(DelicateCoroutinesApi::class)
     override fun onReceived() {
         val initialData = mNotificationProps.asBundle()
+        val delivery = PushNotificationDispatcher.consumeDeliveryMetadata(initialData)
+        // Always strip any untrusted wire value before verification so remote
+        // payloads can never forge the locally verified session recipient.
+        initialData.remove(EXTRA_VERIFIED_SESSION_USER_ID)
+        mNotificationProps = createProps(initialData)
+
         val type = initialData.getString("type")
         val ackId = initialData.getString("ack_id")
         val postId = initialData.getString("post_id")
@@ -54,10 +62,123 @@ class CustomPushNotification(
 
         GlobalScope.launch {
             try {
-                handlePushNotificationInCoroutine(serverUrl, type, channelId, ackId, isIdLoaded, notificationId, postId, signature)
+                handlePushNotificationInCoroutine(
+                    serverUrl,
+                    type,
+                    channelId,
+                    ackId,
+                    isIdLoaded,
+                    notificationId,
+                    postId,
+                    signature,
+                    delivery.providerPrefix,
+                    delivery.ackPlatform,
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
             }
+        }
+    }
+
+    companion object {
+        const val EXTRA_VERIFIED_SESSION_USER_ID = "bettermost_verified_session_user_id"
+
+        internal data class DeliveryGateDecision(
+            val shouldProceed: Boolean,
+            val shouldSendReceiptAck: Boolean,
+        )
+
+        /**
+         * Exact production boundary between signature verification, trusted
+         * dedupe, and receipt ACK:
+         * - REJECTED -> drop immediately (no dedupe, no ACK, no display).
+         * - VERIFIED -> dedupe by (serverUrl, userId, ackId); send ACK + display.
+         * - LEGACY_UNSIGNED_COMPAT -> never poison trusted dedupe; only call
+         *   ReceiptDelivery when ID-loaded hydration is needed.
+         */
+        internal fun applyVerificationBoundary(
+            outcome: CustomPushNotificationHelper.VerificationOutcome,
+            serverUrl: String?,
+            ackId: String?,
+            isIdLoaded: Boolean,
+        ): DeliveryGateDecision {
+            if (outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.REJECTED) {
+                return DeliveryGateDecision(shouldProceed = false, shouldSendReceiptAck = false)
+            }
+            val isVerified = outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED
+            if (isVerified && !PushProviderManager.markTrustedNotificationSeen(serverUrl, ackId, outcome.currentUserId)) {
+                return DeliveryGateDecision(shouldProceed = false, shouldSendReceiptAck = false)
+            }
+            val shouldAck = ackId != null && serverUrl != null && (isVerified || isIdLoaded)
+            return DeliveryGateDecision(shouldProceed = true, shouldSendReceiptAck = shouldAck)
+        }
+
+        /**
+         * Re-validates after blocking network work (e.g. ReceiptDelivery.send)
+         * that a destructive session/wipe notification still targets the active
+         * session on [serverUrl] and that no logout/account switch occurred in
+         * between verification and dispatch.
+         */
+        internal fun isDestructiveSessionStillTarget(
+            serverUrl: String?,
+            verifiedTargetUserId: String?,
+            verifiedClearEpoch: Long,
+            currentClearEpoch: Long,
+            currentActiveUserId: String?,
+        ): Boolean {
+            if (serverUrl.isNullOrBlank() || verifiedTargetUserId.isNullOrBlank()) {
+                return false
+            }
+            if (currentClearEpoch != verifiedClearEpoch) {
+                return false
+            }
+            return !currentActiveUserId.isNullOrBlank() && currentActiveUserId == verifiedTargetUserId
+        }
+
+        /**
+         * Production verification -> receipt ACK -> post-ACK session recipient
+         * revalidation -> dispatch pipeline. Extracted so unit tests exercise
+         * the exact ACK-to-dispatch control flow with injectable callbacks.
+         */
+        internal suspend fun executeVerifiedDeliveryPipeline(
+            outcome: CustomPushNotificationHelper.VerificationOutcome,
+            serverUrl: String?,
+            type: String?,
+            ackId: String?,
+            isIdLoaded: Boolean,
+            verifiedClearEpoch: Long,
+            onSendReceiptAck: suspend () -> Bundle?,
+            onMergeIdLoadedBundle: (Bundle) -> Unit,
+            queryActiveUserId: () -> String?,
+            onStampVerifiedSessionUserId: (String) -> Unit,
+            onDispatch: suspend () -> Unit,
+        ): Boolean {
+            val decision = applyVerificationBoundary(outcome, serverUrl, ackId, isIdLoaded)
+            if (!decision.shouldProceed) {
+                return false
+            }
+
+            if (decision.shouldSendReceiptAck && ackId != null && serverUrl != null) {
+                val response = onSendReceiptAck()
+                if (isIdLoaded && response != null) {
+                    onMergeIdLoadedBundle(response)
+                }
+            }
+
+            if (type == CustomPushNotificationHelper.PUSH_TYPE_SESSION) {
+                // Only trust the cryptographically signed JWT `user_id` claim;
+                // never fall back to the local active user ID.
+                val verifiedTargetUserId = outcome.signedUserId?.takeIf { it.isNotBlank() }
+                val currentClearEpoch = PushProviderManager.getServerClearEpoch(serverUrl)
+                val currentActiveUserId = queryActiveUserId()
+                if (!isDestructiveSessionStillTarget(serverUrl, verifiedTargetUserId, verifiedClearEpoch, currentClearEpoch, currentActiveUserId)) {
+                    return false
+                }
+                onStampVerifiedSessionUserId(verifiedTargetUserId!!)
+            }
+
+            onDispatch()
+            return true
         }
     }
 
@@ -69,26 +190,48 @@ class CustomPushNotification(
             isIdLoaded: Boolean,
             notificationId: Int,
             postId: String?,
-            signature: String?
+            signature: String?,
+            deliveryProvider: String,
+            ackPlatform: String
     ) {
-        if (ackId != null && serverUrl != null) {
-            val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded)
-            if (isIdLoaded && response != null) {
+        val verifiedClearEpoch = PushProviderManager.getServerClearEpoch(serverUrl)
+        val outcome = CustomPushNotificationHelper.verifySignatureWithOutcome(mContext, signature, serverUrl, ackId, deliveryProvider, type)
+        val delivered = executeVerifiedDeliveryPipeline(
+            outcome = outcome,
+            serverUrl = serverUrl,
+            type = type,
+            ackId = ackId,
+            isIdLoaded = isIdLoaded,
+            verifiedClearEpoch = verifiedClearEpoch,
+            onSendReceiptAck = {
+                ReceiptDelivery.send(ackId!!, serverUrl!!, postId, type, isIdLoaded, ackPlatform)
+            },
+            onMergeIdLoadedBundle = { response ->
                 val current = mNotificationProps.asBundle()
-                if (!current.containsKey("server_url")) {
+                if (!current.containsKey("server_url") && serverUrl != null) {
                     response.putString("server_url", serverUrl)
                 }
                 current.putAll(response)
                 mNotificationProps = createProps(current)
-            }
+            },
+            queryActiveUserId = {
+                CustomPushNotificationHelper.queryCurrentActiveUserId(mContext, serverUrl)
+            },
+            onStampVerifiedSessionUserId = { verifiedTargetUserId ->
+                val current = mNotificationProps.asBundle()
+                current.putString(EXTRA_VERIFIED_SESSION_USER_ID, verifiedTargetUserId)
+                mNotificationProps = createProps(current)
+            },
+            onDispatch = {
+                finishProcessingNotification(serverUrl, type, channelId, notificationId)
+            },
+        )
+        if (!delivered) {
+            TurboLog.i(
+                "Mattermost Notifications Signature verification",
+                "Notification skipped (result=${outcome.result}, type=$type)",
+            )
         }
-
-        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId)) {
-            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
-            return
-        }
-
-        finishProcessingNotification(serverUrl, type, channelId, notificationId)
     }
 
     override fun onOpened() {

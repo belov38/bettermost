@@ -9,6 +9,7 @@ import {
     getAllServerCredentials,
     getLegacyPreauthSecret,
     getPreauthSecret,
+    getServerCredentialEpoch,
     getServerCredentials,
     setPreauthSecret,
     setServerCredentials,
@@ -752,6 +753,61 @@ describe('credentials', () => {
             all[0].preauthSecret = 'mutated';
 
             await expect(getServerCredentials(mockServerUrl)).resolves.toMatchObject({preauthSecret: undefined});
+        });
+
+        it('should refuse native KeyChain reset when expectedCredentialEpoch is stale due to a concurrent sign-in', async () => {
+            await loadCache();
+            await setServerCredentials(mockServerUrl, 'token-A');
+            const epochA = getServerCredentialEpoch(mockServerUrl);
+
+            // A concurrent sign-in for user B advances the credential epoch before A's reset executes.
+            await setServerCredentials(mockServerUrl, 'token-B');
+            jest.mocked(KeyChain.resetInternetCredentials).mockClear();
+
+            const removed = await removeServerCredentials(mockServerUrl, epochA);
+
+            expect(removed).toBe(false);
+            expect(KeyChain.resetInternetCredentials).not.toHaveBeenCalled();
+            await expect(getServerCredentials(mockServerUrl)).resolves.toMatchObject({token: 'token-B'});
+        });
+
+        it('should serialize concurrent reset and set so a new sign-in write lands after an in-flight reset', async () => {
+            await loadCache();
+            await setServerCredentials(mockServerUrl, 'token-A');
+            const epochA = getServerCredentialEpoch(mockServerUrl);
+
+            const order: string[] = [];
+            let resolveReset!: () => void;
+            const deferredReset = new Promise<void>((resolve) => {
+                resolveReset = () => {
+                    order.push('reset-done');
+                    resolve();
+                };
+            });
+
+            jest.mocked(KeyChain.resetInternetCredentials).mockImplementationOnce(async () => {
+                order.push('reset-start');
+                await deferredReset;
+                return true as any;
+            });
+            jest.mocked(KeyChain.setInternetCredentials).mockImplementationOnce(async () => {
+                order.push('set-B');
+                return {service: mockServerUrl, storage: 'keychain'} as any;
+            });
+
+            const resetPromise = removeServerCredentials(mockServerUrl, epochA);
+            await new Promise((resolve) => setImmediate(resolve));
+
+            // Concurrent sign-in B calls setServerCredentials while A's reset is in flight.
+            const setBPromise = setServerCredentials(mockServerUrl, 'token-B');
+            expect(order).toEqual(['reset-start']);
+
+            resolveReset();
+            const [removed] = await Promise.all([resetPromise, setBPromise]);
+
+            expect(removed).toBe(true);
+            expect(order).toEqual(['reset-start', 'reset-done', 'set-B']);
+            await expect(getServerCredentials(mockServerUrl)).resolves.toMatchObject({token: 'token-B'});
         });
     });
 });

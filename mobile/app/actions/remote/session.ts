@@ -10,6 +10,7 @@ import {Database, Events} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import {HTTP_UNAUTHORIZED} from '@constants/network';
 import DatabaseManager from '@database/manager';
+import {getDeviceTokenForLogin} from '@init/push_provider';
 import IntuneManager from '@managers/intune_manager';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
@@ -127,12 +128,13 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
     try {
         const client = NetworkManager.getClient(serverUrl);
         deviceToken = await getDeviceToken();
+        const loginDeviceToken = getDeviceTokenForLogin(deviceToken);
         const voipDeviceToken = await getVoIPDeviceToken();
         user = await client.login(
             loginId,
             password,
             mfaToken,
-            deviceToken,
+            loginDeviceToken,
             voipDeviceToken,
             ldapOnly,
         );
@@ -361,7 +363,7 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
 
         // Step 2: POST accessToken to /oauth/intune to exchange for session token
         const client = NetworkManager.getClient(serverUrl);
-        const deviceToken = await getDeviceToken();
+        const deviceToken = getDeviceTokenForLogin(await getDeviceToken());
         const voipDeviceToken = await getVoIPDeviceToken();
         let csrfToken: string;
         let userData: UserProfile | undefined;
@@ -449,7 +451,7 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     try {
         const client = await NetworkManager.createClient(serverUrlToUse, undefined);
         const config = await client.getClientConfigOld();
-        const deviceId = await getDeviceToken();
+        const deviceId = getDeviceTokenForLogin(await getDeviceToken());
         const voipDeviceId = await getVoIPDeviceToken();
         const serverDisplayName = config.SiteName;
 

@@ -270,6 +270,16 @@ describe('actions/remote/entry/common', () => {
 
             expect(result).toEqual({error: mockError});
         });
+
+        it('should handle rejected client.setExtraSessionProps (e.g. old server HTTP 400) without unhandled rejection', async () => {
+            const http400 = Object.assign(new Error('invalid device id'), {status_code: 400});
+            mockClient.setExtraSessionProps.mockRejectedValueOnce(http400);
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token');
+
+            const result = await setExtraSessionProps(serverUrl);
+
+            expect(result).toEqual({error: http400});
+        });
     });
 
     describe('verifyPushProxy', () => {

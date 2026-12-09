@@ -1,0 +1,19 @@
+{
+  "agcgw": {
+    "url": "connect-dre.hispace.hicloud.com",
+    "backurl": "connect-dre.dbankcloud.cn"
+  },
+  "client": {
+    "cp_id": "YOUR_HUAWEI_CP_ID",
+    "product_id": "YOUR_HUAWEI_PROJECT_ID",
+    "client_id": "YOUR_HUAWEI_CLIENT_ID",
+    "project_id": "YOUR_HUAWEI_PROJECT_ID",
+    "app_id": "YOUR_HUAWEI_APP_ID",
+    "package_name": "org.bettermost.mobile"
+  },
+  "app_info": {
+    "app_id": "YOUR_HUAWEI_APP_ID",
+    "package_name": "org.bettermost.mobile"
+  },
+  "configuration_version": "3.0"
+}

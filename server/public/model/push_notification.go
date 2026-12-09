@@ -11,8 +11,10 @@ import (
 const (
 	PushNotifyApple              = "apple"
 	PushNotifyAndroid            = "android"
+	PushNotifyHuawei             = "huawei"
 	PushNotifyAppleReactNative   = "apple_rn"
 	PushNotifyAndroidReactNative = "android_rn"
+	PushNotifyHuaweiReactNative  = "huawei_rn"
 	PushNotifyAppleOxide         = "apple_oxide"
 	PushNotifyAndroidOxide       = "android_oxide"
 

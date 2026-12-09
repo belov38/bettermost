@@ -19,7 +19,7 @@ import {requestNotifications} from 'react-native-permissions';
 
 import {storeDeviceToken} from '@actions/app/global';
 import {markChannelAsViewed} from '@actions/local/channel';
-import {enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
+import {attachAuditEventErrorReason, enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
 import {updateThread} from '@actions/local/thread';
 import {backgroundNotification, openNotification} from '@actions/remote/notifications';
 import {isCallsStartedMessage} from '@calls/utils';
@@ -27,9 +27,11 @@ import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
+import {getServerCredentialEpoch} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
+import {getDeviceTokenStrict} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
-import {getCurrentChannelId} from '@queries/servers/system';
+import {getCurrentChannelId, getCurrentUserId, getExpiredSession} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById} from '@queries/servers/thread';
 import EphemeralStore from '@store/ephemeral_store';
 import InAppNotificationStore from '@store/in_app_notification_store';
@@ -39,6 +41,21 @@ import {isBetaApp} from '@utils/general';
 import {isMainActivity, isTablet} from '@utils/helpers';
 import {logDebug, logError, logInfo, logWarning} from '@utils/log';
 import {convertToNotificationData} from '@utils/notification';
+
+import {
+    type AndroidPushTokenEvent,
+    formatDeviceToken,
+    getActiveAndroidPushProvider,
+    getLastRegisteredAndroidPushToken,
+    hasPendingDeviceTokenSync,
+    hasUnmigratedConfirmedServer,
+    isSupportedAndroidPushPrefix,
+    registerAndroidPushProvider,
+    registerPendingTokenRegistrationRetrier,
+    seedLegacyServerDeviceTokens,
+    subscribeToAndroidPushTokenUpdates,
+    syncDeviceTokenWithServers,
+} from './push_provider';
 
 const messages = defineMessages({
     replyTitle: {
@@ -55,9 +72,20 @@ const messages = defineMessages({
     },
 });
 
+type PendingTokenRegistration = {
+    prefix: string;
+    deviceToken: string;
+    sequence?: number;
+    version: number;
+};
+
 class PushNotificationsSingleton {
     configured = false;
     subscriptions?: EmitterSubscription[];
+    private registrationQueue: Promise<void> = Promise.resolve();
+    private lastAndroidTokenSequence = 0;
+    private latestRegistrationVersion = 0;
+    private pendingRegistration: PendingTokenRegistration | null = null;
 
     init(register: boolean) {
         logDebug('PushNotifications: Initializing');
@@ -71,6 +99,11 @@ class PushNotificationsSingleton {
             Notifications.events().registerRemoteNotificationsRegistrationDenied(this.onRemoteNotificationsRegistrationDenied),
         ];
 
+        const androidProviderSub = subscribeToAndroidPushTokenUpdates(this.onAndroidProviderTokenRegistered);
+        if (androidProviderSub) {
+            this.subscriptions.push(androidProviderSub);
+        }
+
         if (register) {
             this.registerIfNeeded();
         }
@@ -79,13 +112,77 @@ class PushNotificationsSingleton {
     cleanup() {
         this.subscriptions?.forEach((v) => v.remove());
         this.subscriptions = [];
+        this.lastAndroidTokenSequence = 0;
+        this.latestRegistrationVersion = 0;
+        this.pendingRegistration = null;
+        registerPendingTokenRegistrationRetrier(null);
     }
+
+    private recordPendingRegistration = (
+        prefix: string,
+        deviceToken: string,
+        version: number,
+        sourceSequence?: number,
+    ) => {
+        if (version !== this.latestRegistrationVersion) {
+            return;
+        }
+        const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        if (hasSequence && sourceSequence < this.lastAndroidTokenSequence) {
+            return;
+        }
+        this.pendingRegistration = {
+            prefix,
+            deviceToken,
+            version,
+            ...(hasSequence ? {sequence: sourceSequence} : {}),
+        };
+        registerPendingTokenRegistrationRetrier(() => this.retryPendingDeviceTokenRegistration());
+    };
+
+    private clearPendingRegistrationIfSatisfied = (version: number) => {
+        if (!this.pendingRegistration) {
+            return;
+        }
+        if (this.pendingRegistration.version <= version) {
+            this.pendingRegistration = null;
+            registerPendingTokenRegistrationRetrier(null);
+        }
+    };
+
+    retryPendingDeviceTokenRegistration = async (): Promise<void> => {
+        const pending = this.pendingRegistration;
+        if (!pending) {
+            return;
+        }
+        if (
+            pending.version !== this.latestRegistrationVersion ||
+            (typeof pending.sequence === 'number' && pending.sequence > 0 && pending.sequence < this.lastAndroidTokenSequence)
+        ) {
+            this.pendingRegistration = null;
+            registerPendingTokenRegistrationRetrier(null);
+            return;
+        }
+        await this.enqueueDeviceTokenRegistration(pending.prefix, pending.deviceToken, pending.sequence, pending);
+    };
 
     async registerIfNeeded() {
         const isRegistered = await Notifications.isRegisteredForRemoteNotifications();
         if (!isRegistered) {
             await requestNotifications(['alert', 'sound', 'badge']);
         }
+
+        if (Platform.OS === 'android') {
+            const activeProvider = await getActiveAndroidPushProvider();
+            if (activeProvider && activeProvider !== Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE) {
+                const registration = (await registerAndroidPushProvider()) || (await getLastRegisteredAndroidPushToken());
+                if (registration?.deviceToken) {
+                    await this.registerDeviceToken(registration.provider, registration.deviceToken, registration.sequence);
+                }
+                return;
+            }
+        }
+
         Notifications.registerRemoteNotifications();
 
         // Never call Notifications.registerPushKit() — PushKit is owned by
@@ -205,18 +302,149 @@ class PushNotificationsSingleton {
         }
     };
 
+    isSessionTargetStillActive = async (
+        serverUrl: string,
+        expectedUserId: string | undefined,
+        startEpoch: number,
+        expectedDatabase?: unknown,
+        startCredentialEpoch?: number,
+    ): Promise<boolean> => {
+        if ((DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) !== startEpoch) {
+            return false;
+        }
+        if (startCredentialEpoch !== undefined && (getServerCredentialEpoch?.(serverUrl) ?? 0) !== startCredentialEpoch) {
+            return false;
+        }
+        if (!expectedUserId) {
+            return true;
+        }
+        const database = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!database || (expectedDatabase && database !== expectedDatabase)) {
+            return false;
+        }
+        try {
+            // Fail closed for recipient-bound destructive wipes: empty '' (DB transition
+            // or unavailable) must never match a verified recipient user ID.
+            const currentUserId = await getCurrentUserId(database);
+            if (!currentUserId || currentUserId !== expectedUserId) {
+                return false;
+            }
+            if ((DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) !== startEpoch) {
+                return false;
+            }
+            if (startCredentialEpoch !== undefined && (getServerCredentialEpoch?.(serverUrl) ?? 0) !== startCredentialEpoch) {
+                return false;
+            }
+            return DatabaseManager.serverDatabases[serverUrl]?.database === database;
+        } catch {
+            return false;
+        }
+    };
+
+    private isConfirmedLocalSessionExpiry = async (serverUrl: string, notification: NotificationWithData): Promise<boolean> => {
+        const payload = notification.payload;
+        if (!payload || payload.signature || payload.server_id) {
+            return false;
+        }
+        const hasLocalMarker = Boolean(payload.userInfo?.local || payload.ack_id === serverUrl);
+        if (!hasLocalMarker) {
+            return false;
+        }
+        const database = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!database) {
+            return false;
+        }
+        try {
+            const expiredSession = await getExpiredSession(database);
+            return Boolean(expiredSession?.id || expiredSession?.notificationId);
+        } catch {
+            return false;
+        }
+    };
+
     handleSessionNotification = async (notification: NotificationWithData) => {
         logInfo('Session expired notification');
 
         const serverUrl = await this.getServerUrlFromNotification(notification);
 
         if (serverUrl) {
+            // Only trust the native-verified recipient user ID stamped after ECDSA
+            // JWT verification — never read unauthenticated payload fields like sender_id.
+            const expectedUserId = notification.payload?.verified_session_user_id;
+            const startEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+            const startCredentialEpoch = expectedUserId ? (getServerCredentialEpoch?.(serverUrl) ?? 0) : undefined;
+            const expectedDatabase = expectedUserId ? DatabaseManager.serverDatabases[serverUrl]?.database : undefined;
+
             if (notification.userInteraction) {
+                if (expectedUserId) {
+                    if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
+                        logDebug('PushNotifications: skipping stale session expiry interaction after account/session change', serverUrl);
+                        return;
+                    }
+                    DeviceEventEmitter.emit(Events.SESSION_EXPIRED, {
+                        serverUrl,
+                        expectedUserId,
+                        expectedLifecycleEpoch: startEpoch,
+                        expectedCredentialEpoch: startCredentialEpoch,
+                    });
+                    return;
+                }
+
+                if (Platform.OS === 'android') {
+                    // On Android, an unverified remote or compatibility-only session interaction
+                    // must never authorize destructive teardown; allow only a confirmed local
+                    // scheduled session-expiry notification.
+                    const confirmedLocal = await this.isConfirmedLocalSessionExpiry(serverUrl, notification);
+                    if (!confirmedLocal) {
+                        logDebug('PushNotifications: rejecting unverified Android session interaction without signed recipient or local expiry record', serverUrl);
+                        return;
+                    }
+                }
+
                 DeviceEventEmitter.emit(Events.SESSION_EXPIRED, serverUrl);
-            } else {
-                const auditEventId = await this.enqueueSessionWipeAuditEvent(serverUrl, notification.payload?.signature);
-                DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {serverUrl, auditEventId});
+                return;
             }
+
+            // On Android, silent destructive SERVER_LOGOUT requires an explicit
+            // native-verified signed recipient user ID from the ECDSA wipe JWT;
+            // ordinary signed pushes or compatibility-only events must never
+            // authorize clearing credentials or deleting a local database.
+            if (Platform.OS === 'android' && !expectedUserId) {
+                logDebug('PushNotifications: rejecting Android silent session wipe without verified signed recipient user ID', serverUrl);
+                return;
+            }
+
+            if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
+                logDebug('PushNotifications: skipping stale session notification after account/session change', serverUrl);
+                return;
+            }
+
+            const auditEventId = await this.enqueueSessionWipeAuditEvent(serverUrl, notification.payload?.signature);
+            if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
+                logDebug('PushNotifications: skipping stale SERVER_LOGOUT after account/session change', serverUrl);
+                await this.markAbortedSessionWipeAuditEvent(serverUrl, auditEventId, 'session wipe aborted: active account changed');
+                return;
+            }
+            DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                serverUrl,
+                auditEventId,
+                ...(expectedUserId ? {
+                    expectedUserId,
+                    expectedLifecycleEpoch: startEpoch,
+                    expectedCredentialEpoch: startCredentialEpoch,
+                } : {}),
+            });
+        }
+    };
+
+    private markAbortedSessionWipeAuditEvent = async (serverUrl: string, auditEventId: string | undefined, reason: string) => {
+        if (!auditEventId || typeof attachAuditEventErrorReason !== 'function') {
+            return;
+        }
+        try {
+            await attachAuditEventErrorReason(serverUrl, auditEventId, reason);
+        } catch (error) {
+            logWarning('markAbortedSessionWipeAuditEvent: failed to record abort reason', getFullErrorMessage(error));
         }
     };
 
@@ -322,29 +550,170 @@ class PushNotificationsSingleton {
     };
 
     onRemoteNotificationsRegistered = async (event: Registered) => {
-        if (!this.configured) {
-            this.configured = true;
-            const {deviceToken} = event;
-            let prefix;
+        const {deviceToken} = event;
+        if (!deviceToken) {
+            logDebug('PushNotifications: ignoring empty device token registration');
+            return null;
+        }
 
-            if (Platform.OS === 'ios') {
-                prefix = Device.PUSH_NOTIFY_APPLE_REACT_NATIVE;
-                if (isBetaApp) {
-                    prefix = `${prefix}beta`;
-                }
-            } else {
-                prefix = Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE;
+        let prefix: string;
+        if (Platform.OS === 'ios') {
+            prefix = Device.PUSH_NOTIFY_APPLE_REACT_NATIVE;
+            if (isBetaApp) {
+                prefix = `${prefix}beta`;
+            }
+        } else {
+            const activeProvider = await getActiveAndroidPushProvider();
+            if (activeProvider && activeProvider !== Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE) {
+                logDebug('PushNotifications: ignoring FCM token while alternative provider is active', activeProvider);
+                return null;
+            }
+            prefix = Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE;
+        }
+
+        await this.registerDeviceToken(prefix, deviceToken);
+        return null;
+    };
+
+    onAndroidProviderTokenRegistered = async (event: AndroidPushTokenEvent) => {
+        if (!event?.deviceToken || !event.provider || !isSupportedAndroidPushPrefix(event.provider)) {
+            logDebug('PushNotifications: ignoring invalid Android provider token event');
+            return;
+        }
+
+        const activeProvider = await getActiveAndroidPushProvider();
+        if (activeProvider && activeProvider !== event.provider) {
+            logDebug('PushNotifications: ignoring token from inactive provider', event.provider, 'active:', activeProvider);
+            return;
+        }
+
+        await this.registerDeviceToken(event.provider, event.deviceToken, event.sequence);
+    };
+
+    registerDeviceToken = (prefix: string, deviceToken: string, sourceSequence?: number): Promise<void> => {
+        const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        if (hasSequence) {
+            if (sourceSequence < this.lastAndroidTokenSequence) {
+                logDebug('PushNotifications: ignoring stale Android token sequence', sourceSequence, 'latest:', this.lastAndroidTokenSequence);
+                return Promise.resolve();
             }
 
-            const token = `${prefix}-v2:${deviceToken}`;
-            storeDeviceToken(token);
-            const redactedDeviceId = deviceToken.substring(0, 16);
-            logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
-
-            // Store the device token in the default database
-            this.requestNotificationReplyPermissions();
+            // Keep latest-seen native sequence monotonic across temporary local failures
+            // so delayed lower-sequence events (e.g. seq1 after failed seq2) can never slip in.
+            this.lastAndroidTokenSequence = sourceSequence;
         }
-        return null;
+
+        return this.enqueueDeviceTokenRegistration(prefix, deviceToken, sourceSequence);
+    };
+
+    private enqueueDeviceTokenRegistration = (
+        prefix: string,
+        deviceToken: string,
+        sourceSequence?: number,
+        retryTarget?: PendingTokenRegistration,
+    ): Promise<void> => {
+        const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        const registrationVersion = retryTarget ? retryTarget.version : ++this.latestRegistrationVersion;
+        let committed = false;
+
+        const isSuperseded = () => {
+            if (registrationVersion !== this.latestRegistrationVersion) {
+                return true;
+            }
+            if (hasSequence && sourceSequence < this.lastAndroidTokenSequence) {
+                return true;
+            }
+            if (retryTarget && !committed && this.pendingRegistration !== retryTarget) {
+                return true;
+            }
+            return false;
+        };
+
+        const task = this.registrationQueue.then(async () => {
+            if (isSuperseded()) {
+                logDebug('PushNotifications: skipping superseded device token registration', registrationVersion, 'latest:', this.latestRegistrationVersion);
+                return;
+            }
+
+            const token = formatDeviceToken(prefix, deviceToken);
+            const isFirstRegistration = !this.configured;
+            const rollbackOnFailure = () => {
+                if (isFirstRegistration) {
+                    this.configured = false;
+                }
+                this.recordPendingRegistration(prefix, deviceToken, registrationVersion, sourceSequence);
+            };
+
+            let previousToken = '';
+            try {
+                // Distinguish a genuinely absent deviceToken row ('') from an
+                // app-DB lookup failure (throws) so a transient read error can
+                // never skip legacy seeding and overwrite a live previous token.
+                previousToken = await getDeviceTokenStrict();
+            } catch (error) {
+                logWarning('PushNotifications: aborting token replacement because reading previous device token failed', getFullErrorMessage(error));
+                rollbackOnFailure();
+                return;
+            }
+
+            if (isSuperseded()) {
+                return;
+            }
+
+            const tokenChanged = previousToken !== token;
+            if (tokenChanged && previousToken) {
+                // Seed pre-existing servers durably BEFORE overwriting global
+                // deviceToken so offline/unconnected servers continue verifying
+                // signed pushes on their old token/channel after restart.
+                const seeded = await seedLegacyServerDeviceTokens(previousToken);
+                if (!seeded) {
+                    logWarning('PushNotifications: aborting token replacement because legacy server seeding did not persist');
+                    rollbackOnFailure();
+                    return;
+                }
+            }
+
+            if (isSuperseded()) {
+                return;
+            }
+
+            if (isFirstRegistration || tokenChanged) {
+                try {
+                    const storeResult = await storeDeviceToken(token);
+                    if (storeResult && typeof storeResult === 'object' && 'error' in storeResult && storeResult.error) {
+                        logWarning('PushNotifications: aborting server token sync because local device token commit failed', getFullErrorMessage(storeResult.error));
+                        rollbackOnFailure();
+                        return;
+                    }
+                } catch (error) {
+                    logWarning('PushNotifications: aborting server token sync because local device token commit threw', getFullErrorMessage(error));
+                    rollbackOnFailure();
+                    return;
+                }
+                const redactedDeviceId = deviceToken.substring(0, 16);
+                logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
+            }
+
+            committed = true;
+            this.clearPendingRegistrationIfSatisfied(registrationVersion);
+
+            if (isFirstRegistration) {
+                this.configured = true;
+                this.requestNotificationReplyPermissions();
+            }
+
+            if (isSuperseded()) {
+                return;
+            }
+
+            if (tokenChanged || hasPendingDeviceTokenSync() || (await hasUnmigratedConfirmedServer(token))) {
+                await syncDeviceTokenWithServers(token);
+            }
+        });
+
+        // Keep queue alive even if a single registration attempt throws.
+        this.registrationQueue = task.catch(() => undefined);
+        return task;
     };
 
     onRemoteNotificationsRegistrationDenied = () => {

@@ -1795,6 +1795,92 @@ func TestClearAndBadgePushNotificationsRespectPushConfig(t *testing.T) {
 	})
 }
 
+func TestSendPushNotificationHuawei(t *testing.T) {
+	mainHelper.Parallel(t)
+	th := Setup(t).InitBasic(t)
+
+	t.Run("routes huawei_rn-v2 registration with preserved payload semantics", func(t *testing.T) {
+		handler := &testPushNotificationHandler{t: t, behavior: "simple"}
+		pushServer := httptest.NewServer(http.HandlerFunc(handler.handleReq))
+		defer pushServer.Close()
+
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.EmailSettings.SendPushNotifications = true
+			*cfg.EmailSettings.PushNotificationServer = pushServer.URL
+			*cfg.EmailSettings.PushNotificationContents = model.FullNotification
+		})
+
+		rawToken := "IQAAAACy0:" + model.NewId()
+		session, appErr := th.App.CreateSession(th.Context, &model.Session{
+			UserId:    th.BasicUser.Id,
+			DeviceId:  model.PushNotifyHuaweiReactNative + "-v2:" + rawToken,
+			ExpiresAt: model.GetMillis() + 100000,
+		})
+		require.Nil(t, appErr)
+		defer th.App.RevokeSession(th.Context, session)
+
+		post := &model.Post{
+			Id:        model.NewId(),
+			UserId:    th.BasicUser2.Id,
+			ChannelId: th.BasicChannel.Id,
+			Message:   "hello huawei",
+			CreateAt:  model.GetMillis(),
+		}
+		notification := &PostNotification{
+			Post:    post,
+			Channel: th.BasicChannel,
+			ProfileMap: map[string]*model.User{
+				th.BasicUser.Id:  th.BasicUser,
+				th.BasicUser2.Id: th.BasicUser2,
+			},
+			Sender: th.BasicUser2,
+		}
+
+		th.App.sendPushNotification(notification, th.BasicUser, true, false, model.CommentsNotifyAny)
+		require.Eventually(t, func() bool { return handler.numReqs() == 1 }, 5*time.Second, 50*time.Millisecond)
+
+		sent := handler.notifications()[0]
+		assert.Equal(t, model.PushNotifyHuaweiReactNative+"-v2", sent.Platform)
+		assert.Equal(t, rawToken, sent.DeviceId)
+		assert.Equal(t, model.PushTypeMessage, sent.Type)
+		assert.Equal(t, post.Id, sent.PostId)
+		assert.Contains(t, sent.Message, "hello huawei")
+	})
+
+	t.Run("marks huawei_rn-v2 registration removed on push proxy REMOVE response", func(t *testing.T) {
+		handler := &testPushNotificationHandler{t: t, behavior: "always_remove"}
+		pushServer := httptest.NewServer(http.HandlerFunc(handler.handleReq))
+		defer pushServer.Close()
+
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.EmailSettings.SendPushNotifications = true
+			*cfg.EmailSettings.PushNotificationServer = pushServer.URL
+			*cfg.EmailSettings.PushNotificationContents = model.GenericNotification
+		})
+
+		deviceId := model.PushNotifyHuaweiReactNative + "-v2:" + model.NewId()
+		session, appErr := th.App.CreateSession(th.Context, &model.Session{
+			UserId:    th.BasicUser.Id,
+			DeviceId:  deviceId,
+			ExpiresAt: model.GetMillis() + 100000,
+		})
+		require.Nil(t, appErr)
+		defer th.App.RevokeSession(th.Context, session)
+
+		th.App.clearPushNotification("", th.BasicUser.Id, th.BasicChannel.Id, "")
+		require.Eventually(t, func() bool { return handler.numReqs() == 1 }, 5*time.Second, 50*time.Millisecond)
+
+		require.Eventually(t, func() bool {
+			updated, err := th.App.GetSessionById(th.Context, session.Id)
+			return err == nil && updated.Props[model.SessionPropLastRemovedDeviceId] == deviceId
+		}, 5*time.Second, 50*time.Millisecond)
+
+		// Subsequent push must not be sent to the removed Huawei token.
+		th.App.clearPushNotification("", th.BasicUser.Id, th.BasicChannel.Id, "")
+		require.Never(t, func() bool { return handler.numReqs() != 1 }, time.Second, 50*time.Millisecond)
+	})
+}
+
 func TestSendTestPushNotification(t *testing.T) {
 	mainHelper.Parallel(t)
 	th := Setup(t)
