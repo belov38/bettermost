@@ -1571,6 +1571,22 @@ func (s *TimerLayerAgentHarnessStore) ListSchedulesByUser(rctx request.CTX, user
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ListStaleOwnedEnvironments(rctx request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListStaleOwnedEnvironments(rctx, excludeNodeID, staleBeforeMillis, limit)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListStaleOwnedEnvironments", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error) {
 	start := time.Now()
 
@@ -1599,6 +1615,22 @@ func (s *TimerLayerAgentHarnessStore) ListTurnItemsByRun(rctx request.CTX, runID
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListTurnItemsByRun", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ReclaimStaleEnvironment(rctx request.CTX, envID string, staleNodeID string, staleBeforeMillis int64, nowMillis int64, errorCode string, errorMessage string) (*model.AgentEnvironmentReclaimResult, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ReclaimStaleEnvironment(rctx, envID, staleNodeID, staleBeforeMillis, nowMillis, errorCode, errorMessage)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ReclaimStaleEnvironment", success, elapsed)
 	}
 	return result, err
 }

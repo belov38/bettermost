@@ -20,6 +20,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/utils"
+	"github.com/mattermost/mattermost/server/v8/channels/app"
 	"github.com/mattermost/mattermost/server/v8/config"
 	"github.com/mattermost/mattermost/server/v8/platform/services/cache"
 	"github.com/mattermost/mattermost/server/v8/platform/shared/web"
@@ -139,7 +140,30 @@ func supportPacketFileName(now time.Time, customerName string) string {
 	return fmt.Sprintf("mm_support_packet_%s_%s.zip", utils.SanitizeFileName(customerName), now.Format("2006-01-02T15-04"))
 }
 
+// readinessStatus maps a lifecycle state to the status reported to readiness probes.
+func readinessStatus(state app.LifecycleState) (status string, ready bool) {
+	switch state {
+	case app.LifecycleReady:
+		return "", true
+	case app.LifecycleDraining:
+		return model.StatusDraining, false
+	default:
+		return model.StatusStarting, false
+	}
+}
+
 func getSystemPing(c *Context, w http.ResponseWriter, r *http.Request) {
+	if readiness := r.FormValue("readiness"); readiness == "true" || readiness == "1" {
+		if status, ready := readinessStatus(c.App.LifecycleState()); !ready {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			if _, err := w.Write(model.ToJSON(map[string]any{model.STATUS: status})); err != nil {
+				c.Logger.Warn("Error while writing response", mlog.Err(err))
+			}
+			return
+		}
+	}
+
 	reqs := c.App.Config().ClientRequirements
 
 	s := make(map[string]any)

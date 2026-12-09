@@ -321,7 +321,12 @@ func (s *SqlAgentHarnessStore) InvalidateProviderAuthAttemptsForEnv(rctx request
 	if nowMillis <= 0 {
 		nowMillis = model.GetMillis()
 	}
+	return s.invalidateProviderAuthAttemptsForEnvT(s.GetMaster(), envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis)
+}
 
+// invalidateProviderAuthAttemptsForEnvT holds the SQL of InvalidateProviderAuthAttemptsForEnv so it
+// can run on the master handle or inside a transaction (ReclaimStaleEnvironment). Callers validate inputs.
+func (s *SqlAgentHarnessStore) invalidateProviderAuthAttemptsForEnvT(db sqlxExecutor, envID string, connectedNodeID string, onlyConnGen uint64, exceptConnGen uint64, nowMillis int64) (int64, error) {
 	q := s.getQueryBuilder().
 		Update(agentProviderAuthAttemptsTable).
 		Set("state", "expired").
@@ -353,7 +358,7 @@ func (s *SqlAgentHarnessStore) InvalidateProviderAuthAttemptsForEnv(rctx request
 		q = q.Where(sq.Eq{"connectednodeid": connectedNodeID})
 	}
 
-	res, err := s.GetMaster().ExecBuilder(q)
+	res, err := db.ExecBuilder(q)
 	if err != nil {
 		return 0, errors.Wrapf(err, "failed to invalidate provider auth attempts for env=%s", envID)
 	}

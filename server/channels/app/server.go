@@ -95,6 +95,9 @@ const (
 var SentryDSN = "https://eaf281226106b5bba68694d1316da21c@o94110.ingest.us.sentry.io/5212327"
 
 type Server struct {
+	// lifecycleState is a LifecycleState accessed atomically.
+	lifecycleState int32
+
 	// RootRouter is the starting point for all HTTP requests to the server.
 	RootRouter *mux.Router
 
@@ -918,11 +921,36 @@ func (s *Server) startInterClusterServices(license *model.License) error {
 	return nil
 }
 
-const TimeToWaitForConnectionsToCloseOnServerShutdown = time.Second
+const defaultGracefulShutdownTimeout = 25 * time.Second
+
+// gracefulShutdownTimeout is how long StopHTTPServer waits for in-flight requests.
+func (s *Server) gracefulShutdownTimeout() time.Duration {
+	if s.platform == nil {
+		return defaultGracefulShutdownTimeout
+	}
+	cfg := s.platform.Config()
+	if cfg == nil || cfg.ServiceSettings.GracefulShutdownTimeoutSeconds == nil || *cfg.ServiceSettings.GracefulShutdownTimeoutSeconds <= 0 {
+		return defaultGracefulShutdownTimeout
+	}
+	return time.Duration(*cfg.ServiceSettings.GracefulShutdownTimeoutSeconds) * time.Second
+}
+
+// drainDelay is how long Shutdown waits, with the listener still open, after
+// readiness starts failing and before connections are drained.
+func (s *Server) drainDelay() time.Duration {
+	if s.platform == nil {
+		return 0
+	}
+	cfg := s.platform.Config()
+	if cfg == nil || cfg.ServiceSettings.DrainDelaySeconds == nil || *cfg.ServiceSettings.DrainDelaySeconds < 0 {
+		return 0
+	}
+	return time.Duration(*cfg.ServiceSettings.DrainDelaySeconds) * time.Second
+}
 
 func (s *Server) StopHTTPServer() {
 	if s.Server != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), TimeToWaitForConnectionsToCloseOnServerShutdown)
+		ctx, cancel := context.WithTimeout(context.Background(), s.gracefulShutdownTimeout())
 		defer cancel()
 		didShutdown := false
 		for s.didFinishListen != nil && !didShutdown {
@@ -943,6 +971,15 @@ func (s *Server) StopHTTPServer() {
 }
 
 func (s *Server) Shutdown() {
+	prev, transitioned := s.beginDrainingFrom()
+	if transitioned && prev == LifecycleReady {
+		delay := s.drainDelay()
+		s.Log().Info("Server draining", mlog.Int("drain_delay_seconds", int(delay/time.Second)), mlog.String("node_id", s.NodeID()))
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+	}
+
 	s.Log().Info("Stopping Server...")
 
 	defer sentry.Flush(2 * time.Second)
@@ -1028,7 +1065,7 @@ func (s *Server) Shutdown() {
 		s.Log().Warn("Failed to stop platform", mlog.Err(err))
 	}
 
-	s.Log().Info("Server stopped")
+	s.Log().Info("Server stopped", mlog.String("node_id", s.NodeID()))
 
 	// shutdown main and notification loggers which will flush any remaining log records.
 	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), time.Second*15)
@@ -1446,6 +1483,8 @@ func (s *Server) Start() error {
 			mlog.Fatal(err.Error())
 		}
 	}
+
+	s.markReady()
 
 	return nil
 }

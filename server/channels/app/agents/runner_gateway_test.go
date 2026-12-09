@@ -1139,3 +1139,180 @@ func TestRunnerGatewayMalformedWSUpgradeReturnsJSONAppError(t *testing.T) {
 	assert.Equal(t, "api.agent_harness.ws_upgrade.app_error", appErr.Id)
 	assert.Equal(t, http.StatusBadRequest, appErr.StatusCode)
 }
+
+// S12: Shutdown sends 1001 Going Away to runners and leaves ownership rows untouched.
+func TestRunnerGatewayShutdownSendsGoingAwayAndKeepsOwnership(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-going-away",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-A",
+	})
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Eventually(t, func() bool {
+		if !gw.IsConnected(env.Id) {
+			return false
+		}
+		got, gerr := st.GetEnvironment(rctx, env.Id)
+		return gerr == nil && got.ConnectedNodeId == "node-A"
+	}, time.Second, 10*time.Millisecond)
+
+	gw.Shutdown()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var readErr error
+	for readErr == nil {
+		_, _, readErr = conn.ReadMessage()
+	}
+	var closeErr *websocket.CloseError
+	require.ErrorAs(t, readErr, &closeErr)
+	assert.Equal(t, websocket.CloseGoingAway, closeErr.Code)
+
+	got, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "node-A", got.ConnectedNodeId)
+	assert.NotEqual(t, model.AgentEnvStatusDegraded, got.Status)
+}
+
+// Heartbeat writes are fenced on ConnectedNodeId: if another pod reclaimed or claimed the
+// environment while the old socket remained open, the heartbeat does not overwrite DB ownership
+// and retires the stale connection instead.
+func TestHeartbeatRetiresConnWhenOwnershipLost(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-heartbeat-fenced",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	var onHeartbeatCalls atomic.Int32
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-A",
+		OnHeartbeat: func(context.Context, string, *RunnerHeartbeatPayload) {
+			onHeartbeatCalls.Add(1)
+		},
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	require.Eventually(t, func() bool {
+		if !gw.IsConnected(env.Id) {
+			return false
+		}
+		got, gerr := st.GetEnvironment(rctx, env.Id)
+		return gerr == nil && got.ConnectedNodeId == "node-A"
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Simulate pod B taking over ownership (or a foreign sweep reclaiming it) while A's socket is open.
+	podBHeartbeat := model.GetMillis() + 5000
+	require.NoError(t, st.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "node-B", podBHeartbeat))
+
+	// When the stale connection on node-A sends a heartbeat
+	hbPayload, err := json.Marshal(RunnerHeartbeatPayload{EnvironmentID: env.Id})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		Type:    MsgRunnerHeartbeat,
+		ID:      "hb-1",
+		Payload: hbPayload,
+	}))
+
+	// Then node-A retires the stale connection and leaves pod B's ownership untouched
+	require.Eventually(t, func() bool { return !gw.IsConnected(env.Id) }, 2*time.Second, 10*time.Millisecond)
+	got, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "node-B", got.ConnectedNodeId, "stale heartbeat must not overwrite successor owner")
+	assert.Equal(t, podBHeartbeat, got.LastHeartbeatAt)
+	assert.Zero(t, onHeartbeatCalls.Load(), "OnHeartbeat must not fire after losing ownership")
+}
+
+// S19: claiming ownership on runner connect also stamps the heartbeat, so a just-connected
+// runner never looks stale to another pod's sweep.
+func TestRegisterConnStampsHeartbeat(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-heartbeat-stamp",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+	require.Zero(t, env.LastHeartbeatAt)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-A",
+	})
+	defer gw.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	require.Eventually(t, func() bool {
+		got, gerr := st.GetEnvironment(rctx, env.Id)
+		return gerr == nil && got.ConnectedNodeId == "node-A"
+	}, 2*time.Second, 10*time.Millisecond)
+
+	got, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "node-A", got.ConnectedNodeId)
+	assert.InDelta(t, model.GetMillis(), got.LastHeartbeatAt, 2000, "claim must stamp lastheartbeatat ~ now")
+}

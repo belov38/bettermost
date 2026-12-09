@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -1447,4 +1448,179 @@ func TestWebConnIsBasicAuthenticatedDoesNotLogToken(t *testing.T) {
 			assert.NotContains(t, logs, token)
 		})
 	}
+}
+
+// blockingWriteConn wraps a net.Conn so that once blockWrites is armed, Write blocks until
+// the write deadline expires (or the connection is closed), letting tests verify that
+// WebSocket close-frame writes run concurrently rather than serially.
+type blockingWriteConn struct {
+	net.Conn
+	blockWrites *atomic.Bool
+
+	mu        sync.Mutex
+	deadline  time.Time
+	closed    chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *blockingWriteConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *blockingWriteConn) Write(p []byte) (int, error) {
+	if !c.blockWrites.Load() {
+		return c.Conn.Write(p)
+	}
+	c.mu.Lock()
+	deadline := c.deadline
+	c.mu.Unlock()
+
+	if !deadline.IsZero() {
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return 0, os.ErrDeadlineExceeded
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return 0, os.ErrDeadlineExceeded
+		case <-c.closed:
+			return 0, net.ErrClosed
+		}
+	}
+	<-c.closed
+	return 0, net.ErrClosed
+}
+
+func (c *blockingWriteConn) Close() error {
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+type blockingWriteListener struct {
+	net.Listener
+	blockWrites *atomic.Bool
+}
+
+func (l *blockingWriteListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &blockingWriteConn{
+		Conn:        conn,
+		blockWrites: l.blockWrites,
+		closed:      make(chan struct{}),
+	}, nil
+}
+
+// dialRegisteredWebConns starts a real websocket server whose handler registers a
+// pumped WebConn with the hub, and dials n clients against it. It returns once all
+// n server-side connections are registered. If blockWrites is non-nil, server-side
+// accepted connections block Write calls once blockWrites is set to true.
+func dialRegisteredWebConns(t *testing.T, th *TestHelper, n int, blockWrites *atomic.Bool) []*websocket.Conn {
+	t.Helper()
+
+	var registered atomic.Int32
+	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := &websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		wc := th.Service.NewWebConn(&WebConnConfig{
+			WebSocket:    conn,
+			ConnectionID: model.NewId(),
+			TFunc:        func(string, ...any) string { return "" },
+			Session: model.Session{
+				UserId:    model.NewId(),
+				Token:     model.NewId(),
+				ExpiresAt: model.GetMillis() + 100000,
+			},
+		}, th.Suite, &hookRunner{})
+		if !assert.NoError(t, th.Service.HubRegister(wc)) {
+			return
+		}
+		go wc.Pump()
+		registered.Add(1)
+	}))
+	if blockWrites != nil {
+		s.Listener = &blockingWriteListener{Listener: s.Listener, blockWrites: blockWrites}
+	}
+	s.Start()
+	t.Cleanup(s.Close)
+
+	clients := make([]*websocket.Conn, 0, n)
+	for range n {
+		c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Listener.Addr().String()+"/ws", nil)
+		require.NoError(t, err)
+		clients = append(clients, c)
+	}
+	t.Cleanup(func() {
+		for _, c := range clients {
+			c.Close()
+		}
+	})
+	require.Eventually(t, func() bool { return int(registered.Load()) == n }, 10*time.Second, 10*time.Millisecond)
+	return clients
+}
+
+// S11: hub stop closes client websockets with 1001 Going Away.
+func TestWebConnCloseOnHubStopSendsGoingAway(t *testing.T) {
+	th := Setup(t)
+	clients := dialRegisteredWebConns(t, th, 1, nil)
+
+	// When the hub stops
+	th.Service.HubStop()
+
+	// Then the client observes a 1001 close frame
+	require.NoError(t, clients[0].SetReadDeadline(time.Now().Add(5*time.Second)))
+	var err error
+	for err == nil {
+		_, _, err = clients[0].ReadMessage()
+	}
+	var closeErr *websocket.CloseError
+	require.ErrorAs(t, err, &closeErr)
+	assert.Equal(t, websocket.CloseGoingAway, closeErr.Code)
+}
+
+// HubStop must be idempotent so calling it more than once neither panics nor hangs.
+func TestHubStopIdempotent(t *testing.T) {
+	th := Setup(t)
+	_ = dialRegisteredWebConns(t, th, 2, nil)
+
+	require.NotPanics(t, func() {
+		th.Service.HubStop()
+		th.Service.HubStop()
+	})
+}
+
+// Closing many connections whose writes genuinely block until the 250 ms close-frame
+// deadline must execute concurrently across hubs and connections rather than serially.
+func TestHubStopCloseBudget(t *testing.T) {
+	th := Setup(t)
+	const n = 20
+	var blockWrites atomic.Bool
+	clients := dialRegisteredWebConns(t, th, n, &blockWrites)
+
+	// Drain initial hello frames before arming write blocking so only the 1001 close frames block.
+	for _, c := range clients {
+		require.NoError(t, c.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, _, err := c.ReadMessage()
+		require.NoError(t, err)
+	}
+
+	blockWrites.Store(true)
+
+	start := time.Now()
+	th.Service.HubStop()
+	elapsed := time.Since(start)
+
+	// Prove writes genuinely hit the 250 ms deadline, yet finished in parallel (serial would be >= 5 s).
+	assert.GreaterOrEqual(t, elapsed, 200*time.Millisecond, "close frame writes should genuinely block until deadline")
+	assert.Less(t, elapsed, 2*time.Second, "blocked close frame writes must run concurrently")
 }

@@ -2,11 +2,11 @@ name: PR Size
 
 # Labels each PR size:XS..XXL by changed lines. Lockfiles, generated and vendored files,
 # non-English translations and snapshots never count; tests count only when the PR is
-# nothing but tests. Reads the diff through the API and never checks out PR code, so
-# pull_request_target (needed to label PRs from forks) is safe here.
+# nothing but tests. Uses pull_request (GitHub restricts pull_request_target on public
+# repos by default) and skips fork and Dependabot runs, whose GITHUB_TOKEN is read-only.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
@@ -19,6 +19,7 @@ concurrency:
 jobs:
   label:
     name: Label PR size
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

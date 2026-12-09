@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/v8/channels/app"
 	"github.com/mattermost/mattermost/server/v8/channels/utils/fileutils"
 	"github.com/mattermost/mattermost/server/v8/channels/web"
 )
@@ -2110,4 +2111,70 @@ func assertRequestContext(t *testing.T, entry map[string]any, method, path, user
 	assert.Equal(t, method, entry["method"])
 	assert.Equal(t, path, entry["path"])
 	assert.Equal(t, userID, entry["user_id"])
+}
+
+func TestReadinessStatus(t *testing.T) {
+	tests := []struct {
+		state  app.LifecycleState
+		status string
+		ready  bool
+	}{
+		{app.LifecycleStarting, model.StatusStarting, false},
+		{app.LifecycleReady, "", true},
+		{app.LifecycleDraining, model.StatusDraining, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.state.String(), func(t *testing.T) {
+			status, ready := readinessStatus(tc.state)
+			assert.Equal(t, tc.status, status)
+			assert.Equal(t, tc.ready, ready)
+		})
+	}
+}
+
+func TestGetPingReadiness(t *testing.T) {
+	get := func(t *testing.T, th *TestHelper, query string) (int, map[string]any) {
+		t.Helper()
+		resp, err := http.Get(th.Client.APIURL + "/system/ping" + query)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		return resp.StatusCode, body
+	}
+
+	t.Run("ready server answers readiness probes with OK", func(t *testing.T) {
+		th := Setup(t)
+		for _, q := range []string{"?readiness=true", "?readiness=1"} {
+			code, body := get(t, th, q)
+			assert.Equal(t, http.StatusOK, code, q)
+			assert.Equal(t, model.StatusOk, body["status"], q)
+		}
+
+		code, body := get(t, th, "?readiness=true&get_server_status=true")
+		assert.Equal(t, http.StatusOK, code)
+		assert.Contains(t, body, "database_status")
+	})
+
+	t.Run("draining server fails readiness probes only", func(t *testing.T) {
+		th := Setup(t)
+		require.True(t, th.Server.BeginDraining())
+
+		for _, q := range []string{
+			"?readiness=true",
+			"?readiness=true&use_rest_semantics=true",
+			"?readiness=true&get_server_status=true",
+			"?readiness=1",
+		} {
+			code, body := get(t, th, q)
+			assert.Equal(t, http.StatusServiceUnavailable, code, q)
+			assert.Equal(t, map[string]any{"status": model.StatusDraining}, body, q)
+		}
+
+		for _, q := range []string{"", "?readiness=false", "?readiness=0", "?readiness=yes"} {
+			code, body := get(t, th, q)
+			assert.Equal(t, http.StatusOK, code, q)
+			assert.Equal(t, model.StatusOk, body["status"], q)
+		}
+	})
 }

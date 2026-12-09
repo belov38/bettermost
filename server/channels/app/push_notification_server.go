@@ -12,7 +12,12 @@ import (
 // syncPushNotificationServerWithLicense switches EmailSettings.PushNotificationServer to the
 // hosted push notification service (MHPNS) endpoint when the license grants MHPNS access, and
 // back to the test (TPNS) endpoint when it no longer does. It runs on license changes, on
-// server start, and when this node becomes the cluster leader.
+// server start.
+//
+// It runs on every node, not just the cluster leader: each pod holds its own config and there
+// is no cross-pod config reload until Slice 1A, so every pod must converge its own copy. This
+// is safe because the sync is idempotent: the target is derived from the current config value
+// and the license, and config is saved only when the target differs.
 //
 // The contract: promote only from exact TPNS to the Global endpoint; on entitlement loss,
 // revert any Mattermost-hosted production endpoint (global, regional, or legacy) to TPNS, so
@@ -20,10 +25,6 @@ import (
 // endpoints and env-managed values are never touched. The sync stays stateless because both
 // directions derive entirely from the current config value and the license.
 func (s *Server) syncPushNotificationServerWithLicense() {
-	if !s.IsLeader() {
-		return
-	}
-
 	license := s.License()
 	// Cloud config is centrally managed; never rewrite it here.
 	if license.IsCloud() {

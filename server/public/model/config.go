@@ -413,6 +413,8 @@ type ServiceSettings struct {
 	Forward80To443                         *bool    `access:"environment_web_server,write_restrictable,cloud_restrictable"`
 	TrustedProxyIPHeader                   []string `access:"write_restrictable,cloud_restrictable"` // telemetry: none
 	ReadTimeout                            *int     `access:"environment_web_server,write_restrictable,cloud_restrictable"`
+	DrainDelaySeconds                      *int     `access:"environment_web_server,write_restrictable,cloud_restrictable"` // telemetry: none
+	GracefulShutdownTimeoutSeconds         *int     `access:"environment_web_server,write_restrictable,cloud_restrictable"` // telemetry: none
 	WriteTimeout                           *int     `access:"environment_web_server,write_restrictable,cloud_restrictable"`
 	IdleTimeout                            *int     `access:"write_restrictable,cloud_restrictable"`
 	MaximumLoginAttempts                   *int     `access:"authentication_password,write_restrictable,cloud_restrictable"`
@@ -707,6 +709,14 @@ func (s *ServiceSettings) SetDefaults(isUpdate bool) {
 
 	if s.LetsEncryptCertificateCacheFile == nil {
 		s.LetsEncryptCertificateCacheFile = new("./config/letsencrypt.cache")
+	}
+
+	if s.DrainDelaySeconds == nil {
+		s.DrainDelaySeconds = new(0)
+	}
+
+	if s.GracefulShutdownTimeoutSeconds == nil {
+		s.GracefulShutdownTimeoutSeconds = new(25)
 	}
 
 	if s.ReadTimeout == nil {
@@ -1221,6 +1231,7 @@ type ClusterSettings struct {
 	Enable                  *bool   `access:"environment_high_availability,write_restrictable"`
 	ClusterName             *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"` // telemetry: none
 	OverrideHostname        *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"` // telemetry: none
+	NodeId                  *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"` // telemetry: none
 	NetworkInterface        *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"`
 	BindAddress             *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"`
 	AdvertiseAddress        *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"`
@@ -1242,6 +1253,10 @@ func (s *ClusterSettings) SetDefaults() {
 
 	if s.OverrideHostname == nil {
 		s.OverrideHostname = new("")
+	}
+
+	if s.NodeId == nil {
+		s.NodeId = new("")
 	}
 
 	if s.NetworkInterface == nil {

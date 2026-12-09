@@ -4,7 +4,8 @@
 package app
 
 import (
-	"fmt"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strconv"
 	"time"
@@ -141,8 +142,24 @@ func (a *App) DBHealthCheckDelete() error {
 	return err
 }
 
+const (
+	dbHealthCheckKeyPrefix = "health_check_"
+	dbHealthCheckKeyMaxLen = 64 // systems.name is VARCHAR(64)
+)
+
 func (a *App) dbHealthCheckKey() string {
-	return fmt.Sprintf("health_check_%s", a.GetClusterId())
+	return formatDBHealthCheckKey(a.GetClusterId())
+}
+
+// formatDBHealthCheckKey keeps "health_check_<id>" verbatim when it fits within systems.name
+// (VARCHAR(64)), and otherwise hashes long pod NodeIDs to a stable 16-hex-char digest.
+func formatDBHealthCheckKey(nodeID string) string {
+	key := dbHealthCheckKeyPrefix + nodeID
+	if len(key) <= dbHealthCheckKeyMaxLen {
+		return key
+	}
+	sum := sha256.Sum256([]byte(nodeID))
+	return dbHealthCheckKeyPrefix + hex.EncodeToString(sum[:8])
 }
 
 func (a *App) CheckIntegrity() <-chan model.IntegrityCheckResult {
