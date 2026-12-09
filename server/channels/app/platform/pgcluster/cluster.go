@@ -18,38 +18,40 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
-	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/app/platform"
 	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
 const (
-	defaultStartupWaitTimeout    = 5 * time.Second
-	defaultOutboundQueueSize     = 4096
-	defaultOutboundWriteTimeout  = 2 * time.Second
-	defaultOutboundWaitTimeout   = 2 * time.Second
-	defaultOutboundReliableWait  = 100 * time.Millisecond
-	defaultOutboundDrainTimeout  = 500 * time.Millisecond
-	defaultFastLaneQueueSize     = 4096
-	defaultListenerPingInterval  = 30 * time.Second
-	defaultMinReconnectInterval  = 1 * time.Second
-	defaultMaxReconnectInterval  = 30 * time.Second
-	defaultHeartbeatInterval     = 10 * time.Second
-	defaultPeerTTL               = 30 * time.Second
-	defaultLeaderPollInterval    = 5 * time.Second
-	defaultRPCTimeout            = 3 * time.Second
-	defaultRPCLaneConcurrency    = 16
-	bestEffortDropLogInterval    = 5 * time.Second
-	defaultOverflowReadTimeout   = 5 * time.Second
+	defaultStartupWaitTimeout   = 5 * time.Second
+	defaultOutboundQueueSize    = 4096
+	defaultOutboundWriteTimeout = 2 * time.Second
+	defaultOutboundWaitTimeout  = 2 * time.Second
+	defaultOutboundReliableWait = 100 * time.Millisecond
+	defaultOutboundDrainTimeout = 500 * time.Millisecond
+	defaultFastLaneQueueSize    = 4096
+	defaultListenerPingInterval = 30 * time.Second
+	defaultMinReconnectInterval = 1 * time.Second
+	defaultMaxReconnectInterval = 30 * time.Second
+	defaultHeartbeatInterval    = 10 * time.Second
+	defaultPeerTTL              = 30 * time.Second
+	defaultLeaderPollInterval   = 5 * time.Second
+	defaultRPCLaneConcurrency   = 16
+	rpcShutdownWaitTimeout      = 2 * time.Second
+	bestEffortDropLogInterval   = 5 * time.Second
+	defaultOverflowReadTimeout  = 5 * time.Second
 )
 
 var (
-	errPayloadTooLarge   = errors.New("cluster payload exceeds maximum allowed size")
-	errMasterDBNotReady  = errors.New("cluster master database is not initialized")
-	errNotImplementedYet = errors.New("not implemented")
+	errPayloadTooLarge  = errors.New("cluster payload exceeds maximum allowed size")
+	errMasterDBNotReady = errors.New("cluster master database is not initialized")
 )
 
 var _ einterfaces.ClusterInterface = (*Cluster)(nil)
+
+type runCtxHolder struct {
+	ctx context.Context
+}
 
 type outboundItem struct {
 	msg  *model.ClusterMessage
@@ -78,9 +80,10 @@ type Cluster struct {
 	outboundDrainTimeout time.Duration
 	listenerPingInterval time.Duration
 
-	// Optional hooks used in unit tests to observe/gate outbound writes, listener construction, or leader keepalive.
+	// Optional hooks used in unit tests to observe/gate outbound writes, listener construction, RPC handling, or leader keepalive.
 	outboundSendHook       func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error
 	newListenerFn          func(dsn string, minReconnect, maxReconnect time.Duration, cb pq.EventCallbackType) *pq.Listener
+	rpcRequestHook         func(ctx context.Context, env wireEnvelope) bool
 	leaderQueryTimeout     time.Duration
 	leaderKeepaliveQueryFn func() string
 
@@ -97,6 +100,7 @@ type Cluster struct {
 	lateConnectHealed atomic.Bool
 
 	activeClusterName atomic.Pointer[string]
+	activeRunCtx      atomic.Pointer[runCtxHolder]
 	activeBroadcastCh string
 	activeNodeCh      string
 
@@ -106,6 +110,7 @@ type Cluster struct {
 	writeCancel context.CancelFunc
 	listener    *pq.Listener
 	wg          sync.WaitGroup
+	rpcWG       *sync.WaitGroup
 
 	sendMu                    sync.RWMutex
 	accepting                 atomic.Bool
@@ -121,6 +126,9 @@ type Cluster struct {
 	cacheHealCh chan struct{}
 	helloWakeCh chan struct{}
 	rpcSem      chan struct{}
+
+	pendingMu sync.Mutex
+	pending   map[string]*pendingRPC
 
 	peersMu  sync.RWMutex
 	peers    map[string]peerEntry
@@ -146,7 +154,7 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		heartbeatInterval:    defaultHeartbeatInterval,
 		peerTTL:              defaultPeerTTL,
 		leaderPollInterval:   defaultLeaderPollInterval,
-		rpcTimeout:           defaultRPCTimeout,
+		rpcTimeout:           0,
 		minReconnectInterval: defaultMinReconnectInterval,
 		maxReconnectInterval: defaultMaxReconnectInterval,
 		outboundWriteTimeout: defaultOutboundWriteTimeout,
@@ -156,6 +164,7 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		listenerPingInterval: defaultListenerPingInterval,
 		handlers:             make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
 		rpcSem:               make(chan struct{}, defaultRPCLaneConcurrency),
+		pending:              make(map[string]*pendingRPC),
 		peers:                make(map[string]peerEntry),
 	}
 	for _, opt := range opts {
@@ -226,14 +235,31 @@ func (c *Cluster) listenerDSN() string {
 	return strings.TrimSpace(model.SafeDereference(cfg.SqlSettings.DataSource))
 }
 
+// currentClusterName returns the active cluster name pinned at startup,
+// falling back to normalizedClusterName when not started.
+func (c *Cluster) currentClusterName() string {
+	if ptr := c.activeClusterName.Load(); ptr != nil && *ptr != "" {
+		return *ptr
+	}
+	return c.normalizedClusterName()
+}
+
+// currentRunCtx returns the active cluster run context, or context.Background() if not yet started.
+func (c *Cluster) currentRunCtx() context.Context {
+	if h := c.activeRunCtx.Load(); h != nil && h.ctx != nil {
+		return h.ctx
+	}
+	return context.Background()
+}
+
 // broadcastChannel returns the PostgreSQL LISTEN/NOTIFY broadcast channel for this cluster.
 func (c *Cluster) broadcastChannel() string {
-	return broadcastChannelName(c.normalizedClusterName())
+	return broadcastChannelName(c.currentClusterName())
 }
 
 // nodeChannel returns the PostgreSQL LISTEN/NOTIFY per-node channel for nodeID.
 func (c *Cluster) nodeChannel(nodeID string) string {
-	return nodeChannelName(c.normalizedClusterName(), nodeID)
+	return nodeChannelName(c.currentClusterName(), nodeID)
 }
 
 func (c *Cluster) GetClusterId() string {
@@ -281,12 +307,14 @@ func (c *Cluster) StartInterNodeCommunication() {
 	writeCtx, writeCancel := context.WithCancel(context.Background())
 
 	c.activeClusterName.Store(&clusterName)
+	c.activeRunCtx.Store(&runCtxHolder{ctx: runCtx})
 	c.activeBroadcastCh = broadcastCh
 	c.activeNodeCh = nodeCh
 	c.runCtx = runCtx
 	c.runCancel = runCancel
 	c.writeCtx = writeCtx
 	c.writeCancel = writeCancel
+	c.rpcWG = &sync.WaitGroup{}
 
 	c.connected.Store(false)
 	c.everConnected.Store(false)
@@ -492,6 +520,23 @@ func (c *Cluster) StopInterNodeCommunication() {
 	//    leader unlock, and discovery row delete) to exit cleanly so no hello/ping
 	//    beacon can be emitted concurrently with or after bye.
 	c.wg.Wait()
+
+	// 4b. Bounded wait for any in-flight RPC handler goroutines (listenerLoop has already
+	//     exited so no new RPC goroutines can be added to rpcWG).
+	if rpcWG := c.rpcWG; rpcWG != nil {
+		rpcDone := make(chan struct{})
+		go func() {
+			rpcWG.Wait()
+			close(rpcDone)
+		}()
+		rpcTimer := time.NewTimer(rpcShutdownWaitTimeout)
+		select {
+		case <-rpcDone:
+			rpcTimer.Stop()
+		case <-rpcTimer.C:
+			c.logWarn("Timed out waiting for in-flight cluster RPC handlers during shutdown")
+		}
+	}
 
 	// 5. Best-effort broadcast bye as the strictly final presence beacon so live peers
 	//    evict this node immediately without any racing hello/ping re-adding it.
@@ -761,10 +806,7 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 	}
 
 	refID := model.NewId()
-	clusterName := c.normalizedClusterName()
-	if ptr := c.activeClusterName.Load(); ptr != nil && *ptr != "" {
-		clusterName = *ptr
-	}
+	clusterName := c.currentClusterName()
 
 	_, err := db.ExecContext(
 		ctx,
@@ -1108,48 +1150,4 @@ func (c *Cluster) cleanupExpiredEvents(ctx context.Context) (int64, error) {
 	}
 	rows, _ := res.RowsAffected()
 	return rows, nil
-}
-
-// --- Hooks and minimal safe stubs for Task 4 ---
-
-func (c *Cluster) handleConfigReload() {}
-
-func (c *Cluster) dispatchRPCRequest(_ context.Context, _ wireEnvelope) {}
-
-func (c *Cluster) handleRPCResponse(_ context.Context, _ wireEnvelope) {}
-
-func (c *Cluster) SendClusterMessageToNode(_ string, _ *model.ClusterMessage) error {
-	return errNotImplementedYet
-}
-
-func (c *Cluster) GetClusterStats(_ request.CTX) ([]*model.ClusterStats, *model.AppError) {
-	return nil, nil
-}
-
-func (c *Cluster) QueryLogs(_ request.CTX, _, _ int, _ *model.LogFilter) (map[string]einterfaces.NodeLogs, *model.AppError) {
-	return map[string]einterfaces.NodeLogs{}, nil
-}
-
-func (c *Cluster) GenerateSupportPacket(_ request.CTX, _ *model.SupportPacketOptions) (map[string][]model.FileData, error) {
-	return map[string][]model.FileData{}, nil
-}
-
-func (c *Cluster) CollectHealthDiagnostics(_ request.CTX) map[string]*model.NodeDiagnostics {
-	return map[string]*model.NodeDiagnostics{}
-}
-
-func (c *Cluster) GetPluginStatuses() (model.PluginStatuses, *model.AppError) {
-	return nil, nil
-}
-
-func (c *Cluster) ConfigChanged(_, _ *model.Config, _ bool) *model.AppError {
-	return nil
-}
-
-func (c *Cluster) WebConnCountForUser(_ string) (int, *model.AppError) {
-	return 0, nil
-}
-
-func (c *Cluster) GetWSQueues(_, _ string, _ int64) (map[string]*model.WSQueues, error) {
-	return map[string]*model.WSQueues{}, nil
 }
