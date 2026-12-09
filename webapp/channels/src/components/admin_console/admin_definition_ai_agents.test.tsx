@@ -70,6 +70,7 @@ describe('AdminDefinition - AI Agents section', () => {
                 'HarnessSettings.AccessMode',
                 'HarnessSettings.EnableChannelMentions',
                 'HarnessSettings.DefaultDriver',
+                'HarnessSettings.AntigravityCliChannel',
                 'HarnessSettings.DefaultRuntimeMode',
                 'HarnessSettings.MaxActiveRunsPerUser',
                 'HarnessSettings.DefaultIdleSuspendMinutes',

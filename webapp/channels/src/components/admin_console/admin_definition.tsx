@@ -6110,6 +6110,26 @@ const AdminDefinition: AdminDefinitionType = {
                         },
                         {
                             type: 'dropdown',
+                            key: 'HarnessSettings.AntigravityCliChannel',
+                            label: defineMessage({id: 'admin.aiAgents.antigravityCliChannelTitle', defaultMessage: 'Antigravity CLI Update Channel:'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.antigravityCliChannelDesc', defaultMessage: 'Pinned uses the Antigravity CLI version tested with this release. Latest follows the newest version published by Google. Requires a server restart to take effect; existing workspaces pick up the new channel when their runner container or pod is recreated.'}),
+                            isDisabled: it.any(
+                                it.not(it.isSystemAdmin),
+                                it.stateIsFalse('HarnessSettings.Enable'),
+                            ),
+                            options: [
+                                {
+                                    value: 'pinned',
+                                    display_name: defineMessage({id: 'admin.aiAgents.antigravityCliChannel.pinned', defaultMessage: 'Pinned (tested with this release)'}),
+                                },
+                                {
+                                    value: 'latest',
+                                    display_name: defineMessage({id: 'admin.aiAgents.antigravityCliChannel.latest', defaultMessage: 'Latest from Google'}),
+                                },
+                            ],
+                        },
+                        {
+                            type: 'dropdown',
                             key: 'HarnessSettings.DefaultRuntimeMode',
                             label: defineMessage({id: 'admin.aiAgents.defaultRuntimeModeTitle', defaultMessage: 'Default Runtime Permission Mode:'}),
                             help_text: defineMessage({id: 'admin.aiAgents.defaultRuntimeModeDesc', defaultMessage: 'Default execution approval mode for agent runs.'}),

@@ -208,23 +208,27 @@ type K8sProvisionerConfig struct {
 	RunnerServerURL     string
 	RunnerWSEndpointURL string
 
+	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
+	AntigravityCliChannel string
+
 	Logger mlog.LoggerIFace
 }
 
 // K8sProvisionerConfigFromModel builds a K8sProvisionerConfig from model.HarnessSettings and SiteURL.
 func K8sProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string, logger mlog.LoggerIFace) K8sProvisionerConfig {
 	cfg := K8sProvisionerConfig{
-		Namespace:           defaultK8sNamespace,
-		RunnerImage:         defaultK8sRunnerImage,
-		ImagePullPolicy:     defaultK8sImagePullPolicy,
-		WorkspaceSizeGi:     defaultK8sWorkspaceSizeGi,
-		CPURequest:          defaultK8sCPURequest,
-		CPULimit:            defaultK8sCPULimit,
-		MemoryRequest:       defaultK8sMemoryRequest,
-		MemoryLimit:         defaultK8sMemoryLimit,
-		RunnerServerURL:     strings.TrimSpace(siteURL),
-		RunnerWSEndpointURL: strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
-		Logger:              logger,
+		Namespace:             defaultK8sNamespace,
+		RunnerImage:           defaultK8sRunnerImage,
+		ImagePullPolicy:       defaultK8sImagePullPolicy,
+		WorkspaceSizeGi:       defaultK8sWorkspaceSizeGi,
+		CPURequest:            defaultK8sCPURequest,
+		CPULimit:              defaultK8sCPULimit,
+		MemoryRequest:         defaultK8sMemoryRequest,
+		MemoryLimit:           defaultK8sMemoryLimit,
+		RunnerServerURL:       strings.TrimSpace(siteURL),
+		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
+		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		Logger:                logger,
 	}
 	if harness.K8s != nil {
 		if v := strings.TrimSpace(model.SafeDereference(harness.K8s.Namespace)); v != "" {
@@ -1016,6 +1020,7 @@ func (p *K8sProvisioner) buildStatefulSet(env *model.AgentEnvironment, names k8s
 		{Name: "BETTERMOST_ENVIRONMENT_ID", Value: env.Id},
 		{Name: "BETTERMOST_WORKSPACE_ROOT", Value: k8sWorkspaceMountPath},
 		{Name: "HARNESS_STATE_DIR", Value: stateDir},
+		{Name: antigravityCliChannelEnvKey, Value: effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel)},
 		{Name: "CODEX_HOME", Value: codexHome},
 		{Name: "CLAUDE_CONFIG_DIR", Value: claudeConfigDir},
 		{Name: "OPENCODE_HOME", Value: opencodeHome},

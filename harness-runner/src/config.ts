@@ -20,6 +20,8 @@ export interface RunnerConfig {
   readonly opencodeHome: string;
   readonly opencodeServerUrl?: string;
   readonly opencodeStartTimeoutMs: number;
+  readonly antigravityCliChannel: "pinned" | "latest";
+  readonly antigravityBin?: string;
   readonly stateDir: string;
   readonly idleTtlMs?: number;
   readonly deltaFlushMs: number;
@@ -157,6 +159,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
   }
   const opencodeStartTimeoutMs = parsePositiveInt(env, "OPENCODE_START_TIMEOUT_MS", 15_000)!;
 
+  const rawChannel = readEnv(env, "BM_ANTIGRAVITY_CLI_CHANNEL") || "pinned";
+  if (rawChannel !== "pinned" && rawChannel !== "latest") {
+    throw new Error(
+      `BM_ANTIGRAVITY_CLI_CHANNEL must be "pinned" or "latest", got "${rawChannel}"`,
+    );
+  }
+  const antigravityCliChannel: "pinned" | "latest" = rawChannel;
+  const rawAntigravityBin = readEnv(env, "ANTIGRAVITY_BIN");
+  const antigravityBin = rawAntigravityBin ? expandHomePath(rawAntigravityBin) : undefined;
+
   const idleTtlMs = parsePositiveInt(env, "HARNESS_IDLE_TTL_MS");
   const deltaFlushMs = parsePositiveInt(env, "HARNESS_DELTA_FLUSH_MS", 60)!;
   const heartbeatMs = parsePositiveInt(env, "HARNESS_HEARTBEAT_MS", 25_000)!;
@@ -177,6 +189,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
     opencodeHome,
     ...(opencodeServerUrl ? { opencodeServerUrl } : {}),
     opencodeStartTimeoutMs,
+    antigravityCliChannel,
+    ...(antigravityBin ? { antigravityBin } : {}),
     stateDir,
     ...(idleTtlMs !== undefined ? { idleTtlMs } : {}),
     deltaFlushMs,

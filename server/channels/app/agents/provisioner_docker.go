@@ -119,21 +119,24 @@ type DockerProvisionerConfig struct {
 	PidsLimit           int64
 	RunnerServerURL     string
 	RunnerWSEndpointURL string
-	Logger              mlog.LoggerIFace
+	// AntigravityCliChannel is "pinned" (default) or "latest"; exported to the runner as BM_ANTIGRAVITY_CLI_CHANNEL.
+	AntigravityCliChannel string
+	Logger                mlog.LoggerIFace
 }
 
 // DockerProvisionerConfigFromModel builds a DockerProvisionerConfig from model.HarnessSettings and SiteURL.
 func DockerProvisionerConfigFromModel(harness model.HarnessSettings, siteURL string, logger mlog.LoggerIFace) DockerProvisionerConfig {
 	cfg := DockerProvisionerConfig{
-		SocketPath:          defaultDockerSocketPath,
-		APIVersion:          defaultDockerAPIVersion,
-		RunnerImage:         defaultDockerRunnerImage,
-		CPULimit:            defaultDockerCPULimit,
-		MemoryLimit:         defaultDockerMemoryLimit,
-		PidsLimit:           defaultDockerPidsLimit,
-		RunnerServerURL:     strings.TrimSpace(siteURL),
-		RunnerWSEndpointURL: strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
-		Logger:              logger,
+		SocketPath:            defaultDockerSocketPath,
+		APIVersion:            defaultDockerAPIVersion,
+		RunnerImage:           defaultDockerRunnerImage,
+		CPULimit:              defaultDockerCPULimit,
+		MemoryLimit:           defaultDockerMemoryLimit,
+		PidsLimit:             defaultDockerPidsLimit,
+		RunnerServerURL:       strings.TrimSpace(siteURL),
+		RunnerWSEndpointURL:   strings.TrimSpace(model.SafeDereference(harness.RunnerWSEndpointURL)),
+		AntigravityCliChannel: effectiveAntigravityCliChannel(model.SafeDereference(harness.AntigravityCliChannel)),
+		Logger:                logger,
 	}
 	if v := strings.TrimSpace(model.SafeDereference(harness.DockerSocketPath)); v != "" {
 		cfg.SocketPath = v
@@ -521,6 +524,7 @@ func (p *DockerProvisioner) buildContainerEnv(env *model.AgentEnvironment, rawTo
 		"BETTERMOST_ENVIRONMENT_ID=" + env.Id,
 		"BETTERMOST_WORKSPACE_ROOT=" + k8sWorkspaceMountPath,
 		"HARNESS_STATE_DIR=" + stateDir,
+		antigravityCliChannelEnvKey + "=" + effectiveAntigravityCliChannel(p.cfg.AntigravityCliChannel),
 		"CODEX_HOME=" + codexHome,
 		"CLAUDE_CONFIG_DIR=" + claudeConfigDir,
 		"OPENCODE_HOME=" + opencodeHome,
@@ -926,4 +930,14 @@ func (c *dockerHTTPClient) doJSON(ctx context.Context, method, reqPath string, r
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, dockerMaxErrorBodyBytes))
 	}
 	return nil
+}
+
+const antigravityCliChannelEnvKey = "BM_ANTIGRAVITY_CLI_CHANNEL"
+
+// effectiveAntigravityCliChannel normalizes the configured channel: anything other than "latest" is "pinned".
+func effectiveAntigravityCliChannel(v string) string {
+	if strings.TrimSpace(v) == model.AntigravityCliChannelLatest {
+		return model.AntigravityCliChannelLatest
+	}
+	return model.AntigravityCliChannelPinned
 }

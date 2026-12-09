@@ -262,6 +262,7 @@ func TestDockerProvisionerFullLifecycleAndHardening(t *testing.T) {
 	assert.Contains(t, ctr.req.Env, "BETTERMOST_WSS_URL=wss://chat.example.com/api/v4/harness/runner/ws")
 	assert.Contains(t, ctr.req.Env, "BETTERMOST_ENVIRONMENT_ID="+env.Id)
 	assert.Contains(t, ctr.req.Env, "BETTERMOST_RUNNER_TOKEN=tok-initial-123")
+	assert.Contains(t, ctr.req.Env, "BM_ANTIGRAVITY_CLI_CHANNEL=pinned")
 	assert.NotEmpty(t, ctr.req.Labels[dockerSecretsHashLabel])
 
 	// 2. SyncSecrets injects user secrets, preserves BETTERMOST_RUNNER_TOKEN & volume, and keeps running state.
@@ -560,6 +561,19 @@ func TestParseDockerEnvVarsForContainerFiltersBaseImageEnv(t *testing.T) {
 	})
 	assert.Equal(t, "bmrn_secret_token", tokEmpty)
 	assert.Empty(t, secretsEmpty)
+}
+
+func TestDockerProvisioner_AntigravityCliChannelEnv(t *testing.T) {
+	hs := model.HarnessSettings{}
+	hs.SetDefaults()
+	hs.AntigravityCliChannel = new("latest")
+	cfg := DockerProvisionerConfigFromModel(hs, "https://chat.example.com", nil)
+	assert.Equal(t, "latest", cfg.AntigravityCliChannel)
+
+	prov, err := NewDockerProvisioner(cfg)
+	require.NoError(t, err)
+	envList, _ := prov.buildContainerEnv(&model.AgentEnvironment{Id: model.NewId(), OwnerUserId: model.NewId()}, "tok", nil)
+	assert.Contains(t, envList, "BM_ANTIGRAVITY_CLI_CHANNEL=latest")
 }
 
 func newImageSwapDockerFixture(t *testing.T, running bool) (*fakeDockerDaemon, *DockerProvisioner, *model.AgentEnvironment, string) {
