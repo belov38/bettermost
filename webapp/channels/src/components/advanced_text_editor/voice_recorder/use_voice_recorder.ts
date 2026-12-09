@@ -149,10 +149,10 @@ export function useVoiceRecorder({
         stopTimers();
         if (recorderRef.current) {
             try {
+                recorderRef.current.ondataavailable = null;
+                recorderRef.current.onstop = null;
+                recorderRef.current.onerror = null;
                 if (recorderRef.current.state !== 'inactive') {
-                    recorderRef.current.ondataavailable = null;
-                    recorderRef.current.onstop = null;
-                    recorderRef.current.onerror = null;
                     recorderRef.current.stop();
                 }
             } catch {
@@ -330,12 +330,13 @@ export function useVoiceRecorder({
     }, [formatMessage, isInActiveCall, revokePreview, showHint, startSamplingLoop, updatePhase]);
 
     const stopRecorderAndCollectBlob = useCallback((): Promise<Blob> => {
-        return new Promise((resolve) => {
-            const recorder = recorderRef.current;
-            const mimeType = formatRef.current?.mimeType || 'audio/mp4';
+        const recorder = recorderRef.current;
+        const localChunks = chunksRef.current;
+        const mimeType = formatRef.current?.mimeType || 'audio/mp4';
 
+        return new Promise((resolve) => {
             if (!recorder || recorder.state === 'inactive') {
-                resolve(new Blob(chunksRef.current, {type: mimeType}));
+                resolve(new Blob(localChunks, {type: mimeType}));
                 return;
             }
 
@@ -345,7 +346,7 @@ export function useVoiceRecorder({
                     return;
                 }
                 settled = true;
-                resolve(new Blob(chunksRef.current, {type: mimeType}));
+                resolve(new Blob(localChunks, {type: mimeType}));
             };
 
             const safetyTimeout = setTimeout(finish, 1500);
@@ -387,12 +388,19 @@ export function useVoiceRecorder({
             return;
         }
 
+        // Bind session generation, destination callback, format, and waveform before awaiting MediaRecorder stop
+        const sendGen = sessionGenRef.current;
+        const send = onSendRef.current;
+        const format = formatRef.current || {mimeType: 'audio/mp4', extension: 'm4a'};
+        const waveform = normalizeWaveform(allSamplesRef.current, VOICE_MESSAGE_WAVEFORM_BARS);
+
         updatePhase('sending');
         revokePreview();
 
         const blob = await stopRecorderAndCollectBlob();
-        const format = formatRef.current || {mimeType: 'audio/mp4', extension: 'm4a'};
-        const waveform = normalizeWaveform(allSamplesRef.current, VOICE_MESSAGE_WAVEFORM_BARS);
+        if (!mountedRef.current || sendGen !== sessionGenRef.current) {
+            return;
+        }
 
         // Stop mic tracks as soon as blob is captured
         releaseMediaResources();
@@ -418,10 +426,9 @@ export function useVoiceRecorder({
         const baseMimeType = format.mimeType.split(';')[0] || 'audio/mp4';
         const fileName = buildVoiceMessageFileName(format.extension);
         const file = new File([blob], fileName, {type: baseMimeType});
-        const sendGen = sessionGenRef.current;
 
         try {
-            await onSendRef.current({
+            await send({
                 file,
                 meta: {
                     duration_ms: Math.round(finalDurationMs),

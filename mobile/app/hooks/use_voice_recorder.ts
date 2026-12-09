@@ -317,6 +317,9 @@ export function useVoiceRecorder({
             if (!mountedRef.current || phaseRef.current !== 'paused' || recorderRef.current !== rec) {
                 return;
             }
+            if (getCurrentCall() || getGlobalCallsState().joiningChannelId) {
+                return;
+            }
             rec.record();
             hapticFeedback();
             setPhaseSafe('locked');
@@ -472,6 +475,11 @@ export function useVoiceRecorder({
             } catch (error) {
                 const message = getFullErrorMessage(error);
                 logError('useVoiceRecorder.retryUploadAndPost failed', message);
+                if (!mountedRef.current) {
+                    deleteVoiceNoteFile(retryable.uri);
+                    failedRecordingRef.current = null;
+                    return;
+                }
                 if (message.includes('file_too_large') || message.includes('empty_recording')) {
                     failedRecordingRef.current = null;
                     await resetState(false);
@@ -557,6 +565,10 @@ export function useVoiceRecorder({
         } catch (error) {
             const message = getFullErrorMessage(error);
             logError('useVoiceRecorder.uploadAndPost failed', message);
+            if (!mountedRef.current) {
+                deleteVoiceNoteFile(uri);
+                return;
+            }
             if (message.includes('file_too_large')) {
                 showNotice(intl.formatMessage({
                     id: 'mobile.voice_note.file_too_large',

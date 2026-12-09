@@ -203,11 +203,17 @@ const VoiceRecordButton = ({
         },
     ]), [intl]);
 
-    const handleAccessibilityAction = useCallback((event: AccessibilityActionEvent) => {
-        if (event.nativeEvent.actionName === 'activate' && !disabled && phase === 'idle') {
+    const startHandsFree = useCallback(() => {
+        if (!disabled && phase === 'idle') {
             onStartLocked();
         }
     }, [disabled, onStartLocked, phase]);
+
+    const handleAccessibilityAction = useCallback((event: AccessibilityActionEvent) => {
+        if (event.nativeEvent.actionName === 'activate') {
+            startHandsFree();
+        }
+    }, [startHandsFree]);
 
     return (
         <View style={styles.wrapper}>
@@ -239,6 +245,7 @@ const VoiceRecordButton = ({
                     })}
                     accessibilityActions={accessibilityActions}
                     onAccessibilityAction={handleAccessibilityAction}
+                    onAccessibilityTap={startHandsFree}
                     testID={testID}
                     style={[
                         styles.button,

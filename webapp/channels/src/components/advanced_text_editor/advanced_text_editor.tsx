@@ -806,8 +806,11 @@ const AdvancedTextEditor = ({
 
     const [voiceDrag, setVoiceDrag] = useState<VoiceGestureDrag>({dx: 0, dy: 0, cancelProgress: 0, lockProgress: 0});
     const voiceRecordingSupported = useMemo(() => isVoiceRecordingSupported(), []);
+    const latestComposerAttributeValuesRef = useLatest(composerAttributes.values);
+    const latestVoiceLocationRef = useLatest({channelId, rootId});
 
     const handleSendVoiceMessage = useCallback(async (result: VoiceRecordingResult) => {
+        const submittedValues = composerAttributes.values;
         const clientId = Utils.generateId();
         const uploadedFileInfo = await new Promise<PostDraft['fileInfos'][number]>((resolve, reject) => {
             dispatch(uploadFile({
@@ -849,15 +852,16 @@ const AdvancedTextEditor = ({
 
         const response = await dispatch(submitPost(channelId, rootId, voiceDraft, afterSubmit, undefined, {
             keepDraft: true,
-            propertyValues: composerAttributes.values,
+            propertyValues: submittedValues,
         }));
         if (response?.error) {
             throw response.error;
         }
-        if (composerAttributes.values.length > 0) {
+        const stillSameLocation = latestVoiceLocationRef.current.channelId === channelId && latestVoiceLocationRef.current.rootId === rootId;
+        if (submittedValues.length > 0 && stillSameLocation && latestComposerAttributeValuesRef.current === submittedValues) {
             clearStagedAttributes();
         }
-    }, [afterSubmit, channelId, clearStagedAttributes, composerAttributes.values, dispatch, rootId]);
+    }, [afterSubmit, channelId, clearStagedAttributes, composerAttributes.values, dispatch, latestComposerAttributeValuesRef, latestVoiceLocationRef, rootId]);
 
     const voiceRecorder = useVoiceRecorder({
         channelId,
