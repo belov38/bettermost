@@ -21,6 +21,7 @@ import SessionAttributesManager from '@managers/session_attributes_manager';
 import WebsocketManager from '@managers/websocket_manager';
 import {queryGlobalValue} from '@queries/app/global';
 import {getAllServers, getServerDisplayName} from '@queries/app/servers';
+import {getCurrentUserId} from '@queries/servers/system';
 import TestHelper from '@test/test_helper';
 import {deleteFileCache, deleteFileCacheByDir} from '@utils/file';
 import {isMainActivity} from '@utils/helpers';
@@ -85,6 +86,9 @@ jest.mock('@queries/app/global', () => ({
     storeGlobal: jest.fn(),
 }));
 jest.mock('@queries/app/servers');
+jest.mock('@queries/servers/system', () => ({
+    getCurrentUserId: jest.fn(),
+}));
 jest.mock('@queries/servers/user');
 jest.mock('@screens/navigation');
 jest.mock('@store/ephemeral_store');
@@ -323,6 +327,64 @@ describe('SessionManager', () => {
             expect(deleteFileCache).toHaveBeenCalledWith(mockServerUrl);
             expect(deleteFileCacheByDir).toHaveBeenCalledWith('mmPasteInput');
             expect(deleteFileCacheByDir).toHaveBeenCalledWith('thumbnails');
+        });
+
+        it('should abort logout when active account switches A -> B while unenrollServer is pending', async () => {
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            DatabaseManager.serverDatabases = {
+                [mockServerUrl]: {database: {}} as any,
+            };
+
+            let activeUserId = 'user-A';
+            jest.mocked(getCurrentUserId).mockImplementation(async () => activeUserId);
+
+            let resolveUnenroll!: () => void;
+            const deferredUnenroll = new Promise<void>((resolve) => {
+                resolveUnenroll = resolve;
+            });
+            jest.mocked(IntuneManager.unenrollServer).mockReturnValueOnce(deferredUnenroll);
+
+            DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                serverUrl: mockServerUrl,
+                removeServer: false,
+                expectedUserId: 'user-A',
+            });
+
+            await TestHelper.wait(20);
+            expect(IntuneManager.unenrollServer).toHaveBeenCalledWith(mockServerUrl, false);
+
+            // Account switches from user-A to user-B on the same URL before terminateSession executes.
+            activeUserId = 'user-B';
+            resolveUnenroll();
+            await TestHelper.wait(50);
+
+            expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
+            expect(DatabaseManager.destroyServerDatabase).not.toHaveBeenCalled();
+            expect(SecurityManager.removeServer).not.toHaveBeenCalled();
+
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        });
+
+        it('should still terminate session when verified expectedUserId matches the active user', async () => {
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            DatabaseManager.serverDatabases = {
+                [mockServerUrl]: {database: {}} as any,
+            };
+
+            jest.mocked(getCurrentUserId).mockResolvedValue('user-A');
+
+            DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                serverUrl: mockServerUrl,
+                removeServer: false,
+                expectedUserId: 'user-A',
+            });
+
+            await TestHelper.wait(50);
+
+            expect(DatabaseManager.deleteServerDatabase).toHaveBeenCalledWith(mockServerUrl);
+            expect(SecurityManager.removeServer).toHaveBeenCalledWith(mockServerUrl);
+
+            DatabaseManager.serverDatabases = originalServerDatabases;
         });
     });
 });

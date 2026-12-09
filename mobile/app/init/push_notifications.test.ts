@@ -85,6 +85,7 @@ jest.mocked(NavigationStore.getVisibleScreen).mockReturnValue(Screens.CHANNEL);
 
 jest.mock('@queries/servers/system', () => ({
     getCurrentChannelId: jest.fn(),
+    getCurrentUserId: jest.fn(),
 }));
 jest.mock('@queries/servers/thread', () => ({
     getIsCRTEnabled: jest.fn(),
@@ -793,6 +794,75 @@ describe('PushNotifications', () => {
             await pushNotifications.handleSessionNotification(notification as any);
 
             expect(DeviceEventEmitter.emit).toHaveBeenCalledWith(Events.SERVER_LOGOUT, {serverUrl: SERVER_URL, auditEventId: undefined});
+        });
+
+        it('should abort SERVER_LOGOUT when active account switches A -> B while audit enqueue is pending', async () => {
+            const {getCurrentUserId} = require('@queries/servers/system');
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            DatabaseManager.serverDatabases = {
+                [SERVER_URL]: {database: {}} as any,
+            };
+
+            let activeUserId = 'user-A';
+            jest.mocked(getCurrentUserId).mockImplementation(async () => activeUserId);
+            jest.mocked(EphemeralModeManager.isEphemeralModeEnabled).mockReturnValue(true);
+
+            let resolveAudit!: (id: string) => void;
+            const deferredAudit = new Promise<string>((resolve) => {
+                resolveAudit = resolve;
+            });
+            jest.mocked(enqueueAuditEvent).mockReturnValueOnce(deferredAudit);
+
+            const notification = {
+                payload: {
+                    server_url: SERVER_URL,
+                    signature: 'sig-wipe-userA',
+                    verified_session_user_id: 'user-A',
+                },
+                userInteraction: false,
+            };
+
+            const pendingHandler = pushNotifications.handleSessionNotification(notification as any);
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(enqueueAuditEvent).toHaveBeenCalledTimes(1);
+
+            // Account switches from user-A to user-B on the SAME serverUrl while audit enqueue is pending.
+            activeUserId = 'user-B';
+            resolveAudit('audit-evt-stale');
+            await pendingHandler;
+
+            expect(DeviceEventEmitter.emit).not.toHaveBeenCalledWith(Events.SERVER_LOGOUT, expect.anything());
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        });
+
+        it('should emit SERVER_LOGOUT with verified expectedUserId when current user still matches', async () => {
+            const {getCurrentUserId} = require('@queries/servers/system');
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            DatabaseManager.serverDatabases = {
+                [SERVER_URL]: {database: {}} as any,
+            };
+
+            jest.mocked(getCurrentUserId).mockResolvedValue('user-A');
+            jest.mocked(EphemeralModeManager.isEphemeralModeEnabled).mockReturnValue(true);
+            jest.mocked(enqueueAuditEvent).mockResolvedValueOnce('audit-evt-valid');
+
+            const notification = {
+                payload: {
+                    server_url: SERVER_URL,
+                    signature: 'sig-wipe-userA',
+                    verified_session_user_id: 'user-A',
+                },
+                userInteraction: false,
+            };
+
+            await pushNotifications.handleSessionNotification(notification as any);
+
+            expect(DeviceEventEmitter.emit).toHaveBeenCalledWith(Events.SERVER_LOGOUT, {
+                serverUrl: SERVER_URL,
+                auditEventId: 'audit-evt-valid',
+                expectedUserId: 'user-A',
+            });
+            DatabaseManager.serverDatabases = originalServerDatabases;
         });
     });
 

@@ -221,6 +221,16 @@ object PushProviderManager {
         }
     }
 
+    @JvmStatic
+    fun getServerClearEpoch(serverUrl: String?): Long {
+        if (serverUrl.isNullOrBlank()) {
+            return 0L
+        }
+        return synchronized(lock) {
+            serverClearEpochs[serverUrl] ?: 0L
+        }
+    }
+
     fun getConfirmedServerRegistrations(context: Context): Map<String, ConfirmedServerRegistration> {
         synchronized(lock) {
             ensureConfirmedTokensLoadedLocked(context)

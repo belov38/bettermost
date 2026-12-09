@@ -45,6 +45,9 @@ class CustomPushNotification(
     override fun onReceived() {
         val initialData = mNotificationProps.asBundle()
         val delivery = PushNotificationDispatcher.consumeDeliveryMetadata(initialData)
+        // Always strip any untrusted wire value before verification so remote
+        // payloads can never forge the locally verified session recipient.
+        initialData.remove(EXTRA_VERIFIED_SESSION_USER_ID)
         mNotificationProps = createProps(initialData)
 
         val type = initialData.getString("type")
@@ -78,6 +81,8 @@ class CustomPushNotification(
     }
 
     companion object {
+        const val EXTRA_VERIFIED_SESSION_USER_ID = "bettermost_verified_session_user_id"
+
         internal data class DeliveryGateDecision(
             val shouldProceed: Boolean,
             val shouldSendReceiptAck: Boolean,
@@ -107,6 +112,31 @@ class CustomPushNotification(
             val shouldAck = ackId != null && serverUrl != null && (isVerified || isIdLoaded)
             return DeliveryGateDecision(shouldProceed = true, shouldSendReceiptAck = shouldAck)
         }
+
+        /**
+         * Re-validates after blocking network work (e.g. ReceiptDelivery.send)
+         * that a destructive session/wipe notification still targets the active
+         * session on [serverUrl] and that no logout/account switch occurred in
+         * between verification and dispatch.
+         */
+        internal fun isDestructiveSessionStillTarget(
+            serverUrl: String?,
+            verifiedTargetUserId: String?,
+            verifiedClearEpoch: Long,
+            currentClearEpoch: Long,
+            currentActiveUserId: String?,
+        ): Boolean {
+            if (serverUrl.isNullOrBlank()) {
+                return false
+            }
+            if (currentClearEpoch != verifiedClearEpoch) {
+                return false
+            }
+            if (!verifiedTargetUserId.isNullOrBlank()) {
+                return !currentActiveUserId.isNullOrBlank() && currentActiveUserId == verifiedTargetUserId
+            }
+            return true
+        }
     }
 
     private suspend fun handlePushNotificationInCoroutine(
@@ -121,6 +151,7 @@ class CustomPushNotification(
             deliveryProvider: String,
             ackPlatform: String
     ) {
+        val verifiedClearEpoch = PushProviderManager.getServerClearEpoch(serverUrl)
         val outcome = CustomPushNotificationHelper.verifySignatureWithOutcome(mContext, signature, serverUrl, ackId, deliveryProvider, type)
         val decision = applyVerificationBoundary(outcome, serverUrl, ackId, isIdLoaded)
         if (!decision.shouldProceed) {
@@ -136,6 +167,22 @@ class CustomPushNotification(
                     response.putString("server_url", serverUrl)
                 }
                 current.putAll(response)
+                mNotificationProps = createProps(current)
+            }
+        }
+
+        if (type == CustomPushNotificationHelper.PUSH_TYPE_SESSION) {
+            val verifiedTargetUserId = outcome.signedUserId?.takeIf { it.isNotBlank() }
+                ?: outcome.currentUserId?.takeIf { it.isNotBlank() }
+            val currentClearEpoch = PushProviderManager.getServerClearEpoch(serverUrl)
+            val currentActiveUserId = CustomPushNotificationHelper.queryCurrentActiveUserId(mContext, serverUrl)
+            if (!isDestructiveSessionStillTarget(serverUrl, verifiedTargetUserId, verifiedClearEpoch, currentClearEpoch, currentActiveUserId)) {
+                TurboLog.i("CustomPushNotification", "Skipping stale session notification after logout/account switch")
+                return
+            }
+            if (!verifiedTargetUserId.isNullOrBlank()) {
+                val current = mNotificationProps.asBundle()
+                current.putString(EXTRA_VERIFIED_SESSION_USER_ID, verifiedTargetUserId)
                 mNotificationProps = createProps(current)
             }
         }

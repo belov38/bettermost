@@ -417,11 +417,76 @@ class PushProviderSelectorTest {
                 deviceId = "IQAAA:shared-install-tok",
                 userId = "user-B",
             )
-            assertEquals(
-                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
-                CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, validWipeForUserB, sharedUrl, "ack-wipe-userB", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
-                    true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-B",
+            val outcomeB = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+                ctx, validWipeForUserB, sharedUrl, "ack-wipe-userB", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-B",
+            )
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, outcomeB.result)
+            assertEquals("user-B", outcomeB.signedUserId)
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun rechecksDestructiveSessionRecipientAfterBlockingAckAndAbortsOnAccountSwitch() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val sharedUrl = "https://chat.example.com"
+            val serverKey = generateEcKeyPair()
+            val serverPub = Base64.getEncoder().encodeToString(serverKey.public.encoded)
+            val sharedInstallToken = "huawei_rn-v2:IQAAA:shared-install-tok"
+            val sharedInstallStoredInDb = "\"$sharedInstallToken\""
+
+            // User A is active when the signed wipe arrives and passes initial verification.
+            PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-A", lifecycleEpoch = 0L)
+            val epochAtVerify = PushProviderManager.getServerClearEpoch(sharedUrl)
+            val wipeForUserA = signPushJwt(
+                privateKey = serverKey.private,
+                ackId = "ack-wipe-delayed",
+                deviceId = "IQAAA:shared-install-tok",
+                userId = "user-A",
+            )
+            val outcome = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+                ctx, wipeForUserA, sharedUrl, "ack-wipe-delayed", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-A",
+            )
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, outcome.result)
+            assertEquals("user-A", outcome.signedUserId)
+
+            // Valid case: while User A is still active after ReceiptDelivery.send completes, dispatch proceeds.
+            assertTrue(
+                CustomPushNotification.isDestructiveSessionStillTarget(
+                    serverUrl = sharedUrl,
+                    verifiedTargetUserId = outcome.signedUserId,
+                    verifiedClearEpoch = epochAtVerify,
+                    currentClearEpoch = PushProviderManager.getServerClearEpoch(sharedUrl),
+                    currentActiveUserId = "user-A",
+                ),
+            )
+
+            // Race case 1: User A switches to User B while ReceiptDelivery.send is blocked (same epoch, user changed).
+            assertFalse(
+                CustomPushNotification.isDestructiveSessionStillTarget(
+                    serverUrl = sharedUrl,
+                    verifiedTargetUserId = outcome.signedUserId,
+                    verifiedClearEpoch = epochAtVerify,
+                    currentClearEpoch = epochAtVerify,
+                    currentActiveUserId = "user-B",
+                ),
+            )
+
+            // Race case 2: User A logs out during ReceiptDelivery.send (clear epoch advances) and User B logs in.
+            PushProviderManager.clearConfirmedServerDeviceToken(ctx, sharedUrl, lifecycleEpoch = 1L)
+            PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-B", lifecycleEpoch = 1L)
+            assertFalse(
+                CustomPushNotification.isDestructiveSessionStillTarget(
+                    serverUrl = sharedUrl,
+                    verifiedTargetUserId = outcome.signedUserId,
+                    verifiedClearEpoch = epochAtVerify,
+                    currentClearEpoch = PushProviderManager.getServerClearEpoch(sharedUrl),
+                    currentActiveUserId = "user-B",
                 ),
             )
         } finally {

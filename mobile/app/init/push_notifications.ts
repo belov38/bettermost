@@ -30,7 +30,7 @@ import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import {getDeviceToken} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
-import {getCurrentChannelId} from '@queries/servers/system';
+import {getCurrentChannelId, getCurrentUserId} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById} from '@queries/servers/thread';
 import EphemeralStore from '@store/ephemeral_store';
 import InAppNotificationStore from '@store/in_app_notification_store';
@@ -240,17 +240,60 @@ class PushNotificationsSingleton {
         }
     };
 
+    isSessionTargetStillActive = async (serverUrl: string, expectedUserId: string | undefined, startEpoch: number): Promise<boolean> => {
+        if ((DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) !== startEpoch) {
+            return false;
+        }
+        if (!expectedUserId) {
+            return true;
+        }
+        const database = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!database) {
+            return (DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) === startEpoch;
+        }
+        try {
+            const currentUserId = await getCurrentUserId(database);
+            if ((DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) !== startEpoch) {
+                return false;
+            }
+            if (currentUserId && currentUserId !== expectedUserId) {
+                return false;
+            }
+            return true;
+        } catch {
+            return (DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) === startEpoch;
+        }
+    };
+
     handleSessionNotification = async (notification: NotificationWithData) => {
         logInfo('Session expired notification');
 
         const serverUrl = await this.getServerUrlFromNotification(notification);
 
         if (serverUrl) {
+            // Only trust the native-verified recipient user ID stamped after ECDSA
+            // JWT verification — never read unauthenticated payload fields like sender_id.
+            const expectedUserId = notification.payload?.verified_session_user_id;
+            const startEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+
+            if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch))) {
+                logDebug('PushNotifications: skipping stale session notification after account/session change', serverUrl);
+                return;
+            }
+
             if (notification.userInteraction) {
                 DeviceEventEmitter.emit(Events.SESSION_EXPIRED, serverUrl);
             } else {
                 const auditEventId = await this.enqueueSessionWipeAuditEvent(serverUrl, notification.payload?.signature);
-                DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {serverUrl, auditEventId});
+                if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch))) {
+                    logDebug('PushNotifications: skipping stale SERVER_LOGOUT after account/session change', serverUrl);
+                    return;
+                }
+                DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                    serverUrl,
+                    auditEventId,
+                    ...(expectedUserId ? {expectedUserId} : {}),
+                });
             }
         }
     };

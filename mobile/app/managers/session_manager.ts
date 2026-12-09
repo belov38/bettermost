@@ -21,6 +21,7 @@ import SecurityManager from '@managers/security_manager';
 import SessionAttributesManager from '@managers/session_attributes_manager';
 import {queryGlobalValue} from '@queries/app/global';
 import {getAllServers, getServerDisplayName} from '@queries/app/servers';
+import {getCurrentUserId} from '@queries/servers/system';
 import {propsToParams} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {getFullErrorMessage} from '@utils/errors';
@@ -35,6 +36,7 @@ type LogoutCallbackArg = {
     serverUrl: string;
     removeServer: boolean;
     auditEventId?: string;
+    expectedUserId?: string;
 }
 
 export class SessionManagerSingleton {
@@ -126,18 +128,45 @@ export class SessionManagerSingleton {
         }
     };
 
-    private onLogout = async ({serverUrl, removeServer, auditEventId}: LogoutCallbackArg) => {
+    private matchesExpectedLogoutUser = async (serverUrl: string, expectedUserId?: string): Promise<boolean> => {
+        if (!expectedUserId) {
+            return true;
+        }
+        const database = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!database) {
+            return true;
+        }
+        try {
+            const currentUserId = await getCurrentUserId(database);
+            return !currentUserId || currentUserId === expectedUserId;
+        } catch {
+            return true;
+        }
+    };
+
+    private onLogout = async ({serverUrl, removeServer, auditEventId, expectedUserId}: LogoutCallbackArg) => {
         if (this.terminatingSessionUrl.has(serverUrl)) {
             return;
         }
         try {
             this.terminatingSessionUrl.add(serverUrl);
 
+            if (!(await this.matchesExpectedLogoutUser(serverUrl, expectedUserId))) {
+                logDebug('SessionManager: skipping stale logout because active account changed', serverUrl);
+                return;
+            }
+
             const activeServerUrl = await DatabaseManager.getActiveServerUrl();
             const activeServerDisplayName = await DatabaseManager.getActiveServerDisplayName();
 
             // We do not unenroll with Wipe as we already removed all the data during terminateSession
             await IntuneManager.unenrollServer(serverUrl, false);
+
+            if (!(await this.matchesExpectedLogoutUser(serverUrl, expectedUserId))) {
+                logDebug('SessionManager: aborting stale logout before terminateSession because active account changed', serverUrl);
+                return;
+            }
+
             const result = await terminateSession(serverUrl, removeServer);
             await this.recordSessionWipeOutcome(serverUrl, auditEventId, result);
             SecurityManager.removeServer(serverUrl);

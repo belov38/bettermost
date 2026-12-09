@@ -248,11 +248,46 @@ public class CustomPushNotificationHelper {
     public static final class VerificationOutcome {
         public final SignatureVerificationResult result;
         public final String currentUserId;
+        public final String signedUserId;
 
         public VerificationOutcome(SignatureVerificationResult result, String currentUserId) {
+            this(result, currentUserId, null);
+        }
+
+        public VerificationOutcome(SignatureVerificationResult result, String currentUserId, String signedUserId) {
             this.result = result;
             this.currentUserId = currentUserId;
+            this.signedUserId = signedUserId;
         }
+    }
+
+    public static final class JwtCheckResult {
+        public final boolean valid;
+        public final String signedUserId;
+
+        public JwtCheckResult(boolean valid, String signedUserId) {
+            this.valid = valid;
+            this.signedUserId = signedUserId;
+        }
+    }
+
+    public static String queryCurrentActiveUserId(final Context context, final String serverUrl) {
+        if (serverUrl == null || serverUrl.isEmpty()) {
+            return null;
+        }
+        DatabaseHelper dbHelper = DatabaseHelper.Companion.getInstance();
+        if (dbHelper != null) {
+            WMDatabase db = getDatabaseForServer(dbHelper, context, serverUrl);
+            if (db != null) {
+                return queryCurrentUserId(db);
+            }
+            if (isZeroPersistenceServer(dbHelper, serverUrl)) {
+                org.bettermost.mobile.push.ConfirmedServerRegistration confirmed =
+                        PushProviderManager.INSTANCE.getConfirmedServerRegistrations(context).get(serverUrl);
+                return (confirmed != null && !confirmed.getUserId().isEmpty()) ? confirmed.getUserId() : null;
+            }
+        }
+        return null;
     }
 
     public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId) {
@@ -290,7 +325,7 @@ public class CustomPushNotificationHelper {
             org.bettermost.mobile.push.ConfirmedServerRegistration confirmed =
                     PushProviderManager.INSTANCE.getConfirmedServerRegistrations(context).get(serverUrl);
             String confirmedUserId = (confirmed != null && !confirmed.getUserId().isEmpty()) ? confirmed.getUserId() : null;
-            SignatureVerificationResult res = evaluatePushSignature(
+            return evaluatePushSignatureOutcome(
                     context,
                     signature,
                     serverUrl,
@@ -304,13 +339,12 @@ public class CustomPushNotificationHelper {
                     globalToken,
                     confirmedUserId
             );
-            return new VerificationOutcome(res, confirmedUserId);
         }
 
         String serverVersion = queryConfigServerVersion(db);
         String signingKey = queryConfigSigningKey(db);
         String currentUserId = queryCurrentUserId(db);
-        SignatureVerificationResult res = evaluatePushSignature(
+        return evaluatePushSignatureOutcome(
                 context,
                 signature,
                 serverUrl,
@@ -324,11 +358,42 @@ public class CustomPushNotificationHelper {
                 globalToken,
                 currentUserId
         );
-        return new VerificationOutcome(res, currentUserId);
+    }
+
+    public static SignatureVerificationResult evaluatePushSignature(
+            final Context context,
+            final String signature,
+            final String serverUrl,
+            final String ackId,
+            final String deliveryProvider,
+            final String notificationType,
+            final boolean serverDbAvailable,
+            final boolean isZeroPersistence,
+            final String serverVersion,
+            final String signingKey,
+            final String globalStoredDeviceToken,
+            final String currentUserId
+    ) {
+        return evaluatePushSignatureOutcome(
+                context,
+                signature,
+                serverUrl,
+                ackId,
+                deliveryProvider,
+                notificationType,
+                serverDbAvailable,
+                isZeroPersistence,
+                serverVersion,
+                signingKey,
+                globalStoredDeviceToken,
+                currentUserId
+        ).result;
     }
 
     /**
-     * Exact production push signature verification policy:
+     * Exact production push signature verification policy returning both the
+     * verification result and (for VERIFIED JWTs) the cryptographically signed
+     * `user_id` claim when present (e.g. session wipe pushes):
      * - Non-FCM providers (e.g. huawei_rn) always require a valid ECDSA JWT
      *   (null, empty, and NO_SIGNATURE are rejected).
      * - Destructive session/wipe notifications (type="session") always require
@@ -341,7 +406,7 @@ public class CustomPushNotificationHelper {
      *   9.4.x server exposed AsymmetricSigningPublicKey) on an authorized
      *   channel, and never enters trusted dedupe or non-ID-loaded delivery ACK.
      */
-    public static SignatureVerificationResult evaluatePushSignature(
+    public static VerificationOutcome evaluatePushSignatureOutcome(
             final Context context,
             final String signature,
             final String serverUrl,
@@ -361,7 +426,7 @@ public class CustomPushNotificationHelper {
 
         if (serverUrl == null || serverUrl.isEmpty()) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "No server_url for server_id");
-            return SignatureVerificationResult.REJECTED;
+            return new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
         }
 
         final boolean isLegacyFcm = FcmPushProvider.PROVIDER_PREFIX.equals(provider);
@@ -372,38 +437,39 @@ public class CustomPushNotificationHelper {
         if (isMissingSignature || isExplicitNoSignature) {
             if (!isLegacyFcm || isDestructiveSession || !serverDbAvailable || isZeroPersistence) {
                 TurboLog.Companion.i("Bettermost Notifications Signature verification", "Unsigned notification rejected for non-FCM, destructive session, or unavailable DB");
-                return SignatureVerificationResult.REJECTED;
+                return new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
             }
 
             if (serverVersionRequiresSignature(serverVersion)) {
                 TurboLog.Companion.i("Bettermost Notifications Signature verification", "Server version should send signature");
-                return SignatureVerificationResult.REJECTED;
+                return new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
             }
 
             if (!PushProviderManager.isChannelAllowedForUnsignedServer(context, serverUrl, provider, globalStoredDeviceToken, currentUserId)) {
                 TurboLog.Companion.i("Bettermost Notifications Signature verification", "Unsigned notification rejected for unauthorized delivery channel");
-                return SignatureVerificationResult.REJECTED;
+                return new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
             }
 
-            return SignatureVerificationResult.LEGACY_UNSIGNED_COMPAT;
+            return new VerificationOutcome(SignatureVerificationResult.LEGACY_UNSIGNED_COMPAT, currentUserId, null);
         }
 
         if (!serverDbAvailable && !isZeroPersistence) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot access the server database");
-            return SignatureVerificationResult.REJECTED;
+            return new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
         }
 
         if (signingKey == null || signingKey.isEmpty()) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signing key");
-            return SignatureVerificationResult.REJECTED;
+            return new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
         }
 
         java.util.List<String> allowed = PushProviderManager.getAllowedDeviceTokensForServer(
                 context, serverUrl, provider, globalStoredDeviceToken, currentUserId
         );
-        return verifyJwtForAllowedTokens(signature, ackId, signingKey, allowed, notificationType, currentUserId)
-                ? SignatureVerificationResult.VERIFIED
-                : SignatureVerificationResult.REJECTED;
+        JwtCheckResult jwtResult = verifyJwtForAllowedTokensDetailed(signature, ackId, signingKey, allowed, notificationType, currentUserId);
+        return jwtResult.valid
+                ? new VerificationOutcome(SignatureVerificationResult.VERIFIED, currentUserId, jwtResult.signedUserId)
+                : new VerificationOutcome(SignatureVerificationResult.REJECTED, currentUserId, null);
     }
 
     static boolean serverVersionRequiresSignature(String version) {
@@ -456,9 +522,20 @@ public class CustomPushNotificationHelper {
             String notificationType,
             String expectedUserId
     ) {
+        return verifyJwtForAllowedTokensDetailed(signature, ackId, signingKey, allowedDeviceTokens, notificationType, expectedUserId).valid;
+    }
+
+    public static JwtCheckResult verifyJwtForAllowedTokensDetailed(
+            String signature,
+            String ackId,
+            String signingKey,
+            java.util.List<String> allowedDeviceTokens,
+            String notificationType,
+            String expectedUserId
+    ) {
         if (allowedDeviceTokens == null || allowedDeviceTokens.isEmpty()) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "No authorized device token for server/channel");
-            return false;
+            return new JwtCheckResult(false, null);
         }
         try {
             byte[] encoded = java.util.Base64.getMimeDecoder().decode(signingKey);
@@ -475,41 +552,41 @@ public class CustomPushNotificationHelper {
             String deviceIdClaim = claims.get("device_id", String.class);
             if (deviceIdClaim == null || deviceIdClaim.isEmpty() || !allowedDeviceTokens.contains(deviceIdClaim)) {
                 TurboLog.Companion.i("Bettermost Notifications Signature verification", "JWT device_id does not match authorized server/channel token");
-                return false;
+                return new JwtCheckResult(false, null);
             }
+
+            String signedUserId = claims.get("user_id", String.class);
 
             // For destructive session/wipe pushes, verify the signed recipient
             // `user_id` claim (set by server sendMobileWipeSignal) against the
             // current active session user so a queued wipe for a logged-out user
             // sharing the same install device token cannot wipe a new account.
             if (PUSH_TYPE_SESSION.equals(notificationType)) {
-                String signedUserId = claims.get("user_id", String.class);
                 if (signedUserId != null && !signedUserId.isEmpty()) {
                     if (expectedUserId == null || expectedUserId.isEmpty() || !signedUserId.equals(expectedUserId)) {
                         TurboLog.Companion.i("Bettermost Notifications Signature verification", "Session wipe JWT user_id does not match active session user");
-                        return false;
+                        return new JwtCheckResult(false, null);
                     }
                 }
             }
+            return new JwtCheckResult(true, (signedUserId != null && !signedUserId.isEmpty()) ? signedUserId : null);
         } catch (MissingClaimException e) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Missing claim: %s", e.getMessage()));
             e.printStackTrace();
-            return false;
+            return new JwtCheckResult(false, null);
         } catch (IncorrectClaimException e) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Incorrect claim: %s", e.getMessage()));
             e.printStackTrace();
-            return false;
+            return new JwtCheckResult(false, null);
         } catch (JwtException e) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Cannot verify JWT: %s", e.getMessage()));
             e.printStackTrace();
-            return false;
+            return new JwtCheckResult(false, null);
         } catch (Exception e) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Exception while parsing JWT: %s", e.getMessage()));
             e.printStackTrace();
-            return false;
+            return new JwtCheckResult(false, null);
         }
-
-        return true;
     }
 
     private static Bitmap getCircleBitmap(Bitmap bitmap) {
