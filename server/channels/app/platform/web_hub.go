@@ -189,9 +189,13 @@ func (ps *PlatformService) InvalidateCacheForWebhook(webhookID string) {
 func (ps *PlatformService) HubStop() {
 	ps.logger.Info("stopping websocket hub connections")
 
+	// Stop hubs concurrently so the worst-case 1001 close-frame wait is paid
+	// once, not once per hub.
+	var wg sync.WaitGroup
 	for _, hub := range ps.hubs {
-		hub.Stop()
+		wg.Go(hub.Stop)
 	}
+	wg.Wait()
 }
 
 // GetHubForUserId returns the hub for a given user id.
