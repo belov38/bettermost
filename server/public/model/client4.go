@@ -48,6 +48,8 @@ const (
 	StatusFail                      = "FAIL"
 	StatusDisabled                  = "disabled"
 	StatusUnhealthy                 = "UNHEALTHY"
+	StatusStarting                  = "STARTING"
+	StatusDraining                  = "DRAINING"
 	StatusRemove                    = "REMOVE"
 	ConnectionId                    = "Connection-Id"
 

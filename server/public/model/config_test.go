@@ -6068,3 +6068,19 @@ func TestElasticsearchSettingsIsValid(t *testing.T) {
 		})
 	}
 }
+
+func TestHALifecycleConfigDefaults(t *testing.T) {
+	cfg := Config{}
+	cfg.SetDefaults()
+	require.NotNil(t, cfg.ServiceSettings.DrainDelaySeconds)
+	require.NotNil(t, cfg.ServiceSettings.GracefulShutdownTimeoutSeconds)
+	require.NotNil(t, cfg.ClusterSettings.NodeId)
+	assert.Equal(t, 0, *cfg.ServiceSettings.DrainDelaySeconds)
+	assert.Equal(t, 25, *cfg.ServiceSettings.GracefulShutdownTimeoutSeconds)
+	assert.Equal(t, "", *cfg.ClusterSettings.NodeId)
+
+	cfg2 := Config{}
+	cfg2.ServiceSettings.DrainDelaySeconds = NewPointer(5)
+	cfg2.SetDefaults()
+	assert.Equal(t, 5, *cfg2.ServiceSettings.DrainDelaySeconds)
+}
