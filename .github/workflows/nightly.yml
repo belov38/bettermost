@@ -1,0 +1,161 @@
+name: Nightly
+
+# Daily prerelease from main: server tarballs, ghcr image (:<tag> and :nightly) and a GitHub
+# prerelease tagged vX.Y.Z-nightly.YYYYMMDD.<run>, where X.Y.Z is the next patch after the
+# last stable tag. Stable releases promote a nightly's commit (make tag-stable), so stable
+# only ships code that has run as a nightly. See AGENTS.md "Releases" and release/README.md.
+#
+# Pause the schedule: gh variable set PAUSE_NIGHTLY -b true
+# Resume:             gh variable delete PAUSE_NIGHTLY
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if the newest green commit already has a nightly.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Never cancel a publisher half way; queue the next run instead.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  KEEP_NIGHTLIES: 10
+
+jobs:
+  resolve:
+    name: Resolve nightly commit
+    if: github.repository == 'belov38/bettermost' && (github.event_name != 'schedule' || vars.PAUSE_NIGHTLY != 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      due: ${{ steps.resolve.outputs.due }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 200
+          fetch-tags: true
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # Newest first-parent commit of main whose CI Gate passed. Never ship red or pending CI.
+          sha=
+          for c in $(git rev-list --first-parent --max-count=20 HEAD); do
+            gate=$(gh api "repos/$GITHUB_REPOSITORY/commits/$c/check-runs?check_name=CI%20Gate" \
+              --jq '[.check_runs[] | .conclusion] | first // ""')
+            if [[ $gate == success ]]; then sha=$c; break; fi
+          done
+          if [[ -z $sha ]]; then
+            echo "::warning::No commit in the last 20 on main has a green CI Gate; no nightly."
+            echo "due=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          last=$(git tag --list 'v*-nightly.*' --sort=-v:refname | head -1)
+          if [[ -n $last && $(git rev-parse "$last^{commit}") == "$sha" && $FORCE != true ]]; then
+            echo "$last already covers $sha; nothing to do."
+            echo "due=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          stable=$(git describe --tags --abbrev=0 --exclude '*-*' "$sha" 2>/dev/null || echo v0.0.0)
+          IFS=. read -r major minor patch <<< "${stable#v}"
+          version="v$major.$minor.$((patch + 1))-nightly.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+          echo "Nightly $version at $sha (after $stable${last:+, previous nightly $last})"
+          { echo "due=true"; echo "sha=$sha"; echo "version=$version"; } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build server
+    needs: resolve
+    if: needs.resolve.outputs.due == 'true'
+    runs-on: boat-large
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+      - uses: jdx/mise-action@v2
+        with:
+          working_directory: server
+      # boat mounts /tmp on a separate filesystem; Parcel renames temp files into
+      # .parcel-cache and fails with EXDEV, so keep temp files on the work disk.
+      - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # release/lib.sh only builds a tree that matches its tag. The tag is pushed by `publish`.
+      - run: git tag "$VERSION" HEAD
+      - run: make setup-server setup-webapp
+      - run: release/server.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-${{ needs.resolve.outputs.version }}
+          path: release/out/${{ needs.resolve.outputs.version }}/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Publish nightly
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.resolve.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          fetch-tags: true
+      - run: git tag "$VERSION" HEAD
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-${{ needs.resolve.outputs.version }}
+          path: release/out/${{ needs.resolve.outputs.version }}
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          # GITHUB_TOKEN works once the package grants this repo write access (package settings →
+          # Manage Actions access). GHCR_TOKEN (a PAT with write:packages) is the fallback.
+          password: ${{ secrets.GHCR_TOKEN || github.token }}
+      - name: Push image
+        run: ALIAS=nightly release/docker.sh
+      - name: Tag and release
+        run: |
+          set -euo pipefail
+          git push origin "refs/tags/$VERSION"
+          python3 release/notes.py "$VERSION" > "$RUNNER_TEMP/notes.md"
+          {
+            echo
+            echo "**Image:** \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bettermost:$VERSION\` (also \`:nightly\`)"
+            echo
+            echo "Nightly build of main. Not for production; stable releases promote a nightly after it has been run."
+          } >> "$RUNNER_TEMP/notes.md"
+          gh release create "$VERSION" --prerelease --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          release/publish.sh
+      - name: Prune old nightlies
+        run: |
+          set -euo pipefail
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq "[.[] | select(.isPrerelease and (.tagName | test(\"-nightly\\\\.\")))] | sort_by(.createdAt) | reverse | .[$KEEP_NIGHTLIES:] | .[].tagName" |
+            while read -r tag; do
+              echo "delete $tag"
+              gh release delete "$tag" --yes --cleanup-tag
+            done
