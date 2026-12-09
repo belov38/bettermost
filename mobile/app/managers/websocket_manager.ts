@@ -15,6 +15,7 @@ import {hasActiveNativeCall} from '@calls/native_call_mappings';
 import WebSocketClient from '@client/websocket';
 import {General} from '@constants';
 import DatabaseManager from '@database/manager';
+import {flushPendingDeviceTokenSync, hasPendingDeviceTokenSync} from '@init/push_provider';
 import SessionAttributesManager from '@managers/session_attributes_manager';
 import {getCurrentUserId} from '@queries/servers/system';
 import {queryAllUsers} from '@queries/servers/user';
@@ -210,6 +211,9 @@ class WebsocketManagerSingleton {
 
     private onReliableReconnect = async (serverUrl: string) => {
         this.getConnectedSubject(serverUrl).next('connected');
+        if (hasPendingDeviceTokenSync(serverUrl)) {
+            flushPendingDeviceTokenSync(serverUrl);
+        }
     };
 
     private onWebsocketClose = async (serverUrl: string, connectFailCount: number) => {

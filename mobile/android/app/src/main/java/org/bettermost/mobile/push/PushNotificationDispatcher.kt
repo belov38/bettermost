@@ -12,11 +12,19 @@ import com.wix.reactnativenotifications.core.notification.PushNotification
  */
 object PushNotificationDispatcher {
     private const val TAG = "PushNotificationDispatcher"
+    const val EXTRA_ACK_PLATFORM = "bettermost_ack_platform"
 
-    fun dispatch(context: Context, bundle: Bundle) {
+    fun dispatch(context: Context, bundle: Bundle, ackPlatform: String? = null) {
         if (bundle.isEmpty) {
             TurboLog.w(TAG, "Ignoring empty push payload")
             return
+        }
+        // Always set or strip the internal ack platform key locally so remote
+        // payloads cannot spoof it.
+        if (!ackPlatform.isNullOrBlank()) {
+            bundle.putString(EXTRA_ACK_PLATFORM, ackPlatform)
+        } else {
+            bundle.remove(EXTRA_ACK_PLATFORM)
         }
         try {
             val notification = PushNotification.get(context.applicationContext, bundle)

@@ -43,9 +43,11 @@ import {convertToNotificationData} from '@utils/notification';
 
 import {
     type AndroidPushTokenEvent,
+    confirmAndroidPushProvider,
     formatDeviceToken,
     getActiveAndroidPushProvider,
     getLastRegisteredAndroidPushToken,
+    hasPendingDeviceTokenSync,
     isSupportedAndroidPushPrefix,
     registerAndroidPushProvider,
     subscribeToAndroidPushTokenUpdates,
@@ -70,6 +72,7 @@ const messages = defineMessages({
 class PushNotificationsSingleton {
     configured = false;
     subscriptions?: EmitterSubscription[];
+    private registrationQueue: Promise<void> = Promise.resolve();
 
     init(register: boolean) {
         logDebug('PushNotifications: Initializing');
@@ -391,33 +394,44 @@ class PushNotificationsSingleton {
         await this.registerDeviceToken(event.provider, event.deviceToken);
     };
 
-    registerDeviceToken = async (prefix: string, deviceToken: string) => {
-        const token = formatDeviceToken(prefix, deviceToken);
-        let previousToken = '';
-        try {
-            previousToken = await getDeviceToken();
-        } catch {
-            // App database may not be initialized yet in tests or early startup.
-        }
+    registerDeviceToken = (prefix: string, deviceToken: string): Promise<void> => {
+        const task = this.registrationQueue.then(async () => {
+            const token = formatDeviceToken(prefix, deviceToken);
+            let previousToken = '';
+            try {
+                previousToken = await getDeviceToken();
+            } catch {
+                // App database may not be initialized yet in tests or early startup.
+            }
 
-        const isFirstRegistration = !this.configured;
-        if (isFirstRegistration) {
-            this.configured = true;
-        }
+            const isFirstRegistration = !this.configured;
+            if (isFirstRegistration) {
+                this.configured = true;
+            }
 
-        if (isFirstRegistration || previousToken !== token) {
-            await storeDeviceToken(token);
-            const redactedDeviceId = deviceToken.substring(0, 16);
-            logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
-        }
+            const tokenChanged = previousToken !== token;
+            if (isFirstRegistration || tokenChanged) {
+                await storeDeviceToken(token);
+                const redactedDeviceId = deviceToken.substring(0, 16);
+                logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
+            }
 
-        if (isFirstRegistration) {
-            this.requestNotificationReplyPermissions();
-        }
+            if (Platform.OS === 'android') {
+                confirmAndroidPushProvider(prefix);
+            }
 
-        if (previousToken !== token) {
-            await syncDeviceTokenWithServers(token);
-        }
+            if (isFirstRegistration) {
+                this.requestNotificationReplyPermissions();
+            }
+
+            if (tokenChanged || hasPendingDeviceTokenSync()) {
+                await syncDeviceTokenWithServers(token);
+            }
+        });
+
+        // Keep queue alive even if a single registration attempt throws.
+        this.registrationQueue = task.catch(() => undefined);
+        return task;
     };
 
     onRemoteNotificationsRegistrationDenied = () => {

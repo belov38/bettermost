@@ -26,6 +26,7 @@ import {loadConfigAndCalls} from '@calls/actions/calls';
 import {isSupportedServerCalls} from '@calls/utils';
 import {Screens} from '@constants';
 import DatabaseManager from '@database/manager';
+import {flushPendingDeviceTokenSync, hasPendingDeviceTokenSync} from '@init/push_provider';
 import AppsManager from '@managers/apps_manager';
 import SessionAttributesManager from '@managers/session_attributes_manager';
 import {handlePlaybookReconnect} from '@playbooks/actions/websocket/reconnect';
@@ -55,6 +56,9 @@ export async function handleFirstConnect(serverUrl: string, groupLabel?: BaseReq
 }
 
 export async function handleReconnect(serverUrl: string, groupLabel: BaseRequestGroupLabel = 'WebSocket Reconnect') {
+    if (hasPendingDeviceTokenSync(serverUrl)) {
+        flushPendingDeviceTokenSync(serverUrl);
+    }
     return doReconnect(serverUrl, groupLabel);
 }
 

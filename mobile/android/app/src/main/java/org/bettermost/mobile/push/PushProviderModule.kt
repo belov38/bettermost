@@ -77,6 +77,13 @@ class PushProviderModule(
     }
 
     @ReactMethod
+    fun confirmActiveProvider(provider: String) {
+        if (provider.isNotBlank()) {
+            PushProviderManager.markProviderConfirmed(reactContext, provider)
+        }
+    }
+
+    @ReactMethod
     fun addListener(@Suppress("UNUSED_PARAMETER") eventName: String) {
         // Required for React Native NativeEventEmitter compatibility.
     }

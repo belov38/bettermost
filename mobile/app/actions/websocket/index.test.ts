@@ -370,5 +370,35 @@ describe('WebSocket Index Actions', () => {
                 expect(performVacuum).toHaveBeenCalledWith(serverUrl);
             });
         });
+
+        it('should flush a pending rotated device token on reconnect after an earlier offline failure', async () => {
+            const pushProvider: typeof import('@init/push_provider') = require('@init/push_provider');
+            const NetworkManager: typeof import('@managers/network_manager').default = require('@managers/network_manager').default;
+
+            pushProvider.resetDeviceTokenSyncState();
+            const setExtraSessionPropsMock = jest.fn().
+                mockRejectedValueOnce(new Error('offline')).
+                mockResolvedValueOnce({});
+            const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue({
+                setExtraSessionProps: setExtraSessionPropsMock,
+            } as unknown as ReturnType<typeof NetworkManager.getClient>);
+
+            // Offline rotation fails to sync; server remains pending.
+            await pushProvider.syncDeviceTokenWithServers('huawei_rn-v2:rotated-offline-token');
+            expect(pushProvider.hasPendingDeviceTokenSync(serverUrl)).toBe(true);
+            expect(setExtraSessionPropsMock).toHaveBeenCalledTimes(1);
+
+            // Reconnect must flush the pending token for this server.
+            jest.mocked(entry).mockResolvedValue({error: new Error('stop early after flush')});
+            await handleReconnect(serverUrl);
+            await TestHelper.tick();
+
+            expect(setExtraSessionPropsMock).toHaveBeenCalledTimes(2);
+            expect(setExtraSessionPropsMock).toHaveBeenLastCalledWith('huawei_rn-v2:rotated-offline-token', expect.any(Boolean), expect.any(String), undefined);
+            expect(pushProvider.hasPendingDeviceTokenSync(serverUrl)).toBe(false);
+
+            pushProvider.resetDeviceTokenSyncState();
+            getClientSpy.mockRestore();
+        });
     });
 });

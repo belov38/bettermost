@@ -232,6 +232,49 @@ describe('PushNotifications', () => {
             pushNotifications.cleanup();
             syncSpy.mockRestore();
         });
+
+        it('should serialize parallel registration events and retry pending sync when same token arrives again', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+
+            let storedToken = '';
+            jest.mocked(getDeviceToken).mockImplementation(async () => storedToken);
+            jest.mocked(storeDeviceToken).mockImplementation(async (nextToken: string) => {
+                // Delay first write to expose concurrency races if serialization is missing.
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                storedToken = nextToken;
+                return [];
+            });
+
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockResolvedValue();
+            const pendingSpy = jest.spyOn(pushProvider, 'hasPendingDeviceTokenSync').mockReturnValue(false);
+            const confirmSpy = jest.spyOn(pushProvider, 'confirmAndroidPushProvider');
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE),
+                confirmActiveProvider: jest.fn(),
+            };
+
+            // Fire two concurrent registrations (e.g. register() + onNewToken race: A then B).
+            const p1 = pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-A');
+            const p2 = pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-B');
+            await Promise.all([p1, p2]);
+
+            expect(storedToken).toBe('huawei_rn-v2:hms-token-B');
+            expect(confirmSpy).toHaveBeenLastCalledWith(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE);
+            expect(syncSpy).toHaveBeenLastCalledWith('huawei_rn-v2:hms-token-B');
+
+            // If a server still has pending sync for B (e.g. previous offline failure),
+            // receiving B again must retry sync rather than short-circuiting.
+            syncSpy.mockClear();
+            pendingSpy.mockReturnValueOnce(true);
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-B');
+            expect(syncSpy).toHaveBeenCalledWith('huawei_rn-v2:hms-token-B');
+
+            syncSpy.mockRestore();
+            pendingSpy.mockRestore();
+            confirmSpy.mockRestore();
+        });
     });
 
     describe('handleMessageNotification', () => {

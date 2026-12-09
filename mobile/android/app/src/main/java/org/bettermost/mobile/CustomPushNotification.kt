@@ -20,6 +20,7 @@ import com.wix.reactnativenotifications.core.notification.PushNotification
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import org.bettermost.mobile.push.PushNotificationDispatcher
 
 class CustomPushNotification(
         context: Context,
@@ -48,13 +49,17 @@ class CustomPushNotification(
         val channelId = initialData.getString("channel_id")
         val signature = initialData.getString("signature")
         val isIdLoaded = initialData.getString("id_loaded") == "true"
+        val ackPlatform = when (initialData.getString(PushNotificationDispatcher.EXTRA_ACK_PLATFORM)) {
+            "huawei" -> "huawei"
+            else -> "android"
+        }
         val notificationId = NotificationHelper.getNotificationId(initialData)
         val serverUrl = addServerUrlToBundle(initialData)
         Network.init(mContext)
 
         GlobalScope.launch {
             try {
-                handlePushNotificationInCoroutine(serverUrl, type, channelId, ackId, isIdLoaded, notificationId, postId, signature)
+                handlePushNotificationInCoroutine(serverUrl, type, channelId, ackId, isIdLoaded, notificationId, postId, signature, ackPlatform)
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -69,10 +74,11 @@ class CustomPushNotification(
             isIdLoaded: Boolean,
             notificationId: Int,
             postId: String?,
-            signature: String?
+            signature: String?,
+            ackPlatform: String
     ) {
         if (ackId != null && serverUrl != null) {
-            val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded)
+            val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded, ackPlatform)
             if (isIdLoaded && response != null) {
                 val current = mNotificationProps.asBundle()
                 if (!current.containsKey("server_url")) {

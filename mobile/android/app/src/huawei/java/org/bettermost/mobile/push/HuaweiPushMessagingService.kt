@@ -41,8 +41,11 @@ class HuaweiPushMessagingService : HmsMessageService() {
             return
         }
 
-        if (!PushProviderManager.isActiveProvider(applicationContext, HuaweiPushProvider.PROVIDER_PREFIX)) {
-            TurboLog.i(TAG, "Ignoring Huawei data message because huawei_rn is not the active provider")
+        // Accept incoming HMS messages based on the last confirmed active provider
+        // so in-flight server pushes during a delayed GMS recovery handover are not
+        // dropped before FCM actually registers and confirms the switch.
+        if (!PushProviderManager.shouldAcceptIncomingMessage(applicationContext, HuaweiPushProvider.PROVIDER_PREFIX)) {
+            TurboLog.i(TAG, "Ignoring Huawei data message because huawei_rn is not the confirmed delivery provider")
             return
         }
 
@@ -52,6 +55,6 @@ class HuaweiPushMessagingService : HmsMessageService() {
             return
         }
 
-        PushNotificationDispatcher.dispatch(applicationContext, bundle)
+        PushNotificationDispatcher.dispatch(applicationContext, bundle, HuaweiPushProvider.ACK_PLATFORM)
     }
 }

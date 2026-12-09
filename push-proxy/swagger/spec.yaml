@@ -76,6 +76,7 @@ components:
           enum:
           - apple
           - android
+          - huawei
           - apple_rn
           - android_rn
           - huawei_rn
@@ -159,6 +160,7 @@ components:
           enum:
           - apple
           - android
+          - huawei
           - apple_rn
           - android_rn
           - huawei_rn
