@@ -194,7 +194,11 @@ export function useVoiceRecorder({
         recorderRef.current = null;
         let uri: string | null = null;
         if (rec) {
-            uri = rec.uri;
+            try {
+                uri = rec.uri;
+            } catch {
+                // Ignore if native recorder was already released
+            }
             try {
                 await rec.stop();
                 uri = rec.uri ?? uri;
@@ -652,6 +656,14 @@ export function useVoiceRecorder({
         try {
             await setAudioModeAsync(RECORDING_AUDIO_MODE);
             if (gen !== genRef.current) {
+                if (!VoiceAudioStore.isRecording() && !getCurrentCall() && !getGlobalCallsState().joiningChannelId) {
+                    setAudioModeAsync(IDLE_AUDIO_MODE).catch((err) => {
+                        logDebug('useVoiceRecorder.staleAudioModeReset failed', getFullErrorMessage(err));
+                    });
+                    setIsAudioActiveAsync(false).catch((err) => {
+                        logDebug('useVoiceRecorder.staleAudioInactive failed', getFullErrorMessage(err));
+                    });
+                }
                 return;
             }
             ownsAudioModeRef.current = true;
@@ -739,7 +751,9 @@ export function useVoiceRecorder({
             }
             preparingRef.current = false;
             try {
-                localRecorder?.release();
+                if (localRecorder && recorderRef.current !== localRecorder) {
+                    localRecorder.release();
+                }
             } catch {
                 // Ignore
             }
