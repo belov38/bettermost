@@ -331,6 +331,38 @@ describe('PushNotifications', () => {
             pushNotifications.cleanup();
             syncSpy.mockRestore();
         });
+
+        it('should seed legacy pre-existing servers before overwriting old global token', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+            pushNotifications.cleanup();
+
+            const callOrder: string[] = [];
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('android_rn-v2:legacy-old-fcm');
+            const seedSpy = jest.spyOn(pushProvider, 'seedLegacyServerDeviceTokens').mockImplementation(async (prev: string) => {
+                callOrder.push(`seed:${prev}`);
+            });
+            jest.mocked(storeDeviceToken).mockImplementationOnce(async (next: string) => {
+                callOrder.push(`store:${next}`);
+                return [];
+            });
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockImplementation(async (next: string) => {
+                callOrder.push(`sync:${next}`);
+            });
+
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-new-token', 1);
+
+            expect(callOrder).toEqual([
+                'seed:android_rn-v2:legacy-old-fcm',
+                'store:huawei_rn-v2:hms-new-token',
+                'sync:huawei_rn-v2:hms-new-token',
+            ]);
+
+            seedSpy.mockRestore();
+            syncSpy.mockRestore();
+            pushNotifications.cleanup();
+        });
     });
 
     describe('handleMessageNotification', () => {

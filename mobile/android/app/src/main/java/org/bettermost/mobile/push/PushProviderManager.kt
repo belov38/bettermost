@@ -6,10 +6,15 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.mattermost.turbolog.TurboLog
 import org.json.JSONObject
 
+data class ConfirmedServerRegistration(
+    val token: String,
+    val userId: String = "",
+)
+
 /**
- * Coordinates Android push provider selection, per-server confirmed device token
- * persistence, sequenced token caching/emission, and post-verification dedupe
- * without leaking raw push tokens to logs.
+ * Coordinates Android push provider selection, per-server/account confirmed
+ * device token persistence, sequenced token caching/emission, and
+ * post-verification dedupe without leaking raw push tokens to logs.
  */
 object PushProviderManager {
     private const val TAG = "PushProviderManager"
@@ -29,10 +34,11 @@ object PushProviderManager {
     private var tokenSequence: Long = 0L
 
     private var confirmedTokensLoaded = false
-    private val confirmedServerTokens = LinkedHashMap<String, String>()
+    private val confirmedServerRegistrations = LinkedHashMap<String, ConfirmedServerRegistration>()
 
-    // Bounded LRU of verified (serverUrl, ackId) pairs — populated ONLY after
-    // signature verification succeeds so forged payloads cannot poison dedupe.
+    // Bounded LRU of verified (serverUrl, userId, ackId) keys — populated ONLY
+    // after cryptographic signature verification succeeds so unsigned/forged
+    // payloads can never poison dedupe.
     private val seenTrustedNotifications = object : LinkedHashMap<String, Boolean>(MAX_SEEN_NOTIFICATIONS, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean {
             return size > MAX_SEEN_NOTIFICATIONS
@@ -77,9 +83,23 @@ object PushProviderManager {
             val keys = json.keys()
             while (keys.hasNext()) {
                 val serverUrl = keys.next()
-                val token = json.optString(serverUrl, "")
-                if (serverUrl.isNotBlank() && PushTokenFormat.parse(token) != null) {
-                    confirmedServerTokens[serverUrl] = token
+                if (serverUrl.isBlank()) {
+                    continue
+                }
+                val entry = json.opt(serverUrl)
+                when (entry) {
+                    is JSONObject -> {
+                        val token = entry.optString("token", "")
+                        val userId = entry.optString("userId", "")
+                        if (PushTokenFormat.parse(token) != null) {
+                            confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(token, userId)
+                        }
+                    }
+                    is String -> {
+                        if (PushTokenFormat.parse(entry) != null) {
+                            confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(entry, "")
+                        }
+                    }
                 }
             }
         } catch (_: Throwable) {
@@ -87,40 +107,89 @@ object PushProviderManager {
         }
     }
 
-    private fun persistConfirmedTokensLocked(context: Context) {
+    private fun persistConfirmedTokensLocked(context: Context, synchronous: Boolean = false) {
         val appContext = context.applicationContext ?: context
         try {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
             val json = JSONObject()
-            for ((serverUrl, token) in confirmedServerTokens) {
-                json.put(serverUrl, token)
+            for ((serverUrl, reg) in confirmedServerRegistrations) {
+                val obj = JSONObject()
+                obj.put("token", reg.token)
+                if (reg.userId.isNotBlank()) {
+                    obj.put("userId", reg.userId)
+                }
+                json.put(serverUrl, obj)
             }
-            prefs.edit()
-                .putString(KEY_CONFIRMED_SERVER_TOKENS, json.toString())
-                .apply()
+            val editor = prefs.edit().putString(KEY_CONFIRMED_SERVER_TOKENS, json.toString())
+            if (synchronous) {
+                editor.commit()
+            } else {
+                editor.apply()
+            }
         } catch (t: Throwable) {
             TurboLog.w(TAG, "Failed to persist confirmed server push tokens: ${t.javaClass.simpleName}")
         }
     }
 
     /**
-     * Records a server session's confirmed device token ONLY after
-     * `PUT /api/v4/users/sessions/device` succeeds for [serverUrl].
+     * Conservatively seeds legacy confirmed server tokens from an existing
+     * global device token for authoritative pre-existing servers ONLY when a
+     * server has no entry yet. Uses synchronous `commit()` so seeded state is
+     * durable before JS overwrites the global device token.
      */
-    fun confirmServerDeviceToken(context: Context, serverUrl: String, fullDeviceToken: String) {
+    fun seedServerDeviceTokensIfAbsent(
+        context: Context,
+        serverUserIds: Map<String, String>,
+        legacyDeviceToken: String,
+    ) {
+        if (serverUserIds.isEmpty() || PushTokenFormat.parse(legacyDeviceToken) == null) {
+            return
+        }
+        synchronized(lock) {
+            ensureConfirmedTokensLoadedLocked(context)
+            var changed = false
+            for ((serverUrl, userId) in serverUserIds) {
+                if (serverUrl.isNotBlank() && !confirmedServerRegistrations.containsKey(serverUrl)) {
+                    confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(
+                        token = legacyDeviceToken,
+                        userId = userId.trim(),
+                    )
+                    changed = true
+                }
+            }
+            if (changed) {
+                persistConfirmedTokensLocked(context, synchronous = true)
+            }
+        }
+    }
+
+    /**
+     * Records a server session's confirmed device token and account ID ONLY
+     * after `PUT /api/v4/users/sessions/device` succeeds for [serverUrl].
+     */
+    fun confirmServerDeviceToken(
+        context: Context,
+        serverUrl: String,
+        fullDeviceToken: String,
+        userId: String = "",
+    ) {
         if (serverUrl.isBlank() || PushTokenFormat.parse(fullDeviceToken) == null) {
             return
         }
         synchronized(lock) {
             ensureConfirmedTokensLoadedLocked(context)
-            confirmedServerTokens[serverUrl] = fullDeviceToken
+            confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(
+                token = fullDeviceToken,
+                userId = userId.trim(),
+            )
             persistConfirmedTokensLocked(context)
         }
     }
 
     /**
-     * Removes a server session's confirmed device token when the server is logged
-     * out or removed from this installation.
+     * Removes a single server session's confirmed device token and dedupe entries
+     * on logout or server removal without affecting other servers. Uses synchronous
+     * `commit()` so a subsequent login on the same URL cannot inherit stale state.
      */
     fun clearConfirmedServerDeviceToken(context: Context, serverUrl: String) {
         if (serverUrl.isBlank()) {
@@ -128,24 +197,40 @@ object PushProviderManager {
         }
         synchronized(lock) {
             ensureConfirmedTokensLoadedLocked(context)
-            if (confirmedServerTokens.remove(serverUrl) != null) {
-                persistConfirmedTokensLocked(context)
+            if (confirmedServerRegistrations.remove(serverUrl) != null) {
+                persistConfirmedTokensLocked(context, synchronous = true)
+            }
+            val prefix = "$serverUrl\u0000"
+            val it = seenTrustedNotifications.keys.iterator()
+            while (it.hasNext()) {
+                if (it.next().startsWith(prefix)) {
+                    it.remove()
+                }
             }
         }
     }
 
-    fun getConfirmedServerTokens(context: Context): Map<String, String> {
+    fun getConfirmedServerRegistrations(context: Context): Map<String, ConfirmedServerRegistration> {
         synchronized(lock) {
             ensureConfirmedTokensLoadedLocked(context)
-            return LinkedHashMap(confirmedServerTokens)
+            return LinkedHashMap(confirmedServerRegistrations)
         }
     }
 
+    fun getConfirmedServerTokens(context: Context): Map<String, String> {
+        val regs = getConfirmedServerRegistrations(context)
+        val out = LinkedHashMap<String, String>(regs.size)
+        for ((url, reg) in regs) {
+            out[url] = reg.token
+        }
+        return out
+    }
+
     fun getConfirmedProviders(context: Context): Set<String> {
-        val snapshot = getConfirmedServerTokens(context)
+        val snapshot = getConfirmedServerRegistrations(context)
         val providers = LinkedHashSet<String>()
-        for (token in snapshot.values) {
-            PushTokenFormat.parse(token)?.provider?.let { providers.add(it) }
+        for (reg in snapshot.values) {
+            PushTokenFormat.parse(reg.token)?.provider?.let { providers.add(it) }
         }
         return providers
     }
@@ -159,26 +244,44 @@ object PushProviderManager {
         )
     }
 
+    private fun resolveMatchingConfirmedToken(
+        context: Context,
+        serverUrl: String,
+        currentUserId: String?,
+    ): ParsedPushToken? {
+        val reg = getConfirmedServerRegistrations(context)[serverUrl] ?: return null
+        // Account isolation: if the stored confirmed registration was bound to a
+        // different userId on this URL, never authorize that previous account's
+        // token for the new user session.
+        if (reg.userId.isNotBlank() && !currentUserId.isNullOrBlank() && reg.userId != currentUserId) {
+            return null
+        }
+        return PushTokenFormat.parse(reg.token)
+    }
+
     /**
      * Computes the exact raw device tokens authorized to verify a signed push
-     * for [serverUrl] arriving on [deliveryProvider]:
-     * - If [serverUrl] has a confirmed registration, its raw token is allowed when
-     *   its provider matches [deliveryProvider].
+     * for [serverUrl] / [currentUserId] arriving on [deliveryProvider]:
+     * - If [serverUrl] has a confirmed registration matching [currentUserId],
+     *   its raw token is allowed when its provider matches [deliveryProvider].
      * - If the global stored token differs from [serverUrl]'s confirmed token
-     *   (pending migration or rotation) and matches [deliveryProvider], the new
-     *   global raw token is also allowed so pushes sent right as the server
-     *   processes the PUT are not rejected.
+     *   (pending migration/rotation or fresh session before first PUT) and
+     *   matches [deliveryProvider], the global raw token is allowed.
      * - Once [serverUrl] has confirmed the global token on another provider, old
      *   channels return an empty list and are rejected.
+     * - A confirmed registration belonging to a different [currentUserId] on the
+     *   same URL is never authorized.
      */
     @JvmStatic
+    @JvmOverloads
     fun getAllowedDeviceTokensForServer(
         context: Context,
         serverUrl: String,
         deliveryProvider: String,
         globalStoredDeviceToken: String?,
+        currentUserId: String? = null,
     ): List<String> {
-        val confirmedToken = PushTokenFormat.parse(getConfirmedServerTokens(context)[serverUrl])
+        val confirmedToken = resolveMatchingConfirmedToken(context, serverUrl, currentUserId)
         val globalToken = PushTokenFormat.parse(globalStoredDeviceToken)
         val allowed = LinkedHashSet<String>()
 
@@ -201,13 +304,15 @@ object PushProviderManager {
      * is permitted on [deliveryProvider].
      */
     @JvmStatic
+    @JvmOverloads
     fun isChannelAllowedForUnsignedServer(
         context: Context,
         serverUrl: String,
         deliveryProvider: String,
         globalStoredDeviceToken: String?,
+        currentUserId: String? = null,
     ): Boolean {
-        val confirmedToken = PushTokenFormat.parse(getConfirmedServerTokens(context)[serverUrl])
+        val confirmedToken = resolveMatchingConfirmedToken(context, serverUrl, currentUserId)
         val globalToken = PushTokenFormat.parse(globalStoredDeviceToken)
         if (confirmedToken != null) {
             if (confirmedToken.provider == deliveryProvider) {
@@ -222,17 +327,22 @@ object PushProviderManager {
     }
 
     /**
-     * Marks a verified `(serverUrl, ackId)` notification as processed.
-     * Returns `true` if this is the first time this trusted event is seen, or
-     * `false` if it is an identical duplicate within the same server session.
-     * Must ONLY be called AFTER signature verification succeeds.
+     * Marks a cryptographically verified `(serverUrl, userId, ackId)` notification
+     * as processed. Returns `true` on first occurrence, `false` on identical
+     * duplicate within the same server/user session.
+     * Must ONLY be called AFTER cryptographic signature verification succeeds.
      */
     @JvmStatic
-    fun markTrustedNotificationSeen(serverUrl: String?, ackId: String?): Boolean {
+    @JvmOverloads
+    fun markTrustedNotificationSeen(
+        serverUrl: String?,
+        ackId: String?,
+        userId: String? = null,
+    ): Boolean {
         if (serverUrl.isNullOrBlank() || ackId.isNullOrBlank()) {
             return true
         }
-        val key = "$serverUrl\u0000$ackId"
+        val key = "$serverUrl\u0000${userId.orEmpty()}\u0000$ackId"
         synchronized(lock) {
             if (seenTrustedNotifications.containsKey(key)) {
                 return false
@@ -322,7 +432,24 @@ object PushProviderManager {
                 lastToken = null
                 reactContext = null
                 confirmedTokensLoaded = false
-                confirmedServerTokens.clear()
+                confirmedServerRegistrations.clear()
+                seenTrustedNotifications.clear()
+            }
+            tokenSequence = 0L
+        }
+    }
+
+    /**
+     * Simulates a process restart in tests: clears all in-memory caches while
+     * leaving the underlying SharedPreferences intact so the next read reloads
+     * persisted server registrations from disk.
+     */
+    internal fun simulateProcessRestartForTesting() {
+        synchronized(deliveryLock) {
+            synchronized(lock) {
+                lastToken = null
+                confirmedTokensLoaded = false
+                confirmedServerRegistrations.clear()
                 seenTrustedNotifications.clear()
             }
             tokenSequence = 0L

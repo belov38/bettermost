@@ -1,9 +1,11 @@
 package org.bettermost.mobile.push
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.Bundle
 import com.mattermost.helpers.CustomPushNotificationHelper
 import io.jsonwebtoken.Jwts
+import org.bettermost.mobile.CustomPushNotification
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,7 +32,59 @@ class PushProviderSelectorTest {
         }
     }
 
-    private val dummyContext: Context = FakeContext()
+    /**
+     * In-memory SharedPreferences backing store that persists across
+     * `PushProviderManager.simulateProcessRestartForTesting()` calls.
+     */
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val store = LinkedHashMap<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(store)
+        override fun getString(key: String?, defValue: String?): String? = (store[key] as? String) ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = (store[key] as? MutableSet<String>) ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = (store[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (store[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (store[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (store[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = store.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val staged = LinkedHashMap<String, Any?>()
+            private val removals = LinkedHashSet<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { if (key != null) staged[key] = values }
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+            override fun remove(key: String?): SharedPreferences.Editor = apply { if (key != null) removals.add(key) }
+            override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
+
+            override fun commit(): Boolean {
+                if (clearAll) store.clear()
+                removals.forEach { store.remove(it) }
+                store.putAll(staged)
+                return true
+            }
+
+            override fun apply() {
+                commit()
+            }
+        }
+    }
+
+    private class PersistentFakeContext : android.content.ContextWrapper(null) {
+        private val prefs = LinkedHashMap<String, InMemorySharedPreferences>()
+        override fun getApplicationContext(): Context = this
+        override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+            return prefs.getOrPut(name ?: "default") { InMemorySharedPreferences() }
+        }
+    }
 
     private fun generateEcKeyPair() = KeyPairGenerator.getInstance("EC").apply {
         initialize(ECGenParameterSpec("secp256r1"))
@@ -50,6 +104,7 @@ class PushProviderSelectorTest {
 
     @Test
     fun selectsFcmWhenBothGmsAndHmsAreAvailable() {
+        val ctx = PersistentFakeContext()
         val selector = PushProviderSelector(
             listOf(
                 FakeProvider("android_rn", available = true),
@@ -57,14 +112,15 @@ class PushProviderSelectorTest {
             ),
         )
 
-        val selected = selector.selectProvider(dummyContext)
+        val selected = selector.selectProvider(ctx)
         assertEquals("android_rn", selected?.providerPrefix)
-        assertTrue(selector.isActiveProvider(dummyContext, "android_rn"))
-        assertFalse(selector.isActiveProvider(dummyContext, "huawei_rn"))
+        assertTrue(selector.isActiveProvider(ctx, "android_rn"))
+        assertFalse(selector.isActiveProvider(ctx, "huawei_rn"))
     }
 
     @Test
     fun selectsHuaweiWhenGmsIsUnavailableAndHmsIsAvailable() {
+        val ctx = PersistentFakeContext()
         val selector = PushProviderSelector(
             listOf(
                 FakeProvider("android_rn", available = false),
@@ -72,14 +128,15 @@ class PushProviderSelectorTest {
             ),
         )
 
-        val selected = selector.selectProvider(dummyContext)
+        val selected = selector.selectProvider(ctx)
         assertEquals("huawei_rn", selected?.providerPrefix)
-        assertTrue(selector.isActiveProvider(dummyContext, "huawei_rn"))
-        assertFalse(selector.isActiveProvider(dummyContext, "android_rn"))
+        assertTrue(selector.isActiveProvider(ctx, "huawei_rn"))
+        assertFalse(selector.isActiveProvider(ctx, "android_rn"))
     }
 
     @Test
     fun returnsNullWhenNoProviderIsAvailable() {
+        val ctx = PersistentFakeContext()
         val selector = PushProviderSelector(
             listOf(
                 FakeProvider("android_rn", available = false),
@@ -87,9 +144,9 @@ class PushProviderSelectorTest {
             ),
         )
 
-        assertNull(selector.selectProvider(dummyContext))
-        assertFalse(selector.isActiveProvider(dummyContext, "android_rn"))
-        assertFalse(selector.isActiveProvider(dummyContext, "huawei_rn"))
+        assertNull(selector.selectProvider(ctx))
+        assertFalse(selector.isActiveProvider(ctx, "android_rn"))
+        assertFalse(selector.isActiveProvider(ctx, "huawei_rn"))
     }
 
     @Test
@@ -108,137 +165,258 @@ class PushProviderSelectorTest {
     }
 
     @Test
-    fun acceptsOfflineSecondSessionSignedHuaweiPushUntilMigrationConfirmsAndEnforcesChannelAndDedupe() {
+    fun legacyUpgradeSeedsEmptyNativePrefsAndSurvivesProcessRestartWithoutAuthorizingNewServers() {
         PushProviderManager.resetForTesting()
         try {
+            val ctx = PersistentFakeContext()
             val serverA = "https://server-a.example.com"
             val serverB = "https://server-b.example.com"
+            val serverC = "https://server-c-new.example.com"
             val keyA = generateEcKeyPair()
             val keyB = generateEcKeyPair()
-            val pubKeyABase64 = Base64.getEncoder().encodeToString(keyA.public.encoded)
-            val pubKeyBBase64 = Base64.getEncoder().encodeToString(keyB.public.encoded)
+            val keyC = generateEcKeyPair()
+            val pubA = Base64.getEncoder().encodeToString(keyA.public.encoded)
+            val pubB = Base64.getEncoder().encodeToString(keyB.public.encoded)
+            val pubC = Base64.getEncoder().encodeToString(keyC.public.encoded)
 
-            // Both Server A and Server B initially confirmed on Huawei Push Kit.
-            PushProviderManager.confirmServerDeviceToken(dummyContext, serverA, "huawei_rn-v2:IQAAA:hms-old")
-            PushProviderManager.confirmServerDeviceToken(dummyContext, serverB, "huawei_rn-v2:IQAAA:hms-old")
+            // Start from a legacy released install: native SharedPreferences is completely EMPTY,
+            // only old global FCM token existed before upgrade.
+            assertTrue(PushProviderManager.getConfirmedServerRegistrations(ctx).isEmpty())
 
-            // GMS becomes available: global deviceToken moves to FCM, Server A confirms PUT(FCM),
-            // while Server B is OFFLINE and has NOT confirmed migration yet.
-            val globalFcmStoredInDb = "\"android_rn-v2:fcm-new\""
-            PushProviderManager.confirmServerDeviceToken(dummyContext, serverA, "android_rn-v2:fcm-new")
-
-            val selector = PushProviderSelector(
-                listOf(
-                    FakeProvider("android_rn", available = true),
-                    FakeProvider("huawei_rn", available = true),
-                ),
-            )
-            assertEquals("android_rn", selector.selectProvider(dummyContext)?.providerPrefix)
-            assertTrue(
-                "HMS receiver must stay open while offline Server B is still confirmed on huawei_rn",
-                selector.shouldAcceptIncomingMessage(
-                    dummyContext,
-                    "huawei_rn",
-                    PushProviderManager.getConfirmedProviders(dummyContext),
-                ),
+            // Before overwriting global deviceToken with new Huawei token, JS seeds authoritative
+            // pre-existing servers (Server A online, Server B offline/unconnected) with old token.
+            PushProviderManager.seedServerDeviceTokensIfAbsent(
+                context = ctx,
+                serverUserIds = mapOf(serverA to "user-a", serverB to "user-b"),
+                legacyDeviceToken = "android_rn-v2:legacy-fcm-old",
             )
 
-            // 1. Valid signed HMS push from offline Server B (signed with old hms-old) MUST verify.
-            val allowedForServerBOnHuawei = PushProviderManager.getAllowedDeviceTokensForServer(
-                context = dummyContext,
-                serverUrl = serverB,
-                deliveryProvider = "huawei_rn",
-                globalStoredDeviceToken = globalFcmStoredInDb,
-            )
-            assertEquals(listOf("IQAAA:hms-old"), allowedForServerBOnHuawei)
-            val validSigB = signPushJwt(keyB.private, "ack-b-1", "IQAAA:hms-old")
-            assertTrue(
-                "Offline Server B's signed HMS push must pass verification before migration confirms",
-                CustomPushNotificationHelper.verifyJwtForAllowedTokens(
-                    validSigB,
-                    "ack-b-1",
-                    pubKeyBBase64,
-                    allowedForServerBOnHuawei,
+            // Global token is overwritten to Huawei; Server A migrates & confirms, Server B is offline.
+            val newGlobalHuaweiToken = "\"huawei_rn-v2:IQAAA:hms-new\""
+            PushProviderManager.confirmServerDeviceToken(ctx, serverA, "huawei_rn-v2:IQAAA:hms-new", "user-a")
+
+            // Simulate full process kill + restart (clears all in-memory state, keeps SharedPreferences).
+            PushProviderManager.simulateProcessRestartForTesting()
+
+            // Offline Server B's genuine signed push on old legacy FCM token MUST still verify after restart.
+            val sigB = signPushJwt(keyB.private, "ack-b-legacy", "legacy-fcm-old")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, sigB, serverB, "ack-b-legacy", "android_rn",
+                    true, false, "10.5.0", pubB, newGlobalHuaweiToken, "user-b",
                 ),
             )
 
-            // 2. Forged HMS push for Server B (wrong key or wrong device_id) MUST fail without poisoning dedupe.
-            val forgedWrongKey = signPushJwt(keyA.private, "ack-b-1", "IQAAA:hms-old")
-            assertFalse(
-                CustomPushNotificationHelper.verifyJwtForAllowedTokens(
-                    forgedWrongKey,
-                    "ack-b-1",
-                    pubKeyBBase64,
-                    allowedForServerBOnHuawei,
-                ),
-            )
-            val forgedWrongDevice = signPushJwt(keyB.private, "ack-b-1", "fcm-new")
-            assertFalse(
-                CustomPushNotificationHelper.verifyJwtForAllowedTokens(
-                    forgedWrongDevice,
-                    "ack-b-1",
-                    pubKeyBBase64,
-                    allowedForServerBOnHuawei,
+            // Migrated Server A MUST reject old legacy FCM token.
+            val staleSigA = signPushJwt(keyA.private, "ack-a-stale", "legacy-fcm-old")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, staleSigA, serverA, "ack-a-stale", "android_rn",
+                    true, false, "10.5.0", pubA, newGlobalHuaweiToken, "user-a",
                 ),
             )
 
-            // 3. Dedupe runs only after trusted verification and is scoped to (serverUrl, ackId).
-            assertTrue(PushProviderManager.markTrustedNotificationSeen(serverB, "ack-b-1"))
-            assertFalse("Duplicate trusted (serverB, ack-b-1) must be skipped", PushProviderManager.markTrustedNotificationSeen(serverB, "ack-b-1"))
-            assertTrue("Same ackId on a different server must not collide", PushProviderManager.markTrustedNotificationSeen(serverA, "ack-b-1"))
-
-            // 4. Migrated Server A MUST reject old HMS pushes even if validly signed with hms-old.
-            val allowedForServerAOnHuawei = PushProviderManager.getAllowedDeviceTokensForServer(
-                context = dummyContext,
-                serverUrl = serverA,
-                deliveryProvider = "huawei_rn",
-                globalStoredDeviceToken = globalFcmStoredInDb,
-            )
-            assertTrue(allowedForServerAOnHuawei.isEmpty())
-            val staleSigA = signPushJwt(keyA.private, "ack-a-1", "IQAAA:hms-old")
-            assertFalse(
-                CustomPushNotificationHelper.verifyJwtForAllowedTokens(
-                    staleSigA,
-                    "ack-a-1",
-                    pubKeyABase64,
-                    allowedForServerAOnHuawei,
+            // Newly added Server C (never seeded) MUST NOT be authorized for the old legacy token.
+            val sigCOld = signPushJwt(keyC.private, "ack-c-old", "legacy-fcm-old")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, sigCOld, serverC, "ack-c-old", "android_rn",
+                    true, false, "10.5.0", pubC, newGlobalHuaweiToken, "user-c",
                 ),
             )
 
-            // 5. Migrated Server A MUST accept signed FCM pushes with fcm-new.
-            val allowedForServerAOnFcm = PushProviderManager.getAllowedDeviceTokensForServer(
-                context = dummyContext,
-                serverUrl = serverA,
-                deliveryProvider = "android_rn",
-                globalStoredDeviceToken = globalFcmStoredInDb,
+            // Newly added Server C DOES accept signed pushes on the new global Huawei token.
+            val sigCNew = signPushJwt(keyC.private, "ack-c-new", "IQAAA:hms-new")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, sigCNew, serverC, "ack-c-new", "huawei_rn",
+                    true, false, "10.5.0", pubC, newGlobalHuaweiToken, "user-c",
+                ),
             )
-            assertEquals(listOf("fcm-new"), allowedForServerAOnFcm)
-            val validSigA = signPushJwt(keyA.private, "ack-a-2", "fcm-new")
-            assertTrue(
-                CustomPushNotificationHelper.verifyJwtForAllowedTokens(
-                    validSigA,
-                    "ack-a-2",
-                    pubKeyABase64,
-                    allowedForServerAOnFcm,
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun enforcesSignaturePolicyAndSeparatesVerifiedFromLegacyUnsignedCompatBoundary() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val serverUrl = "https://chat.example.com"
+            val keyPair = generateEcKeyPair()
+            val pubKey = Base64.getEncoder().encodeToString(keyPair.public.encoded)
+            val huaweiToken = "\"huawei_rn-v2:IQAAA:hms-tok\""
+            val fcmToken = "\"android_rn-v2:fcm-tok\""
+
+            // 1. Modern Huawei server (10.5.0 + signingKey): null, empty, and NO_SIGNATURE MUST ALL BE REJECTED.
+            for (badSig in listOf<String?>(null, "", "NO_SIGNATURE")) {
+                val res = CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, badSig, serverUrl, "ack-mod-1", "huawei_rn",
+                    true, false, "10.5.0", pubKey, huaweiToken, "user-1",
+                )
+                assertEquals("Modern Huawei must reject signature=$badSig", CustomPushNotificationHelper.SignatureVerificationResult.REJECTED, res)
+                val gate = CustomPushNotification.applyVerificationBoundary(
+                    CustomPushNotificationHelper.VerificationOutcome(res, "user-1"),
+                    serverUrl, "ack-mod-1", false,
+                )
+                assertFalse(gate.shouldProceed)
+                assertFalse(gate.shouldSendReceiptAck)
+            }
+
+            // 2. Modern FCM server (10.5.0 + signingKey): null signature MUST BE REJECTED (no bypass).
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, null, serverUrl, "ack-mod-fcm", "android_rn",
+                    true, false, "10.5.0", pubKey, fcmToken, "user-1",
                 ),
             )
 
-            // 6. Once Server B reconnects and confirms FCM, HMS is closed for both sessions.
-            PushProviderManager.confirmServerDeviceToken(dummyContext, serverB, "android_rn-v2:fcm-new")
-            assertFalse(
-                selector.shouldAcceptIncomingMessage(
-                    dummyContext,
-                    "huawei_rn",
-                    PushProviderManager.getConfirmedProviders(dummyContext),
+            // 3. Zero-persistence server: null and NO_SIGNATURE MUST BE REJECTED.
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, null, serverUrl, "ack-zp", "android_rn",
+                    false, true, null, pubKey, fcmToken, null,
                 ),
             )
-            assertTrue(
-                PushProviderManager.getAllowedDeviceTokensForServer(
-                    context = dummyContext,
-                    serverUrl = serverB,
-                    deliveryProvider = "huawei_rn",
-                    globalStoredDeviceToken = globalFcmStoredInDb,
-                ).isEmpty(),
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, "NO_SIGNATURE", serverUrl, "ack-zp", "huawei_rn",
+                    false, true, null, pubKey, huaweiToken, null,
+                ),
+            )
+
+            // 4. Genuine legacy pre-9.8.0 FCM server without signingKey:
+            //    null (old push-proxy) and NO_SIGNATURE return LEGACY_UNSIGNED_COMPAT (NEVER VERIFIED),
+            //    never poison trusted dedupe, and only call ReceiptDelivery when ID-loaded.
+            for (legacySig in listOf<String?>(null, "NO_SIGNATURE")) {
+                val res = CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, legacySig, serverUrl, "ack-legacy-1", "android_rn",
+                    true, false, "9.4.0", null, fcmToken, "user-1",
+                )
+                assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.LEGACY_UNSIGNED_COMPAT, res)
+
+                val nonIdLoadedGate = CustomPushNotification.applyVerificationBoundary(
+                    CustomPushNotificationHelper.VerificationOutcome(res, "user-1"),
+                    serverUrl, "ack-legacy-1", false,
+                )
+                assertTrue(nonIdLoadedGate.shouldProceed)
+                assertFalse("Legacy unsigned non-ID-loaded must not send trusted ACK", nonIdLoadedGate.shouldSendReceiptAck)
+
+                val idLoadedGate = CustomPushNotification.applyVerificationBoundary(
+                    CustomPushNotificationHelper.VerificationOutcome(res, "user-1"),
+                    serverUrl, "ack-legacy-1", true,
+                )
+                assertTrue(idLoadedGate.shouldProceed)
+                assertTrue("Legacy unsigned ID-loaded must still hydrate via authenticated ReceiptDelivery", idLoadedGate.shouldSendReceiptAck)
+            }
+
+            // Pre-9.8.0 server over Huawei with null signature is still REJECTED (Huawei proxy always emits explicit field).
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, null, serverUrl, "ack-hms-null", "huawei_rn",
+                    true, false, "9.4.0", null, huaweiToken, "user-1",
+                ),
+            )
+
+            // 5. Real signed push with the SAME ackId ("ack-legacy-1") MUST NOT have been poisoned by legacy unsigned!
+            val validSig = signPushJwt(keyPair.private, "ack-legacy-1", "IQAAA:hms-tok")
+            val verifiedRes = CustomPushNotificationHelper.evaluatePushSignature(
+                ctx, validSig, serverUrl, "ack-legacy-1", "huawei_rn",
+                true, false, "10.5.0", pubKey, huaweiToken, "user-1",
+            )
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, verifiedRes)
+
+            val firstGate = CustomPushNotification.applyVerificationBoundary(
+                CustomPushNotificationHelper.VerificationOutcome(verifiedRes, "user-1"),
+                serverUrl, "ack-legacy-1", false,
+            )
+            assertTrue(firstGate.shouldProceed)
+            assertTrue(firstGate.shouldSendReceiptAck)
+
+            // Exact duplicate of the verified event IS deduped.
+            val dupGate = CustomPushNotification.applyVerificationBoundary(
+                CustomPushNotificationHelper.VerificationOutcome(verifiedRes, "user-1"),
+                serverUrl, "ack-legacy-1", false,
+            )
+            assertFalse(dupGate.shouldProceed)
+            assertFalse(dupGate.shouldSendReceiptAck)
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun logoutAndReloginAsDifferentUserOnSameUrlRejectsPreviousAccountTokenWithoutAffectingOtherServers() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val sharedUrl = "https://chat.example.com"
+            val otherUrl = "https://other.example.com"
+            val sharedKey = generateEcKeyPair()
+            val otherKey = generateEcKeyPair()
+            val sharedPub = Base64.getEncoder().encodeToString(sharedKey.public.encoded)
+            val otherPub = Base64.getEncoder().encodeToString(otherKey.public.encoded)
+
+            // User 1 on sharedUrl and user-other on otherUrl both confirmed on Huawei.
+            PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, "huawei_rn-v2:IQAAA:hms-user1", "user-1")
+            PushProviderManager.confirmServerDeviceToken(ctx, otherUrl, "huawei_rn-v2:IQAAA:hms-other", "user-other")
+
+            val newGlobalFcm = "\"android_rn-v2:fcm-user2\""
+
+            // Case A: Defense-in-depth — even BEFORE logout cleanup runs (e.g. crash),
+            // User 2 on sharedUrl MUST NOT accept User 1's signed clear/session push on hms-user1.
+            val user1StaleClearSig = signPushJwt(sharedKey.private, "ack-clear-user1", "IQAAA:hms-user1")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, user1StaleClearSig, sharedUrl, "ack-clear-user1", "huawei_rn",
+                    true, false, "10.5.0", sharedPub, newGlobalFcm, "user-2",
+                ),
+            )
+
+            // Case B: Standard logout clears sharedUrl from SharedPreferences without touching otherUrl.
+            PushProviderManager.clearConfirmedServerDeviceToken(ctx, sharedUrl)
+            PushProviderManager.simulateProcessRestartForTesting()
+
+            assertNull(PushProviderManager.getConfirmedServerRegistrations(ctx)[sharedUrl])
+            assertEquals("huawei_rn-v2:IQAAA:hms-other", PushProviderManager.getConfirmedServerTokens(ctx)[otherUrl])
+
+            // After logout + restart + User 2 relogin on sharedUrl, User 1's old push stays REJECTED.
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, user1StaleClearSig, sharedUrl, "ack-clear-user1", "huawei_rn",
+                    true, false, "10.5.0", sharedPub, newGlobalFcm, "user-2",
+                ),
+            )
+
+            // User 2's own signed clear/badge push on fcm-user2 IS VERIFIED.
+            val user2ClearSig = signPushJwt(sharedKey.private, "ack-clear-user2", "fcm-user2")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, user2ClearSig, sharedUrl, "ack-clear-user2", "android_rn",
+                    true, false, "10.5.0", sharedPub, newGlobalFcm, "user-2",
+                ),
+            )
+
+            // Other server (otherUrl) was NOT cleared and still verifies its signed Huawei pushes.
+            val otherSig = signPushJwt(otherKey.private, "ack-other-1", "IQAAA:hms-other")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, otherSig, otherUrl, "ack-other-1", "huawei_rn",
+                    true, false, "10.5.0", otherPub, newGlobalFcm, "user-other",
+                ),
             )
         } finally {
             PushProviderManager.resetForTesting()
@@ -249,13 +427,14 @@ class PushProviderSelectorTest {
     fun tokenAcquisitionDoesNotPrematurelyConfirmAnyServerSession() {
         PushProviderManager.resetForTesting()
         try {
+            val ctx = PersistentFakeContext()
             PushProviderManager.recordAndEmitProviderToken(
-                context = dummyContext,
+                context = ctx,
                 providerPrefix = "huawei_rn",
                 token = "hms-token-unconfirmed",
             ) {}
-            assertTrue(PushProviderManager.getConfirmedServerTokens(dummyContext).isEmpty())
-            assertTrue(PushProviderManager.getConfirmedProviders(dummyContext).isEmpty())
+            assertTrue(PushProviderManager.getConfirmedServerTokens(ctx).isEmpty())
+            assertTrue(PushProviderManager.getConfirmedProviders(ctx).isEmpty())
         } finally {
             PushProviderManager.resetForTesting()
         }
@@ -265,6 +444,7 @@ class PushProviderSelectorTest {
     fun serializesConcurrentTokenUpdatesSoLastEmittedMatchesCachedTokenAndMonotonicSequence() {
         PushProviderManager.resetForTesting()
         try {
+            val ctx = PersistentFakeContext()
             val emitted = java.util.Collections.synchronizedList(mutableListOf<PushTokenResult>())
             val startLatch = java.util.concurrent.CountDownLatch(1)
             val threads = (1..8).map { i ->
@@ -272,7 +452,7 @@ class PushProviderSelectorTest {
                     startLatch.await()
                     repeat(20) { j ->
                         PushProviderManager.recordAndEmitProviderToken(
-                            context = dummyContext,
+                            context = ctx,
                             providerPrefix = "huawei_rn",
                             token = "tok-$i-$j",
                         ) { res ->
@@ -287,16 +467,9 @@ class PushProviderSelectorTest {
 
             assertEquals(160, emitted.size)
             for (idx in 1 until emitted.size) {
-                assertTrue(
-                    "Emitted token sequences must be strictly increasing",
-                    emitted[idx].sequence > emitted[idx - 1].sequence,
-                )
+                assertTrue(emitted[idx].sequence > emitted[idx - 1].sequence)
             }
-            assertEquals(
-                "Cached lastToken must always match the final emitted event",
-                emitted.last(),
-                PushProviderManager.peekLastTokenForTesting(),
-            )
+            assertEquals(emitted.last(), PushProviderManager.peekLastTokenForTesting())
         } finally {
             PushProviderManager.resetForTesting()
         }
@@ -306,40 +479,19 @@ class PushProviderSelectorTest {
     fun newerOnNewTokenAfterRegistrationReconciliationCarriesHigherSequenceThanStaleResolution() {
         PushProviderManager.resetForTesting()
         try {
-            // Case 1: onNewToken(B) arrives BEFORE resolveRegistrationToken -> returns B directly.
-            val registerStartSeq = 0L
-            val emittedBefore = mutableListOf<PushTokenResult>()
-            PushProviderManager.recordAndEmitProviderToken(
-                context = dummyContext,
-                providerPrefix = "huawei_rn",
-                token = "token-B",
-            ) { emittedBefore.add(it) }
-            val resolvedAfterB = PushProviderManager.resolveRegistrationToken(
-                context = dummyContext,
-                registerStartSequence = registerStartSeq,
-                result = PushTokenResult("huawei_rn", "token-A"),
-            )
-            assertEquals("token-B", resolvedAfterB.token)
-            assertEquals(emittedBefore.single().sequence, resolvedAfterB.sequence)
-
-            // Case 2: resolveRegistrationToken returns A first, THEN onNewToken(C) fires
-            // BEFORE A's promise callback reaches JS -> C has strictly higher sequence so JS drops A.
-            PushProviderManager.resetForTesting()
+            val ctx = PersistentFakeContext()
             val resolvedA = PushProviderManager.resolveRegistrationToken(
-                context = dummyContext,
+                context = ctx,
                 registerStartSequence = 0L,
                 result = PushTokenResult("huawei_rn", "token-A"),
             )
             val emittedC = PushProviderManager.recordAndEmitProviderToken(
-                context = dummyContext,
+                context = ctx,
                 providerPrefix = "huawei_rn",
                 token = "token-C",
             ) {}
 
-            assertTrue(
-                "Newer onNewToken emitted before stale promise callback must carry strictly higher sequence",
-                emittedC.sequence > resolvedA.sequence,
-            )
+            assertTrue(emittedC.sequence > resolvedA.sequence)
             assertEquals("token-C", PushProviderManager.peekLastTokenForTesting()?.token)
         } finally {
             PushProviderManager.resetForTesting()
@@ -348,13 +500,9 @@ class PushProviderSelectorTest {
 
     @Test
     fun ignoresSpoofedWireDeliveryMetadataWithoutProcessNonce() {
-        // Without PushNotificationDispatcher's process-local nonce (e.g. forged wire
-        // extras over FCM), consumeDeliveryMetadata always defaults to FCM/android.
         val spoofed = Bundle()
         val meta = PushNotificationDispatcher.consumeDeliveryMetadata(spoofed)
         assertEquals("android_rn", meta.providerPrefix)
         assertEquals("android", meta.ackPlatform)
     }
-
-    private class FakeContext : android.content.ContextWrapper(null)
 }

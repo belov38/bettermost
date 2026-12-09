@@ -47,8 +47,10 @@ import {
     getActiveAndroidPushProvider,
     getLastRegisteredAndroidPushToken,
     hasPendingDeviceTokenSync,
+    hasUnmigratedConfirmedServer,
     isSupportedAndroidPushPrefix,
     registerAndroidPushProvider,
+    seedLegacyServerDeviceTokens,
     subscribeToAndroidPushTokenUpdates,
     syncDeviceTokenWithServers,
 } from './push_provider';
@@ -425,6 +427,13 @@ class PushNotificationsSingleton {
             }
 
             const tokenChanged = previousToken !== token;
+            if (tokenChanged && previousToken) {
+                // Seed pre-existing servers with the old global token BEFORE
+                // overwriting global deviceToken so offline/unconnected servers
+                // continue verifying signed pushes on their old token/channel.
+                await seedLegacyServerDeviceTokens(previousToken);
+            }
+
             if (isFirstRegistration || tokenChanged) {
                 await storeDeviceToken(token);
                 const redactedDeviceId = deviceToken.substring(0, 16);
@@ -435,7 +444,7 @@ class PushNotificationsSingleton {
                 this.requestNotificationReplyPermissions();
             }
 
-            if (tokenChanged || hasPendingDeviceTokenSync()) {
+            if (tokenChanged || hasPendingDeviceTokenSync() || (await hasUnmigratedConfirmedServer(token))) {
                 await syncDeviceTokenWithServers(token);
             }
         });

@@ -9,7 +9,8 @@ import {Device} from '@constants';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
-import {getConfigValue} from '@queries/servers/system';
+import {getAllServers} from '@queries/app/servers';
+import {getConfigValue, getCurrentUserId} from '@queries/servers/system';
 import {getFullErrorMessage} from '@utils/errors';
 import {isMinimumServerVersion} from '@utils/helpers';
 import {logDebug} from '@utils/log';
@@ -31,11 +32,18 @@ export type SyncSessionPropsResult = {
     error?: unknown;
 };
 
+type ConfirmedServerEntry = {
+    token: string;
+    userId: string;
+};
+
 type BettermostPushProviderNativeModule = {
     getActiveProvider?: () => Promise<string | null>;
     register?: () => Promise<AndroidPushTokenEvent | null>;
     getLastRegisteredToken?: () => Promise<AndroidPushTokenEvent | null>;
-    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string) => void;
+    seedServerDeviceTokensIfAbsent?: (serverUserIds: Record<string, string>, deviceToken: string) => Promise<void>;
+    getConfirmedServerDeviceTokens?: () => Promise<Record<string, ConfirmedServerEntry | string> | null>;
+    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string) => void;
     clearConfirmedServerDeviceToken?: (serverUrl: string) => void;
 };
 
@@ -54,9 +62,11 @@ const ALTERNATIVE_ANDROID_PUSH_PREFIXES = new Set<string>([
 ]);
 
 let latestDeviceToken = '';
-const syncedTokenByServer = new Map<string, string>();
+let confirmedTokensHydrated = false;
+const syncedEntryByServer = new Map<string, ConfirmedServerEntry>();
 const pendingSyncServers = new Set<string>();
 const inFlightSyncByServer = new Map<string, Promise<SyncSessionPropsResult>>();
+const serverLifecycleEpoch = new Map<string, number>();
 
 const getNativePushProvider = (): BettermostPushProviderNativeModule | undefined => {
     if (Platform.OS !== 'android') {
@@ -100,13 +110,13 @@ export const getDeviceTokenForLogin = (deviceToken: string): string => {
     return isAlternativeAndroidPushToken(deviceToken) ? '' : deviceToken;
 };
 
-const confirmServerAndroidPushToken = (serverUrl: string, deviceToken: string): void => {
+const confirmServerAndroidPushToken = (serverUrl: string, deviceToken: string, userId: string): void => {
     if (Platform.OS !== 'android' || !serverUrl || !deviceToken) {
         return;
     }
 
     try {
-        getNativePushProvider()?.confirmServerDeviceToken?.(serverUrl, deviceToken);
+        getNativePushProvider()?.confirmServerDeviceToken?.(serverUrl, deviceToken, userId);
     } catch (error) {
         logDebug('PushProvider: failed to confirm server device token', getFullErrorMessage(error));
     }
@@ -121,6 +131,132 @@ export const clearConfirmedServerAndroidPushToken = (serverUrl: string): void =>
         getNativePushProvider()?.clearConfirmedServerDeviceToken?.(serverUrl);
     } catch (error) {
         logDebug('PushProvider: failed to clear confirmed server device token', getFullErrorMessage(error));
+    }
+};
+
+/**
+ * Clears JS sync tracking and native confirmed push registration for a single
+ * server on logout/removal, and advances its lifecycle epoch so any stale
+ * in-flight PUT for the previous session cannot overwrite a future login.
+ */
+export const clearServerDeviceTokenState = (serverUrl: string): void => {
+    if (!serverUrl) {
+        return;
+    }
+    serverLifecycleEpoch.set(serverUrl, (serverLifecycleEpoch.get(serverUrl) ?? 0) + 1);
+    pendingSyncServers.delete(serverUrl);
+    syncedEntryByServer.delete(serverUrl);
+    clearConfirmedServerAndroidPushToken(serverUrl);
+};
+
+// Subscribe to DatabaseManager logout/removal events without creating a circular import.
+DatabaseManager.onServerRemoved?.(clearServerDeviceTokenState);
+
+const safeGetCurrentUserId = async (serverUrl: string): Promise<string> => {
+    try {
+        const db = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!db) {
+            return '';
+        }
+        return (await getCurrentUserId(db)) || '';
+    } catch {
+        return '';
+    }
+};
+
+const safeGetStoredDeviceToken = async (): Promise<string> => {
+    try {
+        return (await getDeviceToken()) || '';
+    } catch {
+        return '';
+    }
+};
+
+const getAuthoritativeExistingServerUrls = async (): Promise<string[]> => {
+    const urls = new Set<string>(Object.keys(DatabaseManager.serverDatabases));
+    try {
+        const allServers = await getAllServers();
+        for (const server of allServers) {
+            if (server?.url && server.identifier && server.lastActiveAt > 0) {
+                urls.add(server.url);
+            }
+        }
+    } catch (error) {
+        logDebug('PushProvider: failed to query authoritative servers', getFullErrorMessage(error));
+    }
+    return Array.from(urls);
+};
+
+const hydrateConfirmedServerTokensIfNeeded = async (): Promise<void> => {
+    if (confirmedTokensHydrated || Platform.OS !== 'android') {
+        return;
+    }
+    confirmedTokensHydrated = true;
+    const nativeModule = getNativePushProvider();
+    if (!nativeModule?.getConfirmedServerDeviceTokens) {
+        return;
+    }
+
+    try {
+        const persisted = await nativeModule.getConfirmedServerDeviceTokens();
+        if (!persisted) {
+            return;
+        }
+        for (const [serverUrl, rawEntry] of Object.entries(persisted)) {
+            if (!serverUrl || syncedEntryByServer.has(serverUrl)) {
+                continue;
+            }
+            if (typeof rawEntry === 'string' && rawEntry) {
+                syncedEntryByServer.set(serverUrl, {token: rawEntry, userId: ''});
+            } else if (rawEntry && typeof rawEntry === 'object' && rawEntry.token) {
+                syncedEntryByServer.set(serverUrl, {
+                    token: rawEntry.token,
+                    userId: rawEntry.userId || '',
+                });
+            }
+        }
+    } catch (error) {
+        logDebug('PushProvider: failed to hydrate confirmed server device tokens', getFullErrorMessage(error));
+    }
+};
+
+/**
+ * Conservatively seeds native `confirmed_server_tokens` from an existing legacy
+ * global device token BEFORE JS overwrites the global token with a new/rotated
+ * token. Covers all authoritative pre-existing logged-in servers (including
+ * servers not yet connected in `DatabaseManager.serverDatabases`) and never
+ * overwrites an already-confirmed entry or newly added servers.
+ */
+export const seedLegacyServerDeviceTokens = async (previousToken: string): Promise<void> => {
+    if (Platform.OS !== 'android' || !previousToken) {
+        return;
+    }
+
+    await hydrateConfirmedServerTokensIfNeeded();
+    const existingServerUrls = await getAuthoritativeExistingServerUrls();
+    if (!existingServerUrls.length) {
+        return;
+    }
+
+    const serverUserIds: Record<string, string> = {};
+    for (const serverUrl of existingServerUrls) {
+        if (!syncedEntryByServer.has(serverUrl)) {
+            // eslint-disable-next-line no-await-in-loop
+            const userId = await safeGetCurrentUserId(serverUrl);
+            serverUserIds[serverUrl] = userId;
+            syncedEntryByServer.set(serverUrl, {token: previousToken, userId});
+            pendingSyncServers.add(serverUrl);
+        }
+    }
+
+    if (!Object.keys(serverUserIds).length) {
+        return;
+    }
+
+    try {
+        await getNativePushProvider()?.seedServerDeviceTokensIfAbsent?.(serverUserIds, previousToken);
+    } catch (error) {
+        logDebug('PushProvider: failed to seed legacy confirmed server tokens', getFullErrorMessage(error));
     }
 };
 
@@ -193,24 +329,46 @@ export const hasPendingDeviceTokenSync = (serverUrl?: string): boolean => {
         if (pendingSyncServers.has(serverUrl)) {
             return true;
         }
-        return Boolean(latestDeviceToken && syncedTokenByServer.get(serverUrl) !== latestDeviceToken && serverUrl in DatabaseManager.serverDatabases);
+        return Boolean(
+            latestDeviceToken &&
+            syncedEntryByServer.get(serverUrl)?.token !== latestDeviceToken &&
+            serverUrl in DatabaseManager.serverDatabases,
+        );
     }
     return pendingSyncServers.size > 0;
 };
 
-export const resetDeviceTokenSyncState = (): void => {
-    latestDeviceToken = '';
-    syncedTokenByServer.clear();
-    pendingSyncServers.clear();
-    inFlightSyncByServer.clear();
+export const hasUnmigratedConfirmedServer = async (currentToken: string): Promise<boolean> => {
+    if (!currentToken) {
+        return false;
+    }
+    await hydrateConfirmedServerTokensIfNeeded();
+    for (const entry of syncedEntryByServer.values()) {
+        if (entry.token !== currentToken) {
+            return true;
+        }
+    }
+    return false;
 };
 
-const safeGetStoredDeviceToken = async (): Promise<string> => {
-    try {
-        return (await getDeviceToken()) || '';
-    } catch {
-        return '';
+export const resetDeviceTokenSyncState = (): void => {
+    latestDeviceToken = '';
+    confirmedTokensHydrated = false;
+    syncedEntryByServer.clear();
+    pendingSyncServers.clear();
+    inFlightSyncByServer.clear();
+    serverLifecycleEpoch.clear();
+};
+
+const isSessionStillValid = async (serverUrl: string, startEpoch: number, startUserId: string): Promise<{valid: boolean; userId: string}> => {
+    if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+        return {valid: false, userId: ''};
     }
+    const currentUserId = await safeGetCurrentUserId(serverUrl);
+    if (startUserId && currentUserId && currentUserId !== startUserId) {
+        return {valid: false, userId: currentUserId};
+    }
+    return {valid: true, userId: currentUserId || startUserId};
 };
 
 const executeSessionPropsPut = async (
@@ -218,12 +376,14 @@ const executeSessionPropsPut = async (
     options: SyncSessionPropsOptions,
 ): Promise<SyncSessionPropsResult> => {
     const {force = false, groupLabel} = options;
+    const startEpoch = serverLifecycleEpoch.get(serverUrl) ?? 0;
 
     if (force) {
         let fallbackToken = '';
         try {
             const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
             const serverVersion = await getConfigValue(database, 'Version');
+            const startUserId = (await getCurrentUserId(database).catch(() => '')) || '';
             fallbackToken = (await getDeviceToken()) || '';
             const voipDeviceToken = await getVoIPDeviceToken();
 
@@ -237,6 +397,10 @@ const executeSessionPropsPut = async (
             const res = await checkNotifications();
             const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
 
+            if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+                return {};
+            }
+
             // Re-read latestDeviceToken AFTER awaiting VoIP/permission checks so
             // a concurrent token update is never overwritten by an older token.
             const targetToken = latestDeviceToken || fallbackToken;
@@ -249,9 +413,14 @@ const executeSessionPropsPut = async (
                 groupLabel,
             );
 
+            const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId);
+            if (!sessionCheck.valid) {
+                return {};
+            }
+
             if (targetToken) {
-                syncedTokenByServer.set(serverUrl, targetToken);
-                confirmServerAndroidPushToken(serverUrl, targetToken);
+                syncedEntryByServer.set(serverUrl, {token: targetToken, userId: sessionCheck.userId});
+                confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId);
                 if (!latestDeviceToken || latestDeviceToken === targetToken) {
                     pendingSyncServers.delete(serverUrl);
                 } else {
@@ -261,7 +430,7 @@ const executeSessionPropsPut = async (
             }
             return {};
         } catch (error) {
-            if (latestDeviceToken || fallbackToken) {
+            if ((serverLifecycleEpoch.get(serverUrl) ?? 0) === startEpoch && (latestDeviceToken || fallbackToken)) {
                 pendingSyncServers.add(serverUrl);
             }
             logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
@@ -270,11 +439,10 @@ const executeSessionPropsPut = async (
     }
 
     if (!(serverUrl in DatabaseManager.serverDatabases)) {
-        pendingSyncServers.delete(serverUrl);
-        syncedTokenByServer.delete(serverUrl);
-        clearConfirmedServerAndroidPushToken(serverUrl);
         return {};
     }
+
+    const startUserId = await safeGetCurrentUserId(serverUrl);
 
     let notificationDisabled = false;
     try {
@@ -292,10 +460,7 @@ const executeSessionPropsPut = async (
         logDebug('PushProvider: failed to read VoIP device token', getFullErrorMessage(error));
     }
 
-    if (!(serverUrl in DatabaseManager.serverDatabases)) {
-        pendingSyncServers.delete(serverUrl);
-        syncedTokenByServer.delete(serverUrl);
-        clearConfirmedServerAndroidPushToken(serverUrl);
+    if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
         return {};
     }
 
@@ -304,7 +469,8 @@ const executeSessionPropsPut = async (
         pendingSyncServers.delete(serverUrl);
         return {};
     }
-    if (syncedTokenByServer.get(serverUrl) === targetToken) {
+    const existingEntry = syncedEntryByServer.get(serverUrl);
+    if (existingEntry?.token === targetToken && (!startUserId || existingEntry.userId === startUserId)) {
         pendingSyncServers.delete(serverUrl);
         return {};
     }
@@ -318,8 +484,14 @@ const executeSessionPropsPut = async (
             voipDeviceToken || undefined,
             groupLabel,
         );
-        syncedTokenByServer.set(serverUrl, targetToken);
-        confirmServerAndroidPushToken(serverUrl, targetToken);
+
+        const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId);
+        if (!sessionCheck.valid) {
+            return {};
+        }
+
+        syncedEntryByServer.set(serverUrl, {token: targetToken, userId: sessionCheck.userId});
+        confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId);
 
         if (!latestDeviceToken || latestDeviceToken === targetToken) {
             pendingSyncServers.delete(serverUrl);
@@ -330,7 +502,9 @@ const executeSessionPropsPut = async (
         // so the server always converges to the newest token.
         return executeSessionPropsPut(serverUrl, {force: false});
     } catch (error) {
-        pendingSyncServers.add(serverUrl);
+        if ((serverLifecycleEpoch.get(serverUrl) ?? 0) === startEpoch) {
+            pendingSyncServers.add(serverUrl);
+        }
         logDebug('PushProvider: failed to sync device token with server', serverUrl, getFullErrorMessage(error));
         return {error};
     }
@@ -340,7 +514,7 @@ const executeSessionPropsPut = async (
  * Single serialized per-server writer for `PUT /api/v4/users/sessions/device`.
  * Used by both first-connect `setExtraSessionProps` and push token rotation /
  * reconnect flush so concurrent callers cannot race or overwrite a newer token
- * with an older one.
+ * with an older one, and stale PUTs from logged-out sessions are discarded.
  */
 export const syncSessionPropsForServer = (
     serverUrl: string,
@@ -371,38 +545,56 @@ export const syncDeviceTokenWithServers = async (deviceToken: string): Promise<v
     }
 
     latestDeviceToken = deviceToken;
-    const serverUrls = Object.keys(DatabaseManager.serverDatabases);
+    await hydrateConfirmedServerTokensIfNeeded();
 
+    const authoritativeServers = new Set<string>(await getAuthoritativeExistingServerUrls());
     const trackedServers = new Set<string>([
         ...Array.from(pendingSyncServers),
-        ...Array.from(syncedTokenByServer.keys()),
+        ...Array.from(syncedEntryByServer.keys()),
     ]);
-    for (const trackedUrl of trackedServers) {
-        if (!(trackedUrl in DatabaseManager.serverDatabases)) {
-            pendingSyncServers.delete(trackedUrl);
-            syncedTokenByServer.delete(trackedUrl);
-            clearConfirmedServerAndroidPushToken(trackedUrl);
-        }
-    }
 
-    if (!serverUrls.length) {
-        return;
+    // Only prune servers that have actually been logged out / removed from the
+    // authoritative server list — never prune existing logged-in servers that
+    // simply have not connected yet.
+    for (const trackedUrl of trackedServers) {
+        if (!authoritativeServers.has(trackedUrl)) {
+            clearServerDeviceTokenState(trackedUrl);
+        }
     }
 
     const serversToSync: string[] = [];
-    for (const serverUrl of serverUrls) {
-        if (syncedTokenByServer.get(serverUrl) !== deviceToken || pendingSyncServers.has(serverUrl)) {
+    for (const serverUrl of authoritativeServers) {
+        if (syncedEntryByServer.get(serverUrl)?.token !== deviceToken || pendingSyncServers.has(serverUrl)) {
             pendingSyncServers.add(serverUrl);
-            serversToSync.push(serverUrl);
+            if (serverUrl in DatabaseManager.serverDatabases) {
+                serversToSync.push(serverUrl);
+            }
         }
+    }
+
+    if (!serversToSync.length) {
+        return;
     }
 
     await Promise.all(serversToSync.map((serverUrl) => syncSessionPropsForServer(serverUrl, {force: false})));
 };
 
 export const flushPendingDeviceTokenSync = async (serverUrl: string): Promise<void> => {
+    await hydrateConfirmedServerTokensIfNeeded();
+
     if (!hasPendingDeviceTokenSync(serverUrl)) {
-        return;
+        // After a process restart, check if native prefs show this server is
+        // still confirmed on an older token than the current stored token.
+        const confirmedToken = syncedEntryByServer.get(serverUrl)?.token;
+        if (!confirmedToken || !(serverUrl in DatabaseManager.serverDatabases)) {
+            return;
+        }
+        const currentToken = latestDeviceToken || (await safeGetStoredDeviceToken());
+        if (!currentToken || confirmedToken === currentToken) {
+            return;
+        }
+        pendingSyncServers.add(serverUrl);
     }
+
     await syncSessionPropsForServer(serverUrl, {force: false});
 };

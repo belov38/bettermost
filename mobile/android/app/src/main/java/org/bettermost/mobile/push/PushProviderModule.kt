@@ -5,6 +5,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class PushProviderModule(
@@ -79,9 +80,46 @@ class PushProviderModule(
     }
 
     @ReactMethod
-    fun confirmServerDeviceToken(serverUrl: String, deviceToken: String) {
+    fun seedServerDeviceTokensIfAbsent(serverUserIds: ReadableMap, deviceToken: String, promise: Promise) {
+        try {
+            val map = LinkedHashMap<String, String>()
+            val iterator = serverUserIds.keySetIterator()
+            while (iterator.hasNextKey()) {
+                val url = iterator.nextKey()
+                if (url.isNotBlank()) {
+                    val userId = if (serverUserIds.isNull(url)) "" else serverUserIds.getString(url).orEmpty()
+                    map[url] = userId
+                }
+            }
+            PushProviderManager.seedServerDeviceTokensIfAbsent(reactContext, map, deviceToken)
+            promise.resolve(null)
+        } catch (t: Throwable) {
+            promise.reject("PUSH_PROVIDER_SEED_FAILED", t.message, t)
+        }
+    }
+
+    @ReactMethod
+    fun getConfirmedServerDeviceTokens(promise: Promise) {
+        try {
+            val regs = PushProviderManager.getConfirmedServerRegistrations(reactContext)
+            val map = Arguments.createMap()
+            for ((serverUrl, reg) in regs) {
+                val entry = Arguments.createMap().apply {
+                    putString("token", reg.token)
+                    putString("userId", reg.userId)
+                }
+                map.putMap(serverUrl, entry)
+            }
+            promise.resolve(map)
+        } catch (t: Throwable) {
+            promise.reject("PUSH_PROVIDER_CONFIRMED_READ_FAILED", t.message, t)
+        }
+    }
+
+    @ReactMethod
+    fun confirmServerDeviceToken(serverUrl: String, deviceToken: String, userId: String?) {
         if (serverUrl.isNotBlank() && deviceToken.isNotBlank()) {
-            PushProviderManager.confirmServerDeviceToken(reactContext, serverUrl, deviceToken)
+            PushProviderManager.confirmServerDeviceToken(reactContext, serverUrl, deviceToken, userId.orEmpty())
         }
     }
 

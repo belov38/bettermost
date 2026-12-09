@@ -8,10 +8,12 @@ import {Device} from '@constants';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
-import {getConfigValue} from '@queries/servers/system';
+import {getAllServers} from '@queries/app/servers';
+import {getConfigValue, getCurrentUserId} from '@queries/servers/system';
 
 import {
     ANDROID_PUSH_TOKEN_EVENT,
+    clearServerDeviceTokenState,
     flushPendingDeviceTokenSync,
     formatDeviceToken,
     getActiveAndroidPushProvider,
@@ -22,6 +24,7 @@ import {
     isSupportedAndroidPushPrefix,
     registerAndroidPushProvider,
     resetDeviceTokenSyncState,
+    seedLegacyServerDeviceTokens,
     subscribeToAndroidPushTokenUpdates,
     syncDeviceTokenWithServers,
     syncSessionPropsForServer,
@@ -29,14 +32,20 @@ import {
 
 import type {Client} from '@client/rest';
 import type {ServerDatabase} from '@typings/database/database';
+import type ServerModel from '@typings/database/models/app/servers';
 
 jest.mock('@queries/app/global', () => ({
     getDeviceToken: jest.fn(),
     getVoIPDeviceToken: jest.fn(),
 }));
 
+jest.mock('@queries/app/servers', () => ({
+    getAllServers: jest.fn(),
+}));
+
 jest.mock('@queries/servers/system', () => ({
     getConfigValue: jest.fn(),
+    getCurrentUserId: jest.fn(),
 }));
 
 describe('push_provider', () => {
@@ -53,6 +62,8 @@ describe('push_provider', () => {
             getActiveProvider: jest.fn(),
             register: jest.fn(),
             getLastRegisteredToken: jest.fn(),
+            seedServerDeviceTokensIfAbsent: jest.fn().mockResolvedValue(undefined),
+            getConfirmedServerDeviceTokens: jest.fn().mockResolvedValue({}),
             confirmServerDeviceToken: jest.fn(),
             clearConfirmedServerDeviceToken: jest.fn(),
         };
@@ -61,7 +72,9 @@ describe('push_provider', () => {
             database: {},
             operator: {},
         }) as unknown as typeof DatabaseManager.getServerDatabaseAndOperator;
+        jest.mocked(getAllServers).mockResolvedValue([]);
         jest.mocked(getConfigValue).mockResolvedValue('10.2.0');
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-1');
         jest.mocked(checkNotifications).mockResolvedValue({status: RESULTS.GRANTED, settings: {}});
         jest.mocked(getDeviceToken).mockResolvedValue('');
         jest.mocked(getVoIPDeviceToken).mockResolvedValue('');
@@ -161,8 +174,8 @@ describe('push_provider', () => {
         const serverA = 'https://server-a.example.com';
         const serverB = 'https://server-b.example.com';
         DatabaseManager.serverDatabases = {
-            [serverA]: {} as ServerDatabase,
-            [serverB]: {} as ServerDatabase,
+            [serverA]: {database: {}} as ServerDatabase,
+            [serverB]: {database: {}} as ServerDatabase,
         };
 
         const clientA = {
@@ -184,7 +197,7 @@ describe('push_provider', () => {
 
         // Only Server B (whose PUT succeeded) is confirmed on native; offline Server A is NOT confirmed yet.
         expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledTimes(1);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverB, 'huawei_rn-v2:hms-token-1');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverB, 'huawei_rn-v2:hms-token-1', 'user-1');
 
         // On reconnect, server A retries and succeeds; server B is already synced (no-op).
         await flushPendingDeviceTokenSync(serverB);
@@ -193,9 +206,136 @@ describe('push_provider', () => {
         await flushPendingDeviceTokenSync(serverA);
         expect(clientA.setExtraSessionProps).toHaveBeenCalledTimes(2);
         expect(clientA.setExtraSessionProps).toHaveBeenLastCalledWith('huawei_rn-v2:hms-token-1', false, '0.0.0', undefined, undefined);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverA, 'huawei_rn-v2:hms-token-1');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverA, 'huawei_rn-v2:hms-token-1', 'user-1');
         expect(hasPendingDeviceTokenSync(serverA)).toBe(false);
         expect(hasPendingDeviceTokenSync()).toBe(false);
+
+        getClientSpy.mockRestore();
+    });
+
+    it('should seed legacy pre-existing servers (including unconnected offline servers), preserve state across restart, and retry on reconnect', async () => {
+        const serverA = 'https://server-a.example.com';
+        const serverB = 'https://server-b-unconnected.example.com';
+        const persistedNativePrefs: Record<string, {token: string; userId: string}> = {};
+
+        NativeModules.BettermostPushProvider = {
+            ...NativeModules.BettermostPushProvider,
+            seedServerDeviceTokensIfAbsent: jest.fn().mockImplementation(async (serverUserIds: Record<string, string>, token: string) => {
+                for (const [url, userId] of Object.entries(serverUserIds)) {
+                    if (!(url in persistedNativePrefs)) {
+                        persistedNativePrefs[url] = {token, userId};
+                    }
+                }
+            }),
+            getConfirmedServerDeviceTokens: jest.fn().mockImplementation(async () => ({...persistedNativePrefs})),
+            confirmServerDeviceToken: jest.fn().mockImplementation((url: string, token: string, userId = '') => {
+                persistedNativePrefs[url] = {token, userId};
+            }),
+            clearConfirmedServerDeviceToken: jest.fn().mockImplementation((url: string) => {
+                delete persistedNativePrefs[url];
+            }),
+        };
+
+        // Only Server A is connected in DatabaseManager.serverDatabases; Server B is an existing
+        // active server in app DB that has NOT connected yet.
+        DatabaseManager.serverDatabases = {
+            [serverA]: {database: {}} as ServerDatabase,
+        };
+        jest.mocked(getAllServers).mockResolvedValue([
+            {url: serverA, identifier: 'id-a', lastActiveAt: 100} as ServerModel,
+            {url: serverB, identifier: 'id-b', lastActiveAt: 90} as ServerModel,
+            {url: 'https://logged-out.example.com', identifier: '', lastActiveAt: 0} as ServerModel,
+        ]);
+
+        const clientA = {setExtraSessionProps: jest.fn().mockResolvedValue({})};
+        const clientB = {setExtraSessionProps: jest.fn().mockResolvedValue({})};
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockImplementation((url) => {
+            return (url === serverA ? clientA : clientB) as unknown as Client;
+        });
+
+        // 1. Seed legacy global FCM token before overwriting with Huawei token.
+        await seedLegacyServerDeviceTokens('android_rn-v2:legacy-fcm-old');
+        expect(persistedNativePrefs).toEqual({
+            [serverA]: {token: 'android_rn-v2:legacy-fcm-old', userId: 'user-1'},
+            [serverB]: {token: 'android_rn-v2:legacy-fcm-old', userId: ''},
+        });
+
+        // 2. Sync new Huawei token: Server A migrates; unconnected Server B is NOT pruned and retains old token.
+        await syncDeviceTokenWithServers('huawei_rn-v2:hms-new');
+        expect(persistedNativePrefs[serverA]).toEqual({token: 'huawei_rn-v2:hms-new', userId: 'user-1'});
+        expect(persistedNativePrefs[serverB]).toEqual({token: 'android_rn-v2:legacy-fcm-old', userId: ''});
+        expect(clientB.setExtraSessionProps).not.toHaveBeenCalled();
+
+        // 3. Simulate full JS process restart (in-memory sync state wiped; native SharedPreferences survives).
+        resetDeviceTokenSyncState();
+        jest.mocked(getDeviceToken).mockResolvedValue('huawei_rn-v2:hms-new');
+        DatabaseManager.serverDatabases = {
+            [serverA]: {database: {}} as ServerDatabase,
+            [serverB]: {database: {}} as ServerDatabase,
+        };
+
+        // 4. Server B reconnects after restart -> hydrates persisted prefs, detects mismatch, retries PUT.
+        await flushPendingDeviceTokenSync(serverB);
+        expect(clientB.setExtraSessionProps).toHaveBeenCalledTimes(1);
+        expect(clientB.setExtraSessionProps).toHaveBeenCalledWith('huawei_rn-v2:hms-new', false, '0.0.0', undefined, undefined);
+        expect(persistedNativePrefs[serverB]).toEqual({token: 'huawei_rn-v2:hms-new', userId: 'user-1'});
+
+        // Server A was already migrated before restart -> reconnect flush is a no-op.
+        await flushPendingDeviceTokenSync(serverA);
+        expect(clientA.setExtraSessionProps).toHaveBeenCalledTimes(1);
+
+        getClientSpy.mockRestore();
+    });
+
+    it('should clear server token state on logout and discard late in-flight PUT replay without affecting other servers', async () => {
+        const sharedUrl = 'https://chat.example.com';
+        const otherUrl = 'https://other.example.com';
+        DatabaseManager.serverDatabases = {
+            [sharedUrl]: {database: {}} as ServerDatabase,
+            [otherUrl]: {database: {}} as ServerDatabase,
+        };
+
+        let resolveUser1Put!: () => void;
+        const deferredUser1Put = new Promise<Record<string, never>>((resolve) => {
+            resolveUser1Put = () => resolve({});
+        });
+        const sharedClient = {
+            setExtraSessionProps: jest.fn().
+                mockReturnValueOnce(deferredUser1Put).
+                mockResolvedValueOnce({}),
+        };
+        const otherClient = {setExtraSessionProps: jest.fn().mockResolvedValue({})};
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockImplementation((url) => {
+            return (url === sharedUrl ? sharedClient : otherClient) as unknown as Client;
+        });
+
+        // Confirm otherUrl first, and start an in-flight PUT for User 1 on sharedUrl.
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-1');
+        const syncPromise = syncDeviceTokenWithServers('huawei_rn-v2:hms-user1');
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // User 1 logs out on sharedUrl while PUT is still in flight -> clears ONLY sharedUrl.
+        clearServerDeviceTokenState(sharedUrl);
+        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).toHaveBeenCalledWith(sharedUrl);
+        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).not.toHaveBeenCalledWith(otherUrl);
+
+        // User 2 logs in on the SAME URL, then User 1's stale PUT resolves late.
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-2');
+        resolveUser1Put();
+        await syncPromise;
+
+        // Stale User 1 PUT must NOT confirm sharedUrl! Only otherUrl was confirmed.
+        const confirmedCalls = (NativeModules.BettermostPushProvider.confirmServerDeviceToken as jest.Mock).mock.calls;
+        expect(confirmedCalls.some((call) => call[0] === sharedUrl && call[2] === 'user-1')).toBe(false);
+        expect(confirmedCalls.some((call) => call[0] === otherUrl)).toBe(true);
+
+        // User 2's own session registration confirms sharedUrl under user-2.
+        await syncSessionPropsForServer(sharedUrl, {force: true});
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(
+            sharedUrl,
+            'huawei_rn-v2:hms-user1',
+            'user-2',
+        );
 
         getClientSpy.mockRestore();
     });
@@ -203,7 +343,7 @@ describe('push_provider', () => {
     it('should serialize per-server syncs so a newer token B always supersedes an in-flight token A', async () => {
         const serverUrl = 'https://chat.example.com';
         DatabaseManager.serverDatabases = {
-            [serverUrl]: {} as ServerDatabase,
+            [serverUrl]: {database: {}} as ServerDatabase,
         };
 
         let resolveFirst!: () => void;
@@ -236,7 +376,7 @@ describe('push_provider', () => {
         await Promise.all([syncA, syncB]);
 
         expect(sentTokens).toEqual(['huawei_rn-v2:token-A', 'huawei_rn-v2:token-B']);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverUrl, 'huawei_rn-v2:token-B');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverUrl, 'huawei_rn-v2:token-B', 'user-1');
         expect(hasPendingDeviceTokenSync(serverUrl)).toBe(false);
 
         getClientSpy.mockRestore();
@@ -245,7 +385,7 @@ describe('push_provider', () => {
     it('should prevent first-connect deferred VoIP query from overwriting a newer rotated token', async () => {
         const serverUrl = 'https://chat.example.com';
         DatabaseManager.serverDatabases = {
-            [serverUrl]: {} as ServerDatabase,
+            [serverUrl]: {database: {}} as ServerDatabase,
         };
 
         // First-connect reads old token from global DB and suspends awaiting getVoIPDeviceToken.
@@ -279,7 +419,7 @@ describe('push_provider', () => {
         await Promise.all([firstConnectPromise, rotationPromise]);
 
         expect(serverWrites).toEqual(['huawei_rn-v2:new']);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverUrl, 'huawei_rn-v2:new');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverUrl, 'huawei_rn-v2:new', 'user-1');
         expect(hasPendingDeviceTokenSync(serverUrl)).toBe(false);
 
         // Reconnect flush after convergence is a clean no-op.
@@ -292,7 +432,7 @@ describe('push_provider', () => {
     it('should catch old-server HTTP 400 on first-connect without unhandled rejection or false confirmation', async () => {
         const serverUrl = 'https://legacy-server.example.com';
         DatabaseManager.serverDatabases = {
-            [serverUrl]: {} as ServerDatabase,
+            [serverUrl]: {database: {}} as ServerDatabase,
         };
         jest.mocked(getDeviceToken).mockResolvedValue('huawei_rn-v2:hms-token');
 

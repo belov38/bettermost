@@ -7,7 +7,7 @@ import SQLiteAdapter from '@nozbe/watermelondb/adapters/sqlite';
 import logger from '@nozbe/watermelondb/utils/common/logger';
 import {nativeApplicationVersion, nativeBuildVersion} from 'expo-application';
 import {Directory, File, Paths} from 'expo-file-system';
-import {DeviceEventEmitter, Platform} from 'react-native';
+import {DeviceEventEmitter, NativeModules, Platform} from 'react-native';
 
 import {AiBotModel, AiThreadModel} from '@agents/database/models';
 import {Events} from '@constants';
@@ -45,6 +45,31 @@ const APP_DATABASE = 'app';
 class DatabaseManagerSingleton {
     public appDatabase?: AppDatabase;
     public serverDatabases: ServerDatabases = {};
+    private serverRemovedListeners: Set<(serverUrl: string) => void> = new Set();
+
+    public onServerRemoved = (listener: (serverUrl: string) => void) => {
+        this.serverRemovedListeners.add(listener);
+        return () => {
+            this.serverRemovedListeners.delete(listener);
+        };
+    };
+
+    private notifyServerRemoved = (serverUrl: string) => {
+        for (const listener of this.serverRemovedListeners) {
+            try {
+                listener(serverUrl);
+            } catch {
+                // Best-effort cleanup hook
+            }
+        }
+        if (Platform.OS === 'android') {
+            try {
+                NativeModules.BettermostPushProvider?.clearConfirmedServerDeviceToken?.(serverUrl);
+            } catch {
+                // Best-effort native cleanup if push_provider is not yet loaded
+            }
+        }
+    };
     private readonly appModels: Models;
     private readonly databaseDirectory: string | null;
     private readonly serverModels: Models;
@@ -454,6 +479,7 @@ class DatabaseManagerSingleton {
                 });
 
                 delete this.serverDatabases[serverUrl];
+                this.notifyServerRemoved(serverUrl);
                 await this.deleteServerDatabaseFiles(serverUrl);
             }
         }
@@ -475,6 +501,7 @@ class DatabaseManagerSingleton {
                 });
 
                 delete this.serverDatabases[serverUrl];
+                this.notifyServerRemoved(serverUrl);
                 this.deleteServerDatabaseFiles(serverUrl);
 
                 // Remove pre-auth secret when server is destroyed

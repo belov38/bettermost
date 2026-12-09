@@ -77,6 +77,38 @@ class CustomPushNotification(
         }
     }
 
+    companion object {
+        internal data class DeliveryGateDecision(
+            val shouldProceed: Boolean,
+            val shouldSendReceiptAck: Boolean,
+        )
+
+        /**
+         * Exact production boundary between signature verification, trusted
+         * dedupe, and receipt ACK:
+         * - REJECTED -> drop immediately (no dedupe, no ACK, no display).
+         * - VERIFIED -> dedupe by (serverUrl, userId, ackId); send ACK + display.
+         * - LEGACY_UNSIGNED_COMPAT -> never poison trusted dedupe; only call
+         *   ReceiptDelivery when ID-loaded hydration is needed.
+         */
+        internal fun applyVerificationBoundary(
+            outcome: CustomPushNotificationHelper.VerificationOutcome,
+            serverUrl: String?,
+            ackId: String?,
+            isIdLoaded: Boolean,
+        ): DeliveryGateDecision {
+            if (outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.REJECTED) {
+                return DeliveryGateDecision(shouldProceed = false, shouldSendReceiptAck = false)
+            }
+            val isVerified = outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED
+            if (isVerified && !PushProviderManager.markTrustedNotificationSeen(serverUrl, ackId, outcome.currentUserId)) {
+                return DeliveryGateDecision(shouldProceed = false, shouldSendReceiptAck = false)
+            }
+            val shouldAck = ackId != null && serverUrl != null && (isVerified || isIdLoaded)
+            return DeliveryGateDecision(shouldProceed = true, shouldSendReceiptAck = shouldAck)
+        }
+    }
+
     private suspend fun handlePushNotificationInCoroutine(
             serverUrl: String?,
             type: String?,
@@ -89,20 +121,14 @@ class CustomPushNotification(
             deliveryProvider: String,
             ackPlatform: String
     ) {
-        // Verify signature and server/channel authorization BEFORE sending any
-        // delivery ACK or updating dedupe state so forged/wrong-channel payloads
-        // are never acknowledged as delivered and cannot poison dedupe.
-        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId, deliveryProvider)) {
-            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
+        val outcome = CustomPushNotificationHelper.verifySignatureWithOutcome(mContext, signature, serverUrl, ackId, deliveryProvider)
+        val decision = applyVerificationBoundary(outcome, serverUrl, ackId, isIdLoaded)
+        if (!decision.shouldProceed) {
+            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped (result=${outcome.result}, duplicate=${outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED})")
             return
         }
 
-        if (!PushProviderManager.markTrustedNotificationSeen(serverUrl, ackId)) {
-            TurboLog.i("CustomPushNotification", "Skipping duplicate verified notification ackId=$ackId")
-            return
-        }
-
-        if (ackId != null && serverUrl != null) {
+        if (decision.shouldSendReceiptAck && ackId != null && serverUrl != null) {
             val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded, ackPlatform)
             if (isIdLoaded && response != null) {
                 val current = mNotificationProps.asBundle()
