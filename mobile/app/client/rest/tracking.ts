@@ -6,6 +6,7 @@ import {DeviceEventEmitter, Platform} from 'react-native';
 
 import {CollectNetworkMetrics} from '@assets/config.json';
 import {Events} from '@constants';
+import {setAndroidServerRequiresClientSync} from '@init/android_push_provider';
 import {setPreauthSecret, setServerCredentials} from '@init/credentials';
 import NetworkPerformanceManager from '@managers/network_performance_manager';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
@@ -83,6 +84,10 @@ export default class ClientTracking {
         // Undefined means leave the in-memory header alone (token-only refresh must not drop it).
         // Clear the header with setPreauthSecretHeader(''); clear storage with removePreauthSecret.
         // The secret is still persisted below, but it is only sent over TLS.
+        if (preauthSecret) {
+            // Invalidate native background eligibility before yielding to credential persistence.
+            setAndroidServerRequiresClientSync(this.apiClient.baseUrl, true).catch(() => undefined);
+        }
         if (preauthSecret && isSecureUrl(this.apiClient.baseUrl)) {
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = preauthSecret;
         }
@@ -111,7 +116,10 @@ export default class ClientTracking {
      * URLSession that still has requests in flight aborts the process from CFNetwork with
      * "Task created in a session that has been invalidated".
      */
-    setPreauthSecretHeader(preauthSecret: string) {
+    async setPreauthSecretHeader(preauthSecret: string) {
+        // Conservatively revoke native background-worker eligibility BEFORE publishing
+        // a changed/cleared preauth header on the live client (e.g. Edit Server flow).
+        await setAndroidServerRequiresClientSync(this.apiClient.baseUrl, true).catch(() => undefined);
         const headerValue = isSecureUrl(this.apiClient.baseUrl) ? preauthSecret : '';
         if (headerValue) {
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = headerValue;

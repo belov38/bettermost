@@ -5,6 +5,7 @@ import {Platform} from 'react-native';
 import * as KeyChain from 'react-native-keychain';
 
 import DatabaseManager from '@database/manager';
+import {setAndroidServerRequiresClientSync} from '@init/android_push_provider';
 import {getFullErrorMessage} from '@utils/errors';
 import {logDebug, logWarning} from '@utils/log';
 import {getIOSAppGroupDetails} from '@utils/mattermost_managed';
@@ -154,6 +155,11 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
         return false;
     }
 
+    // Conservatively invalidate native background-worker eligibility BEFORE yielding
+    // to KeyChain so a concurrent background token rotation cannot send on a stale
+    // non-preauth classification even if the KeyChain write is in flight or fails.
+    await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+
     try {
         const stored = await KeyChain.setGenericPassword(PREAUTH_SECRET_ACCOUNT, preauthSecret, {
             ...getPreauthSecretOptions(serverUrl),
@@ -172,11 +178,15 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
 };
 
 export const removeServerCredentials = async (serverUrl: string) => {
+    await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
     await KeyChain.resetInternetCredentials({server: serverUrl});
     replaceCachedCredential(serverUrl, null);
 };
 
 export const removePreauthSecret = async (serverUrl: string): Promise<boolean> => {
+    // Conservatively invalidate native background eligibility before changing or clearing
+    // preauth configuration; next foreground sync will re-classify once verified.
+    await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
     try {
         const reset = await KeyChain.resetGenericPassword(getPreauthSecretOptions(serverUrl));
         if (reset === false) {
@@ -211,6 +221,7 @@ export const lookupPreauthSecretStrict = async (serverUrl: string): Promise<{ok:
         const preauthCredentials = await KeyChain.getGenericPassword(getPreauthSecretOptions(serverUrl));
         return {ok: true, secret: preauthCredentials ? preauthCredentials.password : undefined};
     } catch (e) {
+        await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
         logWarning('lookupPreauthSecretStrict: could not read preauth secret', getFullErrorMessage(e));
         return {ok: false};
     }

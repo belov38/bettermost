@@ -408,11 +408,12 @@ describe('PushNotifications', () => {
             expect(pushNotifications.pendingSyncServers.has('https://server-ok.example')).toBe(false);
 
             // Once server-offline recovers and app returns to active, retry succeeds and confirms handover cleanup.
+            AppState.currentState = 'active';
             jest.mocked(setExtraSessionProps).mockResolvedValue({});
             await pushNotifications.onAppStateChange('active');
 
             expect(clearAndroidDeferredPushSync).toHaveBeenCalled();
-            expect(setExtraSessionProps).toHaveBeenLastCalledWith('https://server-offline.example');
+            expect(setExtraSessionProps).toHaveBeenLastCalledWith('https://server-offline.example', undefined, true);
             expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:rustore-handover-tok');
             expect(pushNotifications.pendingSyncServers.size).toBe(0);
 
@@ -424,6 +425,7 @@ describe('PushNotifications', () => {
             pushNotifications.activeAndroidProvider = undefined;
             pushNotifications.lastRegisteredToken = undefined;
             Platform.OS = 'android';
+            AppState.currentState = 'active';
             DatabaseManager.serverDatabases = {
                 'https://preauth-srv.example': {database: {}},
             } as any;
@@ -438,8 +440,46 @@ describe('PushNotifications', () => {
 
             expect(clearAndroidDeferredPushSync).toHaveBeenCalled();
             expect(setAndroidServerRequiresClientSync).toHaveBeenCalledWith('https://preauth-srv.example', true);
-            expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example');
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example', undefined, true);
             expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:bg-rotated-tok');
+
+            DatabaseManager.serverDatabases = {} as any;
+        });
+
+        it('should postpone AppState resume sync and retain pending state if AppState leaves active during awaits', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = 'rustore_rn-v2:resume-tok';
+            Platform.OS = 'android';
+            AppState.currentState = 'active';
+            DatabaseManager.serverDatabases = {
+                'https://preauth-srv.example': {database: {}},
+            } as any;
+            pushNotifications.pendingSyncServers.add('https://preauth-srv.example');
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(lookupPreauthSecretStrict).mockImplementationOnce(async () => {
+                // App leaves foreground while preauth classification awaits during AppState resume.
+                AppState.currentState = 'background';
+                return {ok: true, secret: 'top-secret-preauth'};
+            });
+
+            await pushNotifications.onAppStateChange('active');
+
+            expect(setExtraSessionProps).not.toHaveBeenCalled();
+            expect(confirmAndroidPushTokenSynced).not.toHaveBeenCalled();
+            expect(scheduleAndroidBackgroundTokenSync).not.toHaveBeenCalled();
+            expect(pushNotifications.pendingSyncServers.has('https://preauth-srv.example')).toBe(true);
+
+            // Subsequent active resume retries with foregroundOnly=true and completes cleanly.
+            AppState.currentState = 'active';
+            jest.mocked(lookupPreauthSecretStrict).mockResolvedValueOnce({ok: true, secret: 'top-secret-preauth'});
+            jest.mocked(setExtraSessionProps).mockResolvedValueOnce({});
+            await pushNotifications.onAppStateChange('active');
+
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example', undefined, true);
+            expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:resume-tok');
+            expect(pushNotifications.pendingSyncServers.size).toBe(0);
 
             DatabaseManager.serverDatabases = {} as any;
         });

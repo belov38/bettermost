@@ -438,18 +438,11 @@ class PushChannelCoordinator(
                 logger.debug("PushChannelCoordinator: skipping unconfigured provider=${adapter.providerId}")
                 continue
             }
-            val available = try {
-                adapter.isAvailable()
-            } catch (e: Exception) {
-                logger.warn("PushChannelCoordinator: availability check failed for provider=${adapter.providerId}: ${e.javaClass.simpleName}")
-                false
-            }
-            if (!available) {
-                logger.debug("PushChannelCoordinator: provider unavailable provider=${adapter.providerId}")
-                continue
-            }
 
-            val snapshotBeforeFetch = synchronized(stateLock) {
+            // Establish the current registration candidate BEFORE the first vendor IPC
+            // (availability check can await SDK IPC), so valid onNewToken callbacks
+            // arriving during availability or getToken are preserved for this candidate.
+            val (generationBeforeFetch, providerBeforeFetch, tokenBeforeFetch) = synchronized(stateLock) {
                 registrationCandidateProvider = adapter.providerId
                 candidateRotatedToken = null
                 Triple(
@@ -458,85 +451,102 @@ class PushChannelCoordinator(
                     storage.getActiveToken(),
                 )
             }
-            val (generationBeforeFetch, providerBeforeFetch, tokenBeforeFetch) = snapshotBeforeFetch
 
-            val fetchedToken = try {
-                adapter.getToken()?.trim()
-            } catch (e: Exception) {
-                logger.warn("PushChannelCoordinator: token fetch failed for provider=${adapter.providerId}: ${e.javaClass.simpleName}")
-                null
-            }
+            var clearCandidateInFinally = true
+            try {
+                val available = try {
+                    adapter.isAvailable()
+                } catch (e: Exception) {
+                    logger.warn("PushChannelCoordinator: availability check failed for provider=${adapter.providerId}: ${e.javaClass.simpleName}")
+                    false
+                }
+                if (!available) {
+                    logger.debug("PushChannelCoordinator: provider unavailable provider=${adapter.providerId}")
+                    continue
+                }
 
-            val commitResult = synchronized(stateLock) {
-                val rotatedCandidateToken = candidateRotatedToken
-                registrationCandidateProvider = null
-                candidateRotatedToken = null
+                val fetchedToken = try {
+                    adapter.getToken()?.trim()
+                } catch (e: Exception) {
+                    logger.warn("PushChannelCoordinator: token fetch failed for provider=${adapter.providerId}: ${e.javaClass.simpleName}")
+                    null
+                }
+                if (fetchedToken.isNullOrEmpty()) {
+                    logger.warn("PushChannelCoordinator: empty token returned by provider=${adapter.providerId}")
+                    continue
+                }
 
-                val currentGeneration = storage.getTokenGeneration()
-                val currentProvider = storage.getActiveProvider()
-                val currentToken = storage.getActiveToken()
-                if (currentGeneration > generationBeforeFetch &&
-                    currentProvider == adapter.providerId &&
-                    !currentToken.isNullOrEmpty()
-                ) {
-                    // A fresher onNewToken rotation callback arrived for this already-active
-                    // provider while adapter.getToken() was awaiting IPC; preserve the rotated
-                    // token instead of overwriting it with the stale fetched token.
-                    if (storage.getPendingCleanupProvider() == adapter.providerId) {
+                return@synchronized synchronized(stateLock) {
+                    val rotatedCandidateToken = candidateRotatedToken
+                    registrationCandidateProvider = null
+                    candidateRotatedToken = null
+                    clearCandidateInFinally = false
+
+                    val currentGeneration = storage.getTokenGeneration()
+                    val currentProvider = storage.getActiveProvider()
+                    val currentToken = storage.getActiveToken()
+                    if (currentGeneration > generationBeforeFetch &&
+                        currentProvider == adapter.providerId &&
+                        !currentToken.isNullOrEmpty()
+                    ) {
+                        // A fresher onNewToken rotation callback arrived for this already-active
+                        // provider while availability/getToken was awaiting IPC; preserve the
+                        // rotated token instead of overwriting it with the stale fetched token.
+                        if (storage.getPendingCleanupProvider() == adapter.providerId) {
+                            storage.setPendingCleanupRegistration(null, null)
+                        }
+                        val changed = providerBeforeFetch != currentProvider || tokenBeforeFetch != currentToken
+                        logger.debug("PushChannelCoordinator: preserved concurrent rotation for provider=${adapter.providerId} gen=$currentGeneration")
+                        return@synchronized PushRegistration(
+                            provider = currentProvider,
+                            token = currentToken,
+                            changed = changed,
+                            generation = currentGeneration,
+                        )
+                    }
+
+                    // Prefer a fresher rotation delivered via onNewToken while this provider was
+                    // the active registration candidate (during availability or getToken).
+                    val effectiveToken = rotatedCandidateToken?.takeIf { it.isNotEmpty() } ?: fetchedToken
+
+                    var previousProvider = currentProvider
+                    var previousToken = currentToken
+                    if (previousProvider == null) {
+                        val legacy = legacyTokenProvider?.getLegacyRegistration()
+                        if (legacy != null) {
+                            previousProvider = legacy.first
+                            previousToken = legacy.second
+                            logger.debug("PushChannelCoordinator: detected legacy registration provider=$previousProvider for conservative handover")
+                        }
+                    }
+
+                    if (previousProvider != null && previousProvider != adapter.providerId) {
+                        storage.setPendingCleanupRegistration(previousProvider, previousToken)
+                        logger.debug("PushChannelCoordinator: deferred handover revocation for previous provider=$previousProvider until servers sync")
+                    } else if (storage.getPendingCleanupProvider() == adapter.providerId) {
                         storage.setPendingCleanupRegistration(null, null)
                     }
-                    val changed = providerBeforeFetch != currentProvider || tokenBeforeFetch != currentToken
-                    logger.debug("PushChannelCoordinator: preserved concurrent rotation for provider=${adapter.providerId} gen=$currentGeneration")
-                    return@synchronized PushRegistration(
-                        provider = currentProvider,
-                        token = currentToken,
+
+                    val generation = storage.saveActiveRegistration(adapter.providerId, effectiveToken)
+                    val changed = previousProvider != adapter.providerId || previousToken != effectiveToken
+                    logger.debug("PushChannelCoordinator: selected provider=${adapter.providerId} changed=$changed gen=$generation")
+                    PushRegistration(
+                        provider = adapter.providerId,
+                        token = effectiveToken,
                         changed = changed,
-                        generation = currentGeneration,
+                        generation = generation,
                     )
                 }
-
-                // Prefer a valid rotation delivered via onNewToken while this provider was the
-                // active registration candidate (even before it became active or if getToken()
-                // returned a stale token or failed after onNewToken fired).
-                val effectiveToken = rotatedCandidateToken?.takeIf { it.isNotEmpty() }
-                    ?: fetchedToken?.takeIf { it.isNotEmpty() }
-                if (effectiveToken == null) {
-                    return@synchronized null
-                }
-
-                var previousProvider = currentProvider
-                var previousToken = currentToken
-                if (previousProvider == null) {
-                    val legacy = legacyTokenProvider?.getLegacyRegistration()
-                    if (legacy != null) {
-                        previousProvider = legacy.first
-                        previousToken = legacy.second
-                        logger.debug("PushChannelCoordinator: detected legacy registration provider=$previousProvider for conservative handover")
+            } finally {
+                if (clearCandidateInFinally) {
+                    synchronized(stateLock) {
+                        if (registrationCandidateProvider == adapter.providerId) {
+                            registrationCandidateProvider = null
+                            candidateRotatedToken = null
+                        }
                     }
                 }
-
-                if (previousProvider != null && previousProvider != adapter.providerId) {
-                    storage.setPendingCleanupRegistration(previousProvider, previousToken)
-                    logger.debug("PushChannelCoordinator: deferred handover revocation for previous provider=$previousProvider until servers sync")
-                } else if (storage.getPendingCleanupProvider() == adapter.providerId) {
-                    storage.setPendingCleanupRegistration(null, null)
-                }
-
-                val generation = storage.saveActiveRegistration(adapter.providerId, effectiveToken)
-                val changed = previousProvider != adapter.providerId || previousToken != effectiveToken
-                logger.debug("PushChannelCoordinator: selected provider=${adapter.providerId} changed=$changed gen=$generation")
-                PushRegistration(
-                    provider = adapter.providerId,
-                    token = effectiveToken,
-                    changed = changed,
-                    generation = generation,
-                )
             }
-
-            if (commitResult != null) {
-                return@synchronized commitResult
-            }
-            logger.warn("PushChannelCoordinator: empty token returned by provider=${adapter.providerId}")
         }
 
         logger.warn("PushChannelCoordinator: no working push delivery channel available")

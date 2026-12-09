@@ -115,25 +115,33 @@ class PushNotificationsSingleton {
     }
 
     onAppStateChange = async (nextState: string) => {
-        if (nextState !== 'active') {
+        if (nextState !== 'active' || AppState.currentState !== 'active') {
             return;
         }
         if (this.pendingSyncServers.size > 0 && this.lastRegisteredToken) {
             if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
                 await clearAndroidDeferredPushSync().catch(() => undefined);
+                if (AppState.currentState !== 'active') {
+                    return;
+                }
             }
-            await this.syncDeviceTokenToServers(this.lastRegisteredToken, Array.from(this.pendingSyncServers));
+            await this.syncDeviceTokenToServers(this.lastRegisteredToken, Array.from(this.pendingSyncServers), true);
             return;
         }
         if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
             const hasPending = await hasPendingAndroidPushSync().catch(() => false);
-            if (hasPending) {
-                const token = this.lastRegisteredToken || await getDeviceToken();
-                if (token) {
-                    await clearAndroidDeferredPushSync().catch(() => undefined);
-                    await this.syncDeviceTokenToServers(token);
-                }
+            if (!hasPending || AppState.currentState !== 'active') {
+                return;
             }
+            const token = this.lastRegisteredToken || await getDeviceToken();
+            if (!token || AppState.currentState !== 'active') {
+                return;
+            }
+            await clearAndroidDeferredPushSync().catch(() => undefined);
+            if (AppState.currentState !== 'active') {
+                return;
+            }
+            await this.syncDeviceTokenToServers(token, undefined, true);
         }
     };
 
@@ -409,7 +417,7 @@ class PushNotificationsSingleton {
         completion({alert: false, sound, badge: true});
     };
 
-    syncDeviceTokenToServers = async (token: string, targetServerUrls?: string[]) => {
+    syncDeviceTokenToServers = async (token: string, targetServerUrls?: string[], foregroundOnly = false) => {
         const activeServerUrls = Object.keys(DatabaseManager.serverDatabases ?? {});
         for (const pendingUrl of Array.from(this.pendingSyncServers)) {
             if (!activeServerUrls.includes(pendingUrl)) {
@@ -429,22 +437,37 @@ class PushNotificationsSingleton {
         }
 
         const useAndroidProvider = Platform.OS === 'android' && isAndroidPushProviderAvailable();
+        let needsBackgroundRetry = false;
 
         await Promise.all(serverUrls.map(async (serverUrl) => {
+            let requiresClientSync = false;
             try {
                 if (useAndroidProvider) {
                     const lookup = await lookupPreauthSecretStrict(serverUrl).catch(() => ({ok: false as const}));
-                    const requiresClientSync = !lookup.ok || Boolean(lookup.secret);
+                    requiresClientSync = !lookup.ok || Boolean(lookup.secret);
                     await setAndroidServerRequiresClientSync(serverUrl, requiresClientSync).catch(() => undefined);
                 }
-                const res = await setExtraSessionProps(serverUrl);
+                const serverForegroundOnly = foregroundOnly || (useAndroidProvider && (requiresClientSync || !serverUrl.trim().toLowerCase().startsWith('https://')));
+                if (serverForegroundOnly && AppState.currentState !== 'active') {
+                    // App left active while preparing foreground-only sync; retain pending state for next active resume.
+                    this.pendingSyncServers.add(serverUrl);
+                    return;
+                }
+                const res = serverForegroundOnly ? await setExtraSessionProps(serverUrl, undefined, true) : await setExtraSessionProps(serverUrl);
                 if (res && 'error' in res && res.error) {
                     this.pendingSyncServers.add(serverUrl);
+                    const statusCode = (res.error as {status_code?: number}).status_code;
+                    if (!(serverForegroundOnly && statusCode === 499) && !requiresClientSync && serverUrl.trim().toLowerCase().startsWith('https://')) {
+                        needsBackgroundRetry = true;
+                    }
                 } else {
                     this.pendingSyncServers.delete(serverUrl);
                 }
             } catch (error) {
                 this.pendingSyncServers.add(serverUrl);
+                if (!requiresClientSync && serverUrl.trim().toLowerCase().startsWith('https://')) {
+                    needsBackgroundRetry = true;
+                }
                 logDebug('PushNotifications.syncDeviceTokenToServers', getFullErrorMessage(error));
             }
         }));
@@ -452,11 +475,11 @@ class PushNotificationsSingleton {
         if (useAndroidProvider) {
             if (this.pendingSyncServers.size === 0) {
                 // Native AuthoritativeHandoverGate checks every app.db active server & generation
-                // before deleting the old provider token; tolerates missing/unready server DBs.
+                // before revoking the old provider handover; tolerates missing/unready server DBs.
                 await confirmAndroidPushTokenSynced(token).catch((error) => {
                     logDebug('PushNotifications.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
                 });
-            } else {
+            } else if (needsBackgroundRetry) {
                 await scheduleAndroidBackgroundTokenSync().catch((error) => {
                     logDebug('PushNotifications.scheduleAndroidBackgroundTokenSync', getFullErrorMessage(error));
                 });

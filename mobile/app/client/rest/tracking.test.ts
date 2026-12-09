@@ -973,6 +973,37 @@ describe('ClientTracking', () => {
             });
         });
 
+        it('should invalidate Android background push eligibility BEFORE publishing changed pre-auth header', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                const events: string[] = [];
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: jest.fn(async (url: string, required: boolean) => {
+                        events.push(`invalidate:${url}:${required}`);
+                        return true;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+                apiClientMock.addHeaders.mockImplementationOnce(async () => {
+                    events.push('addHeaders');
+                });
+
+                await client.setPreauthSecretHeader('updated-secret');
+
+                expect(events).toEqual([`invalidate:${apiClientMock.baseUrl}:true`, 'addHeaders']);
+            } finally {
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
+
         it('should not set the Authorization header when the bearer token is empty', () => {
             client.setClientCredentials('', 'shared-password');
 

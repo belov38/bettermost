@@ -9,6 +9,7 @@ import {
     getAllServerCredentials,
     getLegacyPreauthSecret,
     getPreauthSecret,
+    lookupPreauthSecretStrict,
     getServerCredentials,
     setPreauthSecret,
     setServerCredentials,
@@ -752,6 +753,55 @@ describe('credentials', () => {
             all[0].preauthSecret = 'mutated';
 
             await expect(getServerCredentials(mockServerUrl)).resolves.toMatchObject({preauthSecret: undefined});
+        });
+    });
+
+    describe('Android background eligibility invalidation on preauth changes', () => {
+        it('should invalidate native background eligibility BEFORE KeyChain writes/clears and on strict lookup failure', async () => {
+            const {NativeModules} = require('react-native');
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                const order: string[] = [];
+                const setRequiresClientSyncMock = jest.fn(async (url: string, required: boolean) => {
+                    order.push(`invalidate:${url}:${required}`);
+                    return true;
+                });
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: setRequiresClientSyncMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                jest.mocked(KeyChain.setGenericPassword).mockImplementationOnce(async () => {
+                    order.push('keychain:set');
+                    return {service: mockServerUrl, storage: 'keychain' as any};
+                });
+                await expect(setPreauthSecret(mockServerUrl, mockPreauthSecret)).resolves.toBe(true);
+                expect(order).toEqual([`invalidate:${mockServerUrl}:true`, 'keychain:set']);
+
+                // Clear (including failure) invalidates BEFORE resetGenericPassword.
+                order.length = 0;
+                jest.mocked(KeyChain.resetGenericPassword).mockImplementationOnce(async () => {
+                    order.push('keychain:reset-fail');
+                    throw new Error('Keystore locked');
+                });
+                await expect(removePreauthSecret(mockServerUrl)).resolves.toBe(false);
+                expect(order).toEqual([`invalidate:${mockServerUrl}:true`, 'keychain:reset-fail']);
+
+                // Strict lookup failure invalidates eligibility conservatively and returns {ok: false}.
+                order.length = 0;
+                jest.mocked(KeyChain.getGenericPassword).mockRejectedValueOnce(new Error('Keystore read err'));
+                await expect(lookupPreauthSecretStrict(mockServerUrl)).resolves.toEqual({ok: false});
+                expect(order).toEqual([`invalidate:${mockServerUrl}:true`]);
+            } finally {
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
         });
     });
 });

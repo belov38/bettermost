@@ -780,4 +780,96 @@ class PushChannelCoordinatorTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun candidateCallbackDuringAvailabilityIsPreservedAndCandidateStateDiscardedOnGetTokenFallback() {
+        // Part A: Callback arrives during slow RuStore isAvailable() BEFORE getToken() is reached -> preserved!
+        val availEnteredA = CountDownLatch(1)
+        val releaseAvailA = CountDownLatch(1)
+        val ruStoreA = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_RUSTORE
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean {
+                availEnteredA.countDown()
+                releaseAvailA.await(5, TimeUnit.SECONDS)
+                return true
+            }
+            override fun getToken(): String = "rs-stale-from-getToken"
+        }
+        val fcmA = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, currentToken = "fcm-active-A")
+        val storageA = InMemoryStorage(
+            provider = PushChannelCoordinator.PROVIDER_FCM,
+            token = "fcm-active-A",
+        )
+        val coordinatorA = PushChannelCoordinator(listOf(fcmA, ruStoreA), storageA, NoOpLogger)
+
+        val poolA = Executors.newSingleThreadExecutor()
+        try {
+            val regFutureA = poolA.submit<PushRegistration?> {
+                coordinatorA.register(preferRuStore = true)
+            }
+            assertTrue(availEnteredA.await(5, TimeUnit.SECONDS))
+
+            // Callback arrives while isAvailable() is still awaiting vendor IPC (before getToken).
+            assertNull(coordinatorA.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-from-avail"))
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, storageA.getActiveProvider())
+
+            releaseAvailA.countDown()
+            val regA = regFutureA.get(5, TimeUnit.SECONDS)
+            assertNotNull(regA)
+            assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, regA!!.provider)
+            assertEquals("rs-from-avail", regA.token)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, storageA.getPendingCleanupProvider())
+        } finally {
+            releaseAvailA.countDown()
+            poolA.shutdownNow()
+        }
+
+        // Part B: Callback arrives during isAvailable(), then getToken() FAILS -> candidate state is
+        // discarded and register() cleanly falls back to FCM without leaking RuStore candidate state.
+        val availEnteredB = CountDownLatch(1)
+        val releaseAvailB = CountDownLatch(1)
+        val ruStoreFailingGetToken = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_RUSTORE
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean {
+                availEnteredB.countDown()
+                releaseAvailB.await(5, TimeUnit.SECONDS)
+                return true
+            }
+            override fun getToken(): String? {
+                throw IllegalStateException("RuStore getToken failed")
+            }
+        }
+        val fcmFallback = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, currentToken = "fcm-fallback-1")
+        val storageB = InMemoryStorage()
+        val coordinatorB = PushChannelCoordinator(listOf(fcmFallback, ruStoreFailingGetToken), storageB, NoOpLogger)
+
+        val poolB = Executors.newSingleThreadExecutor()
+        try {
+            val regFutureB = poolB.submit<PushRegistration?> {
+                coordinatorB.register(preferRuStore = true)
+            }
+            assertTrue(availEnteredB.await(5, TimeUnit.SECONDS))
+
+            // Candidate callback arrives during isAvailable(), but getToken() will subsequently throw.
+            coordinatorB.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-aborted-candidate")
+
+            releaseAvailB.countDown()
+            val regB = regFutureB.get(5, TimeUnit.SECONDS)
+            assertNotNull(regB)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, regB!!.provider)
+            assertEquals("fcm-fallback-1", regB.token)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, storageB.getActiveProvider())
+            assertEquals("fcm-fallback-1", storageB.getActiveToken())
+
+            // Candidate state was discarded on fallback: late RuStore callback MUST be ignored.
+            assertNull(coordinatorB.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-late-stray"))
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, storageB.getActiveProvider())
+            assertEquals("fcm-fallback-1", storageB.getActiveToken())
+        } finally {
+            releaseAvailB.countDown()
+            poolB.shutdownNow()
+        }
+    }
 }

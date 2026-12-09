@@ -424,9 +424,14 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
         const requiresClientSync = !preauthLookup.ok || Boolean(preauthLookup.secret);
         await setAndroidServerRequiresClientSync(serverUrl, requiresClientSync).catch(() => undefined);
 
+        const effectiveForegroundOnly = foregroundOnly || requiresClientSync || !serverUrl.trim().toLowerCase().startsWith('https://');
+        if (effectiveForegroundOnly && AppState.currentState !== 'active') {
+            return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+        }
+
         const leaseResult = await syncAndroidServerTokenWithLease(
             serverUrl,
-            (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken, foregroundOnly),
+            (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken, effectiveForegroundOnly),
         );
         if (!leaseResult.succeeded) {
             return {error: leaseResult.error};
