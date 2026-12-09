@@ -297,12 +297,20 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
 
+	connectedCh := make(chan struct{})
+	var connectedOnce sync.Once
+	markConnected := func() {
+		connectedOnce.Do(func() {
+			close(connectedCh)
+		})
+	}
+
 	listener := pq.NewListener(
 		dsn,
 		c.minReconnectInterval,
 		c.maxReconnectInterval,
 		func(ev pq.ListenerEventType, err error) {
-			c.handleListenerEvent(runCtx, cacheHealCh, ev, err, dsn)
+			c.handleListenerEvent(runCtx, cacheHealCh, markConnected, ev, err, dsn)
 		},
 	)
 	c.listener = listener
@@ -357,6 +365,15 @@ func (c *Cluster) StartInterNodeCommunication() {
 					mlog.String("error", redactDSN(err.Error(), dsn)),
 				)
 			}
+			return
+		}
+		// Wait until handleListenerEvent has observed ListenerEventConnected (or Reconnected)
+		// and stored connected=true before closing subscribedCh. lib/pq unblocks Listen()
+		// before invoking eventCallback, so waiting here guarantees HealthScore() == 0 once
+		// StartInterNodeCommunication() returns cleanly.
+		select {
+		case <-connectedCh:
+		case <-runCtx.Done():
 			return
 		}
 		close(subscribedCh)
@@ -647,9 +664,10 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 		return errMasterDBNotReady
 	}
 
-	// Inline fast path: base64 expands bytes by 4/3, so if len(env.Data) > maxInlineNotifyBytes
+	// Inline fast path: only when no explicit overflowPayload was supplied.
+	// Base64 expands bytes by 4/3, so if len(env.Data) > maxInlineNotifyBytes
 	// the marshaled envelope is strictly > maxInlineNotifyBytes and we can skip the wasted marshal.
-	if len(env.Data) <= maxInlineNotifyBytes {
+	if len(overflowPayload) == 0 && len(env.Data) <= maxInlineNotifyBytes {
 		encoded, err := encodeWireEnvelope(env)
 		if err != nil {
 			return fmt.Errorf("failed to marshal cluster envelope: %w", err)
@@ -758,7 +776,14 @@ func (c *Cluster) deleteOverflowPayload(ctx context.Context, refID string) {
 	_, _ = db.ExecContext(ctx, "DELETE FROM clusterevents WHERE id = $1", refID)
 }
 
-func (c *Cluster) handleListenerEvent(runCtx context.Context, cacheHealCh chan<- struct{}, ev pq.ListenerEventType, err error, rawDSN string) {
+func (c *Cluster) handleListenerEvent(
+	runCtx context.Context,
+	cacheHealCh chan<- struct{},
+	markConnected func(),
+	ev pq.ListenerEventType,
+	err error,
+	rawDSN string,
+) {
 	if runCtx.Err() != nil || !c.startedAtomic.Load() {
 		return
 	}
@@ -766,6 +791,9 @@ func (c *Cluster) handleListenerEvent(runCtx context.Context, cacheHealCh chan<-
 	case pq.ListenerEventConnected:
 		c.connected.Store(true)
 		c.everConnected.Store(true)
+		if markConnected != nil {
+			markConnected()
+		}
 		if c.startupTimedOut.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
 			c.scheduleCacheHeal(cacheHealCh, "late_connect")
 		}
@@ -787,6 +815,9 @@ func (c *Cluster) handleListenerEvent(runCtx context.Context, cacheHealCh chan<-
 	case pq.ListenerEventReconnected:
 		c.connected.Store(true)
 		c.everConnected.Store(true)
+		if markConnected != nil {
+			markConnected()
+		}
 		c.scheduleCacheHeal(cacheHealCh, "reconnected")
 		c.onListenerConnected()
 	}

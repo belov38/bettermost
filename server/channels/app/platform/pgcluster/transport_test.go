@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1196,4 +1196,139 @@ func TestLifecycleIdempotencyAndPreStartSafety(t *testing.T) {
 	})
 	node.StopInterNodeCommunication()
 	node.Shutdown()
+}
+
+func TestSendEnvelopeExplicitOverflowPayload(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "explicit-ovf", dsn, "")
+	hostB := newFakeHost(t, db, "node-b", "explicit-ovf", dsn, "")
+
+	nodeA := NewWithHost(hostA)
+	nodeB := NewWithHost(hostB)
+
+	receivedB := make(chan *model.ClusterMessage, 2)
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		receivedB <- msg
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+
+	// Case 1: kindMessage with empty env.Data and explicit small overflowPayload must still
+	// persist to clusterevents and deliver via ref notification.
+	storedBytes, err := encodeStoredClusterMessage(&storedClusterMessage{
+		Event: model.ClusterEventPublish,
+		Props: map[string]string{"mode": "explicit"},
+		Data:  []byte("small-explicit-overflow"),
+	})
+	require.NoError(t, err)
+
+	err = nodeA.sendEnvelope(context.Background(), nodeA.broadcastChannel(), &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindMessage,
+		SourceID: nodeA.GetClusterId(),
+		Event:    model.ClusterEventPublish,
+	}, storedBytes)
+	require.NoError(t, err)
+	assert.Equal(t, 1, countClusterEvents(t, db), "explicit overflowPayload must insert a row in clusterevents")
+
+	select {
+	case msg := <-receivedB:
+		assert.Equal(t, model.ClusterEventPublish, msg.Event)
+		assert.Equal(t, map[string]string{"mode": "explicit"}, msg.Props)
+		assert.Equal(t, []byte("small-explicit-overflow"), msg.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for explicit overflow ClusterMessage on node B")
+	}
+
+	// Case 2: kindRPCRequest with small env.Data (<= maxInlineNotifyBytes) and explicit overflowPayload
+	// must store overflowPayload in clusterevents and emit a compact ovf=true ref envelope.
+	rawListener := pq.NewListener(dsn, 100*time.Millisecond, time.Second, nil)
+	t.Cleanup(func() { _ = rawListener.Close() })
+	targetCh := nodeA.nodeChannel("node-b")
+	require.NoError(t, rawListener.Listen(targetCh))
+
+	rpcBody := []byte(`{"logs":["line1","line2"]}`)
+	err = nodeA.sendEnvelope(context.Background(), targetCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindRPCRequest,
+		SourceID: nodeA.GetClusterId(),
+		ReqID:    "req-42",
+		Op:       "query_logs",
+		Data:     []byte("ignored-small-inline"),
+	}, rpcBody)
+	require.NoError(t, err)
+	assert.Equal(t, 2, countClusterEvents(t, db), "explicit RPC overflowPayload must insert a row in clusterevents")
+
+	select {
+	case n := <-rawListener.NotificationChannel():
+		require.NotNil(t, n)
+		gotEnv, decodeErr := decodeWireEnvelope(n.Extra)
+		require.NoError(t, decodeErr)
+		assert.Equal(t, kindRPCRequest, gotEnv.Kind)
+		assert.True(t, gotEnv.Overflow, "RPC overflow notification must set Overflow=true")
+		assert.Equal(t, "req-42", gotEnv.ReqID)
+		assert.Equal(t, "query_logs", gotEnv.Op)
+		assert.Empty(t, gotEnv.Data, "compact ref envelope must not carry inline Data")
+		require.NotEmpty(t, gotEnv.RefID)
+
+		fetched, fetchErr := nodeB.fetchOverflowPayload(context.Background(), gotEnv.RefID)
+		require.NoError(t, fetchErr)
+		assert.Equal(t, rpcBody, fetched, "stored clusterevents row must match explicit overflowPayload")
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for raw RPC overflow notification")
+	}
+}
+
+func TestStartupReadinessHealthScoreNoRace(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	// Repeated fresh StartInterNodeCommunication calls must guarantee HealthScore() == 0
+	// immediately upon return without polling or sleeping.
+	for i := range 10 {
+		host := newFakeHost(t, db, fmt.Sprintf("node-ready-%d", i), "ready-race-test", dsn, "")
+		node := NewWithHost(host)
+		node.StartInterNodeCommunication()
+		require.Equal(t, 0, node.HealthScore(), "iteration %d: HealthScore() must be 0 immediately after healthy StartInterNodeCommunication", i)
+		require.True(t, node.connected.Load(), "iteration %d: connected must be true immediately after healthy StartInterNodeCommunication", i)
+		node.StopInterNodeCommunication()
+	}
+
+	// StopInterNodeCommunication called while StartInterNodeCommunication is waiting on an
+	// unreachable DSN must unblock both promptly without deadlock.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	badDSN := fmt.Sprintf("postgres://mmuser:mostest_password@%s/mattermost_test?sslmode=disable&connect_timeout=1", addr)
+	hostBad := newFakeHost(t, nil, "node-cancel-startup", "cancel-startup-test", badDSN, badDSN)
+	nodeBad := NewWithHost(
+		hostBad,
+		WithStartupWaitTimeout(5*time.Second),
+		WithListenerReconnectBounds(50*time.Millisecond, 100*time.Millisecond),
+	)
+
+	startDone := make(chan struct{})
+	go func() {
+		nodeBad.StartInterNodeCommunication()
+		close(startDone)
+	}()
+
+	require.Eventually(t, func() bool {
+		return nodeBad.startedAtomic.Load()
+	}, 2*time.Second, 5*time.Millisecond)
+
+	stopStart := time.Now()
+	nodeBad.StopInterNodeCommunication()
+	assert.Less(t, time.Since(stopStart), 2*time.Second, "StopInterNodeCommunication during startup wait must not hang")
+
+	select {
+	case <-startDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("StartInterNodeCommunication did not unblock when stopped concurrently")
+	}
 }
