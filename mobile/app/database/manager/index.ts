@@ -55,16 +55,18 @@ class DatabaseManagerSingleton {
     };
 
     private notifyServerRemoved = (serverUrl: string) => {
+        let handled = false;
         for (const listener of this.serverRemovedListeners) {
             try {
                 listener(serverUrl);
+                handled = true;
             } catch {
                 // Best-effort cleanup hook
             }
         }
-        if (Platform.OS === 'android') {
+        if (!handled && Platform.OS === 'android') {
             try {
-                NativeModules.BettermostPushProvider?.clearConfirmedServerDeviceToken?.(serverUrl);
+                NativeModules.BettermostPushProvider?.clearConfirmedServerDeviceToken?.(serverUrl, -1);
             } catch {
                 // Best-effort native cleanup if push_provider is not yet loaded
             }

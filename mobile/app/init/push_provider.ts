@@ -43,8 +43,8 @@ type BettermostPushProviderNativeModule = {
     getLastRegisteredToken?: () => Promise<AndroidPushTokenEvent | null>;
     seedServerDeviceTokensIfAbsent?: (serverUserIds: Record<string, string>, deviceToken: string) => Promise<void>;
     getConfirmedServerDeviceTokens?: () => Promise<Record<string, ConfirmedServerEntry | string> | null>;
-    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string) => void;
-    clearConfirmedServerDeviceToken?: (serverUrl: string) => void;
+    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string, lifecycleEpoch?: number) => void;
+    clearConfirmedServerDeviceToken?: (serverUrl: string, lifecycleEpoch?: number) => void;
 };
 
 // Supported Android push provider prefixes. Additional Android providers
@@ -110,25 +110,25 @@ export const getDeviceTokenForLogin = (deviceToken: string): string => {
     return isAlternativeAndroidPushToken(deviceToken) ? '' : deviceToken;
 };
 
-const confirmServerAndroidPushToken = (serverUrl: string, deviceToken: string, userId: string): void => {
+const confirmServerAndroidPushToken = (serverUrl: string, deviceToken: string, userId: string, lifecycleEpoch: number): void => {
     if (Platform.OS !== 'android' || !serverUrl || !deviceToken) {
         return;
     }
 
     try {
-        getNativePushProvider()?.confirmServerDeviceToken?.(serverUrl, deviceToken, userId);
+        getNativePushProvider()?.confirmServerDeviceToken?.(serverUrl, deviceToken, userId, lifecycleEpoch);
     } catch (error) {
         logDebug('PushProvider: failed to confirm server device token', getFullErrorMessage(error));
     }
 };
 
-export const clearConfirmedServerAndroidPushToken = (serverUrl: string): void => {
+export const clearConfirmedServerAndroidPushToken = (serverUrl: string, lifecycleEpoch = -1): void => {
     if (Platform.OS !== 'android' || !serverUrl) {
         return;
     }
 
     try {
-        getNativePushProvider()?.clearConfirmedServerDeviceToken?.(serverUrl);
+        getNativePushProvider()?.clearConfirmedServerDeviceToken?.(serverUrl, lifecycleEpoch);
     } catch (error) {
         logDebug('PushProvider: failed to clear confirmed server device token', getFullErrorMessage(error));
     }
@@ -143,10 +143,11 @@ export const clearServerDeviceTokenState = (serverUrl: string): void => {
     if (!serverUrl) {
         return;
     }
-    serverLifecycleEpoch.set(serverUrl, (serverLifecycleEpoch.get(serverUrl) ?? 0) + 1);
+    const nextEpoch = (serverLifecycleEpoch.get(serverUrl) ?? 0) + 1;
+    serverLifecycleEpoch.set(serverUrl, nextEpoch);
     pendingSyncServers.delete(serverUrl);
     syncedEntryByServer.delete(serverUrl);
-    clearConfirmedServerAndroidPushToken(serverUrl);
+    clearConfirmedServerAndroidPushToken(serverUrl, nextEpoch);
 };
 
 // Subscribe to DatabaseManager logout/removal events without creating a circular import.
@@ -360,11 +361,29 @@ export const resetDeviceTokenSyncState = (): void => {
     serverLifecycleEpoch.clear();
 };
 
-const isSessionStillValid = async (serverUrl: string, startEpoch: number, startUserId: string): Promise<{valid: boolean; userId: string}> => {
+const isSessionStillValid = async (
+    serverUrl: string,
+    startEpoch: number,
+    startUserId: string,
+    requireRegisteredServerDb: boolean,
+): Promise<{valid: boolean; userId: string}> => {
     if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
         return {valid: false, userId: ''};
     }
+    if (requireRegisteredServerDb && !(serverUrl in DatabaseManager.serverDatabases)) {
+        return {valid: false, userId: ''};
+    }
+
     const currentUserId = await safeGetCurrentUserId(serverUrl);
+
+    // Re-check lifecycle epoch and server presence AFTER the async DB read so a
+    // logout/DB removal occurring while getCurrentUserId was deferred is never missed.
+    if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+        return {valid: false, userId: ''};
+    }
+    if (requireRegisteredServerDb && !(serverUrl in DatabaseManager.serverDatabases)) {
+        return {valid: false, userId: ''};
+    }
     if (startUserId && currentUserId && currentUserId !== startUserId) {
         return {valid: false, userId: currentUserId};
     }
@@ -413,14 +432,14 @@ const executeSessionPropsPut = async (
                 groupLabel,
             );
 
-            const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId);
-            if (!sessionCheck.valid) {
+            const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, false);
+            if (!sessionCheck.valid || (serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
                 return {};
             }
 
             if (targetToken) {
                 syncedEntryByServer.set(serverUrl, {token: targetToken, userId: sessionCheck.userId});
-                confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId);
+                confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId, startEpoch);
                 if (!latestDeviceToken || latestDeviceToken === targetToken) {
                     pendingSyncServers.delete(serverUrl);
                 } else {
@@ -485,13 +504,13 @@ const executeSessionPropsPut = async (
             groupLabel,
         );
 
-        const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId);
-        if (!sessionCheck.valid) {
+        const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, true);
+        if (!sessionCheck.valid || (serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
             return {};
         }
 
         syncedEntryByServer.set(serverUrl, {token: targetToken, userId: sessionCheck.userId});
-        confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId);
+        confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId, startEpoch);
 
         if (!latestDeviceToken || latestDeviceToken === targetToken) {
             pendingSyncServers.delete(serverUrl);

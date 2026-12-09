@@ -35,6 +35,7 @@ object PushProviderManager {
 
     private var confirmedTokensLoaded = false
     private val confirmedServerRegistrations = LinkedHashMap<String, ConfirmedServerRegistration>()
+    private val serverClearEpochs = LinkedHashMap<String, Long>()
 
     // Bounded LRU of verified (serverUrl, userId, ackId) keys — populated ONLY
     // after cryptographic signature verification succeeds so unsigned/forged
@@ -166,17 +167,24 @@ object PushProviderManager {
     /**
      * Records a server session's confirmed device token and account ID ONLY
      * after `PUT /api/v4/users/sessions/device` succeeds for [serverUrl].
+     * When [lifecycleEpoch] >= 0, rejects any confirmation older than the
+     * latest logout/clear epoch recorded for [serverUrl].
      */
     fun confirmServerDeviceToken(
         context: Context,
         serverUrl: String,
         fullDeviceToken: String,
         userId: String = "",
+        lifecycleEpoch: Long = -1L,
     ) {
         if (serverUrl.isBlank() || PushTokenFormat.parse(fullDeviceToken) == null) {
             return
         }
         synchronized(lock) {
+            val minEpoch = serverClearEpochs[serverUrl] ?: 0L
+            if (lifecycleEpoch >= 0L && lifecycleEpoch < minEpoch) {
+                return
+            }
             ensureConfirmedTokensLoadedLocked(context)
             confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(
                 token = fullDeviceToken,
@@ -188,14 +196,17 @@ object PushProviderManager {
 
     /**
      * Removes a single server session's confirmed device token and dedupe entries
-     * on logout or server removal without affecting other servers. Uses synchronous
-     * `commit()` so a subsequent login on the same URL cannot inherit stale state.
+     * on logout or server removal without affecting other servers. Advances the
+     * per-server clear epoch so any stale queued confirmation from before logout
+     * is rejected, and commits synchronously to disk.
      */
-    fun clearConfirmedServerDeviceToken(context: Context, serverUrl: String) {
+    fun clearConfirmedServerDeviceToken(context: Context, serverUrl: String, lifecycleEpoch: Long = -1L) {
         if (serverUrl.isBlank()) {
             return
         }
         synchronized(lock) {
+            val prevEpoch = serverClearEpochs[serverUrl] ?: 0L
+            serverClearEpochs[serverUrl] = if (lifecycleEpoch > prevEpoch) lifecycleEpoch else prevEpoch + 1L
             ensureConfirmedTokensLoadedLocked(context)
             if (confirmedServerRegistrations.remove(serverUrl) != null) {
                 persistConfirmedTokensLocked(context, synchronous = true)
@@ -433,6 +444,7 @@ object PushProviderManager {
                 reactContext = null
                 confirmedTokensLoaded = false
                 confirmedServerRegistrations.clear()
+                serverClearEpochs.clear()
                 seenTrustedNotifications.clear()
             }
             tokenSequence = 0L
@@ -450,6 +462,7 @@ object PushProviderManager {
                 lastToken = null
                 confirmedTokensLoaded = false
                 confirmedServerRegistrations.clear()
+                serverClearEpochs.clear()
                 seenTrustedNotifications.clear()
             }
             tokenSequence = 0L

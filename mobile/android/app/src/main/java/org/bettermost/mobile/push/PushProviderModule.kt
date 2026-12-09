@@ -117,16 +117,26 @@ class PushProviderModule(
     }
 
     @ReactMethod
-    fun confirmServerDeviceToken(serverUrl: String, deviceToken: String, userId: String?) {
+    fun confirmServerDeviceToken(serverUrl: String, deviceToken: String, userId: String?, lifecycleEpoch: Double) {
         if (serverUrl.isNotBlank() && deviceToken.isNotBlank()) {
-            PushProviderManager.confirmServerDeviceToken(reactContext, serverUrl, deviceToken, userId.orEmpty())
+            PushProviderManager.confirmServerDeviceToken(
+                context = reactContext,
+                serverUrl = serverUrl,
+                fullDeviceToken = deviceToken,
+                userId = userId.orEmpty(),
+                lifecycleEpoch = lifecycleEpoch.toLong(),
+            )
         }
     }
 
     @ReactMethod
-    fun clearConfirmedServerDeviceToken(serverUrl: String) {
+    fun clearConfirmedServerDeviceToken(serverUrl: String, lifecycleEpoch: Double) {
         if (serverUrl.isNotBlank()) {
-            PushProviderManager.clearConfirmedServerDeviceToken(reactContext, serverUrl)
+            PushProviderManager.clearConfirmedServerDeviceToken(
+                context = reactContext,
+                serverUrl = serverUrl,
+                lifecycleEpoch = lifecycleEpoch.toLong(),
+            )
         }
     }
 

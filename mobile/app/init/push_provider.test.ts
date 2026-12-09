@@ -197,7 +197,7 @@ describe('push_provider', () => {
 
         // Only Server B (whose PUT succeeded) is confirmed on native; offline Server A is NOT confirmed yet.
         expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledTimes(1);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverB, 'huawei_rn-v2:hms-token-1', 'user-1');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverB, 'huawei_rn-v2:hms-token-1', 'user-1', 0);
 
         // On reconnect, server A retries and succeeds; server B is already synced (no-op).
         await flushPendingDeviceTokenSync(serverB);
@@ -206,7 +206,7 @@ describe('push_provider', () => {
         await flushPendingDeviceTokenSync(serverA);
         expect(clientA.setExtraSessionProps).toHaveBeenCalledTimes(2);
         expect(clientA.setExtraSessionProps).toHaveBeenLastCalledWith('huawei_rn-v2:hms-token-1', false, '0.0.0', undefined, undefined);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverA, 'huawei_rn-v2:hms-token-1', 'user-1');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverA, 'huawei_rn-v2:hms-token-1', 'user-1', 0);
         expect(hasPendingDeviceTokenSync(serverA)).toBe(false);
         expect(hasPendingDeviceTokenSync()).toBe(false);
 
@@ -316,8 +316,8 @@ describe('push_provider', () => {
 
         // User 1 logs out on sharedUrl while PUT is still in flight -> clears ONLY sharedUrl.
         clearServerDeviceTokenState(sharedUrl);
-        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).toHaveBeenCalledWith(sharedUrl);
-        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).not.toHaveBeenCalledWith(otherUrl);
+        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).toHaveBeenCalledWith(sharedUrl, 1);
+        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).not.toHaveBeenCalledWith(otherUrl, expect.any(Number));
 
         // User 2 logs in on the SAME URL, then User 1's stale PUT resolves late.
         jest.mocked(getCurrentUserId).mockResolvedValue('user-2');
@@ -329,13 +329,68 @@ describe('push_provider', () => {
         expect(confirmedCalls.some((call) => call[0] === sharedUrl && call[2] === 'user-1')).toBe(false);
         expect(confirmedCalls.some((call) => call[0] === otherUrl)).toBe(true);
 
-        // User 2's own session registration confirms sharedUrl under user-2.
+        // User 2's own session registration confirms sharedUrl under user-2 with epoch 1.
         await syncSessionPropsForServer(sharedUrl, {force: true});
         expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(
             sharedUrl,
             'huawei_rn-v2:hms-user1',
             'user-2',
+            1,
         );
+
+        getClientSpy.mockRestore();
+    });
+
+    it.each([false, true])('should not emit confirm(old user) after logout when post-PUT getCurrentUserId is deferred (force=%s)', async (force) => {
+        const serverUrl = 'https://chat.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        jest.mocked(getDeviceToken).mockResolvedValue('huawei_rn-v2:hms-old-user');
+
+        const nativeWrites: string[] = [];
+        NativeModules.BettermostPushProvider = {
+            ...NativeModules.BettermostPushProvider,
+            confirmServerDeviceToken: jest.fn().mockImplementation((_url: string, _tok: string, userId: string) => {
+                nativeWrites.push(`confirm:${userId}`);
+            }),
+            clearConfirmedServerDeviceToken: jest.fn().mockImplementation(() => {
+                nativeWrites.push('clear');
+            }),
+        };
+
+        let resolveDeferredPostPutUserId!: (value: string) => void;
+        const deferredPostPutUserId = new Promise<string>((resolve) => {
+            resolveDeferredPostPutUserId = resolve;
+        });
+
+        // 1st call (pre-PUT startUserId) returns 'user-1'; 2nd call (post-PUT isSessionStillValid) defers.
+        jest.mocked(getCurrentUserId).
+            mockResolvedValueOnce('user-1').
+            mockReturnValueOnce(deferredPostPutUserId);
+
+        const mockClient = {setExtraSessionProps: jest.fn().mockResolvedValue({})};
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
+
+        const syncPromise = force ?
+            syncSessionPropsForServer(serverUrl, {force: true}) :
+            syncDeviceTokenWithServers('huawei_rn-v2:hms-old-user');
+
+        // Wait until PUT has resolved and execution is suspended on deferred post-PUT getCurrentUserId.
+        await new Promise((resolve) => setImmediate(resolve));
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+
+        // Logout occurs while post-PUT getCurrentUserId is still pending: DB deleted + clearServerDeviceTokenState.
+        delete DatabaseManager.serverDatabases[serverUrl];
+        clearServerDeviceTokenState(serverUrl);
+
+        // Now deferred old getCurrentUserId resolves with stale 'user-1'.
+        resolveDeferredPostPutUserId('user-1');
+        await syncPromise;
+
+        // Native write order MUST be strictly ['clear'], NEVER ['clear', 'confirm:user-1'].
+        expect(nativeWrites).toEqual(['clear']);
 
         getClientSpy.mockRestore();
     });
@@ -376,7 +431,7 @@ describe('push_provider', () => {
         await Promise.all([syncA, syncB]);
 
         expect(sentTokens).toEqual(['huawei_rn-v2:token-A', 'huawei_rn-v2:token-B']);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverUrl, 'huawei_rn-v2:token-B', 'user-1');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenLastCalledWith(serverUrl, 'huawei_rn-v2:token-B', 'user-1', 0);
         expect(hasPendingDeviceTokenSync(serverUrl)).toBe(false);
 
         getClientSpy.mockRestore();
@@ -419,7 +474,7 @@ describe('push_provider', () => {
         await Promise.all([firstConnectPromise, rotationPromise]);
 
         expect(serverWrites).toEqual(['huawei_rn-v2:new']);
-        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverUrl, 'huawei_rn-v2:new', 'user-1');
+        expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(serverUrl, 'huawei_rn-v2:new', 'user-1', 0);
         expect(hasPendingDeviceTokenSync(serverUrl)).toBe(false);
 
         // Reconnect flush after convergence is a clean no-op.

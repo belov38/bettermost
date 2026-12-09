@@ -121,7 +121,7 @@ class CustomPushNotification(
             deliveryProvider: String,
             ackPlatform: String
     ) {
-        val outcome = CustomPushNotificationHelper.verifySignatureWithOutcome(mContext, signature, serverUrl, ackId, deliveryProvider)
+        val outcome = CustomPushNotificationHelper.verifySignatureWithOutcome(mContext, signature, serverUrl, ackId, deliveryProvider, type)
         val decision = applyVerificationBoundary(outcome, serverUrl, ackId, isIdLoaded)
         if (!decision.shouldProceed) {
             TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped (result=${outcome.result}, duplicate=${outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED})")

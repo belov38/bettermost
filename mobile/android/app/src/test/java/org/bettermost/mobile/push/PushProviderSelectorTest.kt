@@ -94,10 +94,15 @@ class PushProviderSelectorTest {
         privateKey: java.security.PrivateKey,
         ackId: String,
         deviceId: String,
+        userId: String? = null,
     ): String {
-        return Jwts.builder()
+        val builder = Jwts.builder()
             .claim("ack_id", ackId)
             .claim("device_id", deviceId)
+        if (!userId.isNullOrEmpty()) {
+            builder.claim("user_id", userId)
+        }
+        return builder
             .signWith(privateKey)
             .compact()
     }
@@ -203,7 +208,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, sigB, serverB, "ack-b-legacy", "android_rn",
+                    ctx, sigB, serverB, "ack-b-legacy", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     true, false, "10.5.0", pubB, newGlobalHuaweiToken, "user-b",
                 ),
             )
@@ -213,7 +218,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, staleSigA, serverA, "ack-a-stale", "android_rn",
+                    ctx, staleSigA, serverA, "ack-a-stale", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     true, false, "10.5.0", pubA, newGlobalHuaweiToken, "user-a",
                 ),
             )
@@ -223,7 +228,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, sigCOld, serverC, "ack-c-old", "android_rn",
+                    ctx, sigCOld, serverC, "ack-c-old", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     true, false, "10.5.0", pubC, newGlobalHuaweiToken, "user-c",
                 ),
             )
@@ -233,7 +238,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, sigCNew, serverC, "ack-c-new", "huawei_rn",
+                    ctx, sigCNew, serverC, "ack-c-new", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     true, false, "10.5.0", pubC, newGlobalHuaweiToken, "user-c",
                 ),
             )
@@ -256,7 +261,7 @@ class PushProviderSelectorTest {
             // 1. Modern Huawei server (10.5.0 + signingKey): null, empty, and NO_SIGNATURE MUST ALL BE REJECTED.
             for (badSig in listOf<String?>(null, "", "NO_SIGNATURE")) {
                 val res = CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, badSig, serverUrl, "ack-mod-1", "huawei_rn",
+                    ctx, badSig, serverUrl, "ack-mod-1", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     true, false, "10.5.0", pubKey, huaweiToken, "user-1",
                 )
                 assertEquals("Modern Huawei must reject signature=$badSig", CustomPushNotificationHelper.SignatureVerificationResult.REJECTED, res)
@@ -268,12 +273,20 @@ class PushProviderSelectorTest {
                 assertFalse(gate.shouldSendReceiptAck)
             }
 
-            // 2. Modern FCM server (10.5.0 + signingKey): null signature MUST BE REJECTED (no bypass).
+            // 2. Modern FCM server (9.11.0+ / 10.5.0 + signingKey): null/NO_SIGNATURE REJECTED; signed FCM VERIFIED.
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, null, serverUrl, "ack-mod-fcm", "android_rn",
-                    true, false, "10.5.0", pubKey, fcmToken, "user-1",
+                    ctx, null, serverUrl, "ack-mod-fcm", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
+                    true, false, "9.11.0", pubKey, fcmToken, "user-1",
+                ),
+            )
+            val validFcmSig = signPushJwt(keyPair.private, "ack-mod-fcm-signed", "fcm-tok")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, validFcmSig, serverUrl, "ack-mod-fcm-signed", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
+                    true, false, "9.11.0", pubKey, fcmToken, "user-1",
                 ),
             )
 
@@ -281,25 +294,25 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, null, serverUrl, "ack-zp", "android_rn",
+                    ctx, null, serverUrl, "ack-zp", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     false, true, null, pubKey, fcmToken, null,
                 ),
             )
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, "NO_SIGNATURE", serverUrl, "ack-zp", "huawei_rn",
+                    ctx, "NO_SIGNATURE", serverUrl, "ack-zp", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     false, true, null, pubKey, huaweiToken, null,
                 ),
             )
 
-            // 4. Genuine legacy pre-9.8.0 FCM server without signingKey:
-            //    null (old push-proxy) and NO_SIGNATURE return LEGACY_UNSIGNED_COMPAT (NEVER VERIFIED),
-            //    never poison trusted dedupe, and only call ReceiptDelivery when ID-loaded.
+            // 4. Legacy 9.4.0 FCM server (which exposed AsymmetricSigningPublicKey while still sending
+            //    unsigned pushes): non-destructive message returns LEGACY_UNSIGNED_COMPAT (NEVER VERIFIED),
+            //    never poisons trusted dedupe, and only calls ReceiptDelivery when ID-loaded.
             for (legacySig in listOf<String?>(null, "NO_SIGNATURE")) {
                 val res = CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, legacySig, serverUrl, "ack-legacy-1", "android_rn",
-                    true, false, "9.4.0", null, fcmToken, "user-1",
+                    ctx, legacySig, serverUrl, "ack-legacy-1", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
+                    true, false, "9.4.0", pubKey, fcmToken, "user-1",
                 )
                 assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.LEGACY_UNSIGNED_COMPAT, res)
 
@@ -316,21 +329,30 @@ class PushProviderSelectorTest {
                 )
                 assertTrue(idLoadedGate.shouldProceed)
                 assertTrue("Legacy unsigned ID-loaded must still hydrate via authenticated ReceiptDelivery", idLoadedGate.shouldSendReceiptAck)
-            }
 
-            // Pre-9.8.0 server over Huawei with null signature is still REJECTED (Huawei proxy always emits explicit field).
-            assertEquals(
-                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
-                CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, null, serverUrl, "ack-hms-null", "huawei_rn",
-                    true, false, "9.4.0", null, huaweiToken, "user-1",
-                ),
-            )
+                // Destructive session push MUST NEVER get LEGACY_UNSIGNED_COMPAT even on 9.4.0.
+                assertEquals(
+                    CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                    CustomPushNotificationHelper.evaluatePushSignature(
+                        ctx, legacySig, serverUrl, "ack-legacy-sess", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                        true, false, "9.4.0", pubKey, fcmToken, "user-1",
+                    ),
+                )
+
+                // Non-FCM provider (huawei_rn) MUST NEVER get LEGACY_UNSIGNED_COMPAT.
+                assertEquals(
+                    CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                    CustomPushNotificationHelper.evaluatePushSignature(
+                        ctx, legacySig, serverUrl, "ack-hms-unsigned", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
+                        true, false, "9.4.0", pubKey, huaweiToken, "user-1",
+                    ),
+                )
+            }
 
             // 5. Real signed push with the SAME ackId ("ack-legacy-1") MUST NOT have been poisoned by legacy unsigned!
             val validSig = signPushJwt(keyPair.private, "ack-legacy-1", "IQAAA:hms-tok")
             val verifiedRes = CustomPushNotificationHelper.evaluatePushSignature(
-                ctx, validSig, serverUrl, "ack-legacy-1", "huawei_rn",
+                ctx, validSig, serverUrl, "ack-legacy-1", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                 true, false, "10.5.0", pubKey, huaweiToken, "user-1",
             )
             assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, verifiedRes)
@@ -349,6 +371,84 @@ class PushProviderSelectorTest {
             )
             assertFalse(dupGate.shouldProceed)
             assertFalse(dupGate.shouldSendReceiptAck)
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun sameInstallTokenWipeUsesSignedUserIdAndRejectsStalePreviousUserWipe() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val sharedUrl = "https://chat.example.com"
+            val serverKey = generateEcKeyPair()
+            val serverPub = Base64.getEncoder().encodeToString(serverKey.public.encoded)
+
+            // Same install device token is kept across logout -> relogin as a different user on the same URL.
+            val sharedInstallToken = "huawei_rn-v2:IQAAA:shared-install-tok"
+            val sharedInstallStoredInDb = "\"$sharedInstallToken\""
+
+            // User A logs in, confirms token, then logs out; User B logs in on the SAME URL with the SAME install token.
+            PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-A", lifecycleEpoch = 0L)
+            PushProviderManager.clearConfirmedServerDeviceToken(ctx, sharedUrl, lifecycleEpoch = 1L)
+            PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-B", lifecycleEpoch = 1L)
+
+            // Queued stale session wipe for User A (validly signed by server key + SAME device_id, signed user_id="user-A")
+            // MUST BE REJECTED while User B is active!
+            val staleWipeForUserA = signPushJwt(
+                privateKey = serverKey.private,
+                ackId = "ack-wipe-userA",
+                deviceId = "IQAAA:shared-install-tok",
+                userId = "user-A",
+            )
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, staleWipeForUserA, sharedUrl, "ack-wipe-userA", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                    true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-B",
+                ),
+            )
+
+            // Valid session wipe for active User B (same install token, signed user_id="user-B") MUST BE VERIFIED.
+            val validWipeForUserB = signPushJwt(
+                privateKey = serverKey.private,
+                ackId = "ack-wipe-userB",
+                deviceId = "IQAAA:shared-install-tok",
+                userId = "user-B",
+            )
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, validWipeForUserB, sharedUrl, "ack-wipe-userB", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                    true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-B",
+                ),
+            )
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun nativeEpochRejectsStaleQueuedConfirmAfterLogoutClear() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val url = "https://chat.example.com"
+
+            PushProviderManager.confirmServerDeviceToken(ctx, url, "huawei_rn-v2:IQAAA:tok-1", "user-1", lifecycleEpoch = 0L)
+            PushProviderManager.clearConfirmedServerDeviceToken(ctx, url, lifecycleEpoch = 1L)
+
+            // Stale queued confirm from pre-logout epoch 0 MUST be ignored by native manager.
+            PushProviderManager.confirmServerDeviceToken(ctx, url, "huawei_rn-v2:IQAAA:tok-1", "user-1", lifecycleEpoch = 0L)
+            assertNull(PushProviderManager.getConfirmedServerRegistrations(ctx)[url])
+
+            // Fresh post-logout epoch 1 confirm succeeds.
+            PushProviderManager.confirmServerDeviceToken(ctx, url, "huawei_rn-v2:IQAAA:tok-2", "user-2", lifecycleEpoch = 1L)
+            assertEquals(
+                ConfirmedServerRegistration("huawei_rn-v2:IQAAA:tok-2", "user-2"),
+                PushProviderManager.getConfirmedServerRegistrations(ctx)[url],
+            )
         } finally {
             PushProviderManager.resetForTesting()
         }
@@ -378,7 +478,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, user1StaleClearSig, sharedUrl, "ack-clear-user1", "huawei_rn",
+                    ctx, user1StaleClearSig, sharedUrl, "ack-clear-user1", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_CLEAR,
                     true, false, "10.5.0", sharedPub, newGlobalFcm, "user-2",
                 ),
             )
@@ -394,7 +494,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.REJECTED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, user1StaleClearSig, sharedUrl, "ack-clear-user1", "huawei_rn",
+                    ctx, user1StaleClearSig, sharedUrl, "ack-clear-user1", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_CLEAR,
                     true, false, "10.5.0", sharedPub, newGlobalFcm, "user-2",
                 ),
             )
@@ -404,7 +504,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, user2ClearSig, sharedUrl, "ack-clear-user2", "android_rn",
+                    ctx, user2ClearSig, sharedUrl, "ack-clear-user2", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_CLEAR,
                     true, false, "10.5.0", sharedPub, newGlobalFcm, "user-2",
                 ),
             )
@@ -414,7 +514,7 @@ class PushProviderSelectorTest {
             assertEquals(
                 CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
                 CustomPushNotificationHelper.evaluatePushSignature(
-                    ctx, otherSig, otherUrl, "ack-other-1", "huawei_rn",
+                    ctx, otherSig, otherUrl, "ack-other-1", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
                     true, false, "10.5.0", otherPub, newGlobalFcm, "user-other",
                 ),
             )
