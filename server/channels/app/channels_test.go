@@ -161,3 +161,19 @@ func TestClusterTaskStopCancelsRunInProgress(t *testing.T) {
 		require.FailNow(t, "stop should cancel the run in progress instead of waiting for it")
 	}
 }
+
+func TestClusterTaskLeaderless(t *testing.T) {
+	mainHelper.Parallel(t)
+
+	var calls atomic.Int32
+	fn := func(context.Context) { calls.Add(1) }
+	schedule := func(run func()) *model.ScheduledTask {
+		return model.CreateRecurringTask("LeaderlessTest", run, 10*time.Millisecond)
+	}
+
+	var ct clusterTask
+	require.NoError(t, ct.start(fakeMutexAPI{}, nil, "leaderless_test", fn, schedule))
+	defer ct.stop()
+
+	require.Eventually(t, func() bool { return calls.Load() >= 2 }, 5*time.Second, 10*time.Millisecond)
+}

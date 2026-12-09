@@ -5,6 +5,8 @@ package agents
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"sync"
 	"time"
@@ -23,10 +25,14 @@ type IdleReaperConfig struct {
 	// SuspendEnvFn suspends an exact AgentEnvironment row (preferred for ID-targeted suspension).
 	SuspendEnvFn func(rctx request.CTX, env *model.AgentEnvironment) error
 	// SuspendFn is a legacy fallback accepting (ownerUserID, force) when SuspendEnvFn is nil.
-	SuspendFn       func(rctx request.CTX, ownerUserID string, force bool) (*model.AgentEnvironment, error)
-	IsEnabled       func() bool
-	Logger          mlog.LoggerIFace
-	Interval        time.Duration
+	SuspendFn func(rctx request.CTX, ownerUserID string, force bool) (*model.AgentEnvironment, error)
+	IsEnabled func() bool
+	Logger    mlog.LoggerIFace
+	Interval  time.Duration
+	// Jitter adds a random startup stagger up to Jitter before the first sweep so
+	// multiple leaderless pods do not scan idle environments in lockstep.
+	// Zero uses a default of min(Interval/5, 10s); negative values disable jitter.
+	Jitter          time.Duration
 	Now             func() int64
 	SuspendExternal bool
 }
@@ -40,6 +46,7 @@ type IdleReaper struct {
 	isEnabled       func() bool
 	logger          mlog.LoggerIFace
 	interval        time.Duration
+	jitter          time.Duration
 	now             func() int64
 	suspendExternal bool
 
@@ -62,6 +69,12 @@ func NewIdleReaper(cfg IdleReaperConfig) *IdleReaper {
 	if isEnabled == nil {
 		isEnabled = func() bool { return true }
 	}
+	jitter := cfg.Jitter
+	if jitter == 0 {
+		jitter = min(interval/5, 10*time.Second)
+	} else if jitter < 0 {
+		jitter = 0
+	}
 	return &IdleReaper{
 		store:           cfg.Store,
 		suspendEnvFn:    cfg.SuspendEnvFn,
@@ -69,6 +82,7 @@ func NewIdleReaper(cfg IdleReaperConfig) *IdleReaper {
 		isEnabled:       isEnabled,
 		logger:          cfg.Logger,
 		interval:        interval,
+		jitter:          jitter,
 		now:             nowFn,
 		suspendExternal: cfg.SuspendExternal,
 	}
@@ -108,8 +122,30 @@ func (r *IdleReaper) Stop() {
 	r.wg.Wait()
 }
 
+func randomJitterDuration(maxJitter time.Duration) time.Duration {
+	if maxJitter <= 0 {
+		return 0
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return 0
+	}
+	n := binary.LittleEndian.Uint64(b[:])
+	return time.Duration(n % uint64(maxJitter))
+}
+
 func (r *IdleReaper) loop(ctx context.Context) {
 	defer r.wg.Done()
+
+	if d := randomJitterDuration(r.jitter); d > 0 {
+		stagger := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			stagger.Stop()
+			return
+		case <-stagger.C:
+		}
+	}
 
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()

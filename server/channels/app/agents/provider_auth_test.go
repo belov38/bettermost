@@ -4,17 +4,23 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 )
 
@@ -623,4 +629,248 @@ func TestProviderAuth_AntigravityBareCodeCallbackForwarding(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected server.provider_auth.submit frame")
 	}
+}
+
+func TestProviderAuthManager_PersistentMultiPodAndEncryption(t *testing.T) {
+	memStore := newMemHarnessStore()
+	sharedSigner := newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
+
+	podA := newPersistentProviderAuthManager(memStore, sharedSigner, "pod-a", nil)
+	podB := newPersistentProviderAuthManager(memStore, sharedSigner, "pod-b", nil)
+
+	now := time.Unix(1_750_000_000, 0)
+	podA.now = func() time.Time { return now }
+	podB.now = func() time.Time { return now }
+
+	ownerID := model.NewId()
+	sessionID := model.NewId()
+	envID := model.NewId()
+	provider := &model.AgentProviderInstance{
+		Id:          model.NewId(),
+		DriverKind:  model.AgentDriverCodex,
+		InstanceKey: "default",
+	}
+
+	// Pod A reserves an active attempt.
+	rec, err := podA.reserveAttempt(ownerID, sessionID, envID, 7, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.NoError(t, err)
+	require.NotEmpty(t, rec.attemptID)
+
+	// Pod B cannot reserve a conflicting active attempt for the same (env, driver, instance).
+	_, err = podB.reserveAttempt(ownerID, sessionID, envID, 1, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.ErrorIs(t, err, ErrProviderAuthBusy)
+
+	// Pod A receives device-code challenge progress from the runner.
+	const verificationURI = "https://auth.openai.com/codex/device"
+	const userCode = "ABCD-9876"
+	podA.handleProgress(envID, 7, &RunnerProviderAuthProgressPayload{
+		AttemptID:       rec.attemptID,
+		DriverKind:      model.AgentDriverCodex,
+		InstanceKey:     "default",
+		Method:          model.ProviderAuthMethodDeviceCode,
+		State:           "awaiting_device_code",
+		VerificationURI: verificationURI,
+		UserCode:        userCode,
+	})
+
+	// Stored ciphertext must be encrypted at rest (no plaintext URL/code in raw bytes).
+	rawRow, err := memStore.GetProviderAuthAttempt(request.EmptyContext(nil), rec.attemptID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rawRow.ChallengeCiphertext)
+	require.NotContains(t, string(rawRow.ChallengeCiphertext), verificationURI)
+	require.NotContains(t, string(rawRow.ChallengeCiphertext), userCode)
+
+	// Pod B reads both active and specific attempt views and decrypts with the shared cluster key.
+	viewByID, err := podB.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_device_code", viewByID.State)
+	assert.Equal(t, verificationURI, viewByID.VerificationURI)
+	assert.Equal(t, userCode, viewByID.UserCode)
+
+	activeView := podB.getActiveAttemptForSession(ownerID, sessionID, envID, provider.Id)
+	require.NotNil(t, activeView)
+	assert.Equal(t, rec.attemptID, activeView.AttemptID)
+	assert.Equal(t, userCode, activeView.UserCode)
+
+	// Wrong session cannot read the attempt on Pod B.
+	_, err = podB.getAttemptForSession(ownerID, model.NewId(), envID, provider.Id, rec.attemptID)
+	require.ErrorIs(t, err, ErrProviderAuthNotFound)
+
+	// A stale disconnect on Pod B must NOT invalidate Pod A's connection gen.
+	podB.invalidateEnvGen(envID, 7)
+	stillActive, err := podB.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_device_code", stillActive.State)
+
+	// Terminal progress on Pod A wipes ChallengeCiphertext at rest.
+	podA.handleProgress(envID, 7, &RunnerProviderAuthProgressPayload{
+		AttemptID:          rec.attemptID,
+		DriverKind:         model.AgentDriverCodex,
+		InstanceKey:        "default",
+		Method:             model.ProviderAuthMethodDeviceCode,
+		State:              "succeeded",
+		VerificationStatus: "verified",
+	})
+	terminalRow, err := memStore.GetProviderAuthAttempt(request.EmptyContext(nil), rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "succeeded", terminalRow.State)
+	assert.Empty(t, terminalRow.ChallengeCiphertext, "terminal state must wipe encrypted challenge payload")
+
+	// After terminal state, Pod B can immediately start a new attempt and invalidate stale pods on runner ready.
+	rec2, err := podB.reserveAttempt(ownerID, sessionID, envID, 2, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.NoError(t, err)
+	// Pod A accepts a replacement runner connection (connGen=9) -> invalidates Pod B's attempt (node=pod-b, gen=2).
+	podA.invalidateEnv(envID, 9)
+	expiredView, err := podA.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec2.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "expired", expiredView.State)
+}
+
+type flakyProviderAuthStore struct {
+	*memHarnessStore
+	mu              sync.Mutex
+	getFailsLeft    int
+	updateFailsLeft int
+}
+
+func (s *flakyProviderAuthStore) GetProviderAuthAttempt(rctx request.CTX, id string) (*model.AgentProviderAuthAttempt, error) {
+	s.mu.Lock()
+	if s.getFailsLeft > 0 {
+		s.getFailsLeft--
+		s.mu.Unlock()
+		return nil, errors.New("transient db read error")
+	}
+	s.mu.Unlock()
+	return s.memHarnessStore.GetProviderAuthAttempt(rctx, id)
+}
+
+func (s *flakyProviderAuthStore) UpdateProviderAuthAttempt(rctx request.CTX, attempt *model.AgentProviderAuthAttempt) (bool, error) {
+	s.mu.Lock()
+	if s.updateFailsLeft > 0 {
+		s.updateFailsLeft--
+		s.mu.Unlock()
+		return false, errors.New("transient db write error")
+	}
+	s.mu.Unlock()
+	return s.memHarnessStore.UpdateProviderAuthAttempt(rctx, attempt)
+}
+
+type stubProviderAuthRouter struct {
+	mu          sync.Mutex
+	submitCalls []string
+	cancelCalls []string
+	submitErr   error
+	cancelErr   error
+}
+
+func (r *stubProviderAuthRouter) SubmitProviderAuth(_ context.Context, targetNodeID, envID string, expectedGen uint64, attemptID, callbackURL string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.submitCalls = append(r.submitCalls, fmt.Sprintf("%s:%s:%d:%s", targetNodeID, envID, expectedGen, attemptID))
+	return r.submitErr
+}
+
+func (r *stubProviderAuthRouter) CancelProviderAuth(_ context.Context, targetNodeID, envID string, expectedGen uint64, attemptID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cancelCalls = append(r.cancelCalls, fmt.Sprintf("%s:%s:%d:%s", targetNodeID, envID, expectedGen, attemptID))
+	return r.cancelErr
+}
+
+func TestProviderAuthManager_ProgressRetriesAndCrossNodeSafety(t *testing.T) {
+	baseStore := newMemHarnessStore()
+	flakyStore := &flakyProviderAuthStore{memHarnessStore: baseStore}
+	signer := newEphemeralScopedTokenSigner(time.Hour)
+	logger := mlog.CreateTestLogger(t)
+
+	ownerID := model.NewId()
+	sessionID := model.NewId()
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		ConnectedNodeId: "pod-a",
+		Status:          model.AgentEnvStatusReady,
+	}
+	_, err := baseStore.SaveEnvironment(request.EmptyContext(nil), env)
+	require.NoError(t, err)
+
+	provider := &model.AgentProviderInstance{
+		Id:            model.NewId(),
+		EnvironmentId: env.Id,
+		DriverKind:    model.AgentDriverCodex,
+		InstanceKey:   strings.Repeat("k", 100), // >64 chars, <=128 chars
+		Enabled:       true,
+	}
+	require.NoError(t, baseStore.UpsertProviderInstancesForEnv(request.EmptyContext(nil), env.Id, []*model.AgentProviderInstance{provider}))
+
+	podA := newPersistentProviderAuthManager(flakyStore, signer, "pod-a", logger)
+	rec, err := podA.reserveAttempt(ownerID, sessionID, env.Id, 42, provider, model.ProviderAuthMethodBrowserCallback, 300)
+	require.NoError(t, err)
+
+	// 1. Transient DB read + write errors during handleProgress recover via bounded retries.
+	flakyStore.getFailsLeft = 1
+	flakyStore.updateFailsLeft = 1
+	podA.handleProgress(env.Id, 42, &RunnerProviderAuthProgressPayload{
+		AttemptID:      rec.attemptID,
+		DriverKind:     provider.DriverKind,
+		InstanceKey:    provider.InstanceKey,
+		Method:         model.ProviderAuthMethodBrowserCallback,
+		State:          "awaiting_callback",
+		CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+	})
+	view, err := podA.getAttemptForSession(ownerID, sessionID, env.Id, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_callback", view.State)
+
+	// 2. Non-owning Pod B without a router must NOT corrupt or cancel Pod A's live attempt.
+	orchB := NewOrchestrator(OrchestratorConfig{
+		Store:       baseStore,
+		TokenSigner: signer,
+		Host:        newFakeAppHost(),
+		NodeID:      "pod-b",
+	})
+	_, err = orchB.SubmitProviderAuthCallback(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID, SubmitProviderAuthRequest{
+		CallbackURL: "http://127.0.0.1:1455/auth/callback?code=abc",
+	})
+	require.ErrorIs(t, err, ErrProviderAuthNodeMismatch)
+
+	_, err = orchB.CancelProviderAuthAttempt(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID)
+	require.ErrorIs(t, err, ErrProviderAuthCancelFailed)
+
+	// Attempt must remain active and uncorrupted on Pod A.
+	stillActive, err := podA.getAttemptForSession(ownerID, sessionID, env.Id, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_callback", stillActive.State)
+
+	// 3. Non-owning Pod B WITH a router forwards submit and cancel to pod-a with exact gen.
+	router := &stubProviderAuthRouter{}
+	orchBWithRouter := NewOrchestrator(OrchestratorConfig{
+		Store:              baseStore,
+		TokenSigner:        signer,
+		Host:               newFakeAppHost(),
+		NodeID:             "pod-b",
+		ProviderAuthRouter: router,
+	})
+	_, err = orchBWithRouter.SubmitProviderAuthCallback(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID, SubmitProviderAuthRequest{
+		CallbackURL: "http://127.0.0.1:1455/auth/callback?code=abc",
+	})
+	require.NoError(t, err)
+	require.Len(t, router.submitCalls, 1)
+	assert.Equal(t, fmt.Sprintf("pod-a:%s:42:%s", env.Id, rec.attemptID), router.submitCalls[0])
+
+	// 4. Once runner disconnects from pod-a, Pod B without router can safely commit cancel.
+	require.NoError(t, baseStore.UpdateEnvironmentStatus(request.EmptyContext(nil), env.Id, model.AgentEnvStatusDegraded, "", 0))
+	canceledView, err := orchB.CancelProviderAuthAttempt(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "canceled", canceledView.State)
+
+	// 5. Startup recovery on pod-a (invalidateEnv with exceptConnGen=0) must only expire pod-a's
+	// own attempts and never expire a live takeover attempt created on pod-b.
+	podB := newPersistentProviderAuthManager(flakyStore, signer, "pod-b", logger)
+	recB, err := podB.reserveAttempt(ownerID, sessionID, env.Id, 99, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.NoError(t, err)
+	podA.invalidateEnv(env.Id, 0)
+	stillLiveB, err := podB.getAttemptForSession(ownerID, sessionID, env.Id, provider.Id, recB.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "starting", stillLiveB.State, "pod-a startup invalidation must not expire pod-b's live attempt")
 }

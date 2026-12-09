@@ -165,7 +165,7 @@ func GenerateClientConfig(c *model.Config, telemetryID string, license *model.Li
 	props["SamlLastNameAttributeSet"] = "false"
 	props["SamlNicknameAttributeSet"] = "false"
 	props["SamlPositionAttributeSet"] = "false"
-	props["EnableCluster"] = "false"
+	props["EnableCluster"] = strconv.FormatBool(*c.ClusterSettings.Enable)
 	props["EnableMetrics"] = "false"
 	props["EnableBanner"] = "false"
 	props["BannerText"] = ""
@@ -245,10 +245,6 @@ func GenerateClientConfig(c *model.Config, telemetryID string, license *model.Li
 			props["SamlLastNameAttributeSet"] = strconv.FormatBool(*c.SamlSettings.LastNameAttribute != "")
 			props["SamlNicknameAttributeSet"] = strconv.FormatBool(*c.SamlSettings.NicknameAttribute != "")
 			props["SamlPositionAttributeSet"] = strconv.FormatBool(*c.SamlSettings.PositionAttribute != "")
-		}
-
-		if *license.Features.Cluster {
-			props["EnableCluster"] = strconv.FormatBool(*c.ClusterSettings.Enable)
 		}
 
 		if *license.Features.Cluster {

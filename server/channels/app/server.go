@@ -8,12 +8,15 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1807,6 +1810,7 @@ func (ch *Channels) ClientConfigHash() string {
 
 func (s *Server) initJobs() {
 	s.Jobs = jobs.NewJobServer(s.platform, s.Store(), s.GetMetrics(), s.Log(), s.platform.Publish, jobReadPermission)
+	s.Jobs.SetSchedulerCoordinator(&serverSchedulerCoordinator{srv: s})
 
 	if jobsDataRetentionJobInterface != nil {
 		builder := jobsDataRetentionJobInterface(s)
@@ -2184,7 +2188,7 @@ func (t *clusterTask) start(api cluster.MutexPluginAPI, isLeader func() bool, ke
 	ctx, cancel := context.WithCancel(context.Background())
 	t.cancel = cancel
 	t.task = schedule(func() {
-		if isLeader() {
+		if isLeader == nil || isLeader() {
 			runLocked(api, key, mutex, func() { fn(ctx) })
 		}
 	})
@@ -2225,29 +2229,34 @@ func runClusterTasks(a *App) {
 	rctx := request.EmptyContext(a.Log())
 	api := serverMutexAPI{a: a}
 
-	startTask := func(t *clusterTask, key string, fn func(ctx context.Context), schedule func(run func()) *model.ScheduledTask) {
-		if err := t.start(api, a.IsLeader, key, fn, schedule); err != nil {
+	// Leaderless: idempotent recurring tasks coordinate across nodes via token-fenced cluster.Mutex.
+	startLeaderlessTask := func(t *clusterTask, key string, fn func(ctx context.Context), schedule func(run func()) *model.ScheduledTask) {
+		if err := t.start(api, nil, key, fn, schedule); err != nil {
 			a.Log().Error("Failed to start cluster task", mlog.String("key", key), mlog.Err(err))
 		}
 	}
 
-	startTask(&a.ch.dndTask, "cluster_task_unset_dnd_statuses", func(context.Context) { a.UpdateDNDStatusOfUsers() }, func(run func()) *model.ScheduledTask {
+	startLeaderlessTask(&a.ch.dndTask, "cluster_task_unset_dnd_statuses", func(context.Context) { a.UpdateDNDStatusOfUsers() }, func(run func()) *model.ScheduledTask {
 		return model.CreateRecurringTaskFromNextIntervalTime("Unset DND Statuses", run, model.DNDExpiryInterval)
 	})
 
-	startTask(&a.ch.postReminderTask, "cluster_task_post_reminders", func(context.Context) { a.CheckPostReminders(rctx) }, func(run func()) *model.ScheduledTask {
+	startLeaderlessTask(&a.ch.postReminderTask, "cluster_task_post_reminders", func(context.Context) { a.CheckPostReminders(rctx) }, func(run func()) *model.ScheduledTask {
 		return model.CreateRecurringTaskFromNextIntervalTime("Check Post reminders", run, 5*time.Minute)
 	})
 
-	startTask(&a.ch.scheduledPostTask, "cluster_task_scheduled_posts", func(context.Context) { a.ProcessScheduledPosts(rctx) }, func(run func()) *model.ScheduledTask {
+	// Keep scheduledPostTask gated on IsLeader until ScheduledPosts/Posts gain a DB-enforced
+	// occurrence uniqueness constraint (note: IsLeader returns true when clustering is disabled).
+	if err := a.ch.scheduledPostTask.start(api, a.Srv().IsLeader, "cluster_task_scheduled_posts", func(context.Context) { a.ProcessScheduledPosts(rctx) }, func(run func()) *model.ScheduledTask {
 		jobInterval := scheduledPostJobInterval
 		if *a.Config().ServiceSettings.EnableTesting {
 			jobInterval = debugScheduledPostJobInterval
 		}
 		return model.CreateRecurringTaskFromNextIntervalTime("Process Scheduled Posts", run, jobInterval)
-	})
+	}); err != nil {
+		a.Log().Error("Failed to start cluster task", mlog.String("key", "cluster_task_scheduled_posts"), mlog.Err(err))
+	}
 
-	startTask(&a.ch.inviteReminderTask, "cluster_task_invite_reminders", func(ctx context.Context) { a.SendDueInviteReminders(rctx.WithContext(ctx)) }, func(run func()) *model.ScheduledTask {
+	startLeaderlessTask(&a.ch.inviteReminderTask, "cluster_task_invite_reminders", func(ctx context.Context) { a.SendDueInviteReminders(rctx.WithContext(ctx)) }, func(run func()) *model.ScheduledTask {
 		return model.CreateRecurringTaskFromNextIntervalTime("Send Invite Reminders", run, inviteReminderCheckInterval)
 	})
 }
@@ -2267,6 +2276,112 @@ func (s *Server) Platform() *platform.PlatformService {
 
 func (s *Server) Log() *mlog.Logger {
 	return s.platform.Logger()
+}
+
+type serverSchedulerCoordinator struct {
+	srv *Server
+}
+
+func (c *serverSchedulerCoordinator) TryLock(name string) (func(), bool, error) {
+	if c == nil || c.srv == nil || c.srv.Channels() == nil {
+		return nil, false, errors.New("server is not initialized")
+	}
+	a := New(ServerConnector(c.srv.Channels()))
+	mutex, err := cluster.NewMutex(serverMutexAPI{a: a}, "job_sched_"+name)
+	if err != nil {
+		return nil, false, err
+	}
+	locked, err := mutex.TryLock()
+	if err != nil || !locked {
+		return nil, locked, err
+	}
+	return mutex.Unlock, true, nil
+}
+
+func (c *serverSchedulerCoordinator) queryTimeout() time.Duration {
+	if c != nil && c.srv != nil && c.srv.Config() != nil && c.srv.Config().SqlSettings.QueryTimeout != nil && *c.srv.Config().SqlSettings.QueryTimeout > 0 {
+		return time.Duration(*c.srv.Config().SqlSettings.QueryTimeout) * time.Second
+	}
+	return 30 * time.Second
+}
+
+func (c *serverSchedulerCoordinator) GetNextRun(name string) (*jobs.SchedulerNextRun, []byte, error) {
+	if c == nil || c.srv == nil || c.srv.platform == nil {
+		return nil, nil, nil
+	}
+	key := "job_sched_next_" + name
+	var raw []byte
+	if c.srv.Store() != nil && c.srv.Store().GetInternalMasterDB() != nil {
+		// Read directly from the primary database with the configured SqlSettings.QueryTimeout
+		// so neither replica lag nor an unbounded query can compromise scheduler coordination.
+		ctx, cancel := context.WithTimeout(context.Background(), c.queryTimeout())
+		defer cancel()
+		var val []byte
+		err := c.srv.Store().GetInternalMasterDB().QueryRowContext(
+			ctx,
+			`SELECT PValue FROM PluginKeyValueStore WHERE PluginId = $1 AND PKey = $2 AND (ExpireAt = 0 OR ExpireAt > $3)`,
+			model.CoreServerPluginID,
+			key,
+			model.GetMillis(),
+		).Scan(&val)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil, nil
+			}
+			return nil, nil, err
+		}
+		raw = val
+	} else {
+		var appErr *model.AppError
+		raw, appErr = c.srv.platform.KVGet(model.CoreServerPluginID, key)
+		if appErr != nil {
+			return nil, nil, appErr
+		}
+	}
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	var persisted jobs.SchedulerNextRun
+	if err := json.Unmarshal(raw, &persisted); err == nil && !persisted.NextRun.IsZero() {
+		return &persisted, raw, nil
+	}
+	// Backward compatibility with plain unix-ms values written by earlier builds.
+	ms, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || ms <= 0 {
+		return nil, raw, nil
+	}
+	return &jobs.SchedulerNextRun{NextRun: time.UnixMilli(ms)}, raw, nil
+}
+
+func (c *serverSchedulerCoordinator) CompareAndSetNextRun(name string, oldRaw []byte, next jobs.SchedulerNextRun) ([]byte, bool, error) {
+	if c == nil || c.srv == nil || c.srv.platform == nil {
+		return nil, false, nil
+	}
+	payload, err := json.Marshal(next)
+	if err != nil {
+		return nil, false, err
+	}
+	ttlSecs := int64(time.Until(next.NextRun).Seconds()) + 3600
+	if ttlSecs < 3600 {
+		ttlSecs = 3600
+	}
+	ok, appErr := c.srv.platform.SetPluginKeyWithOptions(
+		model.CoreServerPluginID,
+		"job_sched_next_"+name,
+		payload,
+		model.PluginKVSetOptions{
+			Atomic:          true,
+			OldValue:        oldRaw,
+			ExpireInSeconds: ttlSecs,
+		},
+	)
+	if appErr != nil {
+		return nil, false, appErr
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	return payload, true, nil
 }
 
 func emailBatchingSettingChanged(oldCfg, newCfg *model.Config) bool {

@@ -4,6 +4,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,13 +36,45 @@ func JobLoggerFields(job *model.Job) []mlog.Field {
 	}
 }
 
+type scheduledJobIDContextKey struct{}
+
+func withScheduledJobID(rctx request.CTX, id string) request.CTX {
+	if rctx == nil || id == "" {
+		return rctx
+	}
+	base := rctx.Context()
+	if base == nil {
+		base = context.Background()
+	}
+	return rctx.WithContext(context.WithValue(base, scheduledJobIDContextKey{}, id))
+}
+
+func scheduledJobIDFromContext(rctx request.CTX) string {
+	if rctx == nil || rctx.Context() == nil {
+		return ""
+	}
+	id, _ := rctx.Context().Value(scheduledJobIDContextKey{}).(string)
+	return id
+}
+
 func (srv *JobServer) CreateJob(rctx request.CTX, jobType string, jobData map[string]string) (*model.Job, *model.AppError) {
-	job, appErr := srv._createJob(rctx, jobType, jobData)
+	scheduledID := scheduledJobIDFromContext(rctx)
+	job, appErr := srv._createJobWithID(rctx, scheduledID, jobType, jobData)
 	if appErr != nil {
 		return nil, appErr
 	}
 
 	if _, err := srv.Store.Job().Save(job); err != nil {
+		var conflictErr *store.ErrConflict
+		if scheduledID != "" && errors.As(err, &conflictErr) {
+			// Another node already created the job for this deterministic scheduled interval
+			// (e.g. after a paused holder resumed past claim takeover). Return it idempotently.
+			existing, getErr := srv.Store.Job().Get(store.RequestContextWithMaster(rctx), scheduledID)
+			if getErr != nil {
+				return nil, model.NewAppError("CreateJob", "app.job.get.app_error", nil, "", http.StatusInternalServerError).Wrap(getErr)
+			}
+			return existing, nil
+		}
 		return nil, model.NewAppError("CreateJob", "app.job.save.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 	}
 
@@ -79,8 +112,15 @@ func (srv *JobServer) CreateJobOnceByTypeAndData(rctx request.CTX, jobType strin
 }
 
 func (srv *JobServer) _createJob(rctx request.CTX, jobType string, jobData map[string]string) (*model.Job, *model.AppError) {
+	return srv._createJobWithID(rctx, "", jobType, jobData)
+}
+
+func (srv *JobServer) _createJobWithID(rctx request.CTX, id string, jobType string, jobData map[string]string) (*model.Job, *model.AppError) {
+	if id == "" {
+		id = model.NewId()
+	}
 	job := model.Job{
-		Id:       model.NewId(),
+		Id:       id,
 		Type:     jobType,
 		CreateAt: model.GetMillis(),
 		Status:   model.JobStatusPending,

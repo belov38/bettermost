@@ -6,6 +6,7 @@ package sqlstore
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/mattermost/morph"
 	ps "github.com/mattermost/morph/drivers/postgres"
@@ -136,6 +138,70 @@ func (ss *SqlStore) initMorph(dryRun, enableLogging bool) (*morph.Morph, error) 
 	}
 
 	return engine, nil
+}
+
+// pgMigrationAdvisoryLockKey is a deterministic PostgreSQL advisory lock key used to serialize
+// startup pre-migrations and Morph schema migrations across concurrently booting HA pods.
+const pgMigrationAdvisoryLockKey int64 = 0x6265747465726d6f // "bettermo"
+
+func (ss *SqlStore) withMigrationAdvisoryLock(fn func() error) error {
+	if ss.DriverName() != model.DatabaseDriverPostgres {
+		return fn()
+	}
+
+	ctx := context.Background()
+	var lockDB *sql.DB
+	// Use a dedicated single-connection pool when DataSource is available so holding the
+	// advisory lock never consumes connections from the main master pool (which would
+	// deadlock Morph v1.1.0 when SqlSettings.MaxOpenConns <= 2).
+	if ss.settings != nil && ss.settings.DataSource != nil && *ss.settings.DataSource != "" {
+		dedicated, err := sql.Open(ss.DriverName(), *ss.settings.DataSource)
+		if err != nil {
+			return fmt.Errorf("failed to open dedicated connection for migration lock: %w", err)
+		}
+		dedicated.SetMaxOpenConns(1)
+		dedicated.SetMaxIdleConns(1)
+		defer dedicated.Close()
+		lockDB = dedicated
+	} else {
+		db := ss.GetMaster().DB().DB
+		// Morph v1.1.0 needs up to 2 connections from the master pool (driver + NewMutex),
+		// so holding an advisory lock on the same pool requires at least 3 open connections.
+		if maxConns := db.Stats().MaxOpenConnections; maxConns > 0 && maxConns < 3 {
+			if ss.logger != nil {
+				ss.logger.Warn("Skipping postgres migration advisory lock because MaxOpenConnections < 3", mlog.Int("max_open_connections", maxConns))
+			}
+			return fn()
+		}
+		lockDB = db
+	}
+
+	conn, err := lockDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to acquire dedicated connection for migration lock: %w", err)
+	}
+	defer conn.Close()
+
+	// Use non-blocking pg_try_advisory_lock with a Go retry loop rather than blocking
+	// pg_advisory_lock: a session blocked inside pg_advisory_lock holds an active virtualxid,
+	// which deadlocks against CREATE INDEX CONCURRENTLY migrations running on the lock holder.
+	for {
+		var acquired bool
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", pgMigrationAdvisoryLockKey).Scan(&acquired); err != nil {
+			return fmt.Errorf("failed to acquire postgres migration advisory lock: %w", err)
+		}
+		if acquired {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	defer func() {
+		if _, unlockErr := conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", pgMigrationAdvisoryLockKey); unlockErr != nil && ss.logger != nil {
+			ss.logger.Warn("Failed to release postgres migration advisory lock", mlog.Err(unlockErr))
+		}
+	}()
+
+	return fn()
 }
 
 func (ss *SqlStore) migrate(direction migrationDirection, dryRun, enableMorphLogging bool) error {

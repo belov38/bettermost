@@ -116,7 +116,7 @@ func (pluginAPI *mockPluginAPI) KVSetWithOptions(key string, value []byte, optio
 	pluginAPI.lock.Lock()
 	defer pluginAPI.lock.Unlock()
 
-	if options.Atomic && options.OldValue != nil {
+	if options.Atomic && options.OldValue != nil && value != nil {
 		pluginAPI.refreshAttempts++
 	}
 

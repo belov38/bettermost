@@ -1132,3 +1132,39 @@ func (r *AgentSecretRequest) Clone() *AgentSecretRequest {
 	}
 	return &cp
 }
+
+// AgentProviderAuthAttempt represents an ephemeral, session-bound provider authentication
+// attempt persisted for HA multi-pod visibility and atomic active-lock coordination.
+// ChallengeCiphertext is AES-256-GCM encrypted and wiped on any terminal state.
+type AgentProviderAuthAttempt struct {
+	Id                  string             `json:"id"`
+	OwnerUserId         string             `json:"owner_user_id"`
+	SessionId           string             `json:"-"`
+	EnvironmentId       string             `json:"environment_id"`
+	ProviderInstanceId  string             `json:"provider_instance_id"`
+	DriverKind          AgentDriverKind    `json:"driver_kind"`
+	InstanceKey         string             `json:"instance_key"`
+	Method              ProviderAuthMethod `json:"method"`
+	ConnectedNodeId     string             `json:"connected_node_id,omitempty"`
+	ConnGen             uint64             `json:"-"`
+	State               string             `json:"state"`
+	ChallengeCiphertext []byte             `json:"-"`
+	ExpiresAt           int64              `json:"expires_at"`
+	VerificationStatus  string             `json:"verification_status,omitempty"`
+	ErrorCode           string             `json:"error_code,omitempty"`
+	ErrorMessage        string             `json:"error_message,omitempty"`
+	CreateAt            int64              `json:"create_at"`
+	UpdateAt            int64              `json:"update_at"`
+	TerminalAt          int64              `json:"terminal_at,omitempty"`
+}
+
+func (a *AgentProviderAuthAttempt) Clone() *AgentProviderAuthAttempt {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.ChallengeCiphertext != nil {
+		cp.ChallengeCiphertext = append([]byte(nil), a.ChallengeCiphertext...)
+	}
+	return &cp
+}

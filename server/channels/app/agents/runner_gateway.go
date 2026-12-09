@@ -276,12 +276,12 @@ type RunnerGateway struct {
 	nextConnGen      uint64
 	accessSweepEpoch uint64
 	conns            map[string]*runnerConn
-	probedEnvs     map[string]bool
-	graceTimers    map[string]graceEntry
-	suspendingEnvs map[string]struct{}
-	envLocks       map[string]*sync.Mutex
-	runLocks       map[envRunKey]*runLockEntry
-	closed         bool
+	probedEnvs       map[string]bool
+	graceTimers      map[string]graceEntry
+	suspendingEnvs   map[string]struct{}
+	envLocks         map[string]*sync.Mutex
+	runLocks         map[envRunKey]*runLockEntry
+	closed           bool
 }
 
 func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
@@ -291,8 +291,12 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 	if cfg.NodeID == "" {
 		cfg.NodeID = "local"
 	}
+	// Seed nextConnGen from a monotonic wall-clock epoch (millisecond << 16, well within signed int64)
+	// so connection generations after a pod restart cannot collide with pre-restart persisted attempts.
+	initialGen := uint64(time.Now().UnixMilli()) << 16
 	return &RunnerGateway{
-		cfg: cfg,
+		cfg:         cfg,
+		nextConnGen: initialGen,
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  64 * 1024,
 			WriteBufferSize: 64 * 1024,

@@ -279,6 +279,7 @@ type OrchestratorConfig struct {
 	Host                  AppHost
 	Provisioner           EnvironmentProvisioner
 	TailscaleVerifier     TailscalePeerVerifier
+	ProviderAuthRouter    ProviderAuthCommandRouter
 	NodeID                string
 	DisconnectGracePeriod time.Duration
 	PostCheckpointEvery   time.Duration
@@ -422,14 +423,15 @@ type dispatchedHandoffInfo struct {
 // turn queuing/steering, approvals, auto-titling, crash recovery, and Agents 2.x projections.
 // Strict lock ordering: lockThread -> lockEnv -> lockRun -> lockRequest -> o.mu.
 type Orchestrator struct {
-	store        store.AgentHarnessStore
-	host         AppHost
-	provisioner  EnvironmentProvisioner
-	gateway      *RunnerGateway
-	projector    *Projector
-	tokenSigner  *ScopedTokenSigner
-	providerAuth *providerAuthManager
-	nodeID       string
+	store              store.AgentHarnessStore
+	host               AppHost
+	provisioner        EnvironmentProvisioner
+	gateway            *RunnerGateway
+	projector          *Projector
+	tokenSigner        *ScopedTokenSigner
+	providerAuth       *providerAuthManager
+	providerAuthRouter ProviderAuthCommandRouter
+	nodeID             string
 
 	mu                sync.Mutex
 	closed            bool
@@ -476,27 +478,28 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		}
 	}
 	orch := &Orchestrator{
-		store:             cfg.Store,
-		host:              cfg.Host,
-		provisioner:       prov,
-		projector:         proj,
-		tokenSigner:       tokenSigner,
-		providerAuth:      newProviderAuthManager(),
-		nodeID:            nodeID,
-		threadLocks:       make(map[string]*lockEntry),
-		envLocks:          make(map[string]*lockEntry),
-		runLocks:          make(map[string]*lockEntry),
-		requestLocks:      make(map[string]*lockEntry),
-		activeRunMeta:     make(map[string]RunProjectionMeta),
-		activeEnvRuns:     make(map[string]map[string]struct{}),
-		dispatchedRuns:    make(map[string]uint64),
-		queuedRunPrompt:   make(map[string]StartTurnRequest),
-		handoffReason:     make(map[string]pendingHandoff),
-		envReset:          make(map[string]envResetState),
-		threadResetGen:    make(map[string]threadResetEntry),
-		dispatchedHandoff: make(map[string]dispatchedHandoffInfo),
-		drainTimers:       make(map[string]*time.Timer),
-		runUploadQuotas:   make(map[string]*runUploadQuota),
+		store:              cfg.Store,
+		host:               cfg.Host,
+		provisioner:        prov,
+		projector:          proj,
+		tokenSigner:        tokenSigner,
+		providerAuth:       newPersistentProviderAuthManager(cfg.Store, tokenSigner, nodeID, cfg.Host.Logger()),
+		providerAuthRouter: cfg.ProviderAuthRouter,
+		nodeID:             nodeID,
+		threadLocks:        make(map[string]*lockEntry),
+		envLocks:           make(map[string]*lockEntry),
+		runLocks:           make(map[string]*lockEntry),
+		requestLocks:       make(map[string]*lockEntry),
+		activeRunMeta:      make(map[string]RunProjectionMeta),
+		activeEnvRuns:      make(map[string]map[string]struct{}),
+		dispatchedRuns:     make(map[string]uint64),
+		queuedRunPrompt:    make(map[string]StartTurnRequest),
+		handoffReason:      make(map[string]pendingHandoff),
+		envReset:           make(map[string]envResetState),
+		threadResetGen:     make(map[string]threadResetEntry),
+		dispatchedHandoff:  make(map[string]dispatchedHandoffInfo),
+		drainTimers:        make(map[string]*time.Timer),
+		runUploadQuotas:    make(map[string]*runUploadQuota),
 	}
 
 	if cfg.Host != nil {
@@ -721,6 +724,7 @@ func (o *Orchestrator) Start(rctx request.CTX) error {
 			if _, err := o.store.ClearEnvironmentConnectedNodeIfMatches(masterCtx, envCopy.Id, o.nodeID, model.AgentEnvStatusDegraded, now); err != nil {
 				return fmt.Errorf("crash recovery clear node env=%s: %w", envCopy.Id, err)
 			}
+			o.providerAuth.invalidateEnv(envCopy.Id, 0)
 			o.MarkEnvironmentReset(envCopy.Id, HandoffTriggerEnvironmentReset)
 			return nil
 		}); err != nil {

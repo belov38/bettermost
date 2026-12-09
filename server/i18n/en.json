@@ -400,6 +400,11 @@
     "description": "HTTP 503 error returned when the runner outbound queue could not accept the cancellation command."
   },
   {
+    "id": "api.agent_harness.provider_auth.node_mismatch.app_error",
+    "translation": "Your workspace runner is connected to another server node. Retry your sign-in action.",
+    "description": "HTTP 503 error returned when a provider auth callback arrives at a pod that does not hold the bound runner connection."
+  },
+  {
     "id": "api.agent_harness.provider_auth.https_required.app_error",
     "translation": "Interactive provider sign-in requires an HTTPS connection.",
     "description": "HTTP 403 error returned when a browser attempts interactive provider authentication over plain HTTP."

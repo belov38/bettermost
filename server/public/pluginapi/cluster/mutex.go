@@ -45,9 +45,10 @@ type Mutex struct {
 	// refreshInterval is a field, rather than the package constant, so tests can shorten it.
 	refreshInterval time.Duration
 
-	// lock guards the variables used to manage the refresh task, and is not itself related to
-	// the cluster-wide lock.
+	// lock guards the variables used to manage the refresh task and current lock ownership token,
+	// and is not itself related to the cluster-wide lock.
 	lock        sync.Mutex
+	token       []byte
 	stopRefresh chan bool
 	refreshDone chan bool
 }
@@ -85,7 +86,8 @@ func makeLockKey(key string) (string, error) {
 //
 // The mutex is locked only if true and a nil error are returned.
 func (m *Mutex) TryLock() (bool, error) {
-	ok, err := m.pluginAPI.KVSetWithOptions(m.key, []byte{1}, model.PluginKVSetOptions{
+	token := []byte(model.NewId())
+	ok, err := m.pluginAPI.KVSetWithOptions(m.key, token, model.PluginKVSetOptions{
 		Atomic:          true,
 		OldValue:        nil, // No existing key value.
 		ExpireInSeconds: int64(ttl / time.Second),
@@ -96,23 +98,24 @@ func (m *Mutex) TryLock() (bool, error) {
 		return false, nil
 	}
 
-	m.startRefresh()
+	m.startRefresh(token)
 
 	return true, nil
 }
 
 // startRefresh keeps a newly acquired lock from expiring until Unlock is called. If a refresh
 // fails, refreshing stops and the lock expires after its ttl, even though it is still held.
-func (m *Mutex) startRefresh() {
+func (m *Mutex) startRefresh(token []byte) {
 	stop := make(chan bool)
 	done := make(chan bool)
 	go func() {
 		defer close(done)
 		t := time.NewTicker(m.refreshInterval)
+		defer t.Stop()
 		for {
 			select {
 			case <-t.C:
-				err := m.refreshLock()
+				err := m.refreshLock(token)
 				if err != nil {
 					m.pluginAPI.LogError("failed to refresh mutex", "err", err, "lock_key", m.key)
 					return
@@ -124,16 +127,17 @@ func (m *Mutex) startRefresh() {
 	}()
 
 	m.lock.Lock()
+	m.token = token
 	m.stopRefresh = stop
 	m.refreshDone = done
 	m.lock.Unlock()
 }
 
-// refreshLock rewrites the lock key value with a new expiry, returning true only if successful.
-func (m *Mutex) refreshLock() error {
-	ok, err := m.pluginAPI.KVSetWithOptions(m.key, []byte{1}, model.PluginKVSetOptions{
+// refreshLock rewrites the lock key value with a new expiry only if this acquisition still owns it.
+func (m *Mutex) refreshLock(token []byte) error {
+	ok, err := m.pluginAPI.KVSetWithOptions(m.key, token, model.PluginKVSetOptions{
 		Atomic:          true,
-		OldValue:        []byte{1},
+		OldValue:        token,
 		ExpireInSeconds: int64(ttl / time.Second),
 	})
 	if err != nil {
@@ -193,11 +197,17 @@ func (m *Mutex) Unlock() {
 		panic("mutex has not been acquired")
 	}
 
+	token := m.token
+	m.token = nil
 	close(m.stopRefresh)
 	m.stopRefresh = nil
 	<-m.refreshDone
 	m.lock.Unlock()
 
-	// If an error occurs deleting, the mutex kv will still expire, allowing later retry.
-	_, _ = m.pluginAPI.KVSetWithOptions(m.key, nil, model.PluginKVSetOptions{})
+	// Delete atomically only if our acquisition token still owns the lock, so a former holder
+	// whose lease expired can never release a successor's lock.
+	_, _ = m.pluginAPI.KVSetWithOptions(m.key, nil, model.PluginKVSetOptions{
+		Atomic:   true,
+		OldValue: token,
+	})
 }

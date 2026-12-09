@@ -4,6 +4,7 @@
 package post_persistent_notifications
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -17,6 +18,10 @@ type Scheduler struct {
 func (scheduler *Scheduler) NextScheduleTime(cfg *model.Config, _ time.Time, _ bool, _ *model.Job) *time.Time {
 	nextTime := time.Now().Add((time.Duration(*cfg.ServiceSettings.PersistentNotificationIntervalMinutes) * time.Minute) / 2)
 	return &nextTime
+}
+
+func (scheduler *Scheduler) ScheduleFingerprint(cfg *model.Config) string {
+	return fmt.Sprintf("post_persistent_notifications:%d", *cfg.ServiceSettings.PersistentNotificationIntervalMinutes)
 }
 
 func MakeScheduler(jobServer *jobs.JobServer, licenseFunc func() *model.License) *Scheduler {

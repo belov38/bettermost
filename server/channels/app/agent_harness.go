@@ -827,13 +827,18 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 				return false
 			}
 			mode := resolveActiveProvisionerMode(cfg)
-			if mode != model.AgentProvisionerK8s && mode != model.AgentProvisionerDocker {
+			switch mode {
+			case model.AgentProvisionerK8s:
+				// Leaderless: Kubernetes resources are shared across all pods; SuspendEnvironmentByID
+				// coordinates atomically via ClaimIdleEnvironmentForSuspend in PostgreSQL.
+				return true
+			case model.AgentProvisionerDocker:
+				// Local Docker daemons are node-scoped; keep leader-only reaping so a non-leader
+				// never claims and marks suspended a container running on another host's daemon.
+				return ch.srv.Platform().IsLeader()
+			default:
 				return false
 			}
-			if ch.srv != nil && ch.srv.Platform() != nil && !ch.srv.Platform().IsLeader() {
-				return false
-			}
-			return true
 		},
 		Logger:   ch.srv.Log(),
 		Interval: agents.DefaultIdleReaperInterval,

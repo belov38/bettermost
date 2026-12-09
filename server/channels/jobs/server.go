@@ -14,6 +14,38 @@ import (
 	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
+// SchedulerNextRun stores the shared next-run timestamp for a scheduler along with
+// a schedule configuration fingerprint and optional two-phase claim metadata.
+// When ClaimToken is non-empty, a node is actively creating the job for the current
+// interval until ClaimUntil; an empty ClaimToken represents a finalized deadline.
+type SchedulerNextRun struct {
+	NextRun          time.Time `json:"next_run"`
+	Fingerprint      string    `json:"fingerprint,omitempty"`
+	ClaimToken       string    `json:"claim_token,omitempty"`
+	ClaimedAt        time.Time `json:"claimed_at,omitempty"`
+	ClaimUntil       time.Time `json:"claim_until,omitempty"`
+	IntervalAnchorMs int64     `json:"interval_anchor_ms,omitempty"`
+}
+
+// SchedulerCoordinator coordinates periodic job scheduling across multiple
+// leaderless server nodes so each due scheduler runs at most once per interval.
+type SchedulerCoordinator interface {
+	TryLock(name string) (unlock func(), acquired bool, err error)
+	// GetNextRun returns the parsed record and the exact raw bytes read from the
+	// primary store (nil raw when no record exists) for CompareAndSetNextRun fencing.
+	GetNextRun(name string) (next *SchedulerNextRun, raw []byte, err error)
+	// CompareAndSetNextRun atomically updates the scheduler record only if the stored
+	// bytes still match oldRaw (nil when inserting a new record).
+	CompareAndSetNextRun(name string, oldRaw []byte, next SchedulerNextRun) (newRaw []byte, ok bool, err error)
+}
+
+// ScheduleFingerprinter is optionally implemented by schedulers whose cadence or
+// time-of-day depends on server configuration so shared deadlines from an obsolete
+// schedule configuration are not restored after a config update.
+type ScheduleFingerprinter interface {
+	ScheduleFingerprint(cfg *model.Config) string
+}
+
 type JobServer struct {
 	ConfigService configservice.ConfigService
 	Store         store.Store
@@ -23,10 +55,16 @@ type JobServer struct {
 	// readPermission returns the permission needed to read jobs of a type, or nil if there is none.
 	readPermission func(jobType string) *model.Permission
 
-	// mut is used to protect the following fields from concurrent access.
+	// mut protects lifecycle fields (workers, schedulers). Never acquire mut from
+	// inside the scheduler goroutine because StopSchedulers holds mut while waiting
+	// for the goroutine to stop.
 	mut        sync.Mutex
 	workers    *Workers
 	schedulers *Schedulers
+
+	// coordMut protects schedulerCoordinator independently of mut.
+	coordMut             sync.RWMutex
+	schedulerCoordinator SchedulerCoordinator
 }
 
 func NewJobServer(configService configservice.ConfigService, store store.Store, metrics einterfaces.MetricsInterface, logger mlog.LoggerIFace, publish func(*model.WebSocketEvent), readPermission func(jobType string) *model.Permission) *JobServer {
@@ -135,4 +173,16 @@ func (srv *JobServer) HandleClusterLeaderChange(isLeader bool) {
 	if srv.schedulers != nil {
 		srv.schedulers.handleClusterLeaderChange(isLeader)
 	}
+}
+
+func (srv *JobServer) SetSchedulerCoordinator(coord SchedulerCoordinator) {
+	srv.coordMut.Lock()
+	defer srv.coordMut.Unlock()
+	srv.schedulerCoordinator = coord
+}
+
+func (srv *JobServer) getSchedulerCoordinator() SchedulerCoordinator {
+	srv.coordMut.RLock()
+	defer srv.coordMut.RUnlock()
+	return srv.schedulerCoordinator
 }

@@ -77,7 +77,7 @@ func TestReadReplicaDisabledBasedOnLicense(t *testing.T) {
 			DisableGlobalLogger(),
 		)
 		require.NoError(t, err)
-		require.Same(t, ps.sqlStore.GetMaster(), ps.sqlStore.GetReplica())
+		require.NotSame(t, ps.sqlStore.GetMaster(), ps.sqlStore.GetReplica())
 		require.Len(t, ps.Config().SqlSettings.DataSourceReplicas, 1)
 	})
 
@@ -109,7 +109,7 @@ func TestReadReplicaDisabledBasedOnLicense(t *testing.T) {
 			DisableGlobalLogger(),
 		)
 		require.NoError(t, err)
-		require.Same(t, ps.sqlStore.GetMaster(), ps.sqlStore.GetSearchReplicaX())
+		require.NotSame(t, ps.sqlStore.GetMaster(), ps.sqlStore.GetSearchReplicaX())
 		require.Len(t, ps.Config().SqlSettings.DataSourceSearchReplicas, 1)
 	})
 
@@ -130,6 +130,38 @@ func TestReadReplicaDisabledBasedOnLicense(t *testing.T) {
 		require.NotSame(t, ps.sqlStore.GetMaster(), ps.sqlStore.GetSearchReplicaX())
 		require.Len(t, ps.Config().SqlSettings.DataSourceSearchReplicas, 1)
 	})
+}
+
+func TestRedisCacheAllowedWithoutLicense(t *testing.T) {
+	mainHelper.Parallel(t)
+
+	redisHost := cmp.Or(os.Getenv("CI_REDIS_HOST"), "localhost")
+	redisPort := cmp.Or(os.Getenv("CI_REDIS_PORT"), "6379")
+
+	cfg := model.Config{}
+	cfg.SetDefaults()
+	driverName := cmp.Or(os.Getenv("MM_SQLSETTINGS_DRIVERNAME"), model.DatabaseDriverPostgres)
+	cfg.SqlSettings = *storetest.MakeSqlSettings(driverName)
+	*cfg.CacheSettings.CacheType = model.CacheTypeRedis
+	*cfg.CacheSettings.RedisAddress = redisHost + ":" + redisPort
+	*cfg.CacheSettings.RedisDB = 0
+
+	configStore := config.NewTestMemoryStore()
+	_, _, err := configStore.Set(&cfg)
+	require.NoError(t, err)
+
+	ps, err := New(
+		ServiceConfig{},
+		ConfigStore(configStore),
+		DisableGlobalLogger(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = ps.cacheProvider.Close()
+		ps.sqlStore.Close()
+	})
+	require.Nil(t, ps.License())
+	require.Equal(t, model.CacheTypeRedis, ps.cacheProvider.Type())
 }
 
 func TestMetrics(t *testing.T) {

@@ -5,6 +5,7 @@ package jobs
 
 import (
 	"crypto/rand"
+	"fmt"
 	"math/big"
 	"time"
 
@@ -43,6 +44,10 @@ func (scheduler *PeriodicScheduler) ScheduleJob(rctx request.CTX, _ *model.Confi
 	return scheduler.jobs.CreateJob(rctx, scheduler.jobType, nil)
 }
 
+func (scheduler *PeriodicScheduler) ScheduleFingerprint(_ *model.Config) string {
+	return fmt.Sprintf("periodic:%d", scheduler.period)
+}
+
 type DailyScheduler struct {
 	jobs          *JobServer
 	startTimeFunc func(cfg *model.Config) *time.Time
@@ -76,6 +81,14 @@ func (scheduler *DailyScheduler) NextScheduleTime(cfg *model.Config, now time.Ti
 
 func (scheduler *DailyScheduler) ScheduleJob(rctx request.CTX, _ *model.Config /* pendingJobs */, _ bool /* lastSuccessfulJob */, _ *model.Job) (*model.Job, *model.AppError) {
 	return scheduler.jobs.CreateJob(rctx, scheduler.jobType, nil)
+}
+
+func (scheduler *DailyScheduler) ScheduleFingerprint(cfg *model.Config) string {
+	scheduledTime := scheduler.startTimeFunc(cfg)
+	if scheduledTime == nil {
+		return "daily:none"
+	}
+	return fmt.Sprintf("daily:%02d:%02d:%02d", scheduledTime.Hour(), scheduledTime.Minute(), scheduledTime.Second())
 }
 
 const jitterRange = 2000 // milliseconds
