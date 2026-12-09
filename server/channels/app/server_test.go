@@ -822,3 +822,118 @@ func nextBrowserLocation(rec *httptest.ResponseRecorder) string {
 
 	return ""
 }
+
+func TestShutdownDrainDelay(t *testing.T) {
+	mainHelper.Parallel(t)
+	// Given a server with a 1s drain delay
+	s, err := newServerWithConfig(t, func(cfg *model.Config) {
+		*cfg.ServiceSettings.ListenAddress = "localhost:0"
+		*cfg.ServiceSettings.DrainDelaySeconds = 1
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.Start())
+	url := "http://localhost:" + strconv.Itoa(s.ListenAddr.Port) + "/"
+
+	// When Shutdown starts
+	start := time.Now()
+	done := make(chan struct{})
+	go func() {
+		s.Shutdown()
+		close(done)
+	}()
+
+	// Then the state flips to draining quickly while the listener is still open
+	require.Eventually(t, func() bool { return s.LifecycleState() == LifecycleDraining }, 5*time.Second, 10*time.Millisecond)
+	res, err := http.Get(url)
+	require.NoError(t, err)
+	res.Body.Close()
+
+	<-done
+	assert.GreaterOrEqual(t, time.Since(start), time.Second)
+}
+
+func TestShutdownNoDrainDelayByDefault(t *testing.T) {
+	mainHelper.Parallel(t)
+	s, err := newServerWithConfig(t, func(cfg *model.Config) {
+		*cfg.ServiceSettings.ListenAddress = "localhost:0"
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.Start())
+
+	start := time.Now()
+	s.Shutdown()
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Equal(t, LifecycleDraining, s.LifecycleState())
+}
+
+func TestShutdownWaitsForInFlightRequest(t *testing.T) {
+	mainHelper.Parallel(t)
+	s, err := newServerWithConfig(t, func(cfg *model.Config) {
+		*cfg.ServiceSettings.ListenAddress = "localhost:0"
+	})
+	require.NoError(t, err)
+
+	entered := make(chan struct{})
+	s.Router.HandleFunc("/test-slow", func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		time.Sleep(2 * time.Second)
+		w.WriteHeader(http.StatusOK)
+	})
+	require.NoError(t, s.Start())
+
+	type result struct {
+		code int
+		err  error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		res, err := http.Get("http://localhost:" + strconv.Itoa(s.ListenAddr.Port) + "/test-slow")
+		if err != nil {
+			resCh <- result{err: err}
+			return
+		}
+		res.Body.Close()
+		resCh <- result{code: res.StatusCode}
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("handler never entered")
+	}
+	s.Shutdown()
+
+	r := <-resCh
+	require.NoError(t, r.err)
+	assert.Equal(t, http.StatusOK, r.code)
+}
+
+func TestShutdownIdempotentDraining(t *testing.T) {
+	mainHelper.Parallel(t)
+	// Shutdown on a server whose Start() never ran must not panic.
+	s, err := newServerWithConfig(t, func(cfg *model.Config) {
+		*cfg.ServiceSettings.ListenAddress = "localhost:0"
+	})
+	require.NoError(t, err)
+	require.NotPanics(t, func() { s.Shutdown() })
+	assert.Equal(t, LifecycleDraining, s.LifecycleState())
+
+	// Zero-value server falls back to defaults.
+	z := &Server{}
+	assert.Equal(t, 25*time.Second, z.gracefulShutdownTimeout())
+	assert.Equal(t, time.Duration(0), z.drainDelay())
+
+	s2, err := newServerWithConfig(t, func(cfg *model.Config) {
+		*cfg.ServiceSettings.GracefulShutdownTimeoutSeconds = 0
+		*cfg.ServiceSettings.DrainDelaySeconds = -3
+	})
+	require.NoError(t, err)
+	defer s2.Shutdown()
+	assert.Equal(t, 25*time.Second, s2.gracefulShutdownTimeout())
+	assert.Equal(t, time.Duration(0), s2.drainDelay())
+
+	s2.platform.UpdateConfig(func(cfg *model.Config) { *cfg.ServiceSettings.GracefulShutdownTimeoutSeconds = -1 })
+	assert.Equal(t, 25*time.Second, s2.gracefulShutdownTimeout())
+	s2.platform.UpdateConfig(func(cfg *model.Config) { *cfg.ServiceSettings.GracefulShutdownTimeoutSeconds = 7 })
+	assert.Equal(t, 7*time.Second, s2.gracefulShutdownTimeout())
+}

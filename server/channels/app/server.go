@@ -921,11 +921,36 @@ func (s *Server) startInterClusterServices(license *model.License) error {
 	return nil
 }
 
-const TimeToWaitForConnectionsToCloseOnServerShutdown = time.Second
+const defaultGracefulShutdownTimeout = 25 * time.Second
+
+// gracefulShutdownTimeout is how long StopHTTPServer waits for in-flight requests.
+func (s *Server) gracefulShutdownTimeout() time.Duration {
+	if s.platform == nil {
+		return defaultGracefulShutdownTimeout
+	}
+	cfg := s.platform.Config()
+	if cfg == nil || cfg.ServiceSettings.GracefulShutdownTimeoutSeconds == nil || *cfg.ServiceSettings.GracefulShutdownTimeoutSeconds <= 0 {
+		return defaultGracefulShutdownTimeout
+	}
+	return time.Duration(*cfg.ServiceSettings.GracefulShutdownTimeoutSeconds) * time.Second
+}
+
+// drainDelay is how long Shutdown waits, with the listener still open, after
+// readiness starts failing and before connections are drained.
+func (s *Server) drainDelay() time.Duration {
+	if s.platform == nil {
+		return 0
+	}
+	cfg := s.platform.Config()
+	if cfg == nil || cfg.ServiceSettings.DrainDelaySeconds == nil || *cfg.ServiceSettings.DrainDelaySeconds < 0 {
+		return 0
+	}
+	return time.Duration(*cfg.ServiceSettings.DrainDelaySeconds) * time.Second
+}
 
 func (s *Server) StopHTTPServer() {
 	if s.Server != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), TimeToWaitForConnectionsToCloseOnServerShutdown)
+		ctx, cancel := context.WithTimeout(context.Background(), s.gracefulShutdownTimeout())
 		defer cancel()
 		didShutdown := false
 		for s.didFinishListen != nil && !didShutdown {
@@ -946,6 +971,14 @@ func (s *Server) StopHTTPServer() {
 }
 
 func (s *Server) Shutdown() {
+	if s.BeginDraining() {
+		delay := s.drainDelay()
+		s.Log().Info("Server draining", mlog.Int("drain_delay_seconds", int(delay/time.Second)))
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+	}
+
 	s.Log().Info("Stopping Server...")
 
 	defer sentry.Flush(2 * time.Second)
