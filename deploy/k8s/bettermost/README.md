@@ -37,3 +37,58 @@ Then update `ConfigMap/push-proxy-config` with `ApplePushSettings` (`ApplePushTo
 ```sh
 kubectl -n bettermost rollout restart deploy/bettermost-push-proxy
 ```
+
+## Probes & graceful drain
+
+The server pod uses two different probes against the same endpoint:
+
+| Probe | Path | Behaviour |
+|---|---|---|
+| Readiness | `/api/v4/system/ping?readiness=true` (or `=1`) | `503 {"status":"STARTING"}` until startup completes, `503 {"status":"DRAINING"}` once shutdown begins, otherwise the normal ping response (200). |
+| Liveness | `/api/v4/system/ping` | Always the plain ping; stays `200` while the pod is draining so the kubelet does not kill it mid-shutdown. |
+
+The readiness probe runs every 5 s with `failureThreshold: 1`, so a draining pod leaves the Service endpoints on the first failed probe.
+
+Shutdown timeline (`terminationGracePeriodSeconds: 45`):
+
+1. **0 s**: SIGTERM. Readiness starts returning `503 DRAINING`; the listener keeps serving.
+2. **+5 s** (`MM_SERVICESETTINGS_DRAINDELAYSECONDS`, default `0`): the drain delay ends and the HTTP listener stops accepting new connections. This gives the endpoint controller and ingress time to remove the pod.
+3. **up to +25 s** (`MM_SERVICESETTINGS_GRACEFULSHUTDOWNTIMEOUTSECONDS`, default `25`): in-flight requests finish; the wait returns as soon as they are done.
+4. Client and runner WebSockets are closed with code `1001` (going away), so clients and AI Agent runners reconnect to another pod. Runner ownership is **not** cleared on drain: a runner reconnecting to another pod claims its environment, and environments whose owner stops heartbeating are reclaimed by any pod after `max(HarnessSettings.RunnerHeartbeatTimeoutSeconds, 90s)` (periodic, DB row-locked sweep; legacy `local` owners included).
+
+There is deliberately no `preStop` hook: the in-process drain delay replaces it, so the delay is not applied twice. Keep `terminationGracePeriodSeconds` at least drain delay + graceful timeout + teardown margin (5 + 25 + 15 = 45).
+
+## Pod identity (NodeID)
+
+Each server process needs a unique node ID when more than one process shares a database. It is resolved in this order:
+
+1. `ClusterSettings.NodeId` (`MM_CLUSTERSETTINGS_NODEID`)
+2. `POD_NAME` environment variable (set in the manifest from `metadata.name`)
+3. the hostname
+4. a random in-memory ID
+
+The chosen value is logged at startup as `Server node identity` with `node_id` and `node_id_source`. A StatefulSet is not required: Deployment pod names are unique per pod. Two processes on the same host that share a database (and so share a hostname) must each set `MM_CLUSTERSETTINGS_NODEID`.
+
+## Running more than one replica
+
+The manifest ships with `replicas: 1` and `strategy: Recreate` because the data volume is a `ReadWriteOnce` PVC. Before raising replicas:
+
+- Use the S3 (or compatible) file store instead of local files.
+- Remove the RWO PVC mounts (or use a ReadWriteMany volume for plugins).
+- Switch the strategy to `RollingUpdate`.
+- Slice 1A (Redis `ClusterInterface`) is required for cross-pod WebSocket events and config reload. Until it lands, each pod has its own config and does not receive other pods' WebSocket events.
+
+## Leaderless HA status
+
+Bettermost has no `ClusterInterface` yet, so `IsLeader()` returns true on every pod. "Leader-gated" below therefore means the task runs on **every** pod when `replicas > 1`.
+
+| Component | Status with replicas > 1 |
+|---|---|
+| Push notification server / license config sync | Leaderless: runs on every pod (idempotent, config is per pod). |
+| Split feature-flag sync | Leaderless: runs on every pod with `SplitKey` set (idempotent, saves only on change). |
+| Jobs schedulers and recurring cluster tasks | DB-coordinated (Phase 0). |
+| Runner stale-owner reclaim | DB-coordinated: any pod, row-locked sweep. |
+| Docker idle reaper | Leader-gated, runs on every pod. The Docker provisioner is single-host only; HA is Kubernetes-only (the K8s path is already leaderless). |
+| `scheduledPostTask` | Leader-gated, runs on every pod. Needs DB occurrence uniqueness before it is safe to run concurrently. |
+| `persistTransitionallyPrepackagedPlugins` | Leader-gated, runs on every pod. |
+| Shared channels, remote cluster | Leader-gated; unsupported with `replicas > 1`. |
