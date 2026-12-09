@@ -276,6 +276,33 @@ describe("ManagedCliInstaller", () => {
     expect(inst.status().error).toMatch(/download/);
   });
 
+  it("aborts a stalled archive body download on deadline, cleans partial dir, and releases lock", async () => {
+    const asset = register("stall.tgz", goodTar("1"), "1.0.0");
+    const stalledServer = createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/gzip" });
+      res.write(Buffer.from("partial-bytes"));
+      // Keep body open without ending to simulate a stalled server.
+    });
+    await new Promise<void>((r) => stalledServer.listen(0, "127.0.0.1", r));
+    const port = (stalledServer.address() as AddressInfo).port;
+    try {
+      const inst = new ManagedCliInstaller({
+        rootDir: root,
+        tool: "antigravity",
+        validate: async () => undefined,
+        downloadTimeoutMs: 150,
+      });
+      await expect(inst.ensure({ ...asset, url: `http://127.0.0.1:${port}/stall.tgz` })).rejects.toThrow(/timed out/i);
+      expect(inst.status().phase).toBe("failed");
+      expect(inst.status().error).toMatch(/timed out/i);
+      const entries = readdirSync(path.join(root, "antigravity"));
+      expect(entries.some((e) => e.endsWith(".partial") || e.startsWith(".lock"))).toBe(false);
+    } finally {
+      stalledServer.closeAllConnections?.();
+      await new Promise((r) => stalledServer.close(r));
+    }
+  });
+
   it("currentExecutable is undefined when nothing is installed", async () => {
     expect(await mk().currentExecutable()).toBeUndefined();
   });

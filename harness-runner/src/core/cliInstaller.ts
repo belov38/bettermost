@@ -36,6 +36,7 @@ const MARKER = ".install-complete.json";
 const LOCK_WAIT_MS = 60_000;
 const LOCK_MAX_AGE_MS = 15 * 60_000;
 const RECLAIM_LOCK_MAX_AGE_MS = 60_000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 const activeLockTokens = new Set<string>();
 
 export function antigravityTarget(platform: NodeJS.Platform, arch: string, musl: boolean): string | undefined {
@@ -116,15 +117,24 @@ export class ManagedCliInstaller {
   private readonly toolDir: string;
   private readonly fetchImpl: typeof fetch;
   private readonly validate: (exe: string) => Promise<void>;
+  private readonly downloadTimeoutMs: number;
   private readonly log?: LogFn;
   private state: CliInstallStatus = { phase: "idle" };
   private chain: Promise<unknown> = Promise.resolve();
   private readonly inflight = new Map<string, Promise<string>>();
 
-  constructor(opts: { rootDir: string; tool: string; fetchImpl?: typeof fetch; validate: (exe: string) => Promise<void>; log?: LogFn }) {
+  constructor(opts: {
+    rootDir: string;
+    tool: string;
+    fetchImpl?: typeof fetch;
+    validate: (exe: string) => Promise<void>;
+    downloadTimeoutMs?: number;
+    log?: LogFn;
+  }) {
     this.toolDir = path.join(opts.rootDir, opts.tool);
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.validate = opts.validate;
+    this.downloadTimeoutMs = opts.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
     this.log = opts.log;
   }
 
@@ -137,11 +147,11 @@ export class ManagedCliInstaller {
     return marker ? path.join(this.toolDir, "current", marker.executableName) : undefined;
   }
 
-  ensure(asset: CliReleaseAsset): Promise<string> {
+  ensure(asset: CliReleaseAsset, signal?: AbortSignal): Promise<string> {
     const key = this.dirName(asset);
     const existing = this.inflight.get(key);
     if (existing) return existing;
-    const run = this.chain.then(() => this.install(asset));
+    const run = this.chain.then(() => this.install(asset, signal));
     this.chain = run.catch(() => undefined);
     const tracked = run.finally(() => this.inflight.delete(key));
     this.inflight.set(key, tracked);
@@ -161,7 +171,7 @@ export class ManagedCliInstaller {
     }
   }
 
-  private async install(asset: CliReleaseAsset): Promise<string> {
+  private async install(asset: CliReleaseAsset, signal?: AbortSignal): Promise<string> {
     this.state = { phase: "installing", version: asset.version };
     try {
       if (path.basename(asset.executableName) !== asset.executableName || /[\n\r]/u.test(asset.executableName)) {
@@ -170,7 +180,7 @@ export class ManagedCliInstaller {
       await mkdir(this.toolDir, { recursive: true });
       const { release, lockIdentity } = await this.acquireLock();
       try {
-        const exe = await this.installLocked(asset, lockIdentity);
+        const exe = await this.installLocked(asset, lockIdentity, signal);
         this.state = { phase: "ready", version: asset.version };
         this.log?.("info", "CLI ready", { tool: path.basename(this.toolDir), version: asset.version });
         return exe;
@@ -184,15 +194,15 @@ export class ManagedCliInstaller {
     }
   }
 
-  private async installLocked(asset: CliReleaseAsset, lockIdentity: string): Promise<string> {
+  private async installLocked(asset: CliReleaseAsset, lockIdentity: string, signal?: AbortSignal): Promise<string> {
     const activeGuardPrefix = `.lock.reclaim.${lockIdentity}.`;
     for (const name of await readdir(this.toolDir)) {
       if (name.endsWith(".partial")) {
         await rm(path.join(this.toolDir, name), { recursive: true, force: true });
-      } else if (name.startsWith(".lock.reclaim.") && !name.startsWith(activeGuardPrefix)) {
-        // Safe to prune guards for prior lock inodes once we hold a new .lock inode.
+      } else if (name.startsWith(".lock.reclaim.") && !name.endsWith(".tmp") && !name.startsWith(activeGuardPrefix)) {
+        // Safe to prune published stale guards for prior lock instances once we hold a new .lock.
         const raw = await readFile(path.join(this.toolDir, name), "utf8").catch(() => undefined);
-        if (raw === undefined || this.lockIsStale(raw, RECLAIM_LOCK_MAX_AGE_MS)) {
+        if (raw !== undefined && this.lockIsStale(raw, RECLAIM_LOCK_MAX_AGE_MS)) {
           await unlink(path.join(this.toolDir, name)).catch(() => undefined);
         }
       }
@@ -213,7 +223,7 @@ export class ManagedCliInstaller {
     try {
       await mkdir(partial, { recursive: true });
       const archive = path.join(partial, "archive");
-      await this.download(asset, archive);
+      await this.download(asset, archive, signal);
       await this.checkArchive(archive, asset.executableName);
       const exe = path.join(partial, asset.executableName);
       await runTar(["-xOzf", archive, asset.executableName], exe);
@@ -232,10 +242,19 @@ export class ManagedCliInstaller {
     return exeFinal;
   }
 
-  private async download(asset: CliReleaseAsset, dest: string): Promise<void> {
+  private async download(asset: CliReleaseAsset, dest: string, signal?: AbortSignal): Promise<void> {
     const hash = createHash("sha512");
+    const timeoutController = new AbortController();
+    const timer = setTimeout(
+      () => timeoutController.abort(new Error(`download timed out after ${this.downloadTimeoutMs}ms`)),
+      this.downloadTimeoutMs,
+    );
+    timer.unref?.();
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, timeoutController.signal])
+      : timeoutController.signal;
     try {
-      const res = await this.fetchImpl(asset.url);
+      const res = await this.fetchImpl(asset.url, { signal: combinedSignal });
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       await pipeline(
         Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
@@ -246,10 +265,14 @@ export class ManagedCliInstaller {
           }
         },
         createWriteStream(dest),
+        { signal: combinedSignal },
       );
     } catch (e) {
-      const cause = e instanceof Error && e.cause ? `: ${errMsg(e.cause)}` : "";
-      throw new Error(`download failed: ${errMsg(e)}${cause}`);
+      const reason = combinedSignal.aborted ? combinedSignal.reason : e;
+      const cause = reason instanceof Error && reason.cause ? `: ${errMsg(reason.cause)}` : "";
+      throw new Error(`download failed: ${errMsg(reason)}${cause}`);
+    } finally {
+      clearTimeout(timer);
     }
     if (hash.digest("hex") !== asset.sha512.toLowerCase()) throw new Error("checksum mismatch: downloaded archive does not match pinned sha512");
   }
@@ -365,12 +388,23 @@ export class ManagedCliInstaller {
         break;
       }
       activeLockTokens.delete(candidateToken);
-      const existingGuardRaw = await readFile(candidatePath, "utf8").catch(() => undefined);
-      if (existingGuardRaw !== undefined && !this.lockIsStale(existingGuardRaw, RECLAIM_LOCK_MAX_AGE_MS)) {
+      let existingGuardRaw: string;
+      try {
+        existingGuardRaw = await readFile(candidatePath, "utf8");
+      } catch (readErr) {
+        if ((readErr as NodeJS.ErrnoException).code === "ENOENT") {
+          // Guard vanished between link(2) EEXIST and readFile; retry the same generation.
+          gen--;
+          continue;
+        }
+        // Unreadable guard (EACCES/EIO): cannot confirm staleness, so stop without advancing.
+        return false;
+      }
+      if (!this.lockIsStale(existingGuardRaw, RECLAIM_LOCK_MAX_AGE_MS)) {
         // Another live process currently owns this guard generation for the same lock instance.
         return false;
       }
-      // Guard at `gen` is stale (or vanished); advance to `gen + 1` without unlinking `gen`.
+      // Guard at `gen` was read and confirmed stale; advance to `gen + 1` without unlinking `gen`.
     }
     if (!guard) return false;
 
