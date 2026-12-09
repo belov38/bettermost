@@ -816,9 +816,32 @@ func (g *RunnerGateway) Shutdown() {
 	}
 	g.mu.Unlock()
 
+	// Send 1001 close frames concurrently so slow/blocked runner sockets share one 250 ms
+	// deadline budget instead of serializing during pod teardown.
+	var wg sync.WaitGroup
 	for _, conn := range conns {
-		conn.closeGoingAway()
+		wg.Go(conn.closeGoingAway)
 	}
+	wg.Wait()
+}
+
+// retireConnIfCurrent drops a connection that has lost DB ownership (reclaimed or taken over by
+// another pod) without clearing DB ownership or starting a grace timer. Closing the socket makes
+// the runner reconnect and re-acquire ownership cleanly through registerConn.
+func (g *RunnerGateway) retireConnIfCurrent(conn *runnerConn) {
+	g.mu.Lock()
+	cur := g.conns[conn.envID]
+	if cur != conn || cur.gen != conn.gen {
+		g.mu.Unlock()
+		return
+	}
+	delete(g.conns, conn.envID)
+	g.mu.Unlock()
+
+	if g.cfg.OnRunnerDisconnect != nil {
+		g.cfg.OnRunnerDisconnect(context.Background(), conn.envID, conn.gen)
+	}
+	conn.close()
 }
 
 func (g *RunnerGateway) writePump(conn *runnerConn) {
@@ -967,9 +990,19 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		return
 	}
 	prevEnv, prevEnvErr := g.cfg.Store.GetEnvironment(rctx, conn.envID)
-	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, model.AgentEnvStatusReady, g.cfg.NodeID, now); err != nil {
+	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, conn.envID, g.cfg.NodeID, model.AgentEnvStatusReady, now)
+	if err != nil {
 		g.logger().Error("Failed to mark environment ready on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to update environment status"})
+		return
+	}
+	if !updated {
+		g.logger().Warn("Environment ownership lost before runner.hello; retiring stale runner connection",
+			mlog.String("env_id", conn.envID),
+			mlog.String("node_id", g.cfg.NodeID),
+		)
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "environment ownership lost"})
+		g.retireConnIfCurrent(conn)
 		return
 	}
 	// Reset idle timer when an environment first connects or transitions into ready from a non-ready state
@@ -1079,8 +1112,18 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 	if !g.isCurrentConn(conn) {
 		return
 	}
-	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, model.AgentEnvStatusReady, g.cfg.NodeID, now); err != nil {
+	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, conn.envID, g.cfg.NodeID, model.AgentEnvStatusReady, now)
+	if err != nil {
 		g.logger().Warn("Failed to update environment heartbeat", mlog.String("env_id", conn.envID), mlog.Err(err))
+		return
+	}
+	if !updated {
+		g.logger().Warn("Environment ownership lost before runner.heartbeat; retiring stale runner connection",
+			mlog.String("env_id", conn.envID),
+			mlog.String("node_id", g.cfg.NodeID),
+		)
+		g.retireConnIfCurrent(conn)
+		return
 	}
 
 	g.mu.Lock()

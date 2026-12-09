@@ -31,8 +31,9 @@ type countingHarnessStore struct {
 	clearNode     atomic.Int64
 	invalidate    atomic.Int64
 
-	mu          sync.Mutex
-	reclaimHook func(envID string) (*model.AgentEnvironmentReclaimResult, error, bool)
+	mu             sync.Mutex
+	reclaimHook    func(envID string) (*model.AgentEnvironmentReclaimResult, error, bool)
+	reclaimCtxHook func(rctx request.CTX, envID string) (*model.AgentEnvironmentReclaimResult, error, bool)
 }
 
 var _ store.AgentHarnessStore = (*countingHarnessStore)(nil)
@@ -60,7 +61,13 @@ func (c *countingHarnessStore) ReclaimStaleEnvironment(rctx request.CTX, envID, 
 	c.reclaim.Add(1)
 	c.mu.Lock()
 	hook := c.reclaimHook
+	ctxHook := c.reclaimCtxHook
 	c.mu.Unlock()
+	if ctxHook != nil {
+		if res, err, handled := ctxHook(rctx, envID); handled {
+			return res, err
+		}
+	}
 	if hook != nil {
 		if res, err, handled := hook(envID); handled {
 			return res, err
@@ -530,4 +537,47 @@ func TestSweeperStopsBetweenEnvsOnShutdown(t *testing.T) {
 	}
 
 	assert.Equal(t, int64(1), st.reclaim.Load(), "sweep must stop before reclaiming remaining environments after Shutdown")
+}
+
+// Shutdown cancels the context passed into an in-flight ReclaimStaleEnvironment so a blocked
+// FOR UPDATE lock wait aborts promptly instead of stalling pod teardown.
+func TestSweeperCancelsInFlightReclaimContextOnShutdown(t *testing.T) {
+	st := newCountingHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+
+	orch := newSweepOrchestrator(st, host, "node-self", nil)
+	orch.staleSweepInterval = 5 * time.Millisecond
+	require.NoError(t, orch.Start(rctx))
+
+	entered := make(chan struct{})
+	var enteredOnce sync.Once
+	st.mu.Lock()
+	st.reclaimCtxHook = func(callCtx request.CTX, _ string) (*model.AgentEnvironmentReclaimResult, error, bool) {
+		enteredOnce.Do(func() { close(entered) })
+		<-callCtx.Context().Done()
+		return nil, callCtx.Context().Err(), true
+	}
+	st.mu.Unlock()
+
+	f := newSweepFixture(t, st, rctx, "ghost")
+	backdateEnv(t, st.memHarnessStore, f.env.Id, 5*time.Minute)
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("periodic sweep never entered ReclaimStaleEnvironment")
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		orch.Shutdown()
+		close(shutdownDone)
+	}()
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not cancel in-flight ReclaimStaleEnvironment context")
+	}
 }

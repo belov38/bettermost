@@ -43,6 +43,7 @@ func TestResolveNodeID(t *testing.T) {
 		{"hostname error", "", "", host("", errors.New("boom")), "rand-id", NodeIDSourceRandom, 0},
 		{"hostname empty", "", "", host("  ", nil), "rand-id", NodeIDSourceRandom, 0},
 		{"truncated by runes", "", long, host("h1", nil), "", NodeIDSourcePodName, 128},
+		{"exact 128 runes unchanged", strings.Repeat("x", 128), "", host("h1", nil), strings.Repeat("x", 128), NodeIDSourceConfig, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,4 +56,18 @@ func TestResolveNodeID(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("oversized identities with same 128-rune prefix remain distinct", func(t *testing.T) {
+		prefix := strings.Repeat("a", 128)
+		idOne, srcOne := ResolveNodeID(prefix+"-one", env(""), host("h1", nil), newID)
+		idTwo, srcTwo := ResolveNodeID(prefix+"-two", env(""), host("h1", nil), newID)
+		idOneAgain, _ := ResolveNodeID(prefix+"-one", env(""), host("h1", nil), newID)
+
+		assert.Equal(t, NodeIDSourceConfig, srcOne)
+		assert.Equal(t, NodeIDSourceConfig, srcTwo)
+		assert.LessOrEqual(t, len([]rune(idOne)), 128)
+		assert.LessOrEqual(t, len([]rune(idTwo)), 128)
+		assert.NotEqual(t, idOne, idTwo, "distinct oversized NodeIDs must not collide")
+		assert.Equal(t, idOne, idOneAgain, "bounded NodeID must be deterministic")
+	})
 }

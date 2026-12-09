@@ -457,9 +457,10 @@ type Orchestrator struct {
 	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
 	onRunUntracked    func(runID string)               // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
 
-	staleSweepInterval time.Duration // test override of the periodic stale-owner sweep period; zero computes it
-	staleSweepStop     chan struct{} // closed to stop the periodic stale-owner sweep; guarded by mu
-	staleSweepDone     chan struct{} // closed when the periodic stale-owner sweep goroutine exits; guarded by mu
+	staleSweepInterval time.Duration      // test override of the periodic stale-owner sweep period; zero computes it
+	staleSweepStop     chan struct{}      // closed to stop the periodic stale-owner sweep; guarded by mu
+	staleSweepDone     chan struct{}      // closed when the periodic stale-owner sweep goroutine exits; guarded by mu
+	staleSweepCancel   context.CancelFunc // cancels any in-flight DB statement during shutdown; guarded by mu
 }
 
 func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {

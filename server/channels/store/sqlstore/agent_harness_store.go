@@ -4,8 +4,10 @@
 package sqlstore
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -888,8 +890,12 @@ func (s *SqlAgentHarnessStore) ListStaleOwnedEnvironments(rctx request.CTX, excl
 	}
 
 	// Read from master: a stale replica could list rows another pod has just claimed.
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var rows []agentEnvironmentRow
-	if err := s.GetMaster().SelectBuilder(&rows, query); err != nil {
+	if err := s.GetMaster().SelectBuilderCtx(ctx, &rows, query); err != nil {
 		return nil, errors.Wrap(err, "failed to list stale-owned AgentEnvironments")
 	}
 
@@ -939,7 +945,11 @@ func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
 		nowMillis = model.GetMillis()
 	}
 
-	tx, err := s.GetMaster().Begin()
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "begin_transaction")
 	}
@@ -1617,7 +1627,11 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 		return nil, errors.Wrap(err, "failed to marshal run usage")
 	}
 
-	tx, err := s.GetMaster().Begin()
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "begin_transaction")
 	}
@@ -2255,25 +2269,67 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 		return nil, err
 	}
 
-	tx, err := s.GetMaster().Begin()
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "begin_transaction")
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	// Coordinate with DeleteThread by taking a row share lock on the live parent thread.
+	// Coordinate with DeleteThread by taking a row share lock on the live parent thread,
+	// and coordinate with ReclaimStaleEnvironment by taking a row share lock on the live
+	// parent environment (matching SaveRun's lock order) before checking run activity and
+	// inserting the pending request.
 	lockThreadQuery := s.getQueryBuilder().
-		Select("id").
+		Select("id", "environmentid").
 		From(agentThreadsTable).
 		Where(sq.Eq{"id": req.AgentThreadId, "deleteat": 0}).
 		Suffix("FOR SHARE")
-	var lockedThreadID string
-	if err = tx.GetBuilder(&lockedThreadID, lockThreadQuery); err != nil {
+	var lockedThread struct {
+		Id            string `db:"id"`
+		EnvironmentId string `db:"environmentid"`
+	}
+	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
 		if err == sql.ErrNoRows {
 			err = store.NewErrNotFound("AgentThread", req.AgentThreadId)
 			return nil, err
 		}
 		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRuntimeRequest", req.AgentThreadId)
+	}
+
+	if lockedThread.EnvironmentId != "" {
+		lockEnvQuery := s.getQueryBuilder().
+			Select("id").
+			From(agentEnvironmentsTable).
+			Where(sq.Eq{"id": lockedThread.EnvironmentId, "deleteat": 0}).
+			Suffix("FOR SHARE")
+		var lockedEnvID string
+		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
+			err = errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on SaveRuntimeRequest", lockedThread.EnvironmentId)
+			return nil, err
+		}
+	}
+
+	// Reject pending requests for runs that have already terminated (e.g. interrupted by
+	// ReclaimStaleEnvironment while a runner's request.opened event was paused in flight).
+	if req.Status == model.AgentRuntimeRequestStatusPending && req.RunId != "" {
+		runStatusQuery := s.getQueryBuilder().
+			Select("status").
+			From(agentRunsTable).
+			Where(sq.Eq{"id": req.RunId, "agentthreadid": req.AgentThreadId})
+		var runStatus string
+		if runErr := tx.GetBuilder(&runStatus, runStatusQuery); runErr != nil {
+			if runErr != sql.ErrNoRows {
+				err = errors.Wrapf(runErr, "failed to check AgentRun status id=%s on SaveRuntimeRequest", req.RunId)
+				return nil, err
+			}
+		} else if model.AgentRunStatus(runStatus).IsTerminal() {
+			err = store.NewErrConflict("AgentRuntimeRequest", nil, fmt.Sprintf("run %s is already %s", req.RunId, runStatus))
+			return nil, err
+		}
 	}
 
 	query := s.getQueryBuilder().

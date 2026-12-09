@@ -80,6 +80,19 @@ func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status mode
 	return nil
 }
 
+func (s *stubStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, hb int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env == nil || s.env.Id != envID || s.env.ConnectedNodeId != expectedNodeID {
+		return false, nil
+	}
+	s.env.Status = status
+	if hb > 0 {
+		s.env.LastHeartbeatAt = hb
+	}
+	return true, nil
+}
+
 func (s *stubStore) TouchEnvironmentActivity(_ request.CTX, id string, at int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

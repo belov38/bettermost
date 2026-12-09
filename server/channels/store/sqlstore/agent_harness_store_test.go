@@ -4,6 +4,7 @@
 package sqlstore
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -217,6 +218,100 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			gotAttempt, err := hs.GetProviderAuthAttempt(rctx, bAttempt.Id)
 			require.NoError(t, err)
 			assert.Equal(t, "starting", gotAttempt.State)
+		})
+
+		t.Run("reclaim_cancels_promptly_on_context_cancel", func(t *testing.T) {
+			now := model.GetMillis()
+			staleBefore := now - 90_000
+			env := seedStaleGhostEnv(t, now-300_000)
+
+			// Hold FOR UPDATE on the env so ReclaimStaleEnvironment blocks waiting for the lock.
+			tx, err := sqlStore.GetMaster().Begin()
+			require.NoError(t, err)
+			defer func() { _ = tx.Rollback() }()
+
+			var lockedID string
+			require.NoError(t, tx.GetBuilder(&lockedID, harnessSQL.staleOwnerLockQuery(env.Id, "ghost", staleBefore)))
+
+			cancelCtx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reclaimCtx := rctx.WithContext(cancelCtx)
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, reclaimErr := hs.ReclaimStaleEnvironment(reclaimCtx, env.Id, "ghost", staleBefore, model.GetMillis(), "server_restarted", "Server restarted")
+				errCh <- reclaimErr
+			}()
+
+			// Confirm reclaim is blocked on the row lock, then cancel its context.
+			select {
+			case reclaimErr := <-errCh:
+				t.Fatalf("reclaim returned before context cancellation: %v", reclaimErr)
+			case <-time.After(blockedFor):
+			}
+
+			cancelStart := time.Now()
+			cancel()
+
+			select {
+			case reclaimErr := <-errCh:
+				require.Error(t, reclaimErr)
+				assert.Less(t, time.Since(cancelStart), 3*time.Second, "cancelled reclaim must abort promptly instead of waiting for query timeout")
+			case <-time.After(completeTimeout):
+				t.Fatal("reclaim did not abort after context cancellation")
+			}
+
+			// Releasing the lock leaves the stale row intact so a later sweep can still reclaim it.
+			require.NoError(t, tx.Rollback())
+			got, err := hs.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "ghost", got.ConnectedNodeId)
+			assert.Equal(t, model.AgentEnvStatusReady, got.Status)
+		})
+
+		t.Run("save_runtime_request_rejected_after_reclaim", func(t *testing.T) {
+			now := model.GetMillis()
+			staleBefore := now - 90_000
+			env := seedStaleGhostEnv(t, now-300_000)
+
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   model.NewId(),
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			run, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+
+			// Reclaim interrupts the executing run and clears ownership.
+			res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", staleBefore, model.GetMillis(), "server_restarted", "Server restarted")
+			require.NoError(t, err)
+			require.True(t, res.Reclaimed)
+			assert.Equal(t, int64(1), res.InterruptedRuns)
+
+			// A delayed request.opened event from the former owner must be rejected rather than
+			// leaving a pending request attached to the interrupted run.
+			_, err = hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId:           run.Id,
+				AgentThreadId:   th.Id,
+				NativeRequestId: "late_req_" + model.NewId(),
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Status:          model.AgentRuntimeRequestStatusPending,
+				Payload:         json.RawMessage(`{}`),
+			})
+			var conflictErr *store.ErrConflict
+			require.ErrorAs(t, err, &conflictErr)
+
+			pending, err := hs.ListPendingRequestsByThread(rctx, th.Id)
+			require.NoError(t, err)
+			assert.Empty(t, pending)
 		})
 	})
 }

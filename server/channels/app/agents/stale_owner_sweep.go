@@ -4,6 +4,7 @@
 package agents
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -143,8 +144,10 @@ func (o *Orchestrator) startStaleOwnerSweeper() {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
+	sweepCtx, sweepCancel := context.WithCancel(context.Background())
 	o.staleSweepStop = stop
 	o.staleSweepDone = done
+	o.staleSweepCancel = sweepCancel
 	o.mu.Unlock()
 
 	var mutex *cluster.Mutex
@@ -161,6 +164,7 @@ func (o *Orchestrator) startStaleOwnerSweeper() {
 	interval := o.staleOwnerSweepInterval()
 	go func() {
 		defer close(done)
+		defer sweepCancel()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -168,19 +172,22 @@ func (o *Orchestrator) startStaleOwnerSweeper() {
 			case <-stop:
 				return
 			case <-ticker.C:
-				o.runPeriodicStaleOwnerSweep(mutex)
+				o.runPeriodicStaleOwnerSweep(sweepCtx, mutex)
 			}
 		}
 	}()
 }
 
-// stopStaleOwnerSweeper stops the periodic sweep and waits for an in-flight tick to finish.
-// Callers must not hold o.mu.
+// stopStaleOwnerSweeper cancels any in-flight sweep DB query, stops the periodic sweep, and waits
+// for the worker goroutine to exit. Callers must not hold o.mu.
 func (o *Orchestrator) stopStaleOwnerSweeper() {
 	o.mu.Lock()
-	stop, done := o.staleSweepStop, o.staleSweepDone
-	o.staleSweepStop, o.staleSweepDone = nil, nil
+	stop, done, cancel := o.staleSweepStop, o.staleSweepDone, o.staleSweepCancel
+	o.staleSweepStop, o.staleSweepDone, o.staleSweepCancel = nil, nil, nil
 	o.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	if stop == nil {
 		return
 	}
@@ -188,8 +195,8 @@ func (o *Orchestrator) stopStaleOwnerSweeper() {
 	<-done
 }
 
-func (o *Orchestrator) runPeriodicStaleOwnerSweep(mutex *cluster.Mutex) {
-	if !o.isEnabled() || o.isClosed() {
+func (o *Orchestrator) runPeriodicStaleOwnerSweep(ctx context.Context, mutex *cluster.Mutex) {
+	if !o.isEnabled() || o.isClosed() || ctx.Err() != nil {
 		return
 	}
 	if mutex != nil {
@@ -204,10 +211,14 @@ func (o *Orchestrator) runPeriodicStaleOwnerSweep(mutex *cluster.Mutex) {
 		}
 		defer mutex.Unlock()
 	}
-	if o.isClosed() {
+	if o.isClosed() || ctx.Err() != nil {
 		return
 	}
-	if _, err := o.sweepStaleOwners(request.EmptyContext(o.host.Logger()), o.nodeID); err != nil {
+	rctx := request.EmptyContext(o.host.Logger()).WithContext(ctx)
+	if _, err := o.sweepStaleOwners(rctx, o.nodeID); err != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		o.host.Logger().Warn("Agent harness periodic stale owner sweep failed",
 			mlog.String("node_id", o.nodeID), mlog.Err(err))
 	}

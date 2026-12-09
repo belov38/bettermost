@@ -906,6 +906,11 @@ func (m *memHarnessStore) SaveRuntimeRequest(_ request.CTX, req *model.AgentRunt
 	if err := cp.IsValid(); err != nil {
 		return nil, err
 	}
+	if cp.Status == model.AgentRuntimeRequestStatusPending && cp.RunId != "" {
+		if run, exists := m.runs[cp.RunId]; exists && run.AgentThreadId == cp.AgentThreadId && run.Status.IsTerminal() {
+			return nil, store.NewErrConflict("AgentRuntimeRequest", nil, "run is already "+string(run.Status))
+		}
+	}
 	if cp.NativeRequestId != "" {
 		for _, existing := range m.requests {
 			if existing.RunId == cp.RunId && existing.NativeRequestId == cp.NativeRequestId {
