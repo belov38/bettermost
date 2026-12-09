@@ -78,8 +78,9 @@ type Cluster struct {
 	outboundDrainTimeout time.Duration
 	listenerPingInterval time.Duration
 
-	// Optional hook used in unit tests to observe or gate outbound DB writes.
+	// Optional hooks used in unit tests to observe/gate outbound writes or listener construction.
 	outboundSendHook func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error
+	newListenerFn    func(dsn string, minReconnect, maxReconnect time.Duration, cb pq.EventCallbackType) *pq.Listener
 
 	handlersMu sync.RWMutex
 	handlers   map[model.ClusterEvent][]einterfaces.ClusterMessageHandler
@@ -305,7 +306,18 @@ func (c *Cluster) StartInterNodeCommunication() {
 		})
 	}
 
-	listener := pq.NewListener(
+	// Mark started before constructing pq.Listener so its background listenerMain
+	// goroutine strictly observes startedAtomic == true on an immediate connect callback.
+	// lifecycleMu is held, so StopInterNodeCommunication cannot race, and HealthScore
+	// stays 1 until ListenerEventConnected stores connected = true.
+	c.started = true
+	c.startedAtomic.Store(true)
+
+	newListener := c.newListenerFn
+	if newListener == nil {
+		newListener = pq.NewListener
+	}
+	listener := newListener(
 		dsn,
 		c.minReconnectInterval,
 		c.maxReconnectInterval,
@@ -314,8 +326,6 @@ func (c *Cluster) StartInterNodeCommunication() {
 		},
 	)
 	c.listener = listener
-	c.started = true
-	c.startedAtomic.Store(true)
 
 	// Start cache-healing goroutine (coalesced async InvalidateAllCachesSkipSend).
 	c.wg.Add(1)

@@ -1297,6 +1297,31 @@ func TestStartupReadinessHealthScoreNoRace(t *testing.T) {
 		node.StopInterNodeCommunication()
 	}
 
+	// Synchronous ListenerEventConnected firing inside listener construction (before NewListener
+	// returns) must observe startedAtomic == true, mark connected, and not wedge startupWaitTimeout.
+	t.Run("Synchronous connect callback inside listener factory does not wedge startup", func(t *testing.T) {
+		hostSync := newFakeHost(t, db, "node-sync-cb", "sync-cb-test", dsn, "")
+		nodeSync := NewWithHost(hostSync, WithStartupWaitTimeout(2*time.Second))
+		var observedStarted atomic.Bool
+		nodeSync.newListenerFn = func(dsn string, minReconnect, maxReconnect time.Duration, cb pq.EventCallbackType) *pq.Listener {
+			observedStarted.Store(nodeSync.startedAtomic.Load())
+			// Invoke cb synchronously BEFORE returning (and pass nil to pq.NewListener so
+			// startup can ONLY complete if this early synchronous callback was honored).
+			cb(pq.ListenerEventConnected, nil)
+			return pq.NewListener(dsn, minReconnect, maxReconnect, nil)
+		}
+
+		start := time.Now()
+		nodeSync.StartInterNodeCommunication()
+		elapsed := time.Since(start)
+		t.Cleanup(nodeSync.StopInterNodeCommunication)
+
+		assert.True(t, observedStarted.Load(), "startedAtomic must already be true before pq.NewListener runs")
+		assert.Less(t, elapsed, 1*time.Second, "synchronous ListenerEventConnected must not wedge startupWaitTimeout")
+		assert.False(t, nodeSync.startupTimedOut.Load(), "startup must not time out when connect fires early")
+		assert.Equal(t, 0, nodeSync.HealthScore(), "HealthScore must be 0 after early synchronous connect")
+	})
+
 	// StopInterNodeCommunication called while StartInterNodeCommunication is waiting on an
 	// unreachable DSN must unblock both promptly without deadlock.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
