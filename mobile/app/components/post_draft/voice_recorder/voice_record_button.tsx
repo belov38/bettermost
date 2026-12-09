@@ -1,9 +1,9 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import React, {memo, useMemo} from 'react';
+import React, {memo, useCallback, useMemo} from 'react';
 import {useIntl} from 'react-intl';
-import {View} from 'react-native';
+import {type AccessibilityActionEvent, View} from 'react-native';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Animated, {
     useAnimatedStyle,
@@ -29,6 +29,7 @@ type Props = {
     dragX: SharedValue<number>;
     dragY: SharedValue<number>;
     onStartHold: () => void;
+    onStartLocked: () => void;
     onLock: () => void;
     onCancel: () => void;
     onReleaseSend: () => void;
@@ -89,6 +90,7 @@ const VoiceRecordButton = ({
     dragX,
     dragY,
     onStartHold,
+    onStartLocked,
     onLock,
     onCancel,
     onReleaseSend,
@@ -191,6 +193,22 @@ const VoiceRecordButton = ({
         };
     }, [isHolding]);
 
+    const accessibilityActions = useMemo(() => ([
+        {
+            name: 'activate',
+            label: intl.formatMessage({
+                id: 'mobile.voice_note.start_hands_free',
+                defaultMessage: 'Start hands-free voice recording',
+            }),
+        },
+    ]), [intl]);
+
+    const handleAccessibilityAction = useCallback((event: AccessibilityActionEvent) => {
+        if (event.nativeEvent.actionName === 'activate' && !disabled && phase === 'idle') {
+            onStartLocked();
+        }
+    }, [disabled, onStartLocked, phase]);
+
     return (
         <View style={styles.wrapper}>
             {isHolding && (
@@ -219,6 +237,8 @@ const VoiceRecordButton = ({
                         id: 'mobile.voice_note.record_button',
                         defaultMessage: 'Hold to record a voice message, slide up to lock',
                     })}
+                    accessibilityActions={accessibilityActions}
+                    onAccessibilityAction={handleAccessibilityAction}
                     testID={testID}
                     style={[
                         styles.button,

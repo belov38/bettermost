@@ -150,6 +150,7 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
     const [hasPaused, setHasPaused] = useState<boolean>(true);
     const [hasActivated, setHasActivated] = useState<boolean>(false);
     const [hasError, setHasError] = useState<boolean>(false);
+    const [reloadKey, setReloadKey] = useState<number>(0);
     const [progress, setProgress] = useState<number>(0);
     const [currentTimeSec, setCurrentTimeSec] = useState<number>(0);
     const [durationSec, setDurationSec] = useState<number>(voiceMeta?.duration_ms ? voiceMeta.duration_ms / 1000 : 0);
@@ -157,6 +158,7 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
     const [authHeaders, setAuthHeaders] = useState<Record<string, string> | undefined>(undefined);
     const [playbackRate, setPlaybackRate] = useState<VoicePlaybackRate>(VoiceAudioStore.getPlaybackRate());
     const [isRecordingVoice, setIsRecordingVoice] = useState<boolean>(VoiceAudioStore.isRecording());
+    const pendingSeekSecRef = useRef<number | null>(null);
 
     const resolvedUri = useMemo(() => {
         if (file.localPath) {
@@ -250,7 +252,10 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
             return;
         }
         if (hasPaused) {
-            setHasError(false);
+            if (hasError) {
+                setHasError(false);
+                setReloadKey((k) => k + 1);
+            }
             setHasActivated(true);
             VoiceAudioStore.setActivePlayerId(playerId);
             setHasPaused(false);
@@ -260,7 +265,18 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
                 VoiceAudioStore.setActivePlayerId(null);
             }
         }
-    }, [hasPaused, isRecordingVoice, playerId, source]);
+    }, [hasError, hasPaused, isRecordingVoice, playerId, source]);
+
+    const onRetryPress = useCallback(() => {
+        if (isRecordingVoice || !source) {
+            return;
+        }
+        setHasError(false);
+        setReloadKey((k) => k + 1);
+        setHasActivated(true);
+        VoiceAudioStore.setActivePlayerId(playerId);
+        setHasPaused(false);
+    }, [isRecordingVoice, playerId, source]);
 
     const onSpeedPress = useCallback(() => {
         VoiceAudioStore.cyclePlaybackRate();
@@ -283,6 +299,15 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
     const onLoad = useCallback((loadData: OnLoadData) => {
         if (Number.isFinite(loadData.duration) && loadData.duration > 0) {
             setDurationSec(loadData.duration);
+        }
+        if (pendingSeekSecRef.current !== null && videoRef.current) {
+            const target = loadData.duration > 0 ? Math.min(loadData.duration, pendingSeekSecRef.current) : pendingSeekSecRef.current;
+            pendingSeekSecRef.current = null;
+            videoRef.current.seek(target);
+            setCurrentTimeSec(target);
+            if (loadData.duration > 0) {
+                setProgress(Math.max(0, Math.min(1, target / loadData.duration)));
+            }
         }
     }, []);
 
@@ -330,7 +355,10 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
             const nextSec = ratio * durationSec;
             setCurrentTimeSec(nextSec);
             if (videoRef.current) {
+                pendingSeekSecRef.current = null;
                 videoRef.current.seek(nextSec);
+            } else {
+                pendingSeekSecRef.current = nextSec;
             }
         }
     }, [durationSec, waveformWidth]);
@@ -385,6 +413,7 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
 
                 {shouldRenderVideo && (
                     <Video
+                        key={reloadKey}
                         ref={videoRef}
                         source={source}
                         paused={hasPaused}
@@ -408,7 +437,7 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
                                 defaultMessage='Error loading audio.'
                                 style={style.errorText}
                             />
-                            <Pressable onPress={onPlayPress}>
+                            <Pressable onPress={onRetryPress}>
                                 <FormattedText
                                     id='mobile.voice_note.retry'
                                     defaultMessage='Retry'
@@ -419,6 +448,7 @@ const AudioFile = ({file, voiceMeta, canDownloadFiles, enableSecureFilePreview}:
                     ) : (
                         <View
                             style={style.waveformContainer}
+                            pointerEvents='box-only'
                             onLayout={onWaveformLayout}
                             onStartShouldSetResponder={() => true}
                             onMoveShouldSetResponder={() => true}

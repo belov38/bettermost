@@ -256,6 +256,7 @@ function DraftInput({
     const showVoiceRecordButton = Boolean(
         canUploadFiles &&
         canUploadFilesByPolicy &&
+        !postBoRConfig?.enabled &&
         (isDraftEmptyForVoice || voiceRecorder.phase === 'holding'),
     );
     const voiceRecordTestID = `${testID}.voice_record_action`;
@@ -337,6 +338,7 @@ function DraftInput({
                                 elapsedMs={voiceRecorder.elapsedMs}
                                 liveLevels={voiceRecorder.liveLevels}
                                 dragX={voiceDragX}
+                                canResume={voiceRecorder.canResume}
                                 onPause={voiceRecorder.pauseRecording}
                                 onResume={voiceRecorder.resumeRecording}
                                 onCancel={voiceRecorder.cancelRecording}
@@ -368,6 +370,7 @@ function DraftInput({
                                     dragX={voiceDragX}
                                     dragY={voiceDragY}
                                     onStartHold={voiceRecorder.startHold}
+                                    onStartLocked={voiceRecorder.startLocked}
                                     onLock={voiceRecorder.lockRecording}
                                     onCancel={voiceRecorder.cancelRecording}
                                     onReleaseSend={voiceRecorder.finishAndSend}

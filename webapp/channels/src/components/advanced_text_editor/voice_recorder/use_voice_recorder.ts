@@ -307,6 +307,13 @@ export function useVoiceRecorder({
         if (accumulatedMsRef.current >= VOICE_MESSAGE_MAX_DURATION_MS) {
             return;
         }
+        if (isInActiveCall) {
+            showHint(formatMessage({
+                id: 'voice_message.unavailable_in_call',
+                defaultMessage: 'Voice messages cannot be recorded during an active call.',
+            }));
+            return;
+        }
 
         revokePreview();
         try {
@@ -320,7 +327,7 @@ export function useVoiceRecorder({
         segmentStartRef.current = Date.now();
         updatePhase('locked');
         startSamplingLoop();
-    }, [revokePreview, startSamplingLoop, updatePhase]);
+    }, [formatMessage, isInActiveCall, revokePreview, showHint, startSamplingLoop, updatePhase]);
 
     const stopRecorderAndCollectBlob = useCallback((): Promise<Blob> => {
         return new Promise((resolve) => {
@@ -411,6 +418,7 @@ export function useVoiceRecorder({
         const baseMimeType = format.mimeType.split(';')[0] || 'audio/mp4';
         const fileName = buildVoiceMessageFileName(format.extension);
         const file = new File([blob], fileName, {type: baseMimeType});
+        const sendGen = sessionGenRef.current;
 
         try {
             await onSendRef.current({
@@ -420,16 +428,21 @@ export function useVoiceRecorder({
                     waveform,
                 },
             });
+            if (!mountedRef.current || sendGen !== sessionGenRef.current) {
+                return;
+            }
             resetAllState();
         } catch {
-            // Preserve the captured recording in paused state? Tracks are released, so restore preview URL from blob
+            if (!mountedRef.current || sendGen !== sessionGenRef.current) {
+                return;
+            }
+
+            // Preserve the captured recording in paused state so user can preview or retry sending
             const url = URL.createObjectURL(blob);
             previewUrlRef.current = url;
             chunksRef.current = [blob];
-            if (mountedRef.current) {
-                setPreviewUrl(url);
-                setPreviewWaveform(waveform);
-            }
+            setPreviewUrl(url);
+            setPreviewWaveform(waveform);
             updatePhase('paused');
             showError(formatMessage({
                 id: 'voice_message.send_failed',
@@ -515,15 +528,18 @@ export function useVoiceRecorder({
                 },
             });
 
-            // Check if cancelled or unmounted while awaiting mic permission
+            // Check if cancelled or superseded while awaiting mic permission
             const pendingAction = pendingReleaseActionRef.current as 'none' | 'cancel' | 'send' | 'lock';
-            if (!mountedRef.current || gen !== sessionGenRef.current || pendingAction === 'cancel') {
+            if (gen !== sessionGenRef.current || pendingAction === 'cancel') {
+                // A newer session or an explicit cancel already owns the shared state; stop only this stream.
+                stream.getTracks().forEach((t) => t.stop());
+                return;
+            }
+
+            if (!mountedRef.current) {
                 stream.getTracks().forEach((t) => t.stop());
                 voiceRecorderCoordinator.release(instanceId);
                 startingRef.current = false;
-                if (mountedRef.current) {
-                    resetAllState();
-                }
                 return;
             }
 
@@ -599,6 +615,9 @@ export function useVoiceRecorder({
             updatePhase(targetPhase);
             startSamplingLoop();
         } catch (err) {
+            if (gen !== sessionGenRef.current) {
+                return;
+            }
             startingRef.current = false;
             resetAllState();
             const domErr = err as {name?: string};
@@ -628,10 +647,11 @@ export function useVoiceRecorder({
         });
     }, [instanceId]);
 
-    // Cancel recording if channel/thread changes so a note is never posted to the wrong channel
+    // Cancel recording and invalidate pending mic acquisition if channel/thread changes
     useEffect(() => {
         return () => {
-            if (phaseRef.current !== 'idle') {
+            if (phaseRef.current !== 'idle' || startingRef.current) {
+                sessionGenRef.current += 1;
                 resetAllState();
             }
         };

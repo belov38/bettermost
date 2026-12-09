@@ -11,6 +11,7 @@ import type {SchedulingInfo} from '@mattermost/types/schedule_post';
 
 import {savePreferences} from 'mattermost-redux/actions/preferences';
 import {Permissions} from 'mattermost-redux/constants';
+import {PostTypes} from 'mattermost-redux/constants/posts';
 import {getChannel, makeGetChannel, getDirectChannel} from 'mattermost-redux/selectors/entities/channels';
 import {getConfig, getFeatureFlagValue, isPostAttributesEnabled} from 'mattermost-redux/selectors/entities/general';
 import {get, getBool, getInt, getWysiwygEditorPreference} from 'mattermost-redux/selectors/entities/preferences';
@@ -846,11 +847,17 @@ const AdvancedTextEditor = ({
             },
         };
 
-        const response = await dispatch(submitPost(channelId, rootId, voiceDraft, afterSubmit, undefined, {keepDraft: true}));
+        const response = await dispatch(submitPost(channelId, rootId, voiceDraft, afterSubmit, undefined, {
+            keepDraft: true,
+            propertyValues: composerAttributes.values,
+        }));
         if (response?.error) {
             throw response.error;
         }
-    }, [afterSubmit, channelId, dispatch, rootId]);
+        if (composerAttributes.values.length > 0) {
+            clearStagedAttributes();
+        }
+    }, [afterSubmit, channelId, clearStagedAttributes, composerAttributes.values, dispatch, rootId]);
 
     const voiceRecorder = useVoiceRecorder({
         channelId,
@@ -861,11 +868,13 @@ const AdvancedTextEditor = ({
     });
 
     const isDraftEmptyForVoice = !draft.message.trim().length && !draft.fileInfos.length && !draft.uploadsInProgress.length;
+    const isBurnOnReadDraft = draft.type === PostTypes.BURN_ON_READ;
     const showVoiceRecordButton = Boolean(
         voiceRecordingSupported &&
         !readOnlyChannel &&
         !isInEditMode &&
         !isDisabled &&
+        !isBurnOnReadDraft &&
         canUploadFiles &&
         uploadAllowedByPolicy &&
         (isDraftEmptyForVoice || voiceRecorder.phase === 'holding'),

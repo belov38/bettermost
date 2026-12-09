@@ -29,6 +29,7 @@ type Props = {
     elapsedMs: number;
     liveLevels: number[];
     dragX: SharedValue<number>;
+    canResume?: boolean;
     onPause: () => void;
     onResume: () => void;
     onCancel: () => void;
@@ -126,6 +127,7 @@ const VoiceRecordingBar = ({
     elapsedMs,
     liveLevels,
     dragX,
+    canResume = true,
     onPause,
     onResume,
     onCancel,
@@ -244,23 +246,25 @@ const VoiceRecordingBar = ({
             {!isHolding && (
                 <View style={styles.right}>
                     {isPaused ? (
-                        <TouchableOpacity
-                            style={[styles.iconBtn, styles.resumeBtn]}
-                            onPress={onResume}
-                            disabled={isSending}
-                            testID={`${testID}.resume_button`}
-                            accessibilityRole='button'
-                            accessibilityLabel={intl.formatMessage({
-                                id: 'mobile.voice_note.resume',
-                                defaultMessage: 'Resume recording',
-                            })}
-                        >
-                            <CompassIcon
-                                name='microphone-outline'
-                                size={18}
-                                color={theme.errorTextColor}
-                            />
-                        </TouchableOpacity>
+                        canResume && (
+                            <TouchableOpacity
+                                style={[styles.iconBtn, styles.resumeBtn]}
+                                onPress={onResume}
+                                disabled={isSending}
+                                testID={`${testID}.resume_button`}
+                                accessibilityRole='button'
+                                accessibilityLabel={intl.formatMessage({
+                                    id: 'mobile.voice_note.resume',
+                                    defaultMessage: 'Resume recording',
+                                })}
+                            >
+                                <CompassIcon
+                                    name='microphone-outline'
+                                    size={18}
+                                    color={theme.errorTextColor}
+                                />
+                            </TouchableOpacity>
+                        )
                     ) : (
                         <TouchableOpacity
                             style={styles.iconBtn}

@@ -30,7 +30,7 @@ type Props = {
     fileInfo: FileInfo;
     voiceMeta?: VoiceMessageMeta;
     canDownloadFiles?: boolean;
-    disableActions?: boolean;
+    fileActions?: React.ReactNode;
     overrideGenerateFileDownloadUrl?: (fileId: string) => string;
 };
 
@@ -38,7 +38,7 @@ const VoiceAudioPlayer = ({
     fileInfo,
     voiceMeta,
     canDownloadFiles = false,
-    disableActions = false,
+    fileActions,
     overrideGenerateFileDownloadUrl,
 }: Props) => {
     const {formatMessage} = useIntl();
@@ -130,9 +130,13 @@ const VoiceAudioPlayer = ({
             return;
         }
 
+        const needsReload = hasError;
         setHasError(false);
         setIsBuffering(true);
         voicePlaybackCoordinator.setActivePlayer(playerId);
+        if (needsReload) {
+            audio.load();
+        }
         audio.playbackRate = playbackRate;
         ensureDecodedWaveform();
 
@@ -148,7 +152,7 @@ const VoiceAudioPlayer = ({
                 voicePlaybackCoordinator.setActivePlayer(null);
             }
         }
-    }, [ensureDecodedWaveform, isPlaying, playbackRate, playerId]);
+    }, [ensureDecodedWaveform, hasError, isPlaying, playbackRate, playerId]);
 
     const seekToClientX = useCallback((clientX: number) => {
         const audio = audioRef.current;
@@ -391,7 +395,7 @@ const VoiceAudioPlayer = ({
                             {`${playbackRate}×`}
                         </button>
 
-                        {canDownloadFiles && !disableActions && (
+                        {canDownloadFiles && (
                             <a
                                 className='VoiceAudioPlayer__downloadBtn'
                                 href={downloadUrl}
@@ -408,6 +412,8 @@ const VoiceAudioPlayer = ({
                                 <DownloadOutlineIcon size={16}/>
                             </a>
                         )}
+
+                        {fileActions}
                     </div>
                 </div>
             </div>

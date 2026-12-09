@@ -277,7 +277,7 @@ export default function FileAttachment(props: Props) {
                 fileInfo={fileInfo}
                 voiceMeta={props.voiceMeta}
                 canDownloadFiles={props.canDownloadFiles}
-                disableActions={props.disableActions}
+                fileActions={props.disableActions ? null : renderFileMenuItems()}
                 overrideGenerateFileDownloadUrl={props.overrideGenerateFileDownloadUrl}
             />
         );

@@ -44,6 +44,9 @@ import {requestMicrophonePermission} from '@utils/permission/microphone';
 
 export type VoiceRecorderPhase = 'idle' | 'holding' | 'locked' | 'paused' | 'sending';
 
+type RecorderStatusSubscription = {remove: () => void};
+type FailedVoiceRecording = {uri: string; durationMs: number; waveform: number[]};
+
 const POLL_INTERVAL_MS = 80;
 const LIVE_WAVEFORM_BARS = 28;
 
@@ -120,10 +123,13 @@ export function useVoiceRecorder({
     const [elapsedMs, setElapsedMs] = useState(0);
     const [liveLevels, setLiveLevels] = useState<number[]>(() => new Array(LIVE_WAVEFORM_BARS).fill(14));
     const [notice, setNotice] = useState<{text: string; isError: boolean} | null>(null);
+    const [canResume, setCanResume] = useState(true);
 
     const phaseRef = useRef<VoiceRecorderPhase>('idle');
     const mountedRef = useRef(true);
     const recorderRef = useRef<AudioRecorder | null>(null);
+    const statusSubRef = useRef<RecorderStatusSubscription | null>(null);
+    const failedRecordingRef = useRef<FailedVoiceRecording | null>(null);
     const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
     const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const samplesRef = useRef<number[]>([]);
@@ -179,6 +185,10 @@ export function useVoiceRecorder({
 
     const releaseRecorder = useCallback(async (deleteTempFile: boolean) => {
         stopPolling();
+        if (statusSubRef.current) {
+            statusSubRef.current.remove();
+            statusSubRef.current = null;
+        }
         const rec = recorderRef.current;
         recorderRef.current = null;
         let uri: string | null = null;
@@ -199,6 +209,10 @@ export function useVoiceRecorder({
         if (deleteTempFile && uri) {
             deleteVoiceNoteFile(uri);
         }
+        if (deleteTempFile && failedRecordingRef.current) {
+            deleteVoiceNoteFile(failedRecordingRef.current.uri);
+            failedRecordingRef.current = null;
+        }
         VoiceAudioStore.setRecording(false);
         await restoreAudioSession();
     }, [restoreAudioSession, stopPolling]);
@@ -212,6 +226,7 @@ export function useVoiceRecorder({
         if (mountedRef.current) {
             setElapsedMs(0);
             setLiveLevels(new Array(LIVE_WAVEFORM_BARS).fill(14));
+            setCanResume(true);
         }
         setPhaseSafe('idle');
     }, [releaseRecorder, setPhaseSafe]);
@@ -227,6 +242,15 @@ export function useVoiceRecorder({
         } catch (error) {
             logDebug('useVoiceRecorder.pauseRecording failed', getFullErrorMessage(error));
         }
+
+        // Disable allowsRecording while paused so iOS expo-audio does not auto-resume
+        // this paused recorder if an external audio interruption ends with shouldResume.
+        if (ownsAudioModeRef.current && !getCurrentCall() && !getGlobalCallsState().joiningChannelId) {
+            setAudioModeAsync(IDLE_AUDIO_MODE).catch((error) => {
+                logDebug('useVoiceRecorder.pauseRecording audio mode reset failed', getFullErrorMessage(error));
+            });
+        }
+
         hapticFeedback();
         setPhaseSafe('paused');
     }, [setPhaseSafe, stopPolling]);
@@ -272,15 +296,27 @@ export function useVoiceRecorder({
         pollTimerRef.current = setInterval(pollRecorderStatus, POLL_INTERVAL_MS);
     }, [pollRecorderStatus, stopPolling]);
 
-    const resumeRecording = useCallback(() => {
+    const resumeRecording = useCallback(async () => {
         const rec = recorderRef.current;
-        if (!rec || phaseRef.current !== 'paused') {
+        if (!rec || phaseRef.current !== 'paused' || failedRecordingRef.current) {
             return;
         }
         if (elapsedRef.current >= VOICE_NOTE_MAX_DURATION_MS) {
             return;
         }
+        if (getCurrentCall() || getGlobalCallsState().joiningChannelId) {
+            showNotice(intl.formatMessage({
+                id: 'mobile.voice_note.unavailable_in_call',
+                defaultMessage: 'Voice messages cannot be recorded during an active call.',
+            }), false);
+            return;
+        }
         try {
+            await setAudioModeAsync(RECORDING_AUDIO_MODE);
+            ownsAudioModeRef.current = true;
+            if (!mountedRef.current || phaseRef.current !== 'paused' || recorderRef.current !== rec) {
+                return;
+            }
             rec.record();
             hapticFeedback();
             setPhaseSafe('locked');
@@ -288,7 +324,7 @@ export function useVoiceRecorder({
         } catch (error) {
             logError('useVoiceRecorder.resumeRecording failed', getFullErrorMessage(error));
         }
-    }, [setPhaseSafe, startPolling]);
+    }, [intl, setPhaseSafe, showNotice, startPolling]);
 
     const cancelRecording = useCallback(async () => {
         if (startingRef.current) {
@@ -398,8 +434,8 @@ export function useVoiceRecorder({
             throw created.error;
         }
 
-        if (onPostCreated && typeof created?.data === 'string') {
-            onPostCreated(created.data);
+        if (onPostCreated && created?.post?.id) {
+            onPostCreated(created.post.root_id || created.post.id);
         }
 
         DeviceEventEmitter.emit(Events.POST_LIST_SCROLL_TO_BOTTOM, rootId ? Screens.THREAD : Screens.CHANNEL);
@@ -416,6 +452,40 @@ export function useVoiceRecorder({
         }
 
         stopPolling();
+
+        // Retry path for a previously captured recording whose upload/post failed
+        if (failedRecordingRef.current) {
+            const retryable = failedRecordingRef.current;
+            setPhaseSafe('sending');
+            try {
+                await uploadAndPostVoiceNote(retryable.uri, retryable.durationMs, retryable.waveform);
+                failedRecordingRef.current = null;
+                hapticFeedback();
+                samplesRef.current = [];
+                elapsedRef.current = 0;
+                if (mountedRef.current) {
+                    setElapsedMs(0);
+                    setLiveLevels(new Array(LIVE_WAVEFORM_BARS).fill(14));
+                    setCanResume(true);
+                }
+                setPhaseSafe('idle');
+            } catch (error) {
+                const message = getFullErrorMessage(error);
+                logError('useVoiceRecorder.retryUploadAndPost failed', message);
+                if (message.includes('file_too_large') || message.includes('empty_recording')) {
+                    failedRecordingRef.current = null;
+                    await resetState(false);
+                } else {
+                    setPhaseSafe('paused');
+                    showNotice(intl.formatMessage({
+                        id: 'mobile.voice_note.send_error',
+                        defaultMessage: 'Failed to send voice message. Tap Send to retry.',
+                    }), true);
+                }
+            }
+            return;
+        }
+
         const rec = recorderRef.current;
         if (!rec) {
             await resetState(true);
@@ -444,6 +514,10 @@ export function useVoiceRecorder({
         setPhaseSafe('sending');
         const waveform = normalizeWaveform(samplesRef.current, VOICE_NOTE_WAVEFORM_BARS);
 
+        if (statusSubRef.current) {
+            statusSubRef.current.remove();
+            statusSubRef.current = null;
+        }
         let uri = rec.uri;
         recorderRef.current = null;
         try {
@@ -472,6 +546,14 @@ export function useVoiceRecorder({
         try {
             await uploadAndPostVoiceNote(uri, durationMs, waveform);
             hapticFeedback();
+            samplesRef.current = [];
+            elapsedRef.current = 0;
+            if (mountedRef.current) {
+                setElapsedMs(0);
+                setLiveLevels(new Array(LIVE_WAVEFORM_BARS).fill(14));
+                setCanResume(true);
+            }
+            setPhaseSafe('idle');
         } catch (error) {
             const message = getFullErrorMessage(error);
             logError('useVoiceRecorder.uploadAndPost failed', message);
@@ -480,20 +562,25 @@ export function useVoiceRecorder({
                     id: 'mobile.voice_note.file_too_large',
                     defaultMessage: 'Voice message exceeds the maximum file size limit.',
                 }), true);
+                await resetState(false);
+            } else if (message.includes('empty_recording')) {
+                showNotice(intl.formatMessage({
+                    id: 'mobile.voice_note.record_error',
+                    defaultMessage: 'Unable to save voice message. Please try again.',
+                }), true);
+                await resetState(false);
             } else {
+                // Keep captured audio on disk in paused/retryable state so transient upload errors never lose the take
+                failedRecordingRef.current = {uri, durationMs, waveform};
+                if (mountedRef.current) {
+                    setCanResume(false);
+                }
+                setPhaseSafe('paused');
                 showNotice(intl.formatMessage({
                     id: 'mobile.voice_note.send_error',
-                    defaultMessage: 'Failed to send voice message. Please try again.',
+                    defaultMessage: 'Failed to send voice message. Tap Send to retry.',
                 }), true);
             }
-        } finally {
-            samplesRef.current = [];
-            elapsedRef.current = 0;
-            if (mountedRef.current) {
-                setElapsedMs(0);
-                setLiveLevels(new Array(LIVE_WAVEFORM_BARS).fill(14));
-            }
-            setPhaseSafe('idle');
         }
     }, [intl, resetState, restoreAudioSession, setPhaseSafe, showNotice, stopPolling, uploadAndPostVoiceNote]);
 
@@ -571,8 +658,24 @@ export function useVoiceRecorder({
             pendingActionRef.current = 'none';
 
             recorderRef.current = recorder;
+            failedRecordingRef.current = null;
             samplesRef.current = [];
             elapsedRef.current = 0;
+
+            // Defense-in-depth: if iOS audio interruption recovery ever resumes a paused recorder, pause it immediately
+            if (typeof recorder.addListener === 'function') {
+                statusSubRef.current = recorder.addListener('recordingStatusUpdate', (status) => {
+                    if (phaseRef.current === 'paused' && status?.isFinished === false && recorderRef.current === recorder) {
+                        try {
+                            if (recorder.getStatus()?.isRecording) {
+                                recorder.pause();
+                            }
+                        } catch {
+                            // Ignore
+                        }
+                    }
+                });
+            }
 
             recorder.record();
             hapticFeedback();
@@ -581,6 +684,7 @@ export function useVoiceRecorder({
             if (mountedRef.current) {
                 setElapsedMs(0);
                 setLiveLevels(new Array(LIVE_WAVEFORM_BARS).fill(14));
+                setCanResume(true);
             }
             setPhaseSafe(targetPhase);
             startPolling();
@@ -630,6 +734,7 @@ export function useVoiceRecorder({
     return {
         phase,
         isActive: phase !== 'idle',
+        canResume,
         elapsedMs,
         liveLevels,
         notice,

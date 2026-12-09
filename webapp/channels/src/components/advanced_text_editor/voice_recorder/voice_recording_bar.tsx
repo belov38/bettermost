@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {memo, useCallback, useEffect, useRef, useState} from 'react';
+import React, {memo, useCallback, useEffect, useId, useRef, useState} from 'react';
 import {useIntl} from 'react-intl';
 
 import {
@@ -14,7 +14,7 @@ import {
     TrashCanOutlineIcon,
 } from '@mattermost/compass-icons/components';
 
-import {formatVoiceDuration} from 'utils/voice_message';
+import {formatVoiceDuration, voicePlaybackCoordinator} from 'utils/voice_message';
 
 import type {VoiceRecorderPhase} from './use_voice_recorder';
 import type {VoiceGestureDrag} from './voice_record_button';
@@ -45,10 +45,26 @@ const VoiceRecordingBar = ({
     onSend,
 }: Props) => {
     const {formatMessage} = useIntl();
+    const previewPlayerId = useId();
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
     const [previewProgress, setPreviewProgress] = useState(0);
     const [previewCurrentMs, setPreviewCurrentMs] = useState(0);
+
+    useEffect(() => {
+        const unsub = voicePlaybackCoordinator.subscribeActivePlayer((activeId) => {
+            if (activeId !== previewPlayerId && audioRef.current && !audioRef.current.paused) {
+                audioRef.current.pause();
+                setIsPreviewPlaying(false);
+            }
+        });
+        return () => {
+            unsub();
+            if (voicePlaybackCoordinator.getActivePlayerId() === previewPlayerId) {
+                voicePlaybackCoordinator.setActivePlayer(null);
+            }
+        };
+    }, [previewPlayerId]);
 
     useEffect(() => {
         if (phase !== 'paused') {
@@ -59,8 +75,11 @@ const VoiceRecordingBar = ({
                 audioRef.current.pause();
                 audioRef.current.currentTime = 0;
             }
+            if (voicePlaybackCoordinator.getActivePlayerId() === previewPlayerId) {
+                voicePlaybackCoordinator.setActivePlayer(null);
+            }
         }
-    }, [phase]);
+    }, [phase, previewPlayerId]);
 
     const togglePreviewPlay = useCallback(() => {
         const audio = audioRef.current;
@@ -70,14 +89,21 @@ const VoiceRecordingBar = ({
         if (isPreviewPlaying) {
             audio.pause();
             setIsPreviewPlaying(false);
+            if (voicePlaybackCoordinator.getActivePlayerId() === previewPlayerId) {
+                voicePlaybackCoordinator.setActivePlayer(null);
+            }
         } else {
+            voicePlaybackCoordinator.setActivePlayer(previewPlayerId);
             audio.play().then(() => {
                 setIsPreviewPlaying(true);
             }).catch(() => {
                 setIsPreviewPlaying(false);
+                if (voicePlaybackCoordinator.getActivePlayerId() === previewPlayerId) {
+                    voicePlaybackCoordinator.setActivePlayer(null);
+                }
             });
         }
-    }, [isPreviewPlaying, previewUrl]);
+    }, [isPreviewPlaying, previewPlayerId, previewUrl]);
 
     const handlePreviewSeek = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
         const audio = audioRef.current;
@@ -94,6 +120,30 @@ const VoiceRecordingBar = ({
             audio.currentTime = ratio * durationSec;
             setPreviewProgress(ratio);
             setPreviewCurrentMs(ratio * durationSec * 1000);
+        }
+    }, [elapsedMs, previewUrl]);
+
+    const handlePreviewKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+        const audio = audioRef.current;
+        if (!audio || !previewUrl) {
+            return;
+        }
+        const durationSec = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : elapsedMs / 1000;
+        if (durationSec <= 0) {
+            return;
+        }
+        if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            const nextSec = Math.min(durationSec, audio.currentTime + 5);
+            audio.currentTime = nextSec;
+            setPreviewProgress(nextSec / durationSec);
+            setPreviewCurrentMs(nextSec * 1000);
+        } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            const nextSec = Math.max(0, audio.currentTime - 5);
+            audio.currentTime = nextSec;
+            setPreviewProgress(nextSec / durationSec);
+            setPreviewCurrentMs(nextSec * 1000);
         }
     }, [elapsedMs, previewUrl]);
 
@@ -134,6 +184,9 @@ const VoiceRecordingBar = ({
                         setIsPreviewPlaying(false);
                         setPreviewProgress(0);
                         setPreviewCurrentMs(0);
+                        if (voicePlaybackCoordinator.getActivePlayerId() === previewPlayerId) {
+                            voicePlaybackCoordinator.setActivePlayer(null);
+                        }
                     }}
                 />
             )}
@@ -232,6 +285,8 @@ const VoiceRecordingBar = ({
                             'VoiceRecordingBar__waveform--interactive': isPaused && Boolean(previewUrl),
                         })}
                         onClick={isPaused && previewUrl ? handlePreviewSeek : undefined}
+                        onKeyDown={isPaused && previewUrl ? handlePreviewKeyDown : undefined}
+                        tabIndex={isPaused && previewUrl ? 0 : undefined}
                         role={isPaused && previewUrl ? 'slider' : undefined}
                         aria-valuemin={isPaused && previewUrl ? 0 : undefined}
                         aria-valuemax={isPaused && previewUrl ? 100 : undefined}
