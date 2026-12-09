@@ -284,7 +284,7 @@ class PushChannelCoordinatorTest {
             ),
         )
         assertEquals(
-            PushSignatureStatus.LEGACY_UNSIGNED_COMPAT,
+            PushSignatureStatus.REJECTED,
             PushSignaturePolicy.evaluate(
                 deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
                 signature = "NO_SIGNATURE",
@@ -294,6 +294,32 @@ class PushChannelCoordinatorTest {
                 serverVersion = "8.1.10",
                 signingKeyBase64 = publicKeyBase64,
                 allowedTokens = setOf("rs-tok"),
+            ),
+        )
+        assertEquals(
+            PushSignatureStatus.REJECTED,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_HUAWEI,
+                signature = "NO_SIGNATURE",
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "8.1.10",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("hw-tok"),
+            ),
+        )
+        assertEquals(
+            PushSignatureStatus.LEGACY_UNSIGNED_COMPAT,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_FCM,
+                signature = "NO_SIGNATURE",
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "8.1.10",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("fcm-tok"),
             ),
         )
 
@@ -1516,5 +1542,33 @@ class PushChannelCoordinatorTest {
         }
         module.triggerAppInitFcmStart()
         module.refreshToken()
+    }
+
+    @Test
+    fun recordUnifiedTokenNeverAssignsNewerSequenceToOlderGeneration() {
+        PushProviderManager.resetForTesting()
+        try {
+            val gen2 = PushProviderManager.recordUnifiedToken(
+                providerPrefix = PushChannelCoordinator.PROVIDER_RUSTORE,
+                token = "rs-gen2-fresh",
+                generation = 2L,
+                emitEvent = false,
+            )
+            assertEquals(1L, gen2.sequence)
+            assertEquals(2L, gen2.generation)
+
+            // Delayed gen 1 registration resumes after gen 2 rotation already published:
+            // MUST return gen 2 without advancing sequence or overwriting cached lastToken!
+            val staleReturn = PushProviderManager.recordUnifiedToken(
+                providerPrefix = PushChannelCoordinator.PROVIDER_FCM,
+                token = "fcm-gen1-stale",
+                generation = 1L,
+                emitEvent = false,
+            )
+            assertEquals(gen2, staleReturn)
+            assertEquals(gen2, PushProviderManager.getLastCachedToken())
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
     }
 }

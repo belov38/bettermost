@@ -6,7 +6,90 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+
+internal data class BridgeLeaseRecord(
+    val serverUrl: String,
+    val leaseId: String,
+    val generation: Long,
+    val sessionEpoch: Long,
+)
+
+/**
+ * Ties foreground RN bridge lease acquisition and delivered lease ownership to
+ * [PushProviderModule] lifecycle:
+ * - Queued acquisitions are interrupted and rejected on bridge invalidation.
+ * - Leases acquired right after detach (never delivered to JS) are released
+ *   without mutation because no JS PUT could have been dispatched.
+ * - Leases already delivered to a detached JS instance are settled as
+ *   ambiguous transport failures (preserving bounded reconciliation for a
+ *   possibly dispatched PUT while releasing the per-server semaphore permit).
+ */
+internal class BridgeLeaseLifecycleTracker {
+    private val lock = Any()
+    @Volatile
+    private var invalidated = false
+    private val pendingAcquireThreads = ConcurrentHashMap.newKeySet<Thread>()
+    private val ownedLeases = ConcurrentHashMap<String, BridgeLeaseRecord>()
+
+    fun reset() {
+        synchronized(lock) {
+            invalidated = false
+        }
+    }
+
+    fun isInvalidated(): Boolean = invalidated
+
+    fun registerAcquireThread(thread: Thread): Boolean {
+        synchronized(lock) {
+            if (invalidated) {
+                return false
+            }
+            pendingAcquireThreads.add(thread)
+            return true
+        }
+    }
+
+    fun unregisterAcquireThread(thread: Thread) {
+        pendingAcquireThreads.remove(thread)
+    }
+
+    fun tryAcceptDeliveredLease(
+        lease: ServerWriteLease,
+        isBridgeActive: () -> Boolean,
+    ): Boolean {
+        synchronized(lock) {
+            if (invalidated || !isBridgeActive()) {
+                return false
+            }
+            ownedLeases[lease.leaseId] = BridgeLeaseRecord(
+                serverUrl = lease.serverUrl,
+                leaseId = lease.leaseId,
+                generation = lease.generation,
+                sessionEpoch = lease.sessionEpoch,
+            )
+            return true
+        }
+    }
+
+    fun releaseOwnership(leaseId: String) {
+        ownedLeases.remove(leaseId)
+    }
+
+    fun invalidate(settleOrphanedAsAmbiguous: (BridgeLeaseRecord) -> Unit) {
+        val orphaned: List<BridgeLeaseRecord>
+        synchronized(lock) {
+            invalidated = true
+            pendingAcquireThreads.forEach { it.interrupt() }
+            orphaned = ArrayList(ownedLeases.values)
+            ownedLeases.clear()
+        }
+        for (record in orphaned) {
+            settleOrphanedAsAmbiguous(record)
+        }
+    }
+}
 
 /**
  * Unified React Native bridge for Android push providers (FCM `android_rn`,
@@ -21,6 +104,7 @@ class PushProviderModule(
     // Cached pool so a blocked per-server lease acquisition on one server
     // never starves another server's lease or completeServerSyncLease().
     private val executor = Executors.newCachedThreadPool()
+    private val leaseLifecycle = BridgeLeaseLifecycleTracker()
 
     companion object {
         const val NAME = "BettermostPushProvider"
@@ -30,10 +114,27 @@ class PushProviderModule(
 
     override fun initialize() {
         super.initialize()
+        leaseLifecycle.reset()
         PushProviderManager.attachReactContext(reactContext)
     }
 
     override fun invalidate() {
+        leaseLifecycle.invalidate { record ->
+            try {
+                AndroidPushChannelManager.completeServerSyncLease(
+                    context = reactContext,
+                    serverUrl = record.serverUrl,
+                    leaseId = record.leaseId,
+                    sentGeneration = record.generation,
+                    sentSessionEpoch = record.sessionEpoch,
+                    succeeded = false,
+                    ambiguousFailure = true,
+                )
+            } catch (_: Throwable) {
+                // Best-effort cleanup on bridge teardown.
+            }
+        }
+        executor.shutdownNow()
         PushProviderManager.detachReactContext(reactContext)
         super.invalidate()
     }
@@ -184,40 +285,85 @@ class PushProviderModule(
 
     @ReactMethod
     fun acquireServerSyncLease(serverUrl: String, promise: Promise) {
-        executor.execute {
-            try {
-                val lease = AndroidPushChannelManager.acquireServerSyncLease(reactContext, serverUrl)
-                if (lease == null) {
-                    promise.resolve(null)
+        if (leaseLifecycle.isInvalidated() || !reactContext.hasActiveReactInstance()) {
+            promise.reject("PUSH_PROVIDER_BRIDGE_INVALIDATED", "React context is no longer active")
+            return
+        }
+        try {
+            executor.execute {
+                val currentThread = Thread.currentThread()
+                if (!leaseLifecycle.registerAcquireThread(currentThread)) {
+                    promise.reject("PUSH_PROVIDER_BRIDGE_INVALIDATED", "React context is no longer active")
                     return@execute
                 }
-                val result = Arguments.createMap().apply {
-                    putString("serverUrl", lease.serverUrl)
-                    putString("leaseId", lease.leaseId)
-                    putString("prefixedToken", lease.prefixedToken)
-                    putDouble("generation", lease.generation.toDouble())
-                    putDouble("sessionEpoch", lease.sessionEpoch.toDouble())
+                try {
+                    if (leaseLifecycle.isInvalidated() || !reactContext.hasActiveReactInstance()) {
+                        promise.reject("PUSH_PROVIDER_BRIDGE_INVALIDATED", "React context is no longer active")
+                        return@execute
+                    }
+                    val lease = AndroidPushChannelManager.acquireServerSyncLease(reactContext, serverUrl)
+                    if (lease == null) {
+                        promise.resolve(null)
+                        return@execute
+                    }
+                    val result = Arguments.createMap().apply {
+                        putString("serverUrl", lease.serverUrl)
+                        putString("leaseId", lease.leaseId)
+                        putString("prefixedToken", lease.prefixedToken)
+                        putDouble("generation", lease.generation.toDouble())
+                        putDouble("sessionEpoch", lease.sessionEpoch.toDouble())
+                    }
+                    val shouldDeliver = leaseLifecycle.tryAcceptDeliveredLease(lease) {
+                        reactContext.hasActiveReactInstance()
+                    }
+                    if (!shouldDeliver) {
+                        // Lease was acquired after RN detached before delivery to JS;
+                        // no JS PUT could have been dispatched, so reclaim cleanly.
+                        AndroidPushChannelManager.releaseServerSyncLeaseWithoutMutation(
+                            context = reactContext,
+                            serverUrl = lease.serverUrl,
+                            leaseId = lease.leaseId,
+                        )
+                        promise.reject("PUSH_PROVIDER_BRIDGE_INVALIDATED", "React context detached before lease delivery")
+                        return@execute
+                    }
+                    promise.resolve(result)
+                } catch (t: LeaseAcquireTimeoutException) {
+                    promise.reject("PUSH_PROVIDER_ACQUIRE_LEASE_TIMEOUT", t.message, t)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    promise.reject("PUSH_PROVIDER_BRIDGE_INVALIDATED", "Lease acquisition interrupted during bridge teardown")
+                } catch (t: Throwable) {
+                    promise.reject("PUSH_PROVIDER_ACQUIRE_LEASE", t.javaClass.simpleName, t)
+                } finally {
+                    leaseLifecycle.unregisterAcquireThread(currentThread)
                 }
-                promise.resolve(result)
-            } catch (t: Throwable) {
-                promise.reject("PUSH_PROVIDER_ACQUIRE_LEASE", t.javaClass.simpleName, t)
             }
+        } catch (t: Throwable) {
+            promise.reject("PUSH_PROVIDER_BRIDGE_INVALIDATED", t.javaClass.simpleName, t)
         }
     }
 
     @ReactMethod
     fun releaseServerSyncLeaseWithoutMutation(serverUrl: String, leaseId: String, promise: Promise) {
-        executor.execute {
-            try {
-                val released = AndroidPushChannelManager.releaseServerSyncLeaseWithoutMutation(
-                    context = reactContext,
-                    serverUrl = serverUrl,
-                    leaseId = leaseId,
-                )
-                promise.resolve(released)
-            } catch (t: Throwable) {
-                promise.reject("PUSH_PROVIDER_RELEASE_LEASE", t.javaClass.simpleName, t)
+        leaseLifecycle.releaseOwnership(leaseId)
+        try {
+            executor.execute {
+                try {
+                    val released = AndroidPushChannelManager.releaseServerSyncLeaseWithoutMutation(
+                        context = reactContext,
+                        serverUrl = serverUrl,
+                        leaseId = leaseId,
+                    )
+                    promise.resolve(released)
+                } catch (t: Throwable) {
+                    promise.reject("PUSH_PROVIDER_RELEASE_LEASE", t.javaClass.simpleName, t)
+                }
             }
+        } catch (t: Throwable) {
+            // Executor already shut down during invalidate(); settle directly so lease is not leaked.
+            val released = AndroidPushChannelManager.releaseServerSyncLeaseWithoutMutation(reactContext, serverUrl, leaseId)
+            promise.resolve(released)
         }
     }
 
@@ -231,7 +377,8 @@ class PushProviderModule(
         ambiguousFailure: Boolean,
         promise: Promise,
     ) {
-        executor.execute {
+        leaseLifecycle.releaseOwnership(leaseId)
+        val settle: () -> Unit = {
             try {
                 val completion = AndroidPushChannelManager.completeServerSyncLease(
                     context = reactContext,
@@ -261,6 +408,11 @@ class PushProviderModule(
             } catch (t: Throwable) {
                 promise.reject("PUSH_PROVIDER_COMPLETE_LEASE", t.javaClass.simpleName, t)
             }
+        }
+        try {
+            executor.execute(settle)
+        } catch (_: Throwable) {
+            settle()
         }
     }
 

@@ -1002,7 +1002,21 @@ describe('credentials', () => {
                 await expect(finishPreauthTransition(mockServerUrl, false)).resolves.toBe(true);
                 expect(nativeRequiresClientSync).toBe(true);
 
-                // 4. No-worker platform (iOS) preserves existing behavior without rejecting.
+                // 4. Native opt-in failure MUST keep foreground-only classification (returns true, not false).
+                setRequiresClientSyncMock.mockRejectedValueOnce(new Error('prefs write failed'));
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(true);
+
+                // 5. Failed resetInternetCredentials MUST keep livePreauthSecretActive intact.
+                setRequiresClientSyncMock.mockResolvedValue(true);
+                await noteLivePreauthSecretHeader(mockServerUrl, true);
+                jest.mocked(KeyChain.resetInternetCredentials).mockRejectedValueOnce(new Error('Keystore locked'));
+                await expect(removeServerCredentials(mockServerUrl)).rejects.toThrow('Keystore locked');
+                jest.mocked(KeyChain.getGenericPassword).mockClear();
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(true);
+                expect(KeyChain.getGenericPassword).not.toHaveBeenCalled();
+
+                // 6. No-worker platform (iOS) preserves existing behavior without rejecting.
                 Platform.OS = 'ios';
                 await expect(noteLivePreauthSecretHeader(mockServerUrl, true)).resolves.toBe(true);
             } finally {

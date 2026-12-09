@@ -216,9 +216,9 @@ object PushSignaturePolicy {
         val cleanProvider = deliveryProvider?.trim().takeIf { !it.isNullOrEmpty() }
 
         if (signature == null) {
-            // RuStore push-proxy always emits `signature` (JWT or explicit "NO_SIGNATURE").
-            // Never accept missing/null signatures on vendor RuStore deliveries.
-            if (cleanProvider == PushChannelCoordinator.PROVIDER_RUSTORE) {
+            // Vendor providers (RuStore, Huawei) always require a verified ES256 signature.
+            // Never accept missing/null signatures on non-FCM deliveries.
+            if (cleanProvider != null && cleanProvider != PushChannelCoordinator.PROVIDER_FCM) {
                 return PushSignatureStatus.REJECTED
             }
             // Legacy FCM compatibility with ancient unsigned push proxies: never trusted as VERIFIED.
@@ -230,7 +230,8 @@ object PushSignaturePolicy {
         }
 
         if (signature == "NO_SIGNATURE") {
-            if (isZeroPersistenceServer) {
+            // Align with CustomPushNotificationHelper: unsigned compatibility is strictly FCM-only.
+            if (isZeroPersistenceServer || (cleanProvider != null && cleanProvider != PushChannelCoordinator.PROVIDER_FCM)) {
                 return PushSignatureStatus.REJECTED
             }
             return if (isLegacyUnsignedServerVersion(serverVersion)) {

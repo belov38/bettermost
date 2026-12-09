@@ -94,16 +94,21 @@ const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: numbe
 
     let boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
     if (isTransientFailure) {
-        const nextRetry = (foregroundReconcileTransientRetries.get(serverUrl) ?? 0) + 1;
+        const currentRetries = foregroundReconcileTransientRetries.get(serverUrl) ?? 0;
+        const candidateDelayMs = (delayMs ?? 0) <= 1 ?
+            Math.min(FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS * (currentRetries + 1), DEFAULT_FOREGROUND_RECONCILE_DELAY_MS) :
+            boundedDelayMs;
+        const existingTimer = foregroundPushReconcileTimers.get(serverUrl);
+        if (existingTimer !== undefined && existingTimer.dueAtMs >= Date.now() + candidateDelayMs) {
+            // Existing timer already covers or extends past this deadline; keep it without spending a retry slot.
+            return;
+        }
+        const nextRetry = currentRetries + 1;
         if (nextRetry > MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES) {
             return;
         }
         foregroundReconcileTransientRetries.set(serverUrl, nextRetry);
-
-        // When due time has already passed (delayMs <= 1), back off boundedly; otherwise arm at the actual due time.
-        if ((delayMs ?? 0) <= 1) {
-            boundedDelayMs = Math.min(FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS * nextRetry, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS);
-        }
+        boundedDelayMs = candidateDelayMs;
     } else {
         foregroundReconcileTransientRetries.delete(serverUrl);
     }
@@ -546,81 +551,88 @@ const executeLeasedAndroidSessionPropsPut = async (
         return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
     }
 
-    const leaseResult = await syncAndroidServerTokenWithLease(
-        serverUrl,
-        async (exactToken) => {
-            try {
-                if (effectiveForegroundOnly && AppState.currentState !== 'active') {
-                    return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
-                }
-                if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
-                    return {skipped: true};
-                }
-                if (!force && !(serverUrl in DatabaseManager.serverDatabases)) {
-                    return {skipped: true};
-                }
-
-                const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
-                const serverVersion = await getConfigValue(database, 'Version');
-                const startUserId = (await getCurrentUserId(database).catch(() => '')) || '';
-                const deviceToken = exactToken ?? '';
-                const voipDeviceToken = await getVoIPDeviceToken();
-
-                // Coalesce non-forced callers (e.g. post-login vendor attach after loginEntry's
-                // first-connect sync) once the exact token is already confirmed for this session.
-                if (!force && deviceToken) {
-                    const existingEntry = syncedEntryByServer.get(serverUrl);
-                    if (existingEntry?.token === deviceToken && (!startUserId || existingEntry.userId === startUserId) && !pendingSyncServers.has(serverUrl)) {
-                        return {skipped: true};
-                    }
-                }
-
-                if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
-                    const res = await checkNotifications();
+    let leaseResult: Awaited<ReturnType<typeof syncAndroidServerTokenWithLease>>;
+    try {
+        leaseResult = await syncAndroidServerTokenWithLease(
+            serverUrl,
+            async (exactToken) => {
+                let dispatched = false;
+                try {
                     if (effectiveForegroundOnly && AppState.currentState !== 'active') {
                         return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
                     }
                     if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
                         return {skipped: true};
                     }
-                    const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
-                    const client = NetworkManager.getClient(serverUrl);
-                    await client.setExtraSessionProps(
-                        deviceToken,
-                        !granted,
-                        nativeApplicationVersion,
-                        voipDeviceToken || undefined,
-                        groupLabel,
-                    );
-
-                    const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, !force);
-                    if (!sessionCheck.valid || getCurrentServerEpoch(serverUrl) !== startEpoch) {
+                    if (!force && !(serverUrl in DatabaseManager.serverDatabases)) {
                         return {skipped: true};
                     }
-                    if (deviceToken) {
-                        const nativeConfirmed = await confirmServerAndroidPushToken(serverUrl, deviceToken, sessionCheck.userId, startEpoch);
-                        if (!nativeConfirmed) {
-                            return {error: Object.assign(new Error('failed to persist confirmed server push token'), {status_code: 500})};
-                        }
-                        if (getCurrentServerEpoch(serverUrl) === startEpoch) {
-                            syncedEntryByServer.set(serverUrl, {token: deviceToken, userId: sessionCheck.userId});
-                            if (!latestDeviceToken || latestDeviceToken === deviceToken) {
-                                pendingSyncServers.delete(serverUrl);
-                            }
+
+                    const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+                    const serverVersion = await getConfigValue(database, 'Version');
+                    const startUserId = (await getCurrentUserId(database).catch(() => '')) || '';
+                    const deviceToken = exactToken ?? '';
+                    const voipDeviceToken = await getVoIPDeviceToken();
+
+                    // Coalesce non-forced callers (e.g. post-login vendor attach after loginEntry's
+                    // first-connect sync) once the exact token is already confirmed for this session.
+                    if (!force && deviceToken) {
+                        const existingEntry = syncedEntryByServer.get(serverUrl);
+                        if (existingEntry?.token === deviceToken && (!startUserId || existingEntry.userId === startUserId) && !pendingSyncServers.has(serverUrl)) {
+                            return {skipped: true};
                         }
                     }
-                    return {};
+
+                    if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
+                        const res = await checkNotifications();
+                        if (effectiveForegroundOnly && AppState.currentState !== 'active') {
+                            return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+                        }
+                        if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
+                            return {skipped: true};
+                        }
+                        const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
+                        const client = NetworkManager.getClient(serverUrl);
+                        dispatched = true;
+                        await client.setExtraSessionProps(
+                            deviceToken,
+                            !granted,
+                            nativeApplicationVersion,
+                            voipDeviceToken || undefined,
+                            groupLabel,
+                        );
+
+                        const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, !force);
+                        if (!sessionCheck.valid || getCurrentServerEpoch(serverUrl) !== startEpoch) {
+                            return {skipped: true};
+                        }
+                        if (deviceToken) {
+                            const nativeConfirmed = await confirmServerAndroidPushToken(serverUrl, deviceToken, sessionCheck.userId, startEpoch);
+                            if (!nativeConfirmed) {
+                                return {error: Object.assign(new Error('failed to persist confirmed server push token'), {status_code: 500})};
+                            }
+                            if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                                syncedEntryByServer.set(serverUrl, {token: deviceToken, userId: sessionCheck.userId});
+                                if (!latestDeviceToken || latestDeviceToken === deviceToken) {
+                                    pendingSyncServers.delete(serverUrl);
+                                }
+                            }
+                        }
+                        return {};
+                    }
+                    return {skipped: true};
+                } catch (error) {
+                    if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                        pendingSyncServers.add(serverUrl);
+                    }
+                    logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
+                    return {error, preDispatchFailure: !dispatched};
                 }
-                return {skipped: true};
-            } catch (error) {
-                if (getCurrentServerEpoch(serverUrl) === startEpoch) {
-                    pendingSyncServers.add(serverUrl);
-                }
-                logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
-                return {error};
-            }
-        },
-    );
+            },
+        );
+    } catch (error) {
+        leaseResult = {succeeded: false, error};
+    }
 
     if (leaseResult.skipped) {
         if (leaseResult.error) {

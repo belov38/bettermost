@@ -160,6 +160,11 @@ export const noteLivePreauthSecretHeader = async (serverUrl: string, hasLiveSecr
     }
 };
 
+export const clearLivePreauthSecretHeader = (serverUrl: string): void => {
+    bumpPreauthStateEpoch(serverUrl);
+    livePreauthSecretActive.delete(serverUrl);
+};
+
 export const beginPreauthTransition = async (
     serverUrl: string,
     {requireDurable = false}: {requireDurable?: boolean} = {},
@@ -231,8 +236,11 @@ export const syncAndroidBackgroundEligibility = async (serverUrl: string): Promi
             await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
             return true;
         }
-        await setAndroidServerRequiresClientSync(serverUrl, false).catch(() => undefined);
-        return false;
+        if (!hasNativeAndroidBackgroundSyncWorker()) {
+            return false;
+        }
+        const optedIn = await setAndroidServerRequiresClientSync(serverUrl, false).catch(() => false);
+        return optedIn !== true;
     });
 };
 
@@ -387,9 +395,9 @@ export const removeServerCredentials = async (serverUrl: string, expectedCredent
                 return false;
             }
             const epochBeforeReset = getServerCredentialEpoch(serverUrl);
-            livePreauthSecretActive.delete(serverUrl);
             await KeyChain.resetInternetCredentials({server: serverUrl});
             if (getServerCredentialEpoch(serverUrl) === epochBeforeReset) {
+                livePreauthSecretActive.delete(serverUrl);
                 replaceCachedCredential(serverUrl, null);
             }
             return true;

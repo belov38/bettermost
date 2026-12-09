@@ -105,20 +105,38 @@ fun DatabaseHelper.getDatabaseForServer(context: Context?, serverUrl: String): W
     return null
 }
 
+sealed class DeviceTokenReadResult {
+    data class Found(val value: String) : DeviceTokenReadResult()
+    object Absent : DeviceTokenReadResult()
+    object Error : DeviceTokenReadResult()
+}
+
 fun DatabaseHelper.getDeviceToken(): String? {
-    try {
+    return when (val result = getDeviceTokenStrict()) {
+        is DeviceTokenReadResult.Found -> result.value
+        else -> null
+    }
+}
+
+fun DatabaseHelper.getDeviceTokenStrict(): DeviceTokenReadResult {
+    val db = defaultDatabase ?: return DeviceTokenReadResult.Error
+    return try {
         val query = "SELECT value FROM Global WHERE id=?"
-        defaultDatabase!!.rawQuery(query, arrayOf("deviceToken")).use { cursor ->
-            if (cursor.count == 1) {
-                cursor.moveToFirst()
-                return cursor.getString(0)
+        db.rawQuery(query, arrayOf("deviceToken")).use { cursor ->
+            when (cursor.count) {
+                0 -> DeviceTokenReadResult.Absent
+                1 -> {
+                    cursor.moveToFirst()
+                    val value = cursor.getString(0)
+                    if (value != null) DeviceTokenReadResult.Found(value) else DeviceTokenReadResult.Absent
+                }
+                else -> DeviceTokenReadResult.Error
             }
         }
     } catch (e: Exception) {
         e.printStackTrace()
+        DeviceTokenReadResult.Error
     }
-
-    return null
 }
 
 fun DatabaseHelper.getActiveServerUrlsOrNull(): List<String>? {

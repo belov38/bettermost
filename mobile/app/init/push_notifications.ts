@@ -44,7 +44,6 @@ import {logDebug, logError, logInfo, logWarning} from '@utils/log';
 import {convertToNotificationData} from '@utils/notification';
 
 import {
-    clearAndroidDeferredPushSync,
     confirmAndroidPushTokenSynced,
     getLatestAndroidPushTokenSnapshot,
     hasPendingAndroidPushSync,
@@ -149,12 +148,6 @@ class PushNotificationsSingleton {
         }
         let syncedServerUrls: Set<string> | undefined;
         if (this.pendingSyncServers.size > 0 && this.lastRegisteredToken) {
-            if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
-                await clearAndroidDeferredPushSync().catch(() => undefined);
-                if (AppState.currentState !== 'active') {
-                    return;
-                }
-            }
             const targets = Array.from(this.pendingSyncServers);
             syncedServerUrls = new Set(targets);
             await this.syncDeviceTokenToServers(this.lastRegisteredToken, targets, true);
@@ -174,10 +167,6 @@ class PushNotificationsSingleton {
             const allActiveServers = Object.keys(DatabaseManager.serverDatabases ?? {});
             const remainingServers = syncedServerUrls ? allActiveServers.filter((url) => !syncedServerUrls!.has(url)) : undefined;
             if (remainingServers && remainingServers.length === 0) {
-                return;
-            }
-            await clearAndroidDeferredPushSync().catch(() => undefined);
-            if (AppState.currentState !== 'active') {
                 return;
             }
             await this.syncDeviceTokenToServers(token, remainingServers, true);

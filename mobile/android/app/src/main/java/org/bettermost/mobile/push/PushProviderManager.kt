@@ -429,6 +429,10 @@ object PushProviderManager {
      * Records a token produced by the unified [PushChannelCoordinator] with a
      * monotonic sequence number and generation, caching [lastToken] and
      * optionally emitting [TOKEN_EVENT_NAME] to JS under [deliveryLock].
+     *
+     * Never assigns a newer sequence number to an older [generation] if a fresher
+     * rotation already recorded a higher generation, preventing stale `register()`
+     * resolutions from overwriting the cache or causing JS to discard newer events.
      */
     fun recordUnifiedToken(
         providerPrefix: String,
@@ -437,6 +441,10 @@ object PushProviderManager {
         emitEvent: Boolean,
     ): PushTokenResult {
         return synchronized(deliveryLock) {
+            val existing = synchronized(lock) { lastToken }
+            if (generation > 0L && existing != null && existing.generation > generation) {
+                return@synchronized existing
+            }
             tokenSequence += 1
             val next = PushTokenResult(
                 provider = providerPrefix,

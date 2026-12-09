@@ -1470,4 +1470,173 @@ class BackgroundTokenSyncCoordinatorTest {
         )
         assertTrue(method.isAnnotationPresent(com.facebook.react.bridge.ReactMethod::class.java))
     }
+
+    @Test
+    fun boundedLeaseAcquireTimesOutWithoutDeadlockAndUnconfirmedAmbiguityHoldsDeadline() {
+        val serverUrl = "https://bounded-unconfirmed.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
+        var nowMs = 1_000L
+        val clock = { nowMs }
+        val leaseManager = ServerSyncLeaseManager(clockMs = clock, ambiguousReconcileDelayMs = 35_000L)
+
+        // 1. Bounded acquire times out cleanly while another lease is held instead of blocking forever.
+        val heldLease = leaseManager.acquire(serverUrl, store, timeoutMs = 100L)!!
+        var timedOut = false
+        try {
+            leaseManager.acquire(serverUrl, store, timeoutMs = 40L)
+        } catch (_: LeaseAcquireTimeoutException) {
+            timedOut = true
+        }
+        assertTrue("Expected LeaseAcquireTimeoutException while lease is held", timedOut)
+        assertTrue(leaseManager.releaseWithoutMutation(serverUrl, heldLease.leaseId))
+
+        // 2. First unconfirmed attach fails ambiguously at t=1000 -> due=36000, confirmedGen=0.
+        val dispatches = mutableListOf<String>()
+        val reconcileDelays = mutableListOf<Long>()
+        var failAmbiguously = true
+        val coordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = object : ServerListProvider { override fun getActiveServerUrls() = listOf(serverUrl) },
+            localUpdater = alwaysOkLocalUpdater(store),
+            client = syncClient { _, tok ->
+                dispatches.add(tok)
+                if (failAmbiguously) SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE else SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+            leaseManager = leaseManager,
+            clockMs = clock,
+            onNeedsDelayedReconciliation = { reconcileDelays.add(it) },
+        )
+
+        assertEquals(BackgroundSyncResult.RETRY, coordinator.syncPending())
+        assertEquals(0L, store.getConfirmedGeneration(serverUrl))
+        assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(36_000L, store.getAmbiguousReconcileNotBeforeMs(serverUrl))
+        assertEquals(1, dispatches.size)
+
+        // Early worker at t=5000 BEFORE due time MUST hold deadline even though gen 1 is unconfirmed!
+        nowMs = 5_000L
+        failAmbiguously = false
+        assertEquals(BackgroundSyncResult.RECONCILE_DELAYED, coordinator.syncPending())
+        assertEquals(1, dispatches.size)
+        assertEquals(31_000L, reconcileDelays.last())
+
+        // Once due time arrives (t=36000), worker dispatches, confirms gen 1, and clears watermark.
+        nowMs = 36_000L
+        assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
+        assertEquals(2, dispatches.size)
+        assertEquals(1L, store.getConfirmedGeneration(serverUrl))
+        assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+    }
+
+    @Test
+    fun nativeLegacySeedingFailsClosedOnDbErrorAndAllowsWriteOnlyOnGenuineAbsence() {
+        PushProviderManager.resetForTesting()
+        try {
+            val fakeCtx = createInMemoryContext()
+            // Strict read error (e.g. missing DB helper or SQL error) MUST fail closed (false).
+            assertFalse(
+                AndroidPushChannelManager.seedLegacyConfirmedServersIfNeeded(
+                    context = fakeCtx,
+                    newPrefixedToken = "rustore_rn-v2:rs-new",
+                    readPreviousTokenStrict = { com.mattermost.helpers.database_extension.DeviceTokenReadResult.Error },
+                    readActiveServers = { listOf("https://offline.example") },
+                    queryUserId = { "user-1" },
+                ),
+            )
+            assertTrue(PushProviderManager.getConfirmedServerRegistrations(fakeCtx).isEmpty())
+
+            // Genuine absence allows overwrite without seeding.
+            assertTrue(
+                AndroidPushChannelManager.seedLegacyConfirmedServersIfNeeded(
+                    context = fakeCtx,
+                    newPrefixedToken = "rustore_rn-v2:rs-new",
+                    readPreviousTokenStrict = { com.mattermost.helpers.database_extension.DeviceTokenReadResult.Absent },
+                    readActiveServers = { listOf("https://offline.example") },
+                    queryUserId = { "user-1" },
+                ),
+            )
+
+            // Found legacy FCM token durably seeds offline server before overwrite.
+            assertTrue(
+                AndroidPushChannelManager.seedLegacyConfirmedServersIfNeeded(
+                    context = fakeCtx,
+                    newPrefixedToken = "rustore_rn-v2:rs-new",
+                    readPreviousTokenStrict = { com.mattermost.helpers.database_extension.DeviceTokenReadResult.Found("\"android_rn-v2:legacy-fcm\"") },
+                    readActiveServers = { listOf("https://offline.example") },
+                    queryUserId = { "user-1" },
+                ),
+            )
+            assertEquals(
+                "android_rn-v2:legacy-fcm",
+                PushProviderManager.getConfirmedServerRegistrations(fakeCtx)["https://offline.example"]?.token,
+            )
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun storageActiveRegistrationSnapshotReturnsAtomicProviderTokenAndGeneration() {
+        val fakeCtx = createInMemoryContext()
+        val storage = SharedPreferencesPushChannelStorage(fakeCtx)
+        assertEquals(null, storage.getActiveRegistrationSnapshot())
+
+        val gen1 = storage.saveActiveRegistration(PushChannelCoordinator.PROVIDER_FCM, "fcm-tok-1")
+        val snap1 = storage.getActiveRegistrationSnapshot()
+        assertNotNull(snap1)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, snap1!!.provider)
+        assertEquals("fcm-tok-1", snap1.token)
+        assertEquals(gen1, snap1.generation)
+        assertEquals(gen1, snap1.sequence)
+
+        val gen2 = storage.saveActiveRegistration(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-tok-2")
+        val snap2 = storage.getActiveRegistrationSnapshot()
+        assertNotNull(snap2)
+        assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, snap2!!.provider)
+        assertEquals("rs-tok-2", snap2.token)
+        assertEquals(gen2, snap2.generation)
+    }
+
+    @Test
+    fun bridgeLifecycleInvalidationReclaimsUndeliveredLeaseCleanlyAndPreservesAmbiguityForDeliveredLease() {
+        val serverUrl = "https://rn-detach.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
+        val leaseManager = ServerSyncLeaseManager(clockMs = { 5_000L }, ambiguousReconcileDelayMs = 35_000L)
+        val tracker = BridgeLeaseLifecycleTracker()
+
+        // 1. Lease acquired right after RN detaches (never delivered to JS) ->
+        //    released without mutation (no ambiguity watermark, permit immediately free).
+        val undelivered = leaseManager.acquire(serverUrl, store, timeoutMs = 100L)!!
+        assertFalse(tracker.tryAcceptDeliveredLease(undelivered) { false })
+        assertTrue(leaseManager.releaseWithoutMutation(serverUrl, undelivered.leaseId))
+        assertFalse(leaseManager.hasActiveLease(serverUrl))
+        assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+
+        // 2. Lease delivered to active JS (PUT may already be in flight), then RN bridge invalidates ->
+        //    settled as AMBIGUOUS_TRANSPORT_FAILURE (arms reconciliation watermark AND frees semaphore!).
+        val delivered = leaseManager.acquire(serverUrl, store, timeoutMs = 100L)!!
+        assertTrue(tracker.tryAcceptDeliveredLease(delivered) { true })
+        assertTrue(leaseManager.hasActiveLease(serverUrl))
+
+        tracker.invalidate { rec ->
+            leaseManager.complete(
+                serverUrl = rec.serverUrl,
+                leaseId = rec.leaseId,
+                sentGeneration = rec.generation,
+                sentSessionEpoch = rec.sessionEpoch,
+                outcome = SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE,
+                store = store,
+            )
+        }
+
+        assertFalse("Semaphore permit must be freed on bridge invalidation", leaseManager.hasActiveLease(serverUrl))
+        assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(40_000L, store.getAmbiguousReconcileNotBeforeMs(serverUrl))
+
+        // Next acquisition after bridge reload succeeds immediately (URL is NOT wedged).
+        val nextLease = leaseManager.acquire(serverUrl, store, timeoutMs = 100L)
+        assertNotNull(nextLease)
+        assertTrue(leaseManager.releaseWithoutMutation(serverUrl, nextLease!!.leaseId))
+    }
 }

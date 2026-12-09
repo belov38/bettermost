@@ -20,7 +20,7 @@ import {Client} from '@client/rest';
 import * as ClientConstants from '@client/rest/constants';
 import ClientError from '@client/rest/error';
 import {CERTIFICATE_ERRORS} from '@constants/network';
-import {noteLivePreauthSecretHeader} from '@init/credentials';
+import {clearLivePreauthSecretHeader, noteLivePreauthSecretHeader} from '@init/credentials';
 import ManagedApp from '@init/managed_app';
 import {toMilliseconds} from '@utils/datetime';
 import {getIntlShape} from '@utils/general';
@@ -95,6 +95,7 @@ class NetworkManagerSingleton {
     public invalidateClient = (serverUrl: string) => {
         this.clients[serverUrl]?.invalidate();
         delete this.clients[serverUrl];
+        clearLivePreauthSecretHeader(serverUrl);
     };
 
     public getClient = (serverUrl: string) => {

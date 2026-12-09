@@ -23,7 +23,9 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.mattermost.helpers.CustomPushNotificationHelper
 import com.mattermost.helpers.DatabaseHelper
+import com.mattermost.helpers.database_extension.DeviceTokenReadResult
 import com.mattermost.helpers.database_extension.getDeviceToken
+import com.mattermost.helpers.database_extension.getDeviceTokenStrict
 import com.mattermost.helpers.database_extension.updateDeviceToken
 import com.mattermost.turbolog.TurboLog
 import org.json.JSONObject
@@ -150,6 +152,22 @@ class SharedPreferencesPushChannelStorage(
         val gen = getTokenGeneration().coerceAtLeast(1L)
         return TokenSnapshot(
             prefixedToken = formatPrefixedToken(provider, token),
+            generation = gen,
+        )
+    }
+
+    @Synchronized
+    fun getActiveRegistrationSnapshot(): PushTokenResult? {
+        val provider = getActiveProvider()?.trim().orEmpty()
+        val token = getActiveToken()?.trim().orEmpty()
+        if (provider.isEmpty() || token.isEmpty()) {
+            return null
+        }
+        val gen = getTokenGeneration().coerceAtLeast(1L)
+        return PushTokenResult(
+            provider = provider,
+            token = token,
+            sequence = gen,
             generation = gen,
         )
     }
@@ -544,27 +562,50 @@ object AndroidPushChannelManager {
      * [previousPrefixedToken] BEFORE overwriting app.db Global.deviceToken, so
      * offline/secondary servers preserve signed handover on their old token and
      * newly added servers are never authorized on the old provider.
+     *
+     * Uses a strict read that distinguishes genuinely absent rows from DB
+     * unavailability/SQL errors, failing closed (`false`) on any DB error so
+     * Global.deviceToken is never overwritten while legacy tokens remain unseeded.
      */
-    private fun seedLegacyConfirmedServersIfNeeded(context: Context, newPrefixedToken: String): Boolean {
+    internal fun seedLegacyConfirmedServersIfNeeded(
+        context: Context,
+        newPrefixedToken: String,
+        readPreviousTokenStrict: () -> DeviceTokenReadResult = {
+            try {
+                val helper = DatabaseHelper.instance
+                if (helper == null) {
+                    DeviceTokenReadResult.Error
+                } else {
+                    helper.init(context.applicationContext)
+                    helper.getDeviceTokenStrict()
+                }
+            } catch (_: Exception) {
+                DeviceTokenReadResult.Error
+            }
+        },
+        readActiveServers: () -> List<String>? = {
+            DatabaseServerListProvider(context.applicationContext).getActiveServerUrls()
+        },
+        queryUserId: (String) -> String = { serverUrl ->
+            CustomPushNotificationHelper.queryCurrentActiveUserId(context.applicationContext, serverUrl).orEmpty()
+        },
+    ): Boolean {
         val appContext = context.applicationContext
-        val previousToken = try {
-            val helper = DatabaseHelper.instance ?: return true
-            helper.init(appContext)
-            helper.getDeviceToken()?.trim()?.trim('"').orEmpty()
-        } catch (_: Exception) {
-            return false
+        val previousToken = when (val read = readPreviousTokenStrict()) {
+            is DeviceTokenReadResult.Error -> return false
+            is DeviceTokenReadResult.Absent -> return true
+            is DeviceTokenReadResult.Found -> read.value.trim().trim('"')
         }
         if (previousToken.isEmpty() || previousToken == newPrefixedToken) {
             return true
         }
-        val activeServers = DatabaseServerListProvider(appContext).getActiveServerUrls() ?: return false
+        val activeServers = readActiveServers() ?: return false
         if (activeServers.isEmpty()) {
             return true
         }
         val serverUserIds = LinkedHashMap<String, String>(activeServers.size)
         for (serverUrl in activeServers) {
-            val userId = CustomPushNotificationHelper.queryCurrentActiveUserId(appContext, serverUrl).orEmpty()
-            serverUserIds[serverUrl] = userId
+            serverUserIds[serverUrl] = queryUserId(serverUrl)
         }
         return PushProviderManager.seedServerDeviceTokensIfAbsent(appContext, serverUserIds, previousToken)
     }
@@ -611,18 +652,7 @@ object AndroidPushChannelManager {
         if (cached != null) {
             return cached
         }
-        val storage = getStorage(appContext)
-        val provider = storage.getActiveProvider()?.trim().orEmpty()
-        val token = storage.getActiveToken()?.trim().orEmpty()
-        if (provider.isEmpty() || token.isEmpty()) {
-            return null
-        }
-        return PushTokenResult(
-            provider = provider,
-            token = token,
-            sequence = storage.getTokenGeneration(),
-            generation = storage.getTokenGeneration(),
-        )
+        return getStorage(appContext).getActiveRegistrationSnapshot()
     }
 
     fun register(context: Context): PushTokenResult? {
@@ -671,8 +701,12 @@ object AndroidPushChannelManager {
     fun getExpectedTokensForProvider(context: Context, providerId: String): Set<String> =
         getCoordinator(context).getExpectedTokensForProvider(providerId)
 
-    fun acquireServerSyncLease(context: Context, serverUrl: String): ServerWriteLease? {
-        return leaseManager.acquire(serverUrl, getStorage(context.applicationContext))
+    fun acquireServerSyncLease(
+        context: Context,
+        serverUrl: String,
+        timeoutMs: Long = ServerSyncLeaseManager.DEFAULT_LEASE_ACQUIRE_TIMEOUT_MS,
+    ): ServerWriteLease? {
+        return leaseManager.acquire(serverUrl, getStorage(context.applicationContext), timeoutMs)
     }
 
     fun releaseServerSyncLeaseWithoutMutation(context: Context, serverUrl: String, leaseId: String): Boolean {

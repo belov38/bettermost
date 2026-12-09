@@ -139,7 +139,7 @@ export async function rotateAndroidServerSessionEpoch(serverUrl: string): Promis
 
 export async function syncAndroidServerTokenWithLease(
     serverUrl: string,
-    sendToken: (exactToken?: string) => Promise<{error?: unknown; skipped?: boolean} | undefined>,
+    sendToken: (exactToken?: string) => Promise<{error?: unknown; skipped?: boolean; preDispatchFailure?: boolean} | undefined>,
 ): Promise<{
     succeeded: boolean;
     skipped?: boolean;
@@ -167,7 +167,12 @@ export async function syncAndroidServerTokenWithLease(
 
     /* eslint-disable no-await-in-loop */
     for (let attempt = 0; attempt < MAX_LEASE_REPLAYS; attempt++) {
-        const lease = await mod.acquireServerSyncLease(serverUrl);
+        let lease: AndroidServerSyncLease | null;
+        try {
+            lease = await mod.acquireServerSyncLease(serverUrl);
+        } catch (error) {
+            return {succeeded: false, error};
+        }
         if (!lease) {
             // No native Android push token snapshot exists yet (e.g. cold upgrade
             // before register() runs). Pass an explicit empty token ('') so
@@ -191,6 +196,7 @@ export async function syncAndroidServerTokenWithLease(
 
         let succeeded = false;
         let skipped = false;
+        let preDispatchFailure = false;
         let lastError: unknown;
         try {
             const res = await sendToken(lease.prefixedToken);
@@ -199,6 +205,7 @@ export async function syncAndroidServerTokenWithLease(
                 lastError = res.error;
             } else if (res && 'error' in res && res.error) {
                 succeeded = false;
+                preDispatchFailure = Boolean(res.preDispatchFailure);
                 lastError = res.error;
             } else {
                 succeeded = true;
@@ -232,14 +239,19 @@ export async function syncAndroidServerTokenWithLease(
             };
         }
 
-        const completion = await mod.completeServerSyncLease(
-            serverUrl,
-            lease.leaseId,
-            lease.generation,
-            lease.sessionEpoch ?? 0,
-            succeeded,
-            !succeeded && isAmbiguousTransportError(lastError),
-        );
+        let completion: AndroidServerSyncLeaseCompletion;
+        try {
+            completion = await mod.completeServerSyncLease(
+                serverUrl,
+                lease.leaseId,
+                lease.generation,
+                lease.sessionEpoch ?? 0,
+                succeeded,
+                !succeeded && !preDispatchFailure && isAmbiguousTransportError(lastError),
+            );
+        } catch (error) {
+            return {succeeded: false, error: lastError ?? error};
+        }
 
         if (completion.sessionSuperseded) {
             // The server session logged out or relogged in while this PUT was in flight.

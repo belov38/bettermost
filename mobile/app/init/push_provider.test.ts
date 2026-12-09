@@ -776,4 +776,54 @@ describe('push_provider', () => {
 
         getClientSpy.mockRestore();
     });
+
+    it('should return {error} when native lease acquisition rejects and avoid marking ambiguity on pre-dispatch errors', async () => {
+        const serverUrl = 'https://bridge-err.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        DatabaseManager.getServerDatabaseAndOperator = jest.fn(() => ({
+            database: {},
+            operator: {},
+        })) as any;
+
+        // 1. Native acquireServerSyncLease rejects (e.g. lease timeout or detached bridge) -> resolves {error}, never throws.
+        NativeModules.BettermostPushProvider = {
+            setServerRequiresClientSync: jest.fn(async () => true),
+            acquireServerSyncLease: jest.fn(async () => {
+                throw new Error('PUSH_PROVIDER_ACQUIRE_LEASE_TIMEOUT');
+            }),
+            completeServerSyncLease: jest.fn(),
+            releaseServerSyncLeaseWithoutMutation: jest.fn(),
+        };
+        const rejectRes = await syncSessionPropsForServer(serverUrl, {force: true});
+        expect(rejectRes.error).toBeInstanceOf(Error);
+        expect(hasPendingDeviceTokenSync(serverUrl)).toBe(true);
+
+        // 2. Pre-dispatch DB read failure (getConfigValue throws before client.setExtraSessionProps) ->
+        //    completeServerSyncLease receives ambiguousFailure=false so no spurious 35s reconciliation watermark is armed!
+        const completeMock = jest.fn(async () => ({
+            superseded: false,
+            latestPrefixedToken: 'rustore_rn-v2:tok-1',
+            latestGeneration: 1,
+            confirmedUpToLatest: false,
+        }));
+        NativeModules.BettermostPushProvider = {
+            setServerRequiresClientSync: jest.fn(async () => true),
+            acquireServerSyncLease: jest.fn(async () => ({
+                serverUrl,
+                leaseId: 'lease-predispatch',
+                prefixedToken: 'rustore_rn-v2:tok-1',
+                generation: 1,
+                sessionEpoch: 1,
+            })),
+            completeServerSyncLease: completeMock,
+            releaseServerSyncLeaseWithoutMutation: jest.fn(),
+        };
+        jest.mocked(getConfigValue).mockRejectedValueOnce(new Error('sqlite busy'));
+
+        const preDispatchRes = await syncSessionPropsForServer(serverUrl, {force: true});
+        expect(preDispatchRes.error).toBeInstanceOf(Error);
+        expect(completeMock).toHaveBeenCalledWith(serverUrl, 'lease-predispatch', 1, 1, false, false);
+    });
 });

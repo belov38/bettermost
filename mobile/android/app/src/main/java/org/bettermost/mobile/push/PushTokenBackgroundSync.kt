@@ -140,6 +140,9 @@ interface ServerSessionSyncClient {
     )
 }
 
+class LeaseAcquireTimeoutException(serverUrl: String) :
+    RuntimeException("Timed out waiting for push token sync lease for $serverUrl")
+
 /**
  * Single authoritative, completion-bound per-server write lease manager shared
  * across BOTH native WorkManager sync and JS client sync (`setExtraSessionProps`).
@@ -155,6 +158,7 @@ class ServerSyncLeaseManager(
 ) {
     companion object {
         const val DEFAULT_AMBIGUOUS_RECONCILE_DELAY_MS = 35_000L
+        const val DEFAULT_LEASE_ACQUIRE_TIMEOUT_MS = 30_000L
 
         fun canUseBackgroundSync(serverUrl: String, store: PendingSyncStore): Boolean =
             isHttpsServerUrl(serverUrl) && !store.requiresClientSync(serverUrl)
@@ -178,15 +182,36 @@ class ServerSyncLeaseManager(
         return slots[serverUrl]?.activeLease?.get() != null
     }
 
-    fun acquire(serverUrl: String, store: PendingSyncStore): ServerWriteLease? {
+    fun acquire(
+        serverUrl: String,
+        store: PendingSyncStore,
+        timeoutMs: Long = DEFAULT_LEASE_ACQUIRE_TIMEOUT_MS,
+    ): ServerWriteLease? {
         val slot = slots.computeIfAbsent(serverUrl) { Slot() }
-        slot.semaphore.acquire()
-        val snapshot = store.getLatestTokenSnapshot()
+        val acquired = if (timeoutMs > 0L) {
+            slot.semaphore.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)
+        } else {
+            slot.semaphore.tryAcquire()
+        }
+        if (!acquired) {
+            throw LeaseAcquireTimeoutException(serverUrl)
+        }
+        val snapshot = try {
+            store.getLatestTokenSnapshot()
+        } catch (t: Throwable) {
+            slot.semaphore.release()
+            throw t
+        }
         if (snapshot == null) {
             slot.semaphore.release()
             return null
         }
-        val sessionEpoch = store.getSessionEpoch(serverUrl)
+        val sessionEpoch = try {
+            store.getSessionEpoch(serverUrl)
+        } catch (t: Throwable) {
+            slot.semaphore.release()
+            throw t
+        }
         val leaseId = UUID.randomUUID().toString()
         val acquiredAtMs = clockMs()
         slot.activeLeaseAcquiredAtMs = acquiredAtMs
@@ -500,6 +525,7 @@ class BackgroundTokenSyncCoordinator(
     private val logger: PushChannelLogger,
     private val leaseManager: ServerSyncLeaseManager = ServerSyncLeaseManager(),
     private val waitTimeoutMs: Long = 35_000L,
+    private val leaseAcquireTimeoutMs: Long = ServerSyncLeaseManager.DEFAULT_LEASE_ACQUIRE_TIMEOUT_MS,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onSupersededAfterSettled: (() -> Unit)? = null,
     private val onNeedsDelayedReconciliation: ((Long) -> Unit)? = null,
@@ -627,16 +653,19 @@ class BackgroundTokenSyncCoordinator(
         while (attempts < MAX_GENERATION_REPLAYS_PER_SERVER) {
             attempts++
             val lease = try {
-                leaseManager.acquire(serverUrl, store)
+                leaseManager.acquire(serverUrl, store, timeoutMs = leaseAcquireTimeoutMs)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+                return SingleServerOutcome.RETRY
+            } catch (_: LeaseAcquireTimeoutException) {
+                logger.warn("BackgroundTokenSync: timed out waiting for per-server lease; retrying later")
                 return SingleServerOutcome.RETRY
             } ?: return SingleServerOutcome.NO_TOKEN
 
             val epoch = lease.sessionEpoch
             val alreadyConfirmed = store.getConfirmedGeneration(serverUrl, epoch) >= lease.generation
             val ambiguousWatermark = store.getAmbiguousWatermark(serverUrl, epoch)
-            val pendingReconciliation = alreadyConfirmed && ambiguousWatermark > 0L
+            val pendingReconciliation = ambiguousWatermark > 0L && (alreadyConfirmed || lease.generation <= ambiguousWatermark)
 
             if (alreadyConfirmed && !pendingReconciliation) {
                 leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
