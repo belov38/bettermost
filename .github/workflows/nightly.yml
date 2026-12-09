@@ -65,7 +65,10 @@ jobs:
             echo "::warning::No commit in the last 20 on main has a green CI Gate; no nightly."
             echo "due=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          last=$(git tag --list 'v*-nightly.*' --sort=-v:refname | head -1)
+          # Newest *published* nightly. A run that failed half way leaves at most a draft (removed by
+          # its cleanup step), so its commit stays due and the next run retries it.
+          last=$(gh release list --limit 50 --json tagName,isDraft,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.isDraft | not) and (.tagName | test("-nightly\\.")))] | sort_by(.createdAt) | last | .tagName // empty')
           if [[ -n $last && $(git rev-parse "$last^{commit}") == "$sha" && $FORCE != true ]]; then
             echo "$last already covers $sha; nothing to do."
             echo "due=false" >> "$GITHUB_OUTPUT"; exit 0
@@ -94,6 +97,11 @@ jobs:
       # boat mounts /tmp on a separate filesystem; Parcel renames temp files into
       # .parcel-cache and fails with EXDEV, so keep temp files on the work disk.
       - run: echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # Run this workflow's release scripts, not the ones in the commit being built: an older
+      # commit's scripts may not know about nightlies (its docker.sh pushed :latest).
+      # release/lib.sh ignores release/ when it compares the tree with the tag.
+      - name: Use current release scripts
+        run: git fetch -q --depth=1 origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
       # release/lib.sh only builds a tree that matches its tag. The tag is pushed by `publish`.
       - run: git tag "$VERSION" HEAD
       - run: make setup-server setup-webapp
@@ -122,6 +130,11 @@ jobs:
           ref: ${{ needs.resolve.outputs.sha }}
           fetch-depth: 0
           fetch-tags: true
+      # Run this workflow's release scripts, not the ones in the commit being built: an older
+      # commit's scripts may not know about nightlies (its docker.sh pushed :latest).
+      # release/lib.sh ignores release/ when it compares the tree with the tag.
+      - name: Use current release scripts
+        run: git fetch -q --depth=1 origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
       - run: git tag "$VERSION" HEAD
       - uses: actions/download-artifact@v4
         with:
@@ -135,9 +148,9 @@ jobs:
           # GITHUB_TOKEN works once the package grants this repo write access (package settings →
           # Manage Actions access). GHCR_TOKEN (a PAT with write:packages) is the fallback.
           password: ${{ secrets.GHCR_TOKEN || github.token }}
-      - name: Push image
-        run: ALIAS=nightly release/docker.sh
-      - name: Tag and release
+      # Order: tag, draft release with assets, image, then publish. Until the last step the
+      # nightly is only a draft, which `resolve` and tag-stable.sh ignore.
+      - name: Tag and draft release
         run: |
           set -euo pipefail
           git push origin "refs/tags/$VERSION"
@@ -148,8 +161,17 @@ jobs:
             echo
             echo "Nightly build of main. Not for production; stable releases promote a nightly after it has been run."
           } >> "$RUNNER_TEMP/notes.md"
-          gh release create "$VERSION" --prerelease --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          gh release create "$VERSION" --draft --prerelease --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
           release/publish.sh
+      - name: Push image
+        run: ALIAS=nightly release/docker.sh
+      - name: Publish release
+        run: gh release edit "$VERSION" --draft=false
+      - name: Remove a half-published nightly
+        if: failure()
+        run: |
+          gh release delete "$VERSION" --yes --cleanup-tag 2>/dev/null ||
+            git push origin ":refs/tags/$VERSION" 2>/dev/null || true
       - name: Prune old nightlies
         run: |
           set -euo pipefail

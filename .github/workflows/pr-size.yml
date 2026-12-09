@@ -45,7 +45,7 @@ jobs:
               /_gen\.go$|\.pb\.go$|_mock\.go$/,
             ];
             const isTest = (f) =>
-              /(_test\.go|\.test\.[jt]sx?|\.spec\.[jt]sx?)$/.test(f) || /(^|\/)(e2e-tests|__tests__|testdata)\//.test(f);
+              /(_test\.go|\.(test|spec)\.([cm]?[jt]s|[jt]sx)|_test\.py)$/.test(f) || /(^|\/)(e2e-tests|__tests__|testdata)\//.test(f);
 
             const { owner, repo } = context.repo;
             const pull_number = context.payload.pull_request.number;

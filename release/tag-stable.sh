@@ -18,6 +18,9 @@ if [[ -z $FROM ]]; then
   [[ -n $FROM ]] || { echo "no published nightly release found; pass FROM=<tag>" >&2; exit 1; }
 fi
 [[ $FROM == *-nightly.* ]] || { echo "FROM=$FROM is not a nightly tag" >&2; exit 1; }
+# Only a nightly whose release finished publishing (the workflow un-drafts it last).
+state=$(gh release view "$FROM" --json isDraft,isPrerelease --jq 'if .isDraft then "draft" elif .isPrerelease then "ok" else "not-prerelease" end' 2>/dev/null || echo missing)
+[[ $state == ok ]] || { echo "nightly $FROM has no published prerelease ($state)" >&2; exit 1; }
 commit=$(git rev-parse -q --verify "$FROM^{commit}") || { echo "tag $FROM not found" >&2; exit 1; }
 git merge-base --is-ancestor "$commit" origin/main || { echo "$FROM ($commit) is not on origin/main" >&2; exit 1; }
 if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then

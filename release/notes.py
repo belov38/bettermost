@@ -64,7 +64,8 @@ def fetch_prs(repo, numbers):
 
 def release_notes(body):
     notes = []
-    for block in NOTE.findall(COMMENT.sub("", body or "")):
+    body = (body or "").replace("\r\n", "\n")
+    for block in NOTE.findall(COMMENT.sub("", body)):
         text = " ".join(block.split())
         if text and text.upper() not in ("NONE", "NONE."):
             notes.append(text)
