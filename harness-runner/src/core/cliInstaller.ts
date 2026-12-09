@@ -197,9 +197,9 @@ export class ManagedCliInstaller {
         throw new Error("unexpected archive: invalid executable name");
       }
       await mkdir(this.toolDir, { recursive: true });
-      const release = await this.acquireLock();
+      const { release, lockIdentity } = await this.acquireLock();
       try {
-        const exe = await this.installLocked(asset);
+        const exe = await this.installLocked(asset, lockIdentity);
         this.state = { phase: "ready", version: asset.version };
         this.log?.("info", "CLI ready", { tool: path.basename(this.toolDir), version: asset.version });
         return exe;
@@ -213,9 +213,18 @@ export class ManagedCliInstaller {
     }
   }
 
-  private async installLocked(asset: CliReleaseAsset): Promise<string> {
+  private async installLocked(asset: CliReleaseAsset, lockIdentity: string): Promise<string> {
+    const activeGuardPrefix = `.lock.reclaim.${lockIdentity}.`;
     for (const name of await readdir(this.toolDir)) {
-      if (name.endsWith(".partial")) await rm(path.join(this.toolDir, name), { recursive: true, force: true });
+      if (name.endsWith(".partial")) {
+        await rm(path.join(this.toolDir, name), { recursive: true, force: true });
+      } else if (name.startsWith(".lock.reclaim.") && !name.startsWith(activeGuardPrefix)) {
+        // Safe to prune guards for prior lock inodes once we hold a new .lock inode.
+        const raw = await readFile(path.join(this.toolDir, name), "utf8").catch(() => undefined);
+        if (raw === undefined || this.lockIsStale(raw, RECLAIM_LOCK_MAX_AGE_MS)) {
+          await unlink(path.join(this.toolDir, name)).catch(() => undefined);
+        }
+      }
     }
     const name = this.dirName(asset);
     const finalDir = path.join(this.toolDir, name);
@@ -333,8 +342,10 @@ export class ManagedCliInstaller {
   }
 
   /**
-   * Ownership-safe lock removal: serializes stale-lock reclamation and owner release on a per-inode
-   * guard so a delayed observer can never unlink a replacement lock created by another process.
+   * Ownership-safe lock removal: serializes stale-lock reclamation and owner release on
+   * append-only per-inode generation guards (`.lock.reclaim.<dev>-<ino>.<gen>`).
+   * A stale guard is never unlinked by another process; instead, a reclaimer advances to `<gen+1>`
+   * via atomic link(2) so two concurrent reclaimers can never unlink each other's guard or lock.
    */
   private async unlinkLockIfMatches(
     lockPath: string,
@@ -342,25 +353,46 @@ export class ManagedCliInstaller {
     expectedIno: number,
     predicate: (raw: string) => boolean,
   ): Promise<boolean> {
-    const guardPath = path.join(this.toolDir, `.lock.reclaim.${expectedDev}-${expectedIno}`);
-    const guardToken = randomUUID();
-    const guardPayload = JSON.stringify({
-      token: guardToken,
-      pid: process.pid,
-      hostname: hostname(),
-      startedAt: new Date().toISOString(),
-    });
+    const guardBase = path.join(this.toolDir, `.lock.reclaim.${expectedDev}-${expectedIno}`);
+    const maxGenerations = 64;
+    let guard: { dev: number; ino: number } | undefined;
+    let guardPath = "";
+    let guardToken = "";
 
-    let guard = await this.publishLockFile(guardPath, guardPayload);
-    if (!guard) {
-      const existingGuardRaw = await readFile(guardPath, "utf8").catch(() => undefined);
-      if (existingGuardRaw !== undefined && this.lockIsStale(existingGuardRaw, RECLAIM_LOCK_MAX_AGE_MS)) {
-        await unlink(guardPath).catch(() => undefined);
-        guard = await this.publishLockFile(guardPath, guardPayload);
+    for (let gen = 0; gen < maxGenerations; gen++) {
+      const candidatePath = `${guardBase}.${gen}`;
+      const candidateToken = randomUUID();
+      const guardPayload = JSON.stringify({
+        token: candidateToken,
+        pid: process.pid,
+        hostname: hostname(),
+        startedAt: new Date().toISOString(),
+      });
+      // Register token BEFORE publication so same-process concurrent readers never see it as stale.
+      activeLockTokens.add(candidateToken);
+      let published: { dev: number; ino: number } | undefined;
+      try {
+        published = await this.publishLockFile(candidatePath, guardPayload);
+      } catch (err) {
+        activeLockTokens.delete(candidateToken);
+        throw err;
       }
-      if (!guard) return false;
+      if (published) {
+        guard = published;
+        guardPath = candidatePath;
+        guardToken = candidateToken;
+        break;
+      }
+      activeLockTokens.delete(candidateToken);
+      const existingGuardRaw = await readFile(candidatePath, "utf8").catch(() => undefined);
+      if (existingGuardRaw !== undefined && !this.lockIsStale(existingGuardRaw, RECLAIM_LOCK_MAX_AGE_MS)) {
+        // Another live process currently owns this guard generation for the same inode.
+        return false;
+      }
+      // Guard at `gen` is stale (or vanished); advance to `gen + 1` without unlinking `gen`.
     }
-    activeLockTokens.add(guardToken);
+    if (!guard) return false;
+
     try {
       const cur = await lstat(lockPath).catch(() => undefined);
       if (!cur || cur.dev !== expectedDev || cur.ino !== expectedIno) return false;
@@ -370,6 +402,7 @@ export class ManagedCliInstaller {
       return true;
     } finally {
       activeLockTokens.delete(guardToken);
+      // Only the creator of this generation unlinks its own guard file (verified by inode).
       const curGuard = await lstat(guardPath).catch(() => undefined);
       if (curGuard && curGuard.dev === guard.dev && curGuard.ino === guard.ino) {
         await unlink(guardPath).catch(() => undefined);
@@ -377,7 +410,7 @@ export class ManagedCliInstaller {
     }
   }
 
-  private async acquireLock(): Promise<() => Promise<void>> {
+  private async acquireLock(): Promise<{ release: () => Promise<void>; lockIdentity: string }> {
     const lock = path.join(this.toolDir, ".lock");
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
@@ -388,21 +421,32 @@ export class ManagedCliInstaller {
         hostname: hostname(),
         startedAt: new Date().toISOString(),
       });
-      // Write the full content first, then link(2) it into place so readers never see a half-written lock.
-      const acquired = await this.publishLockFile(lock, payload);
+      // Register token BEFORE link(2) so another same-process installer never mistakes it for stale.
+      activeLockTokens.add(token);
+      let acquired: { dev: number; ino: number } | undefined;
+      try {
+        acquired = await this.publishLockFile(lock, payload);
+      } catch (err) {
+        activeLockTokens.delete(token);
+        throw err;
+      }
       if (acquired) {
-        activeLockTokens.add(token);
-        return async () => {
-          activeLockTokens.delete(token);
-          await this.unlinkLockIfMatches(lock, acquired.dev, acquired.ino, (raw) => {
-            try {
-              return (JSON.parse(raw) as { token?: unknown }).token === token;
-            } catch {
-              return false;
-            }
-          });
+        const lockIdentity = `${acquired.dev}-${acquired.ino}`;
+        return {
+          lockIdentity,
+          release: async () => {
+            activeLockTokens.delete(token);
+            await this.unlinkLockIfMatches(lock, acquired.dev, acquired.ino, (raw) => {
+              try {
+                return (JSON.parse(raw) as { token?: unknown }).token === token;
+              } catch {
+                return false;
+              }
+            });
+          },
         };
       }
+      activeLockTokens.delete(token);
       const curStat = await lstat(lock).catch(() => undefined);
       const raw = curStat ? await readFile(lock, "utf8").catch(() => undefined) : undefined;
       if (!curStat || raw === undefined) continue;
