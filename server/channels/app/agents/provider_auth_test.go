@@ -452,6 +452,16 @@ func TestValidateServerChallengePayload_Antigravity(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:   "rejects bare trailing # fragment on Google URL",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   validGoogleURL + "#",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
 			name:   "rejects any other callback_prefix for antigravity",
 			driver: model.AgentDriverAntigravity,
 			method: model.ProviderAuthMethodBrowserCallback,

@@ -77,4 +77,17 @@ describe("structured secret redaction", () => {
       "failed [REDACTED] and [REDACTED] with GEMINI_API_KEY=[REDACTED] GOOGLE_API_KEY=[REDACTED]",
     );
   });
+
+  it("redacts OAuth callback code query params, Google OAuth codes (4/0...), and refresh tokens (1//...)", () => {
+    const authCode = "4/0Ab-x_y.z~secretCode123";
+    const refreshTok = "1//0gRefreshToken_abc-123.xyz";
+    const callbackUrl = `https://antigravity.google/oauth-callback?state=S&code=${authCode}&scope=openid`;
+    const out = redactSecrets(`url=${callbackUrl} bare=${authCode} refresh=${refreshTok}`);
+
+    expect(out).not.toContain(authCode);
+    expect(out).not.toContain(refreshTok);
+    expect(out).toContain("code=[REDACTED]&scope=openid");
+    expect(out).toContain("bare=[REDACTED]");
+    expect(out).toContain("refresh=[REDACTED]");
+  });
 });

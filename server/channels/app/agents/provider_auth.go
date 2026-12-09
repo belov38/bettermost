@@ -170,7 +170,7 @@ func hasWhitespaceOrControl(s string) bool {
 }
 
 func validateAntigravityAuthorizeURL(raw string) error {
-	if raw == "" || hasWhitespaceOrControl(raw) {
+	if raw == "" || hasWhitespaceOrControl(raw) || strings.Contains(raw, "#") {
 		return errors.New("invalid antigravity authorize_url")
 	}
 	u, err := url.Parse(raw)

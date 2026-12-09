@@ -175,8 +175,9 @@ describe("parseAgyCodeAuthorizeUrl", () => {
       "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc",
       "https://accounts.google.com/o/oauth2/auth?response_type=token&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc",
       "https://accounts.google.com/o/oauth2/auth?response_type=code&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc",
-      // Fragment or control/newline chars
+      // Fragment (including bare trailing #) or control/newline chars
       `${base}#frag`,
+      `${base}#`,
       `${base}\nhttps://evil.example`,
       `Open ${base}`,
     ];
@@ -216,6 +217,7 @@ describe("agyLoginResponse", () => {
       "https://user:pass@antigravity.google/oauth-callback?state=S&code=C",
       "https://antigravity.google/other?state=S&code=C",
       "https://antigravity.google/oauth-callback?state=S&code=C#frag",
+      "https://antigravity.google/oauth-callback?state=S&code=C#",
       "https://antigravity.google/oauth-callback?state=S&state=S&code=C",
       "https://antigravity.google/oauth-callback?state=S&code=C&code=D",
       "https://antigravity.google/oauth-callback?state=S&code=",
@@ -668,6 +670,126 @@ describe("ProviderAuthManager Antigravity flows", () => {
         GEMINI_API_KEY: null,
         GOOGLE_API_KEY: "AIzaSyVertexKey123456789012345",
       });
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("sign_out fails when ACP logout fails and provider still probes as authenticated", async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "bm-agy-signout-fail-"));
+    try {
+      const geminiHome = path.join(tmpDir, "gemini");
+      await writeManagedAntigravityAuth(geminiHome, { method: "oauth-personal" });
+
+      const logoutErrFixture = path.join(tmpDir, "logout-err.json");
+      await fsPromises.writeFile(
+        logoutErrFixture,
+        JSON.stringify([
+          { dir: "out", msg: { jsonrpc: "2.0", id: 2, method: "logout", params: {} } },
+          { dir: "in", msg: { jsonrpc: "2.0", id: 2, error: { code: -32603, message: "logout failed" } } },
+        ]),
+      );
+
+      const events: RunnerProviderAuthProgressPayload[] = [];
+      const driver = makeFakeAntigravityDriver({
+        driverKind: "antigravity",
+        binaryPath: fakeAgyPath,
+        childEnv: {
+          PATH: process.env.PATH ?? "",
+          FAKE_AGY_INIT: path.join(fixturesDir, "initialize.json"),
+          FAKE_AGY_RESPONSES: logoutErrFixture,
+        },
+        workspaceRoot: tmpDir,
+        geminiHome,
+      });
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        // Still authenticated because agy's OAuth tokens were not cleared
+        probeAndPublish: async () => [makeInventoryProvider("authenticated")],
+        emitProgress: (e) => events.push(e),
+      });
+
+      await mgr.handleStart({
+        attempt_id: "agy_signout_still_authed",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "sign_out",
+      });
+
+      const last = events[events.length - 1]!;
+      expect(last.state).toBe("failed");
+      expect(last.error_code).toBe("internal");
+      expect(last.error_message).toBe("Unable to sign out of Antigravity.");
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts echoed OAuth authorization code and callback URL from agy --login stderr logs", async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "bm-agy-stderr-redact-"));
+    try {
+      const geminiHome = path.join(tmpDir, "gemini");
+      const fakeLoginBin = path.join(tmpDir, "fake-agy-echo-stderr.mjs");
+
+      await fsPromises.writeFile(
+        fakeLoginBin,
+        [
+          "#!/usr/bin/env node",
+          'import * as fs from "node:fs";',
+          'import { createInterface } from "node:readline";',
+          `const fixture = fs.readFileSync(${JSON.stringify(path.join(fixturesDir, "login-stdout.txt"))}, "utf8");`,
+          "process.stdout.write(fixture);",
+          "const rl = createInterface({ input: process.stdin });",
+          'rl.on("line", (line) => {',
+          '  process.stderr.write("exchange failed for input: " + line + "\\n");',
+          "  process.exit(1);",
+          "});",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const events: RunnerProviderAuthProgressPayload[] = [];
+      const logs: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      const driver = makeFakeAntigravityDriver({
+        driverKind: "antigravity",
+        binaryPath: fakeLoginBin,
+        childEnv: { PATH: process.env.PATH ?? "" },
+        workspaceRoot: tmpDir,
+        geminiHome,
+      });
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        probeAndPublish: async () => [makeInventoryProvider("unauthenticated")],
+        emitProgress: (e) => events.push(e),
+        log: (_level, message, meta) => logs.push({ message, ...(meta ? { meta } : {}) }),
+      });
+
+      await mgr.handleStart({
+        attempt_id: "agy_cb_redact",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "browser_callback",
+      });
+
+      await waitForCondition(() => events.some((e) => e.state === "awaiting_callback"));
+
+      const secretCode = "opaque_secret_oauth_code_98765";
+      const secretUrl = `https://antigravity.google/oauth-callback?state=S4XnHtXzPP7_eqAiJyvSqA&code=${secretCode}`;
+      await mgr.handleSubmit({
+        attempt_id: "agy_cb_redact",
+        callback_url: secretUrl,
+      });
+
+      const last = events[events.length - 1]!;
+      expect(last.state).toBe("failed");
+      const stderrLogs = logs.filter((l) => l.message === "Antigravity login stderr");
+      expect(stderrLogs.length).toBeGreaterThan(0);
+      const serialized = JSON.stringify(stderrLogs);
+      expect(serialized).not.toContain(secretCode);
+      expect(serialized).not.toContain(secretUrl);
+      expect(serialized).toContain("[REDACTED]");
     } finally {
       await fsPromises.rm(tmpDir, { recursive: true, force: true });
     }

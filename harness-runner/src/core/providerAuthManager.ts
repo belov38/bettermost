@@ -155,6 +155,7 @@ interface ActiveAuthAttempt {
   expiryTimer?: ReturnType<typeof setTimeout>;
   callbackContract?: ParsedCallbackContract;
   antigravityAuthContract?: AntigravityCallbackContract;
+  submittedSecrets?: string[];
   codexAuthBefore?: CodexAuthFileSnapshot;
   verificationUri?: string;
   userCode?: string;
@@ -633,6 +634,7 @@ function killChildQuietly(child: ChildProcess | undefined, killGroup = false): v
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    void promise.catch(() => {});
     const reason = signal.reason;
     return Promise.reject(reason instanceof Error ? reason : new Error("Operation aborted"));
   }
@@ -1104,11 +1106,6 @@ export class ProviderAuthManager {
       killChildQuietly(attempt.child, Boolean(attempt.childDetached));
       attempt.child = undefined;
       attempt.childDetached = undefined;
-      if (attempt.releaseAuthGate) {
-        const release = attempt.releaseAuthGate;
-        attempt.releaseAuthGate = undefined;
-        release();
-      }
       this.attemptsById.delete(attempt.attemptId);
       this.releaseLockIfIdle(attempt);
     }
@@ -2079,7 +2076,7 @@ export class ProviderAuthManager {
       }
     });
     child.stderr?.on("data", (chunk: Buffer | string) => {
-      const text = redactSecrets(chunk.toString("utf8")).trim();
+      const text = redactSecrets(chunk.toString("utf8"), attempt.submittedSecrets).trim();
       if (text) {
         this.log?.("warn", "Antigravity login stderr", { output: text.slice(0, 512) });
       }
@@ -2166,6 +2163,20 @@ export class ProviderAuthManager {
       return;
     }
 
+    const submittedSecrets: string[] = [validatedResponse];
+    if (validatedResponse.startsWith("https://")) {
+      try {
+        const parsed = new URL(validatedResponse);
+        const extractedCode = parsed.searchParams.get("code");
+        if (extractedCode) {
+          submittedSecrets.push(extractedCode);
+        }
+      } catch {
+        // already validated above
+      }
+    }
+    attempt.submittedSecrets = submittedSecrets;
+
     attempt.submissionConsumed = true;
     attempt.state = "verifying";
     attempt.inFlightOps++;
@@ -2245,7 +2256,10 @@ export class ProviderAuthManager {
       committed = true;
     } catch (err) {
       this.log?.("warn", "Antigravity browser sign-in submission failed", {
-        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+        error: redactSecrets(
+          err instanceof Error ? err.message : String(err),
+          attempt.submittedSecrets,
+        ),
       });
       if (!attempt.terminal) {
         this.finishTerminal(attempt, "failed", {
@@ -2505,7 +2519,36 @@ export class ProviderAuthManager {
       if (attempt.terminal) {
         return;
       }
-      await this.verifyAuthAfterChange(attempt, driver, false, "verified");
+
+      attempt.state = "verifying";
+      this.emitProgress({
+        attempt_id: attempt.attemptId,
+        driver_kind: attempt.driverKind,
+        instance_key: attempt.instanceKey,
+        method: attempt.method,
+        state: "verifying",
+        expires_at: attempt.expiresAt,
+      });
+
+      await driver.refreshAfterAuthChange?.();
+      if (attempt.terminal) {
+        return;
+      }
+      const inventory = await this.probeAndPublish([driver.driverKind]);
+      if (attempt.terminal) {
+        return;
+      }
+
+      const updated = inventory.find((p) => p.driver_kind === driver.driverKind);
+      if (updated?.auth_status === "authenticated") {
+        this.finishTerminal(attempt, "failed", {
+          errorCode: "internal",
+          errorMessage: "Unable to sign out of Antigravity.",
+        });
+        return;
+      }
+
+      this.finishTerminal(attempt, "succeeded", { verificationStatus: "verified" });
     } finally {
       if (attempt.abortController === abortController) {
         attempt.abortController = undefined;

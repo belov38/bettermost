@@ -1079,4 +1079,54 @@ describe("ProviderAuthManager flows, ownership, rollback, and hygiene", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("keeps Antigravity auth gate held on abortAllOnDisconnect until child actually exits", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-auth-agy-disc-"));
+    try {
+      class SlowExitChild extends FakeChild {
+        override kill(signal?: NodeJS.Signals): boolean {
+          this.killed = true;
+          this.signalCode = signal ?? "SIGTERM";
+          return true;
+        }
+      }
+      const slowChild = new SlowExitChild();
+      let gateReleased = false;
+      const driver: HarnessDriver = {
+        ...makeFakeDriver("antigravity", {
+          driverKind: "antigravity",
+          binaryPath: "agy",
+          childEnv: {},
+          workspaceRoot: tmpDir,
+          geminiHome: tmpDir,
+        }),
+        beginAuthExclusive: () => () => {
+          gateReleased = true;
+        },
+      };
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        probeAndPublish: async () => [makeInventoryProvider("antigravity", "unauthenticated")],
+        emitProgress: () => {},
+        spawnImpl: () => slowChild as unknown as ChildProcess,
+      });
+
+      await mgr.handleStart({
+        attempt_id: "auth_agy_disc_1",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "browser_callback",
+      });
+
+      mgr.abortAllOnDisconnect();
+      assert.equal(slowChild.killed, true);
+      assert.equal(gateReleased, false);
+
+      slowChild.finish(143);
+      assert.equal(gateReleased, true);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

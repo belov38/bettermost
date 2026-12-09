@@ -83,7 +83,7 @@ export function parseAgyCodeAuthorizeUrl(raw: string): ParsedAgyAuthorizeUrl | u
     return undefined;
   }
   const trimmed = raw.replace(/^[ \t]+|[ \t]+$/g, "");
-  if (!trimmed || WHITESPACE_OR_CONTROL_RE.test(trimmed)) {
+  if (!trimmed || trimmed.includes("#") || WHITESPACE_OR_CONTROL_RE.test(trimmed)) {
     return undefined;
   }
   if (
@@ -171,6 +171,7 @@ export function agyLoginResponse(
 
   // Case 2: full Antigravity OAuth callback URL
   if (
+    trimmed.includes("#") ||
     !hasStrictHttpsAuthorityAndPath(
       trimmed,
       ANTIGRAVITY_CALLBACK_HOST,
