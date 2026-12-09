@@ -350,6 +350,7 @@ const nonAndroidServerSyncQueues = new Map<string, Promise<void>>();
 const runSerializedNonAndroidSync = async (
     serverUrl: string,
     groupLabel?: RequestGroupLabel,
+    foregroundOnly = false,
 ): Promise<{error?: unknown}> => {
     const previous = nonAndroidServerSyncQueues.get(serverUrl) ?? Promise.resolve();
     let releaseQueue!: () => void;
@@ -363,8 +364,11 @@ const runSerializedNonAndroidSync = async (
     try {
         /* eslint-disable no-await-in-loop */
         for (let attempt = 0; attempt < MAX_NON_ANDROID_SYNC_REPLAYS; attempt++) {
+            if (foregroundOnly && AppState.currentState !== 'active') {
+                return {error: {status_code: 499, message: 'Foreground sync postponed: app not active'}};
+            }
             const tokenBefore = await getDeviceToken();
-            const res = await sendExtraSessionPropsOnce(serverUrl, groupLabel, tokenBefore);
+            const res = await sendExtraSessionPropsOnce(serverUrl, groupLabel, tokenBefore, foregroundOnly);
             if (res && 'error' in res && res.error) {
                 return res;
             }
@@ -385,21 +389,51 @@ const runSerializedNonAndroidSync = async (
 };
 
 const DEFAULT_FOREGROUND_RECONCILE_DELAY_MS = 35_000;
-const foregroundPushReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES = 3;
+const FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS = 5_000;
+const foregroundPushReconcileTimers = new Map<string, {timer: ReturnType<typeof setTimeout>; dueAtMs: number}>();
+const foregroundReconcileTransientRetries = new Map<string, number>();
 
 export const cancelForegroundPushReconciliation = (serverUrl: string) => {
     const existing = foregroundPushReconcileTimers.get(serverUrl);
     if (existing !== undefined) {
-        clearTimeout(existing);
+        clearTimeout(existing.timer);
         foregroundPushReconcileTimers.delete(serverUrl);
     }
+    foregroundReconcileTransientRetries.delete(serverUrl);
 };
 
-const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: number) => {
-    if (foregroundPushReconcileTimers.has(serverUrl)) {
+const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: number, isTransientFailure = false) => {
+    if (AppState.currentState !== 'active') {
         return;
     }
-    const boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
+
+    let boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
+    if (isTransientFailure) {
+        const nextRetry = (foregroundReconcileTransientRetries.get(serverUrl) ?? 0) + 1;
+        if (nextRetry > MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES) {
+            return;
+        }
+        foregroundReconcileTransientRetries.set(serverUrl, nextRetry);
+
+        // When due time has already passed (delayMs <= 1), back off boundedly; otherwise arm at the actual due time.
+        if ((delayMs ?? 0) <= 1) {
+            boundedDelayMs = Math.min(FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS * nextRetry, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS);
+        }
+    } else {
+        foregroundReconcileTransientRetries.delete(serverUrl);
+    }
+
+    const targetDueAtMs = Date.now() + boundedDelayMs;
+    const existing = foregroundPushReconcileTimers.get(serverUrl);
+    if (existing !== undefined) {
+        if (existing.dueAtMs >= targetDueAtMs) {
+            return;
+        }
+        clearTimeout(existing.timer);
+        foregroundPushReconcileTimers.delete(serverUrl);
+    }
+
     const timer = setTimeout(() => {
         foregroundPushReconcileTimers.delete(serverUrl);
         if (AppState.currentState !== 'active' || !DatabaseManager.serverDatabases?.[serverUrl]) {
@@ -411,7 +445,7 @@ const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: numbe
             logDebug('setExtraSessionProps.foregroundReconciliation', getFullErrorMessage(error));
         });
     }, boundedDelayMs);
-    foregroundPushReconcileTimers.set(serverUrl, timer);
+    foregroundPushReconcileTimers.set(serverUrl, {timer, dueAtMs: targetDueAtMs});
 };
 
 export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel, foregroundOnly = false) => {
@@ -431,13 +465,20 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
             (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken, effectiveForegroundOnly),
         );
         if (!leaseResult.succeeded) {
+            const errStatus = (leaseResult.error as {status_code?: number} | undefined)?.status_code;
+            const isPostponedForBackground = errStatus === 499;
+            if (!isPostponedForBackground && leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
+                // Ambiguous transport failure or transient miss on a foreground-only server:
+                // arm a single bounded foreground retry at the actual due time while active.
+                scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs, true);
+            }
             return {error: leaseResult.error};
         }
         if (leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
             // Preauth/HTTP servers cannot run native background WorkManager reconciliation without
             // bypassing client auth headers or exposing credentials over cleartext HTTP; schedule a
             // single bounded foreground reconciliation pass after the durable deadline instead.
-            scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs);
+            scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs, false);
             return {};
         }
         cancelForegroundPushReconciliation(serverUrl);
@@ -449,7 +490,7 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
         return {};
     }
 
-    return runSerializedNonAndroidSync(serverUrl, groupLabel);
+    return runSerializedNonAndroidSync(serverUrl, groupLabel, foregroundOnly);
 };
 
 export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGroupLabel) {

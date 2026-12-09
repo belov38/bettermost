@@ -203,7 +203,12 @@ class ServerSyncLeaseManager(
         store: PendingSyncStore,
     ): LeaseCompletionResult {
         val slot = slots[serverUrl]
-        if (slot == null || !slot.activeLeaseId.compareAndSet(leaseId, null)) {
+        // Transition activeLeaseId to a non-null settling marker so:
+        // 1) ownership of completing this leaseId is strictly unique, and
+        // 2) hasActiveLease(serverUrl) stays true until store mutations (ambiguity/confirmation)
+        //    have durably landed, preventing handover from observing a torn intermediate state.
+        val settlingMarker = "settling:$leaseId"
+        if (slot == null || !slot.activeLeaseId.compareAndSet(leaseId, settlingMarker)) {
             val latest = store.getLatestTokenSnapshot()
             val latestGen = latest?.generation ?: 0L
             val currentEpoch = store.getSessionEpoch(serverUrl)
@@ -258,19 +263,34 @@ class ServerSyncLeaseManager(
                     }
                 }
                 SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE -> {
+                    val targetNotBeforeMs = nowMs + ambiguousReconcileDelayMs
                     store.markServerAmbiguous(
                         serverUrl = serverUrl,
                         sessionEpoch = sentSessionEpoch,
                         generation = sentGeneration,
-                        reconcileNotBeforeMs = nowMs + ambiguousReconcileDelayMs,
+                        reconcileNotBeforeMs = targetNotBeforeMs,
                     )
+                    val actualNotBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, sentSessionEpoch)
+                        .coerceAtLeast(targetNotBeforeMs)
+                    needsDelayedReconciliation = true
+                    reconcileDelayMs = (actualNotBeforeMs - nowMs).coerceAtLeast(1L)
+                    foregroundReconciliationOnly = !canUseBackgroundSync(serverUrl, store)
                 }
                 SyncHttpOutcome.UNSUPPORTED_OR_REJECTED,
                 SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
                 -> store.markServerDeferred(serverUrl, sentSessionEpoch, sentGeneration)
                 SyncHttpOutcome.PRE_DISPATCH_FAILURE,
                 SyncHttpOutcome.RETRYABLE_FAILURE,
-                -> Unit
+                -> {
+                    if (store.getAmbiguousWatermark(serverUrl, sentSessionEpoch) > 0L &&
+                        !canUseBackgroundSync(serverUrl, store)
+                    ) {
+                        val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, sentSessionEpoch)
+                        needsDelayedReconciliation = true
+                        reconcileDelayMs = (notBeforeMs - nowMs).coerceAtLeast(1L)
+                        foregroundReconciliationOnly = true
+                    }
+                }
             }
 
             val latest = store.getLatestTokenSnapshot()
@@ -287,6 +307,7 @@ class ServerSyncLeaseManager(
                 foregroundReconciliationOnly = foregroundReconciliationOnly,
             )
         } finally {
+            slot.activeLeaseId.compareAndSet(settlingMarker, null)
             slot.semaphore.release()
         }
     }
@@ -562,6 +583,11 @@ class BackgroundTokenSyncCoordinator(
                 return SingleServerOutcome.DEFERRED
             }
 
+            if (store.getDeferredGeneration(serverUrl, epoch) >= lease.generation) {
+                leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
+                return SingleServerOutcome.DEFERRED
+            }
+
             if (pendingReconciliation) {
                 val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, epoch)
                 val nowMs = clockMs()
@@ -572,9 +598,6 @@ class BackgroundTokenSyncCoordinator(
                     onReconcileDelayNeeded((notBeforeMs - nowMs).coerceAtLeast(1L))
                     return SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION
                 }
-            } else if (store.getDeferredGeneration(serverUrl, epoch) >= lease.generation) {
-                leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
-                return SingleServerOutcome.DEFERRED
             }
 
             if (lease.generation != currentLocalGen) {
@@ -644,8 +667,10 @@ class BackgroundTokenSyncCoordinator(
                 if (completion.foregroundReconciliationOnly) {
                     return SingleServerOutcome.DEFERRED
                 }
-                onReconcileDelayNeeded(completion.reconcileDelayMs)
-                return SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION
+                if (settledOutcome.get() == SyncHttpOutcome.SUCCESS) {
+                    onReconcileDelayNeeded(completion.reconcileDelayMs)
+                    return SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION
+                }
             }
 
             return when (settledOutcome.get()) {

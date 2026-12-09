@@ -24,7 +24,7 @@ index 4ea1387..099dc05 100644
 +    }
  }
 diff --git a/node_modules/@mattermost/react-native-network-client/android/src/main/java/com/mattermost/networkclient/NetworkClient.kt b/node_modules/@mattermost/react-native-network-client/android/src/main/java/com/mattermost/networkclient/NetworkClient.kt
-index 9558c02..2755c23 100644
+index 9558c02..e44e166 100644
 --- a/node_modules/@mattermost/react-native-network-client/android/src/main/java/com/mattermost/networkclient/NetworkClient.kt
 +++ b/node_modules/@mattermost/react-native-network-client/android/src/main/java/com/mattermost/networkclient/NetworkClient.kt
 @@ -264,14 +264,19 @@ internal class NetworkClient(private val context: Context, private val baseUrl:
@@ -54,3 +54,21 @@ index 9558c02..2755c23 100644
              }
          })
      }
+@@ -291,7 +296,16 @@ internal class NetworkClient(private val context: Context, private val baseUrl:
+             requestRetryInterceptors[request] = retryInterceptor
+         }
+ 
+-        return okHttpClient.newCall(request).execute()
++        val call = okHttpClient.newCall(request)
++        return try {
++            val response = call.execute()
++            requestRetriesExhausted.remove(response)
++            response
++        } finally {
++            metricsEventFactory?.removeMetadata(call)
++            requestRetryInterceptors.remove(request)
++            requestTimeoutInterceptors.remove(request)
++        }
+     }
+ 
+     fun adaptRCTRequest(request: Request): Call {

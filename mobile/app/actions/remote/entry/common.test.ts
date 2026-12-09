@@ -754,6 +754,110 @@ describe('actions/remote/entry/common', () => {
                 NativeModules.AndroidPushProvider = originalModule;
             }
         });
+
+        it('should arm foreground reconciliation on ambiguous failure at due time and retry bounded transient misses while active', async () => {
+            const {AppState, NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalAppState = AppState.currentState;
+            const originalModule = NativeModules.AndroidPushProvider;
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+
+            try {
+                Platform.OS = 'android';
+                AppState.currentState = 'active';
+                (RESULTS as any).GRANTED = 'granted';
+                require('react-native-permissions').checkNotifications = jest.fn().mockResolvedValue({status: RESULTS.GRANTED});
+                DatabaseManager.serverDatabases = {[serverUrl]: {database: mockDatabase}} as any;
+
+                let attempt = 0;
+                const confirmMock = jest.fn().mockResolvedValue(true);
+                const sentTokens: string[] = [];
+
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    acquireServerSyncLease: jest.fn(async (url: string) => ({
+                        serverUrl: url,
+                        leaseId: `lease-${attempt + 1}`,
+                        prefixedToken: 'rustore_rn-v2:tok-B',
+                        generation: 2,
+                        sessionEpoch: 1,
+                    })),
+                    completeServerSyncLease: jest.fn(async () => {
+                        attempt++;
+                        if (attempt === 1) {
+                            // 1. Ambiguous failure before due time -> arms due-time reconciliation (30ms).
+                            return {
+                                superseded: false,
+                                latestPrefixedToken: 'rustore_rn-v2:tok-B',
+                                latestGeneration: 2,
+                                confirmedUpToLatest: false,
+                                needsDelayedReconciliation: true,
+                                reconcileDelayMs: 30,
+                                foregroundReconciliationOnly: true,
+                            };
+                        }
+                        if (attempt === 2) {
+                            // 2. Due-time attempt hits a transient miss -> bounded retry armed (25ms).
+                            return {
+                                superseded: false,
+                                latestPrefixedToken: 'rustore_rn-v2:tok-B',
+                                latestGeneration: 2,
+                                confirmedUpToLatest: false,
+                                needsDelayedReconciliation: true,
+                                reconcileDelayMs: 25,
+                                foregroundReconciliationOnly: true,
+                            };
+                        }
+
+                        // 3. Bounded retry succeeds and clears watermark.
+                        return {
+                            superseded: false,
+                            latestPrefixedToken: 'rustore_rn-v2:tok-B',
+                            latestGeneration: 2,
+                            confirmedUpToLatest: true,
+                            needsDelayedReconciliation: false,
+                            reconcileDelayMs: 0,
+                            foregroundReconciliationOnly: false,
+                        };
+                    }),
+                    confirmTokenSynced: confirmMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                let httpCalls = 0;
+                mockClient.setExtraSessionProps.mockImplementation(async (deviceId: string) => {
+                    httpCalls++;
+                    sentTokens.push(deviceId);
+                    if (httpCalls === 1) {
+                        throw new Error('socket timeout after write');
+                    }
+                    if (httpCalls === 2) {
+                        throw Object.assign(new Error('temporary outage'), {status_code: 503});
+                    }
+                    return {};
+                });
+
+                const initialRes = await setExtraSessionProps(serverUrl);
+                expect(initialRes.error).toBeDefined();
+                expect(sentTokens).toEqual(['rustore_rn-v2:tok-B']);
+                expect(confirmMock).not.toHaveBeenCalled();
+
+                // Wait past due time (30ms) + bounded transient retry (25ms).
+                await new Promise((resolve) => setTimeout(resolve, 120));
+
+                expect(sentTokens).toEqual(['rustore_rn-v2:tok-B', 'rustore_rn-v2:tok-B', 'rustore_rn-v2:tok-B']);
+                expect(confirmMock).toHaveBeenCalledTimes(1);
+                expect(confirmMock).toHaveBeenCalledWith('rustore_rn-v2:tok-B');
+            } finally {
+                AppState.currentState = originalAppState;
+                DatabaseManager.serverDatabases = originalServerDatabases;
+                mockQuery.fetch.mockReturnValue(['true']);
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
     });
 
     describe('verifyPushProxy', () => {

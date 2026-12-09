@@ -482,6 +482,34 @@ describe('PushNotifications', () => {
             DatabaseManager.serverDatabases = {} as any;
         });
 
+        it('should also drain native-only pending servers after targeted JS pendingSyncServers resume', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = 'rustore_rn-v2:resume-tok';
+            Platform.OS = 'android';
+            AppState.currentState = 'active';
+            DatabaseManager.serverDatabases = {
+                'https://server-a.example': {database: {}},
+                'https://server-b.example': {database: {}},
+            } as any;
+
+            // Only server-a is in JS pendingSyncServers, while native still reports pending work (for server-b).
+            pushNotifications.pendingSyncServers.add('https://server-a.example');
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(hasPendingAndroidPushSync).mockResolvedValueOnce(true);
+            jest.mocked(setExtraSessionProps).mockResolvedValue({});
+
+            await pushNotifications.onAppStateChange('active');
+
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-a.example', undefined, true);
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-b.example', undefined, true);
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(2);
+            expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:resume-tok');
+
+            DatabaseManager.serverDatabases = {} as any;
+        });
+
         it('should keep requiresClientSync=true conservatively when background eligibility classification rejects', async () => {
             pushNotifications.configured = false;
             pushNotifications.activeAndroidProvider = undefined;

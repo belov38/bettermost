@@ -276,6 +276,44 @@ describe('Session Actions', () => {
             );
         });
 
+        it('login - rotates Android session epoch BEFORE loginEntry / first-connect sync', async () => {
+            const {NativeModules} = require('react-native');
+            const PerformanceMetricsManager = require('@managers/performance_metrics_manager').default;
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+            const order: string[] = [];
+
+            const loginEntryMarkerSpy = jest.spyOn(PerformanceMetricsManager, 'skipLoadMetric').mockImplementation(() => {
+                order.push('loginEntry');
+            });
+
+            try {
+                Platform.OS = 'android';
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    rotateServerSessionEpoch: jest.fn(async () => {
+                        order.push('rotateServerSessionEpoch');
+                        return 2;
+                    }),
+                    clearDeferredSyncForServer: jest.fn(async () => {
+                        order.push('clearDeferredSyncForServer');
+                        return true;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                const result = await login(serverUrl, {config: {DiagnosticId: 'diagnosticid'}} as LoginArgs);
+                expect(result.failed).toBe(false);
+                expect(order).toEqual(['rotateServerSessionEpoch', 'clearDeferredSyncForServer', 'loginEntry']);
+            } finally {
+                loginEntryMarkerSpy.mockRestore();
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
+        });
+
         it('cancelSessionNotification - handle not found database', async () => {
             const result = await cancelSessionNotification('foo');
             expect(result).toBeDefined();

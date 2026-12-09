@@ -1034,4 +1034,109 @@ class BackgroundTokenSyncCoordinatorTest {
         assertFalse(channelCoordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
         assertFalse(gate.hasPendingSync())
     }
+
+    @Test
+    fun leaseRemainsActiveUntilAmbiguousOutcomeIsDurablyStoredPreventingPrematureHandover() {
+        val serverUrl = "https://preauth.example"
+        val enteredAmbiguousWrite = CountDownLatch(1)
+        val releaseAmbiguousWrite = CountDownLatch(1)
+        val delegate = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-2")
+        delegate.setRequiresClientSync(serverUrl, true)
+        delegate.setPendingCleanupRegistration(PushChannelCoordinator.PROVIDER_FCM, "old-fcm")
+        // Simulate server already confirmed at gen 2, then a reconciliation/re-sync lease suffers ambiguity.
+        delegate.markServerConfirmed(serverUrl, 0L, 1L)
+
+        val blockingStore = object : PendingSyncStore by delegate {
+            override fun markServerAmbiguous(
+                serverUrl: String,
+                sessionEpoch: Long,
+                generation: Long,
+                reconcileNotBeforeMs: Long,
+            ) {
+                enteredAmbiguousWrite.countDown()
+                releaseAmbiguousWrite.await(5, TimeUnit.SECONDS)
+                delegate.markServerAmbiguous(serverUrl, sessionEpoch, generation, reconcileNotBeforeMs)
+            }
+        }
+
+        var nowMs = 5_000L
+        val leaseManager = ServerSyncLeaseManager(clockMs = { nowMs }, ambiguousReconcileDelayMs = 35_000L)
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM)
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE)
+        val channelCoordinator = PushChannelCoordinator(listOf(fcm, rustore), delegate, NoOpLogger)
+        val gate = AuthoritativeHandoverGate(
+            store = blockingStore,
+            serverListProvider = object : ServerListProvider { override fun getActiveServerUrls() = listOf(serverUrl) },
+            localUpdater = alwaysOkLocalUpdater(delegate),
+            leaseManager = leaseManager,
+            coordinator = channelCoordinator,
+            logger = NoOpLogger,
+        )
+
+        val lease = leaseManager.acquire(serverUrl, blockingStore)!!
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val completeFuture = pool.submit<LeaseCompletionResult> {
+                leaseManager.complete(
+                    serverUrl = serverUrl,
+                    leaseId = lease.leaseId,
+                    sentGeneration = lease.generation,
+                    sentSessionEpoch = lease.sessionEpoch,
+                    outcome = SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE,
+                    store = blockingStore,
+                )
+            }
+            assertTrue(enteredAmbiguousWrite.await(5, TimeUnit.SECONDS))
+
+            // While markServerAmbiguous is still in flight, lease MUST remain active so handover
+            // cannot observe a torn confirmed state, and duplicate completion cannot steal ownership.
+            assertTrue(leaseManager.hasActiveLease(serverUrl))
+            assertFalse(gate.tryCompleteHandover("rustore_rn-v2:tok-2"))
+
+            releaseAmbiguousWrite.countDown()
+            val completion = completeFuture.get(5, TimeUnit.SECONDS)
+            assertFalse(leaseManager.hasActiveLease(serverUrl))
+            // Foreground-only ambiguous failure MUST surface due-time scheduling metadata.
+            assertTrue(completion.needsDelayedReconciliation)
+            assertTrue(completion.foregroundReconciliationOnly)
+            assertEquals(35_000L, completion.reconcileDelayMs)
+            assertEquals(1L, delegate.getAmbiguousWatermark(serverUrl))
+            assertFalse(gate.tryCompleteHandover("rustore_rn-v2:tok-2"))
+        } finally {
+            releaseAmbiguousWrite.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun deferredServerWithAmbiguousWatermarkDoesNotSpinBackgroundWorker() {
+        val serverUrl = "https://s1.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-2")
+        var nowMs = 1_000L
+        val clock = { nowMs }
+        val leaseManager = ServerSyncLeaseManager(clockMs = clock, ambiguousReconcileDelayMs = 35_000L)
+        val dispatches = AtomicInteger(0)
+
+        // Server was confirmed at gen 1, marked ambiguous (due 36000), and then deferred at gen 1 (e.g. HTTP 403 on reconcile).
+        store.markServerConfirmed(serverUrl, 0L, 1L)
+        store.markServerAmbiguous(serverUrl, 0L, 1L, 36_000L)
+        store.markServerDeferred(serverUrl, 0L, 1L)
+
+        nowMs = 40_000L
+        val coordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = object : ServerListProvider { override fun getActiveServerUrls() = listOf(serverUrl) },
+            localUpdater = alwaysOkLocalUpdater(store),
+            client = syncClient { _, _ ->
+                dispatches.incrementAndGet()
+                SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+            leaseManager = leaseManager,
+            clockMs = clock,
+        )
+
+        assertEquals(BackgroundSyncResult.DEFERRED_TO_CLIENT_OR_CAPABILITY, coordinator.syncPending())
+        assertEquals(0, dispatches.get())
+    }
 }

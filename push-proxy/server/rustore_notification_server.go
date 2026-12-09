@@ -452,6 +452,76 @@ func (me *RuStoreNotificationServer) sendNotificationWithRetry(payload []byte, d
 	return err
 }
 
+// hasDuplicateJSONObjectKeys scans a JSON document using json.NewDecoder.Token
+// and returns true if any object contains duplicate keys (matched case-insensitively
+// because encoding/json matches struct fields case-insensitively) or invalid JSON
+// structure. Rejecting duplicate keys prevents ambiguous/malformed error envelopes
+// from triggering destructive token REMOVE.
+func hasDuplicateJSONObjectKeys(body []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	var checkValue func(firstToken json.Token) bool
+	checkValue = func(tok json.Token) bool {
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return false
+		}
+		switch delim {
+		case '{':
+			seen := make(map[string]struct{})
+			for dec.More() {
+				keyTok, err := dec.Token()
+				if err != nil {
+					return true
+				}
+				key, ok := keyTok.(string)
+				if !ok {
+					return true
+				}
+				norm := strings.ToLower(key)
+				if _, dup := seen[norm]; dup {
+					return true
+				}
+				seen[norm] = struct{}{}
+				valTok, err := dec.Token()
+				if err != nil {
+					return true
+				}
+				if checkValue(valTok) {
+					return true
+				}
+			}
+			endTok, err := dec.Token()
+			return err != nil || endTok != json.Delim('}')
+		case '[':
+			for dec.More() {
+				elemTok, err := dec.Token()
+				if err != nil {
+					return true
+				}
+				if checkValue(elemTok) {
+					return true
+				}
+			}
+			endTok, err := dec.Token()
+			return err != nil || endTok != json.Delim(']')
+		default:
+			return true
+		}
+	}
+
+	firstTok, err := dec.Token()
+	if err != nil {
+		return true
+	}
+	if checkValue(firstTok) {
+		return true
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return true
+	}
+	return false
+}
+
 func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 	apiErr := &ruStoreAPIError{
 		HTTPStatus: statusCode,
@@ -459,6 +529,9 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 
 	var env ruStoreErrorEnvelope
 	if len(body) > 0 {
+		if hasDuplicateJSONObjectKeys(body) {
+			return apiErr
+		}
 		dec := json.NewDecoder(bytes.NewReader(body))
 		if dec.Decode(&env) == nil && env.Error != nil {
 			var trailing any

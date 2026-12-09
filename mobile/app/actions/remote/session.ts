@@ -170,9 +170,9 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
-        const {error} = await loginEntry({serverUrl});
         await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
+        const {error} = await loginEntry({serverUrl});
         if (deviceToken && !getLoginCompatibleDeviceToken(deviceToken)) {
             await setExtraSessionProps(serverUrl);
         }
@@ -334,8 +334,9 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
-        const {error} = await loginEntry({serverUrl});
         await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
+        await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
+        const {error} = await loginEntry({serverUrl});
         await DatabaseManager.setActiveServerDatabase(serverUrl, {
             skipMAMEnrollmentCheck: skipChecks,
             skipJailbreakCheck: skipChecks,
@@ -517,9 +518,9 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrlToUse);
-        const {error} = await loginEntry({serverUrl: serverUrlToUse});
         await rotateAndroidServerSessionEpoch(serverUrlToUse).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrlToUse).catch(() => undefined);
+        const {error} = await loginEntry({serverUrl: serverUrlToUse});
         if (magicDeviceId && !getLoginCompatibleDeviceToken(magicDeviceId)) {
             await setExtraSessionProps(serverUrlToUse);
         }

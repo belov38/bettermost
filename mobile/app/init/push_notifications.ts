@@ -117,6 +117,7 @@ class PushNotificationsSingleton {
         if (nextState !== 'active' || AppState.currentState !== 'active') {
             return;
         }
+        let syncedServerUrls: Set<string> | undefined;
         if (this.pendingSyncServers.size > 0 && this.lastRegisteredToken) {
             if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
                 await clearAndroidDeferredPushSync().catch(() => undefined);
@@ -124,8 +125,12 @@ class PushNotificationsSingleton {
                     return;
                 }
             }
-            await this.syncDeviceTokenToServers(this.lastRegisteredToken, Array.from(this.pendingSyncServers), true);
-            return;
+            const targets = Array.from(this.pendingSyncServers);
+            syncedServerUrls = new Set(targets);
+            await this.syncDeviceTokenToServers(this.lastRegisteredToken, targets, true);
+            if (AppState.currentState !== 'active') {
+                return;
+            }
         }
         if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
             const hasPending = await hasPendingAndroidPushSync().catch(() => false);
@@ -136,11 +141,16 @@ class PushNotificationsSingleton {
             if (!token || AppState.currentState !== 'active') {
                 return;
             }
+            const allActiveServers = Object.keys(DatabaseManager.serverDatabases ?? {});
+            const remainingServers = syncedServerUrls ? allActiveServers.filter((url) => !syncedServerUrls!.has(url)) : undefined;
+            if (remainingServers && remainingServers.length === 0) {
+                return;
+            }
             await clearAndroidDeferredPushSync().catch(() => undefined);
             if (AppState.currentState !== 'active') {
                 return;
             }
-            await this.syncDeviceTokenToServers(token, undefined, true);
+            await this.syncDeviceTokenToServers(token, remainingServers, true);
         }
     };
 

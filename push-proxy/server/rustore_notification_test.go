@@ -811,3 +811,59 @@ func TestRuStoreSanitizesTransportErrors(t *testing.T) {
 	assert.True(t, errors.Is(sanitizeRuStoreTransportError(context.Canceled), context.Canceled))
 	assert.False(t, isRuStoreRetryable(sanitizeRuStoreTransportError(context.Canceled)))
 }
+
+func TestRuStoreDuplicateJSONKeysNeverRemoveToken(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "duplicate top-level error object",
+			status: http.StatusNotFound,
+			body:   `{"error":{"code":500,"status":"INTERNAL"},"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`,
+		},
+		{
+			name:   "duplicate error.code field",
+			status: http.StatusNotFound,
+			body:   `{"error":{"code":500,"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`,
+		},
+		{
+			name:   "duplicate error.status field",
+			status: http.StatusNotFound,
+			body:   `{"error":{"code":404,"status":"INTERNAL","status":"NOT_FOUND","message":"Requested entity was not found."}}`,
+		},
+		{
+			name:   "duplicate error.message field",
+			status: http.StatusNotFound,
+			body:   `{"error":{"code":404,"status":"NOT_FOUND","message":"Project not found","message":"Requested entity was not found."}}`,
+		},
+		{
+			name:   "duplicate details errorCode field",
+			status: http.StatusNotFound,
+			body:   `{"error":{"code":404,"status":"NOT_FOUND","details":[{"errorCode":"INTERNAL","errorCode":"UNREGISTERED"}]}}`,
+		},
+		{
+			name:   "case-insensitive duplicate Code/code field",
+			status: http.StatusNotFound,
+			body:   `{"error":{"Code":500,"code":404,"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			apiErr := parseRuStoreAPIError(tc.status, []byte(tc.body))
+			assert.False(t, isRuStoreInvalidToken(apiErr), "duplicate JSON keys must never trigger REMOVE")
+			assert.False(t, apiErr.Structured)
+			assert.Equal(t, "", apiErr.Status)
+			assert.Equal(t, "", apiErr.ErrorCode)
+		})
+	}
+
+	// Valid single-key documented responses continue to trigger REMOVE.
+	validUnregistered := parseRuStoreAPIError(http.StatusNotFound, []byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`))
+	assert.True(t, isRuStoreInvalidToken(validUnregistered))
+
+	validExact400 := parseRuStoreAPIError(http.StatusBadRequest, []byte(`{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token"}}`))
+	assert.True(t, isRuStoreInvalidToken(validExact400))
+}
