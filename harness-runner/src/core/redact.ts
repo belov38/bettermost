@@ -32,6 +32,10 @@ export function clearKnownSecrets(): void {
   globalKnownSecrets.clear();
 }
 
+export function getKnownSecrets(): ReadonlyArray<string> {
+  return [...globalKnownSecrets];
+}
+
 export function redactSecrets(
   text: string,
   knownSecrets?: ReadonlyArray<string>,

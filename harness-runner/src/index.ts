@@ -84,7 +84,13 @@ export async function resolveAntigravityAsset(
   if (channel === "pinned") {
     const versionsPath = fileURLToPath(new URL("../cli-versions.json", import.meta.url));
     const parsed = JSON.parse(await fs.promises.readFile(versionsPath, "utf8")) as CliVersionsFile;
-    return pinnedAntigravityAsset(parsed, target);
+    const pinned = pinnedAntigravityAsset(parsed, target);
+    if (!pinned) {
+      throw new Error(
+        `No pinned Antigravity CLI asset for target "${target}" (cli-versions.json packages glibc linux_amd64 and linux_arm64; use AntigravityCliChannel="latest" or set ANTIGRAVITY_BIN)`,
+      );
+    }
+    return pinned;
   }
   const timeoutSignal = AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS);
   const signal = opts?.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;

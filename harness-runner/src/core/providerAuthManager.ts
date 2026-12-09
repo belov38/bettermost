@@ -2556,7 +2556,15 @@ export class ProviderAuthManager {
 
     try {
       const currentAuth = readManagedAntigravityAuth(geminiHome);
-      if (currentAuth?.apiKey) {
+      if (!currentAuth) {
+        this.finishTerminal(attempt, "failed", {
+          errorCode: "unsupported",
+          errorMessage:
+            "These Antigravity credentials are managed outside Bettermost and cannot be removed here.",
+        });
+        return;
+      }
+      if (currentAuth.apiKey) {
         registerKnownSecret(currentAuth.apiKey);
       }
 

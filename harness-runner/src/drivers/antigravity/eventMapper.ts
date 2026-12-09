@@ -8,7 +8,7 @@ import type {
   ToolKind,
 } from "@agentclientprotocol/sdk";
 
-import { redactObject, redactSecrets } from "../../core/redact.js";
+import { getKnownSecrets, redactObject, redactSecrets } from "../../core/redact.js";
 import type {
   AgentTurnItemKind,
   AgentTurnItemStatus,
@@ -32,6 +32,11 @@ export interface ActiveReasoningState {
   text: string;
 }
 
+export interface StreamRedactorState {
+  buffer: string;
+  itemId?: string;
+}
+
 export interface AntigravityEventMapperContext {
   readonly threadId: string;
   readonly runId: string;
@@ -40,17 +45,175 @@ export interface AntigravityEventMapperContext {
   readonly toolCalls: Map<string, TrackedAntigravityToolCall>;
   readonly knownSecrets?: ReadonlyArray<string>;
   activeReasoning?: ActiveReasoningState;
+  textStream?: StreamRedactorState;
+  reasoningStream?: StreamRedactorState;
+}
+
+const PATTERN_PREFIXES: ReadonlyArray<string> = [
+  "AIza",
+  "ya29.",
+  "1//",
+  "4/0",
+  "sk-",
+  "ghp_",
+  "gho_",
+  "github_pat_",
+  "bmrt_",
+  "bmlm_",
+  "bmr_",
+  "Bearer ",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "BETTERMOST_RUNNER_TOKEN",
+  "API_KEY",
+  "ACCESS_TOKEN",
+  "AUTH_TOKEN",
+  "SECRET_KEY",
+  "?code=",
+  "&code=",
+];
+
+// Matches an active token-like secret tail reaching the end of the current raw buffer so we wait for its delimiter.
+const ACTIVE_SECRET_TAIL_RE =
+  /(?:AIza[0-9A-Za-z_-]*|ya29\.[0-9A-Za-z._-]*|1\/\/[0-9A-Za-z._-]*|4\/0[0-9A-Za-z._~-]*|sk-[A-Za-z0-9_-]*|gh[po]_[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]*|bmr[t]?_[A-Za-z0-9._-]*|bmlm_[A-Za-z0-9._-]*|Bearer(?:\s+[^\s"',;]*)?|(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)(?:\s*(?:[=:]\s*[^\s"',;]*)?)?|[?&]code=[^&\s"'#]*)$/iu;
+
+const MAX_STREAM_BUFFER_CHARS = 16_384;
+
+function computeStreamHoldback(text: string, knownSecrets?: ReadonlyArray<string>): number {
+  let hold = 0;
+
+  // 1. Hold back any active secret pattern reaching the very end of the raw chunk (may continue in next chunk).
+  const activeMatch = ACTIVE_SECRET_TAIL_RE.exec(text);
+  if (activeMatch && activeMatch[0].length > hold) {
+    hold = activeMatch[0].length;
+  }
+
+  // 2. Hold back any trailing proper prefix of a pattern marker (case-insensitive for Bearer/env/code markers).
+  const lower = text.toLowerCase();
+  for (const prefix of PATTERN_PREFIXES) {
+    const lowerPrefix = prefix.toLowerCase();
+    const maxLen = Math.min(text.length, prefix.length - 1);
+    for (let len = maxLen; len > hold; len--) {
+      if (lower.endsWith(lowerPrefix.slice(0, len))) {
+        hold = len;
+        break;
+      }
+    }
+  }
+
+  // 3. Hold back any trailing prefix of a known dynamic secret (local or globally registered).
+  const allSecrets = [
+    ...getKnownSecrets(),
+    ...(knownSecrets ?? []),
+  ];
+  for (const secret of allSecrets) {
+    if (!secret || secret.length < 4) continue;
+    const maxLen = Math.min(text.length, secret.length - 1);
+    for (let len = maxLen; len > hold; len--) {
+      if (text.endsWith(secret.slice(0, len))) {
+        hold = len;
+        break;
+      }
+    }
+  }
+
+  return hold;
+}
+
+function pushStreamChunk(
+  state: StreamRedactorState,
+  chunk: string,
+  knownSecrets?: ReadonlyArray<string>,
+): string {
+  const combined = state.buffer + chunk;
+  const hold = computeStreamHoldback(combined, knownSecrets);
+  if (hold === 0 || hold > MAX_STREAM_BUFFER_CHARS) {
+    state.buffer = "";
+    return redactSecrets(combined, knownSecrets);
+  }
+  const emitLen = combined.length - hold;
+  state.buffer = combined.slice(emitLen);
+  if (emitLen === 0) {
+    return "";
+  }
+  return redactSecrets(combined.slice(0, emitLen), knownSecrets);
+}
+
+function drainStreamBuffer(
+  state: StreamRedactorState | undefined,
+  knownSecrets?: ReadonlyArray<string>,
+): string {
+  if (!state || state.buffer.length === 0) {
+    return "";
+  }
+  const flushed = redactSecrets(state.buffer, knownSecrets);
+  state.buffer = "";
+  return flushed;
+}
+
+export function flushTextStream(
+  ctx: AntigravityEventMapperContext,
+): RunnerEventPayload | undefined {
+  const state = ctx.textStream;
+  const flushed = drainStreamBuffer(state, ctx.knownSecrets);
+  const itemId = state?.itemId;
+  ctx.textStream = undefined;
+  if (!flushed) {
+    return undefined;
+  }
+  return {
+    kind: "text.delta",
+    thread_id: ctx.threadId,
+    run_id: ctx.runId,
+    native_thread_id: ctx.nativeThreadId,
+    ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+    data: {
+      delta: flushed,
+      ...(itemId ? { native_item_id: itemId } : {}),
+    },
+  };
 }
 
 export function flushActiveReasoning(
   ctx: AntigravityEventMapperContext,
-): RunnerEventPayload | undefined {
+): RunnerEventPayload[] {
+  const events: RunnerEventPayload[] = [];
+  const flushed = drainStreamBuffer(ctx.reasoningStream, ctx.knownSecrets);
+  const streamItemId = ctx.reasoningStream?.itemId;
+  ctx.reasoningStream = undefined;
+  if (flushed) {
+    if (!ctx.activeReasoning) {
+      ctx.activeReasoning = {
+        ...(streamItemId ? { itemId: streamItemId } : {}),
+        text: flushed,
+      };
+    } else {
+      ctx.activeReasoning.text += flushed;
+      if (!ctx.activeReasoning.itemId && streamItemId) {
+        ctx.activeReasoning.itemId = streamItemId;
+      }
+    }
+    events.push({
+      kind: "reasoning.delta",
+      thread_id: ctx.threadId,
+      run_id: ctx.runId,
+      native_thread_id: ctx.nativeThreadId,
+      ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+      data: {
+        delta: flushed,
+        ...(ctx.activeReasoning.itemId ? { native_item_id: ctx.activeReasoning.itemId } : {}),
+      },
+    });
+  }
+
   const active = ctx.activeReasoning;
   if (!active) {
-    return undefined;
+    return events;
   }
   ctx.activeReasoning = undefined;
-  return {
+  events.push({
     kind: "reasoning.done",
     thread_id: ctx.threadId,
     run_id: ctx.runId,
@@ -58,9 +221,20 @@ export function flushActiveReasoning(
     ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
     data: {
       ...(active.itemId ? { native_item_id: active.itemId } : {}),
-      summary: active.text,
+      summary: redactSecrets(active.text, ctx.knownSecrets),
     },
-  };
+  });
+  return events;
+}
+
+export function flushAllPendingStreams(
+  ctx: AntigravityEventMapperContext,
+): RunnerEventPayload[] {
+  const events: RunnerEventPayload[] = [];
+  const textEv = flushTextStream(ctx);
+  if (textEv) events.push(textEv);
+  events.push(...flushActiveReasoning(ctx));
+  return events;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -312,17 +486,28 @@ export function mapSessionUpdate(
         return [];
       }
       const events: RunnerEventPayload[] = [];
-      const done = flushActiveReasoning(ctx);
-      if (done) events.push(done);
+      events.push(...flushActiveReasoning(ctx));
       const messageId = asString(update.messageId);
-      events.push({
-        ...base,
-        kind: "text.delta",
-        data: {
-          delta: update.content.text,
-          ...(messageId ? { native_item_id: messageId } : {}),
-        },
-      });
+      if (ctx.textStream && messageId && ctx.textStream.itemId && ctx.textStream.itemId !== messageId) {
+        const flushedPrev = flushTextStream(ctx);
+        if (flushedPrev) events.push(flushedPrev);
+      }
+      if (!ctx.textStream) {
+        ctx.textStream = { buffer: "", ...(messageId ? { itemId: messageId } : {}) };
+      } else if (!ctx.textStream.itemId && messageId) {
+        ctx.textStream.itemId = messageId;
+      }
+      const safeDelta = pushStreamChunk(ctx.textStream, update.content.text, ctx.knownSecrets);
+      if (safeDelta.length > 0) {
+        events.push({
+          ...base,
+          kind: "text.delta",
+          data: {
+            delta: safeDelta,
+            ...(ctx.textStream.itemId ? { native_item_id: ctx.textStream.itemId } : {}),
+          },
+        });
+      }
       return events;
     }
 
@@ -332,41 +517,47 @@ export function mapSessionUpdate(
       }
       const messageId = asString(update.messageId);
       const events: RunnerEventPayload[] = [];
+      const flushedText = flushTextStream(ctx);
+      if (flushedText) events.push(flushedText);
       if (
         ctx.activeReasoning &&
         messageId &&
         ctx.activeReasoning.itemId &&
         ctx.activeReasoning.itemId !== messageId
       ) {
-        const done = flushActiveReasoning(ctx);
-        if (done) events.push(done);
+        events.push(...flushActiveReasoning(ctx));
+      }
+      if (!ctx.reasoningStream) {
+        ctx.reasoningStream = { buffer: "", ...(messageId ? { itemId: messageId } : {}) };
+      } else if (!ctx.reasoningStream.itemId && messageId) {
+        ctx.reasoningStream.itemId = messageId;
       }
       if (!ctx.activeReasoning) {
         ctx.activeReasoning = {
           ...(messageId ? { itemId: messageId } : {}),
-          text: update.content.text,
+          text: "",
         };
-      } else {
-        ctx.activeReasoning.text += update.content.text;
-        if (!ctx.activeReasoning.itemId && messageId) {
-          ctx.activeReasoning.itemId = messageId;
-        }
+      } else if (!ctx.activeReasoning.itemId && messageId) {
+        ctx.activeReasoning.itemId = messageId;
       }
-      events.push({
-        ...base,
-        kind: "reasoning.delta",
-        data: {
-          delta: update.content.text,
-          ...(messageId ? { native_item_id: messageId } : {}),
-        },
-      });
+      const safeDelta = pushStreamChunk(ctx.reasoningStream, update.content.text, ctx.knownSecrets);
+      if (safeDelta.length > 0) {
+        ctx.activeReasoning.text += safeDelta;
+        events.push({
+          ...base,
+          kind: "reasoning.delta",
+          data: {
+            delta: safeDelta,
+            ...(ctx.activeReasoning.itemId ? { native_item_id: ctx.activeReasoning.itemId } : {}),
+          },
+        });
+      }
       return events;
     }
 
     case "tool_call": {
       const events: RunnerEventPayload[] = [];
-      const done = flushActiveReasoning(ctx);
-      if (done) events.push(done);
+      events.push(...flushAllPendingStreams(ctx));
       const prev = ctx.toolCalls.get(update.toolCallId);
       const tracked: TrackedAntigravityToolCall = {
         toolCallId: update.toolCallId,
@@ -402,8 +593,7 @@ export function mapSessionUpdate(
 
     case "tool_call_update": {
       const events: RunnerEventPayload[] = [];
-      const done = flushActiveReasoning(ctx);
-      if (done) events.push(done);
+      events.push(...flushAllPendingStreams(ctx));
       const prev = ctx.toolCalls.get(update.toolCallId);
       const tracked: TrackedAntigravityToolCall = {
         toolCallId: update.toolCallId,
@@ -439,11 +629,10 @@ export function mapSessionUpdate(
 
     case "plan": {
       const events: RunnerEventPayload[] = [];
-      const done = flushActiveReasoning(ctx);
-      if (done) events.push(done);
+      events.push(...flushAllPendingStreams(ctx));
       const steps = update.entries.map((entry, idx) => ({
         id: `step-${idx + 1}`,
-        text: entry.content,
+        text: redactSecrets(entry.content, ctx.knownSecrets),
         status: mapPlanEntryStatus(entry.status),
         priority: entry.priority,
       }));
@@ -464,8 +653,7 @@ export function mapSessionUpdate(
 
     case "plan_update": {
       const events: RunnerEventPayload[] = [];
-      const done = flushActiveReasoning(ctx);
-      if (done) events.push(done);
+      events.push(...flushAllPendingStreams(ctx));
       if (update.plan.type === "markdown") {
         events.push({
           ...base,
@@ -476,7 +664,7 @@ export function mapSessionUpdate(
             status: "running" satisfies AgentTurnItemStatus,
             title: "Plan",
             payload: {
-              markdown: update.plan.content,
+              markdown: redactSecrets(update.plan.content, ctx.knownSecrets),
               ...(update.plan.path ? { path: update.plan.path } : {}),
             },
           },
@@ -485,7 +673,7 @@ export function mapSessionUpdate(
       }
       const steps = update.plan.entries.map((entry, idx) => ({
         id: `step-${idx + 1}`,
-        text: entry.content,
+        text: redactSecrets(entry.content, ctx.knownSecrets),
         status: mapPlanEntryStatus(entry.status),
         priority: entry.priority,
       }));

@@ -1217,15 +1217,10 @@ describe("AntigravityDriver", () => {
 
   it("probe() and generateTitle() enforce timeouts on hung initialize and terminate child processes", async () => {
     const pidFile = path.join(tmpDir, "hung.pid");
-    const hungBin = path.join(tmpDir, "hungAgy.mjs");
+    const hungBin = path.join(tmpDir, "hungAgy.sh");
     await fs.writeFile(
       hungBin,
-      [
-        "#!/usr/bin/env node",
-        'import { writeFileSync } from "node:fs";',
-        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
-        "setInterval(() => {}, 1000);",
-      ].join("\n"),
+      `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nwhile :; do sleep 1; done\n`,
       { mode: 0o755 },
     );
 
@@ -1833,5 +1828,201 @@ describe("AntigravityDriver", () => {
       ["model", "model-b"],
       ["thought_level", "high"],
     ]);
+  });
+
+  it("redacts secrets split across streamed agent_message_chunk and agent_thought_chunk deltas", async () => {
+    const geminiHome = resolveAntigravityHome(stateDir);
+    await fs.mkdir(geminiHome, { recursive: true });
+    const managedSecret = "managed-split-secret-token-778899";
+    await fs.writeFile(
+      path.join(geminiHome, ANTIGRAVITY_MANAGED_AUTH_FILENAME),
+      JSON.stringify({ method: "gemini-api-key", apiKey: managedSecret }),
+      { mode: 0o600 },
+    );
+
+    const aizaPart1 = "AIzaSySplitKeyFirstHalf123456"; // already >24 chars
+    const aizaPart2 = "SecondHalfTail99887766";
+    const splitBin = path.join(tmpDir, "splitSecretAgy.mjs");
+    await fs.writeFile(
+      splitBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        `const managed = ${JSON.stringify(managedSecret)};`,
+        `const aiza1 = ${JSON.stringify(aizaPart1)};`,
+        `const aiza2 = ${JSON.stringify(aizaPart2)};`,
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-split-1' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-split-1', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: 'Checking ' + managed.slice(0, 14) } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-split-1', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: managed.slice(14) + ' ok' } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-split-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'Found ' + aiza1 } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-split-1', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: aiza2 + ' end.' } } } });",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: splitBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-split-redact",
+      threadId: "thread-split-redact",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "inspect",
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain(managedSecret);
+    expect(serialized).not.toContain(managedSecret.slice(0, 14));
+    expect(serialized).not.toContain(managedSecret.slice(14));
+    expect(serialized).not.toContain(aizaPart1);
+    expect(serialized).not.toContain(aizaPart2);
+
+    const textCombined = events
+      .filter((e) => e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    expect(textCombined).toBe("Found [REDACTED] end.");
+
+    const reasoningDone = events.find((e) => e.kind === "reasoning.done");
+    expect(reasoningDone?.data.summary).toBe("Checking [REDACTED] ok");
+  });
+
+  it("completes the turn if initial session/prompt succeeds before a concurrent steer rejects", async () => {
+    const steerRaceBin = path.join(tmpDir, "steerRaceAgy.mjs");
+    await fs.writeFile(
+      steerRaceBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "let promptCount = 0;",
+        "let firstPromptId = null;",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-steer-race' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    promptCount += 1;",
+        "    if (promptCount === 1) {",
+        "      firstPromptId = msg.id;",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer-race', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done!' } } } });",
+        "    } else {",
+        "      // Initial prompt completes first, then steer rejects as unsupported.",
+        "      send({ jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'end_turn' } });",
+        "      setTimeout(() => {",
+        "        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'concurrent prompt rejected' } });",
+        "      }, 20);",
+        "    }",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: steerRaceBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-steer-race",
+      threadId: "thread-steer-race",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "start",
+    });
+    await waitForEvent(events, (e) => e.kind === "text.delta");
+    await driver.steerTurn({
+      runId: "run-steer-race",
+      threadId: "thread-steer-race",
+      message: "late steer",
+    });
+
+    const completed = await waitForEvent(events, (e) => e.kind === "run.completed");
+    expect(completed.data.stop_reason).toBe("end_turn");
+    expect(events.some((e) => e.kind === "run.failed")).toBe(false);
+  });
+
+  it("retains authSource=managed_store on transient probe error and clears it on unauthenticated", async () => {
+    const geminiHome = resolveAntigravityHome(stateDir);
+    await fs.mkdir(geminiHome, { recursive: true });
+    await fs.writeFile(
+      path.join(geminiHome, ANTIGRAVITY_MANAGED_AUTH_FILENAME),
+      JSON.stringify({ method: "oauth-personal" }),
+      { mode: 0o600 },
+    );
+
+    const transientErrBin = path.join(tmpDir, "transientProbeAgy.mjs");
+    await fs.writeFile(
+      transientErrBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'upstream 503 temporary outage' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const errSnap = await createDriver({ binaryPath: transientErrBin }).probe();
+    expect(errSnap.authStatus).toBe("error");
+    expect(errSnap.capabilities?.authSource).toBe("managed_store");
+
+    const unauthBin = path.join(tmpDir, "unauthProbeAgy.mjs");
+    await fs.writeFile(
+      unauthBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'Authentication required' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const unauthSnap = await createDriver({ binaryPath: unauthBin }).probe();
+    expect(unauthSnap.authStatus).toBe("unauthenticated");
+    expect(unauthSnap.capabilities?.authSource).toBe("none");
+  });
+
+  it("resolveAntigravityAsset throws an actionable error when pinned channel lacks a musl target", async () => {
+    await expect(resolveAntigravityAsset("pinned", "linux_amd64_musl")).rejects.toThrow(
+      /AntigravityCliChannel="latest"|ANTIGRAVITY_BIN/,
+    );
   });
 });

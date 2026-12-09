@@ -894,4 +894,46 @@ describe("ProviderAuthManager Antigravity flows", () => {
       await fsPromises.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("sign_out rejects unmanaged external credentials without invoking ACP logout", async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "bm-agy-unmanaged-signout-"));
+    try {
+      const geminiHome = path.join(tmpDir, "gemini");
+      await fsPromises.mkdir(geminiHome, { recursive: true });
+      const logPath = path.join(tmpDir, "acp.jsonl");
+
+      const events: RunnerProviderAuthProgressPayload[] = [];
+      const driver = makeFakeAntigravityDriver({
+        driverKind: "antigravity",
+        binaryPath: fakeAgyPath,
+        childEnv: {
+          PATH: process.env.PATH ?? "",
+          FAKE_AGY_INIT: path.join(fixturesDir, "initialize.json"),
+          FAKE_AGY_LOG: logPath,
+        },
+        workspaceRoot: tmpDir,
+        geminiHome,
+      });
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        probeAndPublish: async () => [makeInventoryProvider("authenticated")],
+        emitProgress: (e) => events.push(e),
+      });
+
+      await mgr.handleStart({
+        attempt_id: "agy_signout_unmanaged",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "sign_out",
+      });
+
+      const last = events[events.length - 1]!;
+      expect(last.state).toBe("failed");
+      expect(last.error_code).toBe("unsupported");
+      expect(fs.existsSync(logPath)).toBe(false);
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -57,10 +57,11 @@ import {
 } from "./env.js";
 import {
   extractCommandFromInput,
-  flushActiveReasoning,
+  flushAllPendingStreams,
   mapSessionUpdate,
   type ActiveReasoningState,
   type AntigravityEventMapperContext,
+  type StreamRedactorState,
   type TrackedAntigravityToolCall,
 } from "./eventMapper.js";
 
@@ -154,7 +155,10 @@ interface ActiveAntigravityTurn {
   recoveredFromLostSession: boolean;
   previousNativeThreadId?: string;
   pendingPrompts: number;
+  completedStopReason?: string;
   activeReasoning?: ActiveReasoningState;
+  textStream?: StreamRedactorState;
+  reasoningStream?: StreamRedactorState;
   readonly toolCalls: Map<string, TrackedAntigravityToolCall>;
   readonly promptPromises: Set<Promise<void>>;
 }
@@ -871,9 +875,13 @@ export class AntigravityDriver implements HarnessDriver {
             toolCalls: ctx.toolCalls,
             ...(ctx.knownSecrets ? { knownSecrets: ctx.knownSecrets } : {}),
             ...(ctx.activeReasoning ? { activeReasoning: ctx.activeReasoning } : {}),
+            ...(ctx.textStream ? { textStream: ctx.textStream } : {}),
+            ...(ctx.reasoningStream ? { reasoningStream: ctx.reasoningStream } : {}),
           };
           const mapped = mapSessionUpdate(notif.update, mapperCtx);
           ctx.activeReasoning = mapperCtx.activeReasoning;
+          ctx.textStream = mapperCtx.textStream;
+          ctx.reasoningStream = mapperCtx.reasoningStream;
           for (const ev of mapped) {
             this.emit(ev);
           }
@@ -1426,6 +1434,8 @@ export class AntigravityDriver implements HarnessDriver {
                 stop_reason: res.stopReason,
               },
             });
+          } else {
+            ctx.completedStopReason = res.stopReason;
           }
         },
         (err) => {
@@ -1468,6 +1478,26 @@ export class AntigravityDriver implements HarnessDriver {
             this.log?.("warn", "Antigravity steer session/prompt rejected; keeping live turn", {
               runId: ctx.runId,
               error: message,
+            });
+            return;
+          }
+          if (isSteer && ctx.completedStopReason !== undefined) {
+            this.log?.(
+              "warn",
+              "Antigravity steer session/prompt rejected after initial prompt completed; completing turn",
+              {
+                runId: ctx.runId,
+                error: message,
+              },
+            );
+            this.finalizeTurn(ctx, {
+              kind: "run.completed",
+              thread_id: ctx.threadId,
+              run_id: ctx.runId,
+              native_thread_id: sessionId,
+              data: {
+                stop_reason: ctx.completedStopReason,
+              },
             });
             return;
           }
@@ -1636,17 +1666,23 @@ export class AntigravityDriver implements HarnessDriver {
       ctx.interruptTimer = undefined;
     }
     this.expirePendingRequestsForRun(ctx.runId, "turn_ended");
-    if (ctx.activeReasoning && ctx.nativeThreadId) {
-      const done = flushActiveReasoning({
+    if (ctx.nativeThreadId && (ctx.activeReasoning || ctx.textStream || ctx.reasoningStream)) {
+      const mapperCtx: AntigravityEventMapperContext = {
         threadId: ctx.threadId,
         runId: ctx.runId,
         nativeThreadId: ctx.nativeThreadId,
         toolCalls: ctx.toolCalls,
-        activeReasoning: ctx.activeReasoning,
-      });
+        ...(ctx.knownSecrets ? { knownSecrets: ctx.knownSecrets } : {}),
+        ...(ctx.activeReasoning ? { activeReasoning: ctx.activeReasoning } : {}),
+        ...(ctx.textStream ? { textStream: ctx.textStream } : {}),
+        ...(ctx.reasoningStream ? { reasoningStream: ctx.reasoningStream } : {}),
+      };
+      const flushed = flushAllPendingStreams(mapperCtx);
       ctx.activeReasoning = undefined;
-      if (done) {
-        this.emit(done);
+      ctx.textStream = undefined;
+      ctx.reasoningStream = undefined;
+      for (const ev of flushed) {
+        this.emit(ev);
       }
     }
     this.activeTurnsByRunId.delete(ctx.runId);
@@ -1735,11 +1771,13 @@ export class AntigravityDriver implements HarnessDriver {
     authStatus: AgentProviderAuthStatus,
   ): DriverCapabilities {
     const authSource: ProviderAuthSource =
-      authStatus !== "authenticated"
+      authStatus === "unauthenticated"
         ? "none"
         : auth
           ? "managed_store"
-          : "external";
+          : authStatus === "authenticated"
+            ? "external"
+            : "none";
     const authUpstreams: ProviderAuthUpstreamInfo[] = ANTIGRAVITY_SUPPORTED_UPSTREAMS.map((u) => {
       const isConfigured =
         (u.id === "gemini" && auth?.method === "gemini-api-key") ||
