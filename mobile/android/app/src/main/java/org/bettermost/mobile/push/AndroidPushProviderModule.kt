@@ -118,6 +118,8 @@ class AndroidPushProviderModule(
                     putDouble("latestGeneration", completion.latestGeneration.toDouble())
                     putBoolean("confirmedUpToLatest", completion.confirmedUpToLatest)
                     putBoolean("needsDelayedReconciliation", completion.needsDelayedReconciliation)
+                    putDouble("reconcileDelayMs", completion.reconcileDelayMs.toDouble())
+                    putBoolean("foregroundReconciliationOnly", completion.foregroundReconciliationOnly)
                 }
                 promise.resolve(result)
             } catch (e: Exception) {

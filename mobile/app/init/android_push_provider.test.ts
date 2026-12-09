@@ -164,9 +164,11 @@ describe('android_push_provider', () => {
         releasePutA();
         const result = await syncRun;
 
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             succeeded: true,
             latestToken: 'rustore_rn-v2:tok-B',
+            needsDelayedReconciliation: false,
+            foregroundReconciliationOnly: false,
         });
         expect(serverHistory).toEqual(['rustore_rn-v2:tok-A', 'rustore_rn-v2:tok-B']);
         expect(confirmedGen).toBe(2);

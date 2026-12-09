@@ -33,7 +33,7 @@ import {getCSRFFromCookie} from '@utils/security';
 import {getServerUrlAfterRedirect} from '@utils/url';
 
 import {loginEntry} from './entry';
-import {setExtraSessionProps} from './entry/common';
+import {cancelForegroundPushReconciliation, setExtraSessionProps} from './entry/common';
 
 import type {Client} from '@client/rest';
 import type {LoginArgs} from '@typings/database/database';
@@ -243,6 +243,7 @@ export const logout = async (
         }
     }
 
+    cancelForegroundPushReconciliation(serverUrl);
     rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
     WebsocketManager.getClient(serverUrl)?.close(true);
     if (!skipEvents) {

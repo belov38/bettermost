@@ -58,6 +58,8 @@ data class LeaseCompletionResult(
     val latestGeneration: Long,
     val confirmedUpToLatest: Boolean,
     val needsDelayedReconciliation: Boolean = false,
+    val reconcileDelayMs: Long = 0L,
+    val foregroundReconciliationOnly: Boolean = false,
 )
 
 fun isHttpsServerUrl(serverUrl: String?): Boolean {
@@ -82,7 +84,13 @@ interface PendingSyncStore {
     fun markServerDeferred(serverUrl: String, sessionEpoch: Long, generation: Long)
     fun clearDeferredForServer(serverUrl: String? = null)
     fun getAmbiguousWatermark(serverUrl: String, sessionEpoch: Long = getSessionEpoch(serverUrl)): Long = 0L
-    fun markServerAmbiguous(serverUrl: String, sessionEpoch: Long, generation: Long) = Unit
+    fun getAmbiguousReconcileNotBeforeMs(serverUrl: String, sessionEpoch: Long = getSessionEpoch(serverUrl)): Long = 0L
+    fun markServerAmbiguous(
+        serverUrl: String,
+        sessionEpoch: Long,
+        generation: Long,
+        reconcileNotBeforeMs: Long = 0L,
+    ) = Unit
     fun clearAmbiguousWatermark(serverUrl: String, sessionEpoch: Long, reconciledGeneration: Long) = Unit
     fun requiresClientSync(serverUrl: String): Boolean = false
     fun setRequiresClientSync(serverUrl: String, required: Boolean) = Unit
@@ -130,7 +138,17 @@ interface ServerSessionSyncClient {
  * - A stale in-flight completion from a previous logged-out session at the same
  *   URL cannot confirm the newly authenticated session.
  */
-class ServerSyncLeaseManager {
+class ServerSyncLeaseManager(
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val ambiguousReconcileDelayMs: Long = DEFAULT_AMBIGUOUS_RECONCILE_DELAY_MS,
+) {
+    companion object {
+        const val DEFAULT_AMBIGUOUS_RECONCILE_DELAY_MS = 35_000L
+
+        fun canUseBackgroundSync(serverUrl: String, store: PendingSyncStore): Boolean =
+            isHttpsServerUrl(serverUrl) && !store.requiresClientSync(serverUrl)
+    }
+
     private class Slot {
         val semaphore = Semaphore(1, true)
         val activeLeaseId = AtomicReference<String?>(null)
@@ -176,7 +194,6 @@ class ServerSyncLeaseManager {
         sentSessionEpoch: Long,
         outcome: SyncHttpOutcome,
         store: PendingSyncStore,
-        isReconciliationPass: Boolean = false,
     ): LeaseCompletionResult {
         val slot = slots[serverUrl]
         if (slot == null || !slot.activeLeaseId.compareAndSet(leaseId, null)) {
@@ -205,26 +222,39 @@ class ServerSyncLeaseManager {
                 )
             }
 
+            val nowMs = clockMs()
             var needsDelayedReconciliation = false
+            var reconcileDelayMs = 0L
+            var foregroundReconciliationOnly = false
             when (outcome) {
                 SyncHttpOutcome.SUCCESS -> {
                     val ambiguous = store.getAmbiguousWatermark(serverUrl, sentSessionEpoch)
                     store.markServerConfirmed(serverUrl, sentSessionEpoch, sentGeneration)
                     if (ambiguous > 0L) {
-                        if (isReconciliationPass || ambiguous >= sentGeneration) {
-                            // Either this was the bounded delayed reconciliation pass, or the
-                            // ambiguous attempt itself was for this same (or newer) generation.
+                        val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, sentSessionEpoch)
+                        if (ambiguous >= sentGeneration || nowMs >= notBeforeMs) {
+                            // Either the ambiguous attempt itself was for this same (or newer)
+                            // generation, OR the durable reconciliation deadline has elapsed
+                            // (whether completed by the delayed background Worker or by a
+                            // foreground JS sync for HTTP/preauth servers).
                             store.clearAmbiguousWatermark(serverUrl, sentSessionEpoch, sentGeneration)
                         } else {
-                            // An earlier generation suffered an ambiguous transport drop and may
-                            // still commit late on the server (UpdateDeviceId has no server-side CAS).
-                            // Trigger one bounded delayed reconciliation pass for the latest token.
+                            // An earlier generation suffered an ambiguous transport drop and the
+                            // durable reconciliation window has not elapsed yet; keep the watermark
+                            // armed and report remaining delay + whether background sync is allowed.
                             needsDelayedReconciliation = true
+                            reconcileDelayMs = (notBeforeMs - nowMs).coerceAtLeast(1L)
+                            foregroundReconciliationOnly = !canUseBackgroundSync(serverUrl, store)
                         }
                     }
                 }
                 SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE -> {
-                    store.markServerAmbiguous(serverUrl, sentSessionEpoch, sentGeneration)
+                    store.markServerAmbiguous(
+                        serverUrl = serverUrl,
+                        sessionEpoch = sentSessionEpoch,
+                        generation = sentGeneration,
+                        reconcileNotBeforeMs = nowMs + ambiguousReconcileDelayMs,
+                    )
                 }
                 SyncHttpOutcome.UNSUPPORTED_OR_REJECTED,
                 SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
@@ -244,6 +274,8 @@ class ServerSyncLeaseManager {
                     store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
                     store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
                 needsDelayedReconciliation = needsDelayedReconciliation,
+                reconcileDelayMs = reconcileDelayMs,
+                foregroundReconciliationOnly = foregroundReconciliationOnly,
             )
         } finally {
             slot.semaphore.release()
@@ -343,8 +375,9 @@ class BackgroundTokenSyncCoordinator(
     private val logger: PushChannelLogger,
     private val leaseManager: ServerSyncLeaseManager = ServerSyncLeaseManager(),
     private val waitTimeoutMs: Long = 35_000L,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onSupersededAfterSettled: (() -> Unit)? = null,
-    private val onNeedsDelayedReconciliation: (() -> Unit)? = null,
+    private val onNeedsDelayedReconciliation: ((Long) -> Unit)? = null,
     private val onAllServersConfirmed: ((String) -> Unit)? = null,
 ) {
     companion object {
@@ -382,11 +415,19 @@ class BackgroundTokenSyncCoordinator(
         var needsRetry = false
         var hasDeferredServer = false
         var needsDelayedReconciliation = false
+        var minReconcileDelayMs = Long.MAX_VALUE
 
         for (serverUrl in servers) {
-            val serverOutcome = syncSingleServer(serverUrl, lastLocalUpdatedGen) { updatedGen ->
-                lastLocalUpdatedGen = updatedGen
-            }
+            val serverOutcome = syncSingleServer(
+                serverUrl = serverUrl,
+                lastLocalUpdatedGen = lastLocalUpdatedGen,
+                onLocalUpdated = { updatedGen -> lastLocalUpdatedGen = updatedGen },
+                onReconcileDelayNeeded = { delayMs ->
+                    if (delayMs < minReconcileDelayMs) {
+                        minReconcileDelayMs = delayMs
+                    }
+                },
+            )
             when (serverOutcome) {
                 SingleServerOutcome.CONFIRMED -> Unit
                 SingleServerOutcome.DEFERRED -> hasDeferredServer = true
@@ -421,7 +462,12 @@ class BackgroundTokenSyncCoordinator(
         }
 
         if (needsDelayedReconciliation) {
-            onNeedsDelayedReconciliation?.invoke()
+            val scheduledDelayMs = if (minReconcileDelayMs == Long.MAX_VALUE) {
+                ServerSyncLeaseManager.DEFAULT_AMBIGUOUS_RECONCILE_DELAY_MS
+            } else {
+                minReconcileDelayMs
+            }
+            onNeedsDelayedReconciliation?.invoke(scheduledDelayMs)
             return BackgroundSyncResult.RECONCILE_DELAYED
         }
 
@@ -446,6 +492,7 @@ class BackgroundTokenSyncCoordinator(
         serverUrl: String,
         lastLocalUpdatedGen: Long,
         onLocalUpdated: (Long) -> Unit,
+        onReconcileDelayNeeded: (Long) -> Unit,
     ): SingleServerOutcome {
         var currentLocalGen = lastLocalUpdatedGen
         var attempts = 0
@@ -462,42 +509,61 @@ class BackgroundTokenSyncCoordinator(
             val epoch = lease.sessionEpoch
             val alreadyConfirmed = store.getConfirmedGeneration(serverUrl, epoch) >= lease.generation
             val ambiguousWatermark = store.getAmbiguousWatermark(serverUrl, epoch)
-            val isReconciliationPass = alreadyConfirmed && ambiguousWatermark in 1L until lease.generation
+            val pendingReconciliation = alreadyConfirmed && ambiguousWatermark in 1L until lease.generation
 
-            if (alreadyConfirmed && !isReconciliationPass) {
+            if (alreadyConfirmed && !pendingReconciliation) {
                 leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
                 return SingleServerOutcome.CONFIRMED
             }
 
             if (!isHttpsServerUrl(serverUrl)) {
                 // Never transmit background bearer credentials over cleartext HTTP (CWE-319).
-                // Defer to foreground client policy without marking this generation confirmed.
+                // Defer to foreground client policy without marking this generation confirmed
+                // or consuming any pending foreground reconciliation watermark.
                 logger.warn("BackgroundTokenSync: deferring non-HTTPS server URL in background sync")
-                leaseManager.complete(
-                    serverUrl = serverUrl,
-                    leaseId = lease.leaseId,
-                    sentGeneration = lease.generation,
-                    sentSessionEpoch = epoch,
-                    outcome = SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
-                    store = store,
-                )
+                if (alreadyConfirmed) {
+                    leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
+                } else {
+                    leaseManager.complete(
+                        serverUrl = serverUrl,
+                        leaseId = lease.leaseId,
+                        sentGeneration = lease.generation,
+                        sentSessionEpoch = epoch,
+                        outcome = SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
+                        store = store,
+                    )
+                }
                 return SingleServerOutcome.DEFERRED
             }
 
             if (store.requiresClientSync(serverUrl)) {
                 logger.debug("BackgroundTokenSync: deferring server that requires client-managed auth headers (e.g. preauth secret)")
-                leaseManager.complete(
-                    serverUrl = serverUrl,
-                    leaseId = lease.leaseId,
-                    sentGeneration = lease.generation,
-                    sentSessionEpoch = epoch,
-                    outcome = SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
-                    store = store,
-                )
+                if (alreadyConfirmed) {
+                    leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
+                } else {
+                    leaseManager.complete(
+                        serverUrl = serverUrl,
+                        leaseId = lease.leaseId,
+                        sentGeneration = lease.generation,
+                        sentSessionEpoch = epoch,
+                        outcome = SyncHttpOutcome.AUTH_OR_PROXY_REQUIRED,
+                        store = store,
+                    )
+                }
                 return SingleServerOutcome.DEFERRED
             }
 
-            if (!isReconciliationPass && store.getDeferredGeneration(serverUrl, epoch) >= lease.generation) {
+            if (pendingReconciliation) {
+                val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, epoch)
+                val nowMs = clockMs()
+                if (nowMs < notBeforeMs) {
+                    // An immediate or early Worker fired before the durable delayed reconciliation
+                    // deadline; do NOT dispatch an early PUT and do NOT consume the watermark.
+                    leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
+                    onReconcileDelayNeeded((notBeforeMs - nowMs).coerceAtLeast(1L))
+                    return SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION
+                }
+            } else if (store.getDeferredGeneration(serverUrl, epoch) >= lease.generation) {
                 leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
                 return SingleServerOutcome.DEFERRED
             }
@@ -516,6 +582,7 @@ class BackgroundTokenSyncCoordinator(
             val settledOutcome = AtomicReference(SyncHttpOutcome.RETRYABLE_FAILURE)
             val settledCompletion = AtomicReference<LeaseCompletionResult?>()
             val settledOnce = AtomicBoolean(false)
+            val waiterTimedOut = AtomicBoolean(false)
 
             val onSettled: (SyncHttpOutcome) -> Unit = { outcome ->
                 if (settledOnce.compareAndSet(false, true)) {
@@ -526,15 +593,14 @@ class BackgroundTokenSyncCoordinator(
                         sentSessionEpoch = epoch,
                         outcome = outcome,
                         store = store,
-                        isReconciliationPass = isReconciliationPass,
                     )
                     settledOutcome.set(outcome)
                     settledCompletion.set(completion)
                     settledLatch.countDown()
                     if (completion.superseded) {
                         onSupersededAfterSettled?.invoke()
-                    } else if (completion.needsDelayedReconciliation) {
-                        onNeedsDelayedReconciliation?.invoke()
+                    } else if (waiterTimedOut.get() && completion.needsDelayedReconciliation && !completion.foregroundReconciliationOnly) {
+                        onNeedsDelayedReconciliation?.invoke(completion.reconcileDelayMs)
                     }
                 }
             }
@@ -554,6 +620,7 @@ class BackgroundTokenSyncCoordinator(
             }
 
             if (!completed) {
+                waiterTimedOut.set(true)
                 logger.warn("BackgroundTokenSync: wait timed out or interrupted while PUT is still in flight; keeping per-server lease held until network settles")
                 return SingleServerOutcome.RETRY
             }
@@ -565,6 +632,10 @@ class BackgroundTokenSyncCoordinator(
             }
 
             if (completion != null && completion.needsDelayedReconciliation) {
+                if (completion.foregroundReconciliationOnly) {
+                    return SingleServerOutcome.DEFERRED
+                }
+                onReconcileDelayNeeded(completion.reconcileDelayMs)
                 return SingleServerOutcome.NEEDS_DELAYED_RECONCILIATION
             }
 

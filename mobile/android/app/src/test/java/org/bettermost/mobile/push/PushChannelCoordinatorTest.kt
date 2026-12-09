@@ -637,4 +637,131 @@ class PushChannelCoordinatorTest {
         assertEquals(1, fcm.deleteTokenCalls)
         assertNull(storage.getPendingCleanupProvider())
     }
+
+    @Test
+    fun cleanupDeleteTokenSerializesAgainstRegisterWithoutBlockingIncomingCallbacks() {
+        val deleteEntered = CountDownLatch(1)
+        val releaseDelete = CountDownLatch(1)
+        val events = mutableListOf<String>()
+        var fcmTokenCounter = 0
+
+        val blockingFcm = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_FCM
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean = true
+            override fun getToken(): String {
+                val tok = "fcm-tok-${++fcmTokenCounter}"
+                synchronized(events) { events.add("fcm:getToken:$tok") }
+                return tok
+            }
+            override fun deleteToken() {
+                synchronized(events) { events.add("fcm:deleteToken:start") }
+                deleteEntered.countDown()
+                releaseDelete.await(5, TimeUnit.SECONDS)
+                synchronized(events) { events.add("fcm:deleteToken:end") }
+            }
+        }
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, currentToken = "rs-tok-1")
+        val storage = InMemoryStorage()
+        val coordinator = PushChannelCoordinator(listOf(blockingFcm, rustore), storage, NoOpLogger)
+
+        // Start on FCM (gen 1), switch to RuStore (gen 2) so FCM is pending cleanup.
+        val reg1 = coordinator.register(preferRuStore = false)
+        assertEquals("fcm-tok-1", reg1?.token)
+        val reg2 = coordinator.register(preferRuStore = true)
+        assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg2?.provider)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, storage.getPendingCleanupProvider())
+
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            // Thread 1 starts handover cleanup -> enters blocking fcm.deleteToken().
+            val cleanupFuture = pool.submit<Boolean> {
+                coordinator.completePendingCleanup("rustore_rn-v2:rs-tok-1", expectedGeneration = reg2!!.generation)
+            }
+            assertTrue(deleteEntered.await(5, TimeUnit.SECONDS))
+
+            // Incoming push eligibility check MUST NOT block while SDK deleteToken() holds sdkLock.
+            val startNanos = System.nanoTime()
+            assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos)
+            assertTrue("Expected non-blocking incoming read during deleteToken, took ${elapsedMs}ms", elapsedMs < 500L)
+
+            // Thread 2 tries to register() back onto FCM while deleteToken() is still in flight.
+            val reregisterFuture = pool.submit<PushRegistration?> {
+                coordinator.register(preferRuStore = false)
+            }
+            Thread.sleep(60)
+            assertFalse("register() must wait on sdkLock until pending deleteToken() completes", reregisterFuture.isDone)
+
+            // Release deleteToken(): cleanup finishes FIRST, THEN register() acquires fresh FCM token.
+            releaseDelete.countDown()
+            assertTrue(cleanupFuture.get(5, TimeUnit.SECONDS))
+            val reg3 = reregisterFuture.get(5, TimeUnit.SECONDS)
+            assertNotNull(reg3)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, reg3!!.provider)
+            assertEquals("fcm-tok-2", reg3.token)
+
+            assertEquals(
+                listOf("fcm:getToken:fcm-tok-1", "fcm:deleteToken:start", "fcm:deleteToken:end", "fcm:getToken:fcm-tok-2"),
+                events,
+            )
+        } finally {
+            releaseDelete.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun concurrentTokenRotationDuringGetTokenIsPreservedByRegister() {
+        val getTokenEntered = CountDownLatch(1)
+        val releaseGetToken = CountDownLatch(1)
+
+        val slowRuStore = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_RUSTORE
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean = true
+            override fun getToken(): String {
+                getTokenEntered.countDown()
+                releaseGetToken.await(5, TimeUnit.SECONDS)
+                // Returns stale token A captured before concurrent rotation callback B arrived.
+                return "rs-token-A"
+            }
+            override fun deleteToken() = Unit
+        }
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
+        val storage = InMemoryStorage(
+            provider = PushChannelCoordinator.PROVIDER_RUSTORE,
+            token = "rs-token-A",
+        )
+        val coordinator = PushChannelCoordinator(listOf(fcm, slowRuStore), storage, NoOpLogger)
+
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val registerFuture = pool.submit<PushRegistration?> {
+                coordinator.register(preferRuStore = true)
+            }
+            assertTrue(getTokenEntered.await(5, TimeUnit.SECONDS))
+
+            // While register() is awaiting getToken(), SDK delivers fresher rotation callback B.
+            val rotated = coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-token-B")
+            assertNotNull(rotated)
+            assertEquals("rs-token-B", rotated!!.token)
+            assertEquals(2L, rotated.generation)
+
+            // Release getToken() returning stale token A -> register() MUST preserve B at gen 2.
+            releaseGetToken.countDown()
+            val reg = registerFuture.get(5, TimeUnit.SECONDS)
+            assertNotNull(reg)
+            assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg!!.provider)
+            assertEquals("rs-token-B", reg.token)
+            assertEquals(2L, reg.generation)
+            assertTrue(reg.changed)
+
+            assertEquals("rs-token-B", storage.getActiveToken())
+            assertEquals(2L, storage.getTokenGeneration())
+        } finally {
+            releaseGetToken.countDown()
+            pool.shutdownNow()
+        }
+    }
 }

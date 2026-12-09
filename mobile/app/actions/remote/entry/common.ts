@@ -374,6 +374,34 @@ const runSerializedNonAndroidSync = async (
     }
 };
 
+const DEFAULT_FOREGROUND_RECONCILE_DELAY_MS = 35_000;
+const foregroundPushReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export const cancelForegroundPushReconciliation = (serverUrl: string) => {
+    const existing = foregroundPushReconcileTimers.get(serverUrl);
+    if (existing !== undefined) {
+        clearTimeout(existing);
+        foregroundPushReconcileTimers.delete(serverUrl);
+    }
+};
+
+const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: number) => {
+    if (foregroundPushReconcileTimers.has(serverUrl)) {
+        return;
+    }
+    const boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
+    const timer = setTimeout(() => {
+        foregroundPushReconcileTimers.delete(serverUrl);
+        if (!DatabaseManager.serverDatabases?.[serverUrl]) {
+            return;
+        }
+        setExtraSessionProps(serverUrl).catch((error) => {
+            logDebug('setExtraSessionProps.foregroundReconciliation', getFullErrorMessage(error));
+        });
+    }, boundedDelayMs);
+    foregroundPushReconcileTimers.set(serverUrl, timer);
+};
+
 export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
     if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
         const leaseResult = await syncAndroidServerTokenWithLease(
@@ -383,6 +411,14 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
         if (!leaseResult.succeeded) {
             return {error: leaseResult.error};
         }
+        if (leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
+            // Preauth/HTTP servers cannot run native background WorkManager reconciliation without
+            // bypassing client auth headers or exposing credentials over cleartext HTTP; schedule a
+            // single bounded foreground reconciliation pass after the durable deadline instead.
+            scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs);
+            return {};
+        }
+        cancelForegroundPushReconciliation(serverUrl);
         if (leaseResult.latestToken) {
             await confirmAndroidPushTokenSynced(leaseResult.latestToken).catch((error) => {
                 logDebug('setExtraSessionProps.confirmAndroidPushTokenSynced', getFullErrorMessage(error));

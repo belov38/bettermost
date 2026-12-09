@@ -25,6 +25,7 @@ class BackgroundTokenSyncCoordinatorTest {
         private val confirmed = mutableMapOf<String, Long>()
         private val deferred = mutableMapOf<String, Long>()
         private val ambiguous = mutableMapOf<String, Long>()
+        private val ambiguousNotBeforeMs = mutableMapOf<String, Long>()
         private val clientSyncRequired = mutableSetOf<String>()
         private var enqueueRetryPending = false
 
@@ -86,6 +87,9 @@ class BackgroundTokenSyncCoordinatorTest {
             val next = (epochs[serverUrl] ?: 0L) + 1L
             epochs[serverUrl] = next
             clearDeferredForServer(serverUrl)
+            val prefix = "$serverUrl#"
+            ambiguous.keys.removeAll { it == serverUrl || it.startsWith(prefix) }
+            ambiguousNotBeforeMs.keys.removeAll { it == serverUrl || it.startsWith(prefix) }
             return next
         }
 
@@ -134,11 +138,26 @@ class BackgroundTokenSyncCoordinatorTest {
             ambiguous[key(serverUrl, sessionEpoch)] ?: 0L
 
         @Synchronized
-        override fun markServerAmbiguous(serverUrl: String, sessionEpoch: Long, generation: Long) {
+        override fun getAmbiguousReconcileNotBeforeMs(serverUrl: String, sessionEpoch: Long): Long =
+            ambiguousNotBeforeMs[key(serverUrl, sessionEpoch)] ?: 0L
+
+        @Synchronized
+        override fun markServerAmbiguous(
+            serverUrl: String,
+            sessionEpoch: Long,
+            generation: Long,
+            reconcileNotBeforeMs: Long,
+        ) {
             val k = key(serverUrl, sessionEpoch)
             val existing = ambiguous[k] ?: 0L
             if (generation > existing) {
                 ambiguous[k] = generation
+            }
+            if (reconcileNotBeforeMs > 0L) {
+                val existingDeadline = ambiguousNotBeforeMs[k] ?: 0L
+                if (reconcileNotBeforeMs > existingDeadline) {
+                    ambiguousNotBeforeMs[k] = reconcileNotBeforeMs
+                }
             }
         }
 
@@ -148,6 +167,7 @@ class BackgroundTokenSyncCoordinatorTest {
             val existing = ambiguous[k] ?: 0L
             if (existing in 1L..reconciledGeneration) {
                 ambiguous.remove(k)
+                ambiguousNotBeforeMs.remove(k)
             }
         }
 
@@ -446,9 +466,11 @@ class BackgroundTokenSyncCoordinatorTest {
     fun ambiguousTransportFailureTriggersSingleBoundedReconciliationPassForLatestToken() {
         val serverUrl = "https://s1.example"
         val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-A")
-        val leaseManager = ServerSyncLeaseManager()
+        var nowMs = 1_000L
+        val clock = { nowMs }
+        val leaseManager = ServerSyncLeaseManager(clockMs = clock, ambiguousReconcileDelayMs = 35_000L)
         val sent = mutableListOf<String>()
-        val reconcileSignals = AtomicInteger(0)
+        val reconcileDelays = mutableListOf<Long>()
         val handovers = mutableListOf<String>()
 
         var failAmbiguously = true
@@ -468,32 +490,141 @@ class BackgroundTokenSyncCoordinatorTest {
             },
             logger = NoOpLogger,
             leaseManager = leaseManager,
-            onNeedsDelayedReconciliation = { reconcileSignals.incrementAndGet() },
+            clockMs = clock,
+            onNeedsDelayedReconciliation = { delayMs -> reconcileDelays.add(delayMs) },
             onAllServersConfirmed = { handovers.add(it) },
         )
 
-        // 1. tok-A suffers ambiguous transport drop (server might still commit A late).
+        // 1. tok-A suffers ambiguous transport drop at t=1000 -> durable deadline set at t=36000.
         assertEquals(BackgroundSyncResult.RETRY, coordinator.syncPending())
         assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(36_000L, store.getAmbiguousReconcileNotBeforeMs(serverUrl))
         assertEquals(emptyList<String>(), handovers)
 
-        // 2. Rotation to tok-B (gen 2) succeeds -> triggers ONE bounded delayed reconciliation pass!
+        // 2. Rotation to tok-B (gen 2) succeeds at t=2000 (before deadline) -> schedules delayed reconciliation.
+        nowMs = 2_000L
         failAmbiguously = false
         store.rotateTo("rustore_rn-v2:tok-B")
         assertEquals(BackgroundSyncResult.RECONCILE_DELAYED, coordinator.syncPending())
-        assertTrue(reconcileSignals.get() >= 1)
+        assertEquals(listOf(34_000L), reconcileDelays)
+        assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
         assertEquals(emptyList<String>(), handovers)
+        assertEquals(listOf("rustore_rn-v2:tok-A", "rustore_rn-v2:tok-B"), sent)
 
-        // 3. Delayed reconciliation pass re-sends tok-B once, clears watermark, closes handover.
+        // 3. An early immediate Worker fires at t=5000 (before t=36000): MUST NOT dispatch a PUT,
+        //    MUST NOT consume the watermark, and MUST NOT close handover!
+        nowMs = 5_000L
+        assertEquals(BackgroundSyncResult.RECONCILE_DELAYED, coordinator.syncPending())
+        assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(emptyList<String>(), handovers)
+        assertEquals(listOf("rustore_rn-v2:tok-A", "rustore_rn-v2:tok-B"), sent)
+        assertEquals(31_000L, reconcileDelays.last())
+
+        // 4. Once durable deadline elapses (t=36000), delayed reconciliation pass re-sends tok-B once,
+        //    clears watermark, and closes handover.
+        nowMs = 36_000L
         assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
         assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(0L, store.getAmbiguousReconcileNotBeforeMs(serverUrl))
         assertEquals(listOf("rustore_rn-v2:tok-B"), handovers)
         assertEquals(listOf("rustore_rn-v2:tok-A", "rustore_rn-v2:tok-B", "rustore_rn-v2:tok-B"), sent)
 
-        // 4. Further runs are a no-op (strictly bounded, zero infinite retries).
+        // 5. Further runs are a no-op (strictly bounded, zero infinite retries).
         sent.clear()
         assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
         assertEquals(emptyList<String>(), sent)
+    }
+
+    @Test
+    fun preauthAndHttpServersCompleteDelayedReconciliationInForegroundAfterDeadlineWithoutBackgroundChurn() {
+        val preauthServer = "https://preauth.example"
+        val httpServer = "http://lan.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-A")
+        store.setRequiresClientSync(preauthServer, true)
+        store.setPendingCleanupRegistration(PushChannelCoordinator.PROVIDER_FCM, "old-fcm-tok")
+
+        var nowMs = 10_000L
+        val clock = { nowMs }
+        val leaseManager = ServerSyncLeaseManager(clockMs = clock, ambiguousReconcileDelayMs = 35_000L)
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM)
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE)
+        val channelCoordinator = PushChannelCoordinator(listOf(fcm, rustore), store, NoOpLogger)
+        val serverList = object : ServerListProvider {
+            override fun getActiveServerUrls() = listOf(preauthServer, httpServer)
+        }
+        val localUpdater = alwaysOkLocalUpdater(store)
+        val handoverGate = AuthoritativeHandoverGate(store, serverList, localUpdater, leaseManager, channelCoordinator, NoOpLogger)
+
+        val bgDispatches = AtomicInteger(0)
+        val bgReconcileEnqueues = AtomicInteger(0)
+        val bgCoordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = serverList,
+            localUpdater = localUpdater,
+            client = syncClient { _, _ ->
+                bgDispatches.incrementAndGet()
+                SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+            leaseManager = leaseManager,
+            clockMs = clock,
+            onNeedsDelayedReconciliation = { bgReconcileEnqueues.incrementAndGet() },
+        )
+
+        // 1. JS foreground PUT A fails ambiguously on both preauth and HTTP servers at t=10000.
+        for (url in listOf(preauthServer, httpServer)) {
+            val leaseA = leaseManager.acquire(url, store)!!
+            leaseManager.complete(url, leaseA.leaseId, leaseA.generation, leaseA.sessionEpoch, SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE, store)
+            assertEquals(1L, store.getAmbiguousWatermark(url))
+            assertEquals(45_000L, store.getAmbiguousReconcileNotBeforeMs(url))
+        }
+
+        // 2. Token rotates to B (gen 2) and JS foreground PUT B succeeds at t=12000 (before t=45000).
+        nowMs = 12_000L
+        store.rotateTo("rustore_rn-v2:tok-B")
+        for (url in listOf(preauthServer, httpServer)) {
+            val leaseB = leaseManager.acquire(url, store)!!
+            val compB = leaseManager.complete(url, leaseB.leaseId, leaseB.generation, leaseB.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+            assertTrue(compB.needsDelayedReconciliation)
+            assertTrue(compB.foregroundReconciliationOnly)
+            assertEquals(33_000L, compB.reconcileDelayMs)
+            assertFalse(compB.confirmedUpToLatest)
+        }
+        assertFalse(handoverGate.tryCompleteHandover("rustore_rn-v2:tok-B"))
+        assertTrue(handoverGate.hasPendingSync())
+        assertEquals(0, fcm.deleteTokenCalls)
+
+        // 3. Background worker running for these servers MUST defer without dispatching credentials
+        //    and without uselessly enqueueing a delayed background Worker.
+        assertEquals(BackgroundSyncResult.DEFERRED_TO_CLIENT_OR_CAPABILITY, bgCoordinator.syncPending())
+        assertEquals(0, bgDispatches.get())
+        assertEquals(0, bgReconcileEnqueues.get())
+
+        // 4. Early foreground retry at t=20000 MUST NOT clear the watermark yet.
+        nowMs = 20_000L
+        for (url in listOf(preauthServer, httpServer)) {
+            val earlyLease = leaseManager.acquire(url, store)!!
+            val earlyComp = leaseManager.complete(url, earlyLease.leaseId, earlyLease.generation, earlyLease.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+            assertTrue(earlyComp.needsDelayedReconciliation)
+            assertTrue(earlyComp.foregroundReconciliationOnly)
+            assertEquals(25_000L, earlyComp.reconcileDelayMs)
+            assertEquals(1L, store.getAmbiguousWatermark(url))
+        }
+        assertFalse(handoverGate.tryCompleteHandover("rustore_rn-v2:tok-B"))
+
+        // 5. Once durable deadline elapses (t=45000), foreground JS reconciliation clears watermark
+        //    and handover closes cleanly (no permanent old-channel lockup!).
+        nowMs = 45_000L
+        for (url in listOf(preauthServer, httpServer)) {
+            val dueLease = leaseManager.acquire(url, store)!!
+            val dueComp = leaseManager.complete(url, dueLease.leaseId, dueLease.generation, dueLease.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+            assertFalse(dueComp.needsDelayedReconciliation)
+            assertTrue(dueComp.confirmedUpToLatest)
+            assertEquals(0L, store.getAmbiguousWatermark(url))
+        }
+        assertTrue(handoverGate.tryCompleteHandover("rustore_rn-v2:tok-B"))
+        assertEquals(1, fcm.deleteTokenCalls)
+        assertFalse(handoverGate.hasPendingSync())
     }
 
     @Test

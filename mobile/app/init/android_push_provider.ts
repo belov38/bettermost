@@ -30,6 +30,8 @@ export type AndroidServerSyncLeaseCompletion = {
     latestGeneration: number;
     confirmedUpToLatest: boolean;
     needsDelayedReconciliation?: boolean;
+    reconcileDelayMs?: number;
+    foregroundReconciliationOnly?: boolean;
 };
 
 type AndroidPushProviderNativeModule = {
@@ -120,7 +122,14 @@ export async function rotateAndroidServerSessionEpoch(serverUrl: string): Promis
 export async function syncAndroidServerTokenWithLease(
     serverUrl: string,
     sendToken: (exactToken?: string) => Promise<{error?: unknown} | undefined>,
-): Promise<{succeeded: boolean; latestToken?: string; error?: unknown}> {
+): Promise<{
+    succeeded: boolean;
+    latestToken?: string;
+    needsDelayedReconciliation?: boolean;
+    reconcileDelayMs?: number;
+    foregroundReconciliationOnly?: boolean;
+    error?: unknown;
+}> {
     const mod = getNativeModule();
     if (!mod || typeof mod.acquireServerSyncLease !== 'function' || typeof mod.completeServerSyncLease !== 'function') {
         try {
@@ -188,6 +197,9 @@ export async function syncAndroidServerTokenWithLease(
         return {
             succeeded,
             latestToken: completion.latestPrefixedToken ?? lease.prefixedToken,
+            needsDelayedReconciliation: Boolean(completion.needsDelayedReconciliation),
+            reconcileDelayMs: completion.reconcileDelayMs,
+            foregroundReconciliationOnly: Boolean(completion.foregroundReconciliationOnly),
             error: lastError,
         };
     }

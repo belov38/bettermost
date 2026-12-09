@@ -170,6 +170,7 @@ class SharedPreferencesPushChannelStorage(
         writeLongMap(KEY_SESSION_EPOCHS, epochs)
         clearServerPrefixFromMap(KEY_DEFERRED_GENERATIONS, serverUrl)
         clearServerPrefixFromMap(KEY_AMBIGUOUS_WATERMARKS, serverUrl)
+        clearServerPrefixFromMap(KEY_AMBIGUOUS_NOT_BEFORE_MS, serverUrl)
         return nextEpoch
     }
 
@@ -226,13 +227,31 @@ class SharedPreferencesPushChannelStorage(
     }
 
     @Synchronized
-    override fun markServerAmbiguous(serverUrl: String, sessionEpoch: Long, generation: Long) {
+    override fun getAmbiguousReconcileNotBeforeMs(serverUrl: String, sessionEpoch: Long): Long {
+        return readLongMap(KEY_AMBIGUOUS_NOT_BEFORE_MS)[sessionKey(serverUrl, sessionEpoch)] ?: 0L
+    }
+
+    @Synchronized
+    override fun markServerAmbiguous(
+        serverUrl: String,
+        sessionEpoch: Long,
+        generation: Long,
+        reconcileNotBeforeMs: Long,
+    ) {
         val key = sessionKey(serverUrl, sessionEpoch)
         val map = readLongMap(KEY_AMBIGUOUS_WATERMARKS)
         val existing = map[key] ?: 0L
         if (generation > existing) {
             map[key] = generation
             writeLongMap(KEY_AMBIGUOUS_WATERMARKS, map)
+        }
+        if (reconcileNotBeforeMs > 0L) {
+            val deadlines = readLongMap(KEY_AMBIGUOUS_NOT_BEFORE_MS)
+            val existingDeadline = deadlines[key] ?: 0L
+            if (reconcileNotBeforeMs > existingDeadline) {
+                deadlines[key] = reconcileNotBeforeMs
+                writeLongMap(KEY_AMBIGUOUS_NOT_BEFORE_MS, deadlines)
+            }
         }
     }
 
@@ -244,6 +263,10 @@ class SharedPreferencesPushChannelStorage(
         if (existing in 1L..reconciledGeneration) {
             map.remove(key)
             writeLongMap(KEY_AMBIGUOUS_WATERMARKS, map)
+            val deadlines = readLongMap(KEY_AMBIGUOUS_NOT_BEFORE_MS)
+            if (deadlines.remove(key) != null) {
+                writeLongMap(KEY_AMBIGUOUS_NOT_BEFORE_MS, deadlines)
+            }
         }
     }
 
@@ -338,6 +361,7 @@ class SharedPreferencesPushChannelStorage(
         private const val KEY_CONFIRMED_GENERATIONS = "confirmed_generations_v2_json"
         private const val KEY_DEFERRED_GENERATIONS = "deferred_generations_v2_json"
         private const val KEY_AMBIGUOUS_WATERMARKS = "ambiguous_watermarks_json"
+        private const val KEY_AMBIGUOUS_NOT_BEFORE_MS = "ambiguous_not_before_ms_json"
         private const val KEY_CLIENT_SYNC_REQUIRED = "client_sync_required_servers"
         private const val KEY_ENQUEUE_RETRY_PENDING = "enqueue_retry_pending"
 
@@ -362,6 +386,7 @@ object AndroidPushChannelManager {
     const val EXTRA_DELIVERY_PROVIDER = "__bettermost_delivery_provider"
     private const val TAG = "AndroidPushChannel"
     private const val UNIQUE_SYNC_WORK_NAME = "bettermost_push_token_sync"
+    private const val UNIQUE_RECONCILE_WORK_NAME = "bettermost_push_token_reconcile"
     private const val FOREGROUND_JS_GRACE_DELAY_SECONDS = 5L
     private const val AMBIGUOUS_RECONCILE_DELAY_SECONDS = 35L
     private const val ENQUEUE_RESULT_TIMEOUT_SECONDS = 5L
@@ -570,8 +595,8 @@ object AndroidPushChannelManager {
             outcome = outcome,
             store = getStorage(appContext),
         )
-        if (result.needsDelayedReconciliation) {
-            enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = AMBIGUOUS_RECONCILE_DELAY_SECONDS)
+        if (result.needsDelayedReconciliation && !result.foregroundReconciliationOnly) {
+            enqueueDelayedReconciliationAsync(appContext, result.reconcileDelayMs)
         }
         return result
     }
@@ -632,7 +657,12 @@ object AndroidPushChannelManager {
      * returning `true` ONLY when WorkManager confirms enqueue succeeded.
      * Must be called off the main/service thread.
      */
-    fun enqueueBackgroundTokenSync(context: Context, initialDelaySeconds: Long = 0L): Boolean {
+    fun enqueueBackgroundTokenSync(
+        context: Context,
+        initialDelaySeconds: Long = 0L,
+        workName: String = UNIQUE_SYNC_WORK_NAME,
+        existingWorkPolicy: ExistingWorkPolicy = ExistingWorkPolicy.APPEND_OR_REPLACE,
+    ): Boolean {
         val appContext = context.applicationContext
         val store = getStorage(appContext)
         return try {
@@ -646,8 +676,8 @@ object AndroidPushChannelManager {
                 builder.setInitialDelay(initialDelaySeconds, TimeUnit.SECONDS)
             }
             val operation = WorkManager.getInstance(appContext).enqueueUniqueWork(
-                UNIQUE_SYNC_WORK_NAME,
-                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                workName,
+                existingWorkPolicy,
                 builder.build(),
             )
             val confirmed = awaitOperationResult(operation, ENQUEUE_RESULT_TIMEOUT_SECONDS)
@@ -657,7 +687,7 @@ object AndroidPushChannelManager {
                 return false
             }
             store.setEnqueueRetryPending(false)
-            TurboLog.d(TAG, "Confirmed background push token sync work enqueue (delay=${initialDelaySeconds}s)")
+            TurboLog.d(TAG, "Confirmed background push token sync work enqueue (work=$workName delay=${initialDelaySeconds}s)")
             true
         } catch (e: Exception) {
             store.setEnqueueRetryPending(true)
@@ -724,6 +754,30 @@ object AndroidPushChannelManager {
         }
     }
 
+    private fun enqueueDelayedReconciliationAsync(context: Context, delayMs: Long) {
+        val appContext = context.applicationContext
+        val delaySeconds = ((delayMs + 999L) / 1000L).coerceIn(1L, AMBIGUOUS_RECONCILE_DELAY_SECONDS)
+        getStorage(appContext).setEnqueueRetryPending(true)
+        enqueueExecutor.execute {
+            val enqueued = enqueueBackgroundTokenSync(
+                context = appContext,
+                initialDelaySeconds = delaySeconds,
+                workName = UNIQUE_RECONCILE_WORK_NAME,
+                existingWorkPolicy = ExistingWorkPolicy.REPLACE,
+            )
+            if (!enqueued) {
+                enqueueExecutor.schedule({
+                    enqueueBackgroundTokenSync(
+                        context = appContext,
+                        initialDelaySeconds = delaySeconds,
+                        workName = UNIQUE_RECONCILE_WORK_NAME,
+                        existingWorkPolicy = ExistingWorkPolicy.REPLACE,
+                    )
+                }, 10L, TimeUnit.SECONDS)
+            }
+        }
+    }
+
     fun runBackgroundTokenSync(context: Context): BackgroundSyncResult {
         val appContext = context.applicationContext
         val handoverGate = getHandoverGate(appContext)
@@ -737,8 +791,8 @@ object AndroidPushChannelManager {
             onSupersededAfterSettled = {
                 enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = 0L)
             },
-            onNeedsDelayedReconciliation = {
-                enqueueBackgroundTokenSyncAsync(appContext, initialDelaySeconds = AMBIGUOUS_RECONCILE_DELAY_SECONDS)
+            onNeedsDelayedReconciliation = { delayMs ->
+                enqueueDelayedReconciliationAsync(appContext, delayMs)
             },
             onAllServersConfirmed = { syncedToken ->
                 handoverGate.tryCompleteHandover(syncedToken)

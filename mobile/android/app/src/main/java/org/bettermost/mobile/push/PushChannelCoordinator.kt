@@ -408,7 +408,7 @@ class PushChannelCoordinator(
     }
 
     private val stateLock = Any()
-    private val registrationLock = Any()
+    private val sdkLock = Any()
 
     fun getActiveProvider(): String? = synchronized(stateLock) {
         storage.getActiveProvider() ?: legacyTokenProvider?.getLegacyRegistration()?.first
@@ -426,9 +426,11 @@ class PushChannelCoordinator(
      * Resolves a working push delivery channel WITHOUT holding [stateLock] across
      * slow SDK IPC (availability check / token fetch), so incoming push callbacks
      * in RuStorePushMessagingService / BettermostFcmMessagingService never block
-     * behind SDK registration timeouts.
+     * behind SDK registration timeouts. Serialized against [completePendingCleanup]
+     * via [sdkLock] so an in-flight token deletion can never delete a newly
+     * re-selected active token.
      */
-    fun register(preferRuStore: Boolean): PushRegistration? = synchronized(registrationLock) {
+    fun register(preferRuStore: Boolean): PushRegistration? = synchronized(sdkLock) {
         val ordered = orderAdapters(preferRuStore)
         for (adapter in ordered) {
             if (!adapter.isConfigured()) {
@@ -446,6 +448,15 @@ class PushChannelCoordinator(
                 continue
             }
 
+            val snapshotBeforeFetch = synchronized(stateLock) {
+                Triple(
+                    storage.getTokenGeneration(),
+                    storage.getActiveProvider(),
+                    storage.getActiveToken(),
+                )
+            }
+            val (generationBeforeFetch, providerBeforeFetch, tokenBeforeFetch) = snapshotBeforeFetch
+
             val token = try {
                 adapter.getToken()?.trim()
             } catch (e: Exception) {
@@ -458,8 +469,31 @@ class PushChannelCoordinator(
             }
 
             return@synchronized synchronized(stateLock) {
-                var previousProvider = storage.getActiveProvider()
-                var previousToken = storage.getActiveToken()
+                val currentGeneration = storage.getTokenGeneration()
+                val currentProvider = storage.getActiveProvider()
+                val currentToken = storage.getActiveToken()
+                if (currentGeneration > generationBeforeFetch &&
+                    currentProvider == adapter.providerId &&
+                    !currentToken.isNullOrEmpty()
+                ) {
+                    // A fresher onNewToken rotation callback arrived for this provider while
+                    // adapter.getToken() was awaiting IPC; preserve the rotated token instead
+                    // of overwriting it with the stale fetched token.
+                    if (storage.getPendingCleanupProvider() == adapter.providerId) {
+                        storage.setPendingCleanupRegistration(null, null)
+                    }
+                    val changed = providerBeforeFetch != currentProvider || tokenBeforeFetch != currentToken
+                    logger.debug("PushChannelCoordinator: preserved concurrent rotation for provider=${adapter.providerId} gen=$currentGeneration")
+                    return@synchronized PushRegistration(
+                        provider = currentProvider,
+                        token = currentToken,
+                        changed = changed,
+                        generation = currentGeneration,
+                    )
+                }
+
+                var previousProvider = currentProvider
+                var previousToken = currentToken
                 if (previousProvider == null) {
                     val legacy = legacyTokenProvider?.getLegacyRegistration()
                     if (legacy != null) {
@@ -496,35 +530,41 @@ class PushChannelCoordinator(
      * Completes deferred provider handover ONLY if BOTH [syncedPrefixedToken] AND
      * [expectedGeneration] match the current active registration under [stateLock]
      * (preventing premature deletion when a token string repeats across RuStore ->
-     * FCM -> RuStore switches). Deletes the old provider token outside [stateLock].
+     * FCM -> RuStore switches). Serialized against [register] via [sdkLock] so
+     * deleting the previous provider's token cannot race with re-selecting that
+     * provider, while keeping [stateLock] released during SDK IPC so incoming
+     * push callbacks never block.
      */
     fun completePendingCleanup(
         syncedPrefixedToken: String,
         expectedGeneration: Long? = null,
-    ): Boolean {
+    ): Boolean = synchronized(sdkLock) {
         val providerToDelete: String? = synchronized(stateLock) {
-            val pendingProvider = storage.getPendingCleanupProvider() ?: return false
-            val activeProvider = storage.getActiveProvider() ?: return false
-            val activeToken = storage.getActiveToken() ?: return false
+            val pendingProvider = storage.getPendingCleanupProvider() ?: return@synchronized null
+            val activeProvider = storage.getActiveProvider() ?: return@synchronized null
+            val activeToken = storage.getActiveToken() ?: return@synchronized null
             val currentGeneration = storage.getTokenGeneration()
             val currentPrefixed = "$activeProvider-v2:$activeToken"
             if (syncedPrefixedToken != currentPrefixed) {
                 logger.debug("PushChannelCoordinator: skipping cleanup for stale synced token")
-                return false
+                return@synchronized null
             }
             if (expectedGeneration != null && currentGeneration != expectedGeneration) {
                 logger.debug("PushChannelCoordinator: skipping cleanup for stale generation=$expectedGeneration current=$currentGeneration")
-                return false
+                return@synchronized null
             }
 
             storage.setPendingCleanupRegistration(null, null)
-            if (pendingProvider != activeProvider) pendingProvider else null
+            if (pendingProvider != activeProvider) pendingProvider else ""
         }
 
-        if (providerToDelete != null) {
+        if (providerToDelete == null) {
+            return@synchronized false
+        }
+        if (providerToDelete.isNotEmpty()) {
             cleanupPreviousProvider(providerToDelete)
         }
-        return true
+        true
     }
 
     fun onProviderTokenRotated(providerId: String, rawToken: String): PushRegistration? = synchronized(stateLock) {

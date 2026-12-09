@@ -599,6 +599,89 @@ describe('actions/remote/entry/common', () => {
                 Platform.OS = originalPlatform;
             }
         });
+
+        it('should schedule single bounded foreground reconciliation for preauth/HTTP servers without closing handover early or enqueueing background sync', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalModule = NativeModules.AndroidPushProvider;
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+
+            try {
+                Platform.OS = 'android';
+                (RESULTS as any).GRANTED = 'granted';
+                require('react-native-permissions').checkNotifications = jest.fn().mockResolvedValue({status: RESULTS.GRANTED});
+                DatabaseManager.serverDatabases = {[serverUrl]: {database: mockDatabase}} as any;
+
+                let completeCalls = 0;
+                const scheduleBgMock = jest.fn();
+                const confirmMock = jest.fn().mockResolvedValue(true);
+                const sentTokens: string[] = [];
+
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    acquireServerSyncLease: jest.fn(async (url: string) => ({
+                        serverUrl: url,
+                        leaseId: `lease-${completeCalls + 1}`,
+                        prefixedToken: 'rustore_rn-v2:tok-B',
+                        generation: 2,
+                        sessionEpoch: 1,
+                    })),
+                    completeServerSyncLease: jest.fn(async () => {
+                        completeCalls++;
+                        if (completeCalls === 1) {
+                            return {
+                                superseded: false,
+                                latestPrefixedToken: 'rustore_rn-v2:tok-B',
+                                latestGeneration: 2,
+                                confirmedUpToLatest: false,
+                                needsDelayedReconciliation: true,
+                                reconcileDelayMs: 25,
+                                foregroundReconciliationOnly: true,
+                            };
+                        }
+                        return {
+                            superseded: false,
+                            latestPrefixedToken: 'rustore_rn-v2:tok-B',
+                            latestGeneration: 2,
+                            confirmedUpToLatest: true,
+                            needsDelayedReconciliation: false,
+                            reconcileDelayMs: 0,
+                            foregroundReconciliationOnly: false,
+                        };
+                    }),
+                    confirmTokenSynced: confirmMock,
+                    scheduleBackgroundTokenSync: scheduleBgMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                mockClient.setExtraSessionProps.mockImplementation(async (deviceId: string) => {
+                    sentTokens.push(deviceId);
+                    return {};
+                });
+
+                // 1. First foreground PUT succeeds before durable deadline: handover stays open, no bg worker scheduled.
+                const firstRes = await setExtraSessionProps(serverUrl);
+                expect(firstRes).toEqual({});
+                expect(sentTokens).toEqual(['rustore_rn-v2:tok-B']);
+                expect(confirmMock).not.toHaveBeenCalled();
+                expect(scheduleBgMock).not.toHaveBeenCalled();
+
+                // 2. After bounded foreground deadline elapses, single foreground reconciliation PUT runs and closes handover.
+                await new Promise((resolve) => setTimeout(resolve, 60));
+
+                expect(sentTokens).toEqual(['rustore_rn-v2:tok-B', 'rustore_rn-v2:tok-B']);
+                expect(confirmMock).toHaveBeenCalledTimes(1);
+                expect(confirmMock).toHaveBeenCalledWith('rustore_rn-v2:tok-B');
+                expect(scheduleBgMock).not.toHaveBeenCalled();
+            } finally {
+                DatabaseManager.serverDatabases = originalServerDatabases;
+                mockQuery.fetch.mockReturnValue(['true']);
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
     });
 
     describe('verifyPushProxy', () => {
