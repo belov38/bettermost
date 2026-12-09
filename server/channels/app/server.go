@@ -95,6 +95,9 @@ const (
 var SentryDSN = "https://eaf281226106b5bba68694d1316da21c@o94110.ingest.us.sentry.io/5212327"
 
 type Server struct {
+	// lifecycleState is a LifecycleState accessed atomically.
+	lifecycleState int32
+
 	// RootRouter is the starting point for all HTTP requests to the server.
 	RootRouter *mux.Router
 
@@ -1446,6 +1449,8 @@ func (s *Server) Start() error {
 			mlog.Fatal(err.Error())
 		}
 	}
+
+	s.markReady()
 
 	return nil
 }
