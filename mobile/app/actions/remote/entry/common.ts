@@ -22,10 +22,9 @@ import {DEFAULT_LOCALE} from '@i18n';
 import {
     confirmAndroidPushTokenSynced,
     isAndroidPushProviderAvailable,
-    setAndroidServerRequiresClientSync,
     syncAndroidServerTokenWithLease,
 } from '@init/android_push_provider';
-import {lookupPreauthSecretStrict} from '@init/credentials';
+import {syncAndroidBackgroundEligibility} from '@init/credentials';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
 import {getChannelById, queryChannelsById, queryMyChannelsByChannelIds} from '@queries/servers/channel';
@@ -420,9 +419,7 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
         if (foregroundOnly && AppState.currentState !== 'active') {
             return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
         }
-        const preauthLookup = await lookupPreauthSecretStrict(serverUrl).catch(() => ({ok: false as const}));
-        const requiresClientSync = !preauthLookup.ok || Boolean(preauthLookup.secret);
-        await setAndroidServerRequiresClientSync(serverUrl, requiresClientSync).catch(() => undefined);
+        const requiresClientSync = await syncAndroidBackgroundEligibility(serverUrl).catch(() => true);
 
         const effectiveForegroundOnly = foregroundOnly || requiresClientSync || !serverUrl.trim().toLowerCase().startsWith('https://');
         if (effectiveForegroundOnly && AppState.currentState !== 'active') {

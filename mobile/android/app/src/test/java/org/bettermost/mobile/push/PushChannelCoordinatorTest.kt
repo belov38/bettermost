@@ -872,4 +872,121 @@ class PushChannelCoordinatorTest {
             poolB.shutdownNow()
         }
     }
+
+    @Test
+    fun freshInstallNoPlayServicesCandidateCallbackDoesNotPublishSnapshotWhenUnavailable() {
+        val availEntered = CountDownLatch(1)
+        val releaseAvail = CountDownLatch(1)
+        val noPlayFcm = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_FCM
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean {
+                availEntered.countDown()
+                releaseAvail.await(5, TimeUnit.SECONDS)
+                return false
+            }
+            override fun getToken(): String = "fcm-should-never-fetch"
+        }
+        val unconfiguredRuStore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, configured = false)
+        val storage = InMemoryStorage()
+        val coordinator = PushChannelCoordinator(listOf(noPlayFcm, unconfiguredRuStore), storage, NoOpLogger)
+
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val regFuture = pool.submit<PushRegistration?> {
+                coordinator.register(preferRuStore = false)
+            }
+            assertTrue(availEntered.await(5, TimeUnit.SECONDS))
+
+            // Fresh install (activeProvider == null): callback matching in-flight FCM candidate
+            // MUST be buffered and NOT publish an active snapshot before availability succeeds.
+            assertNull(coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, "fcm-premature-tok"))
+            assertNull(storage.getActiveProvider())
+            assertNull(storage.getActiveToken())
+            assertEquals(0L, storage.getTokenGeneration())
+
+            // Play Services check returns false and there is no fallback -> no registration published.
+            releaseAvail.countDown()
+            assertNull(regFuture.get(5, TimeUnit.SECONDS))
+            assertNull(storage.getActiveProvider())
+            assertNull(storage.getActiveToken())
+            assertEquals(0L, storage.getTokenGeneration())
+        } finally {
+            releaseAvail.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun bettermostFcmServiceForwardsTokenDuringRuStoreToFcmSwitchWhileSuppressingLegacySideEffects() {
+        val fcmAvailEntered = CountDownLatch(1)
+        val releaseFcmAvail = CountDownLatch(1)
+        val fcm = object : PushChannelAdapter {
+            override val providerId: String = PushChannelCoordinator.PROVIDER_FCM
+            override fun isConfigured(): Boolean = true
+            override fun isAvailable(): Boolean {
+                fcmAvailEntered.countDown()
+                releaseFcmAvail.await(5, TimeUnit.SECONDS)
+                return true
+            }
+            override fun getToken(): String = "fcm-stale-from-getToken"
+        }
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, available = true, currentToken = "rs-active-1")
+        val storage = InMemoryStorage(
+            provider = PushChannelCoordinator.PROVIDER_RUSTORE,
+            token = "rs-active-1",
+        )
+        val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger)
+        val legacySuperTokens = mutableListOf<String>()
+
+        // 1. While RuStore is active and NOT switching, stray FCM callback is suppressed (no legacy side effect).
+        val handledInactive = BettermostFcmMessagingService.dispatchFcmNewToken(
+            token = "fcm-stray-inactive",
+            forwardToCoordinator = { coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, it) != null },
+            forwardToLegacySuper = { legacySuperTokens.add(it) },
+        )
+        assertFalse(handledInactive)
+        assertEquals(emptyList<String>(), legacySuperTokens)
+        assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, storage.getActiveProvider())
+
+        // 2. RuStore becomes unavailable; register() initiates RuStore -> FCM fallback.
+        //    FCM onNewToken arrives while RuStore is still activeProvider and FCM is the candidate.
+        rustore.available = false
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val regFuture = pool.submit<PushRegistration?> {
+                coordinator.register(preferRuStore = true)
+            }
+            assertTrue(fcmAvailEntered.await(5, TimeUnit.SECONDS))
+
+            val handledDuringSwitch = BettermostFcmMessagingService.dispatchFcmNewToken(
+                token = "fcm-fresh-during-switch",
+                forwardToCoordinator = { coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, it) != null },
+                forwardToLegacySuper = { legacySuperTokens.add(it) },
+            )
+            // Buffered for candidate without triggering premature legacy superclass side effects.
+            assertFalse(handledDuringSwitch)
+            assertEquals(emptyList<String>(), legacySuperTokens)
+
+            releaseFcmAvail.countDown()
+            val reg = regFuture.get(5, TimeUnit.SECONDS)
+            assertNotNull(reg)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, reg!!.provider)
+            assertEquals("fcm-fresh-during-switch", reg.token)
+            assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, storage.getPendingCleanupProvider())
+
+            // 3. Once FCM is active, subsequent FCM rotation commits AND forwards to legacy superclass.
+            val handledActive = BettermostFcmMessagingService.dispatchFcmNewToken(
+                token = "fcm-active-rotated",
+                forwardToCoordinator = { coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, it) != null },
+                forwardToLegacySuper = { legacySuperTokens.add(it) },
+            )
+            assertTrue(handledActive)
+            assertEquals(listOf("fcm-active-rotated"), legacySuperTokens)
+            assertEquals("fcm-active-rotated", storage.getActiveToken())
+        } finally {
+            releaseFcmAvail.countDown()
+            pool.shutdownNow()
+        }
+    }
 }

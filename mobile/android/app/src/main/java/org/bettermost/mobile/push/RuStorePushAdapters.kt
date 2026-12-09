@@ -622,21 +622,21 @@ object AndroidPushChannelManager {
     fun hasPendingTokenSync(context: Context): Boolean =
         getHandoverGate(context).hasPendingSync()
 
-    fun handleRuStoreNewToken(context: Context, token: String) {
+    fun handleRuStoreNewToken(context: Context, token: String): Boolean =
         handleProviderTokenRotation(context, PushChannelCoordinator.PROVIDER_RUSTORE, token)
-    }
 
-    fun handleFcmNewToken(context: Context, token: String) {
+    fun handleFcmNewToken(context: Context, token: String): Boolean =
         handleProviderTokenRotation(context, PushChannelCoordinator.PROVIDER_FCM, token)
-    }
 
-    private fun handleProviderTokenRotation(context: Context, providerId: String, token: String) {
+    private fun handleProviderTokenRotation(context: Context, providerId: String, token: String): Boolean {
         val appContext = context.applicationContext
         // 1. Persist latest provider/token/generation BEFORE emitting any JS event or enqueuing work.
+        //    Returns false (no publish/side effects) when ignored for an inactive provider OR when
+        //    buffered for an in-flight registration candidate awaiting availability/getToken.
         val registration = getCoordinator(appContext).onProviderTokenRotated(
             providerId = providerId,
             rawToken = token,
-        ) ?: return
+        ) ?: return false
 
         val prefixedToken = SharedPreferencesPushChannelStorage.formatPrefixedToken(
             registration.provider,
@@ -654,6 +654,7 @@ object AndroidPushChannelManager {
 
         // 3. Emit JS event as a fast-path hint (with authoritative generation), NEVER as confirmation.
         emitTokenUpdatedToJS(appContext, registration)
+        return true
     }
 
     /**

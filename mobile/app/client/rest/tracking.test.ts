@@ -57,10 +57,14 @@ jest.mock('@utils/server', () => ({
     semverFromServerVersion: jest.fn((version) => version),
 }));
 
-jest.mock('@init/credentials', () => ({
-    setServerCredentials: jest.fn().mockResolvedValue(undefined),
-    setPreauthSecret: jest.fn().mockResolvedValue(true),
-}));
+jest.mock('@init/credentials', () => {
+    const actual = jest.requireActual('@init/credentials');
+    return {
+        ...actual,
+        setServerCredentials: jest.fn().mockResolvedValue(undefined),
+        setPreauthSecret: jest.fn().mockResolvedValue(true),
+    };
+});
 
 jest.mock('@managers/performance_metrics_manager', () => ({
     collectNetworkRequestData: jest.fn(),

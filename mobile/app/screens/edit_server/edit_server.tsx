@@ -11,7 +11,13 @@ import {doPing} from '@actions/remote/general';
 import {Screens} from '@constants';
 import DatabaseManager from '@database/manager';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
-import {getServerCredentials, removePreauthSecret, setPreauthSecret as storePreauthSecret} from '@init/credentials';
+import {
+    beginPreauthTransition,
+    endPreauthTransition,
+    getServerCredentials,
+    removePreauthSecret,
+    setPreauthSecret as storePreauthSecret,
+} from '@init/credentials';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
 import {getServerByDisplayName} from '@queries/app/servers';
@@ -202,112 +208,121 @@ const EditServer = ({server, theme}: ServerProps) => {
         // Only validate server connection if preauth secret has changed
         const preauthSecretChanged = preauthSecret.trim() !== initialPreauthSecret.trim();
         if (preauthSecretChanged) {
-            const isValidServer = await validateServer();
-            if (!isValidServer) {
-                // Validation put the candidate secret on the live client, so put the stored one back.
-                try {
-                    await applyPreauthSecretHeader(initialPreauthSecret.trim());
-                } catch (error) {
-                    logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
-                }
-                setSaving(false);
-                return;
-            }
+            await beginPreauthTransition(server.url);
         }
-
-        // Save display name
-        await DatabaseManager.updateServerDisplayName(server.url, displayName);
-
-        if (preauthSecretChanged) {
-            const trimmedSecret = preauthSecret.trim();
-            if (trimmedSecret) {
-                const stored = await storePreauthSecret(server.url, trimmedSecret);
-                if (!stored) {
+        try {
+            if (preauthSecretChanged) {
+                const isValidServer = await validateServer();
+                if (!isValidServer) {
+                    // Validation put the candidate secret on the live client, so put the stored one back.
                     try {
                         await applyPreauthSecretHeader(initialPreauthSecret.trim());
                     } catch (error) {
                         logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
                     }
-                    showPreauthSaveError();
+                    setSaving(false);
                     return;
                 }
-            } else {
-                const removed = await removePreauthSecret(server.url);
-                if (!removed) {
-                    try {
-                        await applyPreauthSecretHeader(initialPreauthSecret.trim());
-                    } catch (error) {
-                        logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
+            }
+
+            // Save display name
+            await DatabaseManager.updateServerDisplayName(server.url, displayName);
+
+            if (preauthSecretChanged) {
+                const trimmedSecret = preauthSecret.trim();
+                if (trimmedSecret) {
+                    const stored = await storePreauthSecret(server.url, trimmedSecret);
+                    if (!stored) {
+                        try {
+                            await applyPreauthSecretHeader(initialPreauthSecret.trim());
+                        } catch (error) {
+                            logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
+                        }
+                        showPreauthSaveError();
+                        return;
                     }
-                    showPreauthSaveError();
-                    return;
+                } else {
+                    const removed = await removePreauthSecret(server.url);
+                    if (!removed) {
+                        try {
+                            await applyPreauthSecretHeader(initialPreauthSecret.trim());
+                        } catch (error) {
+                            logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
+                        }
+                        showPreauthSaveError();
+                        return;
+                    }
                 }
-            }
 
-            const credentials = await getServerCredentials(server.url);
+                const credentials = await getServerCredentials(server.url);
 
-            // Re-apply if a client exists; otherwise create one with the new secret.
-            let hasClient = true;
-            try {
-                NetworkManager.getClient(server.url);
-            } catch {
-                hasClient = false;
-            }
-
-            // Keychain already has the new value; put the previous one back so a later save that
-            // thinks nothing changed cannot leave the wrong secret stored.
-            const failClientSync = async (context: string) => {
-                const rolledBack = await restorePreviousPreauthSecret(server.url, initialPreauthSecret);
-                if (!rolledBack) {
-                    logWarning(`EditServer.handleUpdate: could not roll back preauth secret after ${context}`);
-                }
-                const credentialsAfterRollback = rolledBack ? undefined : await getServerCredentials(server.url);
-                const secretForClient = clientSecretAfterPreauthRollback(
-                    rolledBack,
-                    initialPreauthSecret,
-                    credentialsAfterRollback?.preauthSecret,
-                    trimmedSecret,
-                );
+                // Re-apply if a client exists; otherwise create one with the new secret.
+                let hasClient = true;
                 try {
-                    await applyPreauthSecretHeader(secretForClient.trim());
-                } catch (restoreError) {
-                    logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(restoreError));
+                    NetworkManager.getClient(server.url);
+                } catch {
+                    hasClient = false;
                 }
-                setPreauthSecretError(formatMessage({
-                    id: 'mobile.server.validation.error',
-                    defaultMessage: 'Unable to validate server. Please check your connection and try again.',
-                }));
-                setShowAdvancedOptions(true);
-                setSaving(false);
-            };
 
-            if (hasClient) {
+                // Keychain already has the new value; put the previous one back so a later save that
+                // thinks nothing changed cannot leave the wrong secret stored.
+                const failClientSync = async (context: string) => {
+                    const rolledBack = await restorePreviousPreauthSecret(server.url, initialPreauthSecret);
+                    if (!rolledBack) {
+                        logWarning(`EditServer.handleUpdate: could not roll back preauth secret after ${context}`);
+                    }
+                    const credentialsAfterRollback = rolledBack ? undefined : await getServerCredentials(server.url);
+                    const secretForClient = clientSecretAfterPreauthRollback(
+                        rolledBack,
+                        initialPreauthSecret,
+                        credentialsAfterRollback?.preauthSecret,
+                        trimmedSecret,
+                    );
+                    try {
+                        await applyPreauthSecretHeader(secretForClient.trim());
+                    } catch (restoreError) {
+                        logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(restoreError));
+                    }
+                    setPreauthSecretError(formatMessage({
+                        id: 'mobile.server.validation.error',
+                        defaultMessage: 'Unable to validate server. Please check your connection and try again.',
+                    }));
+                    setShowAdvancedOptions(true);
+                    setSaving(false);
+                };
+
+                if (hasClient) {
+                    try {
+                        await applyPreauthSecretHeader(trimmedSecret);
+                    } catch (error) {
+                        logWarning('EditServer.handleUpdate: could not update preauth header', getFullErrorMessage(error));
+                        await failClientSync('header failure');
+                        return;
+                    }
+                } else {
+                    try {
+                        await NetworkManager.createClient(server.url, credentials?.token, trimmedSecret || undefined);
+                    } catch (error) {
+                        logWarning('EditServer.handleUpdate: could not create client', getFullErrorMessage(error));
+                        await failClientSync('createClient failure');
+                        return;
+                    }
+                }
+
                 try {
-                    await applyPreauthSecretHeader(trimmedSecret);
+                    // WebsocketManager.initializeClient reuses the existing client and never re-reads
+                    // the keychain, so the client has to be rebuilt for the new secret to be used.
+                    if (credentials?.token) {
+                        await WebsocketManager.createClient(server.url, credentials.token, trimmedSecret || undefined);
+                        await WebsocketManager.initializeClient(server.url);
+                    }
                 } catch (error) {
-                    logWarning('EditServer.handleUpdate: could not update preauth header', getFullErrorMessage(error));
-                    await failClientSync('header failure');
-                    return;
-                }
-            } else {
-                try {
-                    await NetworkManager.createClient(server.url, credentials?.token, trimmedSecret || undefined);
-                } catch (error) {
-                    logWarning('EditServer.handleUpdate: could not create client', getFullErrorMessage(error));
-                    await failClientSync('createClient failure');
-                    return;
+                    logWarning('EditServer.handleUpdate: could not rebuild the WebSocket client', getFullErrorMessage(error));
                 }
             }
-
-            try {
-                // WebsocketManager.initializeClient reuses the existing client and never re-reads
-                // the keychain, so the client has to be rebuilt for the new secret to be used.
-                if (credentials?.token) {
-                    await WebsocketManager.createClient(server.url, credentials.token, trimmedSecret || undefined);
-                    await WebsocketManager.initializeClient(server.url);
-                }
-            } catch (error) {
-                logWarning('EditServer.handleUpdate: could not rebuild the WebSocket client', getFullErrorMessage(error));
+        } finally {
+            if (preauthSecretChanged) {
+                endPreauthTransition(server.url);
             }
         }
 

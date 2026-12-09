@@ -28,7 +28,7 @@ import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
-import {lookupPreauthSecretStrict} from '@init/credentials';
+import {syncAndroidBackgroundEligibility} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import {getDeviceToken} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
@@ -52,7 +52,6 @@ import {
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
     scheduleAndroidBackgroundTokenSync,
-    setAndroidServerRequiresClientSync,
     subscribeAndroidPushTokenUpdates,
     type AndroidPushTokenEvent,
 } from './android_push_provider';
@@ -443,9 +442,7 @@ class PushNotificationsSingleton {
             let requiresClientSync = false;
             try {
                 if (useAndroidProvider) {
-                    const lookup = await lookupPreauthSecretStrict(serverUrl).catch(() => ({ok: false as const}));
-                    requiresClientSync = !lookup.ok || Boolean(lookup.secret);
-                    await setAndroidServerRequiresClientSync(serverUrl, requiresClientSync).catch(() => undefined);
+                    requiresClientSync = await syncAndroidBackgroundEligibility(serverUrl).catch(() => true);
                 }
                 const serverForegroundOnly = foregroundOnly || (useAndroidProvider && (requiresClientSync || !serverUrl.trim().toLowerCase().startsWith('https://')));
                 if (serverForegroundOnly && AppState.currentState !== 'active') {

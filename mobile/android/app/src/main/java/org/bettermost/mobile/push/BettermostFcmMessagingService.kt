@@ -20,6 +20,25 @@ import com.wix.reactnativenotifications.fcm.FcmInstanceIdListenerService
 class BettermostFcmMessagingService : FcmInstanceIdListenerService() {
     companion object {
         private const val TAG = "BettermostFcmService"
+
+        /**
+         * Always forwards incoming FCM token callbacks to the coordinator so in-flight
+         * RuStore -> FCM candidate selection never loses a valid rotation callback, while
+         * only forwarding to the legacy react-native-notifications superclass when the
+         * coordinator confirmed FCM accepted the rotation as active (suppressing legacy
+         * side effects for inactive or not-yet-committed candidate callbacks).
+         */
+        internal fun dispatchFcmNewToken(
+            token: String,
+            forwardToCoordinator: (String) -> Boolean,
+            forwardToLegacySuper: (String) -> Unit,
+        ): Boolean {
+            val handledAsActive = forwardToCoordinator(token)
+            if (handledAsActive) {
+                forwardToLegacySuper(token)
+            }
+            return handledAsActive
+        }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
@@ -47,14 +66,13 @@ class BettermostFcmMessagingService : FcmInstanceIdListenerService() {
     }
 
     override fun onNewToken(token: String) {
-        if (AndroidPushChannelManager.getActiveProvider(applicationContext).let {
-                it != null && it != PushChannelCoordinator.PROVIDER_FCM
-            }
-        ) {
-            TurboLog.d(TAG, "Ignoring FCM token rotation because another push channel is active")
-            return
+        val handledAsActive = dispatchFcmNewToken(
+            token = token,
+            forwardToCoordinator = { AndroidPushChannelManager.handleFcmNewToken(applicationContext, it) },
+            forwardToLegacySuper = { super.onNewToken(it) },
+        )
+        if (!handledAsActive) {
+            TurboLog.d(TAG, "Suppressed legacy FCM onNewToken side effects (buffered for candidate or inactive provider)")
         }
-        AndroidPushChannelManager.handleFcmNewToken(applicationContext, token)
-        super.onNewToken(token)
     }
 }

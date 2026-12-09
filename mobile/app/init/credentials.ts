@@ -6,6 +6,7 @@ import * as KeyChain from 'react-native-keychain';
 
 import DatabaseManager from '@database/manager';
 import {setAndroidServerRequiresClientSync} from '@init/android_push_provider';
+import EphemeralStore from '@store/ephemeral_store';
 import {getFullErrorMessage} from '@utils/errors';
 import {logDebug, logWarning} from '@utils/log';
 import {getIOSAppGroupDetails} from '@utils/mattermost_managed';
@@ -59,8 +60,115 @@ const getLegacyPreauthSecretOptions = (): KeyChain.BaseOptions => ({
     accessGroup: getKeychainAccessGroup(),
 });
 
+const preauthStateEpochs = new Map<string, number>();
+const activePreauthTransitions = new Map<string, number>();
+const livePreauthSecretActive = new Map<string, boolean>();
+const eligibilityBridgeQueues = new Map<string, Promise<unknown>>();
+
+const bumpPreauthStateEpoch = (serverUrl: string): number => {
+    const next = (preauthStateEpochs.get(serverUrl) ?? 0) + 1;
+    preauthStateEpochs.set(serverUrl, next);
+    return next;
+};
+
+const enqueueEligibilityBridgeUpdate = <T>(serverUrl: string, task: () => Promise<T>): Promise<T> => {
+    const previous = eligibilityBridgeQueues.get(serverUrl) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    const tracked = run.finally(() => {
+        if (eligibilityBridgeQueues.get(serverUrl) === tracked) {
+            eligibilityBridgeQueues.delete(serverUrl);
+        }
+    });
+    eligibilityBridgeQueues.set(serverUrl, tracked);
+    return run;
+};
+
+const hasConservativePreauthSignal = (serverUrl: string): boolean => {
+    if (!serverUrl.trim().toLowerCase().startsWith('https://')) {
+        return true;
+    }
+    if ((activePreauthTransitions.get(serverUrl) ?? 0) > 0) {
+        return true;
+    }
+    if (livePreauthSecretActive.get(serverUrl) === true) {
+        return true;
+    }
+    return Boolean(EphemeralStore.getPendingPreauthSecret(serverUrl));
+};
+
+export const invalidateAndroidBackgroundEligibility = (serverUrl: string): Promise<boolean> => {
+    bumpPreauthStateEpoch(serverUrl);
+    return enqueueEligibilityBridgeUpdate(serverUrl, async () => {
+        await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+        return true;
+    });
+};
+
+export const noteLivePreauthSecretHeader = (serverUrl: string, hasLiveSecret: boolean): Promise<boolean> => {
+    livePreauthSecretActive.set(serverUrl, hasLiveSecret);
+    return invalidateAndroidBackgroundEligibility(serverUrl);
+};
+
+export const beginPreauthTransition = (serverUrl: string): Promise<boolean> => {
+    activePreauthTransitions.set(serverUrl, (activePreauthTransitions.get(serverUrl) ?? 0) + 1);
+    return invalidateAndroidBackgroundEligibility(serverUrl);
+};
+
+export const endPreauthTransition = (serverUrl: string): void => {
+    const current = activePreauthTransitions.get(serverUrl) ?? 0;
+    if (current <= 1) {
+        activePreauthTransitions.delete(serverUrl);
+    } else {
+        activePreauthTransitions.set(serverUrl, current - 1);
+    }
+};
+
+/**
+ * Classifies and syncs Android native background-worker eligibility conservatively across
+ * live client headers, active Edit Server / KeyChain transitions, pending EphemeralStore
+ * secrets, and persisted KeyChain storage, fenced by a monotonic per-server epoch and
+ * serialized bridge queue so a stale lookup can never re-enable background sync after a
+ * newer invalidation or provisional preauth update.
+ *
+ * @returns `true` if foreground client sync is required (native worker disabled), `false` if opted in.
+ */
+export const syncAndroidBackgroundEligibility = async (serverUrl: string): Promise<boolean> => {
+    const epochBefore = preauthStateEpochs.get(serverUrl) ?? 0;
+
+    if (hasConservativePreauthSignal(serverUrl)) {
+        await enqueueEligibilityBridgeUpdate(serverUrl, async () => {
+            await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+        });
+        return true;
+    }
+
+    const lookup = await lookupPreauthSecretStrict(serverUrl).catch(() => ({ok: false as const}));
+    const epochAfter = preauthStateEpochs.get(serverUrl) ?? 0;
+
+    if (!lookup.ok || Boolean(lookup.secret) || epochAfter !== epochBefore || hasConservativePreauthSignal(serverUrl)) {
+        await enqueueEligibilityBridgeUpdate(serverUrl, async () => {
+            await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+        });
+        return true;
+    }
+
+    return enqueueEligibilityBridgeUpdate(serverUrl, async () => {
+        const finalEpoch = preauthStateEpochs.get(serverUrl) ?? 0;
+        if (finalEpoch !== epochBefore || hasConservativePreauthSignal(serverUrl)) {
+            await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+            return true;
+        }
+        await setAndroidServerRequiresClientSync(serverUrl, false).catch(() => undefined);
+        return false;
+    });
+};
+
 export const clearCachedServerCredentials = () => {
     cachedServerCredentials = undefined;
+    preauthStateEpochs.clear();
+    activePreauthTransitions.clear();
+    livePreauthSecretActive.clear();
+    eligibilityBridgeQueues.clear();
 };
 
 const replaceCachedCredential = (serverUrl: string, credential: ServerCredential | null) => {
@@ -155,10 +263,10 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
         return false;
     }
 
-    // Conservatively invalidate native background-worker eligibility BEFORE yielding
-    // to KeyChain so a concurrent background token rotation cannot send on a stale
-    // non-preauth classification even if the KeyChain write is in flight or fails.
-    await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+    // Conservatively invalidate native background-worker eligibility and hold a preauth
+    // transition fence BEFORE yielding to KeyChain so concurrent push registration cannot
+    // observe empty KeyChain and re-enable background workers.
+    await beginPreauthTransition(serverUrl);
 
     try {
         const stored = await KeyChain.setGenericPassword(PREAUTH_SECRET_ACCOUNT, preauthSecret, {
@@ -174,19 +282,26 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
     } catch (e) {
         logWarning('setPreauthSecret: could not set preauth secret', getFullErrorMessage(e));
         return false;
+    } finally {
+        endPreauthTransition(serverUrl);
     }
 };
 
 export const removeServerCredentials = async (serverUrl: string) => {
-    await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
-    await KeyChain.resetInternetCredentials({server: serverUrl});
-    replaceCachedCredential(serverUrl, null);
+    await beginPreauthTransition(serverUrl);
+    try {
+        livePreauthSecretActive.delete(serverUrl);
+        await KeyChain.resetInternetCredentials({server: serverUrl});
+        replaceCachedCredential(serverUrl, null);
+    } finally {
+        endPreauthTransition(serverUrl);
+    }
 };
 
 export const removePreauthSecret = async (serverUrl: string): Promise<boolean> => {
-    // Conservatively invalidate native background eligibility before changing or clearing
-    // preauth configuration; next foreground sync will re-classify once verified.
-    await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+    // Conservatively invalidate native background eligibility and hold a transition fence
+    // while clearing preauth configuration; next foreground sync will re-classify once verified.
+    await beginPreauthTransition(serverUrl);
     try {
         const reset = await KeyChain.resetGenericPassword(getPreauthSecretOptions(serverUrl));
         if (reset === false) {
@@ -197,6 +312,8 @@ export const removePreauthSecret = async (serverUrl: string): Promise<boolean> =
     } catch (e) {
         logWarning('removePreauthSecret: could not remove preauth secret', getFullErrorMessage(e));
         return false;
+    } finally {
+        endPreauthTransition(serverUrl);
     }
 };
 
@@ -221,7 +338,7 @@ export const lookupPreauthSecretStrict = async (serverUrl: string): Promise<{ok:
         const preauthCredentials = await KeyChain.getGenericPassword(getPreauthSecretOptions(serverUrl));
         return {ok: true, secret: preauthCredentials ? preauthCredentials.password : undefined};
     } catch (e) {
-        await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+        await invalidateAndroidBackgroundEligibility(serverUrl).catch(() => undefined);
         logWarning('lookupPreauthSecretStrict: could not read preauth secret', getFullErrorMessage(e));
         return {ok: false};
     }

@@ -6,8 +6,7 @@ import {DeviceEventEmitter, Platform} from 'react-native';
 
 import {CollectNetworkMetrics} from '@assets/config.json';
 import {Events} from '@constants';
-import {setAndroidServerRequiresClientSync} from '@init/android_push_provider';
-import {setPreauthSecret, setServerCredentials} from '@init/credentials';
+import {noteLivePreauthSecretHeader, setPreauthSecret, setServerCredentials} from '@init/credentials';
 import NetworkPerformanceManager from '@managers/network_performance_manager';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {NetworkRequestMetrics} from '@managers/performance_metrics_manager/constant';
@@ -85,8 +84,8 @@ export default class ClientTracking {
         // Clear the header with setPreauthSecretHeader(''); clear storage with removePreauthSecret.
         // The secret is still persisted below, but it is only sent over TLS.
         if (preauthSecret) {
-            // Invalidate native background eligibility before yielding to credential persistence.
-            setAndroidServerRequiresClientSync(this.apiClient.baseUrl, true).catch(() => undefined);
+            // Record live preauth state and invalidate native background eligibility BEFORE yielding.
+            noteLivePreauthSecretHeader(this.apiClient.baseUrl, true).catch(() => undefined);
         }
         if (preauthSecret && isSecureUrl(this.apiClient.baseUrl)) {
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = preauthSecret;
@@ -117,10 +116,11 @@ export default class ClientTracking {
      * "Task created in a session that has been invalidated".
      */
     async setPreauthSecretHeader(preauthSecret: string) {
-        // Conservatively revoke native background-worker eligibility BEFORE publishing
-        // a changed/cleared preauth header on the live client (e.g. Edit Server flow).
-        await setAndroidServerRequiresClientSync(this.apiClient.baseUrl, true).catch(() => undefined);
         const headerValue = isSecureUrl(this.apiClient.baseUrl) ? preauthSecret : '';
+
+        // Track provisional/live preauth header state and revoke native background eligibility
+        // BEFORE publishing header changes on the live client (e.g. Edit Server validation).
+        await noteLivePreauthSecretHeader(this.apiClient.baseUrl, Boolean(headerValue)).catch(() => undefined);
         if (headerValue) {
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = headerValue;
         } else {

@@ -602,17 +602,20 @@ class PushChannelCoordinator(
         }
 
         val activeProvider = storage.getActiveProvider() ?: legacyTokenProvider?.getLegacyRegistration()?.first
-        if (activeProvider != null && activeProvider != providerId) {
+        if (activeProvider != providerId) {
             if (registrationCandidateProvider == providerId) {
-                // Provider is currently being selected by register(); capture its fresher rotated
-                // token so register() commits it atomically with proper handover instead of
-                // discarding it or overwriting it with a stale getToken() result.
+                // Provider is currently being selected by register() (either on a fresh install
+                // with activeProvider == null or while switching from another active provider).
+                // Buffer the token so register() commits it ONLY if availability and getToken()
+                // succeed; if unavailable or failed, register() discards it without publishing.
                 candidateRotatedToken = token
                 logger.debug("PushChannelCoordinator: buffered rotated token for in-flight candidate provider=$providerId")
                 return null
             }
-            logger.debug("PushChannelCoordinator: ignoring rotated token from inactive provider=$providerId active=$activeProvider")
-            return null
+            if (activeProvider != null) {
+                logger.debug("PushChannelCoordinator: ignoring rotated token from inactive provider=$providerId active=$activeProvider")
+                return null
+            }
         }
 
         if (registrationCandidateProvider == providerId) {
