@@ -568,13 +568,14 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 	}
 
 	// Claim node ownership immediately on WebSocket registration so a stale disconnect or grace
-	// timer on another HA node is fenced right away (before runner.hello even arrives).
+	// timer on another HA node is fenced right away (before runner.hello even arrives). The claim
+	// also stamps the heartbeat so other pods' stale-owner sweeps see the runner as live.
 	nextStatus := currentStatus
 	if !nextStatus.IsValid() || nextStatus == model.AgentEnvStatusDegraded || nextStatus == model.AgentEnvStatusSuspended {
 		nextStatus = model.AgentEnvStatusWaking
 	}
 	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
-	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, nextStatus, g.cfg.NodeID, 0); err != nil {
+	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, nextStatus, g.cfg.NodeID, model.GetMillis()); err != nil {
 		g.logger().Warn("Failed to claim environment node ownership on runner connect", mlog.String("env_id", conn.envID), mlog.Err(err))
 	}
 	return true

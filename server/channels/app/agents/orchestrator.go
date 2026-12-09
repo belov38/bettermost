@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
@@ -283,6 +284,9 @@ type OrchestratorConfig struct {
 	NodeID                string
 	DisconnectGracePeriod time.Duration
 	PostCheckpointEvery   time.Duration
+	// SweepMutexAPI backs the cluster.Mutex that lets at most one pod run the periodic
+	// stale-owner sweep at a time. Nil runs the sweep without a mutex.
+	SweepMutexAPI cluster.MutexPluginAPI
 }
 
 // Request/Response DTOs used by Orchestrator & API4 handlers.
@@ -432,6 +436,7 @@ type Orchestrator struct {
 	providerAuth       *providerAuthManager
 	providerAuthRouter ProviderAuthCommandRouter
 	nodeID             string
+	sweepMutexAPI      cluster.MutexPluginAPI
 
 	mu                sync.Mutex
 	closed            bool
@@ -451,6 +456,10 @@ type Orchestrator struct {
 	drainTimers       map[string]*time.Timer           // threadID -> scheduled queued-run retry drain timer
 	runUploadQuotas   map[string]*runUploadQuota       // runID -> per-run attachment upload file count & byte total (enforced per node in HA)
 	onRunUntracked    func(runID string)               // optional hook invoked when a run finishes (e.g., to clear MCP per-run counters)
+
+	staleSweepInterval time.Duration // test override of the periodic stale-owner sweep period; zero computes it
+	staleSweepStop     chan struct{} // closed to stop the periodic stale-owner sweep; guarded by mu
+	staleSweepDone     chan struct{} // closed when the periodic stale-owner sweep goroutine exits; guarded by mu
 }
 
 func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
@@ -486,6 +495,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		providerAuth:       newPersistentProviderAuthManager(cfg.Store, tokenSigner, nodeID, cfg.Host.Logger()),
 		providerAuthRouter: cfg.ProviderAuthRouter,
 		nodeID:             nodeID,
+		sweepMutexAPI:      cfg.SweepMutexAPI,
 		threadLocks:        make(map[string]*lockEntry),
 		envLocks:           make(map[string]*lockEntry),
 		runLocks:           make(map[string]*lockEntry),
@@ -687,9 +697,15 @@ func (o *Orchestrator) lockRequest(reqID string) func() {
 	return o.acquireKeyedLock(o.requestLocks, reqID)
 }
 
-// Start runs cluster-safe, SQL-fenced crash recovery for environments previously attached to this node.
-// It is a no-op when HarnessSettings.Enable is false.
+// Start runs cluster-safe, SQL-fenced crash recovery: first for environments previously attached
+// to this node (unconditionally: they belong to an earlier process with the same node ID), then
+// for other nodes' environments whose heartbeat is stale (dead pods and legacy "local" rows).
+// Finally it starts the periodic stale-owner sweep, which Shutdown stops. Recovery is a no-op
+// when HarnessSettings.Enable is false.
 func (o *Orchestrator) Start(rctx request.CTX) error {
+	// Started on every return path so enabling the harness at runtime is covered too; each tick
+	// is a no-op (no DB or mutex access) while HarnessSettings.Enable is false.
+	defer o.startStaleOwnerSweeper()
 	if !o.isEnabled() {
 		return nil
 	}
@@ -739,6 +755,10 @@ func (o *Orchestrator) Start(rctx request.CTX) error {
 			mlog.Int("expired_requests", int(totalExpired)),
 		)
 	}
+
+	if _, err := o.sweepStaleOwners(rctx, o.nodeID); err != nil {
+		return fmt.Errorf("crash recovery stale owner sweep: %w", err)
+	}
 	return nil
 }
 
@@ -757,6 +777,7 @@ func (o *Orchestrator) Shutdown() {
 		delete(o.drainTimers, threadID)
 	}
 	o.mu.Unlock()
+	o.stopStaleOwnerSweeper()
 	o.gateway.Shutdown()
 }
 
