@@ -20,6 +20,7 @@ import {Client} from '@client/rest';
 import * as ClientConstants from '@client/rest/constants';
 import ClientError from '@client/rest/error';
 import {CERTIFICATE_ERRORS} from '@constants/network';
+import {noteLivePreauthSecretHeader} from '@init/credentials';
 import ManagedApp from '@init/managed_app';
 import {toMilliseconds} from '@utils/datetime';
 import {getIntlShape} from '@utils/general';
@@ -109,6 +110,9 @@ class NetworkManagerSingleton {
         const config = await this.buildConfig(serverUrl, preauthSecret);
 
         try {
+            if (preauthSecret && isSecureUrl(serverUrl)) {
+                await noteLivePreauthSecretHeader(serverUrl, true);
+            }
             const {client} = await getOrCreateAPIClient(serverUrl, config, this.clientErrorEventHandler);
             const csrfToken = await getCSRFFromCookie(serverUrl);
 

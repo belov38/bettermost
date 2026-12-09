@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kyokomi/emoji"
 
@@ -186,7 +187,7 @@ func (me *RuStoreNotificationServer) Initialize() error {
 	} else {
 		parsed, err := url.Parse(endpoint)
 		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-			return fmt.Errorf("rustore push notifications invalid Endpoint (must be absolute https URL): %q", endpoint)
+			return errors.New("rustore push notifications invalid Endpoint: must be an absolute https URL without userinfo, query, or fragment")
 		}
 		endpoint = strings.TrimRight(endpoint, "/")
 	}
@@ -470,6 +471,7 @@ func isASCIIKey(key string) bool {
 // token REMOVE.
 func hasAmbiguousJSONObjectKeys(body []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
 	var checkValue func(firstToken json.Token) bool
 	checkValue = func(tok json.Token) bool {
 		delim, ok := tok.(json.Delim)
@@ -546,7 +548,10 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 
 	var env ruStoreErrorEnvelope
 	if len(body) > 0 {
-		if hasAmbiguousJSONObjectKeys(body) {
+		// Require valid raw UTF-8 before destructive error classification so
+		// encoding/json's replacement-character coercion cannot turn malformed
+		// bytes into a recognized token-removal signal.
+		if !utf8.Valid(body) || hasAmbiguousJSONObjectKeys(body) {
 			return apiErr
 		}
 		dec := json.NewDecoder(bytes.NewReader(body))
@@ -558,10 +563,20 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 			p := env.Error
 			rawStatus := strings.TrimSpace(p.Status)
 			var rawDetailErrorCode string
+			var normalizedDetailErrorCode string
 			for _, d := range p.Details {
-				if ec := strings.TrimSpace(d.ErrorCode); ec != "" {
+				ec := strings.TrimSpace(d.ErrorCode)
+				if ec == "" {
+					continue
+				}
+				upper := strings.ToUpper(ec)
+				if rawDetailErrorCode == "" {
 					rawDetailErrorCode = ec
-					break
+					normalizedDetailErrorCode = upper
+				} else if upper != normalizedDetailErrorCode {
+					// Contradictory non-empty detail error codes are ambiguous and
+					// must never trigger destructive token removal.
+					return apiErr
 				}
 			}
 
@@ -616,12 +631,14 @@ func isRuStoreInvalidToken(err error) bool {
 
 	if apiErr.HTTPStatus == http.StatusNotFound &&
 		apiErr.Status == ruStoreNotFound &&
+		(apiErr.ErrorCode == "" || apiErr.ErrorCode == ruStoreNotFound || apiErr.ErrorCode == unregistered) &&
 		isDocumentedRuStoreNotFoundTokenMessage(apiErr.message) {
 		return true
 	}
 
 	if apiErr.HTTPStatus == http.StatusBadRequest &&
 		apiErr.Status == invalidArgument &&
+		(apiErr.ErrorCode == "" || apiErr.ErrorCode == invalidArgument) &&
 		isDocumentedRuStoreMalformedTokenMessage(apiErr.message) {
 		return true
 	}

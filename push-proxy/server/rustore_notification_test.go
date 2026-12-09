@@ -894,6 +894,136 @@ func TestRuStoreDuplicateJSONKeysNeverRemoveToken(t *testing.T) {
 	assert.True(t, isRuStoreInvalidToken(validExact400))
 }
 
+func TestRuStoreHardenedErrorClassificationAndEndpointRedaction(t *testing.T) {
+	t.Run("invalid raw UTF-8 bytes in JSON error body never trigger REMOVE", func(t *testing.T) {
+		invalidUTF8 := append(
+			[]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"bad `),
+			0xff, 0xfe,
+		)
+		invalidUTF8 = append(invalidUTF8, []byte(`","details":[{"errorCode":"UNREGISTERED"}]}}`)...)
+
+		srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write(invalidUTF8)
+		}, nil, nil)
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: "healthy-token-invalid-utf8",
+			Type:     model.PushTypeMessage,
+		})
+		assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=404 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
+	})
+
+	t.Run("arbitrary large metadata numbers succeed key scan via UseNumber", func(t *testing.T) {
+		body := `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","metadata":{"hugeFloat":1e309,"hugeInt":999999999999999999999999999999999999999999},"details":[{"errorCode":"UNREGISTERED"}]}}`
+		apiErr := parseRuStoreAPIError(http.StatusNotFound, []byte(body))
+		assert.True(t, apiErr.Structured)
+		assert.True(t, isRuStoreInvalidToken(apiErr))
+	})
+
+	t.Run("contradictory nonempty detail errorCodes in either order never trigger REMOVE", func(t *testing.T) {
+		contradictoryCases := []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{
+				name:   "UNREGISTERED then INTERNAL",
+				status: http.StatusNotFound,
+				body:   `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"},{"errorCode":"INTERNAL"}]}}`,
+			},
+			{
+				name:   "INTERNAL then UNREGISTERED",
+				status: http.StatusNotFound,
+				body:   `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"INTERNAL"},{"errorCode":"UNREGISTERED"}]}}`,
+			},
+			{
+				name:   "UNREGISTERED then unknown custom code",
+				status: http.StatusNotFound,
+				body:   `{"error":{"code":404,"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"},{"errorCode":"CUSTOM_RETRYABLE"}]}}`,
+			},
+			{
+				name:   "single INTERNAL detail contradicts NOT_FOUND message fallback",
+				status: http.StatusNotFound,
+				body:   `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"INTERNAL"}]}}`,
+			},
+			{
+				name:   "single QUOTA_EXCEEDED detail contradicts INVALID_ARGUMENT message fallback",
+				status: http.StatusBadRequest,
+				body:   `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token","details":[{"errorCode":"QUOTA_EXCEEDED"}]}}`,
+			},
+		}
+
+		for _, tc := range contradictoryCases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(tc.body))
+				}, nil, nil)
+
+				resp := srv.SendNotification(2, &model.PushNotification{
+					ServerId: "srv-1",
+					DeviceId: "healthy-token-contradictory",
+					Type:     model.PushTypeMessage,
+				})
+				assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+			})
+		}
+
+		// Non-contradictory details (metadata entry without errorCode + single UNREGISTERED, or repeated UNREGISTERED) still REMOVE.
+		withMetadata := parseRuStoreAPIError(http.StatusNotFound, []byte(`{"error":{"code":404,"status":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.rpc.DebugInfo"},{"errorCode":"UNREGISTERED"}]}}`))
+		assert.True(t, isRuStoreInvalidToken(withMetadata))
+
+		sameRepeated := parseRuStoreAPIError(http.StatusNotFound, []byte(`{"error":{"code":404,"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"},{"errorCode":"unregistered"}]}}`))
+		assert.True(t, isRuStoreInvalidToken(sameRepeated))
+	})
+
+	t.Run("invalid configured Endpoint is redacted from startup error including userinfo and query", func(t *testing.T) {
+		logger, err := mlog.NewLogger()
+		require.NoError(t, err)
+
+		invalidEndpoints := []struct {
+			endpoint string
+			secrets  []string
+		}{
+			{
+				endpoint: "https://admin:super-secret-pass@vkpns.rustore.ru",
+				secrets:  []string{"admin", "super-secret-pass", "vkpns.rustore.ru"},
+			},
+			{
+				endpoint: "https://vkpns.rustore.ru?api_key=query-secret-123",
+				secrets:  []string{"query-secret-123", "api_key", "vkpns.rustore.ru"},
+			},
+			{
+				endpoint: "http://internal-proxy.local/secret-path",
+				secrets:  []string{"internal-proxy.local", "secret-path"},
+			},
+			{
+				endpoint: "https://vkpns.rustore.ru#fragment-secret",
+				secrets:  []string{"fragment-secret", "vkpns.rustore.ru"},
+			},
+		}
+
+		for _, tc := range invalidEndpoints {
+			srv := NewRuStoreNotificationServer(RuStorePushSettings{
+				Type:         pushNotifyRuStoreReactNative,
+				ProjectID:    "project-42",
+				ServiceToken: "s2s-secret-token",
+				Endpoint:     tc.endpoint,
+			}, logger, nil, nil, 30, 8)
+			initErr := srv.Initialize()
+			require.Error(t, initErr)
+			for _, secret := range tc.secrets {
+				assert.NotContains(t, initErr.Error(), secret)
+			}
+		}
+	})
+}
+
 func TestServerRoutesRuStoreHuaweiFcmAndApnsIndependently(t *testing.T) {
 	logger, err := mlog.NewLogger()
 	require.NoError(t, err)

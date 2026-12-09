@@ -5,7 +5,10 @@ import {Platform} from 'react-native';
 import * as KeyChain from 'react-native-keychain';
 
 import DatabaseManager from '@database/manager';
-import {setAndroidServerRequiresClientSync} from '@init/android_push_provider';
+import {
+    hasNativeAndroidBackgroundSyncWorker,
+    setAndroidServerRequiresClientSync,
+} from '@init/android_push_provider';
 import EphemeralStore from '@store/ephemeral_store';
 import {getFullErrorMessage} from '@utils/errors';
 import {logDebug, logWarning} from '@utils/log';
@@ -99,7 +102,7 @@ const bumpPreauthStateEpoch = (serverUrl: string): number => {
 const enqueueEligibilityBridgeUpdate = <T>(serverUrl: string, task: () => Promise<T>): Promise<T> => {
     const previous = eligibilityBridgeQueues.get(serverUrl) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(task);
-    const tracked = run.finally(() => {
+    const tracked = run.catch(() => undefined).finally(() => {
         if (eligibilityBridgeQueues.get(serverUrl) === tracked) {
             eligibilityBridgeQueues.delete(serverUrl);
         }
@@ -121,22 +124,53 @@ const hasConservativePreauthSignal = (serverUrl: string): boolean => {
     return Boolean(EphemeralStore.getPendingPreauthSecret(serverUrl));
 };
 
-export const invalidateAndroidBackgroundEligibility = (serverUrl: string): Promise<boolean> => {
+export const invalidateAndroidBackgroundEligibility = (
+    serverUrl: string,
+    {requireDurable = false}: {requireDurable?: boolean} = {},
+): Promise<boolean> => {
     bumpPreauthStateEpoch(serverUrl);
     return enqueueEligibilityBridgeUpdate(serverUrl, async () => {
-        await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+        if (!hasNativeAndroidBackgroundSyncWorker()) {
+            return true;
+        }
+        if (!requireDurable) {
+            await setAndroidServerRequiresClientSync(serverUrl, true).catch(() => undefined);
+            return true;
+        }
+        const revoked = await setAndroidServerRequiresClientSync(serverUrl, true);
+        if (revoked !== true) {
+            throw new Error('Failed to durably revoke Android background push sync eligibility');
+        }
         return true;
     });
 };
 
-export const noteLivePreauthSecretHeader = (serverUrl: string, hasLiveSecret: boolean): Promise<boolean> => {
+export const noteLivePreauthSecretHeader = async (serverUrl: string, hasLiveSecret: boolean): Promise<boolean> => {
+    const previous = livePreauthSecretActive.get(serverUrl);
     livePreauthSecretActive.set(serverUrl, hasLiveSecret);
-    return invalidateAndroidBackgroundEligibility(serverUrl);
+    try {
+        return await invalidateAndroidBackgroundEligibility(serverUrl, {requireDurable: hasLiveSecret});
+    } catch (error) {
+        if (previous === undefined) {
+            livePreauthSecretActive.delete(serverUrl);
+        } else {
+            livePreauthSecretActive.set(serverUrl, previous);
+        }
+        throw error;
+    }
 };
 
-export const beginPreauthTransition = (serverUrl: string): Promise<boolean> => {
+export const beginPreauthTransition = async (
+    serverUrl: string,
+    {requireDurable = false}: {requireDurable?: boolean} = {},
+): Promise<boolean> => {
     activePreauthTransitions.set(serverUrl, (activePreauthTransitions.get(serverUrl) ?? 0) + 1);
-    return invalidateAndroidBackgroundEligibility(serverUrl);
+    try {
+        return await invalidateAndroidBackgroundEligibility(serverUrl, {requireDurable});
+    } catch (error) {
+        endPreauthTransition(serverUrl);
+        throw error;
+    }
 };
 
 export const endPreauthTransition = (serverUrl: string): void => {
@@ -146,6 +180,20 @@ export const endPreauthTransition = (serverUrl: string): void => {
     } else {
         activePreauthTransitions.set(serverUrl, current - 1);
     }
+};
+
+/**
+ * Completes a preauth transition and, when [shouldReclassify] is true (e.g. after
+ * a completed rollback to empty or successful removal), reclassifies Android
+ * background-worker eligibility using the current strict live+stored state and
+ * epoch fence so normal HTTPS servers are not left permanently disabled.
+ */
+export const finishPreauthTransition = async (serverUrl: string, shouldReclassify = true): Promise<boolean> => {
+    endPreauthTransition(serverUrl);
+    if (!shouldReclassify) {
+        return true;
+    }
+    return syncAndroidBackgroundEligibility(serverUrl).catch(() => true);
 };
 
 /**
@@ -292,10 +340,15 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
         return false;
     }
 
-    // Conservatively invalidate native background-worker eligibility and hold a preauth
-    // transition fence BEFORE yielding to KeyChain so concurrent push registration cannot
-    // observe empty KeyChain and re-enable background workers.
-    await beginPreauthTransition(serverUrl);
+    // Conservatively and durably revoke native background-worker eligibility and hold a
+    // preauth transition fence BEFORE yielding to KeyChain so concurrent push registration
+    // cannot observe empty KeyChain and an already-allowlisted worker cannot stay eligible.
+    try {
+        await beginPreauthTransition(serverUrl, {requireDurable: true});
+    } catch (e) {
+        logWarning('setPreauthSecret: could not revoke Android background eligibility', getFullErrorMessage(e));
+        return false;
+    }
 
     try {
         const stored = await KeyChain.setGenericPassword(PREAUTH_SECRET_ACCOUNT, preauthSecret, {

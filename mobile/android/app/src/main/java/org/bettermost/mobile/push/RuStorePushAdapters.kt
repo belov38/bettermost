@@ -281,13 +281,14 @@ class SharedPreferencesPushChannelStorage(
     }
 
     @Synchronized
-    override fun setRequiresClientSync(serverUrl: String, required: Boolean) {
+    override fun setRequiresClientSync(serverUrl: String, required: Boolean): Boolean {
         val current = (prefs.getStringSet(KEY_BACKGROUND_SYNC_ELIGIBLE, emptySet()) ?: emptySet()).toMutableSet()
         val optIn = !required && isHttpsServerUrl(serverUrl)
         val changed = if (optIn) current.add(serverUrl) else current.remove(serverUrl)
-        if (changed) {
-            prefs.edit().putStringSet(KEY_BACKGROUND_SYNC_ELIGIBLE, current).apply()
+        if (!changed) {
+            return true
         }
+        return prefs.edit().putStringSet(KEY_BACKGROUND_SYNC_ELIGIBLE, current).commit()
     }
 
     @Synchronized
@@ -713,8 +714,18 @@ object AndroidPushChannelManager {
     fun confirmTokenSynced(context: Context, prefixedToken: String): Boolean =
         getHandoverGate(context).tryCompleteHandover(prefixedToken)
 
-    fun setServerRequiresClientSync(context: Context, serverUrl: String, required: Boolean) {
+    fun setServerRequiresClientSync(context: Context, serverUrl: String, required: Boolean): Boolean =
         getStorage(context.applicationContext).setRequiresClientSync(serverUrl, required)
+
+    fun scheduleBackgroundTokenSyncIfEligible(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val store = getStorage(appContext)
+        val activeServers = DatabaseServerListProvider(appContext).getActiveServerUrls()
+        if (!hasBackgroundEligiblePendingServer(store, activeServers)) {
+            TurboLog.d(TAG, "Skipping background push token sync enqueue: no background-eligible pending HTTPS server")
+            return false
+        }
+        return enqueueBackgroundTokenSync(appContext, initialDelaySeconds = 0L)
     }
 
     fun clearDeferredSyncForServer(context: Context, serverUrl: String?) {
@@ -894,11 +905,61 @@ object AndroidPushChannelManager {
         }
     }
 
+    internal fun captureAuthenticatedServerIdentity(
+        context: Context,
+        store: PendingSyncStore,
+        serverUrl: String,
+        sessionEpoch: Long,
+        prefixedToken: String,
+        queryActiveUserId: (String) -> String? = { url -> CustomPushNotificationHelper.queryCurrentActiveUserId(context, url) },
+    ): CapturedServerSessionIdentity? {
+        val clearEpochBefore = PushProviderManager.getServerClearEpoch(serverUrl)
+        if (store.getSessionEpoch(serverUrl) != sessionEpoch) {
+            return null
+        }
+        val activeUserId = queryActiveUserId(serverUrl)
+            ?: PushProviderManager.getConfirmedServerRegistrations(context)[serverUrl]?.userId
+            ?: ""
+        if (PushProviderManager.getServerClearEpoch(serverUrl) != clearEpochBefore ||
+            store.getSessionEpoch(serverUrl) != sessionEpoch
+        ) {
+            return null
+        }
+        return CapturedServerSessionIdentity(
+            serverUrl = serverUrl,
+            userId = activeUserId,
+            clearEpoch = clearEpochBefore,
+            sessionEpoch = sessionEpoch,
+            prefixedToken = prefixedToken,
+        )
+    }
+
+    internal fun persistCapturedServerConfirmation(
+        context: Context,
+        store: PendingSyncStore,
+        captured: CapturedServerSessionIdentity,
+    ): Boolean {
+        if (store.getSessionEpoch(captured.serverUrl) != captured.sessionEpoch) {
+            return false
+        }
+        if (PushProviderManager.getServerClearEpoch(captured.serverUrl) != captured.clearEpoch) {
+            return false
+        }
+        return PushProviderManager.confirmServerDeviceToken(
+            context = context,
+            serverUrl = captured.serverUrl,
+            fullDeviceToken = captured.prefixedToken,
+            userId = captured.userId,
+            lifecycleEpoch = captured.clearEpoch,
+        )
+    }
+
     fun runBackgroundTokenSync(context: Context): BackgroundSyncResult {
         val appContext = context.applicationContext
+        val storage = getStorage(appContext)
         val handoverGate = getHandoverGate(appContext)
         val syncCoordinator = BackgroundTokenSyncCoordinator(
-            store = getStorage(appContext),
+            store = storage,
             serverListProvider = DatabaseServerListProvider(appContext),
             localUpdater = DatabaseDeviceTokenUpdater(appContext),
             client = NetworkSessionSyncClient(appContext),
@@ -910,17 +971,20 @@ object AndroidPushChannelManager {
             onNeedsDelayedReconciliation = { delayMs ->
                 enqueueDelayedReconciliationAsync(appContext, delayMs)
             },
-            onServerConfirmed = { serverUrl, confirmedPrefixedToken ->
-                val activeUserId = CustomPushNotificationHelper.queryCurrentActiveUserId(appContext, serverUrl)
-                    ?: PushProviderManager.getConfirmedServerRegistrations(appContext)[serverUrl]?.userId
-                    ?: ""
-                val clearEpoch = PushProviderManager.getServerClearEpoch(serverUrl)
-                PushProviderManager.confirmServerDeviceToken(
+            captureServerIdentity = { serverUrl, sessionEpoch, prefixedToken ->
+                captureAuthenticatedServerIdentity(
                     context = appContext,
+                    store = storage,
                     serverUrl = serverUrl,
-                    fullDeviceToken = confirmedPrefixedToken,
-                    userId = activeUserId,
-                    lifecycleEpoch = clearEpoch,
+                    sessionEpoch = sessionEpoch,
+                    prefixedToken = prefixedToken,
+                )
+            },
+            persistServerConfirmation = { captured ->
+                persistCapturedServerConfirmation(
+                    context = appContext,
+                    store = storage,
+                    captured = captured,
                 )
             },
             onAllServersConfirmed = { syncedToken ->

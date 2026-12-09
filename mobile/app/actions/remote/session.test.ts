@@ -813,5 +813,66 @@ describe('Session Actions', () => {
                 false,
             );
         });
+
+        it('should coalesce post-login vendor PUT with loginEntry first-connect so only one PUT is sent', async () => {
+            const credentialsMod = require('@init/credentials');
+            const {setExtraSessionProps} = require('./entry/common');
+            const {getDeviceToken: getGlobalDeviceToken} = require('@queries/app/global');
+            jest.mocked(getGlobalDeviceToken).mockResolvedValue('rustore_rn-v2:vendor-single-put');
+            mockClient.setExtraSessionProps.mockClear();
+            mockClient.setExtraSessionProps.mockResolvedValue({});
+
+            const credsSpy = jest.spyOn(credentialsMod, 'getServerCredentials').mockResolvedValue({
+                serverUrl,
+                userId: user1.id,
+                token: 'session-token',
+            });
+            const createWsSpy = jest.spyOn(WebsocketManager, 'createClient').mockResolvedValue(undefined as any);
+
+            // Simulate production loginEntry -> WebsocketManager.initializeClient -> handleFirstConnect -> setExtraSessionProps.
+            const initSpy = jest.spyOn(WebsocketManager, 'initializeClient').mockImplementation(async (url: string, label?: RequestGroupLabel) => {
+                setExtraSessionProps(url, label);
+            });
+
+            try {
+                const loginResult = await login(serverUrl, {
+                    loginId: 'user1',
+                    password: 'password',
+                    config: {DiagnosticId: 'diag-1'} as ClientConfig,
+                    license: {},
+                    serverDisplayName,
+                });
+                expect(loginResult.failed).toBe(false);
+                expect(initSpy).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                    'rustore_rn-v2:vendor-single-put',
+                    expect.any(Boolean),
+                    expect.anything(),
+                    'apple_rn-v2:voip-token',
+                    'Login',
+                );
+
+                // Same coalescing guarantee for nativeEntraLogin (Intune) with vendor token.
+                mockClient.setExtraSessionProps.mockClear();
+                initSpy.mockClear();
+                const intuneResult = await nativeEntraLogin(serverUrl, serverDisplayName, serverIdentifier, intuneScope);
+                expect(intuneResult.failed).toBe(false);
+                expect(initSpy).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                    'rustore_rn-v2:vendor-single-put',
+                    expect.any(Boolean),
+                    expect.anything(),
+                    'apple_rn-v2:voip-token',
+                    'Login',
+                );
+            } finally {
+                credsSpy.mockRestore();
+                createWsSpy.mockRestore();
+                initSpy.mockRestore();
+                jest.mocked(getGlobalDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
+            }
+        });
     });
 });

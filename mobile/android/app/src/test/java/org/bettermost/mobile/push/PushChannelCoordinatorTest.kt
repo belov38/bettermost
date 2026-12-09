@@ -1349,4 +1349,172 @@ class PushChannelCoordinatorTest {
         assertEquals(listOf("msg-hw", "clear"), dispatched)
         PushProviderManager.resetForTesting()
     }
+
+    @Test
+    fun freshUnsolicitedTokenCallbackIsIgnoredUntilRegisterSelectsWhileLegacyRotationStillCommits() {
+        // 1. Fresh install (activeProvider == null, no register() in flight):
+        //    unsolicited onNewToken from any provider MUST NOT prematurely commit or hijack channel selection.
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, currentToken = "fcm-1")
+        val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, currentToken = "hms-1", supportsAsyncEmptyToken = true)
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, currentToken = "rs-1")
+        val freshStorage = InMemoryStorage()
+        val freshCoordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), freshStorage, NoOpLogger)
+
+        assertNull(freshCoordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, "fcm-unsolicited"))
+        assertNull(freshCoordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_HUAWEI, "hms-unsolicited"))
+        assertNull(freshCoordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-unsolicited"))
+        assertNull(freshStorage.getActiveProvider())
+        assertNull(freshStorage.getActiveToken())
+        assertEquals(0L, freshStorage.getTokenGeneration())
+
+        // 2. Existing legacy FCM install (activeProvider resolved via legacyTokenProvider):
+        //    FCM rotation MUST still commit cleanly while other providers remain ignored.
+        val legacyStorage = InMemoryStorage()
+        val legacyProvider = object : LegacyDeviceTokenProvider {
+            override fun getLegacyRegistration(): Pair<String, String> =
+                Pair(PushChannelCoordinator.PROVIDER_FCM, "fcm-legacy-old")
+        }
+        val legacyCoordinator = PushChannelCoordinator(listOf(fcm, huawei, rustore), legacyStorage, NoOpLogger, legacyProvider)
+
+        assertNull(legacyCoordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-stray"))
+        val rotated = legacyCoordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, "fcm-legacy-rotated")
+        assertNotNull(rotated)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, rotated!!.provider)
+        assertEquals("fcm-legacy-rotated", rotated.token)
+        assertTrue(rotated.changed)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, legacyStorage.getActiveProvider())
+    }
+
+    @Test
+    fun hmsMidProbeAsyncCallbackIsRetainedWhenFallbackFailsAndDiscardedWhenFallbackSucceeds() {
+        // Part A: HMS returns empty token asynchronously; while RuStore fallback is probing,
+        // HMS onNewToken fires mid-probe; RuStore is unavailable -> HMS token is committed (not lost!).
+        run {
+            val ruStoreProbeEntered = CountDownLatch(1)
+            val releaseRuStoreProbe = CountDownLatch(1)
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "", supportsAsyncEmptyToken = true)
+            val slowUnavailableRuStore = object : PushChannelAdapter {
+                override val providerId: String = PushChannelCoordinator.PROVIDER_RUSTORE
+                override fun isConfigured(): Boolean = true
+                override fun isAvailable(): Boolean {
+                    ruStoreProbeEntered.countDown()
+                    releaseRuStoreProbe.await(5, TimeUnit.SECONDS)
+                    return false
+                }
+                override fun getToken(): String = "rs-should-not-be-used"
+            }
+            val storage = InMemoryStorage()
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, slowUnavailableRuStore), storage, NoOpLogger)
+
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                val regFuture = pool.submit<PushRegistration?> {
+                    coordinator.register(preferredProvider = PushChannelCoordinator.PROVIDER_HUAWEI)
+                }
+                assertTrue(ruStoreProbeEntered.await(5, TimeUnit.SECONDS))
+
+                // HMS callback arrives mid-probe while RuStore availability is being checked.
+                assertNull(coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_HUAWEI, "hms-mid-probe-tok"))
+                // Must not prematurely publish while fallback probe is still running.
+                assertNull(storage.getActiveProvider())
+
+                // RuStore fallback fails -> register() commits the retained HMS token!
+                releaseRuStoreProbe.countDown()
+                val reg = regFuture.get(5, TimeUnit.SECONDS)
+                assertNotNull(reg)
+                assertEquals(PushChannelCoordinator.PROVIDER_HUAWEI, reg!!.provider)
+                assertEquals("hms-mid-probe-tok", reg.token)
+                assertEquals(PushChannelCoordinator.PROVIDER_HUAWEI, storage.getActiveProvider())
+                assertEquals("hms-mid-probe-tok", storage.getActiveToken())
+            } finally {
+                releaseRuStoreProbe.countDown()
+                pool.shutdownNow()
+            }
+        }
+
+        // Part B: Same mid-probe HMS callback, but RuStore fallback SUCCEEDS ->
+        // confirmed available RuStore channel wins and buffered HMS token is discarded.
+        run {
+            val ruStoreProbeEntered = CountDownLatch(1)
+            val releaseRuStoreProbe = CountDownLatch(1)
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
+            val huawei = FakeAdapter(PushChannelCoordinator.PROVIDER_HUAWEI, available = true, currentToken = "", supportsAsyncEmptyToken = true)
+            val slowAvailableRuStore = object : PushChannelAdapter {
+                override val providerId: String = PushChannelCoordinator.PROVIDER_RUSTORE
+                override fun isConfigured(): Boolean = true
+                override fun isAvailable(): Boolean {
+                    ruStoreProbeEntered.countDown()
+                    releaseRuStoreProbe.await(5, TimeUnit.SECONDS)
+                    return true
+                }
+                override fun getToken(): String = "rs-confirmed-fallback"
+            }
+            val storage = InMemoryStorage()
+            val coordinator = PushChannelCoordinator(listOf(fcm, huawei, slowAvailableRuStore), storage, NoOpLogger)
+
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                val regFuture = pool.submit<PushRegistration?> {
+                    coordinator.register(preferredProvider = PushChannelCoordinator.PROVIDER_HUAWEI)
+                }
+                assertTrue(ruStoreProbeEntered.await(5, TimeUnit.SECONDS))
+
+                assertNull(coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_HUAWEI, "hms-mid-probe-discarded"))
+
+                releaseRuStoreProbe.countDown()
+                val reg = regFuture.get(5, TimeUnit.SECONDS)
+                assertNotNull(reg)
+                assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg!!.provider)
+                assertEquals("rs-confirmed-fallback", reg.token)
+                assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, storage.getActiveProvider())
+                assertEquals("rs-confirmed-fallback", storage.getActiveToken())
+
+                // Subsequent stray HMS callback after RuStore won MUST be ignored.
+                assertNull(coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_HUAWEI, "hms-late-stray"))
+                assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, storage.getActiveProvider())
+            } finally {
+                releaseRuStoreProbe.countDown()
+                pool.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun mainApplicationDisablesWixAutomaticFcmRegistrationWhilePreservingNotificationApis() {
+        // MainApplication implements INotificationsFcmApplication and returns null from getFcmToken()
+        // so Wix RNNotificationsModule.initialize()/refreshToken() and FcmInstanceIdRefreshHandlerService
+        // never kick FirebaseMessaging.getInstance().getToken() behind PushChannelCoordinator's back.
+        assertTrue(
+            com.wix.reactnativenotifications.fcm.INotificationsFcmApplication::class.java
+                .isAssignableFrom(org.bettermost.mobile.MainApplication::class.java),
+        )
+        assertTrue(
+            com.wix.reactnativenotifications.core.notification.INotificationsApplication::class.java
+                .isAssignableFrom(org.bettermost.mobile.MainApplication::class.java),
+        )
+
+        val app = org.bettermost.mobile.MainApplication()
+        assertNull(app.getFcmToken(null))
+
+        val hostCtx = object : android.content.ContextWrapper(null) {
+            override fun getApplicationContext(): android.content.Context = app
+        }
+        assertNull(com.wix.reactnativenotifications.fcm.FcmToken.get(hostCtx))
+
+        // Exercise production RNNotificationsModule.startFcmIntentService() and refreshToken()
+        // directly with MainApplication: if the INotificationsFcmApplication guard were absent,
+        // Android's unmocked Intent/JobIntentService.enqueueWork would throw in pure JVM unit tests.
+        val reactCtx = object : com.facebook.react.bridge.BridgeReactContext(hostCtx) {
+            override fun getApplicationContext(): android.content.Context = app
+            override fun addActivityEventListener(listener: com.facebook.react.bridge.ActivityEventListener) = Unit
+        }
+        val module = object : com.wix.reactnativenotifications.RNNotificationsModule(app, reactCtx) {
+            fun triggerAppInitFcmStart() {
+                startFcmIntentService(com.wix.reactnativenotifications.fcm.FcmInstanceIdRefreshHandlerService.EXTRA_IS_APP_INIT)
+            }
+        }
+        module.triggerAppInitFcmStart()
+        module.refreshToken()
+    }
 }

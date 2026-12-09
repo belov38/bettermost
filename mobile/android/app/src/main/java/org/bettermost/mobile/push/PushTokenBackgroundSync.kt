@@ -53,6 +53,14 @@ data class ServerWriteLease(
     val acquiredAtMs: Long = 0L,
 )
 
+data class CapturedServerSessionIdentity(
+    val serverUrl: String,
+    val userId: String,
+    val clearEpoch: Long,
+    val sessionEpoch: Long,
+    val prefixedToken: String,
+)
+
 data class LeaseCompletionResult(
     val superseded: Boolean,
     val latestPrefixedToken: String?,
@@ -61,6 +69,8 @@ data class LeaseCompletionResult(
     val needsDelayedReconciliation: Boolean = false,
     val reconcileDelayMs: Long = 0L,
     val foregroundReconciliationOnly: Boolean = false,
+    val sessionSuperseded: Boolean = false,
+    val persistenceFailed: Boolean = false,
 )
 
 fun isHttpsServerUrl(serverUrl: String?): Boolean {
@@ -94,7 +104,7 @@ interface PendingSyncStore {
     ) = Unit
     fun clearAmbiguousWatermark(serverUrl: String, sessionEpoch: Long, reconciledGeneration: Long) = Unit
     fun requiresClientSync(serverUrl: String): Boolean = false
-    fun setRequiresClientSync(serverUrl: String, required: Boolean) = Unit
+    fun setRequiresClientSync(serverUrl: String, required: Boolean): Boolean = true
     fun isEnqueueRetryPending(): Boolean = false
     fun setEnqueueRetryPending(pending: Boolean) = Unit
 }
@@ -214,14 +224,15 @@ class ServerSyncLeaseManager(
         sentSessionEpoch: Long,
         outcome: SyncHttpOutcome,
         store: PendingSyncStore,
+        beforeConfirmSuccess: (() -> Boolean)? = null,
     ): LeaseCompletionResult {
         val slot = slots[serverUrl]
         // Load the current ActiveLease reference, verify non-settling + value-equal leaseId
         // (JS bridge round-trips allocate a fresh String instance), and CAS on the exact loaded
         // reference to a non-null settling ActiveLease so:
         // 1) ownership of completing this leaseId is strictly unique, and
-        // 2) hasActiveLease(serverUrl) stays true until store mutations (ambiguity/confirmation)
-        //    have durably landed, preventing handover from observing a torn intermediate state.
+        // 2) hasActiveLease(serverUrl) stays true until store mutations (durable inbound routing,
+        //    ambiguity, and confirmation) have landed, preventing handover from observing a torn state.
         val current = slot?.activeLease?.get()
         val settlingLease = if (current != null && !current.settling && current.leaseId == leaseId) {
             ActiveLease(leaseId = current.leaseId, settling = true)
@@ -232,13 +243,15 @@ class ServerSyncLeaseManager(
             val latest = store.getLatestTokenSnapshot()
             val latestGen = latest?.generation ?: 0L
             val currentEpoch = store.getSessionEpoch(serverUrl)
+            val sessionChanged = currentEpoch != sentSessionEpoch
             return LeaseCompletionResult(
-                superseded = latestGen > sentGeneration || currentEpoch != sentSessionEpoch,
+                superseded = latestGen > sentGeneration || sessionChanged,
                 latestPrefixedToken = latest?.prefixedToken,
                 latestGeneration = latestGen,
                 confirmedUpToLatest = latest != null &&
                     store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
                     store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
+                sessionSuperseded = sessionChanged,
             )
         }
         val leaseStartedAtMs = slot.activeLeaseAcquiredAtMs
@@ -257,6 +270,7 @@ class ServerSyncLeaseManager(
                     confirmedUpToLatest = latest != null &&
                         store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
                         store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
+                    sessionSuperseded = true,
                 )
             }
 
@@ -264,25 +278,59 @@ class ServerSyncLeaseManager(
             var needsDelayedReconciliation = false
             var reconcileDelayMs = 0L
             var foregroundReconciliationOnly = false
+            var persistenceFailed = false
             when (outcome) {
                 SyncHttpOutcome.SUCCESS -> {
-                    val ambiguous = store.getAmbiguousWatermark(serverUrl, sentSessionEpoch)
-                    store.markServerConfirmed(serverUrl, sentSessionEpoch, sentGeneration)
-                    if (ambiguous > 0L) {
-                        val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, sentSessionEpoch)
-                        if (leaseStartedAtMs >= notBeforeMs) {
-                            // THIS request's lease/dispatch actually started at or after the durable
-                            // reconciliation due time (response completion time alone does not prove
-                            // ordering, and repeated ambiguity on the current generation must remain
-                            // unresolved until a legitimately post-due-time dispatch settles it).
-                            store.clearAmbiguousWatermark(serverUrl, sentSessionEpoch, sentGeneration)
-                        } else {
-                            // An unresolved ambiguity window has not elapsed yet when this request
-                            // started; keep the watermark armed so a bounded post-due-time request
-                            // reconciles it.
-                            needsDelayedReconciliation = true
-                            reconcileDelayMs = (notBeforeMs - nowMs).coerceAtLeast(1L)
-                            foregroundReconciliationOnly = !canUseBackgroundSync(serverUrl, store)
+                    // Persist durable inbound routing (e.g. PushProviderManager.confirmServerDeviceToken)
+                    // WHILE this lease is held in settling state and BEFORE advancing confirmed
+                    // generation or closing handover.
+                    val durablePersisted = if (beforeConfirmSuccess != null) {
+                        try {
+                            beforeConfirmSuccess.invoke()
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } else {
+                        true
+                    }
+                    val epochAfterPersist = store.getSessionEpoch(serverUrl)
+                    if (epochAfterPersist != sentSessionEpoch) {
+                        val latest = store.getLatestTokenSnapshot()
+                        val latestGen = latest?.generation ?: 0L
+                        return LeaseCompletionResult(
+                            superseded = true,
+                            latestPrefixedToken = latest?.prefixedToken,
+                            latestGeneration = latestGen,
+                            confirmedUpToLatest = latest != null &&
+                                store.getConfirmedGeneration(serverUrl, epochAfterPersist) >= latestGen &&
+                                store.getAmbiguousWatermark(serverUrl, epochAfterPersist) == 0L,
+                            sessionSuperseded = true,
+                        )
+                    }
+                    if (!durablePersisted) {
+                        // Durable inbound routing commit failed (or clearEpoch raced ahead):
+                        // do NOT advance confirmed generation and do NOT clear ambiguity watermark
+                        // so handover stays open and the prior route remains intact for retry.
+                        persistenceFailed = true
+                    } else {
+                        val ambiguous = store.getAmbiguousWatermark(serverUrl, sentSessionEpoch)
+                        store.markServerConfirmed(serverUrl, sentSessionEpoch, sentGeneration)
+                        if (ambiguous > 0L) {
+                            val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, sentSessionEpoch)
+                            if (leaseStartedAtMs >= notBeforeMs) {
+                                // THIS request's lease/dispatch actually started at or after the durable
+                                // reconciliation due time (response completion time alone does not prove
+                                // ordering, and repeated ambiguity on the current generation must remain
+                                // unresolved until a legitimately post-due-time dispatch settles it).
+                                store.clearAmbiguousWatermark(serverUrl, sentSessionEpoch, sentGeneration)
+                            } else {
+                                // An unresolved ambiguity window has not elapsed yet when this request
+                                // started; keep the watermark armed so a bounded post-due-time request
+                                // reconciles it.
+                                needsDelayedReconciliation = true
+                                reconcileDelayMs = (notBeforeMs - nowMs).coerceAtLeast(1L)
+                                foregroundReconciliationOnly = !canUseBackgroundSync(serverUrl, store)
+                            }
                         }
                     }
                 }
@@ -319,16 +367,21 @@ class ServerSyncLeaseManager(
 
             val latest = store.getLatestTokenSnapshot()
             val latestGen = latest?.generation ?: 0L
+            val finalEpoch = store.getSessionEpoch(serverUrl)
+            val sessionChanged = finalEpoch != sentSessionEpoch
             return LeaseCompletionResult(
-                superseded = latestGen > sentGeneration,
+                superseded = latestGen > sentGeneration || sessionChanged,
                 latestPrefixedToken = latest?.prefixedToken,
                 latestGeneration = latestGen,
-                confirmedUpToLatest = latest != null &&
-                    store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
-                    store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
+                confirmedUpToLatest = !persistenceFailed &&
+                    latest != null &&
+                    store.getConfirmedGeneration(serverUrl, finalEpoch) >= latestGen &&
+                    store.getAmbiguousWatermark(serverUrl, finalEpoch) == 0L,
                 needsDelayedReconciliation = needsDelayedReconciliation,
                 reconcileDelayMs = reconcileDelayMs,
                 foregroundReconciliationOnly = foregroundReconciliationOnly,
+                sessionSuperseded = sessionChanged,
+                persistenceFailed = persistenceFailed,
             )
         } finally {
             slot.activeLease.compareAndSet(settlingLease, null)
@@ -417,6 +470,24 @@ class AuthoritativeHandoverGate(
     }
 }
 
+fun hasBackgroundEligiblePendingServer(
+    store: PendingSyncStore,
+    activeServers: List<String>?,
+): Boolean {
+    val snapshot = store.getLatestTokenSnapshot() ?: return false
+    if (activeServers.isNullOrEmpty()) {
+        return false
+    }
+    return activeServers.any { serverUrl ->
+        if (!ServerSyncLeaseManager.canUseBackgroundSync(serverUrl, store)) {
+            return@any false
+        }
+        val epoch = store.getSessionEpoch(serverUrl)
+        store.getConfirmedGeneration(serverUrl, epoch) < snapshot.generation ||
+            store.getAmbiguousWatermark(serverUrl, epoch) > 0L
+    }
+}
+
 /**
  * Pure Kotlin coordinator for syncing a rotated or switched device token to
  * active servers from a background process without ReactContext.
@@ -432,7 +503,8 @@ class BackgroundTokenSyncCoordinator(
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onSupersededAfterSettled: (() -> Unit)? = null,
     private val onNeedsDelayedReconciliation: ((Long) -> Unit)? = null,
-    private val onServerConfirmed: ((String, String) -> Unit)? = null,
+    private val captureServerIdentity: ((serverUrl: String, sessionEpoch: Long, prefixedToken: String) -> CapturedServerSessionIdentity?)? = null,
+    private val persistServerConfirmation: ((CapturedServerSessionIdentity) -> Boolean)? = null,
     private val onAllServersConfirmed: ((String) -> Unit)? = null,
 ) {
     companion object {
@@ -635,6 +707,18 @@ class BackgroundTokenSyncCoordinator(
                 onLocalUpdated(currentLocalGen)
             }
 
+            val capturedIdentity = if (captureServerIdentity != null) {
+                val captured = captureServerIdentity.invoke(serverUrl, epoch, lease.prefixedToken)
+                if (captured == null) {
+                    logger.debug("BackgroundTokenSync: session identity changed before dispatch; releasing lease without mutation")
+                    leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)
+                    return SingleServerOutcome.RETRY
+                }
+                captured
+            } else {
+                null
+            }
+
             val settledLatch = CountDownLatch(1)
             val settledOutcome = AtomicReference(SyncHttpOutcome.RETRYABLE_FAILURE)
             val settledCompletion = AtomicReference<LeaseCompletionResult?>()
@@ -643,6 +727,12 @@ class BackgroundTokenSyncCoordinator(
 
             val onSettled: (SyncHttpOutcome) -> Unit = { outcome ->
                 if (settledOnce.compareAndSet(false, true)) {
+                    val beforeConfirm: (() -> Boolean)? =
+                        if (outcome == SyncHttpOutcome.SUCCESS && persistServerConfirmation != null && capturedIdentity != null) {
+                            { persistServerConfirmation.invoke(capturedIdentity) }
+                        } else {
+                            null
+                        }
                     val completion = leaseManager.complete(
                         serverUrl = serverUrl,
                         leaseId = lease.leaseId,
@@ -650,14 +740,12 @@ class BackgroundTokenSyncCoordinator(
                         sentSessionEpoch = epoch,
                         outcome = outcome,
                         store = store,
+                        beforeConfirmSuccess = beforeConfirm,
                     )
-                    if (outcome == SyncHttpOutcome.SUCCESS && store.getSessionEpoch(serverUrl) == epoch) {
-                        onServerConfirmed?.invoke(serverUrl, lease.prefixedToken)
-                    }
                     settledOutcome.set(outcome)
                     settledCompletion.set(completion)
                     settledLatch.countDown()
-                    if (completion.superseded) {
+                    if (completion.superseded || (waiterTimedOut.get() && completion.persistenceFailed)) {
                         onSupersededAfterSettled?.invoke()
                     } else if (waiterTimedOut.get() && completion.needsDelayedReconciliation && !completion.foregroundReconciliationOnly) {
                         onNeedsDelayedReconciliation?.invoke(completion.reconcileDelayMs)
@@ -686,6 +774,11 @@ class BackgroundTokenSyncCoordinator(
             }
 
             val completion = settledCompletion.get()
+            if (completion != null && completion.persistenceFailed) {
+                logger.warn("BackgroundTokenSync: durable inbound routing confirmation failed for gen=${lease.generation}/epoch=$epoch; retaining route and retrying")
+                return SingleServerOutcome.RETRY
+            }
+
             if (completion != null && completion.superseded) {
                 logger.debug("BackgroundTokenSync: in-flight PUT completed for stale gen=${lease.generation}/epoch=$epoch; replaying latest")
                 continue

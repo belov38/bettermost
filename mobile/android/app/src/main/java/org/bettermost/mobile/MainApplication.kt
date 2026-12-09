@@ -27,6 +27,8 @@ import com.wix.reactnativenotifications.core.AppLifecycleFacade
 import com.wix.reactnativenotifications.core.JsIOHelper
 import com.wix.reactnativenotifications.core.notification.INotificationsApplication
 import com.wix.reactnativenotifications.core.notification.IPushNotification
+import com.wix.reactnativenotifications.fcm.IFcmToken
+import com.wix.reactnativenotifications.fcm.INotificationsFcmApplication
 import expo.modules.ApplicationLifecycleDispatcher
 import expo.modules.ExpoReactHostFactory
 import expo.modules.image.okhttp.ExpoImageOkHttpClientGlideModule
@@ -34,7 +36,7 @@ import org.bettermost.mobile.push.PushProviderPackage
 import org.bettermost.mobile.push.RuStorePushInitializer
 import java.io.File
 
-class MainApplication : Application(), ReactApplication, INotificationsApplication {
+class MainApplication : Application(), ReactApplication, INotificationsApplication, INotificationsFcmApplication {
 
     override val reactHost: ReactHost by lazy {
         DefaultNewArchitectureEntryPoint.releaseLevel = try {
@@ -102,6 +104,14 @@ class MainApplication : Application(), ReactApplication, INotificationsApplicati
             JsIOHelper()
         )
     }
+
+    /**
+     * Disables react-native-notifications' automatic FCM token refresh/registration
+     * so Bettermost's unified PushChannelCoordinator is the sole push registration
+     * owner across FCM, RuStore, and Huawei while preserving all other Wix
+     * notification/drawer/event APIs.
+     */
+    override fun getFcmToken(context: Context?): IFcmToken? = null
 
     @SuppressLint("VisibleForTests")
     private fun runOnJSQueueThread(action: () -> Unit) {

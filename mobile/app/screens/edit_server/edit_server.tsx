@@ -13,7 +13,7 @@ import DatabaseManager from '@database/manager';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {
     beginPreauthTransition,
-    endPreauthTransition,
+    finishPreauthTransition,
     getServerCredentials,
     removePreauthSecret,
     setPreauthSecret as storePreauthSecret,
@@ -207,8 +207,17 @@ const EditServer = ({server, theme}: ServerProps) => {
 
         // Only validate server connection if preauth secret has changed
         const preauthSecretChanged = preauthSecret.trim() !== initialPreauthSecret.trim();
+        let preauthTransitionStarted = false;
+        let rollbackFailed = false;
         if (preauthSecretChanged) {
-            await beginPreauthTransition(server.url);
+            try {
+                await beginPreauthTransition(server.url, {requireDurable: Boolean(preauthSecret.trim())});
+                preauthTransitionStarted = true;
+            } catch (error) {
+                logWarning('EditServer.handleUpdate: could not revoke Android background eligibility', getFullErrorMessage(error));
+                showPreauthSaveError();
+                return;
+            }
         }
         try {
             if (preauthSecretChanged) {
@@ -218,6 +227,7 @@ const EditServer = ({server, theme}: ServerProps) => {
                     try {
                         await applyPreauthSecretHeader(initialPreauthSecret.trim());
                     } catch (error) {
+                        rollbackFailed = true;
                         logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
                     }
                     setSaving(false);
@@ -236,6 +246,7 @@ const EditServer = ({server, theme}: ServerProps) => {
                         try {
                             await applyPreauthSecretHeader(initialPreauthSecret.trim());
                         } catch (error) {
+                            rollbackFailed = true;
                             logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
                         }
                         showPreauthSaveError();
@@ -247,6 +258,7 @@ const EditServer = ({server, theme}: ServerProps) => {
                         try {
                             await applyPreauthSecretHeader(initialPreauthSecret.trim());
                         } catch (error) {
+                            rollbackFailed = true;
                             logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(error));
                         }
                         showPreauthSaveError();
@@ -269,6 +281,7 @@ const EditServer = ({server, theme}: ServerProps) => {
                 const failClientSync = async (context: string) => {
                     const rolledBack = await restorePreviousPreauthSecret(server.url, initialPreauthSecret);
                     if (!rolledBack) {
+                        rollbackFailed = true;
                         logWarning(`EditServer.handleUpdate: could not roll back preauth secret after ${context}`);
                     }
                     const credentialsAfterRollback = rolledBack ? undefined : await getServerCredentials(server.url);
@@ -281,6 +294,7 @@ const EditServer = ({server, theme}: ServerProps) => {
                     try {
                         await applyPreauthSecretHeader(secretForClient.trim());
                     } catch (restoreError) {
+                        rollbackFailed = true;
                         logWarning('EditServer.handleUpdate: could not restore preauth header', getFullErrorMessage(restoreError));
                     }
                     setPreauthSecretError(formatMessage({
@@ -321,8 +335,8 @@ const EditServer = ({server, theme}: ServerProps) => {
                 }
             }
         } finally {
-            if (preauthSecretChanged) {
-                endPreauthTransition(server.url);
+            if (preauthTransitionStarted) {
+                await finishPreauthTransition(server.url, !rollbackFailed);
             }
         }
 

@@ -8,6 +8,7 @@ import {
     LEGACY_PREAUTH_SECRET_ACCOUNT,
     beginPreauthTransition,
     endPreauthTransition,
+    finishPreauthTransition,
     getAllServerCredentials,
     getLegacyPreauthSecret,
     getPreauthSecret,
@@ -944,6 +945,66 @@ describe('credentials', () => {
                 await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(false);
                 expect(nativeRequiresClientSync).toBe(false);
                 expect(nativeCalls[nativeCalls.length - 1]).toBe(false);
+            } finally {
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
+        });
+
+        it('should require durable native revocation before enabling preauth on Android and reclassify after Edit Server rollback to empty', async () => {
+            const {NativeModules} = require('react-native');
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                let nativeRequiresClientSync = false; // Server initially allowlisted as normal HTTPS.
+                const setRequiresClientSyncMock = jest.fn(async (_url: string, required: boolean) => {
+                    nativeRequiresClientSync = required;
+                    return true;
+                });
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: setRequiresClientSyncMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                // 1. Native revocation returns false -> noteLivePreauthSecretHeader(true) MUST reject
+                //    and setPreauthSecret MUST fail without writing KeyChain!
+                setRequiresClientSyncMock.mockResolvedValueOnce(false);
+                await expect(noteLivePreauthSecretHeader(mockServerUrl, true)).rejects.toThrow('Failed to durably revoke');
+                expect(nativeRequiresClientSync).toBe(false);
+
+                jest.mocked(KeyChain.setGenericPassword).mockClear();
+                setRequiresClientSyncMock.mockRejectedValueOnce(new Error('prefs commit failed'));
+                await expect(setPreauthSecret(mockServerUrl, mockPreauthSecret)).resolves.toBe(false);
+                expect(KeyChain.setGenericPassword).not.toHaveBeenCalled();
+
+                // 2. Edit Server provisional secret rejected -> rolled back to empty -> finishPreauthTransition
+                //    MUST reclassify normal HTTPS server back to background-eligible (requiresClientSync=false).
+                await beginPreauthTransition(mockServerUrl, {requireDurable: true});
+                expect(nativeRequiresClientSync).toBe(true);
+
+                await noteLivePreauthSecretHeader(mockServerUrl, true);
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // Validation fails, live header rolled back to empty, KeyChain remains empty.
+                await noteLivePreauthSecretHeader(mockServerUrl, false);
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(finishPreauthTransition(mockServerUrl, true)).resolves.toBe(false);
+                expect(nativeRequiresClientSync).toBe(false);
+
+                // 3. If rollback failed (shouldReclassify=false), normal HTTPS server stays safely disabled.
+                await beginPreauthTransition(mockServerUrl, {requireDurable: true});
+                expect(nativeRequiresClientSync).toBe(true);
+                await expect(finishPreauthTransition(mockServerUrl, false)).resolves.toBe(true);
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // 4. No-worker platform (iOS) preserves existing behavior without rejecting.
+                Platform.OS = 'ios';
+                await expect(noteLivePreauthSecretHeader(mockServerUrl, true)).resolves.toBe(true);
             } finally {
                 Platform.OS = savedPlatform;
                 NativeModules.AndroidPushProvider = savedModule;

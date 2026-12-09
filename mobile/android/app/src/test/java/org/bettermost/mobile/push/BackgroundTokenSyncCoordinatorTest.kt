@@ -189,7 +189,7 @@ class BackgroundTokenSyncCoordinatorTest {
         }
 
         @Synchronized
-        override fun setRequiresClientSync(serverUrl: String, required: Boolean) {
+        override fun setRequiresClientSync(serverUrl: String, required: Boolean): Boolean {
             if (backgroundEligibleByDefault) {
                 if (required) clientSyncRequired.add(serverUrl) else clientSyncRequired.remove(serverUrl)
             } else {
@@ -199,6 +199,7 @@ class BackgroundTokenSyncCoordinatorTest {
                     backgroundEligible.remove(serverUrl)
                 }
             }
+            return true
         }
 
         @Synchronized
@@ -1254,5 +1255,219 @@ class BackgroundTokenSyncCoordinatorTest {
             releaseConfirm.countDown()
             pool.shutdownNow()
         }
+    }
+
+    private fun createInMemoryContext(
+        failCommit: () -> Boolean = { false },
+    ): android.content.Context {
+        val values = LinkedHashMap<String, Any?>()
+        val memPrefs = object : android.content.SharedPreferences {
+            override fun getAll(): MutableMap<String, *> = LinkedHashMap(values)
+            override fun getString(key: String?, defValue: String?): String? = (values[key] as? String) ?: defValue
+            @Suppress("UNCHECKED_CAST")
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = (values[key] as? MutableSet<String>) ?: defValues
+            override fun getInt(key: String?, defValue: Int): Int = (values[key] as? Int) ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long = (values[key] as? Long) ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float = (values[key] as? Float) ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean = (values[key] as? Boolean) ?: defValue
+            override fun contains(key: String?): Boolean = values.containsKey(key)
+            override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor {
+                private val staged = LinkedHashMap<String, Any?>()
+                private val removed = LinkedHashSet<String>()
+                private var cleared = false
+                override fun putString(k: String?, v: String?) = apply { if (k != null) staged[k] = v }
+                override fun putStringSet(k: String?, v: MutableSet<String>?) = apply { if (k != null) staged[k] = v }
+                override fun putInt(k: String?, v: Int) = apply { if (k != null) staged[k] = v }
+                override fun putLong(k: String?, v: Long) = apply { if (k != null) staged[k] = v }
+                override fun putFloat(k: String?, v: Float) = apply { if (k != null) staged[k] = v }
+                override fun putBoolean(k: String?, v: Boolean) = apply { if (k != null) staged[k] = v }
+                override fun remove(k: String?) = apply { if (k != null) removed.add(k) }
+                override fun clear() = apply { cleared = true }
+                override fun commit(): Boolean {
+                    if (failCommit()) {
+                        return false
+                    }
+                    if (cleared) values.clear()
+                    removed.forEach { values.remove(it) }
+                    values.putAll(staged)
+                    return true
+                }
+                override fun apply() { commit() }
+            }
+        }
+        return object : android.content.ContextWrapper(null) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = memPrefs
+        }
+    }
+
+    @Test
+    fun backgroundSyncPersistsInboundRoutingWhileLeaseHeldAndRetriesOnCommitFailureOrSameUrlRelogin() {
+        PushProviderManager.resetForTesting()
+        try {
+            val serverUrl = "https://bg-unified.example"
+            var shouldFailCommit = false
+            val fakeCtx = createInMemoryContext(failCommit = { shouldFailCommit })
+
+            // Seed old confirmed FCM route for user-A before RuStore handover.
+            assertTrue(PushProviderManager.confirmServerDeviceToken(fakeCtx, serverUrl, "android_rn-v2:fcm-old", "user-a", 0L))
+
+            val store = InMemoryPendingSyncStore(initialProvider = PushChannelCoordinator.PROVIDER_RUSTORE, initialToken = "rustore_rn-v2:rs-tok-1")
+            store.setPendingCleanupRegistration(PushChannelCoordinator.PROVIDER_FCM, "fcm-old")
+            val leaseManager = ServerSyncLeaseManager()
+            val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM)
+            val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE)
+            val channelCoordinator = PushChannelCoordinator(listOf(fcm, rustore), store, NoOpLogger)
+            val serverList = object : ServerListProvider { override fun getActiveServerUrls() = listOf(serverUrl) }
+            val localUpdater = alwaysOkLocalUpdater(store)
+            val handoverGate = AuthoritativeHandoverGate(store, serverList, localUpdater, leaseManager, channelCoordinator, NoOpLogger)
+
+            var activeDbUserId = "user-a"
+            var observedLeaseHeldDuringPersist = false
+            val handovers = mutableListOf<String>()
+
+            // 1. commit() returns false -> MUST retain prior FCM route, NOT advance confirmed generation,
+            //    NOT close handover, and return RETRY (while lease is held during persist check).
+            shouldFailCommit = true
+            val failingPersistCoord = BackgroundTokenSyncCoordinator(
+                store = store,
+                serverListProvider = serverList,
+                localUpdater = localUpdater,
+                client = syncClient { _, _ -> SyncHttpOutcome.SUCCESS },
+                logger = NoOpLogger,
+                leaseManager = leaseManager,
+                captureServerIdentity = { url, epoch, tok ->
+                    AndroidPushChannelManager.captureAuthenticatedServerIdentity(
+                        context = fakeCtx,
+                        store = store,
+                        serverUrl = url,
+                        sessionEpoch = epoch,
+                        prefixedToken = tok,
+                        queryActiveUserId = { activeDbUserId },
+                    )
+                },
+                persistServerConfirmation = { captured ->
+                    observedLeaseHeldDuringPersist = leaseManager.hasActiveLease(captured.serverUrl)
+                    AndroidPushChannelManager.persistCapturedServerConfirmation(fakeCtx, store, captured)
+                },
+                onAllServersConfirmed = {
+                    handovers.add(it)
+                    handoverGate.tryCompleteHandover(it)
+                },
+            )
+            assertEquals(BackgroundSyncResult.RETRY, failingPersistCoord.syncPending())
+            assertTrue("Lease must remain held while inbound routing persists", observedLeaseHeldDuringPersist)
+            assertEquals(0L, store.getConfirmedGeneration(serverUrl))
+            assertEquals("android_rn-v2:fcm-old", PushProviderManager.getConfirmedServerRegistrations(fakeCtx)[serverUrl]?.token)
+            assertEquals(PushChannelCoordinator.PROVIDER_FCM, store.getPendingCleanupProvider())
+            assertEquals(emptyList<String>(), handovers)
+            assertFalse(leaseManager.hasActiveLease(serverUrl))
+
+            // 2. Same-URL logout + relogin as user-B while user-A's PUT is in flight ->
+            //    user-A's completion MUST NOT confirm user-B in PushProviderManager or PendingSyncStore!
+            shouldFailCommit = false
+            val putDispatched = CountDownLatch(1)
+            val releasePut = CountDownLatch(1)
+            val sentForSession = mutableListOf<Pair<String, String>>()
+            val reloginClient = object : ServerSessionSyncClient {
+                override fun dispatchDeviceTokenSync(
+                    serverUrl: String,
+                    prefixedToken: String,
+                    onSettled: (SyncHttpOutcome) -> Unit,
+                ) {
+                    val userAtDispatch = activeDbUserId
+                    sentForSession.add(userAtDispatch to prefixedToken)
+                    if (userAtDispatch == "user-a") {
+                        putDispatched.countDown()
+                        Executors.newSingleThreadExecutor().execute {
+                            releasePut.await(5, TimeUnit.SECONDS)
+                            onSettled(SyncHttpOutcome.SUCCESS)
+                        }
+                    } else {
+                        onSettled(SyncHttpOutcome.SUCCESS)
+                    }
+                }
+            }
+            val reloginCoord = BackgroundTokenSyncCoordinator(
+                store = store,
+                serverListProvider = serverList,
+                localUpdater = localUpdater,
+                client = reloginClient,
+                logger = NoOpLogger,
+                leaseManager = leaseManager,
+                captureServerIdentity = { url, epoch, tok ->
+                    AndroidPushChannelManager.captureAuthenticatedServerIdentity(
+                        context = fakeCtx,
+                        store = store,
+                        serverUrl = url,
+                        sessionEpoch = epoch,
+                        prefixedToken = tok,
+                        queryActiveUserId = { activeDbUserId },
+                    )
+                },
+                persistServerConfirmation = { captured ->
+                    AndroidPushChannelManager.persistCapturedServerConfirmation(fakeCtx, store, captured)
+                },
+                onAllServersConfirmed = {
+                    handovers.add(it)
+                    handoverGate.tryCompleteHandover(it)
+                },
+            )
+
+            val pool = Executors.newSingleThreadExecutor()
+            try {
+                val runFuture = pool.submit<BackgroundSyncResult> { reloginCoord.syncPending() }
+                assertTrue(putDispatched.await(5, TimeUnit.SECONDS))
+
+                // User A logs out and User B logs in at the SAME URL while User A's PUT is still in flight.
+                PushProviderManager.clearConfirmedServerDeviceToken(fakeCtx, serverUrl)
+                val epochB = store.rotateSessionEpoch(serverUrl)
+                activeDbUserId = "user-b"
+
+                // Release User A's in-flight PUT: superseded by relogin, so worker replays for User B cleanly.
+                releasePut.countDown()
+                assertEquals(BackgroundSyncResult.SUCCESS, runFuture.get(5, TimeUnit.SECONDS))
+
+                assertEquals(listOf("user-a" to "rustore_rn-v2:rs-tok-1", "user-b" to "rustore_rn-v2:rs-tok-1"), sentForSession)
+                assertEquals(0L, store.getConfirmedGeneration(serverUrl, 0L))
+                assertEquals(1L, store.getConfirmedGeneration(serverUrl, epochB))
+                val confirmedReg = PushProviderManager.getConfirmedServerRegistrations(fakeCtx)[serverUrl]
+                assertEquals("rustore_rn-v2:rs-tok-1", confirmedReg?.token)
+                assertEquals("user-b", confirmedReg?.userId)
+                assertEquals(null, store.getPendingCleanupProvider())
+            } finally {
+                releasePut.countDown()
+                pool.shutdownNow()
+            }
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun scheduleBackgroundSyncEligibilityGuardAndBridgeMethodContract() {
+        val store = InMemoryPendingSyncStore(
+            initialToken = "rustore_rn-v2:tok-1",
+            backgroundEligibleByDefault = false,
+        )
+        // Fresh/unknown HTTPS, HTTP, and preauth servers are NOT eligible for background worker scheduling.
+        assertFalse(hasBackgroundEligiblePendingServer(store, listOf("https://fresh.example", "http://lan.example")))
+
+        // Opting in an HTTPS non-preauth server makes it eligible while unconfirmed.
+        store.setRequiresClientSync("https://fresh.example", false)
+        assertTrue(hasBackgroundEligiblePendingServer(store, listOf("https://fresh.example", "http://lan.example")))
+
+        // Once confirmed with no ambiguity watermark, no background sync needed.
+        store.markServerConfirmed("https://fresh.example", 0L, 1L)
+        assertFalse(hasBackgroundEligiblePendingServer(store, listOf("https://fresh.example")))
+
+        // Verify PushProviderModule exports the exact @ReactMethod JS calls on foreground network failure.
+        val method = PushProviderModule::class.java.getMethod(
+            "scheduleBackgroundTokenSync",
+            com.facebook.react.bridge.Promise::class.java,
+        )
+        assertTrue(method.isAnnotationPresent(com.facebook.react.bridge.ReactMethod::class.java))
     }
 }

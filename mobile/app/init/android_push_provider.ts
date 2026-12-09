@@ -33,6 +33,8 @@ export type AndroidServerSyncLeaseCompletion = {
     needsDelayedReconciliation?: boolean;
     reconcileDelayMs?: number;
     foregroundReconciliationOnly?: boolean;
+    sessionSuperseded?: boolean;
+    persistenceFailed?: boolean;
 };
 
 type AndroidPushProviderNativeModule = {
@@ -98,6 +100,11 @@ export function isAndroidPushProviderAvailable(): boolean {
     return Boolean(mod && typeof mod.register === 'function');
 }
 
+export function hasNativeAndroidBackgroundSyncWorker(): boolean {
+    const mod = getNativeModule();
+    return Boolean(mod && typeof mod.setServerRequiresClientSync === 'function');
+}
+
 export async function registerAndroidPushChannel(): Promise<AndroidPushTokenEvent | null> {
     const mod = getNativeModule();
     if (!mod || typeof mod.register !== 'function') {
@@ -132,9 +139,10 @@ export async function rotateAndroidServerSessionEpoch(serverUrl: string): Promis
 
 export async function syncAndroidServerTokenWithLease(
     serverUrl: string,
-    sendToken: (exactToken?: string) => Promise<{error?: unknown} | undefined>,
+    sendToken: (exactToken?: string) => Promise<{error?: unknown; skipped?: boolean} | undefined>,
 ): Promise<{
     succeeded: boolean;
+    skipped?: boolean;
     latestToken?: string;
     needsDelayedReconciliation?: boolean;
     reconcileDelayMs?: number;
@@ -145,6 +153,9 @@ export async function syncAndroidServerTokenWithLease(
     if (!mod || typeof mod.acquireServerSyncLease !== 'function' || typeof mod.completeServerSyncLease !== 'function') {
         try {
             const res = await sendToken(undefined);
+            if (res && 'skipped' in res && res.skipped) {
+                return {succeeded: false, skipped: true, error: res.error};
+            }
             if (res && 'error' in res && res.error) {
                 return {succeeded: false, error: res.error};
             }
@@ -166,6 +177,9 @@ export async function syncAndroidServerTokenWithLease(
             // servers (<10.1.0) skip the PUT until a leased registration runs.
             try {
                 const res = await sendToken('');
+                if (res && 'skipped' in res && res.skipped) {
+                    return {succeeded: false, skipped: true, error: res.error};
+                }
                 if (res && 'error' in res && res.error) {
                     return {succeeded: false, error: res.error};
                 }
@@ -176,10 +190,14 @@ export async function syncAndroidServerTokenWithLease(
         }
 
         let succeeded = false;
+        let skipped = false;
         let lastError: unknown;
         try {
             const res = await sendToken(lease.prefixedToken);
-            if (res && 'error' in res && res.error) {
+            if (res && 'skipped' in res && res.skipped) {
+                skipped = true;
+                lastError = res.error;
+            } else if (res && 'error' in res && res.error) {
                 succeeded = false;
                 lastError = res.error;
             } else {
@@ -188,6 +206,30 @@ export async function syncAndroidServerTokenWithLease(
         } catch (error) {
             succeeded = false;
             lastError = error;
+        }
+
+        if (skipped) {
+            // Callback skipped or was invalidated (e.g. stale JS session epoch,
+            // server removed, no PUT issued, or foreground-only postponed). Release
+            // the lease WITHOUT mutating confirmation/ambiguity state and NEVER
+            // replay this stale JS context under a newer native session epoch.
+            if (typeof mod.releaseServerSyncLeaseWithoutMutation === 'function') {
+                await mod.releaseServerSyncLeaseWithoutMutation(serverUrl, lease.leaseId).catch(() => false);
+            } else {
+                await mod.completeServerSyncLease(
+                    serverUrl,
+                    lease.leaseId,
+                    lease.generation,
+                    lease.sessionEpoch ?? 0,
+                    false,
+                    false,
+                ).catch(() => undefined);
+            }
+            return {
+                succeeded: false,
+                skipped: true,
+                error: lastError,
+            };
         }
 
         const completion = await mod.completeServerSyncLease(
@@ -199,8 +241,18 @@ export async function syncAndroidServerTokenWithLease(
             !succeeded && isAmbiguousTransportError(lastError),
         );
 
+        if (completion.sessionSuperseded) {
+            // The server session logged out or relogged in while this PUT was in flight.
+            // Never replay this caller's stale JS session context under the new native epoch.
+            return {
+                succeeded: false,
+                skipped: true,
+                error: lastError,
+            };
+        }
+
         if (completion.superseded) {
-            // A newer token generation or session epoch arrived while our PUT was in flight.
+            // A newer token generation arrived within the SAME session while our PUT was in flight.
             // Replay iteratively strictly AFTER the stale PUT completed.
             continue;
         }

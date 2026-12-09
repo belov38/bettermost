@@ -241,6 +241,19 @@ export const clearServerDeviceTokenState = (serverUrl: string, lifecycleEpoch?: 
     clearConfirmedServerAndroidPushToken(serverUrl, nextEpoch);
 };
 
+/**
+ * Resets cached JS confirmation tracking for a server URL right before a fresh
+ * login starts `loginEntry`, ensuring a new session on the same URL always
+ * attaches its device token once while still allowing post-login coalescing.
+ */
+export const resetServerSessionSyncConfirmation = (serverUrl: string): void => {
+    if (!serverUrl) {
+        return;
+    }
+    pendingSyncServers.delete(serverUrl);
+    syncedEntryByServer.delete(serverUrl);
+};
+
 // Lazily subscribe to DatabaseManager logout/removal events after module
 // initialization completes (avoids circular-import TDZ when @database/manager
 // transitively imports push_provider during startup).
@@ -538,13 +551,13 @@ const executeLeasedAndroidSessionPropsPut = async (
         async (exactToken) => {
             try {
                 if (effectiveForegroundOnly && AppState.currentState !== 'active') {
-                    return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+                    return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
                 }
                 if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
-                    return {};
+                    return {skipped: true};
                 }
                 if (!force && !(serverUrl in DatabaseManager.serverDatabases)) {
-                    return {};
+                    return {skipped: true};
                 }
 
                 const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
@@ -553,13 +566,22 @@ const executeLeasedAndroidSessionPropsPut = async (
                 const deviceToken = exactToken ?? '';
                 const voipDeviceToken = await getVoIPDeviceToken();
 
+                // Coalesce non-forced callers (e.g. post-login vendor attach after loginEntry's
+                // first-connect sync) once the exact token is already confirmed for this session.
+                if (!force && deviceToken) {
+                    const existingEntry = syncedEntryByServer.get(serverUrl);
+                    if (existingEntry?.token === deviceToken && (!startUserId || existingEntry.userId === startUserId) && !pendingSyncServers.has(serverUrl)) {
+                        return {skipped: true};
+                    }
+                }
+
                 if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
                     const res = await checkNotifications();
                     if (effectiveForegroundOnly && AppState.currentState !== 'active') {
-                        return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+                        return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
                     }
                     if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
-                        return {};
+                        return {skipped: true};
                     }
                     const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
                     const client = NetworkManager.getClient(serverUrl);
@@ -573,12 +595,12 @@ const executeLeasedAndroidSessionPropsPut = async (
 
                     const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, !force);
                     if (!sessionCheck.valid || getCurrentServerEpoch(serverUrl) !== startEpoch) {
-                        return {};
+                        return {skipped: true};
                     }
                     if (deviceToken) {
                         const nativeConfirmed = await confirmServerAndroidPushToken(serverUrl, deviceToken, sessionCheck.userId, startEpoch);
                         if (!nativeConfirmed) {
-                            return {error: new Error('failed to persist confirmed server push token')};
+                            return {error: Object.assign(new Error('failed to persist confirmed server push token'), {status_code: 500})};
                         }
                         if (getCurrentServerEpoch(serverUrl) === startEpoch) {
                             syncedEntryByServer.set(serverUrl, {token: deviceToken, userId: sessionCheck.userId});
@@ -587,8 +609,9 @@ const executeLeasedAndroidSessionPropsPut = async (
                             }
                         }
                     }
+                    return {};
                 }
-                return {};
+                return {skipped: true};
             } catch (error) {
                 if (getCurrentServerEpoch(serverUrl) === startEpoch) {
                     pendingSyncServers.add(serverUrl);
@@ -598,6 +621,16 @@ const executeLeasedAndroidSessionPropsPut = async (
             }
         },
     );
+
+    if (leaseResult.skipped) {
+        if (leaseResult.error) {
+            if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                pendingSyncServers.add(serverUrl);
+            }
+            return {error: leaseResult.error};
+        }
+        return {};
+    }
 
     if (!leaseResult.succeeded) {
         const errStatus = (leaseResult.error as {status_code?: number} | undefined)?.status_code;

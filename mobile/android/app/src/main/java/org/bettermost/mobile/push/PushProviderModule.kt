@@ -254,6 +254,8 @@ class PushProviderModule(
                     putBoolean("needsDelayedReconciliation", completion.needsDelayedReconciliation)
                     putDouble("reconcileDelayMs", completion.reconcileDelayMs.toDouble())
                     putBoolean("foregroundReconciliationOnly", completion.foregroundReconciliationOnly)
+                    putBoolean("sessionSuperseded", completion.sessionSuperseded)
+                    putBoolean("persistenceFailed", completion.persistenceFailed)
                 }
                 promise.resolve(result)
             } catch (t: Throwable) {
@@ -287,8 +289,8 @@ class PushProviderModule(
     @ReactMethod
     fun setServerRequiresClientSync(serverUrl: String, required: Boolean, promise: Promise) {
         try {
-            AndroidPushChannelManager.setServerRequiresClientSync(reactContext, serverUrl, required)
-            promise.resolve(true)
+            val persisted = AndroidPushChannelManager.setServerRequiresClientSync(reactContext, serverUrl, required)
+            promise.resolve(persisted)
         } catch (t: Throwable) {
             promise.reject("PUSH_PROVIDER_CLIENT_SYNC_FLAG", t.javaClass.simpleName, t)
         }
@@ -311,6 +313,17 @@ class PushProviderModule(
                 promise.resolve(AndroidPushChannelManager.hasPendingTokenSync(reactContext))
             } catch (t: Throwable) {
                 promise.reject("PUSH_PROVIDER_HAS_PENDING_SYNC", t.javaClass.simpleName, t)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scheduleBackgroundTokenSync(promise: Promise) {
+        executor.execute {
+            try {
+                promise.resolve(AndroidPushChannelManager.scheduleBackgroundTokenSyncIfEligible(reactContext))
+            } catch (t: Throwable) {
+                promise.reject("PUSH_PROVIDER_SCHEDULE_BG_SYNC", t.javaClass.simpleName, t)
             }
         }
     }

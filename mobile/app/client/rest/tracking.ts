@@ -84,8 +84,10 @@ export default class ClientTracking {
         // Clear the header with setPreauthSecretHeader(''); clear storage with removePreauthSecret.
         // The secret is still persisted below, but it is only sent over TLS.
         if (preauthSecret) {
-            // Record live preauth state and invalidate native background eligibility BEFORE yielding.
-            noteLivePreauthSecretHeader(this.apiClient.baseUrl, true).catch(() => undefined);
+            // Record live preauth state and revoke native background eligibility BEFORE yielding.
+            noteLivePreauthSecretHeader(this.apiClient.baseUrl, true).catch((e) => {
+                logWarning('ClientTracking.setClientCredentials: failed to revoke Android background eligibility', getFullErrorMessage(e));
+            });
         }
         if (preauthSecret && isSecureUrl(this.apiClient.baseUrl)) {
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = preauthSecret;
@@ -118,18 +120,26 @@ export default class ClientTracking {
     async setPreauthSecretHeader(preauthSecret: string) {
         const headerValue = isSecureUrl(this.apiClient.baseUrl) ? preauthSecret : '';
 
-        // Track provisional/live preauth header state and revoke native background eligibility
-        // BEFORE publishing header changes on the live client (e.g. Edit Server validation).
-        await noteLivePreauthSecretHeader(this.apiClient.baseUrl, Boolean(headerValue)).catch(() => undefined);
         if (headerValue) {
+            // Require durable native background eligibility revocation BEFORE enabling
+            // a client-only preauth header on supported Android (retryable/user-safe failure
+            // if revocation fails; no-worker platforms resolve true immediately).
+            await noteLivePreauthSecretHeader(this.apiClient.baseUrl, true);
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = headerValue;
-        } else {
-            delete this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET];
+            return this.apiClient.addHeaders({
+                [ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]: headerValue,
+            });
         }
 
-        return this.apiClient.addHeaders({
+        // Clearing/rolling back: clear the live native client header FIRST; only mark
+        // live preauth inactive after addHeaders succeeds so a failed rollback never
+        // re-enables background sync while the native client still carries the secret.
+        const result = await this.apiClient.addHeaders({
             [ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]: headerValue,
         });
+        delete this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET];
+        await noteLivePreauthSecretHeader(this.apiClient.baseUrl, false).catch(() => undefined);
+        return result;
     }
 
     setCSRFToken(csrfToken: string) {

@@ -14,7 +14,12 @@ import {
     clearAndroidDeferredPushSync,
     rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
-import {getDeviceTokenForLogin} from '@init/push_provider';
+import {noteLivePreauthSecretHeader} from '@init/credentials';
+import {
+    getDeviceTokenForLogin,
+    resetServerSessionSyncConfirmation,
+    syncSessionPropsForServer,
+} from '@init/push_provider';
 import IntuneManager from '@managers/intune_manager';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
@@ -33,7 +38,7 @@ import {getCSRFFromCookie} from '@utils/security';
 import {getServerUrlAfterRedirect} from '@utils/url';
 
 import {loginEntry} from './entry';
-import {cancelForegroundPushReconciliation, setExtraSessionProps} from './entry/common';
+import {cancelForegroundPushReconciliation} from './entry/common';
 
 import type {Client} from '@client/rest';
 import type {LoginArgs} from '@typings/database/database';
@@ -170,11 +175,12 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
+        resetServerSessionSyncConfirmation(serverUrl);
         await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         const {error} = await loginEntry({serverUrl});
         if (deviceToken && !getDeviceTokenForLogin(deviceToken)) {
-            await setExtraSessionProps(serverUrl);
+            await syncSessionPropsForServer(serverUrl, {force: false});
         }
         await DatabaseManager.setActiveServerDatabase(serverUrl);
         EphemeralStore.clearPendingPreauthSecret(serverUrl);
@@ -334,6 +340,7 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
+        resetServerSessionSyncConfirmation(serverUrl);
         await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         const {error} = await loginEntry({serverUrl});
@@ -351,6 +358,13 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
 export const ssoLogin = async (serverUrl: string, serverDisplayName: string, serverIdentifier: string, bearerToken: string, csrfToken: string, preauthSecret?: string): Promise<LoginActionResponse> => {
     const client = NetworkManager.getClient(serverUrl);
 
+    if (preauthSecret) {
+        try {
+            await noteLivePreauthSecretHeader(serverUrl, true);
+        } catch (error) {
+            return {error, failed: true};
+        }
+    }
     client.setClientCredentials(bearerToken, preauthSecret);
     client.setCSRFToken(csrfToken);
 
@@ -362,6 +376,13 @@ export const ssoLoginWithCodeExchange = async (serverUrl: string, serverDisplayN
     const client = NetworkManager.getClient(serverUrl);
     const {token, csrf} = await client.exchangeSsoLoginCode(loginCode, samlChallenge.codeVerifier, samlChallenge.state);
 
+    if (preauthSecret) {
+        try {
+            await noteLivePreauthSecretHeader(serverUrl, true);
+        } catch (error) {
+            return {error, failed: true};
+        }
+    }
     client.setClientCredentials(token, preauthSecret);
     client.setCSRFToken(csrf);
 
@@ -413,11 +434,8 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
 
         // Step 3: Complete SSO login flow (sets up database, etc.)
         const result = await completeSSOLogin(serverUrl, serverDisplayName, serverIdentifier, client, userData, true);
-        if (result && !result.failed) {
-            await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
-            if (deviceToken && !loginDeviceToken) {
-                await setExtraSessionProps(serverUrl);
-            }
+        if (result && !result.failed && deviceToken && !loginDeviceToken) {
+            await syncSessionPropsForServer(serverUrl, {force: false});
         }
 
         // Step 4: Enroll in MAM if not already enrolled (if 412 was not triggered)
@@ -518,11 +536,12 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrlToUse);
+        resetServerSessionSyncConfirmation(serverUrlToUse);
         await rotateAndroidServerSessionEpoch(serverUrlToUse).catch(() => undefined);
         await clearAndroidDeferredPushSync(serverUrlToUse).catch(() => undefined);
         const {error} = await loginEntry({serverUrl: serverUrlToUse});
         if (magicDeviceId && !getDeviceTokenForLogin(magicDeviceId)) {
-            await setExtraSessionProps(serverUrlToUse);
+            await syncSessionPropsForServer(serverUrlToUse, {force: false});
         }
         await DatabaseManager.setActiveServerDatabase(serverUrlToUse);
         return {error, failed: false};
