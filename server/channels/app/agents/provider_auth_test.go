@@ -359,3 +359,258 @@ func TestProviderAuth_SessionIsolationLifecycleAndDisconnect(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "starting", stillLive.State)
 }
+
+func TestValidateServerChallengePayload_Antigravity(t *testing.T) {
+	const validGoogleURL = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=S4XnHtXzPP7_eqAiJyvSqA"
+	const validPrefix = "https://antigravity.google/oauth-callback"
+
+	tests := []struct {
+		name    string
+		driver  model.AgentDriverKind
+		method  model.ProviderAuthMethod
+		payload RunnerProviderAuthProgressPayload
+		wantErr bool
+	}{
+		{
+			name:   "valid Google authorize URL and antigravity callback prefix",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   validGoogleURL,
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: false,
+		},
+		{
+			name:   "rejects /o/oauth2/v2/auth path",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=abc",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects loopback redirect_uri",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&response_type=code&state=abc",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects duplicate state parameter",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=a&state=b",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects missing response_type",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=abc",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects wrong response_type",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=token&state=abc",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects whitespace in state",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=a%20b",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects custom port or userinfo or fragment on Google URL",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   "https://accounts.google.com:8443/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=abc",
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects any other callback_prefix for antigravity",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   validGoogleURL,
+				CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects callback_prefix with trailing slash or query for antigravity",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   validGoogleURL,
+				CallbackPrefix: "https://antigravity.google/oauth-callback/",
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects Codex-only verification_uri for antigravity",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodDeviceCode,
+			payload: RunnerProviderAuthProgressPayload{
+				VerificationURI: "https://auth.openai.com/codex/device",
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects antigravity authorize_url on non-browser_callback method",
+			driver: model.AgentDriverAntigravity,
+			method: model.ProviderAuthMethodUpstreamAPIKey,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL: validGoogleURL,
+			},
+			wantErr: true,
+		},
+		{
+			name:   "keeps Codex browser_callback validation unchanged",
+			driver: model.AgentDriverCodex,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   validCodexTestAuthorizeURL,
+				CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+			},
+			wantErr: false,
+		},
+		{
+			name:   "rejects antigravity callback_prefix when driver is Codex",
+			driver: model.AgentDriverCodex,
+			method: model.ProviderAuthMethodBrowserCallback,
+			payload: RunnerProviderAuthProgressPayload{
+				AuthorizeURL:   validCodexTestAuthorizeURL,
+				CallbackPrefix: validPrefix,
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateServerChallengePayload(tc.driver, tc.method, &tc.payload)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestProviderAuth_AntigravityBareCodeCallbackForwarding(t *testing.T) {
+	memStore := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store: memStore,
+		Host:  host,
+	})
+	t.Cleanup(func() { orch.Shutdown() })
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+	sessionID := model.NewId()
+
+	rawToken, hash, err := GenerateToken()
+	require.NoError(t, err)
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		Name:            "Antigravity Workspace",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   hash,
+		WorkspaceRoot:   "/workspace",
+	}
+	env, err = memStore.SaveEnvironment(rctx, env)
+	require.NoError(t, err)
+
+	runnerProviders := []*model.AgentProviderInstance{
+		{
+			DriverKind:  model.AgentDriverAntigravity,
+			InstanceKey: "default",
+			DisplayName: "Antigravity",
+			Enabled:     true,
+			Status:      "ready",
+			AuthStatus:  model.AgentAuthStatusUnauthenticated,
+			Capabilities: model.ProviderCapabilities{
+				AuthMethods: []model.ProviderAuthMethod{
+					model.ProviderAuthMethodBrowserCallback,
+					model.ProviderAuthMethodUpstreamAPIKey,
+					model.ProviderAuthMethodSignOut,
+				},
+			},
+		},
+	}
+
+	ws, serverFrames := connectMockAuthRunner(t, orch, env, rawToken, runnerProviders)
+	providers, err := memStore.ListProviderInstancesByEnv(rctx, env.Id)
+	require.NoError(t, err)
+	require.Len(t, providers, 1)
+	agyProvider := providers[0]
+
+	attempt, err := orch.StartProviderAuth(rctx, ownerID, sessionID, agyProvider.Id, StartProviderAuthRequest{
+		Method: model.ProviderAuthMethodBrowserCallback,
+	})
+	require.NoError(t, err)
+	<-serverFrames
+
+	const validGoogleURL = "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=state_123"
+	progEnv, err := NewEnvelope(MsgRunnerProviderAuthProgress, RunnerProviderAuthProgressPayload{
+		AttemptID:      attempt.AttemptID,
+		DriverKind:     model.AgentDriverAntigravity,
+		InstanceKey:    "default",
+		Method:         model.ProviderAuthMethodBrowserCallback,
+		State:          "awaiting_callback",
+		AuthorizeURL:   validGoogleURL,
+		CallbackPrefix: "https://antigravity.google/oauth-callback",
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(progEnv))
+
+	require.Eventually(t, func() bool {
+		v, gErr := orch.GetProviderAuthAttempt(rctx, ownerID, sessionID, agyProvider.Id, attempt.AttemptID)
+		return gErr == nil && v.State == "awaiting_callback" && v.AuthorizeURL == validGoogleURL && v.CallbackPrefix == "https://antigravity.google/oauth-callback"
+	}, 2*time.Second, 15*time.Millisecond)
+
+	// Submit bare code (not a URL) -> must forward to runner
+	_, err = orch.SubmitProviderAuthCallback(rctx, ownerID, sessionID, agyProvider.Id, attempt.AttemptID, SubmitProviderAuthRequest{
+		CallbackURL: "4/0Ab-x_y.z",
+	})
+	require.NoError(t, err)
+
+	select {
+	case frame := <-serverFrames:
+		require.Equal(t, MsgServerProviderAuthSubmit, frame.Type)
+		var sub ServerProviderAuthSubmitPayload
+		require.NoError(t, json.Unmarshal(frame.Payload, &sub))
+		require.Equal(t, attempt.AttemptID, sub.AttemptID)
+		require.Equal(t, "4/0Ab-x_y.z", sub.CallbackURL)
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected server.provider_auth.submit frame")
+	}
+}

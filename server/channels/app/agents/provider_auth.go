@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/request"
@@ -25,6 +26,11 @@ const (
 	providerAuthDefaultTTLSeconds = 600
 	providerAuthMaxTTLSeconds     = 600
 	providerAuthTerminalRetention = 5 * time.Minute
+
+	antigravityAuthorizeHost    = "accounts.google.com"
+	antigravityAuthorizePath    = "/o/oauth2/auth"
+	antigravityCallbackRedirect = "https://antigravity.google/oauth-callback"
+	antigravityMaxStateLen      = 512
 )
 
 var (
@@ -154,6 +160,74 @@ func validateLoopbackRedirectURI(raw string) (port int, path string, ok bool) {
 	return portNum, u.Path, true
 }
 
+func hasWhitespaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAntigravityAuthorizeURL(raw string) error {
+	if raw == "" || hasWhitespaceOrControl(raw) {
+		return errors.New("invalid antigravity authorize_url")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("invalid antigravity authorize_url")
+	}
+	if !strings.EqualFold(u.Scheme, "https") ||
+		u.User != nil ||
+		u.Fragment != "" ||
+		u.Port() != "" ||
+		!strings.EqualFold(u.Host, antigravityAuthorizeHost) ||
+		u.Path != antigravityAuthorizePath ||
+		u.RawPath != "" {
+		return errors.New("untrusted antigravity authorize_url")
+	}
+
+	// Verify raw authority and path before any normalization (e.g. reject dot-segments).
+	schemeIdx := strings.Index(raw, "://")
+	if schemeIdx == -1 {
+		return errors.New("invalid antigravity authorize_url")
+	}
+	rest := raw[schemeIdx+3:]
+	pathStart := strings.IndexByte(rest, '/')
+	if pathStart == -1 || !strings.EqualFold(rest[:pathStart], antigravityAuthorizeHost) {
+		return errors.New("untrusted antigravity authorize_url")
+	}
+	pathPart := rest[pathStart:]
+	if qIdx := strings.IndexByte(pathPart, '?'); qIdx != -1 {
+		pathPart = pathPart[:qIdx]
+	}
+	if pathPart != antigravityAuthorizePath {
+		return errors.New("untrusted antigravity authorize_url path")
+	}
+
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return errors.New("invalid antigravity authorize_url query")
+	}
+	states := q["state"]
+	responseTypes := q["response_type"]
+	redirects := q["redirect_uri"]
+	if len(states) != 1 || len(responseTypes) != 1 || len(redirects) != 1 {
+		return errors.New("ambiguous antigravity oauth query parameters")
+	}
+	state := states[0]
+	if len(state) < 1 || len(state) > antigravityMaxStateLen || hasWhitespaceOrControl(state) {
+		return errors.New("invalid antigravity oauth state")
+	}
+	if responseTypes[0] != "code" {
+		return errors.New("invalid antigravity oauth response_type")
+	}
+	if redirects[0] != antigravityCallbackRedirect {
+		return errors.New("invalid antigravity oauth redirect_uri")
+	}
+	return nil
+}
+
 // validateServerChallengePayload validates all runner-supplied challenge URLs at the server boundary
 // before exposing any link or copy action to the browser (P2-1).
 func validateServerChallengePayload(driverKind model.AgentDriverKind, method model.ProviderAuthMethod, p *RunnerProviderAuthProgressPayload) error {
@@ -168,26 +242,35 @@ func validateServerChallengePayload(driverKind model.AgentDriverKind, method mod
 	}
 
 	if p.AuthorizeURL != "" {
-		if method != model.ProviderAuthMethodBrowserCallback || driverKind != model.AgentDriverCodex {
+		if method != model.ProviderAuthMethodBrowserCallback {
 			return errors.New("unexpected authorize_url for method")
 		}
-		u, err := url.Parse(p.AuthorizeURL)
-		if err != nil || !isAllowedCodexAuthOrigin(u) {
-			return errors.New("untrusted authorize_url")
-		}
-		q := u.Query()
-		redirects := q["redirect_uri"]
-		states := q["state"]
-		challenges := q["code_challenge"]
-		methods := q["code_challenge_method"]
-		if len(redirects) != 1 || len(states) != 1 || len(challenges) != 1 || len(methods) != 1 {
-			return errors.New("ambiguous oauth query parameters")
-		}
-		if states[0] == "" || challenges[0] == "" || methods[0] != "S256" {
-			return errors.New("invalid oauth pkce parameters")
-		}
-		if _, _, ok := validateLoopbackRedirectURI(redirects[0]); !ok {
-			return errors.New("invalid oauth redirect_uri")
+		switch driverKind {
+		case model.AgentDriverCodex:
+			u, err := url.Parse(p.AuthorizeURL)
+			if err != nil || !isAllowedCodexAuthOrigin(u) {
+				return errors.New("untrusted authorize_url")
+			}
+			q := u.Query()
+			redirects := q["redirect_uri"]
+			states := q["state"]
+			challenges := q["code_challenge"]
+			methods := q["code_challenge_method"]
+			if len(redirects) != 1 || len(states) != 1 || len(challenges) != 1 || len(methods) != 1 {
+				return errors.New("ambiguous oauth query parameters")
+			}
+			if states[0] == "" || challenges[0] == "" || methods[0] != "S256" {
+				return errors.New("invalid oauth pkce parameters")
+			}
+			if _, _, ok := validateLoopbackRedirectURI(redirects[0]); !ok {
+				return errors.New("invalid oauth redirect_uri")
+			}
+		case model.AgentDriverAntigravity:
+			if err := validateAntigravityAuthorizeURL(p.AuthorizeURL); err != nil {
+				return err
+			}
+		default:
+			return errors.New("unexpected authorize_url for method")
 		}
 	}
 
@@ -195,16 +278,25 @@ func validateServerChallengePayload(driverKind model.AgentDriverKind, method mod
 		if method != model.ProviderAuthMethodBrowserCallback {
 			return errors.New("unexpected callback_prefix for method")
 		}
-		u, err := url.Parse(p.CallbackPrefix)
-		if err != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			return errors.New("invalid callback_prefix")
-		}
-		if !strings.EqualFold(u.Scheme, "http") || strings.ToLower(u.Hostname()) != "127.0.0.1" {
-			return errors.New("callback_prefix must use numeric loopback")
-		}
-		portNum, err := strconv.Atoi(u.Port())
-		if err != nil || portNum < 1 || portNum > 65535 || !strings.HasPrefix(u.Path, "/") {
-			return errors.New("invalid callback_prefix port or path")
+		switch driverKind {
+		case model.AgentDriverCodex:
+			u, err := url.Parse(p.CallbackPrefix)
+			if err != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+				return errors.New("invalid callback_prefix")
+			}
+			if !strings.EqualFold(u.Scheme, "http") || strings.ToLower(u.Hostname()) != "127.0.0.1" {
+				return errors.New("callback_prefix must use numeric loopback")
+			}
+			portNum, err := strconv.Atoi(u.Port())
+			if err != nil || portNum < 1 || portNum > 65535 || !strings.HasPrefix(u.Path, "/") {
+				return errors.New("invalid callback_prefix port or path")
+			}
+		case model.AgentDriverAntigravity:
+			if p.CallbackPrefix != antigravityCallbackRedirect {
+				return errors.New("invalid antigravity callback_prefix")
+			}
+		default:
+			return errors.New("unexpected callback_prefix for method")
 		}
 	}
 

@@ -999,4 +999,84 @@ describe("ProviderAuthManager flows, ownership, rollback, and hygiene", () => {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("handles Antigravity browser_callback with invalid paste rejection and valid code completion", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "bm-auth-agy-cb-"));
+    try {
+      const child = new FakeChild();
+      const events: RunnerProviderAuthProgressPayload[] = [];
+      let refreshed = false;
+      const driver = makeFakeDriver(
+        "antigravity",
+        {
+          driverKind: "antigravity",
+          binaryPath: "agy",
+          childEnv: {},
+          workspaceRoot: tmpDir,
+          geminiHome: tmpDir,
+        },
+        () => {
+          refreshed = true;
+        },
+      );
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        probeAndPublish: async () => [makeInventoryProvider("antigravity", "authenticated")],
+        emitProgress: (evt) => events.push(evt),
+        spawnImpl: () => child as unknown as ChildProcess,
+      });
+
+      await mgr.handleStart({
+        attempt_id: "auth_agy_cb_1",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "browser_callback",
+      });
+
+      child.stdout.write(
+        "Open this link in a browser to log in with Google:\n\n" +
+          "  https://accounts.google.com/o/oauth2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=state_xyz\n\n" +
+          "Then paste the authorization code, or the full URL of the page you land on, and press Enter:\n",
+      );
+      await new Promise((r) => setImmediate(r));
+
+      assert.equal(events[events.length - 1]?.state, "awaiting_callback");
+      assert.equal(
+        events[events.length - 1]?.callback_prefix,
+        "https://antigravity.google/oauth-callback",
+      );
+
+      // Invalid paste leaves stdin untouched and attempt awaiting_callback
+      await mgr.handleSubmit({
+        attempt_id: "auth_agy_cb_1",
+        callback_url: "a\nb",
+      });
+      assert.equal(child.writtenStdin, "");
+      assert.equal(events[events.length - 1]?.state, "awaiting_callback");
+      assert.equal(events[events.length - 1]?.error_code, "invalid_callback");
+
+      // Valid callback URL writes to stdin and finishes on exit 0
+      child.stdin.once("data", () => {
+        setImmediate(() => child.finish(0));
+      });
+      await mgr.handleSubmit({
+        attempt_id: "auth_agy_cb_1",
+        callback_url: "https://antigravity.google/oauth-callback?state=state_xyz&code=4/0Ab-x_y.z",
+      });
+
+      assert.equal(
+        child.writtenStdin,
+        "https://antigravity.google/oauth-callback?state=state_xyz&code=4/0Ab-x_y.z\n",
+      );
+      assert.equal(refreshed, true);
+      assert.equal(events[events.length - 1]?.state, "succeeded");
+      const saved = JSON.parse(
+        await fs.readFile(path.join(tmpDir, ".bettermost-auth.json"), "utf8"),
+      ) as { method?: string };
+      assert.equal(saved.method, "oauth-personal");
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

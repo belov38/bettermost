@@ -5,6 +5,8 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { ClientApp } from "@agentclientprotocol/sdk";
+
 import type {
   AgentDriverKind,
   AgentProviderInstance,
@@ -16,9 +18,26 @@ import type {
   ServerProviderAuthStartPayload,
   ServerProviderAuthSubmitPayload,
 } from "../protocol/types.js";
+import { openAgyConnection, type AcpConnectionHandle } from "../drivers/antigravity/acpConnection.js";
+import {
+  ANTIGRAVITY_CALLBACK_REDIRECT_URI,
+  agyLoginResponse,
+  mapAntigravityUpstreamToAuth,
+  parseAgyCodeAuthorizeUrl,
+  readRawManagedAntigravityAuth,
+  removeManagedAntigravityAuth,
+  restoreManagedAntigravityAuth,
+  writeManagedAntigravityAuth,
+} from "../drivers/antigravity/auth.js";
+import {
+  antigravityAcpArgs,
+  buildAntigravityChildEnv,
+  readManagedAntigravityAuth,
+} from "../drivers/antigravity/env.js";
 import { CLAUDE_MANAGED_API_KEY_FILENAME } from "../drivers/claude/env.js";
 import { resolveOpenCodeXdgDirs } from "../drivers/opencode/env.js";
 import { OPENCODE_SUPPORTED_UPSTREAMS } from "../drivers/opencode/opencodeDriver.js";
+import { redactSecrets, registerKnownSecret } from "./redact.js";
 import {
   atomicWriteFile0600,
   captureCodexAuthSnapshot,
@@ -40,6 +59,8 @@ const CALLBACK_DELIVERY_TIMEOUT_MS = 10_000;
 const CLI_COMPLETION_AFTER_CALLBACK_TIMEOUT_MS = 15_000;
 const CLI_ONESHOT_TIMEOUT_MS = 20_000;
 const CLAUDE_API_VERIFY_TIMEOUT_MS = 10_000;
+const ANTIGRAVITY_ACP_VERIFY_TIMEOUT_MS = 15_000;
+const ANTIGRAVITY_ACP_LOGOUT_TIMEOUT_MS = 10_000;
 const MAX_CLI_BUFFER_BYTES = 64 * 1024;
 
 const ALLOWED_CODEX_AUTH_ORIGINS = new Set<string>(["https://auth.openai.com"]);
@@ -110,6 +131,13 @@ export interface ProviderAuthManagerOptions {
   ) => void;
 }
 
+interface AntigravityCallbackContract {
+  readonly authorizeUrl: string;
+  readonly state: string;
+  readonly callbackPrefix: string;
+  readonly geminiHome: string;
+}
+
 interface ActiveAuthAttempt {
   readonly attemptId: string;
   readonly driverKind: AgentDriverKind;
@@ -121,8 +149,12 @@ interface ActiveAuthAttempt {
   terminal: boolean;
   submissionConsumed: boolean;
   child?: ChildProcess;
+  childDetached?: boolean;
+  abortController?: AbortController;
+  releaseAuthGate?: () => void;
   expiryTimer?: ReturnType<typeof setTimeout>;
   callbackContract?: ParsedCallbackContract;
+  antigravityAuthContract?: AntigravityCallbackContract;
   codexAuthBefore?: CodexAuthFileSnapshot;
   verificationUri?: string;
   userCode?: string;
@@ -566,25 +598,61 @@ async function readOpenCodeAuthStoreStrict(authPath: string): Promise<StrictOpen
   };
 }
 
-function killChildQuietly(child: ChildProcess | undefined): void {
-  if (!child || child.exitCode !== null || child.signalCode !== null) {
-    return;
+function signalChildProcess(
+  child: ChildProcess,
+  signal: NodeJS.Signals,
+  killGroup: boolean,
+): void {
+  if (killGroup && typeof child.pid === "number" && child.pid > 0) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // fall through to direct kill
+    }
   }
   try {
-    child.kill("SIGTERM");
+    child.kill(signal);
   } catch {
     // ignore
   }
+}
+
+function killChildQuietly(child: ChildProcess | undefined, killGroup = false): void {
+  if (!child || child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  signalChildProcess(child, "SIGTERM", killGroup);
   const timer = setTimeout(() => {
     if (child.exitCode === null && child.signalCode === null) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // ignore
-      }
+      signalChildProcess(child, "SIGKILL", killGroup);
     }
   }, 1_500);
   timer.unref?.();
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    const reason = signal.reason;
+    return Promise.reject(reason instanceof Error ? reason : new Error("Operation aborted"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      const reason = signal.reason;
+      reject(reason instanceof Error ? reason : new Error("Operation aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 export class ProviderAuthManager {
@@ -625,18 +693,29 @@ export class ProviderAuthManager {
     if (this.activeAttemptByLockKey.get(attempt.lockKey) === attempt.attemptId) {
       this.activeAttemptByLockKey.delete(attempt.lockKey);
     }
+    if (attempt.releaseAuthGate) {
+      const release = attempt.releaseAuthGate;
+      attempt.releaseAuthGate = undefined;
+      release();
+    }
   }
 
   /**
    * Attaches a spawned child process to an attempt and retains the provider lock
    * via inFlightOps until the OS process actually exits (P1-5).
    */
-  private attachTrackedChild(attempt: ActiveAuthAttempt, child: ChildProcess): boolean {
+  private attachTrackedChild(
+    attempt: ActiveAuthAttempt,
+    child: ChildProcess,
+    opts?: { readonly detached?: boolean },
+  ): boolean {
+    const detached = Boolean(opts?.detached);
     if (attempt.terminal) {
-      killChildQuietly(child);
+      killChildQuietly(child, detached);
       return false;
     }
     attempt.child = child;
+    attempt.childDetached = detached;
     attempt.inFlightOps++;
     let childReleased = false;
     const onChildDone = () => {
@@ -646,6 +725,7 @@ export class ProviderAuthManager {
       childReleased = true;
       if (attempt.child === child) {
         attempt.child = undefined;
+        attempt.childDetached = undefined;
       }
       attempt.inFlightOps = Math.max(0, attempt.inFlightOps - 1);
       this.releaseLockIfIdle(attempt);
@@ -794,6 +874,32 @@ export class ProviderAuthManager {
         }
       }
 
+      if (attempt.driverKind === "antigravity") {
+        switch (attempt.method) {
+          case "browser_callback":
+            await this.runAntigravityBrowserCallback(attempt, driver, runtimeCfg);
+            return;
+          case "upstream_api_key":
+            await this.runAntigravityUpstreamApiKey(
+              attempt,
+              driver,
+              runtimeCfg,
+              payload.upstream_id,
+              payload.api_key,
+            );
+            return;
+          case "sign_out":
+            await this.runAntigravitySignOut(attempt, driver, runtimeCfg);
+            return;
+          default:
+            this.finishTerminal(attempt, "failed", {
+              errorCode: "unsupported",
+              errorMessage: "Unsupported sign-in method for Antigravity.",
+            });
+            return;
+        }
+      }
+
       this.finishTerminal(attempt, "failed", {
         errorCode: "unsupported",
         errorMessage: "Unsupported provider.",
@@ -802,7 +908,7 @@ export class ProviderAuthManager {
       this.log?.("warn", "Provider auth flow error", {
         driverKind: attempt.driverKind,
         method: attempt.method,
-        error: err instanceof Error ? err.message : String(err),
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
       });
       this.finishTerminal(attempt, "failed", {
         errorCode: "internal",
@@ -832,6 +938,11 @@ export class ProviderAuthManager {
         error_code: "session_ended",
         error_message: "This sign-in session has ended. Start again to get a new link.",
       });
+      return;
+    }
+
+    if (attempt.driverKind === "antigravity") {
+      await this.handleAntigravitySubmit(attempt, payload);
       return;
     }
 
@@ -986,8 +1097,18 @@ export class ProviderAuthManager {
         clearTimeout(attempt.expiryTimer);
         attempt.expiryTimer = undefined;
       }
-      killChildQuietly(attempt.child);
+      if (attempt.abortController && !attempt.abortController.signal.aborted) {
+        attempt.abortController.abort(new Error("runner disconnected"));
+      }
+      attempt.abortController = undefined;
+      killChildQuietly(attempt.child, Boolean(attempt.childDetached));
       attempt.child = undefined;
+      attempt.childDetached = undefined;
+      if (attempt.releaseAuthGate) {
+        const release = attempt.releaseAuthGate;
+        attempt.releaseAuthGate = undefined;
+        release();
+      }
       this.attemptsById.delete(attempt.attemptId);
       this.releaseLockIfIdle(attempt);
     }
@@ -1026,9 +1147,15 @@ export class ProviderAuthManager {
       clearTimeout(attempt.expiryTimer);
       attempt.expiryTimer = undefined;
     }
-    killChildQuietly(attempt.child);
+    if (attempt.abortController && !attempt.abortController.signal.aborted) {
+      attempt.abortController.abort(new Error(`auth attempt ${state}`));
+    }
+    attempt.abortController = undefined;
+    killChildQuietly(attempt.child, Boolean(attempt.childDetached));
     attempt.child = undefined;
+    attempt.childDetached = undefined;
     attempt.callbackContract = undefined;
+    attempt.antigravityAuthContract = undefined;
     attempt.userCode = undefined;
     attempt.verificationUri = undefined;
 
@@ -1836,6 +1963,553 @@ export class ProviderAuthManager {
       await writeManagedOpenCodeUpstreamHashes(authPath, nextManagedHashes);
       await this.verifyAuthAfterChange(attempt, driver, false, "verified");
     } finally {
+      releaseAuthGate();
+    }
+  }
+
+  private resolveAntigravityHome(
+    cfg: ReturnType<NonNullable<HarnessDriver["getAuthRuntimeConfig"]>>,
+  ): string | undefined {
+    const raw = cfg.geminiHome?.trim() || cfg.childEnv.GEMINI_HOME?.trim();
+    return raw ? path.resolve(raw) : undefined;
+  }
+
+  private async runAntigravityBrowserCallback(
+    attempt: ActiveAuthAttempt,
+    driver: HarnessDriver,
+    cfg: ReturnType<NonNullable<HarnessDriver["getAuthRuntimeConfig"]>>,
+  ): Promise<void> {
+    const geminiHome = this.resolveAntigravityHome(cfg);
+    if (!geminiHome) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "unsupported",
+        errorMessage: "Antigravity credential directory is not configured on this runner.",
+      });
+      return;
+    }
+
+    const releaseAuthGate = driver.beginAuthExclusive
+      ? driver.beginAuthExclusive()
+      : driver.hasActiveTurns?.()
+        ? undefined
+        : () => {};
+    if (!releaseAuthGate) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "busy",
+        errorMessage: "Finish active Antigravity runs before changing Antigravity credentials.",
+      });
+      return;
+    }
+    attempt.releaseAuthGate = releaseAuthGate;
+
+    await fs.mkdir(geminiHome, { recursive: true, mode: 0o700 });
+    if (attempt.terminal) {
+      return;
+    }
+
+    const env = buildAntigravityChildEnv({
+      geminiHome,
+      auth: { method: "oauth-personal" },
+      sourceEnv: cfg.childEnv,
+      extraAllowedEnv: Object.keys(cfg.childEnv),
+    });
+    const args = antigravityAcpArgs(geminiHome, { login: true });
+
+    const child = this.spawnImpl(cfg.binaryPath, args, {
+      cwd: cfg.workspaceRoot,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+    });
+    if (!this.attachTrackedChild(attempt, child, { detached: true })) {
+      return;
+    }
+    child.stdin?.on("error", () => {});
+
+    let lineBuffer = "";
+    let contractEmitted = false;
+    const processLine = (rawLine: string) => {
+      if (attempt.terminal || contractEmitted) {
+        return;
+      }
+      const cleanLine = stripAnsi(rawLine).replace(/\r$/, "");
+      const parsed = parseAgyCodeAuthorizeUrl(cleanLine);
+      if (parsed) {
+        contractEmitted = true;
+        attempt.antigravityAuthContract = {
+          authorizeUrl: parsed.authorizeUrl,
+          state: parsed.state,
+          callbackPrefix: ANTIGRAVITY_CALLBACK_REDIRECT_URI,
+          geminiHome,
+        };
+        attempt.state = "awaiting_callback";
+        this.emitProgress({
+          attempt_id: attempt.attemptId,
+          driver_kind: attempt.driverKind,
+          instance_key: attempt.instanceKey,
+          method: attempt.method,
+          state: "awaiting_callback",
+          authorize_url: parsed.authorizeUrl,
+          callback_prefix: ANTIGRAVITY_CALLBACK_REDIRECT_URI,
+          expires_at: attempt.expiresAt,
+        });
+      }
+    };
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      if (attempt.terminal || contractEmitted) {
+        return;
+      }
+      lineBuffer += chunk.toString("utf8");
+      let newlineIdx = lineBuffer.indexOf("\n");
+      while (newlineIdx !== -1 && !contractEmitted && !attempt.terminal) {
+        const line = lineBuffer.slice(0, newlineIdx);
+        lineBuffer = lineBuffer.slice(newlineIdx + 1);
+        processLine(line);
+        newlineIdx = lineBuffer.indexOf("\n");
+      }
+      if (lineBuffer.length > MAX_CLI_BUFFER_BYTES) {
+        lineBuffer = lineBuffer.slice(-MAX_CLI_BUFFER_BYTES);
+      }
+    });
+    child.stdout?.on("end", () => {
+      if (!attempt.terminal && !contractEmitted && lineBuffer.length > 0) {
+        processLine(lineBuffer);
+        lineBuffer = "";
+      }
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      const text = redactSecrets(chunk.toString("utf8")).trim();
+      if (text) {
+        this.log?.("warn", "Antigravity login stderr", { output: text.slice(0, 512) });
+      }
+    });
+
+    attempt.exitPromise = new Promise((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    });
+
+    child.once("error", () => {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "internal",
+        errorMessage: "Unable to start Antigravity Google sign-in.",
+      });
+    });
+
+    child.once("exit", () => {
+      if (attempt.terminal || attempt.submissionConsumed) {
+        return;
+      }
+      this.finishTerminal(attempt, contractEmitted ? "expired" : "failed", {
+        errorCode: contractEmitted ? "session_ended" : "internal",
+        errorMessage: contractEmitted
+          ? "This sign-in session has ended. Start again to get a new link."
+          : "Antigravity Google sign-in failed to start.",
+      });
+    });
+  }
+
+  private async handleAntigravitySubmit(
+    attempt: ActiveAuthAttempt,
+    payload: ServerProviderAuthSubmitPayload,
+  ): Promise<void> {
+    const contract = attempt.antigravityAuthContract;
+    if (attempt.method !== "browser_callback" || !contract) {
+      this.emitProgress({
+        attempt_id: attempt.attemptId,
+        driver_kind: attempt.driverKind,
+        instance_key: attempt.instanceKey,
+        method: attempt.method,
+        state: attempt.state,
+        error_code: "invalid_callback",
+        error_message: "This sign-in session is not waiting for an authorization code.",
+      });
+      return;
+    }
+
+    if (attempt.submissionConsumed) {
+      this.emitProgress({
+        attempt_id: attempt.attemptId,
+        driver_kind: attempt.driverKind,
+        instance_key: attempt.instanceKey,
+        method: attempt.method,
+        state: attempt.state,
+        expires_at: attempt.expiresAt,
+      });
+      return;
+    }
+
+    const validatedResponse = agyLoginResponse({ state: contract.state }, payload.callback_url);
+    if (!validatedResponse) {
+      this.emitProgress({
+        attempt_id: attempt.attemptId,
+        driver_kind: attempt.driverKind,
+        instance_key: attempt.instanceKey,
+        method: attempt.method,
+        state: "awaiting_callback",
+        authorize_url: contract.authorizeUrl,
+        callback_prefix: contract.callbackPrefix,
+        expires_at: attempt.expiresAt,
+        error_code: "invalid_callback",
+        error_message:
+          "Paste the authorization code or the full return URL from the Antigravity page.",
+      });
+      return;
+    }
+
+    const child = attempt.child;
+    if (!child || !child.stdin || child.exitCode !== null || child.signalCode !== null) {
+      this.finishTerminal(attempt, "expired", {
+        errorCode: "session_ended",
+        errorMessage: "This sign-in session has ended. Start again to get a new link.",
+      });
+      return;
+    }
+
+    attempt.submissionConsumed = true;
+    attempt.state = "verifying";
+    attempt.inFlightOps++;
+    this.emitProgress({
+      attempt_id: attempt.attemptId,
+      driver_kind: attempt.driverKind,
+      instance_key: attempt.instanceKey,
+      method: attempt.method,
+      state: "verifying",
+      expires_at: attempt.expiresAt,
+    });
+
+    let prevManagedAuth: string | undefined;
+    let wroteManagedAuth = false;
+    let committed = false;
+    let driverForRollback: HarnessDriver | undefined;
+
+    try {
+      child.stdin.write(`${validatedResponse}\n`, "utf8");
+
+      const exitPromise = attempt.exitPromise;
+      if (exitPromise) {
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const exitRes = await Promise.race([
+          exitPromise,
+          new Promise<"timeout">((resolve) => {
+            timeoutId = setTimeout(
+              () => resolve("timeout"),
+              CLI_COMPLETION_AFTER_CALLBACK_TIMEOUT_MS,
+            );
+            timeoutId.unref?.();
+          }),
+        ]);
+        clearTimeout(timeoutId);
+        if (attempt.terminal) {
+          return;
+        }
+        if (exitRes === "timeout" || exitRes.code !== 0) {
+          this.finishTerminal(attempt, "failed", {
+            errorCode: "verification_failed",
+            errorMessage: "Antigravity couldn’t complete Google sign-in. Start again and retry.",
+          });
+          return;
+        }
+      }
+
+      const driver = this.getDriver(attempt.driverKind);
+      if (!driver) {
+        this.finishTerminal(attempt, "failed", {
+          errorCode: "internal",
+          errorMessage: "Provider driver is unavailable.",
+        });
+        return;
+      }
+      driverForRollback = driver;
+
+      prevManagedAuth = await readRawManagedAntigravityAuth(contract.geminiHome);
+      if (attempt.terminal) {
+        return;
+      }
+      await writeManagedAntigravityAuth(contract.geminiHome, { method: "oauth-personal" });
+      wroteManagedAuth = true;
+      if (attempt.terminal) {
+        return;
+      }
+
+      const verified = await this.verifyAuthAfterChange(attempt, driver, true, "verified");
+      if (!verified) {
+        if (!attempt.terminal) {
+          this.finishTerminal(attempt, "failed", {
+            errorCode: "verification_failed",
+            errorMessage: "Sign-in finished, but the workspace couldn’t verify the connection.",
+          });
+        }
+        return;
+      }
+      committed = true;
+    } catch (err) {
+      this.log?.("warn", "Antigravity browser sign-in submission failed", {
+        error: redactSecrets(err instanceof Error ? err.message : String(err)),
+      });
+      if (!attempt.terminal) {
+        this.finishTerminal(attempt, "failed", {
+          errorCode: "verification_failed",
+          errorMessage: "Sign-in finished, but the workspace couldn’t verify the connection.",
+        });
+      }
+    } finally {
+      if (wroteManagedAuth && !committed) {
+        await restoreManagedAntigravityAuth(contract.geminiHome, prevManagedAuth);
+        await driverForRollback?.refreshAfterAuthChange?.().catch(() => {});
+        await this.probeAndPublish([attempt.driverKind]).catch(() => {});
+      }
+      attempt.inFlightOps = Math.max(0, attempt.inFlightOps - 1);
+      this.releaseLockIfIdle(attempt);
+    }
+  }
+
+  private async runAntigravityUpstreamApiKey(
+    attempt: ActiveAuthAttempt,
+    driver: HarnessDriver,
+    cfg: ReturnType<NonNullable<HarnessDriver["getAuthRuntimeConfig"]>>,
+    upstreamId: string | undefined,
+    rawApiKey: string | undefined,
+  ): Promise<void> {
+    if (!isValidApiKeyInput(rawApiKey)) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "invalid_input",
+        errorMessage: "Enter a valid API key.",
+      });
+      return;
+    }
+    const apiKey = rawApiKey.trim();
+    registerKnownSecret(apiKey);
+
+    const nextAuth = mapAntigravityUpstreamToAuth(upstreamId, apiKey);
+    if (!nextAuth) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "invalid_input",
+        errorMessage: "Choose a supported Antigravity API key provider (Gemini or Vertex AI).",
+      });
+      return;
+    }
+
+    const geminiHome = this.resolveAntigravityHome(cfg);
+    if (!geminiHome) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "unsupported",
+        errorMessage: "Antigravity credential directory is not configured on this runner.",
+      });
+      return;
+    }
+
+    const releaseAuthGate = driver.beginAuthExclusive
+      ? driver.beginAuthExclusive()
+      : driver.hasActiveTurns?.()
+        ? undefined
+        : () => {};
+    if (!releaseAuthGate) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "busy",
+        errorMessage: "Finish active Antigravity runs before changing Antigravity credentials.",
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+    attempt.abortController = abortController;
+
+    let prevManagedAuth: string | undefined;
+    let wroteDisk = false;
+    let committed = false;
+
+    try {
+      attempt.state = "verifying";
+      this.emitProgress({
+        attempt_id: attempt.attemptId,
+        driver_kind: attempt.driverKind,
+        instance_key: attempt.instanceKey,
+        method: attempt.method,
+        state: "verifying",
+        expires_at: attempt.expiresAt,
+      });
+
+      prevManagedAuth = await readRawManagedAntigravityAuth(geminiHome);
+      if (attempt.terminal) {
+        return;
+      }
+
+      await writeManagedAntigravityAuth(geminiHome, nextAuth);
+      wroteDisk = true;
+      if (attempt.terminal) {
+        return;
+      }
+
+      const verifyEnv = buildAntigravityChildEnv({
+        geminiHome,
+        auth: nextAuth,
+        sourceEnv: cfg.childEnv,
+        extraAllowedEnv: Object.keys(cfg.childEnv),
+      });
+
+      const verifyTimeoutMs = Math.min(this.oneshotTimeoutMs, ANTIGRAVITY_ACP_VERIFY_TIMEOUT_MS);
+      const timeoutController = new AbortController();
+      const timeoutId = setTimeout(
+        () => timeoutController.abort(new Error("Antigravity API key verification timed out")),
+        verifyTimeoutMs,
+      );
+      timeoutId.unref?.();
+      const verifySignal = AbortSignal.any([abortController.signal, timeoutController.signal]);
+
+      let handle: AcpConnectionHandle | undefined;
+      try {
+        handle = await openAgyConnection({
+          executable: cfg.binaryPath,
+          geminiHome,
+          cwd: cfg.workspaceRoot,
+          env: verifyEnv,
+          client: new ClientApp(),
+          signal: verifySignal,
+        });
+        await raceWithAbort(
+          handle.connection.agent.request("session/new", {
+            cwd: cfg.workspaceRoot,
+            mcpServers: [],
+          }),
+          verifySignal,
+        );
+      } catch (err) {
+        const redactedErr = redactSecrets(err instanceof Error ? err.message : String(err), [apiKey]);
+        this.log?.("warn", "Antigravity API key verification failed", {
+          upstreamId: upstreamId?.trim().toLowerCase(),
+          error: redactedErr,
+        });
+        if (!attempt.terminal) {
+          this.finishTerminal(attempt, "failed", {
+            errorCode: "verification_failed",
+            errorMessage: "Antigravity rejected this API key. Check the key and try again.",
+          });
+        }
+        return;
+      } finally {
+        clearTimeout(timeoutId);
+        await handle?.close().catch(() => {});
+      }
+
+      if (attempt.terminal) {
+        return;
+      }
+
+      const verified = await this.verifyAuthAfterChange(attempt, driver, true, "verified");
+      if (!verified) {
+        if (!attempt.terminal) {
+          this.finishTerminal(attempt, "failed", {
+            errorCode: "verification_failed",
+            errorMessage: "Antigravity couldn’t verify the saved API key.",
+          });
+        }
+        return;
+      }
+      committed = true;
+    } finally {
+      if (attempt.abortController === abortController) {
+        attempt.abortController = undefined;
+      }
+      if (wroteDisk && !committed) {
+        await restoreManagedAntigravityAuth(geminiHome, prevManagedAuth);
+        await driver.refreshAfterAuthChange?.().catch(() => {});
+        await this.probeAndPublish([driver.driverKind]).catch(() => {});
+      }
+      releaseAuthGate();
+    }
+  }
+
+  private async runAntigravitySignOut(
+    attempt: ActiveAuthAttempt,
+    driver: HarnessDriver,
+    cfg: ReturnType<NonNullable<HarnessDriver["getAuthRuntimeConfig"]>>,
+  ): Promise<void> {
+    const geminiHome = this.resolveAntigravityHome(cfg);
+    if (!geminiHome) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "unsupported",
+        errorMessage: "Antigravity credential directory is not configured on this runner.",
+      });
+      return;
+    }
+
+    const releaseAuthGate = driver.beginAuthExclusive
+      ? driver.beginAuthExclusive()
+      : driver.hasActiveTurns?.()
+        ? undefined
+        : () => {};
+    if (!releaseAuthGate) {
+      this.finishTerminal(attempt, "failed", {
+        errorCode: "busy",
+        errorMessage: "Finish active Antigravity runs before changing Antigravity credentials.",
+      });
+      return;
+    }
+
+    const abortController = new AbortController();
+    attempt.abortController = abortController;
+
+    try {
+      const currentAuth = readManagedAntigravityAuth(geminiHome);
+      if (currentAuth?.apiKey) {
+        registerKnownSecret(currentAuth.apiKey);
+      }
+
+      if (cfg.binaryPath?.trim()) {
+        const logoutEnv = buildAntigravityChildEnv({
+          geminiHome,
+          ...(currentAuth ? { auth: currentAuth } : {}),
+          sourceEnv: cfg.childEnv,
+          extraAllowedEnv: Object.keys(cfg.childEnv),
+        });
+        const timeoutController = new AbortController();
+        const timeoutId = setTimeout(
+          () => timeoutController.abort(new Error("Antigravity ACP logout timed out")),
+          Math.min(this.oneshotTimeoutMs, ANTIGRAVITY_ACP_LOGOUT_TIMEOUT_MS),
+        );
+        timeoutId.unref?.();
+        const logoutSignal = AbortSignal.any([abortController.signal, timeoutController.signal]);
+
+        let handle: AcpConnectionHandle | undefined;
+        try {
+          handle = await openAgyConnection({
+            executable: cfg.binaryPath,
+            geminiHome,
+            cwd: cfg.workspaceRoot,
+            env: logoutEnv,
+            client: new ClientApp(),
+            signal: logoutSignal,
+          });
+          if (handle.initialize.agentCapabilities?.auth?.logout) {
+            await raceWithAbort(handle.connection.agent.request("logout", {}), logoutSignal);
+          }
+        } catch (err) {
+          this.log?.("warn", "Antigravity ACP logout skipped or failed; removing managed credentials", {
+            error: redactSecrets(
+              err instanceof Error ? err.message : String(err),
+              currentAuth?.apiKey ? [currentAuth.apiKey] : undefined,
+            ),
+          });
+        } finally {
+          clearTimeout(timeoutId);
+          await handle?.close().catch(() => {});
+        }
+      }
+
+      if (attempt.terminal) {
+        return;
+      }
+
+      await removeManagedAntigravityAuth(geminiHome);
+      if (attempt.terminal) {
+        return;
+      }
+      await this.verifyAuthAfterChange(attempt, driver, false, "verified");
+    } finally {
+      if (attempt.abortController === abortController) {
+        attempt.abortController = undefined;
+      }
       releaseAuthGate();
     }
   }
