@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash/maphash"
 	"net/http"
+	"os"
 	"runtime"
 	"strconv"
 	"sync"
@@ -50,6 +51,9 @@ type PlatformService struct {
 	WebSocketRouter *WebSocketRouter
 
 	configStore *config.Store
+
+	nodeID       string
+	nodeIDSource string
 
 	filestore       filestore.FileBackend
 	exportFilestore filestore.FileBackend
@@ -238,6 +242,11 @@ func New(sc ServiceConfig, options ...Option) (*PlatformService, error) {
 
 	ps.initHTTPClients()
 
+	ps.nodeID, ps.nodeIDSource = ResolveNodeID(
+		model.SafeDereference(ps.Config().ClusterSettings.NodeId),
+		os.Getenv, os.Hostname, model.NewId,
+	)
+
 	// Step 1: Start logging.
 	err := ps.initLogging()
 	if err != nil {
@@ -245,6 +254,7 @@ func New(sc ServiceConfig, options ...Option) (*PlatformService, error) {
 	}
 
 	ps.Log().Info("Server is initializing...", mlog.String("go_version", runtime.Version()))
+	ps.Log().Info("Server node identity", mlog.String("node_id", ps.nodeID), mlog.String("node_id_source", ps.nodeIDSource))
 
 	logCurrentVersion := fmt.Sprintf("Current version is %v (%v/%v/%v/%v)", model.CurrentVersion, model.BuildNumber, model.BuildDate, model.BuildHash, model.BuildHashEnterprise)
 	ps.Log().Info(

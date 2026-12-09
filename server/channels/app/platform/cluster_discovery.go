@@ -70,7 +70,7 @@ func (cds *ClusterDiscoveryService) Stop() {
 
 func (ps *PlatformService) GetClusterId() string {
 	if ps.Cluster() == nil {
-		return ""
+		return ps.NodeID()
 	}
 
 	return ps.Cluster().GetClusterId()

@@ -4996,3 +4996,8 @@ func truncateRunes(s string, maxRunes int) string {
 	runes := []rune(s)
 	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
 }
+
+// NodeID returns the node identity this orchestrator claims environments with.
+func (o *Orchestrator) NodeID() string {
+	return o.nodeID
+}

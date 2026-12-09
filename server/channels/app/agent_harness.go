@@ -741,11 +741,9 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 }
 
 func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
-	nodeID := "local"
+	nodeID := ""
 	if ch.srv != nil && ch.srv.Platform() != nil {
-		if id := ch.srv.Platform().GetClusterId(); id != "" {
-			nodeID = id
-		}
+		nodeID = ch.srv.Platform().NodeID()
 	}
 	tsVerifier := agents.NewLocalAPITailscaleVerifier(agents.LocalAPITailscaleConfig{
 		SocketPathFunc: func() string {

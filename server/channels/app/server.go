@@ -973,7 +973,7 @@ func (s *Server) StopHTTPServer() {
 func (s *Server) Shutdown() {
 	if s.BeginDraining() {
 		delay := s.drainDelay()
-		s.Log().Info("Server draining", mlog.Int("drain_delay_seconds", int(delay/time.Second)))
+		s.Log().Info("Server draining", mlog.Int("drain_delay_seconds", int(delay/time.Second)), mlog.String("node_id", s.NodeID()))
 		if delay > 0 {
 			time.Sleep(delay)
 		}
@@ -1064,7 +1064,7 @@ func (s *Server) Shutdown() {
 		s.Log().Warn("Failed to stop platform", mlog.Err(err))
 	}
 
-	s.Log().Info("Server stopped")
+	s.Log().Info("Server stopped", mlog.String("node_id", s.NodeID()))
 
 	// shutdown main and notification loggers which will flush any remaining log records.
 	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), time.Second*15)
