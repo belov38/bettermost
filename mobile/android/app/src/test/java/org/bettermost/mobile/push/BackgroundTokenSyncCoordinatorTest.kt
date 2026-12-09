@@ -1139,4 +1139,120 @@ class BackgroundTokenSyncCoordinatorTest {
         assertEquals(BackgroundSyncResult.DEFERRED_TO_CLIENT_OR_CAPABILITY, coordinator.syncPending())
         assertEquals(0, dispatches.get())
     }
+
+    @Test
+    fun separatelyAllocatedEqualLeaseIdStringsWorkForCompleteAndReleaseWhileRejectingWrongIdAndSettling() {
+        val serverUrl = "https://s1.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-1")
+        val leaseManager = ServerSyncLeaseManager(clockMs = { 10_000L })
+
+        // 1. releaseWithoutMutation with wrong ID is rejected; fresh equal String succeeds and releases semaphore.
+        val lease1 = leaseManager.acquire(serverUrl, store)!!
+        val copiedId1 = String(lease1.leaseId.toCharArray())
+        assertTrue(lease1.leaseId !== copiedId1)
+        assertEquals(lease1.leaseId, copiedId1)
+
+        assertFalse(leaseManager.releaseWithoutMutation(serverUrl, "wrong-lease-id"))
+        assertFalse(leaseManager.releaseWithoutMutation(serverUrl, "settling:${lease1.leaseId}"))
+        assertTrue(leaseManager.hasActiveLease(serverUrl))
+
+        assertTrue(leaseManager.releaseWithoutMutation(serverUrl, copiedId1))
+        assertFalse(leaseManager.hasActiveLease(serverUrl))
+        // Second release on already-released lease is a no-op and must not double-release semaphore.
+        assertFalse(leaseManager.releaseWithoutMutation(serverUrl, copiedId1))
+
+        // 2. complete with wrong ID is rejected; fresh equal String succeeds, records confirmation, and releases semaphore.
+        val lease2 = leaseManager.acquire(serverUrl, store)!!
+        val copiedId2 = String(lease2.leaseId.toCharArray())
+        assertTrue(lease2.leaseId !== copiedId2)
+
+        val wrongComp = leaseManager.complete(
+            serverUrl = serverUrl,
+            leaseId = "wrong-lease-id",
+            sentGeneration = lease2.generation,
+            sentSessionEpoch = lease2.sessionEpoch,
+            outcome = SyncHttpOutcome.SUCCESS,
+            store = store,
+        )
+        assertFalse(wrongComp.confirmedUpToLatest)
+        assertEquals(0L, store.getConfirmedGeneration(serverUrl))
+        assertTrue(leaseManager.hasActiveLease(serverUrl))
+
+        val okComp = leaseManager.complete(
+            serverUrl = serverUrl,
+            leaseId = copiedId2,
+            sentGeneration = lease2.generation,
+            sentSessionEpoch = lease2.sessionEpoch,
+            outcome = SyncHttpOutcome.SUCCESS,
+            store = store,
+        )
+        assertTrue(okComp.confirmedUpToLatest)
+        assertEquals(1L, store.getConfirmedGeneration(serverUrl))
+        assertFalse(leaseManager.hasActiveLease(serverUrl))
+
+        // 3. While settling on a fresh equal String ID, both releaseWithoutMutation and concurrent complete
+        //    (even with equal String ID or "settling:<id>") must be rejected without premature release.
+        val enteredConfirm = CountDownLatch(1)
+        val releaseConfirm = CountDownLatch(1)
+        val blockingStore = object : PendingSyncStore by store {
+            override fun markServerConfirmed(serverUrl: String, sessionEpoch: Long, generation: Long) {
+                enteredConfirm.countDown()
+                releaseConfirm.await(5, TimeUnit.SECONDS)
+                store.markServerConfirmed(serverUrl, sessionEpoch, generation)
+            }
+        }
+        store.rotateTo("rustore_rn-v2:tok-2")
+
+        val lease3 = leaseManager.acquire(serverUrl, blockingStore)!!
+        val copiedId3a = String(lease3.leaseId.toCharArray())
+        val copiedId3b = String(lease3.leaseId.toCharArray())
+        assertTrue(lease3.leaseId !== copiedId3a)
+        assertTrue(copiedId3a !== copiedId3b)
+
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val settlingFuture = pool.submit<LeaseCompletionResult> {
+                leaseManager.complete(
+                    serverUrl = serverUrl,
+                    leaseId = copiedId3a,
+                    sentGeneration = lease3.generation,
+                    sentSessionEpoch = lease3.sessionEpoch,
+                    outcome = SyncHttpOutcome.SUCCESS,
+                    store = blockingStore,
+                )
+            }
+            assertTrue(enteredConfirm.await(5, TimeUnit.SECONDS))
+            assertTrue(leaseManager.hasActiveLease(serverUrl))
+
+            // Both release and duplicate complete must be rejected while settling.
+            assertFalse(leaseManager.releaseWithoutMutation(serverUrl, copiedId3b))
+            assertFalse(leaseManager.releaseWithoutMutation(serverUrl, "settling:${lease3.leaseId}"))
+            val dupComp = leaseManager.complete(
+                serverUrl = serverUrl,
+                leaseId = copiedId3b,
+                sentGeneration = lease3.generation,
+                sentSessionEpoch = lease3.sessionEpoch,
+                outcome = SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE,
+                store = store,
+            )
+            assertFalse(dupComp.confirmedUpToLatest)
+            assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+            assertTrue(leaseManager.hasActiveLease(serverUrl))
+
+            releaseConfirm.countDown()
+            val finalComp = settlingFuture.get(5, TimeUnit.SECONDS)
+            assertTrue(finalComp.confirmedUpToLatest)
+            assertEquals(2L, store.getConfirmedGeneration(serverUrl))
+            assertFalse(leaseManager.hasActiveLease(serverUrl))
+
+            // Verify semaphore permit count remained strictly 1 (acquire succeeds and holds single permit).
+            val lease4 = leaseManager.acquire(serverUrl, store)!!
+            assertTrue(leaseManager.hasActiveLease(serverUrl))
+            assertTrue(leaseManager.releaseWithoutMutation(serverUrl, String(lease4.leaseId.toCharArray())))
+            assertFalse(leaseManager.hasActiveLease(serverUrl))
+        } finally {
+            releaseConfirm.countDown()
+            pool.shutdownNow()
+        }
+    }
 }

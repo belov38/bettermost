@@ -452,12 +452,23 @@ func (me *RuStoreNotificationServer) sendNotificationWithRetry(payload []byte, d
 	return err
 }
 
-// hasDuplicateJSONObjectKeys scans a JSON document using json.NewDecoder.Token
-// and returns true if any object contains duplicate keys (matched case-insensitively
-// because encoding/json matches struct fields case-insensitively) or invalid JSON
-// structure. Rejecting duplicate keys prevents ambiguous/malformed error envelopes
-// from triggering destructive token REMOVE.
-func hasDuplicateJSONObjectKeys(body []byte) bool {
+func isASCIIKey(key string) bool {
+	for i := 0; i < len(key); i++ {
+		if key[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// hasAmbiguousJSONObjectKeys scans a JSON document using json.NewDecoder.Token
+// and returns true if any object contains non-ASCII key spellings (which
+// encoding/json can Unicode-fold via EqualFold onto ASCII struct fields, e.g.
+// long s U+017F -> 's'), duplicate keys (matched case-insensitively to match
+// encoding/json), or invalid JSON structure. Rejecting non-ASCII or duplicate
+// keys prevents ambiguous/malformed error envelopes from triggering destructive
+// token REMOVE.
+func hasAmbiguousJSONObjectKeys(body []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	var checkValue func(firstToken json.Token) bool
 	checkValue = func(tok json.Token) bool {
@@ -475,6 +486,12 @@ func hasDuplicateJSONObjectKeys(body []byte) bool {
 				}
 				key, ok := keyTok.(string)
 				if !ok {
+					return true
+				}
+				// Documented RuStore error envelope keys are strictly ASCII;
+				// rejecting non-ASCII keys also guarantees strings.ToLower
+				// matches encoding/json's EqualFold canonicalization exactly.
+				if !isASCIIKey(key) {
 					return true
 				}
 				norm := strings.ToLower(key)
@@ -529,7 +546,7 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 
 	var env ruStoreErrorEnvelope
 	if len(body) > 0 {
-		if hasDuplicateJSONObjectKeys(body) {
+		if hasAmbiguousJSONObjectKeys(body) {
 			return apiErr
 		}
 		dec := json.NewDecoder(bytes.NewReader(body))

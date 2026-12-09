@@ -150,9 +150,14 @@ class ServerSyncLeaseManager(
             isHttpsServerUrl(serverUrl) && !store.requiresClientSync(serverUrl)
     }
 
+    private class ActiveLease(
+        val leaseId: String,
+        val settling: Boolean = false,
+    )
+
     private class Slot {
         val semaphore = Semaphore(1, true)
-        val activeLeaseId = AtomicReference<String?>(null)
+        val activeLease = AtomicReference<ActiveLease?>(null)
         @Volatile
         var activeLeaseAcquiredAtMs: Long = 0L
     }
@@ -160,7 +165,7 @@ class ServerSyncLeaseManager(
     private val slots = ConcurrentHashMap<String, Slot>()
 
     fun hasActiveLease(serverUrl: String): Boolean {
-        return slots[serverUrl]?.activeLeaseId?.get() != null
+        return slots[serverUrl]?.activeLease?.get() != null
     }
 
     fun acquire(serverUrl: String, store: PendingSyncStore): ServerWriteLease? {
@@ -175,7 +180,7 @@ class ServerSyncLeaseManager(
         val leaseId = UUID.randomUUID().toString()
         val acquiredAtMs = clockMs()
         slot.activeLeaseAcquiredAtMs = acquiredAtMs
-        slot.activeLeaseId.set(leaseId)
+        slot.activeLease.set(ActiveLease(leaseId = leaseId, settling = false))
         return ServerWriteLease(
             serverUrl = serverUrl,
             leaseId = leaseId,
@@ -186,12 +191,20 @@ class ServerSyncLeaseManager(
         )
     }
 
-    fun releaseWithoutMutation(serverUrl: String, leaseId: String) {
-        val slot = slots[serverUrl] ?: return
-        if (slot.activeLeaseId.compareAndSet(leaseId, null)) {
+    fun releaseWithoutMutation(serverUrl: String, leaseId: String): Boolean {
+        val slot = slots[serverUrl] ?: return false
+        val current = slot.activeLease.get() ?: return false
+        // Compare by value because RN JS bridge returns a freshly allocated equal String,
+        // then CAS on the exact loaded ActiveLease reference to preserve unique ownership.
+        if (current.settling || current.leaseId != leaseId) {
+            return false
+        }
+        if (slot.activeLease.compareAndSet(current, null)) {
             slot.activeLeaseAcquiredAtMs = 0L
             slot.semaphore.release()
+            return true
         }
+        return false
     }
 
     fun complete(
@@ -203,12 +216,19 @@ class ServerSyncLeaseManager(
         store: PendingSyncStore,
     ): LeaseCompletionResult {
         val slot = slots[serverUrl]
-        // Transition activeLeaseId to a non-null settling marker so:
+        // Load the current ActiveLease reference, verify non-settling + value-equal leaseId
+        // (JS bridge round-trips allocate a fresh String instance), and CAS on the exact loaded
+        // reference to a non-null settling ActiveLease so:
         // 1) ownership of completing this leaseId is strictly unique, and
         // 2) hasActiveLease(serverUrl) stays true until store mutations (ambiguity/confirmation)
         //    have durably landed, preventing handover from observing a torn intermediate state.
-        val settlingMarker = "settling:$leaseId"
-        if (slot == null || !slot.activeLeaseId.compareAndSet(leaseId, settlingMarker)) {
+        val current = slot?.activeLease?.get()
+        val settlingLease = if (current != null && !current.settling && current.leaseId == leaseId) {
+            ActiveLease(leaseId = current.leaseId, settling = true)
+        } else {
+            null
+        }
+        if (slot == null || current == null || settlingLease == null || !slot.activeLease.compareAndSet(current, settlingLease)) {
             val latest = store.getLatestTokenSnapshot()
             val latestGen = latest?.generation ?: 0L
             val currentEpoch = store.getSessionEpoch(serverUrl)
@@ -216,7 +236,9 @@ class ServerSyncLeaseManager(
                 superseded = latestGen > sentGeneration || currentEpoch != sentSessionEpoch,
                 latestPrefixedToken = latest?.prefixedToken,
                 latestGeneration = latestGen,
-                confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen,
+                confirmedUpToLatest = latest != null &&
+                    store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
+                    store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
             )
         }
         val leaseStartedAtMs = slot.activeLeaseAcquiredAtMs
@@ -232,7 +254,9 @@ class ServerSyncLeaseManager(
                     superseded = true,
                     latestPrefixedToken = latest?.prefixedToken,
                     latestGeneration = latestGen,
-                    confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen,
+                    confirmedUpToLatest = latest != null &&
+                        store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen &&
+                        store.getAmbiguousWatermark(serverUrl, currentEpoch) == 0L,
                 )
             }
 
@@ -307,7 +331,7 @@ class ServerSyncLeaseManager(
                 foregroundReconciliationOnly = foregroundReconciliationOnly,
             )
         } finally {
-            slot.activeLeaseId.compareAndSet(settlingMarker, null)
+            slot.activeLease.compareAndSet(settlingLease, null)
             slot.semaphore.release()
         }
     }

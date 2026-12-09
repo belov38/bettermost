@@ -848,20 +848,45 @@ func TestRuStoreDuplicateJSONKeysNeverRemoveToken(t *testing.T) {
 			status: http.StatusNotFound,
 			body:   `{"error":{"Code":500,"code":404,"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}`,
 		},
+		{
+			name:   "Unicode EqualFold long-s alias colliding with error.status",
+			status: http.StatusNotFound,
+			body:   "{\"error\":{\"code\":404,\"status\":\"INTERNAL\",\"\u017ftatus\":\"NOT_FOUND\",\"message\":\"Requested entity was not found.\"}}",
+		},
+		{
+			name:   "Unicode EqualFold long-s alias colliding with error.message",
+			status: http.StatusNotFound,
+			body:   "{\"error\":{\"code\":404,\"status\":\"NOT_FOUND\",\"message\":\"Project not found\",\"me\u017f\u017fage\":\"Requested entity was not found.\"}}",
+		},
+		{
+			name:   "Unicode EqualFold long-s alias colliding with error.details",
+			status: http.StatusNotFound,
+			body:   "{\"error\":{\"code\":404,\"status\":\"NOT_FOUND\",\"details\":[],\"detail\u017f\":[{\"errorCode\":\"UNREGISTERED\"}]}}",
+		},
+		{
+			name:   "standalone non-ASCII long-s spelling for status and message",
+			status: http.StatusNotFound,
+			body:   "{\"error\":{\"code\":404,\"\u017ftatus\":\"NOT_FOUND\",\"me\u017f\u017fage\":\"Requested entity was not found.\"}}",
+		},
+		{
+			name:   "Unicode EqualFold Kelvin-sign non-ASCII key inside details object",
+			status: http.StatusNotFound,
+			body:   "{\"error\":{\"code\":404,\"status\":\"NOT_FOUND\",\"details\":[{\"errorCode\":\"UNREGISTERED\",\"\u212aey\":\"v\"}]}}",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			apiErr := parseRuStoreAPIError(tc.status, []byte(tc.body))
-			assert.False(t, isRuStoreInvalidToken(apiErr), "duplicate JSON keys must never trigger REMOVE")
+			assert.False(t, isRuStoreInvalidToken(apiErr), "duplicate or non-ASCII JSON keys must never trigger REMOVE")
 			assert.False(t, apiErr.Structured)
 			assert.Equal(t, "", apiErr.Status)
 			assert.Equal(t, "", apiErr.ErrorCode)
 		})
 	}
 
-	// Valid single-key documented responses continue to trigger REMOVE.
-	validUnregistered := parseRuStoreAPIError(http.StatusNotFound, []byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`))
+	// Valid single-key documented responses (including UTF-8 string values) continue to trigger REMOVE.
+	validUnregistered := parseRuStoreAPIError(http.StatusNotFound, []byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"Токен не найден","details":[{"errorCode":"UNREGISTERED"}]}}`))
 	assert.True(t, isRuStoreInvalidToken(validUnregistered))
 
 	validExact400 := parseRuStoreAPIError(http.StatusBadRequest, []byte(`{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token"}}`))
