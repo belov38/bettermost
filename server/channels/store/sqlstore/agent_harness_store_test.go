@@ -4,6 +4,7 @@
 package sqlstore
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -22,16 +23,20 @@ func TestAgentHarnessStore(t *testing.T) {
 }
 
 // TestAgentHarnessStoreStaleOwnerReclaimRowLock lives in sqlstore (not storetest) because it
-// needs a raw transaction to hold the same row lock ReclaimStaleEnvironment takes (S24).
+// needs raw transactions to interleave with ReclaimStaleEnvironment's row lock (S23/S24).
 func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
-	StoreTestWithSqlStore(t, func(t *testing.T, rctx request.CTX, ss store.Store, s storetest.SqlStore) {
-		t.Run("concurrent_claim_blocks_until_commit", func(t *testing.T) {
-			hs := ss.AgentHarness()
-			sqlStore := s.(*StoreTestWrapper).orig
+	const (
+		blockedFor      = 200 * time.Millisecond
+		completeTimeout = 10 * time.Second
+	)
 
-			// Given E stale-owned by ghost
-			now := model.GetMillis()
-			old := now - 300_000
+	StoreTestWithSqlStore(t, func(t *testing.T, rctx request.CTX, ss store.Store, s storetest.SqlStore) {
+		hs := ss.AgentHarness()
+		sqlStore := s.(*StoreTestWrapper).orig
+		harnessSQL := &SqlAgentHarnessStore{SqlStore: sqlStore}
+
+		seedStaleGhostEnv := func(t *testing.T, old int64) *model.AgentEnvironment {
+			t.Helper()
 			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
 				OwnerUserId:     model.NewId(),
 				ProvisionerKind: model.AgentProvisionerK8s,
@@ -41,8 +46,16 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 				CreateAt:        old,
 			})
 			require.NoError(t, err)
+			return env
+		}
 
-			// And a reclaim-style transaction holding the fenced FOR UPDATE row lock on E
+		t.Run("concurrent_claim_blocks_until_commit", func(t *testing.T) {
+			// Given E stale-owned by ghost
+			now := model.GetMillis()
+			staleBefore := now - 90_000
+			env := seedStaleGhostEnv(t, now-300_000)
+
+			// And a transaction holding ReclaimStaleEnvironment's own fenced row lock on E
 			tx, err := sqlStore.GetMaster().Begin()
 			require.NoError(t, err)
 			committed := false
@@ -52,13 +65,7 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 				}
 			}()
 			var lockedID string
-			lockQuery := sqlStore.getQueryBuilder().
-				Select("id").
-				From(agentEnvironmentsTable).
-				Where(sq.Eq{"id": env.Id, "deleteat": 0, "connectednodeid": "ghost"}).
-				Where(sq.Expr("GREATEST(lastheartbeatat, updateat) < ?", now-90_000)).
-				Suffix("FOR UPDATE")
-			require.NoError(t, tx.GetBuilder(&lockedID, lockQuery))
+			require.NoError(t, tx.GetBuilder(&lockedID, harnessSQL.staleOwnerLockQuery(env.Id, "ghost", staleBefore)))
 			require.Equal(t, env.Id, lockedID)
 
 			// When pod B's claim UPDATE arrives
@@ -72,7 +79,7 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			select {
 			case err := <-claimDone:
 				t.Fatalf("claim returned while the reclaim lock was held: err=%v", err)
-			case <-time.After(200 * time.Millisecond):
+			case <-time.After(blockedFor):
 			}
 
 			// And proceeds once the lock holder commits, leaving E owned by B with a fresh heartbeat
@@ -81,7 +88,7 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			select {
 			case err := <-claimDone:
 				require.NoError(t, err)
-			case <-time.After(10 * time.Second):
+			case <-time.After(completeTimeout):
 				t.Fatal("claim did not complete after the reclaim lock was released")
 			}
 
@@ -90,6 +97,126 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			assert.Equal(t, "B", got.ConnectedNodeId)
 			assert.Equal(t, model.AgentEnvStatusWaking, got.Status)
 			assert.Equal(t, claimHeartbeat, got.LastHeartbeatAt)
+		})
+
+		t.Run("reclaim_blocks_behind_uncommitted_claim", func(t *testing.T) {
+			// Given E stale-owned by ghost, with committed work of the node that is about to claim it (B)
+			now := model.GetMillis()
+			staleBefore := now - 90_000
+			env := seedStaleGhostEnv(t, now-300_000)
+
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   model.NewId(),
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			bRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			bReq, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId:           bRun.Id,
+				AgentThreadId:   th.Id,
+				NativeRequestId: "req_" + model.NewId(),
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Payload:         json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			bAttempt, reserved, err := hs.ReserveProviderAuthAttempt(rctx, &model.AgentProviderAuthAttempt{
+				Id:                 "auth_" + model.NewId(),
+				OwnerUserId:        model.NewId(),
+				SessionId:          model.NewId(),
+				EnvironmentId:      env.Id,
+				ProviderInstanceId: model.NewId(),
+				DriverKind:         model.AgentDriverCodex,
+				InstanceKey:        "key-" + model.NewId(),
+				Method:             model.ProviderAuthMethodDeviceCode,
+				ConnectedNodeId:    "B",
+				ConnGen:            1,
+				State:              "starting",
+				ExpiresAt:          now + 600_000,
+				CreateAt:           now,
+				UpdateAt:           now,
+			}, now, now-300_000)
+			require.NoError(t, err)
+			require.True(t, reserved)
+
+			// And pod B's claim UPDATE on E is in flight (uncommitted)
+			claimAt := model.GetMillis()
+			tx, err := sqlStore.GetMaster().Begin()
+			require.NoError(t, err)
+			committed := false
+			defer func() {
+				if !committed {
+					_ = tx.Rollback()
+				}
+			}()
+			_, err = tx.ExecBuilder(sqlStore.getQueryBuilder().
+				Update(agentEnvironmentsTable).
+				SetMap(map[string]any{
+					"connectednodeid": "B",
+					"lastheartbeatat": claimAt,
+					"updateat":        claimAt,
+				}).
+				Where(sq.Eq{"id": env.Id}))
+			require.NoError(t, err)
+
+			// When the sweeper reclaims E from ghost
+			type reclaimOutcome struct {
+				res *model.AgentEnvironmentReclaimResult
+				err error
+			}
+			reclaimDone := make(chan reclaimOutcome, 1)
+			go func() {
+				res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", staleBefore, model.GetMillis(), "server_restarted", "Server restarted")
+				reclaimDone <- reclaimOutcome{res, err}
+			}()
+
+			// Then the reclaim waits on the row lock held by the claim
+			select {
+			case out := <-reclaimDone:
+				t.Fatalf("reclaim returned while the claim held the row lock: res=%+v err=%v", out.res, out.err)
+			case <-time.After(blockedFor):
+			}
+
+			// And after the claim commits it reclaims nothing
+			require.NoError(t, tx.Commit())
+			committed = true
+			var out reclaimOutcome
+			select {
+			case out = <-reclaimDone:
+			case <-time.After(completeTimeout):
+				t.Fatal("reclaim did not complete after the claim committed")
+			}
+			require.NoError(t, out.err)
+			require.NotNil(t, out.res)
+			assert.False(t, out.res.Reclaimed)
+			assert.Zero(t, out.res.InterruptedRuns)
+			assert.Zero(t, out.res.ExpiredRequests)
+			assert.Zero(t, out.res.InvalidatedAuthAttempts)
+
+			// And B's ownership, heartbeat and work are untouched
+			got, err := hs.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "B", got.ConnectedNodeId)
+			assert.Equal(t, model.AgentEnvStatusReady, got.Status)
+			assert.Equal(t, claimAt, got.LastHeartbeatAt)
+
+			gotRun, err := hs.GetRun(rctx, bRun.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status)
+			gotReq, err := hs.GetRuntimeRequest(rctx, bReq.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRuntimeRequestStatusPending, gotReq.Status)
+			gotAttempt, err := hs.GetProviderAuthAttempt(rctx, bAttempt.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "starting", gotAttempt.State)
 		})
 	})
 }

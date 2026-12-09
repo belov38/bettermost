@@ -900,6 +900,18 @@ func (s *SqlAgentHarnessStore) ListStaleOwnedEnvironments(rctx request.CTX, excl
 	return envs, nil
 }
 
+// staleOwnerLockQuery is ReclaimStaleEnvironment's fenced row lock: it locks envID FOR UPDATE only
+// while it is live, owned by staleNodeID and stale since staleBeforeMillis. A concurrent claim
+// UPDATE on the row blocks on this lock, and this lock blocks behind an uncommitted claim.
+func (s *SqlAgentHarnessStore) staleOwnerLockQuery(envID, staleNodeID string, staleBeforeMillis int64) sq.SelectBuilder {
+	return s.getQueryBuilder().
+		Select("id").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID, "deleteat": 0, "connectednodeid": staleNodeID}).
+		Where(sq.Expr(agentEnvStaleOwnerExpr, staleBeforeMillis)).
+		Suffix("FOR UPDATE")
+}
+
 // ReclaimStaleEnvironment recovers envID from staleNodeID in one transaction. It first locks the
 // row FOR UPDATE re-checking the full fence (live, owned by staleNodeID, stale since
 // staleBeforeMillis); if that finds nothing it reclaims nothing. Otherwise it interrupts the
@@ -934,13 +946,7 @@ func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
 	defer finalizeTransactionX(tx, &err)
 
 	var lockedID string
-	lockQuery := s.getQueryBuilder().
-		Select("id").
-		From(agentEnvironmentsTable).
-		Where(sq.Eq{"id": envID, "deleteat": 0, "connectednodeid": staleNodeID}).
-		Where(sq.Expr(agentEnvStaleOwnerExpr, staleBeforeMillis)).
-		Suffix("FOR UPDATE")
-	if err = tx.GetBuilder(&lockedID, lockQuery); err != nil {
+	if err = tx.GetBuilder(&lockedID, s.staleOwnerLockQuery(envID, staleNodeID, staleBeforeMillis)); err != nil {
 		if err != sql.ErrNoRows {
 			return nil, errors.Wrapf(err, "failed to lock stale-owned AgentEnvironment id=%s node=%s", envID, staleNodeID)
 		}
