@@ -12,6 +12,9 @@ Operator prerequisites:
 
 No changes to the standard `apple_rn` / `apple_rnbeta` entries are required.
 
+## Huawei Push Kit (Android without Google Services)
+
+The proxy optionally relays Android data messages to Huawei Push Kit via `HuaweiPushSettings` (disabled by default when omitted or empty). Configure an entry with `"Type": "huawei_rn"`, `AppID`, `ClientID`, and `ClientSecret` (plus optional `Urgency`, `Category`, `TTL`, `AuthURL`, `APIURL`). See `docs/HUAWEI_PUSH_KIT.md` in the monorepo for AppGallery Connect setup, background/high-priority restrictions (`80300011`), and verification details.
 
 # How to Release
 
