@@ -75,6 +75,34 @@ jest.mock('expo-file-system', () => {
     };
 });
 
+jest.mock('expo-audio', () => {
+    const mockRecorder = {
+        uri: 'file:///mock/voice-message.m4a',
+        prepareToRecordAsync: jest.fn().mockResolvedValue(undefined),
+        record: jest.fn(),
+        pause: jest.fn(),
+        stop: jest.fn().mockResolvedValue(undefined),
+        release: jest.fn(),
+        getStatus: jest.fn(() => ({
+            canRecord: true,
+            isRecording: true,
+            durationMillis: 1500,
+            metering: -20,
+            url: 'file:///mock/voice-message.m4a',
+        })),
+        addListener: jest.fn(() => ({remove: jest.fn()})),
+    };
+    return {
+        AudioModule: {
+            AudioRecorder: jest.fn(() => ({...mockRecorder})),
+        },
+        AudioQuality: {HIGH: 127},
+        IOSOutputFormat: {MPEG4AAC: 'aac '},
+        setAudioModeAsync: jest.fn().mockResolvedValue(undefined),
+        setIsAudioActiveAsync: jest.fn().mockResolvedValue(undefined),
+    };
+});
+
 jest.mock('expo-web-browser', () => ({
     openAuthSessionAsync: jest.fn().mockResolvedValue(({
         type: 'success',

@@ -24,8 +24,13 @@ rm -rf "$base"/templates/*.mjml "$base/templates/partials"
 cp -L i18n/*.json "$base/i18n/"
 cp -RL ../webapp/channels/dist/* "$base/client/"
 cp build/MIT-COMPILED-LICENSE.md ../NOTICE.txt ../README.md ../LICENSE.txt "$base/"
+# server/build/release.mk writes the host's native GOOS_GOARCH directly into GOBIN
+# and cross-compiled targets into GOBIN/linux_<arch>.
+host_os_arch="$($MISE go env GOOS)_$($MISE go env GOARCH)"
 for arch in amd64 arm64; do
-  cp bin/linux_$arch/mattermost bin/linux_$arch/mmctl "$base/bin/"
+  bindir=bin/linux_$arch
+  [[ $host_os_arch == "linux_$arch" ]] && bindir=bin
+  cp "$bindir/mattermost" "$bindir/mmctl" "$base/bin/"
   file "$base/bin/mattermost" | grep -q "$([[ $arch = amd64 ]] && echo x86-64 || echo aarch64)"
   out="$OUT/bettermost-server-${VERSION}-linux-$arch.tar.gz"
   log "package $out"

@@ -11,6 +11,7 @@ import SingleImageView from 'components/single_image_view';
 
 import {FileTypes, ModalIdentifiers} from 'utils/constants';
 import {getFileType} from 'utils/utils';
+import {extractVoiceMessageMeta, isAudioFile} from 'utils/voice_message';
 
 import MediaGallery from './media_gallery';
 
@@ -56,9 +57,13 @@ export default function FileAttachmentList(props: Props) {
     if (!isInPermalink && !props.firstFileRejected && !hasDeletedFile && !isEditHistory) {
         const isMulti = fileInfos.length > 1;
         const isSingleVideo = fileInfos.length === 1 &&
+            !isAudioFile(fileInfos[0]) &&
             getFileType(fileInfos[0].extension) === FileTypes.VIDEO;
 
         const allMedia = sortedFileInfos.length > 0 && sortedFileInfos.every((f) => {
+            if (isAudioFile(f)) {
+                return false;
+            }
             const t = getFileType(f.extension);
             return t === FileTypes.IMAGE || t === FileTypes.VIDEO;
         });
@@ -109,6 +114,7 @@ export default function FileAttachmentList(props: Props) {
                 <FileAttachment
                     key={fileInfo.id}
                     fileInfo={sortedFileInfos[i]}
+                    voiceMeta={extractVoiceMessageMeta(props.post, fileInfo.id)}
                     index={i}
                     handleImageClick={handleImageClick}
                     compactDisplay={compactDisplay}

@@ -178,7 +178,7 @@ const useSubmit = (
             return {skipped: true};
         }
 
-        if (isPostDraftEmpty(draft)) {
+        if (isPostDraftEmpty(submittingDraft)) {
             isDraftSubmitting.current = false;
             return {skipped: true};
         }

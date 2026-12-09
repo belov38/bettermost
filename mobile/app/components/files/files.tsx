@@ -13,6 +13,7 @@ import {useImageAttachments} from '@hooks/files';
 import {useIsInViewPort} from '@hooks/in_viewport';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {fileExists, isImage, isVideo} from '@utils/file';
+import {extractVoiceMessageMeta} from '@utils/file/voice_note';
 import {fileToGalleryItem, openGalleryAtIndex} from '@utils/gallery';
 import {getViewPortWidth} from '@utils/images';
 
@@ -137,6 +138,7 @@ const Files = ({
                         updateFileForGallery={updateFileForGallery}
                         wrapperWidth={layoutWidth || wrapperWidth}
                         inViewPort={inViewPort}
+                        voiceMeta={extractVoiceMessageMeta(postProps, file.id)}
                     />
                 </View>
             );

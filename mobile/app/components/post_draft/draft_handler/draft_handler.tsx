@@ -153,6 +153,9 @@ export default function DraftHandler(props: Props) {
             setIsFocused={setIsFocused}
             onPostCreated={onPostCreated}
             location={location}
+            canUploadFiles={canUploadFiles}
+            canUploadFilesByPolicy={canUploadFilesByPolicy}
+            maxFileSize={maxFileSize}
         />
     );
 }
