@@ -120,4 +120,49 @@ describe('DatabaseManager ZPM wiring', () => {
             DatabaseManager.appDatabase = originalAppDb;
         }
     });
+
+    it('deleteServerDatabase aborts without deleting files when a concurrent createServerDatabase replaces the session during await', async () => {
+        const originalAppDb = DatabaseManager.appDatabase;
+        const originalServerDatabases = DatabaseManager.serverDatabases;
+        const targetServerUrl = 'https://concurrent-wipe.example.com';
+        const dbA = {id: 'db-A'} as any;
+        const dbB = {id: 'db-B'} as any;
+        try {
+            DatabaseManager.serverDatabases = {
+                [targetServerUrl]: {database: dbA} as any,
+            };
+            const expectedEpoch = DatabaseManager.getServerLifecycleEpoch(targetServerUrl);
+            const updateMock = jest.fn();
+            const deleteFilesSpy = jest.spyOn(DatabaseManager as any, 'deleteServerDatabaseFiles').mockResolvedValue(undefined);
+            DatabaseManager.appDatabase = {
+                database: {
+                    write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                },
+            } as any;
+
+            let resolveGetServer!: (s: ServersModel) => void;
+            const deferredServer = new Promise<ServersModel>((resolve) => {
+                resolveGetServer = resolve;
+            });
+            jest.mocked(getServer).mockReturnValueOnce(deferredServer);
+
+            const deletePromise = DatabaseManager.deleteServerDatabase(targetServerUrl, {
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: expectedEpoch,
+            });
+
+            // Simulate concurrent sign-in replacing DB for user B while getServer is pending.
+            DatabaseManager.serverDatabases[targetServerUrl] = {database: dbB} as any;
+            resolveGetServer({update: updateMock} as unknown as ServersModel);
+
+            const deleted = await deletePromise;
+            expect(deleted).toBe(false);
+            expect(updateMock).not.toHaveBeenCalled();
+            expect(deleteFilesSpy).not.toHaveBeenCalled();
+            expect(DatabaseManager.serverDatabases[targetServerUrl]?.database).toBe(dbB);
+        } finally {
+            DatabaseManager.appDatabase = originalAppDb;
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        }
+    });
 });

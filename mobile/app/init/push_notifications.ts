@@ -27,6 +27,7 @@ import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
+import {getServerCredentialEpoch} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import {getDeviceToken} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
@@ -240,28 +241,42 @@ class PushNotificationsSingleton {
         }
     };
 
-    isSessionTargetStillActive = async (serverUrl: string, expectedUserId: string | undefined, startEpoch: number): Promise<boolean> => {
+    isSessionTargetStillActive = async (
+        serverUrl: string,
+        expectedUserId: string | undefined,
+        startEpoch: number,
+        expectedDatabase?: unknown,
+        startCredentialEpoch?: number,
+    ): Promise<boolean> => {
         if ((DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) !== startEpoch) {
+            return false;
+        }
+        if (startCredentialEpoch !== undefined && (getServerCredentialEpoch?.(serverUrl) ?? 0) !== startCredentialEpoch) {
             return false;
         }
         if (!expectedUserId) {
             return true;
         }
         const database = DatabaseManager.serverDatabases[serverUrl]?.database;
-        if (!database) {
-            return (DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) === startEpoch;
+        if (!database || (expectedDatabase && database !== expectedDatabase)) {
+            return false;
         }
         try {
+            // Fail closed for recipient-bound destructive wipes: empty '' (DB transition
+            // or unavailable) must never match a verified recipient user ID.
             const currentUserId = await getCurrentUserId(database);
+            if (!currentUserId || currentUserId !== expectedUserId) {
+                return false;
+            }
             if ((DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) !== startEpoch) {
                 return false;
             }
-            if (currentUserId && currentUserId !== expectedUserId) {
+            if (startCredentialEpoch !== undefined && (getServerCredentialEpoch?.(serverUrl) ?? 0) !== startCredentialEpoch) {
                 return false;
             }
-            return true;
+            return DatabaseManager.serverDatabases[serverUrl]?.database === database;
         } catch {
-            return (DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0) === startEpoch;
+            return false;
         }
     };
 
@@ -275,8 +290,10 @@ class PushNotificationsSingleton {
             // JWT verification — never read unauthenticated payload fields like sender_id.
             const expectedUserId = notification.payload?.verified_session_user_id;
             const startEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+            const startCredentialEpoch = expectedUserId ? (getServerCredentialEpoch?.(serverUrl) ?? 0) : undefined;
+            const expectedDatabase = expectedUserId ? DatabaseManager.serverDatabases[serverUrl]?.database : undefined;
 
-            if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch))) {
+            if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
                 logDebug('PushNotifications: skipping stale session notification after account/session change', serverUrl);
                 return;
             }
@@ -285,14 +302,18 @@ class PushNotificationsSingleton {
                 DeviceEventEmitter.emit(Events.SESSION_EXPIRED, serverUrl);
             } else {
                 const auditEventId = await this.enqueueSessionWipeAuditEvent(serverUrl, notification.payload?.signature);
-                if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch))) {
+                if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
                     logDebug('PushNotifications: skipping stale SERVER_LOGOUT after account/session change', serverUrl);
                     return;
                 }
                 DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
                     serverUrl,
                     auditEventId,
-                    ...(expectedUserId ? {expectedUserId} : {}),
+                    ...(expectedUserId ? {
+                        expectedUserId,
+                        expectedLifecycleEpoch: startEpoch,
+                        expectedCredentialEpoch: startCredentialEpoch,
+                    } : {}),
                 });
             }
         }

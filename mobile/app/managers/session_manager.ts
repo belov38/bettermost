@@ -6,14 +6,20 @@ import {AppState, type AppStateStatus, DeviceEventEmitter, type EventSubscriptio
 
 import {storeGlobal, storeOnboardingViewedValue} from '@actions/app/global';
 import {attachAuditEventErrorReason} from '@actions/local/ephemeral_mode/audit_queue';
-import {cancelAllSessionNotifications, terminateSession} from '@actions/local/session';
+import {
+    cancelAllSessionNotifications,
+    type ExpectedSessionTarget,
+    hasNewSessionStartedForServer,
+    isExpectedSessionTargetActive,
+    terminateSession,
+} from '@actions/local/session';
 import {flushAuditQueue} from '@actions/remote/ephemeral_mode';
 import {logout, scheduleSessionNotification} from '@actions/remote/session';
 import {Events, Launch} from '@constants';
 import {GLOBAL_IDENTIFIERS} from '@constants/database';
 import {getDefaultThemeByAppearance} from '@context/theme';
 import DatabaseManager from '@database/manager';
-import {getAllServerCredentials} from '@init/credentials';
+import {getAllServerCredentials, getServerCredentialEpoch, getServerCredentials} from '@init/credentials';
 import {determineRouteFromLaunchProps} from '@init/launch';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import IntuneManager from '@managers/intune_manager';
@@ -21,7 +27,6 @@ import SecurityManager from '@managers/security_manager';
 import SessionAttributesManager from '@managers/session_attributes_manager';
 import {queryGlobalValue} from '@queries/app/global';
 import {getAllServers, getServerDisplayName} from '@queries/app/servers';
-import {getCurrentUserId} from '@queries/servers/system';
 import {propsToParams} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {getFullErrorMessage} from '@utils/errors';
@@ -37,6 +42,8 @@ type LogoutCallbackArg = {
     removeServer: boolean;
     auditEventId?: string;
     expectedUserId?: string;
+    expectedLifecycleEpoch?: number;
+    expectedCredentialEpoch?: number;
 }
 
 export class SessionManagerSingleton {
@@ -128,47 +135,104 @@ export class SessionManagerSingleton {
         }
     };
 
-    private matchesExpectedLogoutUser = async (serverUrl: string, expectedUserId?: string): Promise<boolean> => {
-        if (!expectedUserId) {
-            return true;
+    private captureExpectedSessionTarget = async (
+        serverUrl: string,
+        expectedUserId: string,
+        expectedLifecycleEpoch?: number,
+        expectedCredentialEpoch?: number,
+    ): Promise<ExpectedSessionTarget | null> => {
+        const expectedDatabase = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!expectedDatabase) {
+            return null;
         }
-        const database = DatabaseManager.serverDatabases[serverUrl]?.database;
-        if (!database) {
-            return true;
+        const capturedLifecycleEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+        if (expectedLifecycleEpoch !== undefined && capturedLifecycleEpoch !== expectedLifecycleEpoch) {
+            return null;
         }
-        try {
-            const currentUserId = await getCurrentUserId(database);
-            return !currentUserId || currentUserId === expectedUserId;
-        } catch {
-            return true;
+        const capturedCredentialEpoch = getServerCredentialEpoch?.(serverUrl) ?? 0;
+        if (expectedCredentialEpoch !== undefined && capturedCredentialEpoch !== expectedCredentialEpoch) {
+            return null;
         }
+
+        let expectedCredentialToken: string | undefined;
+        if (typeof getServerCredentials === 'function') {
+            try {
+                expectedCredentialToken = (await getServerCredentials(serverUrl))?.token;
+            } catch {
+                return null;
+            }
+        }
+
+        const target: ExpectedSessionTarget = {
+            expectedUserId,
+            expectedDatabase,
+            expectedLifecycleEpoch: capturedLifecycleEpoch,
+            expectedCredentialEpoch: capturedCredentialEpoch,
+            expectedCredentialToken,
+        };
+        if (!(await isExpectedSessionTargetActive(serverUrl, target))) {
+            return null;
+        }
+        return target;
     };
 
-    private onLogout = async ({serverUrl, removeServer, auditEventId, expectedUserId}: LogoutCallbackArg) => {
+    private onLogout = async ({
+        serverUrl,
+        removeServer,
+        auditEventId,
+        expectedUserId,
+        expectedLifecycleEpoch,
+        expectedCredentialEpoch,
+    }: LogoutCallbackArg) => {
         if (this.terminatingSessionUrl.has(serverUrl)) {
             return;
         }
         try {
             this.terminatingSessionUrl.add(serverUrl);
 
-            if (!(await this.matchesExpectedLogoutUser(serverUrl, expectedUserId))) {
-                logDebug('SessionManager: skipping stale logout because active account changed', serverUrl);
-                return;
+            let sessionTarget: ExpectedSessionTarget | undefined;
+            if (expectedUserId) {
+                const captured = await this.captureExpectedSessionTarget(
+                    serverUrl,
+                    expectedUserId,
+                    expectedLifecycleEpoch,
+                    expectedCredentialEpoch,
+                );
+                if (!captured) {
+                    logDebug('SessionManager: skipping stale logout because active account/session changed or is unavailable', serverUrl);
+                    return;
+                }
+                sessionTarget = captured;
             }
 
             const activeServerUrl = await DatabaseManager.getActiveServerUrl();
             const activeServerDisplayName = await DatabaseManager.getActiveServerDisplayName();
 
+            if (sessionTarget && !(await isExpectedSessionTargetActive(serverUrl, sessionTarget))) {
+                logDebug('SessionManager: aborting stale logout before unenrollServer because active account changed', serverUrl);
+                return;
+            }
+
             // We do not unenroll with Wipe as we already removed all the data during terminateSession
             await IntuneManager.unenrollServer(serverUrl, false);
 
-            if (!(await this.matchesExpectedLogoutUser(serverUrl, expectedUserId))) {
+            if (sessionTarget && !(await isExpectedSessionTargetActive(serverUrl, sessionTarget))) {
                 logDebug('SessionManager: aborting stale logout before terminateSession because active account changed', serverUrl);
                 return;
             }
 
-            const result = await terminateSession(serverUrl, removeServer);
+            const result = await terminateSession(serverUrl, removeServer, sessionTarget);
+            if (result.aborted) {
+                logDebug('SessionManager: aborted stale logout during terminateSession because active account/session changed', serverUrl);
+                return;
+            }
+            const postTerminateEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+
             await this.recordSessionWipeOutcome(serverUrl, auditEventId, result);
+            if (sessionTarget && (await hasNewSessionStartedForServer(serverUrl, sessionTarget, postTerminateEpoch))) {
+                logDebug('SessionManager: skipping post-wipe cleanup because a new session started on server', serverUrl);
+                return;
+            }
             SecurityManager.removeServer(serverUrl);
             EphemeralModeManager.removeServer(serverUrl);
             SessionAttributesManager.removeServer(serverUrl);
@@ -187,10 +251,16 @@ export class SessionManagerSingleton {
 
                 // set the onboardingViewed value to false so the launch will show the onboarding screen after all servers were removed
                 const servers = await getAllServers();
+                if (sessionTarget && (await hasNewSessionStartedForServer(serverUrl, sessionTarget, postTerminateEpoch))) {
+                    return;
+                }
                 if (!servers.length) {
                     await storeOnboardingViewedValue(false);
                 }
                 const launchRoute = await determineRouteFromLaunchProps({launchType, serverUrl, displayName});
+                if (sessionTarget && (await hasNewSessionStartedForServer(serverUrl, sessionTarget, postTerminateEpoch))) {
+                    return;
+                }
 
                 requestAnimationFrame(() => {
                     router.replace({pathname: launchRoute.route, params: propsToParams(launchRoute.params)});

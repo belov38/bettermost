@@ -42,14 +42,28 @@ import type {PersistenceFlag} from '@typings/database/models/app/servers';
 const {SERVERS} = MM_TABLES.APP;
 const APP_DATABASE = 'app';
 
+type ExpectedServerDatabaseTarget = {
+    expectedDatabase: Database;
+    expectedLifecycleEpoch: number;
+};
+
 class DatabaseManagerSingleton {
     public appDatabase?: AppDatabase;
     public serverDatabases: ServerDatabases = {};
     private serverRemovedListeners: Set<(serverUrl: string, lifecycleEpoch: number) => void> = new Set();
     private serverLifecycleEpochs: Map<string, number> = new Map();
+    private pendingDatabaseDeletions: Map<string, Promise<void>> = new Map();
 
     public getServerLifecycleEpoch = (serverUrl: string): number => {
         return this.serverLifecycleEpochs.get(serverUrl) ?? 0;
+    };
+
+    private isExpectedDatabaseTargetCurrent = (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): boolean => {
+        if (!expectedTarget) {
+            return true;
+        }
+        return this.serverDatabases[serverUrl]?.database === expectedTarget.expectedDatabase &&
+            this.getServerLifecycleEpoch(serverUrl) === expectedTarget.expectedLifecycleEpoch;
     };
 
     public onServerRemoved = (listener: (serverUrl: string, lifecycleEpoch: number) => void) => {
@@ -179,6 +193,16 @@ class DatabaseManagerSingleton {
         const {dbName, displayName, identifier, serverUrl} = config;
 
         if (serverUrl) {
+            // Advance the per-server lifecycle epoch synchronously before any await so an
+            // in-flight recipient-bound wipe for an older session aborts immediately.
+            const nextEpoch = (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1;
+            this.serverLifecycleEpochs.set(serverUrl, nextEpoch);
+
+            const pendingDeletion = this.pendingDatabaseDeletions.get(serverUrl);
+            if (pendingDeletion) {
+                await pendingDeletion.catch(() => undefined);
+            }
+
             try {
                 const databaseName = urlSafeBase64Encode(serverUrl);
                 const databaseFilePath = this.getDatabaseFilePath(databaseName);
@@ -476,48 +500,112 @@ class DatabaseManagerSingleton {
     * @param  {string} serverUrl
     * @returns {Promise<void>}
     */
-    public deleteServerDatabase = async (serverUrl: string): Promise<void> => {
+    public deleteServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
         const database = this.appDatabase?.database;
         if (database) {
             const server = await getServer(serverUrl);
             if (server) {
+                if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                    return false;
+                }
+
+                let updated = false;
                 await database.write(async () => {
+                    if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                        return;
+                    }
                     await server.update((record) => {
                         record.lastActiveAt = 0;
                         record.identifier = '';
                     });
+                    updated = true;
                 });
+
+                if (!updated || !this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                    return false;
+                }
 
                 delete this.serverDatabases[serverUrl];
                 this.notifyServerRemoved(serverUrl);
-                await this.deleteServerDatabaseFiles(serverUrl);
+                const epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
+
+                const deletionPromise = this.deleteServerDatabaseFiles(serverUrl);
+                this.pendingDatabaseDeletions.set(serverUrl, deletionPromise);
+                try {
+                    await deletionPromise;
+                } finally {
+                    if (this.pendingDatabaseDeletions.get(serverUrl) === deletionPromise) {
+                        this.pendingDatabaseDeletions.delete(serverUrl);
+                    }
+                }
+
+                if (expectedTarget && this.getServerLifecycleEpoch(serverUrl) !== epochAfterNotify) {
+                    return false;
+                }
             }
         }
+
+        return true;
     };
 
     /**
     * destroyServerDatabase: Removes the *.db file from the App-Group directory for iOS or the files directory on Android.
     * Also, removes the entry in the 'servers' table from the APP database
     * @param  {string} serverUrl
-    * @returns {Promise<void>}
+    * @returns {Promise<boolean>}
     */
-    public destroyServerDatabase = async (serverUrl: string): Promise<void> => {
+    public destroyServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
         const database = this.appDatabase?.database;
         if (database) {
             const server = await getServer(serverUrl);
             if (server) {
-                database.write(async () => {
-                    await server.destroyPermanently();
-                });
+                if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                    return false;
+                }
+
+                if (expectedTarget) {
+                    let destroyed = false;
+                    await database.write(async () => {
+                        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                            return;
+                        }
+                        await server.destroyPermanently();
+                        destroyed = true;
+                    });
+                    if (!destroyed || !this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                        return false;
+                    }
+                } else {
+                    database.write(async () => {
+                        await server.destroyPermanently();
+                    });
+                }
 
                 delete this.serverDatabases[serverUrl];
                 this.notifyServerRemoved(serverUrl);
-                this.deleteServerDatabaseFiles(serverUrl);
+                const epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
+
+                const deletionPromise = this.deleteServerDatabaseFiles(serverUrl);
+                this.pendingDatabaseDeletions.set(serverUrl, deletionPromise);
+                const cleanupTrackedDeletion = deletionPromise.finally(() => {
+                    if (this.pendingDatabaseDeletions.get(serverUrl) === deletionPromise) {
+                        this.pendingDatabaseDeletions.delete(serverUrl);
+                    }
+                });
+
+                if (expectedTarget) {
+                    await cleanupTrackedDeletion;
+                    if (this.getServerLifecycleEpoch(serverUrl) !== epochAfterNotify) {
+                        return false;
+                    }
+                }
 
                 // Remove pre-auth secret when server is destroyed
                 await removePreauthSecret(serverUrl);
             }
         }
+
+        return true;
     };
 
     /**

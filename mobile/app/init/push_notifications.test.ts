@@ -861,7 +861,33 @@ describe('PushNotifications', () => {
                 serverUrl: SERVER_URL,
                 auditEventId: 'audit-evt-valid',
                 expectedUserId: 'user-A',
+                expectedLifecycleEpoch: 0,
+                expectedCredentialEpoch: 0,
             });
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        });
+
+        it('should fail closed and skip SERVER_LOGOUT when getCurrentUserId returns empty string during transition', async () => {
+            const {getCurrentUserId} = require('@queries/servers/system');
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            DatabaseManager.serverDatabases = {
+                [SERVER_URL]: {database: {id: 'db-transition'}} as any,
+            };
+
+            jest.mocked(getCurrentUserId).mockResolvedValue('');
+
+            const notification = {
+                payload: {
+                    server_url: SERVER_URL,
+                    signature: 'sig-wipe-userA',
+                    verified_session_user_id: 'user-A',
+                },
+                userInteraction: false,
+            };
+
+            await pushNotifications.handleSessionNotification(notification as any);
+
+            expect(DeviceEventEmitter.emit).not.toHaveBeenCalledWith(Events.SERVER_LOGOUT, expect.anything());
             DatabaseManager.serverDatabases = originalServerDatabases;
         });
     });

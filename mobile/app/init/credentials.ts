@@ -26,6 +26,15 @@ const ANDROID_PREAUTH_SERVICE_PREFIX = 'preauth-secret::';
 // After initialize(), this is the logged-in DB-active set — not a live Keystore listing.
 let cachedServerCredentials: ServerCredential[] | undefined;
 
+// Monotonic per-server counter bumped synchronously whenever new credentials are written.
+// Lets recipient-bound teardown detect a concurrent sign-in (e.g. magic-link or Add Server)
+// even before the KeyChain write or subsequent DB creation completes.
+const serverCredentialEpochs = new Map<string, number>();
+
+export const getServerCredentialEpoch = (serverUrl: string): number => {
+    return serverCredentialEpochs.get(serverUrl) ?? 0;
+};
+
 const getPreauthSecretService = (serverUrl: string) => (
     Platform.OS === 'ios' ? serverUrl : `${ANDROID_PREAUTH_SERVICE_PREFIX}${serverUrl}`
 );
@@ -126,6 +135,8 @@ export const setServerCredentials = async (serverUrl: string, token: string) => 
         return;
     }
 
+    serverCredentialEpochs.set(serverUrl, (serverCredentialEpochs.get(serverUrl) ?? 0) + 1);
+
     try {
         const stored = await KeyChain.setInternetCredentials(serverUrl, token, token, {
             accessGroup: getKeychainAccessGroup(),
@@ -172,8 +183,11 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
 };
 
 export const removeServerCredentials = async (serverUrl: string) => {
+    const epochBeforeReset = getServerCredentialEpoch(serverUrl);
     await KeyChain.resetInternetCredentials({server: serverUrl});
-    replaceCachedCredential(serverUrl, null);
+    if (getServerCredentialEpoch(serverUrl) === epochBeforeReset) {
+        replaceCachedCredential(serverUrl, null);
+    }
 };
 
 export const removePreauthSecret = async (serverUrl: string): Promise<boolean> => {
