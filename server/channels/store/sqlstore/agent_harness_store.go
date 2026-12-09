@@ -835,6 +835,10 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 	return true, nil
 }
 
+// ListEnvironmentsByNode lists every live environment owned by nodeID, without any heartbeat
+// fence. staleBeforeMillis is intentionally ignored: the caller recovers its own rows left by a
+// previous process with the same node ID unconditionally. Cross-node recovery must use the
+// heartbeat-fenced ListStaleOwnedEnvironments + ReclaimStaleEnvironment instead.
 func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {
 	if nodeID == "" {
 		return []*model.AgentEnvironment{}, nil
@@ -856,6 +860,122 @@ func (s *SqlAgentHarnessStore) ListEnvironmentsByNode(rctx request.CTX, nodeID s
 		envs = append(envs, rows[i].toModel())
 	}
 	return envs, nil
+}
+
+// agentStaleOwnerDefaultListLimit bounds ListStaleOwnedEnvironments when the caller passes no limit.
+const agentStaleOwnerDefaultListLimit = 100
+
+// agentEnvStaleOwnerExpr is the staleness predicate for owned environments. updateat is included
+// because pods running an older binary claim ownership without stamping lastheartbeatat; the claim
+// still bumps updateat, so a just-claimed row is never considered stale.
+const agentEnvStaleOwnerExpr = "GREATEST(lastheartbeatat, updateat) < ?"
+
+// ListStaleOwnedEnvironments lists live environments owned by a node other than excludeNodeID
+// whose owner has not heartbeated (or claimed) since staleBeforeMillis. An empty excludeNodeID
+// excludes no extra node. Results are ordered by id and bounded by limit (default 100).
+func (s *SqlAgentHarnessStore) ListStaleOwnedEnvironments(rctx request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error) {
+	if limit <= 0 {
+		limit = agentStaleOwnerDefaultListLimit
+	}
+	query := s.envSelectBuilder().
+		Where(sq.Eq{"deleteat": 0}).
+		Where(sq.NotEq{"connectednodeid": ""}).
+		Where(sq.Expr(agentEnvStaleOwnerExpr, staleBeforeMillis)).
+		OrderBy("id ASC").
+		Limit(uint64(limit))
+	if excludeNodeID != "" {
+		query = query.Where(sq.NotEq{"connectednodeid": excludeNodeID})
+	}
+
+	// Read from master: a stale replica could list rows another pod has just claimed.
+	var rows []agentEnvironmentRow
+	if err := s.GetMaster().SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrap(err, "failed to list stale-owned AgentEnvironments")
+	}
+
+	envs := make([]*model.AgentEnvironment, 0, len(rows))
+	for i := range rows {
+		envs = append(envs, rows[i].toModel())
+	}
+	return envs, nil
+}
+
+// ReclaimStaleEnvironment recovers envID from staleNodeID in one transaction. It first locks the
+// row FOR UPDATE re-checking the full fence (live, owned by staleNodeID, stale since
+// staleBeforeMillis); if that finds nothing it reclaims nothing. Otherwise it interrupts the
+// executing runs (queued runs are kept), expires pending requests and invalidates every
+// provider-auth attempt of staleNodeID on the environment, then clears ownership and marks the
+// environment degraded. A concurrent claim UPDATE by another node blocks on the row lock until
+// the commit, so work created by the new owner is never touched.
+func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
+	rctx request.CTX,
+	envID string,
+	staleNodeID string,
+	staleBeforeMillis int64,
+	nowMillis int64,
+	errorCode string,
+	errorMessage string,
+) (_ *model.AgentEnvironmentReclaimResult, err error) {
+	result := &model.AgentEnvironmentReclaimResult{}
+	if envID == "" || staleNodeID == "" {
+		return result, nil
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return nil, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+
+	tx, err := s.GetMaster().Begin()
+	if err != nil {
+		return nil, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var lockedID string
+	lockQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID, "deleteat": 0, "connectednodeid": staleNodeID}).
+		Where(sq.Expr(agentEnvStaleOwnerExpr, staleBeforeMillis)).
+		Suffix("FOR UPDATE")
+	if err = tx.GetBuilder(&lockedID, lockQuery); err != nil {
+		if err != sql.ErrNoRows {
+			return nil, errors.Wrapf(err, "failed to lock stale-owned AgentEnvironment id=%s node=%s", envID, staleNodeID)
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, errors.Wrap(err, "commit_transaction")
+		}
+		return result, nil
+	}
+
+	if result.InterruptedRuns, err = s.interruptRunsForNodeT(tx, envID, staleNodeID, executingAgentRunStatuses, errorCode, errorMessage, nowMillis); err != nil {
+		return nil, err
+	}
+	if result.ExpiredRequests, err = s.expirePendingRequestsForNodeT(tx, envID, staleNodeID, nowMillis); err != nil {
+		return nil, err
+	}
+	if result.InvalidatedAuthAttempts, err = s.invalidateProviderAuthAttemptsForEnvT(tx, envID, staleNodeID, 0, 0, nowMillis); err != nil {
+		return nil, err
+	}
+
+	clearQuery := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(map[string]any{
+			"connectednodeid": "",
+			"status":          string(model.AgentEnvStatusDegraded),
+			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
+		}).
+		Where(sq.Eq{"id": envID, "connectednodeid": staleNodeID})
+	if _, err = tx.ExecBuilder(clearQuery); err != nil {
+		return nil, errors.Wrapf(err, "failed to clear stale owner of AgentEnvironment id=%s node=%s", envID, staleNodeID)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, errors.Wrap(err, "commit_transaction")
+	}
+	result.Reclaimed = true
+	return result, nil
 }
 
 func (s *SqlAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error {
@@ -1908,7 +2028,20 @@ func (s *SqlAgentHarnessStore) interruptRunsForNode(
 	if completedAt <= 0 {
 		completedAt = model.GetMillis()
 	}
+	return s.interruptRunsForNodeT(s.GetMaster(), envID, expectedNodeID, statuses, errorCode, errorMessage, completedAt)
+}
 
+// interruptRunsForNodeT holds the SQL of interruptRunsForNode so it can run on the master
+// handle or inside a transaction (ReclaimStaleEnvironment). Callers validate inputs.
+func (s *SqlAgentHarnessStore) interruptRunsForNodeT(
+	db sqlxExecutor,
+	envID string,
+	expectedNodeID string,
+	statuses []string,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (int64, error) {
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("t.id").
 		From(agentThreadsTable + " t").
@@ -1931,7 +2064,7 @@ func (s *SqlAgentHarnessStore) interruptRunsForNode(
 		Where(sq.Eq{"status": statuses}).
 		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
 
-	res, err := s.GetMaster().ExecBuilder(query)
+	res, err := db.ExecBuilder(query)
 	if err != nil {
 		return 0, errors.Wrapf(err, "failed to interrupt AgentRuns for env=%s node=%s", envID, expectedNodeID)
 	}
@@ -2347,7 +2480,12 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequestsForNode(
 	if resolvedAt <= 0 {
 		resolvedAt = model.GetMillis()
 	}
+	return s.expirePendingRequestsForNodeT(s.GetMaster(), envID, expectedNodeID, resolvedAt)
+}
 
+// expirePendingRequestsForNodeT holds the SQL of ExpireAllPendingRequestsForNode so it can run
+// on the master handle or inside a transaction (ReclaimStaleEnvironment). Callers validate inputs.
+func (s *SqlAgentHarnessStore) expirePendingRequestsForNodeT(db sqlxExecutor, envID string, expectedNodeID string, resolvedAt int64) (int64, error) {
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("t.id").
 		From(agentThreadsTable + " t").
@@ -2368,7 +2506,7 @@ func (s *SqlAgentHarnessStore) ExpireAllPendingRequestsForNode(
 		Where(sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)}).
 		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
 
-	res, err := s.GetMaster().ExecBuilder(query)
+	res, err := db.ExecBuilder(query)
 	if err != nil {
 		return 0, errors.Wrapf(err, "failed to expire pending AgentRuntimeRequests for env=%s node=%s", envID, expectedNodeID)
 	}
