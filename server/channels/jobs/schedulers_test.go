@@ -435,17 +435,43 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 	assert.Equal(t, 2, sharedCounter.calls, "stale lock owner must abort when CAS detects a newer record")
 	sharedCounter.mu.Unlock()
 
-	// Abandoned claim (pod crashed BEFORE ScheduleJob): expired ClaimUntil with no recent job allows peer recovery.
+	// Abandoned claim (pod crashed BEFORE ScheduleJob): expired ClaimUntil with no recent job allows peer recovery
+	// and preserves the original claim's non-zero IntervalAnchorMs.
+	const preservedAnchorMs int64 = 1700000123456
 	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{
-		NextRun:     now.Add(time.Hour),
-		Fingerprint: "daily:00:15:00",
-		ClaimToken:  "dead-pod-token",
-		ClaimedAt:   now.Add(-2 * time.Minute),
-		ClaimUntil:  now.Add(-time.Minute),
+		NextRun:          now.Add(time.Hour),
+		Fingerprint:      "daily:00:15:00",
+		ClaimToken:       "dead-pod-token",
+		ClaimedAt:        now.Add(-2 * time.Minute),
+		ClaimUntil:       now.Add(-time.Minute),
+		IntervalAnchorMs: preservedAnchorMs,
 	}))
 	require.Nil(t, nodeB.schedulers.runDueScheduler(rctx, nodeB.Config(), model.JobTypeHealthCheck, now, sharedCounter))
 	sharedCounter.mu.Lock()
 	assert.Equal(t, 3, sharedCounter.calls, "peer must recover abandoned claim when no job was created")
+	sharedCounter.mu.Unlock()
+
+	// When the shared record is absent (e.g. expired after downtime), a fresh non-zero anchor is assigned.
+	coord.mu.Lock()
+	delete(coord.rawData, model.JobTypeHealthCheck)
+	var seenAnchor int64
+	coord.onCAS = func(name string) {
+		// Capture the anchor after the claim is written on the finalize CAS call.
+		if raw := coord.rawData[name]; len(raw) > 0 {
+			var rec SchedulerNextRun
+			if err := json.Unmarshal(raw, &rec); err == nil && rec.ClaimToken != "" {
+				seenAnchor = rec.IntervalAnchorMs
+			}
+		}
+	}
+	coord.mu.Unlock()
+	require.Nil(t, nodeA.schedulers.runDueScheduler(rctx, nodeA.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+	coord.mu.Lock()
+	coord.onCAS = nil
+	coord.mu.Unlock()
+	assert.Greater(t, seenAnchor, int64(0), "absent shared record must receive a fresh non-zero interval anchor")
+	sharedCounter.mu.Lock()
+	assert.Equal(t, 4, sharedCounter.calls)
 	sharedCounter.mu.Unlock()
 
 	// Abandoned claim (pod crashed AFTER ScheduleJob before finalize): expired ClaimUntil WITH a job created at >= ClaimedAt promotes without duplicate.
@@ -474,7 +500,7 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 	}))
 	require.Nil(t, nodeC.schedulers.runDueScheduler(rctx, nodeC.Config(), model.JobTypeHealthCheck, now, sharedCounter))
 	sharedCounter.mu.Lock()
-	assert.Equal(t, 3, sharedCounter.calls, "peer must finalize recovered claim without creating a duplicate when job already exists")
+	assert.Equal(t, 4, sharedCounter.calls, "peer must finalize recovered claim without creating a duplicate when job already exists")
 	sharedCounter.mu.Unlock()
 	finalRec, _, err := coord.GetNextRun(model.JobTypeHealthCheck)
 	require.NoError(t, err)
@@ -491,7 +517,7 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{NextRun: now.Add(-time.Minute), Fingerprint: "daily:00:15:00"}))
 	require.Nil(t, nodeB.schedulers.runDueScheduler(rctx, nodeB.Config(), model.JobTypeHealthCheck, now, sharedCounter))
 	sharedCounter.mu.Lock()
-	assert.Equal(t, 3, sharedCounter.calls, "node must skip when another node currently holds the scheduler lock")
+	assert.Equal(t, 4, sharedCounter.calls, "node must skip when another node currently holds the scheduler lock")
 	sharedCounter.mu.Unlock()
 
 	// Deterministic scheduled job ID deduplicates at the DB primary key boundary even if a

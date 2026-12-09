@@ -269,6 +269,11 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 				intervalAnchorMs = shared.NextRun.UnixMilli()
 			}
 		}
+		if intervalAnchorMs <= 0 {
+			// Assign a fresh anchor when no shared record exists (initial run or after KV TTL
+			// expiry) so a recovered run never collides with an earlier run's job ID.
+			intervalAnchorMs = time.Now().UnixMilli()
+		}
 		intervalJobID = deterministicScheduledJobID(name, fp, intervalAnchorMs)
 
 		if shared != nil && shared.Fingerprint == fp {
