@@ -67,6 +67,7 @@ COPY --from=builder --chown=1000:1000 /build/package.json /opt/bettermost-runner
 COPY --from=builder --chown=1000:1000 /build/node_modules /opt/bettermost-runner/node_modules
 COPY --from=builder --chown=1000:1000 /build/dist /opt/bettermost-runner/dist
 COPY --chown=1000:1000 cli-versions.json /opt/bettermost-runner/cli-versions.json
+COPY --chown=1000:1000 NOTICE.txt /opt/bettermost-runner/NOTICE.txt
 
 RUN chmod +x /opt/bettermost-runner/dist/index.js \
     && ln -sf /opt/bettermost-runner/dist/index.js /usr/local/bin/bettermost-runner
