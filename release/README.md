@@ -17,8 +17,12 @@ make release VERSION=v0.3.0
 Run the nightly you promote first (deploy its `:<tag>` image, not the moving `:nightly`, and
 smoke-test upgrades from the last stable), then pass that tag as `FROM`. Without `FROM` the
 newest published nightly is used, which may be newer than the one you tested. Stable rebuilds
-from the promoted commit; it does not reuse the nightly image. Hotfix without waiting a day: merge the fix, run **Nightly** from the Actions tab,
-then promote that nightly.
+from the promoted commit; it does not reuse the nightly image. Hotfix without waiting a day: merge the fix, wait for its `CI Gate` on `main` to pass (a
+pending gate makes Nightly pick an older green commit), run **Nightly** from the Actions tab,
+check that the new nightly's commit contains the fix, then promote it with `FROM`.
+
+The nightly covers the server and webapp. Desktop, Android, calls and push-proxy are built for
+the first time by `make release`; smoke-test them before answering its publish prompt.
 
 Release notes (`release/notes.py`) list the `release-note` blocks of every PR since the previous
 stable tag (since the previous tag of any kind for a nightly), then the full PR list.
