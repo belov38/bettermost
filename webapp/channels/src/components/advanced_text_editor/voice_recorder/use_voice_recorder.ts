@@ -83,6 +83,8 @@ export function useVoiceRecorder({
     // If user released/locked/cancelled while getUserMedia was still awaiting permission
     const pendingReleaseActionRef = useRef<'none' | 'cancel' | 'send' | 'lock'>('none');
     const startingRef = useRef(false);
+    const isInActiveCallRef = useRef(isInActiveCall);
+    isInActiveCallRef.current = isInActiveCall;
     const onSendRef = useRef(onSend);
     onSendRef.current = onSend;
 
@@ -543,10 +545,13 @@ export function useVoiceRecorder({
                 return;
             }
 
-            if (!mountedRef.current) {
+            if (!mountedRef.current || isInActiveCallRef.current) {
                 stream.getTracks().forEach((t) => t.stop());
                 voiceRecorderCoordinator.release(instanceId);
                 startingRef.current = false;
+                if (mountedRef.current) {
+                    resetAllState();
+                }
                 return;
             }
 
@@ -664,12 +669,18 @@ export function useVoiceRecorder({
         };
     }, [channelId, rootId, resetAllState]);
 
-    // Pause recording if user joins a Calls call mid-recording
+    // Pause recording (or cancel pending mic acquisition) if user joins a Calls call
     useEffect(() => {
-        if (isInActiveCall && (phaseRef.current === 'holding' || phaseRef.current === 'locked')) {
+        if (!isInActiveCall) {
+            return;
+        }
+        if (startingRef.current) {
+            sessionGenRef.current += 1;
+            resetAllState();
+        } else if (phaseRef.current === 'holding' || phaseRef.current === 'locked') {
             pauseRecording();
         }
-    }, [isInActiveCall, pauseRecording]);
+    }, [isInActiveCall, pauseRecording, resetAllState]);
 
     // Cleanup on unmount
     useEffect(() => {

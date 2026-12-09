@@ -445,12 +445,12 @@ export function useVoiceRecorder({
     }, [channelId, currentUserId, maxFileSize, onPostCreated, rootId, serverUrl]);
 
     const finishAndSend = useCallback(async () => {
-        if (phaseRef.current === 'idle' || phaseRef.current === 'sending') {
+        if (startingRef.current) {
+            pendingActionRef.current = 'send';
             return;
         }
 
-        if (startingRef.current) {
-            pendingActionRef.current = 'send';
+        if (phaseRef.current === 'idle' || phaseRef.current === 'sending') {
             return;
         }
 
@@ -619,7 +619,14 @@ export function useVoiceRecorder({
 
         const granted = await requestMicrophonePermission(intl);
         const actionAfterPermission = pendingActionRef.current as 'none' | 'cancel' | 'send' | 'lock';
-        if (!granted || !mountedRef.current || gen !== genRef.current || actionAfterPermission === 'cancel') {
+        if (
+            !granted ||
+            !mountedRef.current ||
+            gen !== genRef.current ||
+            actionAfterPermission === 'cancel' ||
+            getCurrentCall() ||
+            getGlobalCallsState().joiningChannelId
+        ) {
             startingRef.current = false;
             return;
         }
@@ -644,7 +651,13 @@ export function useVoiceRecorder({
             await recorder.prepareToRecordAsync();
 
             const actionAfterPrepare = pendingActionRef.current as 'none' | 'cancel' | 'send' | 'lock';
-            if (!mountedRef.current || gen !== genRef.current || actionAfterPrepare === 'cancel') {
+            if (
+                !mountedRef.current ||
+                gen !== genRef.current ||
+                actionAfterPrepare === 'cancel' ||
+                getCurrentCall() ||
+                getGlobalCallsState().joiningChannelId
+            ) {
                 recorder.release();
                 VoiceAudioStore.setRecording(false);
                 await restoreAudioSession();
