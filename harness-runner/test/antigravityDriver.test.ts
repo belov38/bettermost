@@ -1226,8 +1226,8 @@ describe("AntigravityDriver", () => {
 
     const driver = createDriver({
       binaryPath: hungBin,
-      probeTimeoutMs: 500,
-      titleTimeoutMs: 500,
+      probeTimeoutMs: 1500,
+      titleTimeoutMs: 1500,
     });
 
     const snap = await driver.probe();
