@@ -236,14 +236,19 @@ func New(settings model.SqlSettings, logger mlog.LoggerIFace, metrics einterface
 	}
 
 	if !store.skipMigrations {
-		err = store.preMigration()
-		if err != nil {
-			return nil, errors.Wrap(err, "error while running pre-migrations")
-		}
+		err = store.withMigrationAdvisoryLock(func() error {
+			if preErr := store.preMigration(); preErr != nil {
+				return errors.Wrap(preErr, "error while running pre-migrations")
+			}
 
-		err = store.migrate(migrationsDirectionUp, false, !store.disableMorphLogging)
+			if migErr := store.migrate(migrationsDirectionUp, false, !store.disableMorphLogging); migErr != nil {
+				return errors.Wrap(migErr, "failed to apply database migrations")
+			}
+
+			return nil
+		})
 		if err != nil {
-			return nil, errors.Wrap(err, "failed to apply database migrations")
+			return nil, err
 		}
 	}
 
@@ -457,10 +462,6 @@ func (ss *SqlStore) GetInternalMasterDB() *sql.DB {
 }
 
 func (ss *SqlStore) GetSearchReplicaX() *sqlxDBWrapper {
-	if !ss.hasLicense() {
-		return ss.GetMaster()
-	}
-
 	if len(ss.settings.DataSourceSearchReplicas) == 0 {
 		return ss.GetReplica()
 	}
@@ -478,7 +479,7 @@ func (ss *SqlStore) GetSearchReplicaX() *sqlxDBWrapper {
 }
 
 func (ss *SqlStore) GetReplica() *sqlxDBWrapper {
-	if len(ss.settings.DataSourceReplicas) == 0 || ss.lockedToMaster || !ss.hasLicense() {
+	if len(ss.settings.DataSourceReplicas) == 0 || ss.lockedToMaster {
 		return ss.GetMaster()
 	}
 
@@ -552,7 +553,7 @@ func (ss *SqlStore) setDB(replica *atomic.Pointer[sqlxDBWrapper], handle *sql.DB
 }
 
 func (ss *SqlStore) GetInternalReplicaDB() *sql.DB {
-	if len(ss.settings.DataSourceReplicas) == 0 || ss.lockedToMaster || !ss.hasLicense() {
+	if len(ss.settings.DataSourceReplicas) == 0 || ss.lockedToMaster {
 		return ss.GetMaster().DB().DB
 	}
 

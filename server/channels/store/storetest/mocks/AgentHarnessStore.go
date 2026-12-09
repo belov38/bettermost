@@ -19,6 +19,34 @@ type AgentHarnessStore struct {
 	mock.Mock
 }
 
+// CancelRunSecretRequests provides a mock function with given fields: rctx, runID, resolvedAt
+func (_m *AgentHarnessStore) CancelRunSecretRequests(rctx request.CTX, runID string, resolvedAt int64) (int64, error) {
+	ret := _m.Called(rctx, runID, resolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CancelRunSecretRequests")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) (int64, error)); ok {
+		return rf(rctx, runID, resolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) int64); ok {
+		r0 = rf(rctx, runID, resolvedAt)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64) error); ok {
+		r1 = rf(rctx, runID, resolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ClaimDueSchedule provides a mock function with given fields: rctx, id, expectedNextRunAt, newNextRunAt, lastRunAt
 func (_m *AgentHarnessStore) ClaimDueSchedule(rctx request.CTX, id string, expectedNextRunAt int64, newNextRunAt int64, lastRunAt int64) (bool, error) {
 	ret := _m.Called(rctx, id, expectedNextRunAt, newNextRunAt, lastRunAt)
@@ -75,6 +103,34 @@ func (_m *AgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, en
 	return r0, r1
 }
 
+// ClaimScheduleExecution provides a mock function with given fields: rctx, id, claimToken, nowMillis, staleAfterMillis
+func (_m *AgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
+	ret := _m.Called(rctx, id, claimToken, nowMillis, staleAfterMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClaimScheduleExecution")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64, int64) (bool, error)); ok {
+		return rf(rctx, id, claimToken, nowMillis, staleAfterMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64, int64) bool); ok {
+		r0 = rf(rctx, id, claimToken, nowMillis, staleAfterMillis)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, int64, int64) error); ok {
+		r1 = rf(rctx, id, claimToken, nowMillis, staleAfterMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ClearEnvironmentConnectedNodeIfMatches provides a mock function with given fields: rctx, envID, expectedNodeID, nextStatus, updateAt
 func (_m *AgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, nextStatus, updateAt)
@@ -96,6 +152,36 @@ func (_m *AgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request
 
 	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
 		r1 = rf(rctx, envID, expectedNodeID, nextStatus, updateAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ConsumeSecretRef provides a mock function with given fields: rctx, secretRef, threadID, ownerUserID, nowMillis
+func (_m *AgentHarnessStore) ConsumeSecretRef(rctx request.CTX, secretRef string, threadID string, ownerUserID string, nowMillis int64) (*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, secretRef, threadID, ownerUserID, nowMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ConsumeSecretRef")
+	}
+
+	var r0 *model.AgentSecretRequest
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) (*model.AgentSecretRequest, error)); ok {
+		return rf(rctx, secretRef, threadID, ownerUserID, nowMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) *model.AgentSecretRequest); ok {
+		r0 = rf(rctx, secretRef, threadID, ownerUserID, nowMillis)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentSecretRequest)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, int64) error); ok {
+		r1 = rf(rctx, secretRef, threadID, ownerUserID, nowMillis)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -159,6 +245,34 @@ func (_m *AgentHarnessStore) CountSchedulesByUser(rctx request.CTX, userID strin
 	return r0, r1
 }
 
+// DeclineSecretRequest provides a mock function with given fields: rctx, id, ownerUserID, resolvedAt
+func (_m *AgentHarnessStore) DeclineSecretRequest(rctx request.CTX, id string, ownerUserID string, resolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, ownerUserID, resolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeclineSecretRequest")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) (bool, error)); ok {
+		return rf(rctx, id, ownerUserID, resolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) bool); ok {
+		r0 = rf(rctx, id, ownerUserID, resolvedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, int64) error); ok {
+		r1 = rf(rctx, id, ownerUserID, resolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // DeleteEnvironment provides a mock function with given fields: rctx, id, deleteAt
 func (_m *AgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, deleteAt int64) error {
 	ret := _m.Called(rctx, id, deleteAt)
@@ -170,6 +284,24 @@ func (_m *AgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, dele
 	var r0 error
 	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) error); ok {
 		r0 = rf(rctx, id, deleteAt)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// DeleteProviderAuthAttempt provides a mock function with given fields: rctx, id
+func (_m *AgentHarnessStore) DeleteProviderAuthAttempt(rctx request.CTX, id string) error {
+	ret := _m.Called(rctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteProviderAuthAttempt")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string) error); ok {
+		r0 = rf(rctx, id)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -269,6 +401,82 @@ func (_m *AgentHarnessStore) ExpireAllPendingRequestsForNode(rctx request.CTX, e
 	return r0, r1
 }
 
+// ExpireStaleProviderAuthAttempts provides a mock function with given fields: rctx, nowMillis, retentionCutoffMillis
+func (_m *AgentHarnessStore) ExpireStaleProviderAuthAttempts(rctx request.CTX, nowMillis int64, retentionCutoffMillis int64) (int64, error) {
+	ret := _m.Called(rctx, nowMillis, retentionCutoffMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ExpireStaleProviderAuthAttempts")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, int64, int64) (int64, error)); ok {
+		return rf(rctx, nowMillis, retentionCutoffMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, int64, int64) int64); ok {
+		r0 = rf(rctx, nowMillis, retentionCutoffMillis)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, int64, int64) error); ok {
+		r1 = rf(rctx, nowMillis, retentionCutoffMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// FinalizePendingRevokedRuns provides a mock function with given fields: rctx, envID, runIDs
+func (_m *AgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+	ret := _m.Called(rctx, envID, runIDs)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FinalizePendingRevokedRuns")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, []string) error); ok {
+		r0 = rf(rctx, envID, runIDs)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// GetActiveProviderAuthAttempt provides a mock function with given fields: rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis
+func (_m *AgentHarnessStore) GetActiveProviderAuthAttempt(rctx request.CTX, ownerUserID string, sessionID string, envID string, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error) {
+	ret := _m.Called(rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetActiveProviderAuthAttempt")
+	}
+
+	var r0 *model.AgentProviderAuthAttempt
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) (*model.AgentProviderAuthAttempt, error)); ok {
+		return rf(rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) *model.AgentProviderAuthAttempt); ok {
+		r0 = rf(rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentProviderAuthAttempt)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, string, int64) error); ok {
+		r1 = rf(rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // GetEnvironment provides a mock function with given fields: rctx, id
 func (_m *AgentHarnessStore) GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error) {
 	ret := _m.Called(rctx, id)
@@ -352,6 +560,66 @@ func (_m *AgentHarnessStore) GetEnvironmentByTokenHash(rctx request.CTX, tokenHa
 
 	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
 		r1 = rf(rctx, tokenHash)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetHTMLArtifact provides a mock function with given fields: rctx, id
+func (_m *AgentHarnessStore) GetHTMLArtifact(rctx request.CTX, id string) (*model.AgentHTMLArtifact, error) {
+	ret := _m.Called(rctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetHTMLArtifact")
+	}
+
+	var r0 *model.AgentHTMLArtifact
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string) (*model.AgentHTMLArtifact, error)); ok {
+		return rf(rctx, id)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string) *model.AgentHTMLArtifact); ok {
+		r0 = rf(rctx, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentHTMLArtifact)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
+		r1 = rf(rctx, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetProviderAuthAttempt provides a mock function with given fields: rctx, id
+func (_m *AgentHarnessStore) GetProviderAuthAttempt(rctx request.CTX, id string) (*model.AgentProviderAuthAttempt, error) {
+	ret := _m.Called(rctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetProviderAuthAttempt")
+	}
+
+	var r0 *model.AgentProviderAuthAttempt
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string) (*model.AgentProviderAuthAttempt, error)); ok {
+		return rf(rctx, id)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string) *model.AgentProviderAuthAttempt); ok {
+		r0 = rf(rctx, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentProviderAuthAttempt)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
+		r1 = rf(rctx, id)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -467,6 +735,36 @@ func (_m *AgentHarnessStore) GetSchedule(rctx request.CTX, id string) (*model.Ag
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*model.AgentSchedule)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
+		r1 = rf(rctx, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// GetSecretRequest provides a mock function with given fields: rctx, id
+func (_m *AgentHarnessStore) GetSecretRequest(rctx request.CTX, id string) (*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetSecretRequest")
+	}
+
+	var r0 *model.AgentSecretRequest
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string) (*model.AgentSecretRequest, error)); ok {
+		return rf(rctx, id)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string) *model.AgentSecretRequest); ok {
+		r0 = rf(rctx, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentSecretRequest)
 		}
 	}
 
@@ -623,6 +921,64 @@ func (_m *AgentHarnessStore) InterruptExecutingRunsForNode(rctx request.CTX, env
 	return r0, r1
 }
 
+// InvalidateProviderAuthAttemptsForEnv provides a mock function with given fields: rctx, envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis
+func (_m *AgentHarnessStore) InvalidateProviderAuthAttemptsForEnv(rctx request.CTX, envID string, connectedNodeID string, onlyConnGen uint64, exceptConnGen uint64, nowMillis int64) (int64, error) {
+	ret := _m.Called(rctx, envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for InvalidateProviderAuthAttemptsForEnv")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, uint64, uint64, int64) (int64, error)); ok {
+		return rf(rctx, envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, uint64, uint64, int64) int64); ok {
+		r0 = rf(rctx, envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, uint64, uint64, int64) error); ok {
+		r1 = rf(rctx, envID, connectedNodeID, onlyConnGen, exceptConnGen, nowMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ListActiveRunsByEnvironment provides a mock function with given fields: rctx, envID, includePendingRevoked
+func (_m *AgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
+	ret := _m.Called(rctx, envID, includePendingRevoked)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListActiveRunsByEnvironment")
+	}
+
+	var r0 []*model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, bool) ([]*model.AgentRun, error)); ok {
+		return rf(rctx, envID, includePendingRevoked)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, bool) []*model.AgentRun); ok {
+		r0 = rf(rctx, envID, includePendingRevoked)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentRun)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, bool) error); ok {
+		r1 = rf(rctx, envID, includePendingRevoked)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListDueSchedules provides a mock function with given fields: rctx, nowMillis, limit
 func (_m *AgentHarnessStore) ListDueSchedules(rctx request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error) {
 	ret := _m.Called(rctx, nowMillis, limit)
@@ -743,6 +1099,36 @@ func (_m *AgentHarnessStore) ListPendingRequestsByThread(rctx request.CTX, agent
 	return r0, r1
 }
 
+// ListPendingSecretRequests provides a mock function with given fields: rctx, threadID, ownerUserID, nowMillis
+func (_m *AgentHarnessStore) ListPendingSecretRequests(rctx request.CTX, threadID string, ownerUserID string, nowMillis int64) ([]*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, threadID, ownerUserID, nowMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListPendingSecretRequests")
+	}
+
+	var r0 []*model.AgentSecretRequest
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) ([]*model.AgentSecretRequest, error)); ok {
+		return rf(rctx, threadID, ownerUserID, nowMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) []*model.AgentSecretRequest); ok {
+		r0 = rf(rctx, threadID, ownerUserID, nowMillis)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentSecretRequest)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, int64) error); ok {
+		r1 = rf(rctx, threadID, ownerUserID, nowMillis)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ListProviderInstancesByEnv provides a mock function with given fields: rctx, envID
 func (_m *AgentHarnessStore) ListProviderInstancesByEnv(rctx request.CTX, envID string) ([]*model.AgentProviderInstance, error) {
 	ret := _m.Called(rctx, envID)
@@ -801,54 +1187,6 @@ func (_m *AgentHarnessStore) ListQueuedRunsByEnvironment(rctx request.CTX, envID
 	}
 
 	return r0, r1
-}
-
-// ListActiveRunsByEnvironment provides a mock function with given fields: rctx, envID, includePendingRevoked
-func (_m *AgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error) {
-	ret := _m.Called(rctx, envID, includePendingRevoked)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ListActiveRunsByEnvironment")
-	}
-
-	var r0 []*model.AgentRun
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, bool) ([]*model.AgentRun, error)); ok {
-		return rf(rctx, envID, includePendingRevoked)
-	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, bool) []*model.AgentRun); ok {
-		r0 = rf(rctx, envID, includePendingRevoked)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]*model.AgentRun)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(request.CTX, string, bool) error); ok {
-		r1 = rf(rctx, envID, includePendingRevoked)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// FinalizePendingRevokedRuns provides a mock function with given fields: rctx, envID, runIDs
-func (_m *AgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
-	ret := _m.Called(rctx, envID, runIDs)
-
-	if len(ret) == 0 {
-		panic("no return value specified for FinalizePendingRevokedRuns")
-	}
-
-	var r0 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, []string) error); ok {
-		r0 = rf(rctx, envID, runIDs)
-	} else {
-		r0 = ret.Error(0)
-	}
-
-	return r0
 }
 
 // ListRequestsByRun provides a mock function with given fields: rctx, runID
@@ -1019,6 +1357,61 @@ func (_m *AgentHarnessStore) RecordScheduleRunResult(rctx request.CTX, id string
 	return r0
 }
 
+// ReleaseScheduleClaim provides a mock function with given fields: rctx, id, claimToken, lastRunAt, lastRunID, lastError
+func (_m *AgentHarnessStore) ReleaseScheduleClaim(rctx request.CTX, id string, claimToken string, lastRunAt int64, lastRunID string, lastError string) error {
+	ret := _m.Called(rctx, id, claimToken, lastRunAt, lastRunID, lastError)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReleaseScheduleClaim")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64, string, string) error); ok {
+		r0 = rf(rctx, id, claimToken, lastRunAt, lastRunID, lastError)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// ReserveProviderAuthAttempt provides a mock function with given fields: rctx, attempt, nowMillis, retentionCutoffMillis
+func (_m *AgentHarnessStore) ReserveProviderAuthAttempt(rctx request.CTX, attempt *model.AgentProviderAuthAttempt, nowMillis int64, retentionCutoffMillis int64) (*model.AgentProviderAuthAttempt, bool, error) {
+	ret := _m.Called(rctx, attempt, nowMillis, retentionCutoffMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReserveProviderAuthAttempt")
+	}
+
+	var r0 *model.AgentProviderAuthAttempt
+	var r1 bool
+	var r2 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentProviderAuthAttempt, int64, int64) (*model.AgentProviderAuthAttempt, bool, error)); ok {
+		return rf(rctx, attempt, nowMillis, retentionCutoffMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentProviderAuthAttempt, int64, int64) *model.AgentProviderAuthAttempt); ok {
+		r0 = rf(rctx, attempt, nowMillis, retentionCutoffMillis)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentProviderAuthAttempt)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentProviderAuthAttempt, int64, int64) bool); ok {
+		r1 = rf(rctx, attempt, nowMillis, retentionCutoffMillis)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+
+	if rf, ok := ret.Get(2).(func(request.CTX, *model.AgentProviderAuthAttempt, int64, int64) error); ok {
+		r2 = rf(rctx, attempt, nowMillis, retentionCutoffMillis)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
 // ResolveRuntimeRequest provides a mock function with given fields: rctx, id, status, response, resolvedAt
 func (_m *AgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response jsontext.Value, resolvedAt int64) error {
 	ret := _m.Called(rctx, id, status, response, resolvedAt)
@@ -1035,6 +1428,43 @@ func (_m *AgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, 
 	}
 
 	return r0
+}
+
+// ResumeScheduleWithAllowedRuntimeModes provides a mock function with given fields: rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt
+func (_m *AgentHarnessStore) ResumeScheduleWithAllowedRuntimeModes(rctx request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error) {
+	ret := _m.Called(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ResumeScheduleWithAllowedRuntimeModes")
+	}
+
+	var r0 *model.AgentSchedule
+	var r1 bool
+	var r2 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, []model.AgentRuntimeMode, int64, int64) (*model.AgentSchedule, bool, error)); ok {
+		return rf(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, []model.AgentRuntimeMode, int64, int64) *model.AgentSchedule); ok {
+		r0 = rf(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentSchedule)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, []model.AgentRuntimeMode, int64, int64) bool); ok {
+		r1 = rf(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+
+	if rf, ok := ret.Get(2).(func(request.CTX, string, string, []model.AgentRuntimeMode, int64, int64) error); ok {
+		r2 = rf(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
 }
 
 // RotateEnvironmentTokenHash provides a mock function with given fields: rctx, envID, newTokenHash, updateAt
@@ -1085,6 +1515,36 @@ func (_m *AgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.AgentE
 	return r0, r1
 }
 
+// SaveHTMLArtifact provides a mock function with given fields: rctx, artifact
+func (_m *AgentHarnessStore) SaveHTMLArtifact(rctx request.CTX, artifact *model.AgentHTMLArtifact) (*model.AgentHTMLArtifact, error) {
+	ret := _m.Called(rctx, artifact)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveHTMLArtifact")
+	}
+
+	var r0 *model.AgentHTMLArtifact
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentHTMLArtifact) (*model.AgentHTMLArtifact, error)); ok {
+		return rf(rctx, artifact)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentHTMLArtifact) *model.AgentHTMLArtifact); ok {
+		r0 = rf(rctx, artifact)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentHTMLArtifact)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentHTMLArtifact) error); ok {
+		r1 = rf(rctx, artifact)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // SaveRun provides a mock function with given fields: rctx, run
 func (_m *AgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*model.AgentRun, error) {
 	ret := _m.Called(rctx, run)
@@ -1108,6 +1568,36 @@ func (_m *AgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*mo
 
 	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentRun) error); ok {
 		r1 = rf(rctx, run)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// SaveRunIfScheduleClaimHeld provides a mock function with given fields: rctx, run, scheduleID, claimToken
+func (_m *AgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run *model.AgentRun, scheduleID string, claimToken string) (*model.AgentRun, error) {
+	ret := _m.Called(rctx, run, scheduleID, claimToken)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveRunIfScheduleClaimHeld")
+	}
+
+	var r0 *model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentRun, string, string) (*model.AgentRun, error)); ok {
+		return rf(rctx, run, scheduleID, claimToken)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentRun, string, string) *model.AgentRun); ok {
+		r0 = rf(rctx, run, scheduleID, claimToken)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentRun)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentRun, string, string) error); ok {
+		r1 = rf(rctx, run, scheduleID, claimToken)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1175,6 +1665,36 @@ func (_m *AgentHarnessStore) SaveSchedule(rctx request.CTX, schedule *model.Agen
 	return r0, r1
 }
 
+// SaveSecretRequest provides a mock function with given fields: rctx, req
+func (_m *AgentHarnessStore) SaveSecretRequest(rctx request.CTX, req *model.AgentSecretRequest) (*model.AgentSecretRequest, error) {
+	ret := _m.Called(rctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveSecretRequest")
+	}
+
+	var r0 *model.AgentSecretRequest
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentSecretRequest) (*model.AgentSecretRequest, error)); ok {
+		return rf(rctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentSecretRequest) *model.AgentSecretRequest); ok {
+		r0 = rf(rctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentSecretRequest)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentSecretRequest) error); ok {
+		r1 = rf(rctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // SaveThread provides a mock function with given fields: rctx, thread
 func (_m *AgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error) {
 	ret := _m.Called(rctx, thread)
@@ -1221,6 +1741,34 @@ func (_m *AgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, arch
 	}
 
 	return r0
+}
+
+// SubmitSecretRequest provides a mock function with given fields: rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt
+func (_m *AgentHarnessStore) SubmitSecretRequest(rctx request.CTX, id string, ownerUserID string, secretRef string, ciphertext []byte, resolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SubmitSecretRequest")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, []byte, int64) (bool, error)); ok {
+		return rf(rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, []byte, int64) bool); ok {
+		r0 = rf(rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, []byte, int64) error); ok {
+		r1 = rf(rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
 }
 
 // TouchEnvironmentActivity provides a mock function with given fields: rctx, id, at
@@ -1289,24 +1837,6 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string
 	return r0
 }
 
-// UpdateEnvironmentWorkspaceRoot provides a mock function with given fields: rctx, id, workspaceRoot, updateAt
-func (_m *AgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
-	ret := _m.Called(rctx, id, workspaceRoot, updateAt)
-
-	if len(ret) == 0 {
-		panic("no return value specified for UpdateEnvironmentWorkspaceRoot")
-	}
-
-	var r0 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) error); ok {
-		r0 = rf(rctx, id, workspaceRoot, updateAt)
-	} else {
-		r0 = ret.Error(0)
-	}
-
-	return r0
-}
-
 // UpdateEnvironmentStatusIfNodeMatches provides a mock function with given fields: rctx, envID, expectedNodeID, status, heartbeatAt
 func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, status, heartbeatAt)
@@ -1328,6 +1858,52 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.C
 
 	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
 		r1 = rf(rctx, envID, expectedNodeID, status, heartbeatAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// UpdateEnvironmentWorkspaceRoot provides a mock function with given fields: rctx, id, workspaceRoot, updateAt
+func (_m *AgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
+	ret := _m.Called(rctx, id, workspaceRoot, updateAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateEnvironmentWorkspaceRoot")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, int64) error); ok {
+		r0 = rf(rctx, id, workspaceRoot, updateAt)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// UpdateProviderAuthAttempt provides a mock function with given fields: rctx, attempt
+func (_m *AgentHarnessStore) UpdateProviderAuthAttempt(rctx request.CTX, attempt *model.AgentProviderAuthAttempt) (bool, error) {
+	ret := _m.Called(rctx, attempt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateProviderAuthAttempt")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentProviderAuthAttempt) (bool, error)); ok {
+		return rf(rctx, attempt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentProviderAuthAttempt) bool); ok {
+		r0 = rf(rctx, attempt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentProviderAuthAttempt) error); ok {
+		r1 = rf(rctx, attempt)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -1459,103 +2035,6 @@ func (_m *AgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentT
 	}
 
 	return r0, r1
-}
-
-func (_m *AgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
-	ret := _m.Called(rctx, id, claimToken, nowMillis, staleAfterMillis)
-	return ret.Bool(0), ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) ReleaseScheduleClaim(rctx request.CTX, id string, claimToken string, lastRunAt int64, lastRunID string, lastError string) error {
-	ret := _m.Called(rctx, id, claimToken, lastRunAt, lastRunID, lastError)
-	return ret.Error(0)
-}
-
-func (_m *AgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run *model.AgentRun, scheduleID string, claimToken string) (*model.AgentRun, error) {
-	ret := _m.Called(rctx, run, scheduleID, claimToken)
-	var r0 *model.AgentRun
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentRun)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) ResumeScheduleWithAllowedRuntimeModes(rctx request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error) {
-	ret := _m.Called(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
-	var r0 *model.AgentSchedule
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentSchedule)
-	}
-	return r0, ret.Bool(1), ret.Error(2)
-}
-
-func (_m *AgentHarnessStore) SaveHTMLArtifact(rctx request.CTX, artifact *model.AgentHTMLArtifact) (*model.AgentHTMLArtifact, error) {
-	ret := _m.Called(rctx, artifact)
-	var r0 *model.AgentHTMLArtifact
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentHTMLArtifact)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) GetHTMLArtifact(rctx request.CTX, id string) (*model.AgentHTMLArtifact, error) {
-	ret := _m.Called(rctx, id)
-	var r0 *model.AgentHTMLArtifact
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentHTMLArtifact)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) SaveSecretRequest(rctx request.CTX, req *model.AgentSecretRequest) (*model.AgentSecretRequest, error) {
-	ret := _m.Called(rctx, req)
-	var r0 *model.AgentSecretRequest
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentSecretRequest)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) GetSecretRequest(rctx request.CTX, id string) (*model.AgentSecretRequest, error) {
-	ret := _m.Called(rctx, id)
-	var r0 *model.AgentSecretRequest
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentSecretRequest)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) ListPendingSecretRequests(rctx request.CTX, threadID string, ownerUserID string, nowMillis int64) ([]*model.AgentSecretRequest, error) {
-	ret := _m.Called(rctx, threadID, ownerUserID, nowMillis)
-	var r0 []*model.AgentSecretRequest
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).([]*model.AgentSecretRequest)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) SubmitSecretRequest(rctx request.CTX, id string, ownerUserID string, secretRef string, ciphertext []byte, resolvedAt int64) (bool, error) {
-	ret := _m.Called(rctx, id, ownerUserID, secretRef, ciphertext, resolvedAt)
-	return ret.Bool(0), ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) DeclineSecretRequest(rctx request.CTX, id string, ownerUserID string, resolvedAt int64) (bool, error) {
-	ret := _m.Called(rctx, id, ownerUserID, resolvedAt)
-	return ret.Bool(0), ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) ConsumeSecretRef(rctx request.CTX, secretRef string, threadID string, ownerUserID string, nowMillis int64) (*model.AgentSecretRequest, error) {
-	ret := _m.Called(rctx, secretRef, threadID, ownerUserID, nowMillis)
-	var r0 *model.AgentSecretRequest
-	if ret.Get(0) != nil {
-		r0 = ret.Get(0).(*model.AgentSecretRequest)
-	}
-	return r0, ret.Error(1)
-}
-
-func (_m *AgentHarnessStore) CancelRunSecretRequests(rctx request.CTX, runID string, resolvedAt int64) (int64, error) {
-	ret := _m.Called(rctx, runID, resolvedAt)
-	return ret.Get(0).(int64), ret.Error(1)
 }
 
 // NewAgentHarnessStore creates a new instance of AgentHarnessStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.

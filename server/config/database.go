@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/pkg/errors"
@@ -60,8 +61,10 @@ func NewDatabaseStore(dsn string) (ds *DatabaseStore, err error) {
 		return nil, errors.Wrapf(err, "failed to connect to %s database", driverName)
 	}
 	// Set conservative connection configuration for configuration database.
+	// At least 3 connections ensure the startup pg_advisory_lock session never
+	// starves Morph's internal migration/lock connections.
 	db.SetMaxIdleConns(0)
-	db.SetMaxOpenConns(2)
+	db.SetMaxOpenConns(3)
 
 	defer func() {
 		if err != nil {
@@ -83,8 +86,38 @@ func NewDatabaseStore(dsn string) (ds *DatabaseStore, err error) {
 	return ds, nil
 }
 
+// pgConfigMigrationAdvisoryLockKey serializes DatabaseStore Morph initialization
+// across concurrently booting HA pods so PostgreSQL never races on initial DDL
+// (e.g. pg_type_typname_nsp_index 23505 when creating db_config_migrations/lock tables).
+const pgConfigMigrationAdvisoryLockKey int64 = 0x6265747465726366 // "bettercf"
+
 // initializeConfigurationsTable ensures the requisite tables in place to form the backing store.
 func (ds *DatabaseStore) initializeConfigurationsTable() error {
+	if ds.driverName == model.DatabaseDriverPostgres {
+		ctx := context.Background()
+		lockConn, lockErr := ds.db.DB.Conn(ctx)
+		if lockErr != nil {
+			return errors.Wrap(lockErr, "failed to acquire connection for config migration advisory lock")
+		}
+		defer lockConn.Close()
+
+		// Use non-blocking pg_try_advisory_lock with a Go retry loop so waiting pods do not
+		// hold an active virtualxid in PostgreSQL while the lock holder executes DDL.
+		for {
+			var acquired bool
+			if lockErr = lockConn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", pgConfigMigrationAdvisoryLockKey).Scan(&acquired); lockErr != nil {
+				return errors.Wrap(lockErr, "failed to acquire config migration advisory lock")
+			}
+			if acquired {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		defer func() {
+			_, _ = lockConn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", pgConfigMigrationAdvisoryLockKey)
+		}()
+	}
+
 	assetsList, err := assets.ReadDir(filepath.Join("migrations", ds.driverName))
 	if err != nil {
 		return err

@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS idx_agentproviderauthattempts_active_lock;
+DROP INDEX IF EXISTS idx_agentproviderauthattempts_session_lookup;
+DROP INDEX IF EXISTS idx_agentproviderauthattempts_env_state;
+DROP TABLE IF EXISTS agentproviderauthattempts;

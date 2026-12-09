@@ -481,7 +481,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		provisioner:       prov,
 		projector:         proj,
 		tokenSigner:       tokenSigner,
-		providerAuth:      newProviderAuthManager(),
+		providerAuth:      newPersistentProviderAuthManager(cfg.Store, tokenSigner, nodeID, cfg.Host.Logger()),
 		nodeID:            nodeID,
 		threadLocks:       make(map[string]*lockEntry),
 		envLocks:          make(map[string]*lockEntry),

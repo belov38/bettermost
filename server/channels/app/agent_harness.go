@@ -830,9 +830,8 @@ func (ch *Channels) newAgentHarnessIdleReaper() *agents.IdleReaper {
 			if mode != model.AgentProvisionerK8s && mode != model.AgentProvisionerDocker {
 				return false
 			}
-			if ch.srv != nil && ch.srv.Platform() != nil && !ch.srv.Platform().IsLeader() {
-				return false
-			}
+			// Leaderless: SuspendEnvironmentByID coordinates atomically across pods via
+			// ClaimIdleEnvironmentForSuspend in PostgreSQL.
 			return true
 		},
 		Logger:   ch.srv.Log(),

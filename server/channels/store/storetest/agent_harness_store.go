@@ -25,6 +25,7 @@ func TestAgentHarnessStore(t *testing.T, rctx request.CTX, ss store.Store) {
 	t.Run("TurnItems", func(t *testing.T) { testAgentHarnessTurnItems(t, rctx, ss) })
 	t.Run("RuntimeRequests", func(t *testing.T) { testAgentHarnessRuntimeRequests(t, rctx, ss) })
 	t.Run("Schedules", func(t *testing.T) { testAgentHarnessSchedules(t, rctx, ss) })
+	t.Run("ProviderAuthAttempts", func(t *testing.T) { testAgentHarnessProviderAuthAttempts(t, rctx, ss) })
 }
 
 func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -1215,4 +1216,107 @@ func testAgentHarnessSchedules(t *testing.T, rctx request.CTX, ss store.Store) {
 	cntAfterDel, err := hs.CountSchedulesByUser(rctx, userA)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), cntAfterDel)
+}
+
+func testAgentHarnessProviderAuthAttempts(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	ownerID := model.NewId()
+	sessionID := model.NewId()
+	envID := model.NewId()
+	providerID := model.NewId()
+	now := model.GetMillis()
+
+	attempt1 := &model.AgentProviderAuthAttempt{
+		Id:                 "auth_" + model.NewId(),
+		OwnerUserId:        ownerID,
+		SessionId:          sessionID,
+		EnvironmentId:      envID,
+		ProviderInstanceId: providerID,
+		DriverKind:         model.AgentDriverCodex,
+		InstanceKey:        "default",
+		Method:             model.ProviderAuthMethodDeviceCode,
+		ConnectedNodeId:    "pod-a",
+		ConnGen:            11,
+		State:              "starting",
+		ExpiresAt:          now + 60_000,
+		CreateAt:           now,
+		UpdateAt:           now,
+	}
+
+	saved, reserved, err := hs.ReserveProviderAuthAttempt(rctx, attempt1, now, now-300_000)
+	require.NoError(t, err)
+	require.True(t, reserved)
+	require.Equal(t, attempt1.Id, saved.Id)
+
+	// Second active attempt for the same (env, driver, instance) must be rejected by the partial unique index.
+	attemptConflict := attempt1.Clone()
+	attemptConflict.Id = "auth_" + model.NewId()
+	attemptConflict.ConnectedNodeId = "pod-b"
+	_, reserved2, err := hs.ReserveProviderAuthAttempt(rctx, attemptConflict, now+1000, now-300_000)
+	require.NoError(t, err)
+	assert.False(t, reserved2)
+
+	// Active lookup returns the attempt while non-terminal and unexpired.
+	active, err := hs.GetActiveProviderAuthAttempt(rctx, ownerID, sessionID, envID, providerID, now+1000)
+	require.NoError(t, err)
+	assert.Equal(t, attempt1.Id, active.Id)
+
+	// Update with encrypted challenge bytes.
+	active.State = "awaiting_device_code"
+	active.ChallengeCiphertext = []byte("encrypted-challenge-blob")
+	active.UpdateAt = now + 2000
+	updated, err := hs.UpdateProviderAuthAttempt(rctx, active)
+	require.NoError(t, err)
+	assert.True(t, updated)
+
+	got, err := hs.GetProviderAuthAttempt(rctx, attempt1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_device_code", got.State)
+	assert.Equal(t, []byte("encrypted-challenge-blob"), got.ChallengeCiphertext)
+
+	// Node-fenced invalidation for a different node must not touch pod-a's attempt.
+	n, err := hs.InvalidateProviderAuthAttemptsForEnv(rctx, envID, "pod-b", 11, 0, now+3000)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), n)
+
+	// Node-fenced invalidation matching pod-a/gen=11 expires it and wipes ciphertext.
+	n, err = hs.InvalidateProviderAuthAttemptsForEnv(rctx, envID, "pod-a", 11, 0, now+3000)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+
+	expired, err := hs.GetProviderAuthAttempt(rctx, attempt1.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "expired", expired.State)
+	assert.Empty(t, expired.ChallengeCiphertext)
+
+	// Terminal rows are immutable against late UpdateProviderAuthAttempt calls.
+	expired.State = "succeeded"
+	expired.UpdateAt = now + 4000
+	updatedAfterTerminal, err := hs.UpdateProviderAuthAttempt(rctx, expired)
+	require.NoError(t, err)
+	assert.False(t, updatedAfterTerminal)
+
+	// After terminal state, a new attempt can immediately acquire the active lock.
+	attempt2 := attempt1.Clone()
+	attempt2.Id = "auth_" + model.NewId()
+	attempt2.ConnectedNodeId = "pod-b"
+	attempt2.ConnGen = 12
+	attempt2.ExpiresAt = now + 5000
+	_, reserved3, err := hs.ReserveProviderAuthAttempt(rctx, attempt2, now+4000, now-300_000)
+	require.NoError(t, err)
+	assert.True(t, reserved3)
+
+	// ExpireStaleProviderAuthAttempts transitions expired attempts and purges old terminal rows.
+	expiredCount, err := hs.ExpireStaleProviderAuthAttempts(rctx, now+10_000, now+3500)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), expiredCount)
+
+	_, err = hs.GetProviderAuthAttempt(rctx, attempt1.Id)
+	var nf *store.ErrNotFound
+	assert.ErrorAs(t, err, &nf, "terminal row older than retention cutoff must be purged")
+
+	// DeleteProviderAuthAttempt removes an attempt cleanly.
+	require.NoError(t, hs.DeleteProviderAuthAttempt(rctx, attempt2.Id))
+	_, err = hs.GetProviderAuthAttempt(rctx, attempt2.Id)
+	assert.ErrorAs(t, err, &nf)
 }

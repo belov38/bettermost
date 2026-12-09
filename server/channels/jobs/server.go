@@ -14,6 +14,14 @@ import (
 	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
+// SchedulerCoordinator coordinates periodic job scheduling across multiple
+// leaderless server nodes so each due scheduler runs at most once per interval.
+type SchedulerCoordinator interface {
+	TryLock(name string) (unlock func(), acquired bool, err error)
+	GetNextRun(name string) (*time.Time, error)
+	SetNextRun(name string, nextRun time.Time) error
+}
+
 type JobServer struct {
 	ConfigService configservice.ConfigService
 	Store         store.Store
@@ -24,9 +32,10 @@ type JobServer struct {
 	readPermission func(jobType string) *model.Permission
 
 	// mut is used to protect the following fields from concurrent access.
-	mut        sync.Mutex
-	workers    *Workers
-	schedulers *Schedulers
+	mut                  sync.Mutex
+	workers              *Workers
+	schedulers           *Schedulers
+	schedulerCoordinator SchedulerCoordinator
 }
 
 func NewJobServer(configService configservice.ConfigService, store store.Store, metrics einterfaces.MetricsInterface, logger mlog.LoggerIFace, publish func(*model.WebSocketEvent), readPermission func(jobType string) *model.Permission) *JobServer {
@@ -135,4 +144,16 @@ func (srv *JobServer) HandleClusterLeaderChange(isLeader bool) {
 	if srv.schedulers != nil {
 		srv.schedulers.handleClusterLeaderChange(isLeader)
 	}
+}
+
+func (srv *JobServer) SetSchedulerCoordinator(coord SchedulerCoordinator) {
+	srv.mut.Lock()
+	defer srv.mut.Unlock()
+	srv.schedulerCoordinator = coord
+}
+
+func (srv *JobServer) getSchedulerCoordinator() SchedulerCoordinator {
+	srv.mut.Lock()
+	defer srv.mut.Unlock()
+	return srv.schedulerCoordinator
 }

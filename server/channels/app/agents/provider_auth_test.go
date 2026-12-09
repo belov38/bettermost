@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -623,4 +624,99 @@ func TestProviderAuth_AntigravityBareCodeCallbackForwarding(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected server.provider_auth.submit frame")
 	}
+}
+
+func TestProviderAuthManager_PersistentMultiPodAndEncryption(t *testing.T) {
+	memStore := newMemHarnessStore()
+	sharedSigner := newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
+
+	podA := newPersistentProviderAuthManager(memStore, sharedSigner, "pod-a", nil)
+	podB := newPersistentProviderAuthManager(memStore, sharedSigner, "pod-b", nil)
+
+	now := time.Unix(1_750_000_000, 0)
+	podA.now = func() time.Time { return now }
+	podB.now = func() time.Time { return now }
+
+	ownerID := model.NewId()
+	sessionID := model.NewId()
+	envID := model.NewId()
+	provider := &model.AgentProviderInstance{
+		Id:          model.NewId(),
+		DriverKind:  model.AgentDriverCodex,
+		InstanceKey: "default",
+	}
+
+	// Pod A reserves an active attempt.
+	rec, err := podA.reserveAttempt(ownerID, sessionID, envID, 7, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.NoError(t, err)
+	require.NotEmpty(t, rec.attemptID)
+
+	// Pod B cannot reserve a conflicting active attempt for the same (env, driver, instance).
+	_, err = podB.reserveAttempt(ownerID, sessionID, envID, 1, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.ErrorIs(t, err, ErrProviderAuthBusy)
+
+	// Pod A receives device-code challenge progress from the runner.
+	const verificationURI = "https://auth.openai.com/codex/device"
+	const userCode = "ABCD-9876"
+	podA.handleProgress(envID, 7, &RunnerProviderAuthProgressPayload{
+		AttemptID:       rec.attemptID,
+		DriverKind:      model.AgentDriverCodex,
+		InstanceKey:     "default",
+		Method:          model.ProviderAuthMethodDeviceCode,
+		State:           "awaiting_device_code",
+		VerificationURI: verificationURI,
+		UserCode:        userCode,
+	})
+
+	// Stored ciphertext must be encrypted at rest (no plaintext URL/code in raw bytes).
+	rawRow, err := memStore.GetProviderAuthAttempt(request.EmptyContext(nil), rec.attemptID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rawRow.ChallengeCiphertext)
+	require.NotContains(t, string(rawRow.ChallengeCiphertext), verificationURI)
+	require.NotContains(t, string(rawRow.ChallengeCiphertext), userCode)
+
+	// Pod B reads both active and specific attempt views and decrypts with the shared cluster key.
+	viewByID, err := podB.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_device_code", viewByID.State)
+	assert.Equal(t, verificationURI, viewByID.VerificationURI)
+	assert.Equal(t, userCode, viewByID.UserCode)
+
+	activeView := podB.getActiveAttemptForSession(ownerID, sessionID, envID, provider.Id)
+	require.NotNil(t, activeView)
+	assert.Equal(t, rec.attemptID, activeView.AttemptID)
+	assert.Equal(t, userCode, activeView.UserCode)
+
+	// Wrong session cannot read the attempt on Pod B.
+	_, err = podB.getAttemptForSession(ownerID, model.NewId(), envID, provider.Id, rec.attemptID)
+	require.ErrorIs(t, err, ErrProviderAuthNotFound)
+
+	// A stale disconnect on Pod B must NOT invalidate Pod A's connection gen.
+	podB.invalidateEnvGen(envID, 7)
+	stillActive, err := podB.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_device_code", stillActive.State)
+
+	// Terminal progress on Pod A wipes ChallengeCiphertext at rest.
+	podA.handleProgress(envID, 7, &RunnerProviderAuthProgressPayload{
+		AttemptID:          rec.attemptID,
+		DriverKind:         model.AgentDriverCodex,
+		InstanceKey:        "default",
+		Method:             model.ProviderAuthMethodDeviceCode,
+		State:              "succeeded",
+		VerificationStatus: "verified",
+	})
+	terminalRow, err := memStore.GetProviderAuthAttempt(request.EmptyContext(nil), rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "succeeded", terminalRow.State)
+	assert.Empty(t, terminalRow.ChallengeCiphertext, "terminal state must wipe encrypted challenge payload")
+
+	// After terminal state, Pod B can immediately start a new attempt and invalidate stale pods on runner ready.
+	rec2, err := podB.reserveAttempt(ownerID, sessionID, envID, 2, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.NoError(t, err)
+	// Pod A accepts a replacement runner connection (connGen=9) -> invalidates Pod B's attempt (node=pod-b, gen=2).
+	podA.invalidateEnv(envID, 9)
+	expiredView, err := podA.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec2.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "expired", expiredView.State)
 }

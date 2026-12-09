@@ -288,3 +288,62 @@ func TestIdleReaper_RunOnce_StopsMidBatchOnLeadershipLossAndUsesMasterContext(t 
 	assert.Len(t, suspendedEnvIDs, 1)
 	mu.Unlock()
 }
+
+func TestIdleReaper_LeaderlessConcurrentSweepsAndJitter(t *testing.T) {
+	st := newMemHarnessStore()
+	now := model.GetMillis()
+
+	env := seedTestEnv(t, st, model.NewId(), model.AgentProvisionerK8s, model.AgentEnvStatusReady, 5, now-20*60_000)
+
+	var suspendCount atomic.Int32
+	suspendFn := func(rctx request.CTX, e *model.AgentEnvironment) error {
+		claimed, err := st.ClaimIdleEnvironmentForSuspend(rctx, e.Id, e.LastActivityAt, now)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			return ErrActiveRunsExist
+		}
+		suspendCount.Add(1)
+		return nil
+	}
+
+	reaperA := NewIdleReaper(IdleReaperConfig{
+		Store:        st,
+		SuspendEnvFn: suspendFn,
+		IsEnabled:    func() bool { return true },
+		Logger:       mlog.CreateConsoleTestLogger(t),
+		Interval:     time.Minute,
+		Now:          func() int64 { return now },
+	})
+	reaperB := NewIdleReaper(IdleReaperConfig{
+		Store:        st,
+		SuspendEnvFn: suspendFn,
+		IsEnabled:    func() bool { return true },
+		Logger:       mlog.CreateConsoleTestLogger(t),
+		Interval:     time.Minute,
+		Jitter:       -1,
+		Now:          func() int64 { return now },
+	})
+
+	// Default jitter is capped at min(Interval/5, 10s); negative Jitter disables jitter.
+	assert.Equal(t, 10*time.Second, reaperA.jitter)
+	assert.Equal(t, time.Duration(0), reaperB.jitter)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		assert.NoError(t, reaperA.RunOnce(context.Background()))
+	}()
+	go func() {
+		defer wg.Done()
+		assert.NoError(t, reaperB.RunOnce(context.Background()))
+	}()
+	wg.Wait()
+
+	assert.Equal(t, int32(1), suspendCount.Load(), "concurrent leaderless reapers must suspend an idle environment exactly once")
+	updated, err := st.GetEnvironment(request.EmptyContext(nil), env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentEnvStatusSuspended, updated.Status)
+}

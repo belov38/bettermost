@@ -22,6 +22,7 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/utils/fileutils"
@@ -1145,11 +1146,6 @@ func (ch *Channels) shouldPersistTransitionallyPrepackagedPlugin(availablePlugin
 // Finally, if an error occurs persisting the plugin, we don't try again until the server restarts,
 // or another server becomes cluster leader.
 func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
-	if !ch.srv.IsLeader() {
-		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: not the leader")
-		return
-	}
-
 	pluginsEnvironment := ch.GetPluginsEnvironment()
 	if pluginsEnvironment == nil {
 		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: no plugin environment")
@@ -1161,6 +1157,24 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: none found")
 		return
 	}
+
+	// Leaderless: serialize transitional plugin uploads across pods via a distributed DB mutex
+	// rather than requiring a single cluster leader.
+	mutex, err := cluster.NewMutex(serverMutexAPI{a: New(ServerConnector(ch))}, "persist_transitional_plugins")
+	if err != nil {
+		ch.srv.Log().Warn("Failed to create mutex for persisting transitionally prepackaged plugins", mlog.Err(err))
+		return
+	}
+	locked, err := mutex.TryLock()
+	if err != nil {
+		ch.srv.Log().Warn("Failed to lock mutex for persisting transitionally prepackaged plugins", mlog.Err(err))
+		return
+	}
+	if !locked {
+		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: another node holds the lock")
+		return
+	}
+	defer mutex.Unlock()
 
 	var wg sync.WaitGroup
 	for _, p := range transitionallyPrepackagedPlugins {

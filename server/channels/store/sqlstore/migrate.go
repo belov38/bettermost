@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/mattermost/morph"
 	ps "github.com/mattermost/morph/drivers/postgres"
@@ -136,6 +137,54 @@ func (ss *SqlStore) initMorph(dryRun, enableLogging bool) (*morph.Morph, error) 
 	}
 
 	return engine, nil
+}
+
+// pgMigrationAdvisoryLockKey is a deterministic PostgreSQL advisory lock key used to serialize
+// startup pre-migrations and Morph schema migrations across concurrently booting HA pods.
+const pgMigrationAdvisoryLockKey int64 = 0x6265747465726d6f // "bettermo"
+
+func (ss *SqlStore) withMigrationAdvisoryLock(fn func() error) error {
+	if ss.DriverName() != model.DatabaseDriverPostgres {
+		return fn()
+	}
+
+	db := ss.GetMaster().DB().DB
+	// Avoid self-deadlock if a test or custom setup configures a single-connection pool,
+	// since preMigration/migrate need a second pool connection while the advisory lock is held.
+	if db.Stats().MaxOpenConnections == 1 {
+		if ss.logger != nil {
+			ss.logger.Warn("Skipping postgres migration advisory lock because MaxOpenConnections is 1")
+		}
+		return fn()
+	}
+
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to acquire dedicated connection for migration lock: %w", err)
+	}
+	defer conn.Close()
+
+	// Use non-blocking pg_try_advisory_lock with a Go retry loop rather than blocking
+	// pg_advisory_lock: a session blocked inside pg_advisory_lock holds an active virtualxid,
+	// which deadlocks against CREATE INDEX CONCURRENTLY migrations running on the lock holder.
+	for {
+		var acquired bool
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", pgMigrationAdvisoryLockKey).Scan(&acquired); err != nil {
+			return fmt.Errorf("failed to acquire postgres migration advisory lock: %w", err)
+		}
+		if acquired {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	defer func() {
+		if _, unlockErr := conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", pgMigrationAdvisoryLockKey); unlockErr != nil && ss.logger != nil {
+			ss.logger.Warn("Failed to release postgres migration advisory lock", mlog.Err(unlockErr))
+		}
+	}()
+
+	return fn()
 }
 
 func (ss *SqlStore) migrate(direction migrationDirection, dryRun, enableMorphLogging bool) error {

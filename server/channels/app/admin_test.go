@@ -419,17 +419,17 @@ func TestQueryLogs(t *testing.T) {
 			assert.Nil(t, logs)
 		})
 
-		t.Run("unlicensed cluster returns only local logs", func(t *testing.T) {
+		t.Run("unlicensed cluster queries remote logs when enabled", func(t *testing.T) {
 			th.App.Srv().SetLicense(nil)
 			t.Cleanup(func() { th.App.Srv().SetLicense(model.NewTestLicense()) })
 
 			logs := query(t)
-			assert.ElementsMatch(t, []string{"default"}, nodeNames(logs))
-			assert.Equal(t, 0, cluster.queryLogsCalls)
+			assert.ElementsMatch(t, []string{"node-1", "node-2", "node-3"}, nodeNames(logs))
+			assert.Equal(t, 1, cluster.queryLogsCalls)
 
 			logs = query(t, "node-2")
-			assert.Empty(t, logs)
-			assert.Equal(t, 0, cluster.queryLogsCalls)
+			assert.ElementsMatch(t, []string{"node-2"}, nodeNames(logs))
+			assert.Equal(t, 1, cluster.queryLogsCalls)
 		})
 
 		t.Run("clustering disabled returns only local logs", func(t *testing.T) {
@@ -553,12 +553,14 @@ func TestGetLogs(t *testing.T) {
 			assert.Nil(t, lines)
 		})
 
-		t.Run("unlicensed cluster returns only local logs", func(t *testing.T) {
+		t.Run("unlicensed cluster queries remote logs when enabled", func(t *testing.T) {
 			th.App.Srv().SetLicense(nil)
 			t.Cleanup(func() { th.App.Srv().SetLicense(model.NewTestLicense()) })
 
-			assert.Equal(t, localLines, getLogs(t))
-			assert.Equal(t, 0, cluster.queryLogsCalls)
+			lines := getLogs(t)
+			assert.Contains(t, lines, "node-1")
+			assert.Contains(t, lines, "node-2")
+			assert.Equal(t, 1, cluster.queryLogsCalls)
 		})
 
 		t.Run("clustering disabled returns only local logs", func(t *testing.T) {

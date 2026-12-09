@@ -36,20 +36,17 @@ func TestIsLeader(t *testing.T) {
 		assert.False(t, th.Service.IsLeader())
 	})
 
-	t.Run("license without cluster feature but cluster enabled returns true", func(t *testing.T) {
+	t.Run("no license with cluster enabled and cluster interface returns cluster leader", func(t *testing.T) {
 		fakeCluster := &testlib.FakeClusterInterface{}
 		th := SetupWithCluster(t, fakeCluster)
-
-		// Set a license without the Cluster feature (like an Entry license)
-		license := model.NewTestLicenseWithFalseDefaults("cluster")
-		th.Service.SetLicense(license)
+		th.Service.SetLicense(nil)
 		th.Service.UpdateConfig(func(cfg *model.Config) {
 			*cfg.ClusterSettings.Enable = true
 		})
 
-		// Even though ClusterSettings.Enable is true and clusterIFace is set, the license doesn't support clustering,
-		// so this node should be leader
-		assert.True(t, th.Service.IsLeader())
+		// Bettermost does not gate clustering on an enterprise license; when clustering is
+		// enabled and a cluster backend is registered, IsLeader delegates to it.
+		assert.False(t, th.Service.IsLeader())
 	})
 
 	t.Run("cluster settings disabled returns true", func(t *testing.T) {

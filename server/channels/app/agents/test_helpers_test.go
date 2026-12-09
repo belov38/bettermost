@@ -28,8 +28,9 @@ type memHarnessStore struct {
 		token string
 		at    int64
 	}
-	htmlArtifacts  map[string]*model.AgentHTMLArtifact
-	secretRequests map[string]*model.AgentSecretRequest
+	htmlArtifacts        map[string]*model.AgentHTMLArtifact
+	secretRequests       map[string]*model.AgentSecretRequest
+	providerAuthAttempts map[string]*model.AgentProviderAuthAttempt
 }
 
 func newMemHarnessStore() *memHarnessStore {
@@ -45,8 +46,9 @@ func newMemHarnessStore() *memHarnessStore {
 			token string
 			at    int64
 		}),
-		htmlArtifacts:  make(map[string]*model.AgentHTMLArtifact),
-		secretRequests: make(map[string]*model.AgentSecretRequest),
+		htmlArtifacts:        make(map[string]*model.AgentHTMLArtifact),
+		secretRequests:       make(map[string]*model.AgentSecretRequest),
+		providerAuthAttempts: make(map[string]*model.AgentProviderAuthAttempt),
 	}
 }
 
@@ -1381,6 +1383,180 @@ func (m *memHarnessStore) CancelRunSecretRequests(_ request.CTX, runID string, r
 		}
 	}
 	return n, nil
+}
+
+func (m *memHarnessStore) ReserveProviderAuthAttempt(_ request.CTX, attempt *model.AgentProviderAuthAttempt, nowMillis int64, retentionCutoffMillis int64) (*model.AgentProviderAuthAttempt, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	if m.providerAuthAttempts == nil {
+		m.providerAuthAttempts = make(map[string]*model.AgentProviderAuthAttempt)
+	}
+	for id, existing := range m.providerAuthAttempts {
+		if existing.EnvironmentId == attempt.EnvironmentId &&
+			existing.DriverKind == attempt.DriverKind &&
+			existing.InstanceKey == attempt.InstanceKey &&
+			!isProviderAuthTerminalState(existing.State) &&
+			existing.ExpiresAt > 0 && existing.ExpiresAt <= nowMillis {
+			existing.State = "expired"
+			existing.ChallengeCiphertext = nil
+			existing.ErrorCode = "session_ended"
+			existing.ErrorMessage = "This sign-in session has ended. Start again to get a new link."
+			existing.UpdateAt = nowMillis
+			existing.TerminalAt = nowMillis
+		}
+		if retentionCutoffMillis > 0 &&
+			existing.EnvironmentId == attempt.EnvironmentId &&
+			isProviderAuthTerminalState(existing.State) &&
+			existing.TerminalAt > 0 && existing.TerminalAt < retentionCutoffMillis {
+			delete(m.providerAuthAttempts, id)
+		}
+	}
+	for _, existing := range m.providerAuthAttempts {
+		if existing.EnvironmentId == attempt.EnvironmentId &&
+			existing.DriverKind == attempt.DriverKind &&
+			existing.InstanceKey == attempt.InstanceKey &&
+			!isProviderAuthTerminalState(existing.State) {
+			return nil, false, nil
+		}
+	}
+	if _, exists := m.providerAuthAttempts[attempt.Id]; exists {
+		return nil, false, nil
+	}
+	cp := attempt.Clone()
+	if cp.CreateAt == 0 {
+		cp.CreateAt = nowMillis
+	}
+	if cp.UpdateAt == 0 {
+		cp.UpdateAt = nowMillis
+	}
+	m.providerAuthAttempts[cp.Id] = cp
+	return cp.Clone(), true, nil
+}
+
+func (m *memHarnessStore) GetProviderAuthAttempt(_ request.CTX, id string) (*model.AgentProviderAuthAttempt, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, ok := m.providerAuthAttempts[id]
+	if !ok {
+		return nil, store.NewErrNotFound("AgentProviderAuthAttempt", id)
+	}
+	return a.Clone(), nil
+}
+
+func (m *memHarnessStore) GetActiveProviderAuthAttempt(_ request.CTX, ownerUserID, sessionID, envID, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	var best *model.AgentProviderAuthAttempt
+	for _, a := range m.providerAuthAttempts {
+		if isProviderAuthTerminalState(a.State) {
+			continue
+		}
+		if a.ExpiresAt > 0 && a.ExpiresAt <= nowMillis {
+			continue
+		}
+		if a.OwnerUserId == ownerUserID && a.SessionId == sessionID && a.EnvironmentId == envID && a.ProviderInstanceId == providerInstanceID {
+			if best == nil || a.CreateAt > best.CreateAt {
+				best = a
+			}
+		}
+	}
+	if best == nil {
+		return nil, store.NewErrNotFound("AgentProviderAuthAttempt", providerInstanceID)
+	}
+	return best.Clone(), nil
+}
+
+func (m *memHarnessStore) UpdateProviderAuthAttempt(_ request.CTX, attempt *model.AgentProviderAuthAttempt) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.providerAuthAttempts[attempt.Id]
+	if !ok || isProviderAuthTerminalState(existing.State) {
+		return false, nil
+	}
+	existing.State = attempt.State
+	if attempt.ChallengeCiphertext != nil {
+		existing.ChallengeCiphertext = append([]byte(nil), attempt.ChallengeCiphertext...)
+	} else {
+		existing.ChallengeCiphertext = nil
+	}
+	existing.ExpiresAt = attempt.ExpiresAt
+	existing.VerificationStatus = attempt.VerificationStatus
+	existing.ErrorCode = attempt.ErrorCode
+	existing.ErrorMessage = attempt.ErrorMessage
+	existing.UpdateAt = attempt.UpdateAt
+	existing.TerminalAt = attempt.TerminalAt
+	return true, nil
+}
+
+func (m *memHarnessStore) DeleteProviderAuthAttempt(_ request.CTX, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.providerAuthAttempts, id)
+	return nil
+}
+
+func (m *memHarnessStore) InvalidateProviderAuthAttemptsForEnv(_ request.CTX, envID string, connectedNodeID string, onlyConnGen uint64, exceptConnGen uint64, nowMillis int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	var count int64
+	for _, a := range m.providerAuthAttempts {
+		if a.EnvironmentId != envID || isProviderAuthTerminalState(a.State) {
+			continue
+		}
+		if onlyConnGen > 0 {
+			if a.ConnGen != onlyConnGen {
+				continue
+			}
+			if connectedNodeID != "" && a.ConnectedNodeId != connectedNodeID {
+				continue
+			}
+		} else if exceptConnGen > 0 {
+			if a.ConnGen == exceptConnGen && (connectedNodeID == "" || a.ConnectedNodeId == connectedNodeID) {
+				continue
+			}
+		}
+		a.State = "expired"
+		a.ChallengeCiphertext = nil
+		a.ErrorCode = "session_ended"
+		a.ErrorMessage = "This sign-in session has ended. Start again to get a new link."
+		a.UpdateAt = nowMillis
+		a.TerminalAt = nowMillis
+		count++
+	}
+	return count, nil
+}
+
+func (m *memHarnessStore) ExpireStaleProviderAuthAttempts(_ request.CTX, nowMillis int64, retentionCutoffMillis int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	var count int64
+	for id, a := range m.providerAuthAttempts {
+		if !isProviderAuthTerminalState(a.State) && a.ExpiresAt > 0 && a.ExpiresAt <= nowMillis {
+			a.State = "expired"
+			a.ChallengeCiphertext = nil
+			a.ErrorCode = "session_ended"
+			a.ErrorMessage = "This sign-in session has ended. Start again to get a new link."
+			a.UpdateAt = nowMillis
+			a.TerminalAt = nowMillis
+			count++
+		}
+		if retentionCutoffMillis > 0 && isProviderAuthTerminalState(a.State) && a.TerminalAt > 0 && a.TerminalAt < retentionCutoffMillis {
+			delete(m.providerAuthAttempts, id)
+		}
+	}
+	return count, nil
 }
 
 var _ store.AgentHarnessStore = (*memHarnessStore)(nil)

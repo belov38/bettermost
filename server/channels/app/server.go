@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1807,6 +1808,7 @@ func (ch *Channels) ClientConfigHash() string {
 
 func (s *Server) initJobs() {
 	s.Jobs = jobs.NewJobServer(s.platform, s.Store(), s.GetMetrics(), s.Log(), s.platform.Publish, jobReadPermission)
+	s.Jobs.SetSchedulerCoordinator(&serverSchedulerCoordinator{srv: s})
 
 	if jobsDataRetentionJobInterface != nil {
 		builder := jobsDataRetentionJobInterface(s)
@@ -2184,7 +2186,7 @@ func (t *clusterTask) start(api cluster.MutexPluginAPI, isLeader func() bool, ke
 	ctx, cancel := context.WithCancel(context.Background())
 	t.cancel = cancel
 	t.task = schedule(func() {
-		if isLeader() {
+		if isLeader == nil || isLeader() {
 			runLocked(api, key, mutex, func() { fn(ctx) })
 		}
 	})
@@ -2225,8 +2227,9 @@ func runClusterTasks(a *App) {
 	rctx := request.EmptyContext(a.Log())
 	api := serverMutexAPI{a: a}
 
+	// Leaderless: each recurring task coordinates across nodes via cluster.NewMutex(api, key).
 	startTask := func(t *clusterTask, key string, fn func(ctx context.Context), schedule func(run func()) *model.ScheduledTask) {
-		if err := t.start(api, a.IsLeader, key, fn, schedule); err != nil {
+		if err := t.start(api, nil, key, fn, schedule); err != nil {
 			a.Log().Error("Failed to start cluster task", mlog.String("key", key), mlog.Err(err))
 		}
 	}
@@ -2267,6 +2270,67 @@ func (s *Server) Platform() *platform.PlatformService {
 
 func (s *Server) Log() *mlog.Logger {
 	return s.platform.Logger()
+}
+
+type serverSchedulerCoordinator struct {
+	srv *Server
+}
+
+func (c *serverSchedulerCoordinator) TryLock(name string) (func(), bool, error) {
+	if c == nil || c.srv == nil || c.srv.Channels() == nil {
+		return nil, false, errors.New("server is not initialized")
+	}
+	a := New(ServerConnector(c.srv.Channels()))
+	mutex, err := cluster.NewMutex(serverMutexAPI{a: a}, "job_sched_"+name)
+	if err != nil {
+		return nil, false, err
+	}
+	locked, err := mutex.TryLock()
+	if err != nil || !locked {
+		return nil, locked, err
+	}
+	return mutex.Unlock, true, nil
+}
+
+func (c *serverSchedulerCoordinator) GetNextRun(name string) (*time.Time, error) {
+	if c == nil || c.srv == nil || c.srv.platform == nil {
+		return nil, nil
+	}
+	raw, appErr := c.srv.platform.KVGet(model.CoreServerPluginID, "job_sched_next_"+name)
+	if appErr != nil {
+		return nil, appErr
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	ms, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || ms <= 0 {
+		return nil, nil
+	}
+	t := time.UnixMilli(ms)
+	return &t, nil
+}
+
+func (c *serverSchedulerCoordinator) SetNextRun(name string, nextRun time.Time) error {
+	if c == nil || c.srv == nil || c.srv.platform == nil {
+		return nil
+	}
+	ttlSecs := int64(time.Until(nextRun).Seconds()) + 3600
+	if ttlSecs < 3600 {
+		ttlSecs = 3600
+	}
+	_, appErr := c.srv.platform.SetPluginKeyWithOptions(
+		model.CoreServerPluginID,
+		"job_sched_next_"+name,
+		[]byte(strconv.FormatInt(nextRun.UnixMilli(), 10)),
+		model.PluginKVSetOptions{
+			ExpireInSeconds: ttlSecs,
+		},
+	)
+	if appErr != nil {
+		return appErr
+	}
+	return nil
 }
 
 func emailBatchingSettingChanged(oldCfg, newCfg *model.Config) bool {

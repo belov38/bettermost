@@ -42,8 +42,7 @@ func (s *Server) GetLogs(rctx request.CTX, page, perPage int) ([]string, *model.
 	var lines []string
 
 	cluster := s.platform.Cluster()
-	license := s.License()
-	clustered := license != nil && *license.Features.Cluster && cluster != nil && *s.platform.Config().ClusterSettings.Enable
+	clustered := cluster != nil && *s.platform.Config().ClusterSettings.Enable
 
 	if clustered {
 		localName := "default"
@@ -91,8 +90,7 @@ func appendNodeSeparator(lines []string, name string) []string {
 
 func (s *Server) QueryLogs(rctx request.CTX, page, perPage int, logFilter *model.LogFilter) (map[string][]string, *model.AppError) {
 	cluster := s.platform.Cluster()
-	license := s.License()
-	clustered := license != nil && *license.Features.Cluster && cluster != nil && *s.platform.Config().ClusterSettings.Enable
+	clustered := cluster != nil && *s.platform.Config().ClusterSettings.Enable
 
 	localName := "default"
 	if clustered {

@@ -197,6 +197,15 @@ type AgentHarnessStore interface {
 	DeclineSecretRequest(rctx request.CTX, id string, ownerUserID string, resolvedAt int64) (bool, error)
 	ConsumeSecretRef(rctx request.CTX, secretRef string, threadID string, ownerUserID string, nowMillis int64) (*model.AgentSecretRequest, error)
 	CancelRunSecretRequests(rctx request.CTX, runID string, resolvedAt int64) (int64, error)
+
+	// Provider Auth Attempts (HA-persistent, encrypted challenge ciphertext only)
+	ReserveProviderAuthAttempt(rctx request.CTX, attempt *model.AgentProviderAuthAttempt, nowMillis int64, retentionCutoffMillis int64) (*model.AgentProviderAuthAttempt, bool, error)
+	GetProviderAuthAttempt(rctx request.CTX, id string) (*model.AgentProviderAuthAttempt, error)
+	GetActiveProviderAuthAttempt(rctx request.CTX, ownerUserID, sessionID, envID, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error)
+	UpdateProviderAuthAttempt(rctx request.CTX, attempt *model.AgentProviderAuthAttempt) (bool, error)
+	DeleteProviderAuthAttempt(rctx request.CTX, id string) error
+	InvalidateProviderAuthAttemptsForEnv(rctx request.CTX, envID string, connectedNodeID string, onlyConnGen uint64, exceptConnGen uint64, nowMillis int64) (int64, error)
+	ExpireStaleProviderAuthAttempts(rctx request.CTX, nowMillis int64, retentionCutoffMillis int64) (int64, error)
 }
 
 type HealthFindingStore interface {

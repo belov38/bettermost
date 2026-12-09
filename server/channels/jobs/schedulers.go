@@ -92,11 +92,10 @@ func (schedulers *Schedulers) Start() {
 							continue
 						}
 						rctx := request.EmptyContext(schedulers.jobs.Logger())
-						if _, err := schedulers.scheduleJob(rctx, cfg, name, scheduler); err != nil {
+						if err := schedulers.runDueScheduler(rctx, cfg, name, now, scheduler); err != nil {
 							mlog.Error("Failed to schedule job", mlog.String("scheduler", name), mlog.Err(err))
 							continue
 						}
-						schedulers.setNextRunTime(cfg, name, now, true)
 					}
 				}
 			case newCfg := <-schedulers.configChanged:
@@ -157,6 +156,46 @@ func (schedulers *Schedulers) setNextRunTime(cfg *model.Config, name string, now
 
 	schedulers.nextRunTimes[name] = scheduler.NextScheduleTime(cfg, now, pendingJobs, lastSuccessfulJob)
 	mlog.Debug("Next run time for scheduler", mlog.String("scheduler_name", name), mlog.String("next_runtime", fmt.Sprintf("%v", schedulers.nextRunTimes[name])))
+}
+
+func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Config, name string, now time.Time, scheduler Scheduler) *model.AppError {
+	coord := schedulers.jobs.getSchedulerCoordinator()
+	if coord != nil {
+		unlock, acquired, lockErr := coord.TryLock(name)
+		if lockErr != nil {
+			mlog.Warn("Failed to acquire distributed lock for job scheduler", mlog.String("scheduler", name), mlog.Err(lockErr))
+			return nil
+		}
+		if !acquired {
+			mlog.Debug("Skipping job scheduler tick because another node holds its lock", mlog.String("scheduler", name))
+			return nil
+		}
+		defer unlock()
+
+		sharedNextRun, getErr := coord.GetNextRun(name)
+		if getErr != nil {
+			mlog.Warn("Failed to read shared next run time for job scheduler", mlog.String("scheduler", name), mlog.Err(getErr))
+			return nil
+		}
+		if sharedNextRun != nil && sharedNextRun.After(time.Now()) {
+			schedulers.nextRunTimes[name] = sharedNextRun
+			return nil
+		}
+	}
+
+	if _, err := schedulers.scheduleJob(rctx, cfg, name, scheduler); err != nil {
+		return err
+	}
+
+	schedulers.setNextRunTime(cfg, name, now, true)
+
+	if coord != nil && schedulers.nextRunTimes[name] != nil {
+		if setErr := coord.SetNextRun(name, *schedulers.nextRunTimes[name]); setErr != nil {
+			mlog.Warn("Failed to persist shared next run time for job scheduler", mlog.String("scheduler", name), mlog.Err(setErr))
+		}
+	}
+
+	return nil
 }
 
 func (schedulers *Schedulers) scheduleJob(rctx request.CTX, cfg *model.Config, name string, scheduler Scheduler) (*model.Job, *model.AppError) {

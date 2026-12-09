@@ -237,3 +237,124 @@ func TestRandomDelay(t *testing.T) {
 		require.Less(t, out.Milliseconds(), c)
 	}
 }
+
+type fakeSchedulerCoordinator struct {
+	mu      sync.Mutex
+	locked  map[string]bool
+	nextRun map[string]time.Time
+}
+
+func newFakeSchedulerCoordinator() *fakeSchedulerCoordinator {
+	return &fakeSchedulerCoordinator{
+		locked:  make(map[string]bool),
+		nextRun: make(map[string]time.Time),
+	}
+}
+
+func (f *fakeSchedulerCoordinator) TryLock(name string) (func(), bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.locked[name] {
+		return nil, false, nil
+	}
+	f.locked[name] = true
+	return func() {
+		f.mu.Lock()
+		delete(f.locked, name)
+		f.mu.Unlock()
+	}, true, nil
+}
+
+func (f *fakeSchedulerCoordinator) GetNextRun(name string) (*time.Time, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.nextRun[name]
+	if !ok {
+		return nil, nil
+	}
+	cp := t
+	return &cp, nil
+}
+
+func (f *fakeSchedulerCoordinator) SetNextRun(name string, nextRun time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextRun[name] = nextRun
+	return nil
+}
+
+type countingScheduler struct {
+	mu       sync.Mutex
+	calls    int
+	nextStep time.Duration
+}
+
+func (s *countingScheduler) Enabled(_ *model.Config) bool { return true }
+
+func (s *countingScheduler) NextScheduleTime(_ *model.Config, now time.Time, _ bool, _ *model.Job) *time.Time {
+	t := now.Add(s.nextStep)
+	return &t
+}
+
+func (s *countingScheduler) ScheduleJob(_ request.CTX, _ *model.Config, _ bool, _ *model.Job) (*model.Job, *model.AppError) {
+	s.mu.Lock()
+	s.calls++
+	s.mu.Unlock()
+	return &model.Job{Id: model.NewId()}, nil
+}
+
+func TestLeaderlessSchedulerCoordinator(t *testing.T) {
+	if os.Getenv("ENABLE_FULLY_PARALLEL_TESTS") == "true" {
+		t.Parallel()
+	}
+
+	coord := newFakeSchedulerCoordinator()
+	sharedCounter := &countingScheduler{nextStep: time.Hour}
+
+	makeNode := func() *JobServer {
+		mockStore := &storetest.Store{}
+		mockStore.JobStore.On("GetCountByStatusAndType", mock.AnythingOfType("string"), mock.AnythingOfType("string")).Return(int64(0), nil)
+		mockStore.JobStore.On("GetNewestJobByStatusesAndType", mock.AnythingOfType("[]string"), mock.AnythingOfType("string")).Return(nil, nil)
+
+		cfg := &model.Config{}
+		cfg.SetDefaults()
+		js := &JobServer{
+			Store:         mockStore,
+			ConfigService: &testutils.StaticConfigService{Cfg: cfg},
+		}
+		js.initSchedulers()
+		js.SetSchedulerCoordinator(coord)
+		js.RegisterJobType(model.JobTypeHealthCheck, nil, sharedCounter)
+		return js
+	}
+
+	nodeA := makeNode()
+	nodeB := makeNode()
+	now := time.Now()
+	rctx := request.EmptyContext(nil)
+
+	// Both nodes are leaderless (isLeader == true) and trigger the same due scheduler.
+	require.Nil(t, nodeA.schedulers.runDueScheduler(rctx, nodeA.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+	require.Nil(t, nodeB.schedulers.runDueScheduler(rctx, nodeB.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+
+	sharedCounter.mu.Lock()
+	assert.Equal(t, 1, sharedCounter.calls, "second node must skip duplicate scheduling when shared nextRun is already in the future")
+	sharedCounter.mu.Unlock()
+
+	require.NotNil(t, nodeA.schedulers.nextRunTimes[model.JobTypeHealthCheck])
+	require.NotNil(t, nodeB.schedulers.nextRunTimes[model.JobTypeHealthCheck])
+	assert.Equal(t, *nodeA.schedulers.nextRunTimes[model.JobTypeHealthCheck], *nodeB.schedulers.nextRunTimes[model.JobTypeHealthCheck])
+
+	// When the lock is currently held by another node, a peer skips cleanly.
+	unlock, acquired, err := coord.TryLock(model.JobTypeHealthCheck)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	defer unlock()
+
+	// Force sharedNextRun into the past so only the lock prevents scheduling.
+	require.NoError(t, coord.SetNextRun(model.JobTypeHealthCheck, now.Add(-time.Minute)))
+	require.Nil(t, nodeB.schedulers.runDueScheduler(rctx, nodeB.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+	sharedCounter.mu.Lock()
+	assert.Equal(t, 1, sharedCounter.calls, "node must skip when another node currently holds the scheduler lock")
+	sharedCounter.mu.Unlock()
+}

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lib/pq"
 	"github.com/pkg/errors"
@@ -460,11 +461,11 @@ func TestGetReplica(t *testing.T) {
 			}
 
 			if testCase.DataSourceReplicaNum > 0 {
-				// If replicas were defined, ensure none are the master.
-				assert.Len(t, replicas, 1)
+				// Bettermost enables read replicas without an enterprise license.
+				assert.Len(t, replicas, testCase.DataSourceReplicaNum)
 
 				for replica := range replicas {
-					assert.Same(t, store.GetMaster(), replica)
+					assert.NotSame(t, store.GetMaster(), replica)
 				}
 			} else if assert.Len(t, replicas, 1) {
 				// Otherwise ensure the replicas contains only the master.
@@ -475,10 +476,13 @@ func TestGetReplica(t *testing.T) {
 
 			if testCase.DataSourceSearchReplicaNum > 0 {
 				// If search replicas were defined, ensure none are the master nor the replicas.
-				assert.Len(t, searchReplicas, 1)
+				assert.Len(t, searchReplicas, testCase.DataSourceSearchReplicaNum)
 
 				for searchReplica := range searchReplicas {
-					assert.Same(t, store.GetMaster(), searchReplica)
+					assert.NotSame(t, store.GetMaster(), searchReplica)
+					for replica := range replicas {
+						assert.NotSame(t, searchReplica, replica)
+					}
 				}
 			} else if testCase.DataSourceReplicaNum > 0 {
 				assert.Equal(t, len(replicas), len(searchReplicas))
@@ -493,6 +497,64 @@ func TestGetReplica(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWithMigrationAdvisoryLock(t *testing.T) {
+	logger := mlog.CreateTestLogger(t)
+	settings, err := makeSqlSettings(model.DatabaseDriverPostgres)
+	if err != nil {
+		t.Skip(err)
+	}
+	ss, err := New(*settings, logger, nil)
+	require.NoError(t, err)
+	defer func() {
+		ss.Close()
+		storetest.CleanupSqlSettings(settings)
+	}()
+
+	enteredFirst := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondEntered := make(chan struct{})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		lockErr := ss.withMigrationAdvisoryLock(func() error {
+			close(enteredFirst)
+			<-releaseFirst
+			return nil
+		})
+		assert.NoError(t, lockErr)
+	}()
+
+	<-enteredFirst
+
+	go func() {
+		defer wg.Done()
+		lockErr := ss.withMigrationAdvisoryLock(func() error {
+			close(secondEntered)
+			return nil
+		})
+		assert.NoError(t, lockErr)
+	}()
+
+	select {
+	case <-secondEntered:
+		t.Fatal("second caller entered critical section while first still held migration advisory lock")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(releaseFirst)
+
+	select {
+	case <-secondEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second caller did not acquire migration advisory lock after first released it")
+	}
+
+	wg.Wait()
 }
 
 func TestGetDbVersion(t *testing.T) {
