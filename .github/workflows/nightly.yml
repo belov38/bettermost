@@ -181,9 +181,11 @@ jobs:
           # if the listing fails, leave everything in place. An orphan tag is harmless:
           # resolve, notes and tag-stable.sh only use published nightlies.
           set -euo pipefail
-          state=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$VERSION\")] | if length == 0 then \"absent\" elif .[0].draft then \"draft\" else \"published\" end") ||
+          # Every page must load before "absent" counts.
+          pages=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100") ||
             { echo "::warning::Could not list releases; left $VERSION as it is."; exit 0; }
+          state=$(jq -r --arg v "$VERSION" \
+            '[.[][] | select(.tag_name == $v)] | if length == 0 then "absent" elif .[0].draft then "draft" else "published" end' <<< "$pages")
           case $state in
             draft) gh release delete "$VERSION" --yes --cleanup-tag ;;
             absent) git push origin ":refs/tags/$VERSION" ;;
