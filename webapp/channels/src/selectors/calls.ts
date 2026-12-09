@@ -58,6 +58,33 @@ export function getCallsChannelState(state: GlobalState, channelId: string): {en
     return callsState.channels[channelId];
 }
 
+export function isUserInActiveCall(state: GlobalState): boolean {
+    const callsState = pluginState(state);
+    const reduxChannelId = callsState?.clientStateReducer?.channelID;
+    if (reduxChannelId) {
+        return true;
+    }
+
+    if (typeof window === 'undefined') {
+        return false;
+    }
+
+    type CallsWindow = {callsClient?: {channelID?: string}};
+    if ((window as CallsWindow).callsClient?.channelID) {
+        return true;
+    }
+
+    try {
+        if ((window.opener as CallsWindow | null)?.callsClient?.channelID) {
+            return true;
+        }
+    } catch {
+        // Ignore cross-origin SecurityError when inspecting window.opener
+    }
+
+    return false;
+}
+
 export function callsChannelExplicitlyEnabled(state: GlobalState, channelId: string) {
     return Boolean(getCallsChannelState(state, channelId).enabled);
 }
