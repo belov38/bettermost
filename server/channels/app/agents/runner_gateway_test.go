@@ -1139,3 +1139,55 @@ func TestRunnerGatewayMalformedWSUpgradeReturnsJSONAppError(t *testing.T) {
 	assert.Equal(t, "api.agent_harness.ws_upgrade.app_error", appErr.Id)
 	assert.Equal(t, http.StatusBadRequest, appErr.StatusCode)
 }
+
+// S12: Shutdown sends 1001 Going Away to runners and leaves ownership rows untouched.
+func TestRunnerGatewayShutdownSendsGoingAwayAndKeepsOwnership(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "env-going-away",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	gw := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-A",
+	})
+
+	ts := httptest.NewServer(http.HandlerFunc(gw.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+	require.Eventually(t, func() bool { return gw.IsConnected(env.Id) }, time.Second, 10*time.Millisecond)
+
+	gw.Shutdown()
+
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	var readErr error
+	for readErr == nil {
+		_, _, readErr = conn.ReadMessage()
+	}
+	var closeErr *websocket.CloseError
+	require.ErrorAs(t, readErr, &closeErr)
+	assert.Equal(t, websocket.CloseGoingAway, closeErr.Code)
+
+	got, err := st.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "node-A", got.ConnectedNodeId)
+	assert.NotEqual(t, model.AgentEnvStatusDegraded, got.Status)
+}

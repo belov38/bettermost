@@ -1448,3 +1448,86 @@ func TestWebConnIsBasicAuthenticatedDoesNotLogToken(t *testing.T) {
 		})
 	}
 }
+
+// dialRegisteredWebConns starts a real websocket server whose handler registers a
+// pumped WebConn with the hub, and dials n clients against it. It returns once all
+// n server-side connections are registered.
+func dialRegisteredWebConns(t *testing.T, th *TestHelper, n int) []*websocket.Conn {
+	t.Helper()
+
+	var registered atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := &websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		wc := th.Service.NewWebConn(&WebConnConfig{
+			WebSocket:    conn,
+			ConnectionID: model.NewId(),
+			TFunc:        func(string, ...any) string { return "" },
+			Session: model.Session{
+				UserId:    model.NewId(),
+				Token:     model.NewId(),
+				ExpiresAt: model.GetMillis() + 100000,
+			},
+		}, th.Suite, &hookRunner{})
+		if !assert.NoError(t, th.Service.HubRegister(wc)) {
+			return
+		}
+		go wc.Pump()
+		registered.Add(1)
+	}))
+	t.Cleanup(s.Close)
+
+	clients := make([]*websocket.Conn, 0, n)
+	for range n {
+		c, _, err := websocket.DefaultDialer.Dial("ws://"+s.Listener.Addr().String()+"/ws", nil)
+		require.NoError(t, err)
+		clients = append(clients, c)
+	}
+	t.Cleanup(func() {
+		for _, c := range clients {
+			c.Close()
+		}
+	})
+	require.Eventually(t, func() bool { return int(registered.Load()) == n }, 10*time.Second, 10*time.Millisecond)
+	return clients
+}
+
+// stopHubsOnce stops the hubs and detaches them from the service so the
+// helper's own cleanup does not stop them a second time (Hub.Stop is not idempotent).
+func stopHubsOnce(th *TestHelper) {
+	th.Service.HubStop()
+	th.Service.hubs = nil
+}
+
+// S11: hub stop closes client websockets with 1001 Going Away.
+func TestWebConnCloseOnHubStopSendsGoingAway(t *testing.T) {
+	th := Setup(t)
+	clients := dialRegisteredWebConns(t, th, 1)
+
+	// When the hub stops
+	stopHubsOnce(th)
+
+	// Then the client observes a 1001 close frame
+	require.NoError(t, clients[0].SetReadDeadline(time.Now().Add(5*time.Second)))
+	var err error
+	for err == nil {
+		_, _, err = clients[0].ReadMessage()
+	}
+	var closeErr *websocket.CloseError
+	require.ErrorAs(t, err, &closeErr)
+	assert.Equal(t, websocket.CloseGoingAway, closeErr.Code)
+}
+
+// Closing many connections whose peers never read must not serialize on each peer.
+func TestHubStopCloseBudget(t *testing.T) {
+	th := Setup(t)
+	const n = 200
+	_ = dialRegisteredWebConns(t, th, n)
+
+	start := time.Now()
+	stopHubsOnce(th)
+	assert.Less(t, time.Since(start), 3*time.Second)
+}

@@ -231,6 +231,20 @@ type runnerConn struct {
 	closeOnce   sync.Once
 }
 
+// wsGoingAwayWriteDeadline bounds how long a 1001 close frame write may block.
+const wsGoingAwayWriteDeadline = 250 * time.Millisecond
+
+// closeGoingAway writes a 1001 Going Away close frame (best effort, safe
+// alongside the write pump) and then closes the connection.
+func (c *runnerConn) closeGoingAway() {
+	_ = c.ws.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"),
+		time.Now().Add(wsGoingAwayWriteDeadline),
+	)
+	c.close()
+}
+
 func (c *runnerConn) close() {
 	c.closeOnce.Do(func() {
 		close(c.doneCh)
@@ -802,7 +816,7 @@ func (g *RunnerGateway) Shutdown() {
 	g.mu.Unlock()
 
 	for _, conn := range conns {
-		conn.close()
+		conn.closeGoingAway()
 	}
 }
 

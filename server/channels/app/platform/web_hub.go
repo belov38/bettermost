@@ -933,6 +933,14 @@ func (h *Hub) Start() {
 					broadcast(webConn)
 				}
 			case <-h.stop:
+				// Send the 1001 close frames concurrently so slow peers do not
+				// serialize the stop, then close each connection.
+				var closeWG sync.WaitGroup
+				for webConn := range connIndex.All() {
+					closeWG.Go(webConn.closeGoingAway)
+				}
+				closeWG.Wait()
+
 				for webConn := range connIndex.All() {
 					webConn.Close()
 					h.platform.SetStatusOffline(webConn.UserId, false, false)
