@@ -1,7 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {AppState, DeviceEventEmitter, Platform} from 'react-native';
+import {AppState, DeviceEventEmitter, NativeModules, Platform} from 'react-native';
 
 import {storeDeviceToken} from '@actions/app/global';
 import {markChannelAsViewed} from '@actions/local/channel';
@@ -12,6 +12,7 @@ import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
+import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
 import {getCurrentChannelId} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById} from '@queries/servers/thread';
 import EphemeralStore from '@store/ephemeral_store';
@@ -96,12 +97,21 @@ jest.mock('@managers/ephemeral_mode_manager', () => ({
 jest.mock('@actions/local/ephemeral_mode/audit_queue', () => ({
     enqueueAuditEvent: jest.fn(),
 }));
+jest.mock('@queries/app/global', () => ({
+    getDeviceToken: jest.fn().mockResolvedValue(''),
+    getVoIPDeviceToken: jest.fn().mockResolvedValue(''),
+}));
 describe('PushNotifications', () => {
     let pushNotifications: typeof PushNotifications;
 
     beforeEach(() => {
         jest.clearAllMocks();
+        NativeModules.BettermostPushProvider = undefined;
+        DatabaseManager.serverDatabases = {};
+        jest.mocked(getDeviceToken).mockResolvedValue('');
+        jest.mocked(getVoIPDeviceToken).mockResolvedValue('');
         pushNotifications = require('./push_notifications').default;
+        pushNotifications.configured = false;
     });
 
     describe('init', () => {
@@ -148,6 +158,79 @@ describe('PushNotifications', () => {
             expect(storeDeviceToken).toHaveBeenCalledWith(
                 `${Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE}-v2:${deviceToken}`,
             );
+        });
+
+        it('should register Huawei Push Kit instead of FCM when huawei_rn is the active Android provider', async () => {
+            Platform.OS = 'android';
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE),
+                register: jest.fn().mockResolvedValue({
+                    provider: Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE,
+                    deviceToken: 'hms-token-123',
+                }),
+                getLastRegisteredToken: jest.fn().mockResolvedValue(null),
+            };
+            mockNotifications.isRegisteredForRemoteNotifications.mockResolvedValueOnce(true);
+
+            await pushNotifications.registerIfNeeded();
+
+            expect(mockNotifications.registerRemoteNotifications).not.toHaveBeenCalled();
+            expect(storeDeviceToken).toHaveBeenCalledWith('huawei_rn-v2:hms-token-123');
+        });
+
+        it('should ignore FCM token registration while huawei_rn is active on Android', async () => {
+            Platform.OS = 'android';
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE),
+            };
+
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'fcm-token'});
+
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+        });
+
+        it('should update stored token and resync connected servers on Huawei token rotation and provider switch', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockResolvedValue();
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE),
+            };
+
+            // Simulate provider switch from FCM to Huawei
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('android_rn-v2:old-fcm-token');
+            pushNotifications.init(false);
+
+            DeviceEventEmitter.emit(pushProvider.ANDROID_PUSH_TOKEN_EVENT, {
+                provider: Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE,
+                deviceToken: 'hms-token-v1',
+            });
+            await new Promise((resolve) => setImmediate(resolve));
+
+            expect(storeDeviceToken).toHaveBeenCalledWith('huawei_rn-v2:hms-token-v1');
+            expect(syncSpy).toHaveBeenCalledWith('huawei_rn-v2:hms-token-v1');
+
+            // Simulate identical token (no-op, no redundant server sync)
+            jest.clearAllMocks();
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token-v1');
+            await pushNotifications.onAndroidProviderTokenRegistered({
+                provider: Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE,
+                deviceToken: 'hms-token-v1',
+            });
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+            expect(syncSpy).not.toHaveBeenCalled();
+
+            // Simulate Huawei token rotation
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token-v1');
+            await pushNotifications.onAndroidProviderTokenRegistered({
+                provider: Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE,
+                deviceToken: 'hms-token-v2',
+            });
+            expect(storeDeviceToken).toHaveBeenCalledWith('huawei_rn-v2:hms-token-v2');
+            expect(syncSpy).toHaveBeenCalledWith('huawei_rn-v2:hms-token-v2');
+
+            pushNotifications.cleanup();
+            syncSpy.mockRestore();
         });
     });
 

@@ -30,6 +30,7 @@ import com.wix.reactnativenotifications.core.notification.IPushNotification
 import expo.modules.ApplicationLifecycleDispatcher
 import expo.modules.ExpoReactHostFactory
 import expo.modules.image.okhttp.ExpoImageOkHttpClientGlideModule
+import org.bettermost.mobile.push.PushProviderPackage
 import java.io.File
 
 class MainApplication : Application(), ReactApplication, INotificationsApplication {
@@ -44,6 +45,7 @@ class MainApplication : Application(), ReactApplication, INotificationsApplicati
             context = applicationContext,
             packageList = PackageList(this).packages.apply {
                 add(WatermelonDBJSIPackage())
+                add(PushProviderPackage())
             },
             jsMainModulePath = "index"
         )

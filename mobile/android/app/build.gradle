@@ -69,6 +69,9 @@ if (System.getenv("SENTRY_ENABLED") == "true") {
  */
 def enableSeparateBuildPerCPUArchitecture = project.hasProperty('separateApk') ? project.property('separateApk').toBoolean() : false
 def enableUniversalBuild = project.hasProperty('universalApk') ? project.property('universalApk').toBoolean() : false
+def agConnectFile = file("agconnect-services.json")
+def enableHuaweiPush = agConnectFile.exists() || (findProperty("enableHuaweiPush")?.toString()?.toBoolean() == true)
+def huaweiPushVersion = "6.13.0.300"
 
 /**
  * Set this to true to Run Proguard on Release builds to minify the Java bytecode.
@@ -181,6 +184,19 @@ android {
         }
     }
 
+    sourceSets {
+        main {
+            if (enableHuaweiPush) {
+                java.srcDirs += ['src/huawei/java']
+                if (agConnectFile.exists()) {
+                    assets.srcDirs += [layout.buildDirectory.dir("generated/huaweiAssets")]
+                }
+            } else {
+                java.srcDirs += ['src/noHuawei/java']
+            }
+        }
+    }
+
     // applicationVariants are e.g. debug, release
     applicationVariants.all { variant ->
         variant.outputs.each { output ->
@@ -201,6 +217,9 @@ repositories {
         url 'https://maven.google.com'
     }
     maven { url 'https://jitpack.io' }
+    if (enableHuaweiPush) {
+        maven { url 'https://developer.huawei.com/repo/' }
+    }
 }
 
 dependencies {
@@ -218,6 +237,11 @@ dependencies {
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
     implementation "com.google.firebase:firebase-messaging:$firebaseVersion"
+    if (enableHuaweiPush) {
+        implementation "com.huawei.hms:push:${huaweiPushVersion}"
+    }
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
     // Detox: build from source via the `:detox` Gradle subproject defined in
     // android/settings.gradle. This activates detox/scripts/postinstall.js's
     // null-guard patch in FabricUIManagerIdlingResources.kt (see the comment in
@@ -281,6 +305,23 @@ configurations.all {
 tasks.register('copyDownloadableDepsToLibs', Copy) {
     from configurations.implementation
     into 'libs'
+}
+
+if (enableHuaweiPush) {
+    androidComponents {
+        onVariants(selector().all()) { variant ->
+            variant.sources.manifests.addStaticManifestFile("src/huawei/AndroidManifest.xml")
+        }
+    }
+    if (agConnectFile.exists()) {
+        def copyHuaweiAgConnectConfig = tasks.register("copyHuaweiAgConnectConfig", Copy) {
+            from(agConnectFile)
+            into(layout.buildDirectory.dir("generated/huaweiAssets"))
+        }
+        tasks.named("preBuild").configure {
+            dependsOn(copyHuaweiAgConnectConfig)
+        }
+    }
 }
 
 apply plugin: 'com.google.gms.google-services'

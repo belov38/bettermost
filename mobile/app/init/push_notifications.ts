@@ -28,6 +28,7 @@ import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
+import {getDeviceToken} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
 import {getCurrentChannelId} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById} from '@queries/servers/thread';
@@ -39,6 +40,17 @@ import {isBetaApp} from '@utils/general';
 import {isMainActivity, isTablet} from '@utils/helpers';
 import {logDebug, logError, logInfo, logWarning} from '@utils/log';
 import {convertToNotificationData} from '@utils/notification';
+
+import {
+    type AndroidPushTokenEvent,
+    formatDeviceToken,
+    getActiveAndroidPushProvider,
+    getLastRegisteredAndroidPushToken,
+    isSupportedAndroidPushPrefix,
+    registerAndroidPushProvider,
+    subscribeToAndroidPushTokenUpdates,
+    syncDeviceTokenWithServers,
+} from './push_provider';
 
 const messages = defineMessages({
     replyTitle: {
@@ -71,6 +83,11 @@ class PushNotificationsSingleton {
             Notifications.events().registerRemoteNotificationsRegistrationDenied(this.onRemoteNotificationsRegistrationDenied),
         ];
 
+        const androidProviderSub = subscribeToAndroidPushTokenUpdates(this.onAndroidProviderTokenRegistered);
+        if (androidProviderSub) {
+            this.subscriptions.push(androidProviderSub);
+        }
+
         if (register) {
             this.registerIfNeeded();
         }
@@ -86,6 +103,18 @@ class PushNotificationsSingleton {
         if (!isRegistered) {
             await requestNotifications(['alert', 'sound', 'badge']);
         }
+
+        if (Platform.OS === 'android') {
+            const activeProvider = await getActiveAndroidPushProvider();
+            if (activeProvider && activeProvider !== Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE) {
+                const registration = (await registerAndroidPushProvider()) || (await getLastRegisteredAndroidPushToken());
+                if (registration?.deviceToken) {
+                    await this.registerDeviceToken(registration.provider, registration.deviceToken);
+                }
+                return;
+            }
+        }
+
         Notifications.registerRemoteNotifications();
 
         // Never call Notifications.registerPushKit() — PushKit is owned by
@@ -322,29 +351,73 @@ class PushNotificationsSingleton {
     };
 
     onRemoteNotificationsRegistered = async (event: Registered) => {
-        if (!this.configured) {
-            this.configured = true;
-            const {deviceToken} = event;
-            let prefix;
+        const {deviceToken} = event;
+        if (!deviceToken) {
+            logDebug('PushNotifications: ignoring empty device token registration');
+            return null;
+        }
 
-            if (Platform.OS === 'ios') {
-                prefix = Device.PUSH_NOTIFY_APPLE_REACT_NATIVE;
-                if (isBetaApp) {
-                    prefix = `${prefix}beta`;
-                }
-            } else {
-                prefix = Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE;
+        let prefix: string;
+        if (Platform.OS === 'ios') {
+            prefix = Device.PUSH_NOTIFY_APPLE_REACT_NATIVE;
+            if (isBetaApp) {
+                prefix = `${prefix}beta`;
             }
+        } else {
+            const activeProvider = await getActiveAndroidPushProvider();
+            if (activeProvider && activeProvider !== Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE) {
+                logDebug('PushNotifications: ignoring FCM token while alternative provider is active', activeProvider);
+                return null;
+            }
+            prefix = Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE;
+        }
 
-            const token = `${prefix}-v2:${deviceToken}`;
-            storeDeviceToken(token);
+        await this.registerDeviceToken(prefix, deviceToken);
+        return null;
+    };
+
+    onAndroidProviderTokenRegistered = async (event: AndroidPushTokenEvent) => {
+        if (!event?.deviceToken || !event.provider || !isSupportedAndroidPushPrefix(event.provider)) {
+            logDebug('PushNotifications: ignoring invalid Android provider token event');
+            return;
+        }
+
+        const activeProvider = await getActiveAndroidPushProvider();
+        if (activeProvider && activeProvider !== event.provider) {
+            logDebug('PushNotifications: ignoring token from inactive provider', event.provider, 'active:', activeProvider);
+            return;
+        }
+
+        await this.registerDeviceToken(event.provider, event.deviceToken);
+    };
+
+    registerDeviceToken = async (prefix: string, deviceToken: string) => {
+        const token = formatDeviceToken(prefix, deviceToken);
+        let previousToken = '';
+        try {
+            previousToken = await getDeviceToken();
+        } catch {
+            // App database may not be initialized yet in tests or early startup.
+        }
+
+        const isFirstRegistration = !this.configured;
+        if (isFirstRegistration) {
+            this.configured = true;
+        }
+
+        if (isFirstRegistration || previousToken !== token) {
+            await storeDeviceToken(token);
             const redactedDeviceId = deviceToken.substring(0, 16);
             logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
+        }
 
-            // Store the device token in the default database
+        if (isFirstRegistration) {
             this.requestNotificationReplyPermissions();
         }
-        return null;
+
+        if (previousToken !== token) {
+            await syncDeviceTokenWithServers(token);
+        }
     };
 
     onRemoteNotificationsRegistrationDenied = () => {
