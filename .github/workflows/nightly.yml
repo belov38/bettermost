@@ -101,7 +101,7 @@ jobs:
       # commit's scripts may not know about nightlies (its docker.sh pushed :latest).
       # release/lib.sh ignores release/ when it compares the tree with the tag.
       - name: Use current release scripts
-        run: git fetch -q --depth=1 origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
       # release/lib.sh only builds a tree that matches its tag. The tag is pushed by `publish`.
       - run: git tag "$VERSION" HEAD
       - run: make setup-server setup-webapp
@@ -134,7 +134,7 @@ jobs:
       # commit's scripts may not know about nightlies (its docker.sh pushed :latest).
       # release/lib.sh ignores release/ when it compares the tree with the tag.
       - name: Use current release scripts
-        run: git fetch -q --depth=1 origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
+        run: git fetch -q origin "$GITHUB_SHA" && git checkout FETCH_HEAD -- release
       - run: git tag "$VERSION" HEAD
       - uses: actions/download-artifact@v4
         with:
@@ -154,6 +154,8 @@ jobs:
         run: |
           set -euo pipefail
           git push origin "refs/tags/$VERSION"
+          # Cleanup below only touches what this attempt created.
+          echo "PUSHED_TAG=1" >> "$GITHUB_ENV"
           python3 release/notes.py "$VERSION" > "$RUNNER_TEMP/notes.md"
           {
             echo
@@ -167,11 +169,17 @@ jobs:
         run: ALIAS=nightly release/docker.sh
       - name: Publish release
         run: gh release edit "$VERSION" --draft=false
+      # Only this attempt's own tag, and only while its release is still a draft (or was never
+      # created). A rerun of a published nightly never pushes the tag, so it deletes nothing.
       - name: Remove a half-published nightly
-        if: failure()
+        if: failure() && env.PUSHED_TAG == '1'
         run: |
-          gh release delete "$VERSION" --yes --cleanup-tag 2>/dev/null ||
-            git push origin ":refs/tags/$VERSION" 2>/dev/null || true
+          draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          case $draft in
+            true) gh release delete "$VERSION" --yes --cleanup-tag ;;
+            missing) git push origin ":refs/tags/$VERSION" ;;
+            *) echo "$VERSION is published; leaving it" ;;
+          esac
       - name: Prune old nightlies
         run: |
           set -euo pipefail
