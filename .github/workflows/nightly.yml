@@ -159,7 +159,9 @@ jobs:
           # Cleanup below only touches what this attempt created.
           echo "PUSHED_TAG=1" >> "$GITHUB_ENV"
           # Compare with the last *published* nightly, not an orphan tag from a failed run.
-          python3 release/notes.py "$VERSION" ${LAST:+--from "$LAST"} > "$RUNNER_TEMP/notes.md"
+          # The first nightly compares with the last stable tag.
+          base=${LAST:-$(git describe --tags --abbrev=0 --exclude '*-*' "$VERSION^" 2>/dev/null || true)}
+          python3 release/notes.py "$VERSION" ${base:+--from "$base"} > "$RUNNER_TEMP/notes.md"
           {
             echo
             echo "**Image:** \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bettermost:$VERSION\` (also \`:nightly\`)"

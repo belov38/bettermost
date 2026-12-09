@@ -10,6 +10,8 @@ FROM=${2:-${FROM:-}}
 [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: make tag-stable VERSION=vX.Y.Z [FROM=vX.Y.Z-nightly.YYYYMMDD.N]" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
+# gh must look at the same repo the tag is pushed to, whatever GH_REPO says.
+export GH_REPO=$(git remote get-url origin | sed -E 's#^(https://github.com/|git@github.com:)##; s#\.git$##')
 git fetch -q --tags origin
 if [[ -z $FROM ]]; then
   # Newest nightly that has a published (non-draft) GitHub release, not just a tag.
