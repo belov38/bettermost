@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { ManagedCliInstaller, type CliInstallStatus } from "../src/core/cliInstaller.js";
 import { ProcessLedger } from "../src/core/processLedger.js";
-import { clearKnownSecrets } from "../src/core/redact.js";
+import { clearKnownSecrets, registerKnownSecret } from "../src/core/redact.js";
 import {
   AntigravityDriver,
   selectAntigravityPermissionOutcome,
@@ -2173,5 +2173,88 @@ describe("AntigravityDriver", () => {
       expect(events.some((e) => e.kind === "run.interrupted")).toBe(false);
       expect(events.some((e) => e.kind === "run.failed")).toBe(false);
     }
+  });
+
+  it("fails closed on stream redactor buffer overflow for both text and reasoning streams", async () => {
+    const geminiHome = resolveAntigravityHome(stateDir);
+    await fs.mkdir(geminiHome, { recursive: true });
+    const secretA = "custom-value-a";
+    const secretRepeat = "zzzz";
+    const secretOverlap = "zz-overlap-b";
+    registerKnownSecret(secretRepeat);
+    registerKnownSecret(secretOverlap);
+    await fs.writeFile(
+      path.join(geminiHome, ANTIGRAVITY_MANAGED_AUTH_FILENAME),
+      JSON.stringify({ method: "gemini-api-key", apiKey: secretA }),
+      { mode: 0o600 },
+    );
+
+    const overflowBin = path.join(tmpDir, "overflowRedactAgy.mjs");
+    await fs.writeFile(
+      overflowBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-overflow' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    // 1. Long non-secret prefix ('x4/0' + 16384 'x') + partial known secret across both reasoning and text.",
+        "    const longNonSecret = 'x4/0' + 'x'.repeat(16384) + 'custom-value-';",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: longNonSecret } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: 'a! ' } } } });",
+        "    // 2. Overlapping repeated secret ('zzzz') pushing boundary past 16384 while ending with partial 'zz-overlap-'.",
+        "    const overlapChunk = 'head ' + 'z'.repeat(17001) + '-overlap-';",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: overlapChunk } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-1', content: { type: 'text', text: 'b!' } } } });",
+        "    // Same scenarios + genuine oversized 4/0 token in text stream.",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: longNonSecret } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'a! ' + overlapChunk } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'b! 4/0' + 'y'.repeat(17000) } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-overflow', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'SECRET_CONTINUATION done' } } } });",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: overflowBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-overflow-redact",
+      threadId: "thread-overflow-redact",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "test overflow",
+    });
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    const joinedReasoning = events
+      .filter((e) => e.kind === "reasoning.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    const joinedText = events
+      .filter((e) => e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+
+    expect(joinedReasoning).not.toContain(secretA);
+    expect(joinedReasoning).not.toContain(secretOverlap);
+    expect(joinedReasoning).not.toContain(secretRepeat);
+    expect(joinedText).not.toContain(secretA);
+    expect(joinedText).not.toContain(secretOverlap);
+    expect(joinedText).not.toContain(secretRepeat);
+    expect(joinedText).not.toContain("SECRET_CONTINUATION");
+    expect(joinedText).toContain("[REDACTED]");
+    expect(joinedText.endsWith(" done")).toBe(true);
   });
 });

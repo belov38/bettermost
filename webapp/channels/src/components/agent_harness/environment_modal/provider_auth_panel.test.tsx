@@ -641,7 +641,7 @@ describe('ProviderAuthPanel', () => {
             />,
         );
 
-        const retryBtn = screen.getByTestId('agent-provider-signout-antigravity');
+        const retryBtn = screen.getByRole('button', {name: 'Sign out'});
         expect(retryBtn).toBeInTheDocument();
 
         await act(async () => {
@@ -671,7 +671,7 @@ describe('ProviderAuthPanel', () => {
                 onAnnounce={jest.fn()}
             />,
         );
-        expect(screen.getByTestId('agent-provider-signout-antigravity')).toBeInTheDocument();
+        expect(screen.getByRole('button', {name: 'Sign out'})).toBeInTheDocument();
 
         // Once unauthenticated probe clears auth_source to 'none', Sign out disappears
         rerender(
@@ -695,6 +695,6 @@ describe('ProviderAuthPanel', () => {
                 onAnnounce={jest.fn()}
             />,
         );
-        expect(screen.queryByTestId('agent-provider-signout-antigravity')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Sign out'})).not.toBeInTheDocument();
     });
 });

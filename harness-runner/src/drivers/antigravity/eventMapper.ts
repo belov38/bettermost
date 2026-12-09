@@ -35,6 +35,12 @@ export interface ActiveReasoningState {
 export interface StreamRedactorState {
   buffer: string;
   itemId?: string;
+  /**
+   * When an active regex-matched credential exceeds MAX_STREAM_BUFFER_CHARS,
+   * we mask it immediately and suppress its remaining token-body characters
+   * across subsequent chunks until a delimiter arrives.
+   */
+  suppressPattern?: RegExp;
 }
 
 export interface AntigravityEventMapperContext {
@@ -75,9 +81,30 @@ const PATTERN_PREFIXES: ReadonlyArray<string> = [
   "&code=",
 ];
 
-// Matches an active token-like secret tail reaching the end of the current raw buffer so we wait for its delimiter.
-const ACTIVE_SECRET_TAIL_RE =
-  /(?:AIza[0-9A-Za-z_-]*|ya29\.[0-9A-Za-z._-]*|1\/\/[0-9A-Za-z._-]*|4\/0[0-9A-Za-z._~-]*|sk-[A-Za-z0-9_-]*|gh[po]_[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]*|bmr[t]?_[A-Za-z0-9._-]*|bmlm_[A-Za-z0-9._-]*|Bearer(?:\s+[^\s"',;]*)?|(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)(?:\s*(?:[=:]\s*[^\s"',;]*)?)?|[?&]code=[^&\s"'#]*)$/iu;
+interface ActiveSecretTailSpec {
+  readonly re: RegExp;
+  readonly contRe: RegExp;
+}
+
+// Each spec mirrors SECRET_PATTERNS boundary rules so non-secret strings (e.g. "x4/0...")
+// do not trigger bogus holdbacks, and provides the continuation char class for fail-closed overflow.
+const ACTIVE_SECRET_TAIL_SPECS: ReadonlyArray<ActiveSecretTailSpec> = [
+  { re: /\bAIza[0-9A-Za-z_-]*$/u, contRe: /^[0-9A-Za-z_-]+/u },
+  { re: /(?<![A-Za-z0-9_-])ya29\.[0-9A-Za-z._-]*$/u, contRe: /^[0-9A-Za-z._-]+/u },
+  { re: /(?<![A-Za-z0-9_/-])1\/\/[0-9A-Za-z._-]*$/u, contRe: /^[0-9A-Za-z._-]+/u },
+  { re: /(?<![A-Za-z0-9_/-])4\/0[0-9A-Za-z._~-]*$/u, contRe: /^[0-9A-Za-z._~-]+/u },
+  { re: /\bsk-[A-Za-z0-9_-]*$/u, contRe: /^[A-Za-z0-9_-]+/u },
+  { re: /\bgh[po]_[A-Za-z0-9]*$/u, contRe: /^[A-Za-z0-9]+/u },
+  { re: /\bgithub_pat_[A-Za-z0-9_]*$/u, contRe: /^[A-Za-z0-9_]+/u },
+  { re: /\bbmr[t]?_[A-Za-z0-9._-]*$/u, contRe: /^[A-Za-z0-9._-]+/u },
+  { re: /\bbmlm_[A-Za-z0-9._-]*$/u, contRe: /^[A-Za-z0-9._-]+/u },
+  { re: /\bBearer(?:\s+[^\s"',;]*)?$/iu, contRe: /^[^\s"',;]+/u },
+  {
+    re: /\b(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)(?:\s*(?:[=:]\s*[^\s"',;]*)?)?$/iu,
+    contRe: /^[^\s"',;]+/u,
+  },
+  { re: /[?&]code=[^&\s"'#]*$/iu, contRe: /^[^&\s"'#]+/u },
+];
 
 const MAX_STREAM_BUFFER_CHARS = 16_384;
 
@@ -94,16 +121,26 @@ function collectActiveKnownSecrets(knownSecrets?: ReadonlyArray<string>): string
   return [...unique];
 }
 
-function computeStreamHoldback(text: string, allSecrets: ReadonlyArray<string>): number {
+function matchLongestActiveSecretTail(
+  text: string,
+): { readonly length: number; readonly spec: ActiveSecretTailSpec } | undefined {
+  let best: { readonly length: number; readonly spec: ActiveSecretTailSpec } | undefined;
+  for (const spec of ACTIVE_SECRET_TAIL_SPECS) {
+    const match = spec.re.exec(text);
+    if (match && (!best || match[0].length > best.length)) {
+      best = { length: match[0].length, spec };
+    }
+  }
+  return best;
+}
+
+function computePrefixAndKnownTailHoldback(
+  text: string,
+  allSecrets: ReadonlyArray<string>,
+): number {
   let hold = 0;
 
-  // 1. Hold back any active secret pattern reaching the very end of the raw chunk (may continue in next chunk).
-  const activeMatch = ACTIVE_SECRET_TAIL_RE.exec(text);
-  if (activeMatch && activeMatch[0].length > hold) {
-    hold = activeMatch[0].length;
-  }
-
-  // 2. Hold back any trailing proper prefix of a pattern marker (case-insensitive for Bearer/env/code markers).
+  // Hold back any trailing proper prefix of a pattern marker (case-insensitive for Bearer/env/code markers).
   const lower = text.toLowerCase();
   for (const prefix of PATTERN_PREFIXES) {
     const lowerPrefix = prefix.toLowerCase();
@@ -116,7 +153,7 @@ function computeStreamHoldback(text: string, allSecrets: ReadonlyArray<string>):
     }
   }
 
-  // 3. Hold back any trailing prefix of a known dynamic secret (local or globally registered).
+  // Hold back any trailing proper prefix of a known dynamic secret (local or globally registered).
   for (const secret of allSecrets) {
     const maxLen = Math.min(text.length, secret.length - 1);
     for (let len = maxLen; len > hold; len--) {
@@ -137,18 +174,20 @@ function adjustEmitBoundaryForKnownSecrets(
 ): number {
   let emitLen = initialEmitLen;
   let changed = true;
-  while (changed && emitLen > 0) {
+  while (changed && emitLen > 0 && text.length - emitLen <= MAX_STREAM_BUFFER_CHARS) {
     changed = false;
     for (const secret of allSecrets) {
       const searchStart = Math.max(0, emitLen - secret.length + 1);
-      let idx = text.indexOf(secret, searchStart);
-      while (idx !== -1 && idx < emitLen) {
+      const boundaryText = text.slice(searchStart, emitLen + secret.length - 1);
+      let rel = boundaryText.indexOf(secret);
+      while (rel !== -1 && searchStart + rel < emitLen) {
+        const idx = searchStart + rel;
         if (idx + secret.length > emitLen) {
           emitLen = idx;
           changed = true;
           break;
         }
-        idx = text.indexOf(secret, idx + 1);
+        rel = boundaryText.indexOf(secret, rel + 1);
       }
       if (changed) break;
     }
@@ -161,30 +200,74 @@ function pushStreamChunk(
   chunk: string,
   knownSecrets?: ReadonlyArray<string>,
 ): string {
-  const combined = state.buffer + chunk;
+  let input = chunk;
+  if (state.suppressPattern) {
+    const cont = state.suppressPattern.exec(input);
+    if (cont) {
+      input = input.slice(cont[0].length);
+    }
+    if (input.length === 0) {
+      return "";
+    }
+    state.suppressPattern = undefined;
+  }
+
+  const combined = state.buffer + input;
   const allSecrets = collectActiveKnownSecrets(knownSecrets);
-  const hold = computeStreamHoldback(combined, allSecrets);
-  if (hold === 0 || hold > MAX_STREAM_BUFFER_CHARS) {
+  const activeTail = matchLongestActiveSecretTail(combined);
+  const prefixAndKnownHold = computePrefixAndKnownTailHoldback(combined, allSecrets);
+  const hold = Math.max(activeTail?.length ?? 0, prefixAndKnownHold);
+
+  if (hold === 0) {
     state.buffer = "";
     return redactSecrets(combined, knownSecrets);
   }
+
+  // Case 1: Active regex-matched credential itself exceeded the buffer cap -> fail closed.
+  if (activeTail && activeTail.length > MAX_STREAM_BUFFER_CHARS) {
+    const matchStart = combined.length - activeTail.length;
+    const prefixRaw = combined.slice(0, matchStart);
+    const prefixTailHold = computePrefixAndKnownTailHoldback(prefixRaw, allSecrets);
+    const safePrefixEnd = Math.max(0, matchStart - prefixTailHold);
+    state.buffer = "";
+    state.suppressPattern = activeTail.spec.contRe;
+    const safePrefix = safePrefixEnd > 0 ? redactSecrets(combined.slice(0, safePrefixEnd), knownSecrets) : "";
+    return `${safePrefix}[REDACTED]`;
+  }
+
   const emitLen = adjustEmitBoundaryForKnownSecrets(combined, combined.length - hold, allSecrets);
-  if (combined.length - emitLen > MAX_STREAM_BUFFER_CHARS) {
+  if (combined.length - emitLen <= MAX_STREAM_BUFFER_CHARS) {
+    state.buffer = combined.slice(emitLen);
+    if (emitLen === 0) {
+      return "";
+    }
+    return redactSecrets(combined.slice(0, emitLen), knownSecrets);
+  }
+
+  // Case 2: Boundary adjustment overflowed MAX_STREAM_BUFFER_CHARS (e.g. overlapping repeated secrets).
+  // Mask the unresolved overflow span fail-closed while preserving the bounded trailing candidate.
+  if (hold > MAX_STREAM_BUFFER_CHARS) {
     state.buffer = "";
-    return redactSecrets(combined, knownSecrets);
+    return "[REDACTED]";
   }
-  state.buffer = combined.slice(emitLen);
-  if (emitLen === 0) {
-    return "";
-  }
-  return redactSecrets(combined.slice(0, emitLen), knownSecrets);
+  const safeTailStart = combined.length - hold;
+  const prefixRaw = combined.slice(0, emitLen);
+  const prefixTailHold = computePrefixAndKnownTailHoldback(prefixRaw, allSecrets);
+  const safePrefixEnd = Math.max(0, emitLen - prefixTailHold);
+  const safePrefix = safePrefixEnd > 0 ? redactSecrets(combined.slice(0, safePrefixEnd), knownSecrets) : "";
+  state.buffer = combined.slice(safeTailStart);
+  return `${safePrefix}[REDACTED]`;
 }
 
 function drainStreamBuffer(
   state: StreamRedactorState | undefined,
   knownSecrets?: ReadonlyArray<string>,
 ): string {
-  if (!state || state.buffer.length === 0) {
+  if (!state) {
+    return "";
+  }
+  state.suppressPattern = undefined;
+  if (state.buffer.length === 0) {
     return "";
   }
   const flushed = redactSecrets(state.buffer, knownSecrets);
