@@ -5,7 +5,6 @@ package app
 
 import (
 	"cmp"
-	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/Masterminds/semver/v3"
 	svg "github.com/h2non/go-is-svg"
@@ -24,7 +22,6 @@ import (
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin"
-	"github.com/mattermost/mattermost/server/public/pluginapi/cluster"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/utils/fileutils"
@@ -1147,79 +1144,12 @@ func (ch *Channels) shouldPersistTransitionallyPrepackagedPlugin(availablePlugin
 //
 // Finally, if an error occurs persisting the plugin, we don't try again until the server restarts,
 // or another server becomes cluster leader.
-// pgTransitionalPluginsLockKey is a deterministic PostgreSQL session advisory lock key
-// serializing transitional prepackaged plugin persistence without an expiring TTL lease.
-const pgTransitionalPluginsLockKey int64 = 0x626574746572706c // "betterpl"
-
-func (ch *Channels) acquireTransitionalPluginLock(ctx context.Context) (verifyHeld func() error, release func(), err error) {
-	isPostgres := ch.cfgSvc != nil && ch.cfgSvc.Config() != nil && ch.cfgSvc.Config().SqlSettings.DriverName != nil && *ch.cfgSvc.Config().SqlSettings.DriverName == model.DatabaseDriverPostgres
-	if isPostgres && ch.srv.Store() != nil && ch.srv.Store().GetInternalMasterDB() != nil {
-		conn, connErr := ch.srv.Store().GetInternalMasterDB().Conn(ctx)
-		if connErr != nil {
-			return nil, nil, connErr
-		}
-		for {
-			var acquired bool
-			if qErr := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", pgTransitionalPluginsLockKey).Scan(&acquired); qErr != nil {
-				conn.Close()
-				return nil, nil, qErr
-			}
-			if acquired {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				conn.Close()
-				return nil, nil, ctx.Err()
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
-		verify := func() error {
-			checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			var stillHeld bool
-			if err := conn.QueryRowContext(
-				checkCtx,
-				`SELECT EXISTS(
-					SELECT 1 FROM pg_locks
-					WHERE locktype = 'advisory'
-					  AND pid = pg_backend_pid()
-					  AND granted
-					  AND objsubid = 1
-					  AND ((classid::bigint << 32) | (objid::bigint & x'ffffffff'::bigint)) = $1
-				)`,
-				pgTransitionalPluginsLockKey,
-			).Scan(&stillHeld); err != nil {
-				return err
-			}
-			if !stillHeld {
-				return errors.New("postgresql advisory lock for transitional plugins is no longer held")
-			}
-			return nil
-		}
-		unlock := func() {
-			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", pgTransitionalPluginsLockKey)
-			_ = conn.Close()
-		}
-		return verify, unlock, nil
-	}
-
-	mutex, mErr := cluster.NewMutex(serverMutexAPI{a: New(ServerConnector(ch))}, "persist_transitional_plugins")
-	if mErr != nil {
-		return nil, nil, mErr
-	}
-	if lErr := mutex.LockWithContext(ctx); lErr != nil {
-		return nil, nil, lErr
-	}
-	return func() error { return nil }, mutex.Unlock, nil
-}
-
-// persistTransitionallyPrepackagedPlugins writes plugins that are transitionally prepackaged with
-// the server to the filestore to allow their continued use when the plugin eventually stops being
-// prepackaged.
 func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
+	if !ch.srv.IsLeader() {
+		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: not the leader")
+		return
+	}
+
 	pluginsEnvironment := ch.GetPluginsEnvironment()
 	if pluginsEnvironment == nil {
 		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: no plugin environment")
@@ -1232,166 +1162,47 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 		return
 	}
 
-	// Leaderless: serialize transitional plugin uploads across pods using a PostgreSQL session
-	// advisory lock (which does not expire on a short TTL while this DB session stays alive),
-	// waiting with a bounded timeout so a pod carrying a newer version still persists its upgrade.
-	lockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	verifyHeld, releaseLock, err := ch.acquireTransitionalPluginLock(lockCtx)
-	if err != nil {
-		ch.srv.Log().Warn("Failed to acquire lock for persisting transitionally prepackaged plugins", mlog.Err(err))
-		return
-	}
-	defer releaseLock()
-
-	allHandled := true
+	var wg sync.WaitGroup
 	for _, p := range transitionallyPrepackagedPlugins {
-		logger := ch.srv.Log().With(
-			mlog.String("plugin_id", p.Manifest.Id),
-			mlog.String("version", p.Manifest.Version),
-			mlog.String("bundle_path", p.Path),
-			mlog.String("signature_path", p.SignaturePath),
-		)
+		wg.Add(1)
+		go func(p *plugin.PrepackagedPlugin) {
+			defer wg.Done()
 
-		// Fence publication: verify our session advisory lock is still actively held right
-		// before inspecting and writing so an expired/disconnected holder cannot overwrite a
-		// newer version published by another pod.
-		if holdErr := verifyHeld(); holdErr != nil {
-			logger.Warn("Aborting transitionally prepackaged plugin persist: lock session lost", mlog.Err(holdErr))
-			allHandled = false
-			break
-		}
+			logger := ch.srv.Log().With(
+				mlog.String("plugin_id", p.Manifest.Id),
+				mlog.String("version", p.Manifest.Version),
+				mlog.String("bundle_path", p.Path),
+				mlog.String("signature_path", p.SignaturePath),
+			)
 
-		if skip, checkErr := ch.shouldSkipFilestorePluginPersist(logger, p.Manifest); checkErr != nil {
-			logger.Warn("Failed to inspect existing filestore plugin version before persisting; skipping to avoid downgrade", mlog.Err(checkErr))
-			allHandled = false
-			continue
-		} else if skip {
-			continue
-		}
+			logger.Info("Persisting transitionally prepackaged plugin")
 
-		if holdErr := verifyHeld(); holdErr != nil {
-			logger.Warn("Aborting transitionally prepackaged plugin persist before upload: lock session lost", mlog.Err(holdErr))
-			allHandled = false
-			break
-		}
+			bundleReader, err := os.Open(p.Path)
+			if err != nil {
+				logger.Error("Failed to read transitionally prepackaged plugin", mlog.Err(err))
+				return
+			}
+			defer bundleReader.Close()
 
-		logger.Info("Persisting transitionally prepackaged plugin")
+			signatureReader, err := os.Open(p.SignaturePath)
+			if err != nil {
+				logger.Error("Failed to read transitionally prepackaged plugin signature", mlog.Err(err))
+				return
+			}
+			defer signatureReader.Close()
 
-		bundleReader, err := os.Open(p.Path)
-		if err != nil {
-			logger.Error("Failed to read transitionally prepackaged plugin", mlog.Err(err))
-			allHandled = false
-			continue
-		}
-
-		signatureReader, err := os.Open(p.SignaturePath)
-		if err != nil {
-			bundleReader.Close()
-			logger.Error("Failed to read transitionally prepackaged plugin signature", mlog.Err(err))
-			allHandled = false
-			continue
-		}
-
-		// Write the plugin to the filestore, but don't bother notifying the peers,
-		// as there's no reason to reload the plugin to run the same version again.
-		appErr := ch.installPluginToFilestore(p.Manifest, bundleReader, signatureReader)
-		bundleReader.Close()
-		signatureReader.Close()
-		if appErr != nil {
-			logger.Error("Failed to persist transitionally prepackaged plugin", mlog.Err(appErr))
-			allHandled = false
-		}
+			// Write the plugin to the filestore, but don't bother notifying the peers,
+			// as there's no reason to reload the plugin to run the same version again.
+			appErr := ch.installPluginToFilestore(p.Manifest, bundleReader, signatureReader)
+			if appErr != nil {
+				logger.Error("Failed to persist transitionally prepackaged plugin", mlog.Err(appErr))
+			}
+		}(p)
 	}
+	wg.Wait()
 
-	if allHandled {
-		pluginsEnvironment.ClearTransitionallyPrepackagedPlugins()
-	}
+	pluginsEnvironment.ClearTransitionallyPrepackagedPlugins()
 	ch.srv.Log().Info("Finished persisting transitionally prepackaged plugins")
-}
-
-// shouldSkipFilestorePluginPersist inspects the bundle currently stored in the shared filestore
-// (if any) and returns true when the stored version is strictly newer than candidate, or when
-// the stored version equals candidate AND its stored bundle/signature pair verifies cleanly.
-func (ch *Channels) shouldSkipFilestorePluginPersist(logger *mlog.Logger, candidate *model.Manifest) (bool, error) {
-	bundleStorePath := getBundleStorePath(candidate.Id)
-	exists, appErr := ch.srv.fileExists(bundleStorePath)
-	if appErr != nil {
-		return false, appErr
-	}
-	if !exists {
-		return false, nil
-	}
-
-	reader, appErr := ch.srv.fileReader(bundleStorePath)
-	if appErr != nil {
-		return false, appErr
-	}
-	defer reader.Close()
-
-	tmpDir, err := os.MkdirTemp("", "mm-plugin-version-check")
-	if err != nil {
-		return false, err
-	}
-	defer os.RemoveAll(tmpDir)
-
-	storedManifest, _, extractErr := extractPlugin(reader, tmpDir)
-	if extractErr != nil {
-		// Treat a corrupted/unreadable existing bundle as replaceable, matching startup behavior.
-		logger.Warn("Existing filestore plugin bundle has unreadable manifest; replacing with prepackaged version", mlog.Err(extractErr))
-		return false, nil
-	}
-
-	candidateVer, err := semver.StrictNewVersion(candidate.Version)
-	if err != nil {
-		logger.Error("Skipping transitionally prepackaged plugin persist: invalid candidate version", mlog.Err(err))
-		return true, nil
-	}
-	storedVer, err := semver.StrictNewVersion(storedManifest.Version)
-	if err != nil {
-		logger.Warn("Existing filestore plugin bundle has invalid version; replacing with prepackaged version",
-			mlog.String("stored_version", storedManifest.Version), mlog.Err(err))
-		return false, nil
-	}
-
-	if candidateVer.LessThan(storedVer) {
-		logger.Info("Skipping transitionally prepackaged plugin persist: filestore already has newer version",
-			mlog.String("stored_version", storedManifest.Version))
-		return true, nil
-	}
-	if candidateVer.Equal(storedVer) {
-		// Verify the stored bundle/signature pair before skipping an equal version so a
-		// partially written bundle/signature mismatch can be repaired by the matching signed candidate.
-		sigPath := getSignatureStorePath(candidate.Id)
-		sigExists, sigExistsErr := ch.srv.fileExists(sigPath)
-		if sigExistsErr != nil {
-			return false, sigExistsErr
-		}
-		if !sigExists {
-			logger.Warn("Existing filestore plugin bundle is missing signature; repairing with signed prepackaged version",
-				mlog.String("stored_version", storedManifest.Version))
-			return false, nil
-		}
-		sigReader, sigReadErr := ch.srv.fileReader(sigPath)
-		if sigReadErr != nil {
-			return false, sigReadErr
-		}
-		defer sigReader.Close()
-
-		if _, seekErr := reader.Seek(0, io.SeekStart); seekErr != nil {
-			return false, seekErr
-		}
-		if verifyErr := ch.verifyPlugin(logger, reader, sigReader); verifyErr != nil {
-			logger.Warn("Existing filestore plugin bundle/signature pair failed verification; repairing with signed prepackaged version",
-				mlog.String("stored_version", storedManifest.Version), mlog.Err(verifyErr))
-			return false, nil
-		}
-
-		logger.Info("Skipping transitionally prepackaged plugin persist: filestore already has verified equal version",
-			mlog.String("stored_version", storedManifest.Version))
-		return true, nil
-	}
-	return false, nil
 }
 
 // buildPrepackagedPlugin builds a PrepackagedPlugin from the plugin at the given path, additionally returning the directory in which it was extracted.

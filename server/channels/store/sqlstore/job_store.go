@@ -72,6 +72,9 @@ func (jss SqlJobStore) Save(job *model.Job) (*model.Job, error) {
 	}
 
 	if _, err = jss.GetMaster().Exec(queryString, args...); err != nil {
+		if IsUniqueConstraintError(err, []string{"jobs_pkey", "id"}) {
+			return nil, store.NewErrConflict("Job", err, job.Id)
+		}
 		return nil, errors.Wrap(err, "failed to save Job")
 	}
 

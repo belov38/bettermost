@@ -19,11 +19,12 @@ import (
 // When ClaimToken is non-empty, a node is actively creating the job for the current
 // interval until ClaimUntil; an empty ClaimToken represents a finalized deadline.
 type SchedulerNextRun struct {
-	NextRun     time.Time `json:"next_run"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
-	ClaimToken  string    `json:"claim_token,omitempty"`
-	ClaimedAt   time.Time `json:"claimed_at,omitempty"`
-	ClaimUntil  time.Time `json:"claim_until,omitempty"`
+	NextRun          time.Time `json:"next_run"`
+	Fingerprint      string    `json:"fingerprint,omitempty"`
+	ClaimToken       string    `json:"claim_token,omitempty"`
+	ClaimedAt        time.Time `json:"claimed_at,omitempty"`
+	ClaimUntil       time.Time `json:"claim_until,omitempty"`
+	IntervalAnchorMs int64     `json:"interval_anchor_ms,omitempty"`
 }
 
 // SchedulerCoordinator coordinates periodic job scheduling across multiple

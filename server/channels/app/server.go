@@ -2229,30 +2229,34 @@ func runClusterTasks(a *App) {
 	rctx := request.EmptyContext(a.Log())
 	api := serverMutexAPI{a: a}
 
-	// Leaderless: each recurring task coordinates across nodes via cluster.NewMutex(api, key).
-	startTask := func(t *clusterTask, key string, fn func(ctx context.Context), schedule func(run func()) *model.ScheduledTask) {
+	// Leaderless: idempotent recurring tasks coordinate across nodes via token-fenced cluster.Mutex.
+	startLeaderlessTask := func(t *clusterTask, key string, fn func(ctx context.Context), schedule func(run func()) *model.ScheduledTask) {
 		if err := t.start(api, nil, key, fn, schedule); err != nil {
 			a.Log().Error("Failed to start cluster task", mlog.String("key", key), mlog.Err(err))
 		}
 	}
 
-	startTask(&a.ch.dndTask, "cluster_task_unset_dnd_statuses", func(context.Context) { a.UpdateDNDStatusOfUsers() }, func(run func()) *model.ScheduledTask {
+	startLeaderlessTask(&a.ch.dndTask, "cluster_task_unset_dnd_statuses", func(context.Context) { a.UpdateDNDStatusOfUsers() }, func(run func()) *model.ScheduledTask {
 		return model.CreateRecurringTaskFromNextIntervalTime("Unset DND Statuses", run, model.DNDExpiryInterval)
 	})
 
-	startTask(&a.ch.postReminderTask, "cluster_task_post_reminders", func(context.Context) { a.CheckPostReminders(rctx) }, func(run func()) *model.ScheduledTask {
+	startLeaderlessTask(&a.ch.postReminderTask, "cluster_task_post_reminders", func(context.Context) { a.CheckPostReminders(rctx) }, func(run func()) *model.ScheduledTask {
 		return model.CreateRecurringTaskFromNextIntervalTime("Check Post reminders", run, 5*time.Minute)
 	})
 
-	startTask(&a.ch.scheduledPostTask, "cluster_task_scheduled_posts", func(context.Context) { a.ProcessScheduledPosts(rctx) }, func(run func()) *model.ScheduledTask {
+	// Keep scheduledPostTask gated on IsLeader until ScheduledPosts/Posts gain a DB-enforced
+	// occurrence uniqueness constraint (note: IsLeader returns true when clustering is disabled).
+	if err := a.ch.scheduledPostTask.start(api, a.Srv().IsLeader, "cluster_task_scheduled_posts", func(context.Context) { a.ProcessScheduledPosts(rctx) }, func(run func()) *model.ScheduledTask {
 		jobInterval := scheduledPostJobInterval
 		if *a.Config().ServiceSettings.EnableTesting {
 			jobInterval = debugScheduledPostJobInterval
 		}
 		return model.CreateRecurringTaskFromNextIntervalTime("Process Scheduled Posts", run, jobInterval)
-	})
+	}); err != nil {
+		a.Log().Error("Failed to start cluster task", mlog.String("key", "cluster_task_scheduled_posts"), mlog.Err(err))
+	}
 
-	startTask(&a.ch.inviteReminderTask, "cluster_task_invite_reminders", func(ctx context.Context) { a.SendDueInviteReminders(rctx.WithContext(ctx)) }, func(run func()) *model.ScheduledTask {
+	startLeaderlessTask(&a.ch.inviteReminderTask, "cluster_task_invite_reminders", func(ctx context.Context) { a.SendDueInviteReminders(rctx.WithContext(ctx)) }, func(run func()) *model.ScheduledTask {
 		return model.CreateRecurringTaskFromNextIntervalTime("Send Invite Reminders", run, inviteReminderCheckInterval)
 	})
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/plugin/plugintest/mock"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 	"github.com/mattermost/mattermost/server/v8/channels/store/storetest"
 	"github.com/mattermost/mattermost/server/v8/channels/utils/testutils"
 )
@@ -356,6 +357,7 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 		mockStore := &storetest.Store{}
 		mockStore.JobStore.On("GetCountByStatusAndType", mock.AnythingOfType("string"), mock.AnythingOfType("string")).Return(int64(0), nil)
 		mockStore.JobStore.On("GetNewestJobByStatusesAndType", mock.AnythingOfType("[]string"), mock.AnythingOfType("string")).Return(nil, nil)
+		mockStore.JobStore.On("Get", mock.Anything, mock.AnythingOfType("string")).Return(nil, store.NewErrNotFound("Job", "missing"))
 
 		cfg := &model.Config{}
 		cfg.SetDefaults()
@@ -453,6 +455,7 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 		Id:       model.NewId(),
 		CreateAt: now.Add(-90 * time.Second).UnixMilli(),
 	}, nil)
+	mockStoreC.JobStore.On("Get", mock.Anything, mock.AnythingOfType("string")).Return(nil, store.NewErrNotFound("Job", "missing"))
 	cfgC := &model.Config{}
 	cfgC.SetDefaults()
 	nodeC := &JobServer{
@@ -490,6 +493,41 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 	sharedCounter.mu.Lock()
 	assert.Equal(t, 3, sharedCounter.calls, "node must skip when another node currently holds the scheduler lock")
 	sharedCounter.mu.Unlock()
+
+	// Deterministic scheduled job ID deduplicates at the DB primary key boundary even if a
+	// paused holder resumes CreateJob after another node already took over and created the job.
+	t.Run("CreateJob deduplicates paused holder via deterministic interval job ID", func(t *testing.T) {
+		anchorMs := int64(1700000000000)
+		detID := deterministicScheduledJobID(model.JobTypeHealthCheck, "periodic:60000000000", anchorMs)
+		assert.True(t, model.IsValidId(detID), "deterministic job ID must be a valid 26-char Mattermost ID")
+
+		saved := &model.Job{Id: detID, Type: model.JobTypeHealthCheck, Status: model.JobStatusSuccess}
+		mockStoreD := &storetest.Store{}
+		mockStoreD.JobStore.On("Save", mock.MatchedBy(func(j *model.Job) bool { return j.Id == detID })).Return(saved, nil).Once()
+		mockStoreD.JobStore.On("Save", mock.MatchedBy(func(j *model.Job) bool { return j.Id == detID })).Return(nil, store.NewErrConflict("Job", errors.New("duplicate key"), detID)).Once()
+		mockStoreD.JobStore.On("Get", mock.Anything, detID).Return(saved, nil).Once()
+
+		cfgD := &model.Config{}
+		cfgD.SetDefaults()
+		jsD := &JobServer{
+			Store:         mockStoreD,
+			ConfigService: &testutils.StaticConfigService{Cfg: cfgD},
+		}
+		jsD.initWorkers()
+		jsD.initSchedulers()
+		jsD.RegisterJobType(model.JobTypeHealthCheck, nil, sharedCounter)
+
+		schedCtx := withScheduledJobID(rctx, detID)
+		first, appErr := jsD.CreateJob(schedCtx, model.JobTypeHealthCheck, nil)
+		require.Nil(t, appErr)
+		assert.Equal(t, detID, first.Id)
+
+		second, appErr := jsD.CreateJob(schedCtx, model.JobTypeHealthCheck, nil)
+		require.Nil(t, appErr)
+		assert.Equal(t, detID, second.Id)
+		assert.Equal(t, model.JobStatusSuccess, second.Status)
+		mockStoreD.JobStore.AssertExpectations(t)
+	})
 
 	// Coordinator reads must remain independent of JobServer.mut (never deadlock with StopSchedulers).
 	nodeA.mut.Lock()

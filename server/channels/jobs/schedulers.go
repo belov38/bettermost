@@ -4,8 +4,11 @@
 package jobs
 
 import (
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -188,6 +191,33 @@ var allSchedulerJobStatuses = []string{
 	model.JobStatusCanceled,
 }
 
+var scheduledJobIDEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
+
+// deterministicScheduledJobID derives a stable 26-char Mattermost ID ([a-z2-7]{26})
+// for a scheduled interval so that PostgreSQL's PRIMARY KEY on Jobs(Id) enforces
+// at-most-once job creation even if a paused claim holder resumes after takeover.
+func deterministicScheduledJobID(name, fingerprint string, intervalAnchorMs int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("bettermost-sched-job-v1|%s|%s|%d", name, fingerprint, intervalAnchorMs)))
+	return strings.ToLower(scheduledJobIDEncoding.EncodeToString(sum[:16]))
+}
+
+func (schedulers *Schedulers) hasJobCreatedForInterval(rctx request.CTX, jobType, intervalJobID string, since time.Time) (bool, error) {
+	if schedulers.jobs == nil || schedulers.jobs.Store == nil {
+		return false, nil
+	}
+	if intervalJobID != "" {
+		existing, err := schedulers.jobs.Store.Job().Get(store.RequestContextWithMaster(rctx), intervalJobID)
+		var nfErr *store.ErrNotFound
+		if err == nil && existing != nil {
+			return true, nil
+		}
+		if err != nil && !errors.As(err, &nfErr) {
+			return false, err
+		}
+	}
+	return schedulers.hasJobCreatedSince(jobType, since)
+}
+
 func (schedulers *Schedulers) hasJobCreatedSince(jobType string, since time.Time) (bool, error) {
 	if schedulers.jobs == nil || schedulers.jobs.Store == nil {
 		return false, nil
@@ -208,6 +238,8 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 	var prevShared *SchedulerNextRun
 	var prevRaw []byte
 	var fp string
+	var intervalAnchorMs int64
+	var intervalJobID string
 	if coord != nil {
 		unlock, acquired, lockErr := coord.TryLock(name)
 		if lockErr != nil {
@@ -228,6 +260,17 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 		}
 		prevShared = shared
 		prevRaw = raw
+		if shared != nil {
+			if shared.ClaimToken != "" && shared.Fingerprint == fp {
+				// Preserve the exact same interval anchor when recovering an abandoned claim so
+				// original claimer and reclaimer share the identical deterministic Jobs.Id.
+				intervalAnchorMs = shared.IntervalAnchorMs
+			} else {
+				intervalAnchorMs = shared.NextRun.UnixMilli()
+			}
+		}
+		intervalJobID = deterministicScheduledJobID(name, fp, intervalAnchorMs)
+
 		if shared != nil && shared.Fingerprint == fp {
 			checkNow := time.Now()
 			if shared.ClaimToken == "" {
@@ -242,9 +285,9 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 					mlog.Debug("Skipping job scheduler tick because another node holds an active interval claim", mlog.String("scheduler", name))
 					return nil
 				}
-				// Claim lease expired: inspect the durable Jobs table to distinguish an abandoned
-				// claim (pod crashed before ScheduleJob) from an already-created job (pod crashed before finalize).
-				created, checkErr := schedulers.hasJobCreatedSince(name, shared.ClaimedAt)
+				// Claim lease expired: inspect the durable Jobs table (by deterministic PK first)
+				// to distinguish an abandoned claim from an already-created job.
+				created, checkErr := schedulers.hasJobCreatedForInterval(rctx, name, intervalJobID, shared.ClaimedAt)
 				if checkErr != nil {
 					mlog.Warn("Failed to verify abandoned scheduler claim against job store", mlog.String("scheduler", name), mlog.Err(checkErr))
 					return nil
@@ -258,7 +301,8 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 					schedulers.nextRunTimes[name] = &next
 					return nil
 				}
-				// No job was created for the abandoned claim; fall through to take it over via CAS on prevRaw.
+				// No job was created for the abandoned claim; fall through to take it over via CAS on prevRaw
+				// using the same intervalAnchorMs / intervalJobID so a resumed former holder cannot duplicate.
 			}
 		}
 	}
@@ -283,11 +327,12 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 	if coord != nil && nextRun != nil {
 		claimAt = time.Now()
 		claim := SchedulerNextRun{
-			NextRun:     *nextRun,
-			Fingerprint: fp,
-			ClaimToken:  model.NewId(),
-			ClaimedAt:   claimAt,
-			ClaimUntil:  claimAt.Add(schedulerClaimLeaseDuration),
+			NextRun:          *nextRun,
+			Fingerprint:      fp,
+			ClaimToken:       model.NewId(),
+			ClaimedAt:        claimAt,
+			ClaimUntil:       claimAt.Add(schedulerClaimLeaseDuration),
+			IntervalAnchorMs: intervalAnchorMs,
 		}
 		var ok bool
 		var setErr error
@@ -302,11 +347,15 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 		}
 	}
 
-	if _, err := scheduler.ScheduleJob(rctx, cfg, pendingJobs, lastSuccessfulJob); err != nil {
+	schedCtx := rctx
+	if intervalJobID != "" {
+		schedCtx = withScheduledJobID(rctx, intervalJobID)
+	}
+	if _, err := scheduler.ScheduleJob(schedCtx, cfg, pendingJobs, lastSuccessfulJob); err != nil {
 		if coord != nil && nextRun != nil && len(claimRaw) > 0 {
 			// Conditional rollback strictly fenced on claimRaw so a stale holder can never
 			// overwrite a successor's claim. Only roll back if no job was actually created.
-			if created, checkErr := schedulers.hasJobCreatedSince(name, claimAt); checkErr == nil && !created {
+			if created, checkErr := schedulers.hasJobCreatedForInterval(rctx, name, intervalJobID, claimAt); checkErr == nil && !created {
 				if prevShared != nil && prevShared.ClaimToken == "" {
 					_, _, _ = coord.CompareAndSetNextRun(name, claimRaw, *prevShared)
 				} else {
