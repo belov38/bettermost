@@ -6116,7 +6116,7 @@ const AdminDefinition: AdminDefinitionType = {
                             type: 'dropdown',
                             key: 'HarnessSettings.AntigravityCliChannel',
                             label: defineMessage({id: 'admin.aiAgents.antigravityCliChannelTitle', defaultMessage: 'Antigravity CLI Update Channel:'}),
-                            help_text: defineMessage({id: 'admin.aiAgents.antigravityCliChannelDesc', defaultMessage: 'Pinned uses the Antigravity CLI version tested with this release. Latest follows the newest version published by Google. Applies to newly provisioned or restarted runners.'}),
+                            help_text: defineMessage({id: 'admin.aiAgents.antigravityCliChannelDesc', defaultMessage: 'Pinned uses the Antigravity CLI version tested with this release. Latest follows the newest version published by Google. Requires a server restart to take effect; existing workspaces pick up the new channel when their runner container or pod is recreated.'}),
                             isDisabled: it.any(
                                 it.not(it.isSystemAdmin),
                                 it.stateIsFalse('HarnessSettings.Enable'),

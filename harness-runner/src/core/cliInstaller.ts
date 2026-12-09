@@ -1,8 +1,8 @@
 // Portions adapted from T3 Code (https://github.com/pingdotgg/t3code @ 7970cede136f, MIT License, Copyright (c) T3 Tools).
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { chmod, link, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, readdir, readFile, readlink, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -35,6 +35,8 @@ const ANTIGRAVITY_EXECUTABLE = "antigravity";
 const MARKER = ".install-complete.json";
 const LOCK_WAIT_MS = 60_000;
 const LOCK_MAX_AGE_MS = 15 * 60_000;
+const RECLAIM_LOCK_MAX_AGE_MS = 60_000;
+const activeLockTokens = new Set<string>();
 
 export function antigravityTarget(platform: NodeJS.Platform, arch: string, musl: boolean): string | undefined {
   if (platform !== "linux" || (arch !== "x64" && arch !== "arm64")) return undefined;
@@ -294,13 +296,16 @@ export class ManagedCliInstaller {
     }
   }
 
-  private lockIsStale(raw: string): boolean {
+  private lockIsStale(raw: string, maxAgeMs = LOCK_MAX_AGE_MS): boolean {
     try {
-      const l = JSON.parse(raw) as { pid?: unknown; hostname?: unknown; startedAt?: unknown };
+      const l = JSON.parse(raw) as { token?: unknown; pid?: unknown; hostname?: unknown; startedAt?: unknown };
       if (typeof l.pid !== "number" || !Number.isInteger(l.pid) || l.pid <= 0) return true;
-      if (l.hostname !== hostname() || l.pid === process.pid) return true;
+      if (l.hostname !== hostname()) return true;
+      if (l.pid === process.pid) {
+        if (typeof l.token !== "string" || !activeLockTokens.has(l.token)) return true;
+      }
       const started = typeof l.startedAt === "string" ? Date.parse(l.startedAt) : Number.NaN;
-      if (!(Date.now() - started < LOCK_MAX_AGE_MS)) return true;
+      if (!(Date.now() - started < maxAgeMs)) return true;
       try {
         process.kill(l.pid, 0);
       } catch (e) {
@@ -312,25 +317,98 @@ export class ManagedCliInstaller {
     }
   }
 
+  private async publishLockFile(targetPath: string, payload: string): Promise<{ dev: number; ino: number } | undefined> {
+    const tmp = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+    await writeFile(tmp, payload);
+    try {
+      const st = await lstat(tmp);
+      await link(tmp, targetPath);
+      return { dev: st.dev, ino: st.ino };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+      throw e;
+    } finally {
+      await unlink(tmp).catch(() => undefined);
+    }
+  }
+
+  /**
+   * Ownership-safe lock removal: serializes stale-lock reclamation and owner release on a per-inode
+   * guard so a delayed observer can never unlink a replacement lock created by another process.
+   */
+  private async unlinkLockIfMatches(
+    lockPath: string,
+    expectedDev: number,
+    expectedIno: number,
+    predicate: (raw: string) => boolean,
+  ): Promise<boolean> {
+    const guardPath = path.join(this.toolDir, `.lock.reclaim.${expectedDev}-${expectedIno}`);
+    const guardToken = randomUUID();
+    const guardPayload = JSON.stringify({
+      token: guardToken,
+      pid: process.pid,
+      hostname: hostname(),
+      startedAt: new Date().toISOString(),
+    });
+
+    let guard = await this.publishLockFile(guardPath, guardPayload);
+    if (!guard) {
+      const existingGuardRaw = await readFile(guardPath, "utf8").catch(() => undefined);
+      if (existingGuardRaw !== undefined && this.lockIsStale(existingGuardRaw, RECLAIM_LOCK_MAX_AGE_MS)) {
+        await unlink(guardPath).catch(() => undefined);
+        guard = await this.publishLockFile(guardPath, guardPayload);
+      }
+      if (!guard) return false;
+    }
+    activeLockTokens.add(guardToken);
+    try {
+      const cur = await lstat(lockPath).catch(() => undefined);
+      if (!cur || cur.dev !== expectedDev || cur.ino !== expectedIno) return false;
+      const curRaw = await readFile(lockPath, "utf8").catch(() => undefined);
+      if (curRaw === undefined || !predicate(curRaw)) return false;
+      await unlink(lockPath).catch(() => undefined);
+      return true;
+    } finally {
+      activeLockTokens.delete(guardToken);
+      const curGuard = await lstat(guardPath).catch(() => undefined);
+      if (curGuard && curGuard.dev === guard.dev && curGuard.ino === guard.ino) {
+        await unlink(guardPath).catch(() => undefined);
+      }
+    }
+  }
+
   private async acquireLock(): Promise<() => Promise<void>> {
     const lock = path.join(this.toolDir, ".lock");
-    const tmp = path.join(this.toolDir, `.lock.${process.pid}.tmp`);
     const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
+      const token = randomUUID();
+      const payload = JSON.stringify({
+        token,
+        pid: process.pid,
+        hostname: hostname(),
+        startedAt: new Date().toISOString(),
+      });
       // Write the full content first, then link(2) it into place so readers never see a half-written lock.
-      await writeFile(tmp, JSON.stringify({ pid: process.pid, hostname: hostname(), startedAt: new Date().toISOString() }));
-      try {
-        await link(tmp, lock);
-        await unlink(tmp);
-        return () => unlink(lock).catch(() => undefined);
-      } catch (e) {
-        await unlink(tmp).catch(() => undefined);
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const acquired = await this.publishLockFile(lock, payload);
+      if (acquired) {
+        activeLockTokens.add(token);
+        return async () => {
+          activeLockTokens.delete(token);
+          await this.unlinkLockIfMatches(lock, acquired.dev, acquired.ino, (raw) => {
+            try {
+              return (JSON.parse(raw) as { token?: unknown }).token === token;
+            } catch {
+              return false;
+            }
+          });
+        };
       }
-      const raw = await readFile(lock, "utf8").catch(() => undefined);
-      if (raw === undefined || this.lockIsStale(raw)) {
-        await unlink(lock).catch(() => undefined);
-        continue;
+      const curStat = await lstat(lock).catch(() => undefined);
+      const raw = curStat ? await readFile(lock, "utf8").catch(() => undefined) : undefined;
+      if (!curStat || raw === undefined) continue;
+      if (this.lockIsStale(raw)) {
+        const reclaimed = await this.unlinkLockIfMatches(lock, curStat.dev, curStat.ino, (r) => this.lockIsStale(r));
+        if (reclaimed) continue;
       }
       if (Date.now() > deadline) throw new Error("timed out waiting for install lock held by another process");
       await new Promise((r) => setTimeout(r, 200));

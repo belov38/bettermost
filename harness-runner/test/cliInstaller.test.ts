@@ -164,6 +164,48 @@ describe("ManagedCliInstaller", () => {
     expect(readdirSync(path.join(root, "antigravity")).includes(".lock")).toBe(false);
   });
 
+  it("serializes two independent installers racing to reclaim the same stale lock", async () => {
+    mkdirSync(path.join(root, "antigravity"), { recursive: true });
+    writeFileSync(path.join(root, "antigravity", ".lock"), "2147483646");
+    const asset = register("race.tgz", goodTar("1"), "1.0.0");
+
+    let activeInstalls = 0;
+    let maxConcurrent = 0;
+    const makeSlow = () =>
+      mk(async () => {
+        activeInstalls++;
+        maxConcurrent = Math.max(maxConcurrent, activeInstalls);
+        await new Promise((r) => setTimeout(r, 80));
+        activeInstalls--;
+      });
+
+    const [a, b] = await Promise.all([makeSlow().ensure(asset), makeSlow().ensure(asset)]);
+    expect(a).toBe(b);
+    expect(maxConcurrent).toBe(1);
+    expect(requests).toBe(1);
+    const entries = readdirSync(path.join(root, "antigravity"));
+    expect(entries.some((e) => e.startsWith(".lock"))).toBe(false);
+  });
+
+  it("does not unlink a replacement lock owned by another installer on release", async () => {
+    const asset = register("a.tgz", goodTar("1"), "1.0.0");
+    const lockPath = path.join(root, "antigravity", ".lock");
+    const replacementPayload = JSON.stringify({
+      token: "other-owner-token",
+      pid: process.ppid,
+      hostname: hostname(),
+      startedAt: new Date().toISOString(),
+    });
+
+    await mk(async () => {
+      // Simulate our lock being reclaimed and replaced by another live process while we were running.
+      rmSync(lockPath, { force: true });
+      writeFileSync(lockPath, replacementPayload);
+    }).ensure(asset);
+
+    expect(readFileSync(lockPath, "utf8")).toBe(replacementPayload);
+  });
+
   it("does not load or trust a non-executable file as current", async () => {
     const inst = mk();
     await inst.ensure(register("a.tgz", goodTar("1"), "1.0.0"));
