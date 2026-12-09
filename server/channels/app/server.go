@@ -971,7 +971,8 @@ func (s *Server) StopHTTPServer() {
 }
 
 func (s *Server) Shutdown() {
-	if s.BeginDraining() {
+	prev, transitioned := s.beginDrainingFrom()
+	if transitioned && prev == LifecycleReady {
 		delay := s.drainDelay()
 		s.Log().Info("Server draining", mlog.Int("drain_delay_seconds", int(delay/time.Second)), mlog.String("node_id", s.NodeID()))
 		if delay > 0 {

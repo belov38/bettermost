@@ -43,18 +43,28 @@ func (o *Orchestrator) staleOwnerSweepInterval() time.Duration {
 	return max(o.staleOwnerThreshold()/3, staleOwnerMinInterval)
 }
 
+func (o *Orchestrator) isClosed() bool {
+	o.mu.Lock()
+	closed := o.closed
+	o.mu.Unlock()
+	return closed
+}
+
 // sweepStaleOwners reclaims environments owned by any node other than excludeNodeID (including
 // legacy "local" rows and dead pods) whose heartbeat is older than staleOwnerThreshold. Each
 // reclaim is one row-locked store transaction that re-checks the fence, so a concurrent runner
 // reconnect on another pod is never touched. A per-environment miss (Reclaimed=false) or error
 // is logged and the sweep continues with the remaining environments.
 func (o *Orchestrator) sweepStaleOwners(rctx request.CTX, excludeNodeID string) (int, error) {
-	if !o.isEnabled() {
+	if !o.isEnabled() || o.isClosed() {
 		return 0, nil
 	}
 	masterCtx := store.RequestContextWithMaster(rctx)
 	reclaimed := 0
 	for {
+		if o.isClosed() {
+			return reclaimed, nil
+		}
 		now := model.GetMillis()
 		staleBefore := now - o.staleOwnerThreshold().Milliseconds()
 		envs, err := o.store.ListStaleOwnedEnvironments(masterCtx, excludeNodeID, staleBefore, staleOwnerSweepBatch)
@@ -63,6 +73,9 @@ func (o *Orchestrator) sweepStaleOwners(rctx request.CTX, excludeNodeID string) 
 		}
 		batchReclaimed := 0
 		for _, env := range envs {
+			if o.isClosed() {
+				return reclaimed + batchReclaimed, nil
+			}
 			if o.reclaimStaleEnvironment(masterCtx, env, staleBefore, now) {
 				batchReclaimed++
 			}
@@ -176,7 +189,7 @@ func (o *Orchestrator) stopStaleOwnerSweeper() {
 }
 
 func (o *Orchestrator) runPeriodicStaleOwnerSweep(mutex *cluster.Mutex) {
-	if !o.isEnabled() {
+	if !o.isEnabled() || o.isClosed() {
 		return
 	}
 	if mutex != nil {
@@ -190,6 +203,9 @@ func (o *Orchestrator) runPeriodicStaleOwnerSweep(mutex *cluster.Mutex) {
 			return
 		}
 		defer mutex.Unlock()
+	}
+	if o.isClosed() {
+		return
 	}
 	if _, err := o.sweepStaleOwners(request.EmptyContext(o.host.Logger()), o.nodeID); err != nil {
 		o.host.Logger().Warn("Agent harness periodic stale owner sweep failed",

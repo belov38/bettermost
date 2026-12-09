@@ -44,7 +44,7 @@ The server pod uses two different probes against the same endpoint:
 
 | Probe | Path | Behaviour |
 |---|---|---|
-| Readiness | `/api/v4/system/ping?readiness=true` (or `=1`) | `503 {"status":"STARTING"}` until startup completes, `503 {"status":"DRAINING"}` once shutdown begins, otherwise the normal ping response (200). |
+| Readiness | `/api/v4/system/ping?readiness=true` (or `=1`) | Before the server is ready the probe either cannot connect or returns `503 {"status":"STARTING"}` (either way the pod is not Ready); returns `503 {"status":"DRAINING"}` once shutdown begins; otherwise the normal ping response (200). |
 | Liveness | `/api/v4/system/ping` | Always the plain ping; stays `200` while the pod is draining so the kubelet does not kill it mid-shutdown. |
 
 The readiness probe runs every 5 s with `failureThreshold: 1`, so a draining pod leaves the Service endpoints on the first failed probe.
@@ -53,7 +53,7 @@ Shutdown timeline (`terminationGracePeriodSeconds: 45`):
 
 1. **0 s**: SIGTERM. Readiness starts returning `503 DRAINING`; the listener keeps serving.
 2. **+5 s** (`MM_SERVICESETTINGS_DRAINDELAYSECONDS`, default `0`): the drain delay ends and the HTTP listener stops accepting new connections. This gives the endpoint controller and ingress time to remove the pod.
-3. **up to +25 s** (`MM_SERVICESETTINGS_GRACEFULSHUTDOWNTIMEOUTSECONDS`, default `25`): in-flight requests finish; the wait returns as soon as they are done.
+3. **up to +30 s from SIGTERM (25 s after the drain delay)** (`MM_SERVICESETTINGS_GRACEFULSHUTDOWNTIMEOUTSECONDS`, default `25`): in-flight requests finish; the wait returns as soon as they are done.
 4. Client and runner WebSockets are closed with code `1001` (going away), so clients and AI Agent runners reconnect to another pod. Runner ownership is **not** cleared on drain: a runner reconnecting to another pod claims its environment, and environments whose owner stops heartbeating are reclaimed by any pod after `max(HarnessSettings.RunnerHeartbeatTimeoutSeconds, 90s)` (periodic, DB row-locked sweep; legacy `local` owners included).
 
 There is deliberately no `preStop` hook: the in-process drain delay replaces it, so the delay is not applied twice. Keep `terminationGracePeriodSeconds` at least drain delay + graceful timeout + teardown margin (5 + 25 + 15 = 45).

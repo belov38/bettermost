@@ -48,5 +48,13 @@ func (s *Server) markReady() {
 // BeginDraining moves the server to draining. It returns true only for the
 // call that performs the transition.
 func (s *Server) BeginDraining() bool {
-	return atomic.SwapInt32(&s.lifecycleState, int32(LifecycleDraining)) != int32(LifecycleDraining)
+	_, transitioned := s.beginDrainingFrom()
+	return transitioned
+}
+
+// beginDrainingFrom moves the server to draining, returning the state prior to
+// the transition and whether this call performed the transition.
+func (s *Server) beginDrainingFrom() (LifecycleState, bool) {
+	prev := LifecycleState(atomic.SwapInt32(&s.lifecycleState, int32(LifecycleDraining)))
+	return prev, prev != LifecycleDraining
 }

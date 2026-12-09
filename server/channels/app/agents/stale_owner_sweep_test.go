@@ -471,3 +471,63 @@ func TestSweepUsesMutex(t *testing.T) {
 	}, 2*time.Second, 5*time.Millisecond)
 	assertReclaimed(t, st, rctx, stale)
 }
+
+// Shutdown must cancel an in-flight stale-owner sweep between environments so draining is not
+// blocked by a long backlog of stale rows.
+func TestSweeperStopsBetweenEnvsOnShutdown(t *testing.T) {
+	st := newCountingHarnessStore()
+	host := newFakeAppHost()
+	rctx := request.EmptyContext(host.Logger())
+
+	orch := newSweepOrchestrator(st, host, "node-self", nil)
+	orch.staleSweepInterval = 5 * time.Millisecond
+	require.NoError(t, orch.Start(rctx))
+
+	// Block on the very first reclaim so we can request Shutdown mid-sweep.
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enteredOnce sync.Once
+	st.mu.Lock()
+	st.reclaimHook = func(string) (*model.AgentEnvironmentReclaimResult, error, bool) {
+		enteredOnce.Do(func() {
+			close(entered)
+			<-release
+		})
+		return nil, nil, false
+	}
+	st.mu.Unlock()
+
+	const totalEnvs = 5
+	for range totalEnvs {
+		f := newSweepFixture(t, st, rctx, "ghost")
+		backdateEnv(t, st.memHarnessStore, f.env.Id, 5*time.Minute)
+	}
+
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("periodic sweep never entered first reclaim")
+	}
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		orch.Shutdown()
+		close(shutdownDone)
+	}()
+
+	// Wait until Shutdown has marked the orchestrator closed before releasing the in-flight reclaim.
+	require.Eventually(t, func() bool {
+		orch.mu.Lock()
+		defer orch.mu.Unlock()
+		return orch.closed
+	}, 2*time.Second, 2*time.Millisecond)
+	close(release)
+
+	select {
+	case <-shutdownDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Shutdown did not finish promptly after releasing in-flight reclaim")
+	}
+
+	assert.Equal(t, int64(1), st.reclaim.Load(), "sweep must stop before reclaiming remaining environments after Shutdown")
+}

@@ -113,6 +113,7 @@ type Hub struct {
 	broadcast          chan *model.WebSocketEvent
 	stop               chan struct{}
 	didStop            chan struct{}
+	stopOnce           sync.Once
 	invalidateUser     chan *webConnInvalidateUserMessage
 	invalidateAll      chan struct{}
 	invalidateAllCache chan struct{}
@@ -648,15 +649,17 @@ func (h *Hub) ProcessAsync(f func()) {
 	}()
 }
 
-// Stop stops the hub.
+// Stop stops the hub. It is safe to call more than once.
 func (h *Hub) Stop() {
-	close(h.stop)
-	<-h.didStop
-	// Ensure that all remaining elements are processed
-	// before shutting down.
-	for range hubSemaphoreCount {
-		h.hubSemaphore <- struct{}{}
-	}
+	h.stopOnce.Do(func() {
+		close(h.stop)
+		<-h.didStop
+		// Ensure that all remaining elements are processed
+		// before shutting down.
+		for range hubSemaphoreCount {
+			h.hubSemaphore <- struct{}{}
+		}
+	})
 }
 
 func (h *Hub) recordPostDelivery(marker *model.PostDeliveryMarker, userID string) {

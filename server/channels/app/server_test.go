@@ -937,3 +937,21 @@ func TestShutdownIdempotentDraining(t *testing.T) {
 	s2.platform.UpdateConfig(func(cfg *model.Config) { *cfg.ServiceSettings.GracefulShutdownTimeoutSeconds = 7 })
 	assert.Equal(t, 7*time.Second, s2.gracefulShutdownTimeout())
 }
+
+func TestShutdownSkipsDrainDelayWhenNeverStarted(t *testing.T) {
+	mainHelper.Parallel(t)
+	// Given a server with DrainDelaySeconds=2 whose Start() never ran (e.g. CLI command or failed boot)
+	s, err := newServerWithConfig(t, func(cfg *model.Config) {
+		*cfg.ServiceSettings.ListenAddress = "localhost:0"
+		*cfg.ServiceSettings.DrainDelaySeconds = 2
+	})
+	require.NoError(t, err)
+
+	// When Shutdown runs
+	start := time.Now()
+	s.Shutdown()
+
+	// Then it does not pay the drain sleep and still transitions to draining
+	assert.Less(t, time.Since(start), time.Second)
+	assert.Equal(t, LifecycleDraining, s.LifecycleState())
+}

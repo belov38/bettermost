@@ -30,8 +30,13 @@ func TestLifecycleTransitions(t *testing.T) {
 
 	// Draining may begin straight from starting
 	s2 := &Server{}
-	assert.True(t, s2.BeginDraining())
+	prev, transitioned := s2.beginDrainingFrom()
+	assert.Equal(t, LifecycleStarting, prev)
+	assert.True(t, transitioned)
 	assert.Equal(t, LifecycleDraining, s2.LifecycleState())
+	prev, transitioned = s2.beginDrainingFrom()
+	assert.Equal(t, LifecycleDraining, prev)
+	assert.False(t, transitioned)
 	s2.markReady()
 	assert.Equal(t, LifecycleDraining, s2.LifecycleState())
 

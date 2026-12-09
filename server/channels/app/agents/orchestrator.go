@@ -711,8 +711,7 @@ func (o *Orchestrator) Start(rctx request.CTX) error {
 	}
 	masterCtx := store.RequestContextWithMaster(rctx)
 	now := model.GetMillis()
-	staleBefore := now - int64(o.heartbeatTimeoutSeconds())*1000
-	envs, err := o.store.ListEnvironmentsByNode(masterCtx, o.nodeID, staleBefore)
+	envs, err := o.store.ListEnvironmentsByNode(masterCtx, o.nodeID, 0)
 	if err != nil {
 		return fmt.Errorf("crash recovery list node environments: %w", err)
 	}

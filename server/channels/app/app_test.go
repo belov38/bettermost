@@ -5,6 +5,7 @@ package app
 
 import (
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -313,4 +314,37 @@ func TestDBHealthCheckWriteAndDelete(t *testing.T) {
 
 	_, err = th.App.Srv().Store().System().GetByName(expectedKey)
 	assert.Error(t, err)
+}
+
+func TestDBHealthCheckKeyBoundedForLongNodeID(t *testing.T) {
+	mainHelper.Parallel(t)
+
+	// 51 chars fits verbatim ("health_check_" is 13 chars -> 64 total).
+	exact51 := strings.Repeat("a", 51)
+	th51 := SetupConfig(t, setNodeID(exact51))
+	assert.Equal(t, "health_check_"+exact51, th51.App.dbHealthCheckKey())
+	assert.Len(t, th51.App.dbHealthCheckKey(), 64)
+	require.NoError(t, th51.App.DBHealthCheckWrite())
+	require.NoError(t, th51.App.DBHealthCheckDelete())
+
+	// Realistic 63-char Kubernetes Deployment pod name must stay <= 64 chars and persist in Postgres.
+	pod63 := "bettermost-server-deployment-6d8f9b7c4d-xk9p2-extra-long-pod-01"
+	require.Len(t, pod63, 63)
+	th63 := SetupConfig(t, setNodeID(pod63))
+	key63 := th63.App.dbHealthCheckKey()
+	assert.LessOrEqual(t, len(key63), 64)
+	assert.True(t, strings.HasPrefix(key63, "health_check_"))
+	assert.Equal(t, key63, th63.App.dbHealthCheckKey(), "key must be deterministic")
+	require.NoError(t, th63.App.DBHealthCheckWrite())
+	require.NoError(t, th63.App.DBHealthCheckDelete())
+
+	// Maximum 128-rune NodeID must stay <= 64 chars and persist in Postgres.
+	node128 := strings.Repeat("b", 128)
+	th128 := SetupConfig(t, setNodeID(node128))
+	key128 := th128.App.dbHealthCheckKey()
+	assert.LessOrEqual(t, len(key128), 64)
+	assert.True(t, strings.HasPrefix(key128, "health_check_"))
+	assert.NotEqual(t, key63, key128, "distinct long node IDs must map to distinct keys")
+	require.NoError(t, th128.App.DBHealthCheckWrite())
+	require.NoError(t, th128.App.DBHealthCheckDelete())
 }
