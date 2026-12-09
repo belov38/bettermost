@@ -136,6 +136,7 @@ export function useVoiceRecorder({
     const elapsedRef = useRef(0);
     const ownsAudioModeRef = useRef(false);
     const startingRef = useRef(false);
+    const preparingRef = useRef(false);
     const pendingActionRef = useRef<'none' | 'cancel' | 'send' | 'lock'>('none');
     const genRef = useRef(0);
 
@@ -220,6 +221,7 @@ export function useVoiceRecorder({
     const resetState = useCallback(async (deleteTempFile: boolean) => {
         pendingActionRef.current = 'none';
         startingRef.current = false;
+        preparingRef.current = false;
         await releaseRecorder(deleteTempFile);
         samplesRef.current = [];
         elapsedRef.current = 0;
@@ -618,11 +620,13 @@ export function useVoiceRecorder({
         const gen = ++genRef.current;
 
         const granted = await requestMicrophonePermission(intl);
+        if (gen !== genRef.current) {
+            return;
+        }
         const actionAfterPermission = pendingActionRef.current as 'none' | 'cancel' | 'send' | 'lock';
         if (
             !granted ||
             !mountedRef.current ||
-            gen !== genRef.current ||
             actionAfterPermission === 'cancel' ||
             getCurrentCall() ||
             getGlobalCallsState().joiningChannelId
@@ -642,23 +646,33 @@ export function useVoiceRecorder({
 
         setPhaseSafe(actionAfterPermission === 'lock' ? 'locked' : initialPhase);
         VoiceAudioStore.setRecording(true);
+        preparingRef.current = true;
 
+        let localRecorder: AudioRecorder | null = null;
         try {
             await setAudioModeAsync(RECORDING_AUDIO_MODE);
+            if (gen !== genRef.current) {
+                return;
+            }
             ownsAudioModeRef.current = true;
 
-            const recorder = createFreshRecorder();
-            await recorder.prepareToRecordAsync();
+            localRecorder = createFreshRecorder();
+            await localRecorder.prepareToRecordAsync();
 
+            if (gen !== genRef.current) {
+                localRecorder.release();
+                return;
+            }
+
+            preparingRef.current = false;
             const actionAfterPrepare = pendingActionRef.current as 'none' | 'cancel' | 'send' | 'lock';
             if (
                 !mountedRef.current ||
-                gen !== genRef.current ||
                 actionAfterPrepare === 'cancel' ||
                 getCurrentCall() ||
                 getGlobalCallsState().joiningChannelId
             ) {
-                recorder.release();
+                localRecorder.release();
                 VoiceAudioStore.setRecording(false);
                 await restoreAudioSession();
                 startingRef.current = false;
@@ -667,7 +681,7 @@ export function useVoiceRecorder({
             }
 
             if (actionAfterPrepare === 'send') {
-                recorder.release();
+                localRecorder.release();
                 VoiceAudioStore.setRecording(false);
                 await restoreAudioSession();
                 startingRef.current = false;
@@ -679,6 +693,7 @@ export function useVoiceRecorder({
                 return;
             }
 
+            const recorder = localRecorder;
             const targetPhase = actionAfterPrepare === 'lock' ? 'locked' : initialPhase;
             pendingActionRef.current = 'none';
 
@@ -714,6 +729,20 @@ export function useVoiceRecorder({
             setPhaseSafe(targetPhase);
             startPolling();
         } catch (error) {
+            if (gen !== genRef.current) {
+                try {
+                    localRecorder?.release();
+                } catch {
+                    // Ignore
+                }
+                return;
+            }
+            preparingRef.current = false;
+            try {
+                localRecorder?.release();
+            } catch {
+                // Ignore
+            }
             logError('useVoiceRecorder.startRecording failed', getFullErrorMessage(error));
             startingRef.current = false;
             await resetState(true);
@@ -724,10 +753,15 @@ export function useVoiceRecorder({
         }
     }, [intl, resetState, restoreAudioSession, setPhaseSafe, showNotice, startPolling]);
 
-    // Pause when app backgrounds so nothing spoken is lost
+    // Pause when app backgrounds (or cancel if backgrounded during native recorder preparation)
     useEffect(() => {
         const sub = AppState.addEventListener('change', (nextState) => {
-            if (nextState !== 'active' && (phaseRef.current === 'holding' || phaseRef.current === 'locked')) {
+            if (nextState === 'active') {
+                return;
+            }
+            if (preparingRef.current) {
+                pendingActionRef.current = 'cancel';
+            } else if (phaseRef.current === 'holding' || phaseRef.current === 'locked') {
                 pauseRecording();
             }
         });
