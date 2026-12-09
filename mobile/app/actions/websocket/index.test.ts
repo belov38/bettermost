@@ -394,7 +394,7 @@ describe('WebSocket Index Actions', () => {
             await TestHelper.tick();
 
             expect(setExtraSessionPropsMock).toHaveBeenCalledTimes(2);
-            expect(setExtraSessionPropsMock).toHaveBeenLastCalledWith('huawei_rn-v2:rotated-offline-token', expect.any(Boolean), expect.any(String), undefined);
+            expect(setExtraSessionPropsMock).toHaveBeenLastCalledWith('huawei_rn-v2:rotated-offline-token', expect.any(Boolean), expect.any(String), undefined, undefined);
             expect(pushProvider.hasPendingDeviceTokenSync(serverUrl)).toBe(false);
 
             pushProvider.resetDeviceTokenSyncState();

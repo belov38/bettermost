@@ -46,6 +46,7 @@ class PushProviderModule(
                     val map = Arguments.createMap().apply {
                         putString("provider", result.provider)
                         putString("deviceToken", result.token)
+                        putDouble("sequence", result.sequence.toDouble())
                     }
                     promise.resolve(map)
                 }
@@ -69,6 +70,7 @@ class PushProviderModule(
             val map = Arguments.createMap().apply {
                 putString("provider", token.provider)
                 putString("deviceToken", token.token)
+                putDouble("sequence", token.sequence.toDouble())
             }
             promise.resolve(map)
         } catch (t: Throwable) {
@@ -77,9 +79,16 @@ class PushProviderModule(
     }
 
     @ReactMethod
-    fun confirmActiveProvider(provider: String) {
-        if (provider.isNotBlank()) {
-            PushProviderManager.markProviderConfirmed(reactContext, provider)
+    fun confirmServerDeviceToken(serverUrl: String, deviceToken: String) {
+        if (serverUrl.isNotBlank() && deviceToken.isNotBlank()) {
+            PushProviderManager.confirmServerDeviceToken(reactContext, serverUrl, deviceToken)
+        }
+    }
+
+    @ReactMethod
+    fun clearConfirmedServerDeviceToken(serverUrl: String) {
+        if (serverUrl.isNotBlank()) {
+            PushProviderManager.clearConfirmedServerDeviceToken(reactContext, serverUrl)
         }
     }
 

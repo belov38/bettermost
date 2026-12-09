@@ -29,6 +29,8 @@ import androidx.core.app.RemoteInput;
 import androidx.core.graphics.drawable.IconCompat;
 
 import org.bettermost.mobile.*;
+import org.bettermost.mobile.push.FcmPushProvider;
+import org.bettermost.mobile.push.PushProviderManager;
 import com.mattermost.rnutils.helpers.NotificationHelper;
 import com.nozbe.watermelondb.WMDatabase;
 import com.mattermost.turbolog.TurboLog;
@@ -236,8 +238,25 @@ public class CustomPushNotificationHelper {
     }
 
     public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId) {
+        return verifySignature(context, signature, serverUrl, ackId, FcmPushProvider.PROVIDER_PREFIX);
+    }
+
+    public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId, String deliveryProvider) {
+        final String provider = (deliveryProvider == null || deliveryProvider.isEmpty())
+                ? FcmPushProvider.PROVIDER_PREFIX
+                : deliveryProvider;
+
         if (signature == null) {
-            // Backward compatibility with old push proxies
+            // Backward compatibility with old push proxies, while still enforcing
+            // server channel authorization when a confirmed registration exists.
+            DatabaseHelper dbHelper = DatabaseHelper.Companion.getInstance();
+            if (serverUrl != null && dbHelper != null) {
+                String globalToken = getDeviceToken(dbHelper);
+                if (!PushProviderManager.isChannelAllowedForUnsignedServer(context, serverUrl, provider, globalToken)) {
+                    TurboLog.Companion.i("Bettermost Notifications Signature verification", "Unsigned notification rejected for unauthorized delivery channel");
+                    return false;
+                }
+            }
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signature in the notification");
             return true;
         }
@@ -272,7 +291,7 @@ public class CustomPushNotificationHelper {
                 return false;
             }
             
-            return verifyJwt(dbHelper, signature, ackId, zeroPersistenceSigningKey);
+            return verifyJwt(context, dbHelper, serverUrl, provider, signature, ackId, zeroPersistenceSigningKey);
         }
 
         if (signature.equals("NO_SIGNATURE")) {
@@ -333,7 +352,7 @@ public class CustomPushNotificationHelper {
                 }
 
                 // Patch is lower than target
-                return true;
+                return PushProviderManager.isChannelAllowedForUnsignedServer(context, serverUrl, provider, getDeviceToken(dbHelper));
             }
 
             if (rejected) {
@@ -342,7 +361,7 @@ public class CustomPushNotificationHelper {
             }
 
             // Version number is below any of the targets, so it should not send the signature
-            return true;
+            return PushProviderManager.isChannelAllowedForUnsignedServer(context, serverUrl, provider, getDeviceToken(dbHelper));
         }
 
         String signingKey = queryConfigSigningKey(db);
@@ -351,37 +370,42 @@ public class CustomPushNotificationHelper {
             return false;
         }
 
-        return verifyJwt(dbHelper, signature, ackId, signingKey);
+        return verifyJwt(context, dbHelper, serverUrl, provider, signature, ackId, signingKey);
     }
 
-    private static boolean verifyJwt(DatabaseHelper dbHelper, String signature, String ackId, String signingKey) {
+    private static boolean verifyJwt(Context context, DatabaseHelper dbHelper, String serverUrl, String deliveryProvider, String signature, String ackId, String signingKey) {
+        String storedDeviceToken = getDeviceToken(dbHelper);
+        java.util.List<String> allowedDeviceTokens = PushProviderManager.getAllowedDeviceTokensForServer(
+                context,
+                serverUrl,
+                deliveryProvider,
+                storedDeviceToken
+        );
+        return verifyJwtForAllowedTokens(signature, ackId, signingKey, allowedDeviceTokens);
+    }
+
+    public static boolean verifyJwtForAllowedTokens(String signature, String ackId, String signingKey, java.util.List<String> allowedDeviceTokens) {
+        if (allowedDeviceTokens == null || allowedDeviceTokens.isEmpty()) {
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "No authorized device token for server/channel");
+            return false;
+        }
         try {
-            byte[] encoded = Base64.decode(signingKey, 0);
+            byte[] encoded = java.util.Base64.getMimeDecoder().decode(signingKey);
             KeyFactory kf = KeyFactory.getInstance("EC");
-            PublicKey pubKey = (PublicKey) kf.generatePublic(new X509EncodedKeySpec(encoded));
+            PublicKey pubKey = kf.generatePublic(new X509EncodedKeySpec(encoded));
 
-            String storedDeviceToken = getDeviceToken(dbHelper);
-            if (storedDeviceToken == null) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No device token stored");
-                return false;
-            }
-            String[] tokenParts = storedDeviceToken.split(":", 2);
-            if (tokenParts.length != 2) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Wrong stored device token format");
-                return false;
-            }
-            String deviceToken = tokenParts[1].substring(0, tokenParts[1].length() -1 );
-            if (deviceToken.isEmpty()) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Empty stored device token");
-                return false;
-            }
-
-            Jwts.parser()
+            String deviceIdClaim = Jwts.parser()
                     .require("ack_id", ackId)
-                    .require("device_id", deviceToken)
-                    .verifyWith((PublicKey) pubKey)
+                    .verifyWith(pubKey)
                     .build()
-                    .parseSignedClaims(signature);
+                    .parseSignedClaims(signature)
+                    .getPayload()
+                    .get("device_id", String.class);
+
+            if (deviceIdClaim == null || deviceIdClaim.isEmpty() || !allowedDeviceTokens.contains(deviceIdClaim)) {
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "JWT device_id does not match authorized server/channel token");
+                return false;
+            }
         } catch (MissingClaimException e) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Missing claim: %s", e.getMessage()));
             e.printStackTrace();

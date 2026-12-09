@@ -43,7 +43,6 @@ import {convertToNotificationData} from '@utils/notification';
 
 import {
     type AndroidPushTokenEvent,
-    confirmAndroidPushProvider,
     formatDeviceToken,
     getActiveAndroidPushProvider,
     getLastRegisteredAndroidPushToken,
@@ -73,6 +72,7 @@ class PushNotificationsSingleton {
     configured = false;
     subscriptions?: EmitterSubscription[];
     private registrationQueue: Promise<void> = Promise.resolve();
+    private lastAndroidTokenSequence = 0;
 
     init(register: boolean) {
         logDebug('PushNotifications: Initializing');
@@ -99,6 +99,7 @@ class PushNotificationsSingleton {
     cleanup() {
         this.subscriptions?.forEach((v) => v.remove());
         this.subscriptions = [];
+        this.lastAndroidTokenSequence = 0;
     }
 
     async registerIfNeeded() {
@@ -112,7 +113,7 @@ class PushNotificationsSingleton {
             if (activeProvider && activeProvider !== Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE) {
                 const registration = (await registerAndroidPushProvider()) || (await getLastRegisteredAndroidPushToken());
                 if (registration?.deviceToken) {
-                    await this.registerDeviceToken(registration.provider, registration.deviceToken);
+                    await this.registerDeviceToken(registration.provider, registration.deviceToken, registration.sequence);
                 }
                 return;
             }
@@ -391,11 +392,25 @@ class PushNotificationsSingleton {
             return;
         }
 
-        await this.registerDeviceToken(event.provider, event.deviceToken);
+        await this.registerDeviceToken(event.provider, event.deviceToken, event.sequence);
     };
 
-    registerDeviceToken = (prefix: string, deviceToken: string): Promise<void> => {
+    registerDeviceToken = (prefix: string, deviceToken: string, sourceSequence?: number): Promise<void> => {
+        const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        if (hasSequence) {
+            if (sourceSequence < this.lastAndroidTokenSequence) {
+                logDebug('PushNotifications: ignoring stale Android token sequence', sourceSequence, 'latest:', this.lastAndroidTokenSequence);
+                return Promise.resolve();
+            }
+            this.lastAndroidTokenSequence = sourceSequence;
+        }
+
         const task = this.registrationQueue.then(async () => {
+            if (hasSequence && sourceSequence < this.lastAndroidTokenSequence) {
+                logDebug('PushNotifications: skipping superseded Android token sequence', sourceSequence, 'latest:', this.lastAndroidTokenSequence);
+                return;
+            }
+
             const token = formatDeviceToken(prefix, deviceToken);
             let previousToken = '';
             try {
@@ -414,10 +429,6 @@ class PushNotificationsSingleton {
                 await storeDeviceToken(token);
                 const redactedDeviceId = deviceToken.substring(0, 16);
                 logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
-            }
-
-            if (Platform.OS === 'android') {
-                confirmAndroidPushProvider(prefix);
             }
 
             if (isFirstRegistration) {

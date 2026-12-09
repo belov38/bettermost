@@ -21,6 +21,7 @@ import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import org.bettermost.mobile.push.PushNotificationDispatcher
+import org.bettermost.mobile.push.PushProviderManager
 
 class CustomPushNotification(
         context: Context,
@@ -43,23 +44,33 @@ class CustomPushNotification(
     @OptIn(DelicateCoroutinesApi::class)
     override fun onReceived() {
         val initialData = mNotificationProps.asBundle()
+        val delivery = PushNotificationDispatcher.consumeDeliveryMetadata(initialData)
+        mNotificationProps = createProps(initialData)
+
         val type = initialData.getString("type")
         val ackId = initialData.getString("ack_id")
         val postId = initialData.getString("post_id")
         val channelId = initialData.getString("channel_id")
         val signature = initialData.getString("signature")
         val isIdLoaded = initialData.getString("id_loaded") == "true"
-        val ackPlatform = when (initialData.getString(PushNotificationDispatcher.EXTRA_ACK_PLATFORM)) {
-            "huawei" -> "huawei"
-            else -> "android"
-        }
         val notificationId = NotificationHelper.getNotificationId(initialData)
         val serverUrl = addServerUrlToBundle(initialData)
         Network.init(mContext)
 
         GlobalScope.launch {
             try {
-                handlePushNotificationInCoroutine(serverUrl, type, channelId, ackId, isIdLoaded, notificationId, postId, signature, ackPlatform)
+                handlePushNotificationInCoroutine(
+                    serverUrl,
+                    type,
+                    channelId,
+                    ackId,
+                    isIdLoaded,
+                    notificationId,
+                    postId,
+                    signature,
+                    delivery.providerPrefix,
+                    delivery.ackPlatform,
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -75,8 +86,22 @@ class CustomPushNotification(
             notificationId: Int,
             postId: String?,
             signature: String?,
+            deliveryProvider: String,
             ackPlatform: String
     ) {
+        // Verify signature and server/channel authorization BEFORE sending any
+        // delivery ACK or updating dedupe state so forged/wrong-channel payloads
+        // are never acknowledged as delivered and cannot poison dedupe.
+        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId, deliveryProvider)) {
+            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
+            return
+        }
+
+        if (!PushProviderManager.markTrustedNotificationSeen(serverUrl, ackId)) {
+            TurboLog.i("CustomPushNotification", "Skipping duplicate verified notification ackId=$ackId")
+            return
+        }
+
         if (ackId != null && serverUrl != null) {
             val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded, ackPlatform)
             if (isIdLoaded && response != null) {
@@ -87,11 +112,6 @@ class CustomPushNotification(
                 current.putAll(response)
                 mNotificationProps = createProps(current)
             }
-        }
-
-        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId)) {
-            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
-            return
         }
 
         finishProcessingNotification(serverUrl, type, channelId, notificationId)

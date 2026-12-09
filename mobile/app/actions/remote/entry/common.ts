@@ -1,9 +1,6 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {nativeApplicationVersion} from 'expo-application';
-import {RESULTS, checkNotifications} from 'react-native-permissions';
-
 import {deletePostsForChannel, deletePostsForChannelsWithAutotranslation} from '@actions/local/channel';
 import {fetchChannelById, fetchMyChannelsForTeam, handleKickFromChannel, type MyChannelsRequest} from '@actions/remote/channel';
 import {type MyPreferencesRequest, fetchMyPreferences} from '@actions/remote/preference';
@@ -18,8 +15,9 @@ import DatabaseManager from '@database/manager';
 import {getPreferenceValue} from '@helpers/api/preference';
 import {selectDefaultTeam} from '@helpers/api/team';
 import {DEFAULT_LOCALE} from '@i18n';
+import {syncSessionPropsForServer} from '@init/push_provider';
 import NetworkManager from '@managers/network_manager';
-import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
+import {getDeviceToken} from '@queries/app/global';
 import {getChannelById, queryChannelsById, queryMyChannelsByChannelIds} from '@queries/servers/channel';
 import {prepareEntryModels, truncateCrtRelatedTables} from '@queries/servers/entry';
 import {getHasCRTChanged} from '@queries/servers/preference';
@@ -30,7 +28,7 @@ import {getCurrentUser} from '@queries/servers/user';
 import {NavigationStore} from '@store/navigation_store';
 import {isDefaultChannel, isDMorGM, sortChannelsByDisplayName} from '@utils/channel';
 import {getFullErrorMessage, getServerError} from '@utils/errors';
-import {isMinimumServerVersion, isTablet} from '@utils/helpers';
+import {isTablet} from '@utils/helpers';
 import {logDebug, logError} from '@utils/log';
 import {processIsCRTEnabled} from '@utils/thread';
 
@@ -301,27 +299,7 @@ export async function entryInitialChannelId(database: Database, requestedChannel
 }
 
 export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
-    try {
-        const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
-        const serverVersion = await getConfigValue(database, 'Version');
-        const deviceToken = await getDeviceToken();
-        const voipDeviceToken = await getVoIPDeviceToken();
-
-        // For new servers, we want to send all the information.
-        // For old servers, we only want to send the information when there
-        // is a device token. Sending the rest of the information should not
-        // create any issue.
-        if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
-            const res = await checkNotifications();
-            const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
-            const client = NetworkManager.getClient(serverUrl);
-            client.setExtraSessionProps(deviceToken, !granted, nativeApplicationVersion, voipDeviceToken || undefined, groupLabel);
-        }
-        return {};
-    } catch (error) {
-        logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
-        return {error};
-    }
+    return syncSessionPropsForServer(serverUrl, {force: true, groupLabel});
 };
 
 export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGroupLabel) {

@@ -24,13 +24,21 @@ class PushProviderSelector(
         return selectProvider(context)?.providerPrefix == providerPrefix
     }
 
+    /**
+     * Accepts incoming messages on [providerPrefix] if ANY active server session
+     * is still confirmed on [providerPrefix] (preserving delivery for offline /
+     * partially migrated sessions) OR if [providerPrefix] is the current active
+     * provider (accepting pushes for sessions mid-migration before HTTP 200).
+     * Per-server and per-channel signature verification in
+     * `CustomPushNotificationHelper` enforces exact session authorization.
+     */
     fun shouldAcceptIncomingMessage(
         context: Context,
         providerPrefix: String,
-        confirmedProvider: String?,
+        confirmedProviders: Collection<String>,
     ): Boolean {
-        if (!confirmedProvider.isNullOrBlank()) {
-            return confirmedProvider == providerPrefix
+        if (confirmedProviders.contains(providerPrefix)) {
+            return true
         }
         return isActiveProvider(context, providerPrefix)
     }
