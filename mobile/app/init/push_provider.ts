@@ -63,6 +63,7 @@ const ALTERNATIVE_ANDROID_PUSH_PREFIXES = new Set<string>([
 
 let latestDeviceToken = '';
 let confirmedTokensHydrated = false;
+let serverRemovedSubscribed = false;
 const syncedEntryByServer = new Map<string, ConfirmedServerEntry>();
 const pendingSyncServers = new Set<string>();
 const inFlightSyncByServer = new Map<string, Promise<SyncSessionPropsResult>>();
@@ -134,24 +135,39 @@ export const clearConfirmedServerAndroidPushToken = (serverUrl: string, lifecycl
     }
 };
 
+const getCurrentServerEpoch = (serverUrl: string): number => {
+    const dbEpoch = DatabaseManager?.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+    const localEpoch = serverLifecycleEpoch.get(serverUrl) ?? 0;
+    return Math.max(dbEpoch, localEpoch);
+};
+
 /**
  * Clears JS sync tracking and native confirmed push registration for a single
  * server on logout/removal, and advances its lifecycle epoch so any stale
  * in-flight PUT for the previous session cannot overwrite a future login.
  */
-export const clearServerDeviceTokenState = (serverUrl: string): void => {
+export const clearServerDeviceTokenState = (serverUrl: string, lifecycleEpoch?: number): void => {
     if (!serverUrl) {
         return;
     }
-    const nextEpoch = (serverLifecycleEpoch.get(serverUrl) ?? 0) + 1;
+    const current = getCurrentServerEpoch(serverUrl);
+    const nextEpoch = typeof lifecycleEpoch === 'number' && lifecycleEpoch > current ? lifecycleEpoch : current + 1;
     serverLifecycleEpoch.set(serverUrl, nextEpoch);
     pendingSyncServers.delete(serverUrl);
     syncedEntryByServer.delete(serverUrl);
     clearConfirmedServerAndroidPushToken(serverUrl, nextEpoch);
 };
 
-// Subscribe to DatabaseManager logout/removal events without creating a circular import.
-DatabaseManager.onServerRemoved?.(clearServerDeviceTokenState);
+// Lazily subscribe to DatabaseManager logout/removal events after module
+// initialization completes (avoids circular-import TDZ when @database/manager
+// transitively imports push_provider during startup).
+const ensureServerRemovedSubscribed = (): void => {
+    if (serverRemovedSubscribed || !DatabaseManager?.onServerRemoved) {
+        return;
+    }
+    serverRemovedSubscribed = true;
+    DatabaseManager.onServerRemoved(clearServerDeviceTokenState);
+};
 
 const safeGetCurrentUserId = async (serverUrl: string): Promise<string> => {
     try {
@@ -233,6 +249,7 @@ export const seedLegacyServerDeviceTokens = async (previousToken: string): Promi
         return;
     }
 
+    ensureServerRemovedSubscribed();
     await hydrateConfirmedServerTokensIfNeeded();
     const existingServerUrls = await getAuthoritativeExistingServerUrls();
     if (!existingServerUrls.length) {
@@ -367,7 +384,7 @@ const isSessionStillValid = async (
     startUserId: string,
     requireRegisteredServerDb: boolean,
 ): Promise<{valid: boolean; userId: string}> => {
-    if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+    if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
         return {valid: false, userId: ''};
     }
     if (requireRegisteredServerDb && !(serverUrl in DatabaseManager.serverDatabases)) {
@@ -378,7 +395,7 @@ const isSessionStillValid = async (
 
     // Re-check lifecycle epoch and server presence AFTER the async DB read so a
     // logout/DB removal occurring while getCurrentUserId was deferred is never missed.
-    if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+    if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
         return {valid: false, userId: ''};
     }
     if (requireRegisteredServerDb && !(serverUrl in DatabaseManager.serverDatabases)) {
@@ -395,7 +412,7 @@ const executeSessionPropsPut = async (
     options: SyncSessionPropsOptions,
 ): Promise<SyncSessionPropsResult> => {
     const {force = false, groupLabel} = options;
-    const startEpoch = serverLifecycleEpoch.get(serverUrl) ?? 0;
+    const startEpoch = getCurrentServerEpoch(serverUrl);
 
     if (force) {
         let fallbackToken = '';
@@ -416,7 +433,7 @@ const executeSessionPropsPut = async (
             const res = await checkNotifications();
             const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
 
-            if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+            if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
                 return {};
             }
 
@@ -433,7 +450,7 @@ const executeSessionPropsPut = async (
             );
 
             const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, false);
-            if (!sessionCheck.valid || (serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch) {
+            if (!sessionCheck.valid || getCurrentServerEpoch(serverUrl) !== startEpoch) {
                 return {};
             }
 
@@ -449,7 +466,7 @@ const executeSessionPropsPut = async (
             }
             return {};
         } catch (error) {
-            if ((serverLifecycleEpoch.get(serverUrl) ?? 0) === startEpoch && (latestDeviceToken || fallbackToken)) {
+            if (getCurrentServerEpoch(serverUrl) === startEpoch && (latestDeviceToken || fallbackToken)) {
                 pendingSyncServers.add(serverUrl);
             }
             logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
@@ -479,7 +496,7 @@ const executeSessionPropsPut = async (
         logDebug('PushProvider: failed to read VoIP device token', getFullErrorMessage(error));
     }
 
-    if ((serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
+    if (getCurrentServerEpoch(serverUrl) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
         return {};
     }
 
@@ -505,7 +522,7 @@ const executeSessionPropsPut = async (
         );
 
         const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, true);
-        if (!sessionCheck.valid || (serverLifecycleEpoch.get(serverUrl) ?? 0) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
+        if (!sessionCheck.valid || getCurrentServerEpoch(serverUrl) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
             return {};
         }
 
@@ -521,7 +538,7 @@ const executeSessionPropsPut = async (
         // so the server always converges to the newest token.
         return executeSessionPropsPut(serverUrl, {force: false});
     } catch (error) {
-        if ((serverLifecycleEpoch.get(serverUrl) ?? 0) === startEpoch) {
+        if (getCurrentServerEpoch(serverUrl) === startEpoch) {
             pendingSyncServers.add(serverUrl);
         }
         logDebug('PushProvider: failed to sync device token with server', serverUrl, getFullErrorMessage(error));
@@ -539,6 +556,7 @@ export const syncSessionPropsForServer = (
     serverUrl: string,
     options: SyncSessionPropsOptions = {},
 ): Promise<SyncSessionPropsResult> => {
+    ensureServerRemovedSubscribed();
     const existing = inFlightSyncByServer.get(serverUrl);
     if (existing) {
         return existing.then(() => {
@@ -563,6 +581,7 @@ export const syncDeviceTokenWithServers = async (deviceToken: string): Promise<v
         return;
     }
 
+    ensureServerRemovedSubscribed();
     latestDeviceToken = deviceToken;
     await hydrateConfirmedServerTokensIfNeeded();
 
@@ -599,6 +618,7 @@ export const syncDeviceTokenWithServers = async (deviceToken: string): Promise<v
 };
 
 export const flushPendingDeviceTokenSync = async (serverUrl: string): Promise<void> => {
+    ensureServerRemovedSubscribed();
     await hydrateConfirmedServerTokensIfNeeded();
 
     if (!hasPendingDeviceTokenSync(serverUrl)) {

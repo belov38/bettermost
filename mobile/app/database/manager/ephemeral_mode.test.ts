@@ -36,6 +36,8 @@ jest.mock('@init/credentials', () => ({
     removePreauthSecret: jest.fn(),
 }));
 
+import {NativeModules, Platform} from 'react-native';
+
 import DatabaseManager from '@database/manager';
 import {getServer} from '@queries/app/servers';
 
@@ -83,5 +85,39 @@ describe('DatabaseManager ZPM wiring', () => {
         });
 
         expect(deleteDbSpy).not.toHaveBeenCalled();
+    });
+
+    it('deleteServerDatabase clears native confirmed push registration and advances epoch even before push_provider subscribes', async () => {
+        const originalOS = Platform.OS;
+        const originalNative = NativeModules.BettermostPushProvider;
+        const originalAppDb = DatabaseManager.appDatabase;
+        try {
+            Platform.OS = 'android';
+            const clearMock = jest.fn();
+            NativeModules.BettermostPushProvider = {
+                clearConfirmedServerDeviceToken: clearMock,
+            };
+            const updateMock = jest.fn(async (fn: (record: {lastActiveAt: number; identifier: string}) => void) => {
+                fn({lastActiveAt: 100, identifier: 'id-1'});
+            });
+            DatabaseManager.appDatabase = {
+                database: {
+                    write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                },
+            } as any;
+            jest.mocked(getServer).mockResolvedValue({update: updateMock} as unknown as ServersModel);
+            jest.spyOn(DatabaseManager as any, 'deleteServerDatabaseFiles').mockResolvedValue(undefined);
+
+            const beforeEpoch = DatabaseManager.getServerLifecycleEpoch(serverUrl);
+            await DatabaseManager.deleteServerDatabase(serverUrl);
+
+            const afterEpoch = DatabaseManager.getServerLifecycleEpoch(serverUrl);
+            expect(afterEpoch).toBe(beforeEpoch + 1);
+            expect(clearMock).toHaveBeenCalledWith(serverUrl, afterEpoch);
+        } finally {
+            Platform.OS = originalOS;
+            NativeModules.BettermostPushProvider = originalNative;
+            DatabaseManager.appDatabase = originalAppDb;
+        }
     });
 });

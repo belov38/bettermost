@@ -372,9 +372,7 @@ describe('push_provider', () => {
         const mockClient = {setExtraSessionProps: jest.fn().mockResolvedValue({})};
         const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
 
-        const syncPromise = force ?
-            syncSessionPropsForServer(serverUrl, {force: true}) :
-            syncDeviceTokenWithServers('huawei_rn-v2:hms-old-user');
+        const syncPromise = force ? syncSessionPropsForServer(serverUrl, {force: true}) : syncDeviceTokenWithServers('huawei_rn-v2:hms-old-user');
 
         // Wait until PUT has resolved and execution is suspended on deferred post-PUT getCurrentUserId.
         await new Promise((resolve) => setImmediate(resolve));
@@ -393,6 +391,32 @@ describe('push_provider', () => {
         expect(nativeWrites).toEqual(['clear']);
 
         getClientSpy.mockRestore();
+    });
+
+    it('should inherit DatabaseManager server lifecycle epoch after cold-start logout before first sync', async () => {
+        const serverUrl = 'https://cold-restart.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        const originalGetEpoch = DatabaseManager.getServerLifecycleEpoch;
+        DatabaseManager.getServerLifecycleEpoch = jest.fn().mockReturnValue(1);
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-2');
+
+        const mockClient = {setExtraSessionProps: jest.fn().mockResolvedValue({})};
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
+
+        try {
+            await syncDeviceTokenWithServers('huawei_rn-v2:hms-user2');
+            expect(NativeModules.BettermostPushProvider.confirmServerDeviceToken).toHaveBeenCalledWith(
+                serverUrl,
+                'huawei_rn-v2:hms-user2',
+                'user-2',
+                1,
+            );
+        } finally {
+            DatabaseManager.getServerLifecycleEpoch = originalGetEpoch;
+            getClientSpy.mockRestore();
+        }
     });
 
     it('should serialize per-server syncs so a newer token B always supersedes an in-flight token A', async () => {

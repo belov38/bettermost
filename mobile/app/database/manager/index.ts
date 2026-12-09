@@ -45,9 +45,14 @@ const APP_DATABASE = 'app';
 class DatabaseManagerSingleton {
     public appDatabase?: AppDatabase;
     public serverDatabases: ServerDatabases = {};
-    private serverRemovedListeners: Set<(serverUrl: string) => void> = new Set();
+    private serverRemovedListeners: Set<(serverUrl: string, lifecycleEpoch: number) => void> = new Set();
+    private serverLifecycleEpochs: Map<string, number> = new Map();
 
-    public onServerRemoved = (listener: (serverUrl: string) => void) => {
+    public getServerLifecycleEpoch = (serverUrl: string): number => {
+        return this.serverLifecycleEpochs.get(serverUrl) ?? 0;
+    };
+
+    public onServerRemoved = (listener: (serverUrl: string, lifecycleEpoch: number) => void) => {
         this.serverRemovedListeners.add(listener);
         return () => {
             this.serverRemovedListeners.delete(listener);
@@ -55,10 +60,13 @@ class DatabaseManagerSingleton {
     };
 
     private notifyServerRemoved = (serverUrl: string) => {
+        const nextEpoch = (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1;
+        this.serverLifecycleEpochs.set(serverUrl, nextEpoch);
+
         let handled = false;
         for (const listener of this.serverRemovedListeners) {
             try {
-                listener(serverUrl);
+                listener(serverUrl, nextEpoch);
                 handled = true;
             } catch {
                 // Best-effort cleanup hook
@@ -66,9 +74,9 @@ class DatabaseManagerSingleton {
         }
         if (!handled && Platform.OS === 'android') {
             try {
-                NativeModules.BettermostPushProvider?.clearConfirmedServerDeviceToken?.(serverUrl, -1);
+                NativeModules.BettermostPushProvider?.clearConfirmedServerDeviceToken?.(serverUrl, nextEpoch);
             } catch {
-                // Best-effort native cleanup if push_provider is not yet loaded
+                // Best-effort native cleanup before push_provider subscribes (e.g. cold-start logout)
             }
         }
     };
