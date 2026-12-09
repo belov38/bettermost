@@ -16,6 +16,7 @@ jest.mock('@nozbe/watermelondb/adapters/sqlite', () => {
 // Mock @queries/app/servers to break the circular dependency with @database/manager.
 jest.mock('@queries/app/servers', () => ({
     getServer: jest.fn(),
+    getServerStrict: jest.fn(),
 }));
 
 jest.mock('@utils/mattermost_managed', () => ({
@@ -39,7 +40,7 @@ jest.mock('@init/credentials', () => ({
 import {NativeModules, Platform} from 'react-native';
 
 import DatabaseManager from '@database/manager';
-import {getServer} from '@queries/app/servers';
+import {getServer, getServerStrict} from '@queries/app/servers';
 
 import type ServersModel from '@typings/database/models/app/servers';
 
@@ -103,6 +104,11 @@ describe('DatabaseManager ZPM wiring', () => {
             DatabaseManager.appDatabase = {
                 database: {
                     write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                    collections: {
+                        get: jest.fn(() => ({
+                            create: jest.fn(async () => undefined),
+                        })),
+                    },
                 },
             } as any;
             jest.mocked(getServer).mockResolvedValue({update: updateMock} as unknown as ServersModel);
@@ -137,6 +143,11 @@ describe('DatabaseManager ZPM wiring', () => {
             DatabaseManager.appDatabase = {
                 database: {
                     write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                    collections: {
+                        get: jest.fn(() => ({
+                            create: jest.fn(async () => undefined),
+                        })),
+                    },
                 },
             } as any;
 
@@ -144,14 +155,14 @@ describe('DatabaseManager ZPM wiring', () => {
             const deferredServer = new Promise<ServersModel>((resolve) => {
                 resolveGetServer = resolve;
             });
-            jest.mocked(getServer).mockReturnValueOnce(deferredServer);
+            jest.mocked(getServerStrict).mockReturnValueOnce(deferredServer);
 
             const deletePromise = DatabaseManager.deleteServerDatabase(targetServerUrl, {
                 expectedDatabase: dbA,
                 expectedLifecycleEpoch: expectedEpoch,
             });
 
-            // Simulate concurrent sign-in replacing DB for user B while getServer is pending.
+            // Simulate concurrent sign-in replacing DB for user B while getServerStrict is pending.
             DatabaseManager.serverDatabases[targetServerUrl] = {database: dbB} as any;
             resolveGetServer({update: updateMock} as unknown as ServersModel);
 
@@ -160,6 +171,123 @@ describe('DatabaseManager ZPM wiring', () => {
             expect(updateMock).not.toHaveBeenCalled();
             expect(deleteFilesSpy).not.toHaveBeenCalled();
             expect(DatabaseManager.serverDatabases[targetServerUrl]?.database).toBe(dbB);
+        } finally {
+            DatabaseManager.appDatabase = originalAppDb;
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        }
+    });
+
+    it('deleteServerDatabase surfaces strict lookup failure instead of reporting false success', async () => {
+        const originalAppDb = DatabaseManager.appDatabase;
+        const originalServerDatabases = DatabaseManager.serverDatabases;
+        const targetServerUrl = 'https://strict-lookup-fail.example.com';
+        const dbA = {id: 'db-A'} as any;
+        try {
+            DatabaseManager.serverDatabases = {
+                [targetServerUrl]: {database: dbA} as any,
+            };
+            DatabaseManager.appDatabase = {
+                database: {write: jest.fn()},
+            } as any;
+            const expectedEpoch = DatabaseManager.getServerLifecycleEpoch(targetServerUrl);
+            jest.mocked(getServerStrict).mockRejectedValueOnce(new Error('sqlite io error'));
+
+            await expect(DatabaseManager.deleteServerDatabase(targetServerUrl, {
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: expectedEpoch,
+            })).rejects.toThrow('sqlite io error');
+        } finally {
+            DatabaseManager.appDatabase = originalAppDb;
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        }
+    });
+
+    it('fences createServerDatabase until committed guarded deletion finishes handle and file cleanup', async () => {
+        const originalAppDb = DatabaseManager.appDatabase;
+        const originalServerDatabases = DatabaseManager.serverDatabases;
+        const targetServerUrl = 'https://fenced-cleanup.example.com';
+        const dbA = {id: 'db-A'} as any;
+        try {
+            DatabaseManager.serverDatabases = {
+                [targetServerUrl]: {database: dbA} as any,
+            };
+            const expectedEpoch = DatabaseManager.getServerLifecycleEpoch(targetServerUrl);
+            const events: string[] = [];
+
+            let resolveFileDelete!: () => void;
+            const deferredFileDelete = new Promise<void>((resolve) => {
+                resolveFileDelete = () => {
+                    events.push('delete-files-done');
+                    resolve();
+                };
+            });
+
+            let createPromise: Promise<unknown> | undefined;
+            const updateMock = jest.fn(async (fn: (record: {lastActiveAt: number; identifier: string}) => void) => {
+                fn({lastActiveAt: 100, identifier: 'id-1'});
+                events.push('row-updated');
+
+                // Start a concurrent createServerDatabase right after the row write commits,
+                // before handle/file cleanup finishes.
+                createPromise = DatabaseManager.createServerDatabase({
+                    config: {
+                        dbName: targetServerUrl,
+                        displayName: 'B',
+                        identifier: 'id-b',
+                        serverUrl: targetServerUrl,
+                    },
+                }).then((res) => {
+                    events.push('create-finished');
+                    return res;
+                });
+            });
+
+            DatabaseManager.appDatabase = {
+                database: {
+                    write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                    collections: {
+                        get: jest.fn(() => ({
+                            create: jest.fn(async () => undefined),
+                        })),
+                    },
+                },
+            } as any;
+            jest.mocked(getServerStrict).mockResolvedValueOnce({update: updateMock} as unknown as ServersModel);
+            jest.mocked(getServer).mockImplementation(async () => {
+                events.push('create-getServer');
+                return undefined;
+            });
+            jest.spyOn(DatabaseManager as any, 'deleteServerDatabaseFiles').mockImplementationOnce(async () => {
+                events.push('delete-files-start');
+                await deferredFileDelete;
+            });
+
+            const deletePromise = DatabaseManager.deleteServerDatabase(targetServerUrl, {
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: expectedEpoch,
+            });
+
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+
+            // File deletion has started, and createServerDatabase MUST be fenced before getServer/open.
+            expect(events).toEqual(['row-updated', 'delete-files-start']);
+            expect(DatabaseManager.serverDatabases[targetServerUrl]).toBeUndefined();
+
+            resolveFileDelete();
+            const deleted = await deletePromise;
+            await createPromise;
+
+            // Cleanup completed before createServerDatabase proceeded to getServer/open,
+            // and deleteServerDatabase reported false so terminateSession skips post-DB cookie/cache wipes for B.
+            expect(deleted).toBe(false);
+            expect(events).toEqual([
+                'row-updated',
+                'delete-files-start',
+                'delete-files-done',
+                'create-getServer',
+                'create-finished',
+            ]);
         } finally {
             DatabaseManager.appDatabase = originalAppDb;
             DatabaseManager.serverDatabases = originalServerDatabases;

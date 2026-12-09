@@ -29,9 +29,9 @@ import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
 import {getServerCredentialEpoch} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
-import {getDeviceToken} from '@queries/app/global';
+import {getDeviceTokenStrict} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
-import {getCurrentChannelId, getCurrentUserId} from '@queries/servers/system';
+import {getCurrentChannelId, getCurrentUserId, getExpiredSession} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById} from '@queries/servers/thread';
 import EphemeralStore from '@store/ephemeral_store';
 import InAppNotificationStore from '@store/in_app_notification_store';
@@ -280,6 +280,27 @@ class PushNotificationsSingleton {
         }
     };
 
+    private isConfirmedLocalSessionExpiry = async (serverUrl: string, notification: NotificationWithData): Promise<boolean> => {
+        const payload = notification.payload;
+        if (!payload || payload.signature || payload.server_id) {
+            return false;
+        }
+        const hasLocalMarker = Boolean(payload.userInfo?.local || payload.ack_id === serverUrl);
+        if (!hasLocalMarker) {
+            return false;
+        }
+        const database = DatabaseManager.serverDatabases[serverUrl]?.database;
+        if (!database) {
+            return false;
+        }
+        try {
+            const expiredSession = await getExpiredSession(database);
+            return Boolean(expiredSession?.id || expiredSession?.notificationId);
+        } catch {
+            return false;
+        }
+    };
+
     handleSessionNotification = async (notification: NotificationWithData) => {
         logInfo('Session expired notification');
 
@@ -294,10 +315,31 @@ class PushNotificationsSingleton {
             const expectedDatabase = expectedUserId ? DatabaseManager.serverDatabases[serverUrl]?.database : undefined;
 
             if (notification.userInteraction) {
-                if (expectedUserId && !(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
-                    logDebug('PushNotifications: skipping stale session expiry interaction after account/session change', serverUrl);
+                if (expectedUserId) {
+                    if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
+                        logDebug('PushNotifications: skipping stale session expiry interaction after account/session change', serverUrl);
+                        return;
+                    }
+                    DeviceEventEmitter.emit(Events.SESSION_EXPIRED, {
+                        serverUrl,
+                        expectedUserId,
+                        expectedLifecycleEpoch: startEpoch,
+                        expectedCredentialEpoch: startCredentialEpoch,
+                    });
                     return;
                 }
+
+                if (Platform.OS === 'android') {
+                    // On Android, an unverified remote or compatibility-only session interaction
+                    // must never authorize destructive teardown; allow only a confirmed local
+                    // scheduled session-expiry notification.
+                    const confirmedLocal = await this.isConfirmedLocalSessionExpiry(serverUrl, notification);
+                    if (!confirmedLocal) {
+                        logDebug('PushNotifications: rejecting unverified Android session interaction without signed recipient or local expiry record', serverUrl);
+                        return;
+                    }
+                }
+
                 DeviceEventEmitter.emit(Events.SESSION_EXPIRED, serverUrl);
                 return;
             }
@@ -505,13 +547,6 @@ class PushNotificationsSingleton {
             }
 
             const token = formatDeviceToken(prefix, deviceToken);
-            let previousToken = '';
-            try {
-                previousToken = await getDeviceToken();
-            } catch {
-                // App database may not be initialized yet in tests or early startup.
-            }
-
             const isFirstRegistration = !this.configured;
             const rollbackOnFailure = () => {
                 if (isFirstRegistration) {
@@ -521,6 +556,18 @@ class PushNotificationsSingleton {
                     this.lastAndroidTokenSequence = previousSequence;
                 }
             };
+
+            let previousToken = '';
+            try {
+                // Distinguish a genuinely absent deviceToken row ('') from an
+                // app-DB lookup failure (throws) so a transient read error can
+                // never skip legacy seeding and overwrite a live previous token.
+                previousToken = await getDeviceTokenStrict();
+            } catch (error) {
+                logWarning('PushNotifications: aborting token replacement because reading previous device token failed', getFullErrorMessage(error));
+                rollbackOnFailure();
+                return;
+            }
 
             const tokenChanged = previousToken !== token;
             if (tokenChanged && previousToken) {

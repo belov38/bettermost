@@ -5,6 +5,7 @@ import {Tutorial} from '@constants';
 import DatabaseManager from '@database/manager';
 import {
     getDeviceToken,
+    getDeviceTokenStrict,
     getDontAskForReview,
     getFirstLaunch,
     getLastAskedForReview,
@@ -81,6 +82,18 @@ describe('/app/actions/app/global', () => {
         expect(result).toEqual({error: expect.any(Error)});
         await expect(getDeviceToken()).resolves.toBe(previousToken);
         writeSpy.mockRestore();
+    });
+
+    test('getDeviceTokenStrict distinguishes absent row from database read error', async () => {
+        const current = await getDeviceTokenStrict();
+        expect(typeof current).toBe('string');
+
+        const {database} = DatabaseManager.getAppDatabaseAndOperator();
+        const getSpy = jest.spyOn(database, 'get').mockImplementationOnce(() => {
+            throw new Error('app db locked');
+        });
+        await expect(getDeviceTokenStrict()).rejects.toThrow('app db locked');
+        getSpy.mockRestore();
     });
 
     test('storeOnboardingViewedValue', async () => {

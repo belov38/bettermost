@@ -645,6 +645,52 @@ class PushProviderSelectorTest {
     }
 
     @Test
+    fun confirmServerDeviceTokenRollsBackOnCommitFailureAcrossABCAndRestart() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val prefs = ctx.getFakePrefs("bettermost_push_provider")
+            val serverUrl = "https://chat.example.com"
+            val key = generateEcKeyPair()
+            val pub = Base64.getEncoder().encodeToString(key.public.encoded)
+            val tokA = "android_rn-v2:tok-A"
+            val tokB = "huawei_rn-v2:IQAAA:tok-B"
+            val tokC = "huawei_rn-v2:IQAAA:tok-C"
+
+            // A commits durably.
+            assertTrue(PushProviderManager.confirmServerDeviceToken(ctx, serverUrl, tokA, "user-1", lifecycleEpoch = 0L))
+
+            // A -> B fails commit(): MUST return false and roll back to A in memory and on disk.
+            prefs.failNextCommit = true
+            assertFalse(PushProviderManager.confirmServerDeviceToken(ctx, serverUrl, tokB, "user-1", lifecycleEpoch = 0L))
+            assertEquals(ConfirmedServerRegistration(tokA, "user-1"), PushProviderManager.getConfirmedServerRegistrations(ctx)[serverUrl])
+
+            // Eligible old push on A still verifies while B failed to persist.
+            val sigA = signPushJwt(key.private, "ack-still-A", "tok-A")
+            assertEquals(
+                CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED,
+                CustomPushNotificationHelper.evaluatePushSignature(
+                    ctx, sigA, serverUrl, "ack-still-A", "android_rn", CustomPushNotificationHelper.PUSH_TYPE_MESSAGE,
+                    true, false, "10.5.0", pub, "\"$tokB\"", "user-1",
+                ),
+            )
+
+            // Subsequent C commits durably and survives process kill.
+            assertTrue(PushProviderManager.confirmServerDeviceToken(ctx, serverUrl, tokC, "user-1", lifecycleEpoch = 0L))
+            ctx.simulateProcessKill()
+            assertEquals(ConfirmedServerRegistration(tokC, "user-1"), PushProviderManager.getConfirmedServerRegistrations(ctx)[serverUrl])
+
+            // Failed commit after C keeps C durably across another process kill.
+            prefs.failNextCommit = true
+            assertFalse(PushProviderManager.confirmServerDeviceToken(ctx, serverUrl, "huawei_rn-v2:IQAAA:tok-D", "user-1", lifecycleEpoch = 0L))
+            ctx.simulateProcessKill()
+            assertEquals(ConfirmedServerRegistration(tokC, "user-1"), PushProviderManager.getConfirmedServerRegistrations(ctx)[serverUrl])
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
     fun nativeEpochRejectsStaleQueuedConfirmAfterLogoutClear() {
         PushProviderManager.resetForTesting()
         try {

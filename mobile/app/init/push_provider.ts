@@ -9,7 +9,7 @@ import {Device} from '@constants';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
-import {getAllServers} from '@queries/app/servers';
+import {getAllServersStrict} from '@queries/app/servers';
 import {getConfigValue, getCurrentUserId} from '@queries/servers/system';
 import {getFullErrorMessage} from '@utils/errors';
 import {isMinimumServerVersion} from '@utils/helpers';
@@ -43,7 +43,7 @@ type BettermostPushProviderNativeModule = {
     getLastRegisteredToken?: () => Promise<AndroidPushTokenEvent | null>;
     seedServerDeviceTokensIfAbsent?: (serverUserIds: Record<string, string>, deviceToken: string) => Promise<boolean | void>;
     getConfirmedServerDeviceTokens?: () => Promise<Record<string, ConfirmedServerEntry | string> | null>;
-    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string, lifecycleEpoch?: number) => void;
+    confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string, lifecycleEpoch?: number) => Promise<boolean | void> | boolean | void;
     clearConfirmedServerDeviceToken?: (serverUrl: string, lifecycleEpoch?: number) => void;
 };
 
@@ -111,15 +111,30 @@ export const getDeviceTokenForLogin = (deviceToken: string): string => {
     return isAlternativeAndroidPushToken(deviceToken) ? '' : deviceToken;
 };
 
-const confirmServerAndroidPushToken = (serverUrl: string, deviceToken: string, userId: string, lifecycleEpoch: number): void => {
-    if (Platform.OS !== 'android' || !serverUrl || !deviceToken) {
-        return;
+const confirmServerAndroidPushToken = async (
+    serverUrl: string,
+    deviceToken: string,
+    userId: string,
+    lifecycleEpoch: number,
+): Promise<boolean> => {
+    if (Platform.OS !== 'android') {
+        return true;
+    }
+    if (!serverUrl || !deviceToken) {
+        return false;
+    }
+
+    const confirmNative = getNativePushProvider()?.confirmServerDeviceToken;
+    if (!confirmNative) {
+        return true;
     }
 
     try {
-        getNativePushProvider()?.confirmServerDeviceToken?.(serverUrl, deviceToken, userId, lifecycleEpoch);
+        const persisted = await confirmNative(serverUrl, deviceToken, userId, lifecycleEpoch);
+        return persisted !== false;
     } catch (error) {
         logDebug('PushProvider: failed to confirm server device token', getFullErrorMessage(error));
+        return false;
     }
 };
 
@@ -193,7 +208,7 @@ const getAuthoritativeExistingServerUrls = async (): Promise<{urls: string[]; co
     const urls = new Set<string>(Object.keys(DatabaseManager.serverDatabases));
     let complete = true;
     try {
-        const allServers = await getAllServers();
+        const allServers = await getAllServersStrict();
         for (const server of allServers) {
             if (server?.url && server.identifier && server.lastActiveAt > 0) {
                 urls.add(server.url);
@@ -549,8 +564,22 @@ const executeSessionPropsPut = async (
             return {};
         }
 
+        const nativeConfirmed = await confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId, startEpoch);
+        if (!nativeConfirmed) {
+            if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                pendingSyncServers.add(serverUrl);
+            }
+            logDebug('PushProvider: native confirmation commit failed; preserving prior confirmed token and retrying later', serverUrl);
+            return {error: new Error('failed to persist confirmed server push token')};
+        }
+
+        // Re-check lifecycle epoch and DB presence after awaiting native commit
+        // before advancing JS synced state.
+        if (getCurrentServerEpoch(serverUrl) !== startEpoch || !(serverUrl in DatabaseManager.serverDatabases)) {
+            return {};
+        }
+
         syncedEntryByServer.set(serverUrl, {token: targetToken, userId: sessionCheck.userId});
-        confirmServerAndroidPushToken(serverUrl, targetToken, sessionCheck.userId, startEpoch);
 
         if (!latestDeviceToken || latestDeviceToken === targetToken) {
             pendingSyncServers.delete(serverUrl);

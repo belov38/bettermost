@@ -46,10 +46,22 @@ type LogoutCallbackArg = {
     expectedCredentialEpoch?: number;
 }
 
+type SessionExpiredCallbackArg = string | {
+    serverUrl: string;
+    expectedUserId?: string;
+    expectedLifecycleEpoch?: number;
+    expectedCredentialEpoch?: number;
+};
+
+type QueuedSessionTermination =
+    | {kind: 'logout'; arg: LogoutCallbackArg}
+    | {kind: 'expired'; arg: SessionExpiredCallbackArg};
+
 export class SessionManagerSingleton {
     private previousAppState: AppStateStatus;
     private scheduling = false;
     private terminatingSessionUrl = new Set<string>();
+    private pendingTerminationsByUrl = new Map<string, QueuedSessionTermination[]>();
     private appStateChangeListener: NativeEventSubscription | undefined;
     private appStateBlurListener: NativeEventSubscription | undefined;
     private appStateFocusListener: NativeEventSubscription | undefined;
@@ -187,15 +199,47 @@ export class SessionManagerSingleton {
         }
     };
 
-    private onLogout = async ({
-        serverUrl,
-        removeServer,
-        auditEventId,
-        expectedUserId,
-        expectedLifecycleEpoch,
-        expectedCredentialEpoch,
-    }: LogoutCallbackArg) => {
+    private enqueuePendingTermination = (serverUrl: string, item: QueuedSessionTermination) => {
+        const queue = this.pendingTerminationsByUrl.get(serverUrl);
+        if (queue) {
+            queue.push(item);
+        } else {
+            this.pendingTerminationsByUrl.set(serverUrl, [item]);
+        }
+    };
+
+    private drainNextPendingTermination = (serverUrl: string) => {
+        const queue = this.pendingTerminationsByUrl.get(serverUrl);
+        if (!queue?.length) {
+            this.pendingTerminationsByUrl.delete(serverUrl);
+            return;
+        }
+        const next = queue.shift()!;
+        if (!queue.length) {
+            this.pendingTerminationsByUrl.delete(serverUrl);
+        }
+        if (next.kind === 'logout') {
+            this.onLogout(next.arg);
+        } else {
+            this.onSessionExpired(next.arg);
+        }
+    };
+
+    private onLogout = async (arg: LogoutCallbackArg) => {
+        const {
+            serverUrl,
+            removeServer,
+            auditEventId,
+            expectedUserId,
+            expectedLifecycleEpoch,
+            expectedCredentialEpoch,
+        } = arg;
         if (this.terminatingSessionUrl.has(serverUrl)) {
+            // Never drop a verified recipient-bound wipe (e.g. for a replacement
+            // account) while an older teardown on the same URL is winding down.
+            if (expectedUserId) {
+                this.enqueuePendingTermination(serverUrl, {kind: 'logout', arg});
+            }
             return;
         }
         try {
@@ -283,6 +327,7 @@ export class SessionManagerSingleton {
             }
         } finally {
             this.terminatingSessionUrl.delete(serverUrl);
+            this.drainNextPendingTermination(serverUrl);
         }
     };
 
@@ -304,24 +349,74 @@ export class SessionManagerSingleton {
         }
     };
 
-    private onSessionExpired = async (serverUrl: string) => {
+    private onSessionExpired = async (arg: SessionExpiredCallbackArg) => {
+        const serverUrl = typeof arg === 'string' ? arg : arg.serverUrl;
+        const expectedUserId = typeof arg === 'string' ? undefined : arg.expectedUserId;
+        const expectedLifecycleEpoch = typeof arg === 'string' ? undefined : arg.expectedLifecycleEpoch;
+        const expectedCredentialEpoch = typeof arg === 'string' ? undefined : arg.expectedCredentialEpoch;
+
+        if (this.terminatingSessionUrl.has(serverUrl)) {
+            if (expectedUserId) {
+                this.enqueuePendingTermination(serverUrl, {kind: 'expired', arg});
+            }
+            return;
+        }
+
         this.terminatingSessionUrl.add(serverUrl);
 
         try {
-        // logout is not doing anything in this scenario, but we keep it
-        // to keep the same flow as other logout scenarios.
+            let sessionTarget: ExpectedSessionTarget | undefined;
+            if (expectedUserId) {
+                const captured = await this.captureExpectedSessionTarget(
+                    serverUrl,
+                    expectedUserId,
+                    expectedLifecycleEpoch,
+                    expectedCredentialEpoch,
+                );
+                if (!captured) {
+                    logDebug('SessionManager: skipping stale session expiration because active account/session changed or is unavailable', serverUrl);
+                    return;
+                }
+                sessionTarget = captured;
+            }
+
+            // logout is not doing anything in this scenario, but we keep it
+            // to keep the same flow as other logout scenarios.
             await logout(serverUrl, undefined, {skipServerLogout: true, skipEvents: true});
 
-            await terminateSession(serverUrl, false);
+            if (sessionTarget && !(await isExpectedSessionTargetActive(serverUrl, sessionTarget))) {
+                logDebug('SessionManager: aborting stale session expiration before terminateSession because active account changed', serverUrl);
+                return;
+            }
+
+            const result = await terminateSession(serverUrl, false, sessionTarget);
+            if (result.aborted) {
+                logDebug('SessionManager: aborted stale session expiration during terminateSession because active account/session changed', serverUrl);
+                return;
+            }
+            const postTerminateEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
+
+            if (sessionTarget && (await hasNewSessionStartedForServer(serverUrl, sessionTarget, postTerminateEpoch))) {
+                logDebug('SessionManager: skipping post-expiration cleanup because a new session started on server', serverUrl);
+                return;
+            }
+
             SecurityManager.removeServer(serverUrl);
             EphemeralModeManager.removeServer(serverUrl);
             SessionAttributesManager.removeServer(serverUrl);
             await IntuneManager.unenrollServer(serverUrl, true);
 
+            if (sessionTarget && (await hasNewSessionStartedForServer(serverUrl, sessionTarget, postTerminateEpoch))) {
+                return;
+            }
+
             const activeServerUrl = await DatabaseManager.getActiveServerUrl();
             const serverDisplayName = await getServerDisplayName(serverUrl);
 
             const launchRoute = await determineRouteFromLaunchProps({launchType: Launch.Normal, serverUrl, displayName: serverDisplayName});
+            if (sessionTarget && (await hasNewSessionStartedForServer(serverUrl, sessionTarget, postTerminateEpoch))) {
+                return;
+            }
             router.replace({pathname: launchRoute.route, params: propsToParams(launchRoute.params)});
             if (activeServerUrl) {
                 addNewServer(EphemeralStore.getTheme(), serverUrl, serverDisplayName);
@@ -330,6 +425,7 @@ export class SessionManagerSingleton {
             }
         } finally {
             this.terminatingSessionUrl.delete(serverUrl);
+            this.drainNextPendingTermination(serverUrl);
         }
     };
 }

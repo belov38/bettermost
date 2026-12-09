@@ -8,7 +8,7 @@ import {Device} from '@constants';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
-import {getAllServers} from '@queries/app/servers';
+import {getAllServersStrict} from '@queries/app/servers';
 import {getConfigValue, getCurrentUserId} from '@queries/servers/system';
 
 import {
@@ -41,6 +41,7 @@ jest.mock('@queries/app/global', () => ({
 
 jest.mock('@queries/app/servers', () => ({
     getAllServers: jest.fn(),
+    getAllServersStrict: jest.fn(),
 }));
 
 jest.mock('@queries/servers/system', () => ({
@@ -72,7 +73,7 @@ describe('push_provider', () => {
             database: {},
             operator: {},
         }) as unknown as typeof DatabaseManager.getServerDatabaseAndOperator;
-        jest.mocked(getAllServers).mockResolvedValue([]);
+        jest.mocked(getAllServersStrict).mockResolvedValue([]);
         jest.mocked(getConfigValue).mockResolvedValue('10.2.0');
         jest.mocked(getCurrentUserId).mockResolvedValue('user-1');
         jest.mocked(checkNotifications).mockResolvedValue({status: RESULTS.GRANTED, settings: {}});
@@ -241,7 +242,7 @@ describe('push_provider', () => {
         DatabaseManager.serverDatabases = {
             [serverA]: {database: {}} as ServerDatabase,
         };
-        jest.mocked(getAllServers).mockResolvedValue([
+        jest.mocked(getAllServersStrict).mockResolvedValue([
             {url: serverA, identifier: 'id-a', lastActiveAt: 100} as ServerModel,
             {url: serverB, identifier: 'id-b', lastActiveAt: 90} as ServerModel,
             {url: 'https://logged-out.example.com', identifier: '', lastActiveAt: 0} as ServerModel,
@@ -530,7 +531,7 @@ describe('push_provider', () => {
         getClientSpy.mockRestore();
     });
 
-    it('should preserve confirmed offline servers when getAllServers fails during syncDeviceTokenWithServers', async () => {
+    it('should preserve confirmed offline servers when getAllServersStrict fails during syncDeviceTokenWithServers', async () => {
         const onlineUrl = 'https://online.example.com';
         const offlineUrl = 'https://offline.example.com';
         DatabaseManager.serverDatabases = {
@@ -545,7 +546,7 @@ describe('push_provider', () => {
             clearConfirmedServerDeviceToken: jest.fn(),
         };
 
-        jest.mocked(getAllServers).mockRejectedValueOnce(new Error('app db locked'));
+        jest.mocked(getAllServersStrict).mockRejectedValueOnce(new Error('app db locked'));
 
         const mockClient = {
             setExtraSessionProps: jest.fn().mockResolvedValue({}),
@@ -566,7 +567,7 @@ describe('push_provider', () => {
         DatabaseManager.serverDatabases = {
             [serverUrl]: {database: {}} as ServerDatabase,
         };
-        jest.mocked(getAllServers).mockResolvedValue([]);
+        jest.mocked(getAllServersStrict).mockResolvedValue([]);
 
         const seedMock = jest.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('commit failed')).mockResolvedValueOnce(true);
         NativeModules.BettermostPushProvider = {
@@ -581,5 +582,57 @@ describe('push_provider', () => {
         // Already-seeded entry counts as success without needing another native write.
         await expect(seedLegacyServerDeviceTokens('android_rn-v2:old')).resolves.toBe(true);
         expect(seedMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('should retain prior confirmed token and pending sync across A -> B (commit false) -> C (commit true) and restart', async () => {
+        const serverUrl = 'https://abc.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-1');
+
+        let persistedToken = 'android_rn-v2:tok-A';
+        const confirmMock = jest.fn().
+            mockResolvedValueOnce(false).
+            mockImplementationOnce(async (_url: string, token: string) => {
+                persistedToken = token;
+                return true;
+            });
+
+        NativeModules.BettermostPushProvider = {
+            getConfirmedServerDeviceTokens: jest.fn(async () => ({
+                [serverUrl]: {token: persistedToken, userId: 'user-1'},
+            })),
+            confirmServerDeviceToken: confirmMock,
+            clearConfirmedServerDeviceToken: jest.fn(),
+        };
+
+        const mockClient = {
+            setExtraSessionProps: jest.fn().mockResolvedValue({}),
+        };
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
+
+        // 1. Rotate A -> B: PUT succeeds, native commit returns false -> pending stays true, persisted stays A.
+        await syncDeviceTokenWithServers('huawei_rn-v2:tok-B');
+        expect(hasPendingDeviceTokenSync(serverUrl)).toBe(true);
+        expect(persistedToken).toBe('android_rn-v2:tok-A');
+
+        // 2. Simulate process restart before C: JS re-hydrates persisted A and detects mismatch with B.
+        resetDeviceTokenSyncState();
+        jest.mocked(getDeviceToken).mockResolvedValue('huawei_rn-v2:tok-B');
+        await flushPendingDeviceTokenSync(serverUrl);
+        expect(persistedToken).toBe('huawei_rn-v2:tok-B');
+        expect(hasPendingDeviceTokenSync(serverUrl)).toBe(false);
+
+        // 3. Rotate B -> C with commit succeeding: converges cleanly to C.
+        confirmMock.mockImplementationOnce(async (_url: string, token: string) => {
+            persistedToken = token;
+            return true;
+        });
+        await syncDeviceTokenWithServers('huawei_rn-v2:tok-C');
+        expect(persistedToken).toBe('huawei_rn-v2:tok-C');
+        expect(hasPendingDeviceTokenSync(serverUrl)).toBe(false);
+
+        getClientSpy.mockRestore();
     });
 });

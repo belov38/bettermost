@@ -117,15 +117,28 @@ class PushProviderModule(
     }
 
     @ReactMethod
-    fun confirmServerDeviceToken(serverUrl: String, deviceToken: String, userId: String?, lifecycleEpoch: Double) {
-        if (serverUrl.isNotBlank() && deviceToken.isNotBlank()) {
-            PushProviderManager.confirmServerDeviceToken(
-                context = reactContext,
-                serverUrl = serverUrl,
-                fullDeviceToken = deviceToken,
-                userId = userId.orEmpty(),
-                lifecycleEpoch = lifecycleEpoch.toLong(),
-            )
+    fun confirmServerDeviceToken(
+        serverUrl: String,
+        deviceToken: String,
+        userId: String?,
+        lifecycleEpoch: Double,
+        promise: Promise,
+    ) {
+        try {
+            val persisted = if (serverUrl.isNotBlank() && deviceToken.isNotBlank()) {
+                PushProviderManager.confirmServerDeviceToken(
+                    context = reactContext,
+                    serverUrl = serverUrl,
+                    fullDeviceToken = deviceToken,
+                    userId = userId.orEmpty(),
+                    lifecycleEpoch = lifecycleEpoch.toLong(),
+                )
+            } else {
+                false
+            }
+            promise.resolve(persisted)
+        } catch (t: Throwable) {
+            promise.reject("PUSH_PROVIDER_CONFIRM_FAILED", t.message, t)
         }
     }
 

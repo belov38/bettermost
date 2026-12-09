@@ -181,6 +181,9 @@ object PushProviderManager {
     /**
      * Records a server session's confirmed device token and account ID ONLY
      * after `PUT /api/v4/users/sessions/device` succeeds for [serverUrl].
+     * Uses synchronous `commit()` and returns whether persistence succeeded;
+     * rolls back in-memory state on `commit() == false` so eligible prior
+     * tokens/routes remain verifiable until durable persistence succeeds.
      * When [lifecycleEpoch] >= 0, rejects any confirmation older than the
      * latest logout/clear epoch recorded for [serverUrl].
      */
@@ -190,21 +193,34 @@ object PushProviderManager {
         fullDeviceToken: String,
         userId: String = "",
         lifecycleEpoch: Long = -1L,
-    ) {
+    ): Boolean {
         if (serverUrl.isBlank() || PushTokenFormat.parse(fullDeviceToken) == null) {
-            return
+            return false
         }
         synchronized(lock) {
             val minEpoch = serverClearEpochs[serverUrl] ?: 0L
             if (lifecycleEpoch >= 0L && lifecycleEpoch < minEpoch) {
-                return
+                return false
             }
             ensureConfirmedTokensLoadedLocked(context)
-            confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(
+            val previous = confirmedServerRegistrations[serverUrl]
+            val next = ConfirmedServerRegistration(
                 token = fullDeviceToken,
                 userId = userId.trim(),
             )
-            persistConfirmedTokensLocked(context, synchronous = true)
+            if (previous == next) {
+                return true
+            }
+            confirmedServerRegistrations[serverUrl] = next
+            val committed = persistConfirmedTokensLocked(context, synchronous = true)
+            if (!committed) {
+                if (previous != null) {
+                    confirmedServerRegistrations[serverUrl] = previous
+                } else {
+                    confirmedServerRegistrations.remove(serverUrl)
+                }
+            }
+            return committed
         }
     }
 

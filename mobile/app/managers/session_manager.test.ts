@@ -555,5 +555,132 @@ describe('SessionManager', () => {
 
             DatabaseManager.serverDatabases = originalServerDatabases;
         });
+
+        it('should abort signed SESSION_EXPIRED when active account switches A -> B while logout is pending', async () => {
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            const dbA = {id: 'db-A'} as any;
+            const dbB = {id: 'db-B'} as any;
+            DatabaseManager.serverDatabases = {
+                [mockServerUrl]: {database: dbA} as any,
+            };
+
+            let activeUserId = 'user-A';
+            let lifecycleEpoch = 1;
+            let credentialEpoch = 1;
+            jest.mocked(getCurrentUserId).mockImplementation(async () => activeUserId);
+            jest.mocked(DatabaseManager.getServerLifecycleEpoch).mockImplementation(() => lifecycleEpoch);
+            jest.mocked(getServerCredentialEpoch).mockImplementation(() => credentialEpoch);
+
+            let resolveLogout!: () => void;
+            const deferredLogout = new Promise<void>((resolve) => {
+                resolveLogout = resolve;
+            });
+            jest.mocked(logout).mockReturnValueOnce(deferredLogout as any);
+
+            DeviceEventEmitter.emit(Events.SESSION_EXPIRED, {
+                serverUrl: mockServerUrl,
+                expectedUserId: 'user-A',
+                expectedLifecycleEpoch: 1,
+                expectedCredentialEpoch: 1,
+            });
+
+            await TestHelper.wait(20);
+            expect(logout).toHaveBeenCalledWith(mockServerUrl, undefined, {skipEvents: true, skipServerLogout: true});
+
+            // Account switches A -> B while onSessionExpired is awaiting logout().
+            lifecycleEpoch = 2;
+            credentialEpoch = 2;
+            DatabaseManager.serverDatabases[mockServerUrl] = {database: dbB} as any;
+            activeUserId = 'user-B';
+
+            resolveLogout();
+            await TestHelper.wait(50);
+
+            expect(removeServerCredentials).not.toHaveBeenCalled();
+            expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
+            expect(SecurityManager.removeServer).not.toHaveBeenCalled();
+            expect(IntuneManager.unenrollServer).not.toHaveBeenCalled();
+
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        });
+
+        it('should queue a verified replacement-account wipe while prior teardown is busy, abort A, and execute valid B wipe', async () => {
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+            const dbA = {id: 'db-A'} as any;
+            const dbB = {id: 'db-B'} as any;
+            DatabaseManager.serverDatabases = {
+                [mockServerUrl]: {database: dbA} as any,
+            };
+            jest.mocked(DatabaseManager.getServerDatabaseAndOperator).mockImplementation((url) => DatabaseManager.serverDatabases[url] as any);
+
+            let activeUserId = 'user-A';
+            let activeToken: string | null = 'token-A';
+            let lifecycleEpoch = 1;
+            let credentialEpoch = 1;
+
+            jest.mocked(getCurrentUserId).mockImplementation(async () => activeUserId);
+            jest.mocked(DatabaseManager.getServerLifecycleEpoch).mockImplementation(() => lifecycleEpoch);
+            jest.mocked(getServerCredentialEpoch).mockImplementation(() => credentialEpoch);
+            jest.mocked(getServerCredentials).mockImplementation(async () => (activeToken ? {serverUrl: mockServerUrl, userId: activeToken, token: activeToken} : null));
+            jest.mocked(removeServerCredentials).mockImplementation(async () => {
+                activeToken = null;
+                return true;
+            });
+
+            let resolveWebsocketCloseA!: () => void;
+            const deferredWebsocketCloseA = new Promise<void>((resolve) => {
+                resolveWebsocketCloseA = resolve;
+            });
+            jest.mocked(WebsocketManager.invalidateClient).
+                mockReturnValueOnce(deferredWebsocketCloseA).
+                mockResolvedValueOnce(undefined);
+
+            // 1. Start verified wipe for user-A; pauses on websocket close.
+            DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                serverUrl: mockServerUrl,
+                removeServer: false,
+                auditEventId: 'audit-A',
+                expectedUserId: 'user-A',
+                expectedLifecycleEpoch: 1,
+                expectedCredentialEpoch: 1,
+            });
+            await TestHelper.wait(30);
+            expect(WebsocketManager.invalidateClient).toHaveBeenCalledTimes(1);
+
+            // 2. User-B logs in on the same URL while A's teardown is still busy.
+            lifecycleEpoch = 2;
+            credentialEpoch = 2;
+            activeToken = 'token-B';
+            DatabaseManager.serverDatabases[mockServerUrl] = {database: dbB} as any;
+            activeUserId = 'user-B';
+
+            // 3. Verified wipe for user-B arrives while terminatingSessionUrl still holds mockServerUrl -> MUST be queued, not dropped!
+            DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                serverUrl: mockServerUrl,
+                removeServer: false,
+                auditEventId: 'audit-B',
+                expectedUserId: 'user-B',
+                expectedLifecycleEpoch: 2,
+                expectedCredentialEpoch: 2,
+            });
+
+            // 4. Release A's websocket close -> A aborts, then queued B drains and executes cleanly against dbB.
+            resolveWebsocketCloseA();
+            await TestHelper.wait(80);
+
+            expect(attachAuditEventErrorReason).toHaveBeenCalledWith(
+                mockServerUrl,
+                'audit-A',
+                'session wipe aborted: active account changed',
+            );
+            expect(DatabaseManager.deleteServerDatabase).toHaveBeenCalledTimes(1);
+            expect(DatabaseManager.deleteServerDatabase).toHaveBeenCalledWith(mockServerUrl, {
+                expectedDatabase: dbB,
+                expectedLifecycleEpoch: 2,
+            });
+            expect(SecurityManager.removeServer).toHaveBeenCalledTimes(1);
+
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        });
     });
 });

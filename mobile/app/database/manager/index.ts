@@ -29,7 +29,7 @@ import {serverSchema} from '@database/schema/server';
 import {beforeUpgrade} from '@helpers/database/upgrade';
 import {removePreauthSecret} from '@init/credentials';
 import {PlaybookRunModel, PlaybookChecklistModel, PlaybookChecklistItemModel, PlaybookRunPropertyFieldModel, PlaybookRunPropertyValueModel} from '@playbooks/database/models';
-import {getActiveServer, getServer, getServerByIdentifier} from '@queries/app/servers';
+import {getActiveServer, getServer, getServerByIdentifier, getServerStrict} from '@queries/app/servers';
 import {deleteFile} from '@utils/file';
 import {logDebug, logError} from '@utils/log';
 import {deleteIOSDatabase, getIOSAppGroupDetails, renameIOSDatabase} from '@utils/mattermost_managed';
@@ -494,22 +494,73 @@ class DatabaseManagerSingleton {
         }
     };
 
-    /**
-    * deleteServerDatabase: Removes the *.db file from the App-Group directory for iOS or the files directory on Android.
-    * Also, it sets the last_active_at to '0' entry in the 'servers' table from the APP database
-    * @param  {string} serverUrl
-    * @returns {Promise<void>}
-    */
-    public deleteServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
+    private removeServerDatabase = async (
+        serverUrl: string,
+        removeServer: boolean,
+        expectedTarget?: ExpectedServerDatabaseTarget,
+    ): Promise<boolean> => {
         const database = this.appDatabase?.database;
-        if (database) {
-            const server = await getServer(serverUrl);
-            if (server) {
-                if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-                    return false;
-                }
+        if (!database) {
+            if (expectedTarget) {
+                throw new Error('App database not found');
+            }
+            return true;
+        }
 
-                let updated = false;
+        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+            return false;
+        }
+
+        // Guarded teardown uses strict lookup so SQLite/access errors surface
+        // as cleanup failures instead of looking like an already-removed row.
+        const server = expectedTarget ? await getServerStrict(serverUrl) : await getServer(serverUrl);
+        if (!server) {
+            return true;
+        }
+
+        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+            return false;
+        }
+
+        // Hold the per-URL cleanup fence across the entire committed row write +
+        // handle drop + file deletion so a concurrent createServerDatabase cannot
+        // reopen the same SQLite path before cleanup completes.
+        let releaseFence!: () => void;
+        const fencePromise = new Promise<void>((resolve) => {
+            releaseFence = resolve;
+        });
+        const previousDeletion = this.pendingDatabaseDeletions.get(serverUrl);
+        if (previousDeletion) {
+            await previousDeletion.catch(() => undefined);
+        }
+        this.pendingDatabaseDeletions.set(serverUrl, fencePromise);
+
+        let committedTransition = false;
+        let epochAfterNotify = -1;
+        try {
+            if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                return false;
+            }
+
+            if (removeServer) {
+                if (expectedTarget) {
+                    await database.write(async () => {
+                        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                            return;
+                        }
+                        await server.destroyPermanently();
+                        committedTransition = true;
+                    });
+                    if (!committedTransition) {
+                        return false;
+                    }
+                } else {
+                    database.write(async () => {
+                        await server.destroyPermanently();
+                    });
+                    committedTransition = true;
+                }
+            } else {
                 await database.write(async () => {
                     if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
                         return;
@@ -518,34 +569,53 @@ class DatabaseManagerSingleton {
                         record.lastActiveAt = 0;
                         record.identifier = '';
                     });
-                    updated = true;
+                    committedTransition = true;
                 });
-
-                if (!updated || !this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                if (!committedTransition) {
                     return false;
                 }
+            }
 
+            if (!expectedTarget || this.serverDatabases[serverUrl]?.database === expectedTarget.expectedDatabase) {
                 delete this.serverDatabases[serverUrl];
-                this.notifyServerRemoved(serverUrl);
-                const epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
+            }
+            this.notifyServerRemoved(serverUrl);
+            epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
 
-                const deletionPromise = this.deleteServerDatabaseFiles(serverUrl);
-                this.pendingDatabaseDeletions.set(serverUrl, deletionPromise);
-                try {
-                    await deletionPromise;
-                } finally {
-                    if (this.pendingDatabaseDeletions.get(serverUrl) === deletionPromise) {
-                        this.pendingDatabaseDeletions.delete(serverUrl);
-                    }
-                }
+            if (removeServer && !expectedTarget) {
+                this.deleteServerDatabaseFiles(serverUrl);
+            } else {
+                await this.deleteServerDatabaseFiles(serverUrl);
+            }
 
-                if (expectedTarget && this.getServerLifecycleEpoch(serverUrl) !== epochAfterNotify) {
-                    return false;
-                }
+            if (removeServer) {
+                await removePreauthSecret(serverUrl);
+            }
+        } finally {
+            if (this.pendingDatabaseDeletions.get(serverUrl) === fencePromise) {
+                this.pendingDatabaseDeletions.delete(serverUrl);
+            }
+            releaseFence();
+        }
+
+        if (expectedTarget) {
+            const expectedPostNotifyEpoch = expectedTarget.expectedLifecycleEpoch + 1;
+            if (epochAfterNotify !== expectedPostNotifyEpoch || this.getServerLifecycleEpoch(serverUrl) !== expectedPostNotifyEpoch) {
+                return false;
             }
         }
 
         return true;
+    };
+
+    /**
+    * deleteServerDatabase: Removes the *.db file from the App-Group directory for iOS or the files directory on Android.
+    * Also, it sets the last_active_at to '0' entry in the 'servers' table from the APP database
+    * @param  {string} serverUrl
+    * @returns {Promise<boolean>}
+    */
+    public deleteServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
+        return this.removeServerDatabase(serverUrl, false, expectedTarget);
     };
 
     /**
@@ -555,57 +625,7 @@ class DatabaseManagerSingleton {
     * @returns {Promise<boolean>}
     */
     public destroyServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
-        const database = this.appDatabase?.database;
-        if (database) {
-            const server = await getServer(serverUrl);
-            if (server) {
-                if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-                    return false;
-                }
-
-                if (expectedTarget) {
-                    let destroyed = false;
-                    await database.write(async () => {
-                        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-                            return;
-                        }
-                        await server.destroyPermanently();
-                        destroyed = true;
-                    });
-                    if (!destroyed || !this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-                        return false;
-                    }
-                } else {
-                    database.write(async () => {
-                        await server.destroyPermanently();
-                    });
-                }
-
-                delete this.serverDatabases[serverUrl];
-                this.notifyServerRemoved(serverUrl);
-                const epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
-
-                const deletionPromise = this.deleteServerDatabaseFiles(serverUrl);
-                this.pendingDatabaseDeletions.set(serverUrl, deletionPromise);
-                const cleanupTrackedDeletion = deletionPromise.finally(() => {
-                    if (this.pendingDatabaseDeletions.get(serverUrl) === deletionPromise) {
-                        this.pendingDatabaseDeletions.delete(serverUrl);
-                    }
-                });
-
-                if (expectedTarget) {
-                    await cleanupTrackedDeletion;
-                    if (this.getServerLifecycleEpoch(serverUrl) !== epochAfterNotify) {
-                        return false;
-                    }
-                }
-
-                // Remove pre-auth secret when server is destroyed
-                await removePreauthSecret(serverUrl);
-            }
-        }
-
-        return true;
+        return this.removeServerDatabase(serverUrl, true, expectedTarget);
     };
 
     /**
