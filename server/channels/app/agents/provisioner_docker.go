@@ -450,16 +450,22 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	return true, nil
 }
 
-// Destroy removes the user's container and persistent workspace volume.
+// Destroy removes the user's container, any retained replacement backup container, and the persistent workspace volume.
 func (p *DockerProvisioner) Destroy(ctx context.Context, env *model.AgentEnvironment) error {
 	names, err := resolveDockerResourceNames(env)
 	if err != nil {
 		return err
 	}
+	unlock := p.lockContainer(names.container)
+	defer unlock()
 
 	var errs []error
 	if err := p.removeContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
 		errs = append(errs, fmt.Errorf("remove docker container %s: %w", names.container, err))
+	}
+	backupName := dockerBackupContainerName(names.container)
+	if err := p.removeContainer(ctx, backupName); err != nil && !isDockerNotFound(err) {
+		errs = append(errs, fmt.Errorf("remove docker backup container %s: %w", backupName, err))
 	}
 	if err := p.removeVolume(ctx, names.volume); err != nil && !isDockerNotFound(err) {
 		errs = append(errs, fmt.Errorf("remove docker volume %s: %w", names.volume, err))
@@ -660,6 +666,10 @@ func (p *DockerProvisioner) removeVolume(ctx context.Context, name string) error
 	return p.client.doJSON(ctx, http.MethodDelete, fmt.Sprintf("/volumes/%s?force=true", url.PathEscape(name)), nil, nil)
 }
 
+func dockerBackupContainerName(containerName string) string {
+	return containerName + "-old"
+}
+
 func (p *DockerProvisioner) recreateContainer(
 	ctx context.Context,
 	env *model.AgentEnvironment,
@@ -672,9 +682,13 @@ func (p *DockerProvisioner) recreateContainer(
 		return err
 	}
 
-	// Retain the old container under a backup name until the replacement is created so a failed
-	// create (e.g., daemon 500 or missing image) never leaves the workspace without a container.
-	backupName := fmt.Sprintf("%s-old-%d", names.container, time.Now().UnixNano())
+	// Retain the old container under a deterministic backup name until the replacement is created
+	// so a failed create never leaves the workspace without a container, and any leftover backup
+	// from a transient delete failure stays discoverable for later recreates or Destroy.
+	backupName := dockerBackupContainerName(names.container)
+	if err := p.removeContainer(ctx, backupName); err != nil && !isDockerNotFound(err) {
+		return fmt.Errorf("remove stale backup container %s: %w", backupName, err)
+	}
 	renamed := true
 	if err := p.renameContainer(ctx, names.container, backupName); err != nil {
 		if !isDockerNotFound(err) {

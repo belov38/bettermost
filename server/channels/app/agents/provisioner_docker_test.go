@@ -92,6 +92,15 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such volume"})
 			return
 		}
+		for ctrName, ctr := range d.containers {
+			for _, b := range ctr.req.HostConfig.Binds {
+				if strings.HasPrefix(b, name+":") {
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(map[string]string{"message": "volume is in use by " + ctrName})
+					return
+				}
+			}
+		}
 		delete(d.volumes, name)
 		w.WriteHeader(http.StatusNoContent)
 
@@ -611,7 +620,13 @@ func TestDockerProvisioner_EnsureRunning_RecreatesStoppedContainerOnImageChange(
 	}
 	rename := idx("POST", "/containers/"+name+"/rename")
 	create := idx("POST", "/containers/create")
-	delBackup := idx("DELETE", "/containers/"+name+"-old-")
+	delBackup := -1
+	for i := create + 1; i < len(daemon.calls); i++ {
+		if strings.HasPrefix(daemon.calls[i], "DELETE ") && strings.Contains(daemon.calls[i], "/containers/"+name+"-old") {
+			delBackup = i
+			break
+		}
+	}
 	start := idx("POST", "/containers/"+name+"/start")
 	require.GreaterOrEqual(t, rename, 0, "calls: %v", daemon.calls)
 	require.Greater(t, create, rename, "calls: %v", daemon.calls)
@@ -688,6 +703,34 @@ func TestDockerProvisioner_EnsureRunning_SerializesWithSyncSecrets(t *testing.T)
 	assert.Equal(t, "new", c.req.Image)
 	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
 	assert.Equal(t, "updated", secrets["FOO"])
+}
+
+func TestDockerProvisioner_Destroy_CleansUpLeftoverBackupContainer(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+	backupName := dockerBackupContainerName(name)
+
+	// Simulate a leftover backup container still referencing the workspace volume after a transient delete failure.
+	daemon.mu.Lock()
+	daemon.containers[backupName] = &fakeDockerContainer{
+		req: dockerContainerCreateRequest{
+			Image: "old",
+			HostConfig: dockerHostConfig{
+				Binds: []string{name + ":/workspace"},
+			},
+		},
+	}
+	daemon.mu.Unlock()
+
+	require.NoError(t, prov.Destroy(context.Background(), env))
+
+	daemon.mu.Lock()
+	_, hasCtr := daemon.containers[name]
+	_, hasBackup := daemon.containers[backupName]
+	_, hasVol := daemon.volumes[name]
+	daemon.mu.Unlock()
+	assert.False(t, hasCtr, "canonical container must be removed")
+	assert.False(t, hasBackup, "leftover backup container must be removed")
+	assert.False(t, hasVol, "workspace volume must be removed once backup is gone")
 }
 
 func TestDockerProvisioner_EnsureRunning_DoesNotRecreateRunningContainer(t *testing.T) {
