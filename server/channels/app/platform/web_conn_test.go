@@ -1457,9 +1457,9 @@ type blockingWriteConn struct {
 	net.Conn
 	blockWrites *atomic.Bool
 
-	mu       sync.Mutex
-	deadline time.Time
-	closed   chan struct{}
+	mu        sync.Mutex
+	deadline  time.Time
+	closed    chan struct{}
 	closeOnce sync.Once
 }
 

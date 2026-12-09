@@ -77,8 +77,8 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 
 			// Then it waits on the row lock
 			select {
-			case err := <-claimDone:
-				t.Fatalf("claim returned while the reclaim lock was held: err=%v", err)
+			case claimErr := <-claimDone:
+				t.Fatalf("claim returned while the reclaim lock was held: err=%v", claimErr)
 			case <-time.After(blockedFor):
 			}
 
@@ -86,8 +86,8 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, tx.Commit())
 			committed = true
 			select {
-			case err := <-claimDone:
-				require.NoError(t, err)
+			case claimErr := <-claimDone:
+				require.NoError(t, claimErr)
 			case <-time.After(completeTimeout):
 				t.Fatal("claim did not complete after the reclaim lock was released")
 			}
@@ -174,8 +174,8 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			}
 			reclaimDone := make(chan reclaimOutcome, 1)
 			go func() {
-				res, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", staleBefore, model.GetMillis(), "server_restarted", "Server restarted")
-				reclaimDone <- reclaimOutcome{res, err}
+				res, reclaimErr := hs.ReclaimStaleEnvironment(rctx, env.Id, "ghost", staleBefore, model.GetMillis(), "server_restarted", "Server restarted")
+				reclaimDone <- reclaimOutcome{res, reclaimErr}
 			}()
 
 			// Then the reclaim waits on the row lock held by the claim
