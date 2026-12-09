@@ -6,14 +6,17 @@ Bettermost supports direct Android push delivery via **RuStore Push** (`ru.rusto
 
 - **Device ID format:** `rustore_rn-v2:<token>` (also accepts `rustore_rn:<token>` on server validation; existing `android_rn`, `apple_rn`, `apple_rnbeta`, `android_oxide`, and `apple_oxide` formats are unchanged).
 - **Single delivery channel per Android installation:**
-  - When `RUSTORE_PROJECT_ID` is **not** provided at Android build time (the default), RuStore Push is disabled at build and runtime (`RuStorePushMessagingService` and `ArbiterBroadcastReceiver` are disabled in the manifest and `RuStorePushClient.init` is never called), keeping FCM behavior unchanged.
+  - When `RUSTORE_PROJECT_ID` is **not** provided at Android build time (the default), the RuStore Push SDK dependency (`ru.rustore.sdk:pushclient`) and its manifest components (including `VkpnsDeviceIdContentProvider`, `RuStorePushClientInitProvider`, `ArbiterBroadcastReceiver`, and `RuStorePushMessagingService`) are **not** included in the build at all, keeping default builds and FCM behavior completely unchanged.
   - When `RUSTORE_PROJECT_ID` **is** provided:
     - Installations from RuStore (`ru.vk.store`) try RuStore first and fall back to FCM if RuStore is unavailable.
     - All other installations (Google Play, sideload, ADB) try FCM first and fall back to RuStore when Google Play Services is unavailable or FCM token acquisition fails.
-    - Switching providers best-effort deletes the old provider's token, persists the new `<provider>-v2:<token>`, and re-syncs all connected servers via `setExtraSessionProps`.
-    - Live token rotation (`RuStoreMessagingService.onNewToken`) updates local storage and connected server sessions without restarting the app.
+    - Switching providers retains the previous provider during a handover window while connected servers migrate to the new `<provider>-v2:<token>`, deduplicating dual deliveries by notification ID (`ack_id` / `post_id`+`type`), and deletes the old provider's token (best-effort) once all servers confirm sync.
+    - Both incoming FCM (`BettermostFcmMessagingService`) and incoming RuStore (`RuStorePushMessagingService`) messages and rotations are gated against the single active provider, preventing duplicate notifications and stray ACKs from an inactive channel.
+    - Live token rotation (`RuStoreMessagingService.onNewToken`) updates both `SharedPreferences` and `app.db` (`Global.deviceToken`) so background ES256 signature verification stays valid immediately. When React Native is active, JS syncs all connected servers immediately; when rotated in a background process without `ReactContext`, a unique `WorkManager` job (`PushTokenSyncWorker`, constrained to `NetworkType.CONNECTED` with exponential backoff) calls `PUT /api/v4/users/sessions/device` via the native `Network` client without ever rolling back to an older token.
+    - **Platform limitations for background sync:** Android Doze, OEM battery restrictions, or user Force Stop can defer `WorkManager` until the next maintenance window or app launch; zero-persistence servers without persisted credentials re-sync on the next foreground session.
+- **Backward compatibility with older servers:** Pre-auth login flows (`POST /api/v4/users/login`, Intune, magic link) omit non-legacy vendor prefixes (`rustore_rn*`) while preserving legacy `apple_rn` / `apple_rnbeta` / `android_rn` login payloads unchanged. After authentication succeeds, `setExtraSessionProps` attaches `rustore_rn-v2:<token>` on servers that support it and silently ignores HTTP 400 from older servers without blocking login.
 - **Payload & notification handling:** `push-proxy` sends **data-only** messages directly to `https://vkpns.rustore.ru/v1/projects/{project_id}/messages:send` (no `notification` block). `RuStorePushMessagingService` forwards `message.data` into `CustomPushNotification`, preserving message visibility settings, ID-loaded fetching, ES256 signature verification, delivery ACKs, grouping, inline reply, session wipes, and deep links.
-- **Invalid token cleanup:** `push-proxy` maps RuStore `404` / `NOT_FOUND` / `UNREGISTERED` / `SENDER_ID_MISMATCH` token errors to `REMOVE` (except explicit project-not-found responses) so Bettermost server marks the stale device token on the session via `SessionPropLastRemovedDeviceId`.
+- **Invalid token cleanup:** `push-proxy` returns `REMOVE` **only** for structured RuStore API error envelopes (`{"error":{"code":...,"status":...,"message":...}}`) indicating an expired/unregistered token (`404`/`NOT_FOUND` excluding project/route-not-found, `UNREGISTERED`, `SENDER_ID_MISMATCH`) or RuStore's documented malformed-token `400`/`INVALID_ARGUMENT`. Unstructured 404 responses (e.g., from a reverse proxy or wrong endpoint) return `FAIL` without invalidating device registrations. Raw provider error text is never surfaced in proxy logs or error responses.
 
 ## 1. RuStore Developer Console Prerequisites
 
@@ -59,7 +62,7 @@ Fields:
 - `Type`: `"rustore_rn"` (matches `rustore_rn` and `rustore_rn-v2` platforms from Bettermost server).
 - `ProjectId`: RuStore Push Project ID from RuStore Console.
 - `ServiceTokenFile`: Path to a file containing the RuStore S2S Service Token (recommended for Kubernetes Secrets). Inline `ServiceToken` is also supported.
-- `Endpoint` *(optional)*: Overrides `https://vkpns.rustore.ru` (for example, for testing or RuStore regional/domain changes).
+- `Endpoint` *(optional)*: Overrides `https://vkpns.rustore.ru` (must be an absolute `https://` URL; HTTP redirects are disallowed so `Authorization: Bearer` credentials are never forwarded).
 
 ## 5. Verification
 

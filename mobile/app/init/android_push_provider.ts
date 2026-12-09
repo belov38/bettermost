@@ -3,6 +3,8 @@
 
 import {NativeEventEmitter, NativeModules, Platform, type EmitterSubscription} from 'react-native';
 
+import {Device} from '@constants';
+
 export type AndroidPushTokenEvent = {
     provider: string;
     deviceToken: string;
@@ -11,11 +13,19 @@ export type AndroidPushTokenEvent = {
 type AndroidPushProviderNativeModule = {
     register: () => Promise<AndroidPushTokenEvent | null>;
     getActiveProvider: () => Promise<string | null>;
+    confirmTokenSynced?: (prefixedToken: string) => Promise<boolean>;
+    scheduleBackgroundTokenSync?: () => Promise<boolean>;
     addListener: (eventName: string) => void;
     removeListeners: (count: number) => void;
 };
 
 export const ANDROID_PUSH_TOKEN_UPDATED_EVENT = 'AndroidPushTokenUpdated';
+
+const LEGACY_LOGIN_DEVICE_PLATFORMS = new Set<string>([
+    Device.PUSH_NOTIFY_APPLE_REACT_NATIVE,
+    `${Device.PUSH_NOTIFY_APPLE_REACT_NATIVE}beta`,
+    Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE,
+]);
 
 function getNativeModule(): AndroidPushProviderNativeModule | undefined {
     if (Platform.OS !== 'android') {
@@ -37,6 +47,30 @@ export async function registerAndroidPushChannel(): Promise<AndroidPushTokenEven
     return mod.register();
 }
 
+export async function getActiveAndroidPushProvider(): Promise<string | null> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.getActiveProvider !== 'function') {
+        return null;
+    }
+    return mod.getActiveProvider();
+}
+
+export async function confirmAndroidPushTokenSynced(prefixedToken: string): Promise<boolean> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.confirmTokenSynced !== 'function') {
+        return false;
+    }
+    return mod.confirmTokenSynced(prefixedToken);
+}
+
+export async function scheduleAndroidBackgroundTokenSync(): Promise<boolean> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.scheduleBackgroundTokenSync !== 'function') {
+        return false;
+    }
+    return mod.scheduleBackgroundTokenSync();
+}
+
 export function subscribeAndroidPushTokenUpdates(
     listener: (event: AndroidPushTokenEvent) => void,
 ): EmitterSubscription | undefined {
@@ -46,4 +80,23 @@ export function subscribeAndroidPushTokenUpdates(
     }
     const emitter = new NativeEventEmitter(mod);
     return emitter.addListener(ANDROID_PUSH_TOKEN_UPDATED_EVENT, listener);
+}
+
+/**
+ * Returns deviceToken unchanged for legacy prefixes universally accepted by
+ * older Mattermost/Bettermost servers during pre-auth login (apple_rn,
+ * apple_rnbeta, android_rn, with optional -v<N>). Returns '' for newer vendor
+ * prefixes (such as rustore_rn) so login succeeds against older servers and
+ * the token is attached post-login via setExtraSessionProps.
+ */
+export function getLoginCompatibleDeviceToken(deviceToken: string): string {
+    if (!deviceToken) {
+        return '';
+    }
+    const colonIndex = deviceToken.indexOf(':');
+    if (colonIndex <= 0) {
+        return '';
+    }
+    const rawPlatform = deviceToken.slice(0, colonIndex).replace(/-v\d+$/, '');
+    return LEGACY_LOGIN_DEVICE_PLATFORMS.has(rawPlatform) ? deviceToken : '';
 }

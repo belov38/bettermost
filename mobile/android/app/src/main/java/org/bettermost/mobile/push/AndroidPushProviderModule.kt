@@ -44,6 +44,28 @@ class AndroidPushProviderModule(
     }
 
     @ReactMethod
+    fun confirmTokenSynced(prefixedToken: String, promise: Promise) {
+        executor.execute {
+            try {
+                val cleaned = AndroidPushChannelManager.confirmTokenSynced(reactApplicationContext, prefixedToken)
+                promise.resolve(cleaned)
+            } catch (e: Exception) {
+                promise.reject("E_PUSH_CONFIRM_SYNC", e.javaClass.simpleName, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scheduleBackgroundTokenSync(promise: Promise) {
+        try {
+            AndroidPushChannelManager.enqueueBackgroundTokenSync(reactApplicationContext)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("E_PUSH_SCHEDULE_SYNC", e.javaClass.simpleName, e)
+        }
+    }
+
+    @ReactMethod
     fun addListener(@Suppress("UNUSED_PARAMETER") eventName: String) {
         // Required for React Native NativeEventEmitter
     }

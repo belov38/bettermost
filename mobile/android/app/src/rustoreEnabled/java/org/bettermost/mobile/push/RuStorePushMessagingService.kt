@@ -30,13 +30,19 @@ class RuStorePushMessagingService : RuStoreMessagingService() {
         if (!RuStorePushInitializer.isProjectConfigured()) {
             return
         }
-        if (!AndroidPushChannelManager.shouldAcceptRuStoreMessage(applicationContext)) {
-            TurboLog.d(TAG, "Ignoring RuStore message because another push channel is active")
-            return
-        }
         val data = message.data
         if (data.isEmpty()) {
             TurboLog.d(TAG, "Ignoring RuStore message with empty data payload")
+            return
+        }
+        if (!AndroidPushChannelManager.shouldAcceptRuStoreMessage(
+                context = applicationContext,
+                ackId = data["ack_id"],
+                postId = data["post_id"],
+                type = data["type"],
+            )
+        ) {
+            TurboLog.d(TAG, "Ignoring RuStore message (inactive provider or duplicate during handover)")
             return
         }
 

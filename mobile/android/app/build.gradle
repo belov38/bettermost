@@ -121,7 +121,6 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
         buildConfigField "String", "RUSTORE_PROJECT_ID", "\"${rustoreProjectId.replace('\\', '\\\\').replace('"', '\\"')}\""
-        manifestPlaceholders = [rustorePushEnabled: rustorePushEnabled.toString()]
 
         // Detox is included as a source subproject (see android/settings.gradle).
         // Its build.gradle declares product flavors `full` and `coreNative` on a
@@ -129,6 +128,12 @@ android {
         // tell Gradle to resolve `:detox` dependencies against the `full` flavor
         // (which is what the prebuilt AAR also corresponds to).
         missingDimensionStrategy 'detox', 'full'
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += [rustorePushEnabled ? 'src/rustoreEnabled/java' : 'src/rustoreDisabled/java']
+        }
     }
 
     signingConfigs {
@@ -222,8 +227,11 @@ dependencies {
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
     implementation "com.google.firebase:firebase-messaging:$firebaseVersion"
-    implementation("ru.rustore.sdk:pushclient:$rustorePushVersion") {
-        exclude group: 'ru.ok.tracer'
+    implementation 'androidx.work:work-runtime:2.11.2'
+    if (rustorePushEnabled) {
+        implementation("ru.rustore.sdk:pushclient:$rustorePushVersion") {
+            exclude group: 'ru.ok.tracer'
+        }
     }
     testImplementation 'junit:junit:4.13.2'
     // Detox: build from source via the `:detox` Gradle subproject defined in
@@ -292,3 +300,9 @@ tasks.register('copyDownloadableDepsToLibs', Copy) {
 }
 
 apply plugin: 'com.google.gms.google-services'
+
+if (rustorePushEnabled) {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.manifests.addStaticManifestFile("src/rustoreEnabled/AndroidManifest.xml")
+    }
+}

@@ -39,7 +39,9 @@ allprojects {
             url "$rootDir/../detox/node_modules/detox/Detox-android"
         }
         maven { url 'https://jitpack.io' }
-        maven { url 'https://nexus-external.rustore.ru/repository/maven-rustore-exposed/' }
+        if (!(findProperty('RUSTORE_PROJECT_ID') ?: System.getenv('RUSTORE_PROJECT_ID') ?: '').toString().trim().isEmpty()) {
+            maven { url 'https://nexus-external.rustore.ru/repository/maven-rustore-exposed/' }
+        }
     }
 }
 

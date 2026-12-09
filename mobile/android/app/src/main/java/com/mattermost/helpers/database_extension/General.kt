@@ -9,6 +9,7 @@ import com.mattermost.helpers.DatabaseHelper
 import com.mattermost.helpers.QueryArgs
 import com.mattermost.helpers.mapCursor
 import com.nozbe.watermelondb.WMDatabase
+import org.json.JSONObject
 import java.util.Arrays
 
 internal fun DatabaseHelper.saveToDatabase(db: WMDatabase, data: ReadableMap, teamId: String?, channelId: String?, receivingThreads: Boolean) {
@@ -118,6 +119,49 @@ fun DatabaseHelper.getDeviceToken(): String? {
     }
 
     return null
+}
+
+fun DatabaseHelper.getActiveServerUrls(): List<String> {
+    val urls = ArrayList<String>()
+    try {
+        val query = "SELECT url FROM Servers WHERE last_active_at != 0 AND identifier != ''"
+        defaultDatabase?.rawQuery(query)?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val url = cursor.getString(0)
+                if (!url.isNullOrBlank()) {
+                    urls.add(url)
+                }
+            }
+        }
+    } catch (e: Exception) {
+        e.printStackTrace()
+    }
+    return urls
+}
+
+fun DatabaseHelper.updateDeviceToken(prefixedToken: String): Boolean {
+    return try {
+        val db = defaultDatabase ?: return false
+        val encoded = JSONObject.quote(prefixedToken)
+        db.transaction {
+            var exists = false
+            db.rawQuery("SELECT id FROM Global WHERE id=?", arrayOf("deviceToken")).use { cursor ->
+                exists = cursor.count > 0
+            }
+            if (exists) {
+                db.execute("UPDATE Global SET value = ? WHERE id = ?", arrayOf(encoded, "deviceToken"))
+            } else {
+                db.execute(
+                    "INSERT INTO Global (id, value, _status, _changed) VALUES (?, ?, 'synced', '')",
+                    arrayOf("deviceToken", encoded),
+                )
+            }
+        }
+        true
+    } catch (e: Exception) {
+        e.printStackTrace()
+        false
+    }
 }
 
 fun find(db: WMDatabase, tableName: String, id: String?): ReadableMap? {

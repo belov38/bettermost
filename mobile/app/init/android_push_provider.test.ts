@@ -5,6 +5,8 @@ import {DeviceEventEmitter, NativeModules, Platform} from 'react-native';
 
 import {
     ANDROID_PUSH_TOKEN_UPDATED_EVENT,
+    getActiveAndroidPushProvider,
+    getLoginCompatibleDeviceToken,
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
     subscribeAndroidPushTokenUpdates,
@@ -49,14 +51,16 @@ describe('android_push_provider', () => {
             provider: 'rustore_rn',
             deviceToken: 'rs-token-1',
         });
+        const getActiveProviderMock = jest.fn().mockResolvedValue('rustore_rn');
         NativeModules.AndroidPushProvider = {
             register: registerMock,
-            getActiveProvider: jest.fn(),
+            getActiveProvider: getActiveProviderMock,
             addListener: jest.fn(),
             removeListeners: jest.fn(),
         };
 
         expect(isAndroidPushProviderAvailable()).toBe(true);
+        await expect(getActiveAndroidPushProvider()).resolves.toBe('rustore_rn');
         await expect(registerAndroidPushChannel()).resolves.toEqual({
             provider: 'rustore_rn',
             deviceToken: 'rs-token-1',
@@ -82,5 +86,16 @@ describe('android_push_provider', () => {
             deviceToken: 'rs-token-3',
         });
         expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it('should preserve legacy prefixes and omit vendor prefixes from pre-auth login requests', () => {
+        expect(getLoginCompatibleDeviceToken('apple_rn-v2:tok1')).toBe('apple_rn-v2:tok1');
+        expect(getLoginCompatibleDeviceToken('apple_rnbeta-v2:tok2')).toBe('apple_rnbeta-v2:tok2');
+        expect(getLoginCompatibleDeviceToken('android_rn-v2:tok3')).toBe('android_rn-v2:tok3');
+        expect(getLoginCompatibleDeviceToken('android_rn:tok4')).toBe('android_rn:tok4');
+        expect(getLoginCompatibleDeviceToken('rustore_rn-v2:tok5')).toBe('');
+        expect(getLoginCompatibleDeviceToken('rustore_rn:tok6')).toBe('');
+        expect(getLoginCompatibleDeviceToken('')).toBe('');
+        expect(getLoginCompatibleDeviceToken('malformed')).toBe('');
     });
 });

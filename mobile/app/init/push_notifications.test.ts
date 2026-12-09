@@ -21,8 +21,11 @@ import {NavigationStore} from '@store/navigation_store';
 import {isMainActivity} from '@utils/helpers';
 
 import {
+    confirmAndroidPushTokenSynced,
+    getActiveAndroidPushProvider,
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
+    scheduleAndroidBackgroundTokenSync,
     subscribeAndroidPushTokenUpdates,
 } from './android_push_provider';
 import PushNotifications from './push_notifications';
@@ -75,8 +78,11 @@ jest.mock('@actions/remote/entry/common', () => ({
 }));
 jest.mock('@actions/remote/notifications');
 jest.mock('./android_push_provider', () => ({
+    confirmAndroidPushTokenSynced: jest.fn().mockResolvedValue(false),
+    getActiveAndroidPushProvider: jest.fn().mockResolvedValue(null),
     isAndroidPushProviderAvailable: jest.fn(() => false),
     registerAndroidPushChannel: jest.fn(),
+    scheduleAndroidBackgroundTokenSync: jest.fn().mockResolvedValue(true),
     subscribeAndroidPushTokenUpdates: jest.fn(),
 }));
 jest.mock('@utils/general', () => ({
@@ -115,7 +121,12 @@ describe('PushNotifications', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(false);
+        jest.mocked(getActiveAndroidPushProvider).mockResolvedValue(null);
+        jest.mocked(confirmAndroidPushTokenSynced).mockResolvedValue(false);
+        jest.mocked(scheduleAndroidBackgroundTokenSync).mockResolvedValue(true);
         pushNotifications = require('./push_notifications').default;
+        pushNotifications.pendingSyncServers.clear();
     });
 
     describe('init', () => {
@@ -253,6 +264,136 @@ describe('PushNotifications', () => {
 
             pushNotifications.cleanup();
             expect(androidSub.remove).toHaveBeenCalledTimes(1);
+        });
+
+        it('should not let a cold-start legacy FCM event overwrite RuStore while channel selection is in flight', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            pushNotifications.registrationPromise = undefined;
+            Platform.OS = 'android';
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(getActiveAndroidPushProvider).mockResolvedValue(null);
+
+            let resolveChannel!: (value: {provider: string; deviceToken: string}) => void;
+            jest.mocked(registerAndroidPushChannel).mockReturnValue(new Promise((resolve) => {
+                resolveChannel = resolve;
+            }));
+
+            const registerRun = pushNotifications.registerIfNeeded();
+            await Promise.resolve();
+
+            // Legacy FCM fires before RuStore channel selection completes
+            const fcmRace = pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'legacy-fcm-race'});
+
+            resolveChannel({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-token-selected',
+            });
+            await Promise.all([registerRun, fcmRace]);
+
+            expect(storeDeviceToken).toHaveBeenCalledTimes(1);
+            expect(storeDeviceToken).toHaveBeenCalledWith('rustore_rn-v2:rustore-token-selected');
+        });
+
+        it('should keep persisted RuStore provider protected from legacy FCM if channel registration fails', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            pushNotifications.registrationPromise = undefined;
+            Platform.OS = 'android';
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(getActiveAndroidPushProvider).mockResolvedValue(Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE);
+            jest.mocked(registerAndroidPushChannel).mockRejectedValue(new Error('timeout'));
+
+            await pushNotifications.registerIfNeeded();
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'legacy-fcm-after-timeout'});
+
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+        });
+
+        it('should accept FCM token rotation when native persisted provider is android_rn', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            pushNotifications.registrationPromise = undefined;
+            Platform.OS = 'android';
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(getActiveAndroidPushProvider).mockResolvedValue(Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE);
+
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'fcm-rotated-token'});
+
+            expect(storeDeviceToken).toHaveBeenCalledWith('android_rn-v2:fcm-rotated-token');
+        });
+
+        it('should not mark token configured or suppress retry when storeDeviceToken returns an error', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            Platform.OS = 'android';
+
+            jest.mocked(storeDeviceToken).mockResolvedValueOnce({error: new Error('db write failed')});
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-retry-tok',
+            });
+
+            expect(pushNotifications.configured).toBe(false);
+            expect(pushNotifications.lastRegisteredToken).toBeUndefined();
+
+            jest.mocked(storeDeviceToken).mockResolvedValueOnce([] as any);
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-retry-tok',
+            });
+
+            expect(storeDeviceToken).toHaveBeenCalledTimes(2);
+            expect(pushNotifications.configured).toBe(true);
+            expect(pushNotifications.lastRegisteredToken).toBe('rustore_rn-v2:rustore-retry-tok');
+        });
+
+        it('should defer handover cleanup and retry pending servers on AppState active when setExtraSessionProps returns an error', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            Platform.OS = 'android';
+            DatabaseManager.serverDatabases = {
+                'https://server-ok.example': {database: {}},
+                'https://server-offline.example': {database: {}},
+            } as any;
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(setExtraSessionProps).mockImplementation(async (url: string) => {
+                if (url === 'https://server-offline.example') {
+                    return {error: new Error('network down')};
+                }
+                return {};
+            });
+
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-handover-tok',
+            });
+
+            // Handover must NOT be closed while server-offline failed; background sync is scheduled instead.
+            expect(confirmAndroidPushTokenSynced).not.toHaveBeenCalled();
+            expect(scheduleAndroidBackgroundTokenSync).toHaveBeenCalledTimes(1);
+            expect(pushNotifications.pendingSyncServers.has('https://server-offline.example')).toBe(true);
+            expect(pushNotifications.pendingSyncServers.has('https://server-ok.example')).toBe(false);
+
+            // Once server-offline recovers and app returns to active, retry succeeds and confirms handover cleanup.
+            jest.mocked(setExtraSessionProps).mockResolvedValue({});
+            pushNotifications.onAppStateChange('active');
+            await new Promise((resolve) => setImmediate(resolve));
+
+            expect(setExtraSessionProps).toHaveBeenLastCalledWith('https://server-offline.example');
+            expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:rustore-handover-tok');
+            expect(pushNotifications.pendingSyncServers.size).toBe(0);
+
+            DatabaseManager.serverDatabases = {} as any;
         });
     });
 

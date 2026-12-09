@@ -82,14 +82,23 @@ func TestRuStoreInitialize(t *testing.T) {
 		require.Error(t, srv.Initialize())
 	})
 
-	t.Run("invalid Endpoint fails", func(t *testing.T) {
-		srv := NewRuStoreNotificationServer(RuStorePushSettings{
-			Type:         pushNotifyRuStoreReactNative,
-			ProjectID:    "proj-1",
-			ServiceToken: "secret-token",
-			Endpoint:     "ftp://invalid",
-		}, logger, nil, nil, 30, 8)
-		require.Error(t, srv.Initialize())
+	t.Run("non-HTTPS and malformed Endpoints fail", func(t *testing.T) {
+		for _, badEndpoint := range []string{
+			"ftp://invalid",
+			"http://vkpns.rustore.ru",
+			"https://user:pass@vkpns.rustore.ru",
+			"https://vkpns.rustore.ru?foo=bar",
+			"https://vkpns.rustore.ru#frag",
+			"/relative/path",
+		} {
+			srv := NewRuStoreNotificationServer(RuStorePushSettings{
+				Type:         pushNotifyRuStoreReactNative,
+				ProjectID:    "proj-1",
+				ServiceToken: "secret-token",
+				Endpoint:     badEndpoint,
+			}, logger, nil, nil, 30, 8)
+			require.Error(t, srv.Initialize(), "expected endpoint %q to be rejected", badEndpoint)
+		}
 	})
 }
 
@@ -101,7 +110,7 @@ func newTestRuStoreServer(
 ) (*RuStoreNotificationServer, *httptest.Server) {
 	t.Helper()
 
-	ts := httptest.NewServer(handler)
+	ts := httptest.NewTLSServer(handler)
 	t.Cleanup(ts.Close)
 
 	logger, err := mlog.NewLogger()
@@ -113,6 +122,7 @@ func newTestRuStoreServer(
 		ServiceToken: "s2s-secret-token",
 		Endpoint:     ts.URL,
 	}, logger, m, st, 30, 8)
+	srv.httpClient = ts.Client()
 	require.NoError(t, srv.Initialize())
 	return srv, ts
 }
@@ -276,20 +286,44 @@ func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
 		expectRemoval  bool
 	}{
 		{
-			name:           "404 NOT_FOUND nested error removes stale token without retry",
+			name:           "404 structured RuStore NOT_FOUND removes expired token without retry",
 			httpStatus:     http.StatusNotFound,
-			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Push token not found"}}`,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found."}}`,
 			expectedStatus: PUSH_STATUS_REMOVE,
 			expectedCalls:  1,
 			expectRemoval:  true,
 		},
 		{
-			name:           "404 flat NOT_FOUND removes stale token without retry",
+			name:           "plain 404 page not found from reverse proxy fails without removing token",
 			httpStatus:     http.StatusNotFound,
-			body:           `{"code":404,"status":"NOT_FOUND","message":"User push token is invalid"}`,
-			expectedStatus: PUSH_STATUS_REMOVE,
+			body:           `404 page not found`,
+			expectedStatus: PUSH_STATUS_FAIL,
 			expectedCalls:  1,
-			expectRemoval:  true,
+			expectRemoval:  false,
+		},
+		{
+			name:           "HTML 404 from wrong endpoint fails without removing token",
+			httpStatus:     http.StatusNotFound,
+			body:           `<html><body><h1>404 Not Found</h1></body></html>`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "empty body 404 fails without removing token",
+			httpStatus:     http.StatusNotFound,
+			body:           ``,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "unstructured flat 404 JSON without RuStore error envelope fails without removing token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"code":404,"status":"NOT_FOUND","message":"route not found"}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
 		},
 		{
 			name:           "UNREGISTERED errorCode in details removes stale token",
@@ -308,6 +342,14 @@ func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
 			expectRemoval:  false,
 		},
 		{
+			name:           "400 documented invalid registration token removes malformed token",
+			httpStatus:     http.StatusBadRequest,
+			body:           `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"The registration token is not a valid FCM registration token"}}`,
+			expectedStatus: PUSH_STATUS_REMOVE,
+			expectedCalls:  1,
+			expectRemoval:  true,
+		},
+		{
 			name:           "401 UNAUTHENTICATED fails without retry or removal",
 			httpStatus:     http.StatusUnauthorized,
 			body:           `{"error":{"code":401,"status":"UNAUTHENTICATED","message":"Invalid service token"}}`,
@@ -324,9 +366,9 @@ func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
 			expectRemoval:  false,
 		},
 		{
-			name:           "400 INVALID_ARGUMENT fails without retry or removal",
+			name:           "400 generic payload INVALID_ARGUMENT fails without retry or removal",
 			httpStatus:     http.StatusBadRequest,
-			body:           `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid payload"}}`,
+			body:           `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid payload field ttl"}}`,
 			expectedStatus: PUSH_STATUS_FAIL,
 			expectedCalls:  1,
 			expectRemoval:  false,
@@ -437,34 +479,130 @@ func TestServerRoutesRuStoreV2ToRuStoreTarget(t *testing.T) {
 	assert.Equal(t, "rustore-token-abc", gotToken)
 }
 
-func TestRuStoreLogsNeverExposeServiceTokenOrRawDeviceToken(t *testing.T) {
-	logger, buf := newCapturingLogger(t)
-
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"token invalid"}}`))
-	}))
-	defer ts.Close()
-
-	srv := NewRuStoreNotificationServer(RuStorePushSettings{
-		Type:         pushNotifyRuStoreReactNative,
-		ProjectID:    "project-42",
-		ServiceToken: "super-secret-rustore-s2s-token",
-		Endpoint:     ts.URL,
-	}, logger, nil, nil, 30, 8)
-	require.NoError(t, srv.Initialize())
-
+func TestRuStoreLogsAndErrorsNeverExposeServiceTokenOrRawDeviceToken(t *testing.T) {
 	rawDeviceToken := "0123456789abcdef-sensitive-tail-secret"
+
+	t.Run("remove path redacts device token and omits raw upstream message", func(t *testing.T) {
+		logger, buf := newCapturingLogger(t)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"token ` + rawDeviceToken + ` not found"}}`))
+		}))
+		defer ts.Close()
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ProjectID:    "project-42",
+			ServiceToken: "super-secret-rustore-s2s-token",
+			Endpoint:     ts.URL,
+		}, logger, nil, nil, 30, 8)
+		srv.httpClient = ts.Client()
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: rawDeviceToken,
+			Type:     model.PushTypeMessage,
+		})
+		require.Equal(t, PUSH_STATUS_REMOVE, resp[PUSH_STATUS])
+
+		_ = flushLogs(t, logger, buf)
+		allLogs := buf.String()
+		assert.NotContains(t, allLogs, "super-secret-rustore-s2s-token")
+		assert.NotContains(t, allLogs, rawDeviceToken)
+		assert.Contains(t, allLogs, "0123456789abcdef…")
+	})
+
+	t.Run("failure path strips echoed device token from both PushResponse error and logs", func(t *testing.T) {
+		logger, buf := newCapturingLogger(t)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"payload rejected for ` + rawDeviceToken + `"}}`))
+		}))
+		defer ts.Close()
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ProjectID:    "project-42",
+			ServiceToken: "super-secret-rustore-s2s-token",
+			Endpoint:     ts.URL,
+		}, logger, nil, nil, 30, 8)
+		srv.httpClient = ts.Client()
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: rawDeviceToken,
+			Type:     model.PushTypeMessage,
+		})
+		require.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=400 status=INVALID_ARGUMENT)", resp[PUSH_STATUS_ERROR_MSG])
+		assert.NotContains(t, resp[PUSH_STATUS_ERROR_MSG], rawDeviceToken)
+
+		_ = flushLogs(t, logger, buf)
+		allLogs := buf.String()
+		assert.NotContains(t, allLogs, "super-secret-rustore-s2s-token")
+		assert.NotContains(t, allLogs, rawDeviceToken)
+		assert.Contains(t, allLogs, "0123456789abcdef…")
+	})
+
+	t.Run("unstructured proxy 404 body echoing token never leaks into PushResponse or logs", func(t *testing.T) {
+		logger, buf := newCapturingLogger(t)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("404 page not found: " + rawDeviceToken))
+		}))
+		defer ts.Close()
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ProjectID:    "project-42",
+			ServiceToken: "super-secret-rustore-s2s-token",
+			Endpoint:     ts.URL,
+		}, logger, nil, nil, 30, 8)
+		srv.httpClient = ts.Client()
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: rawDeviceToken,
+			Type:     model.PushTypeMessage,
+		})
+		require.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=404 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
+		assert.NotContains(t, resp[PUSH_STATUS_ERROR_MSG], rawDeviceToken)
+
+		_ = flushLogs(t, logger, buf)
+		allLogs := buf.String()
+		assert.NotContains(t, allLogs, rawDeviceToken)
+	})
+}
+
+func TestRuStoreDisallowsRedirects(t *testing.T) {
+	var redirectTargetHits atomic.Int32
+	redirectTarget := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectTargetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	var primaryHits atomic.Int32
+	srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+		primaryHits.Add(1)
+		http.Redirect(w, r, redirectTarget.URL+"/steal", http.StatusFound)
+	}, nil, nil)
+
 	resp := srv.SendNotification(2, &model.PushNotification{
 		ServerId: "srv-1",
-		DeviceId: rawDeviceToken,
+		DeviceId: "rustore-token-redirect",
 		Type:     model.PushTypeMessage,
 	})
-	require.Equal(t, PUSH_STATUS_REMOVE, resp[PUSH_STATUS])
 
-	_ = flushLogs(t, logger, buf)
-	allLogs := buf.String()
-	assert.NotContains(t, allLogs, "super-secret-rustore-s2s-token")
-	assert.NotContains(t, allLogs, rawDeviceToken)
-	assert.Contains(t, allLogs, "0123456789abcdef…")
+	assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+	assert.Equal(t, "rustore push API error (http=302 status=UNSTRUCTURED)", resp[PUSH_STATUS_ERROR_MSG])
+	assert.EqualValues(t, 1, primaryHits.Load(), "redirects must not be retried")
+	assert.EqualValues(t, 0, redirectTargetHits.Load(), "redirect target must never be contacted or receive Bearer token")
 }
