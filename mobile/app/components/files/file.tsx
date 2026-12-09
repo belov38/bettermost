@@ -22,6 +22,7 @@ import ImageFileOverlay from './image_file_overlay';
 import VideoFile from './video_file';
 
 import type {DocumentRef} from '@components/document';
+import type {VoiceMessageMeta} from '@utils/file/voice_note';
 
 type FileProps = {
     canDownloadFiles: boolean;
@@ -41,6 +42,7 @@ type FileProps = {
     updateFileForGallery: (idx: number, file: FileInfo) => void;
     asCard?: boolean;
     isPressDisabled?: boolean;
+    voiceMeta?: VoiceMessageMeta;
 };
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => {
@@ -88,6 +90,7 @@ const File = ({
     updateFileForGallery,
     wrapperWidth = 300,
     isPressDisabled = false,
+    voiceMeta,
 }: FileProps) => {
     const document = useRef<DocumentRef>(null);
     const theme = useTheme();
@@ -247,6 +250,7 @@ const File = ({
             <Animated.View style={[styles, asCard ? style.imageVideo : style.audioFile]}>
                 <AudioFile
                     file={file}
+                    voiceMeta={voiceMeta}
                     canDownloadFiles={canDownloadFiles}
                     enableSecureFilePreview={enableSecureFilePreview}
                 />

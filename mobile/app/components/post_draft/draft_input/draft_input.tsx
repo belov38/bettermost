@@ -3,29 +3,34 @@
 
 import React, {useCallback, useMemo} from 'react';
 import {useIntl} from 'react-intl';
-import {type LayoutChangeEvent, Platform, ScrollView, View} from 'react-native';
-import {useAnimatedReaction} from 'react-native-reanimated';
+import {type LayoutChangeEvent, Platform, ScrollView, Text, View} from 'react-native';
+import {useAnimatedReaction, useSharedValue} from 'react-native-reanimated';
 import {type Edge, SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {scheduleOnRN} from 'react-native-worklets';
 
 import RewritingIndicator from '@agents/components/rewriting_indicator';
+import {useCurrentCall} from '@calls/state';
 import {Screens} from '@constants';
 import {useKeyboardState} from '@context/keyboard_state';
 import {useServerUrl} from '@context/server';
 import {useTheme} from '@context/theme';
 import {useIsTablet} from '@hooks/device';
 import {usePersistentNotificationProps} from '@hooks/persistent_notification_props';
+import {useVoiceRecorder} from '@hooks/use_voice_recorder';
 import {navigateToScreen} from '@screens/navigation';
 import CallbackStore from '@store/callback_store';
 import {useCurrentScreen} from '@store/navigation_store';
 import {persistentNotificationsConfirmation} from '@utils/post';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
+import {typography} from '@utils/typography';
 
 import PostInput from '../post_input';
 import QuickActions from '../quick_actions';
 import SendAction from '../send_button';
 import Typing from '../typing';
 import Uploads from '../uploads';
+import VoiceRecordButton from '../voice_recorder/voice_record_button';
+import VoiceRecordingBar from '../voice_recorder/voice_recording_bar';
 
 import Header from './header';
 
@@ -67,6 +72,10 @@ export type Props = {
     updatePostInputTop: (top: number) => void;
     setIsFocused: (isFocused: boolean) => void;
     scheduledPostsEnabled: boolean;
+    canUploadFiles?: boolean;
+    canUploadFilesByPolicy?: boolean;
+    maxFileSize?: number;
+    onPostCreated?: (postId: string) => void;
 }
 
 const SAFE_AREA_VIEW_EDGES: Edge[] = ['left', 'right'];
@@ -78,6 +87,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
             flexDirection: 'row',
             justifyContent: 'space-between',
             alignItems: 'center',
+            overflow: 'visible',
             paddingBottom: Platform.select({
                 ios: 1,
                 android: 2,
@@ -86,9 +96,11 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
         inputContainer: {
             flex: 1,
             flexDirection: 'column',
+            overflow: 'visible',
         },
         inputContentContainer: {
             alignItems: 'stretch',
+            overflow: 'visible',
             paddingTop: Platform.select({
                 ios: 7,
                 android: 0,
@@ -98,6 +110,7 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
             alignItems: 'flex-end',
             flexDirection: 'row',
             justifyContent: 'center',
+            overflow: 'visible',
             paddingBottom: 2,
             backgroundColor: theme.centerChannelBg,
             borderWidth: 1,
@@ -105,6 +118,18 @@ const getStyleSheet = makeStyleSheetFromTheme((theme) => {
             borderColor: changeOpacity(theme.centerChannelColor, 0.20),
             borderTopLeftRadius: 12,
             borderTopRightRadius: 12,
+        },
+        voiceNoticeContainer: {
+            paddingHorizontal: 14,
+            paddingVertical: 5,
+            backgroundColor: theme.centerChannelBg,
+        },
+        voiceNoticeText: {
+            color: changeOpacity(theme.centerChannelColor, 0.72),
+            ...typography('Body', 75, 'Regular'),
+        },
+        voiceNoticeError: {
+            color: theme.errorTextColor,
         },
         postPriorityLabel: {
             marginLeft: 12,
@@ -144,15 +169,30 @@ function DraftInput({
     scheduledPostsEnabled,
     postBoRConfig,
     location,
+    canUploadFiles = false,
+    canUploadFilesByPolicy = true,
+    maxFileSize = 0,
+    onPostCreated,
 }: Props) {
     const intl = useIntl();
     const serverUrl = useServerUrl();
     const theme = useTheme();
     const isTablet = useIsTablet();
     const currentScreen = useCurrentScreen();
+    const currentCall = useCurrentCall();
     const [layoutHeight, setLayoutHeight] = React.useState(0);
     const {bottom} = useSafeAreaInsets();
     const {inputRef, stateContext, blurAndDismissKeyboard} = useKeyboardState();
+    const voiceDragX = useSharedValue(0);
+    const voiceDragY = useSharedValue(0);
+
+    const voiceRecorder = useVoiceRecorder({
+        channelId,
+        rootId,
+        currentUserId,
+        maxFileSize,
+        onPostCreated,
+    });
 
     const focus = useCallback(() => {
         inputRef.current?.focus();
@@ -212,6 +252,14 @@ function DraftInput({
     }, [blurAndDismissKeyboard, files.length, handleSendMessage, scheduledPostsEnabled]);
 
     const sendActionDisabled = !canSend || noMentionsError;
+    const isDraftEmptyForVoice = value.trim().length === 0 && files.length === 0;
+    const showVoiceRecordButton = Boolean(
+        canUploadFiles &&
+        canUploadFilesByPolicy &&
+        (isDraftEmptyForVoice || voiceRecorder.phase === 'holding'),
+    );
+    const voiceRecordTestID = `${testID}.voice_record_action`;
+    const voiceBarTestID = `${testID}.voice_recording_bar`;
     useAnimatedReaction(
         () => stateContext.postInputTranslateY.value,
         (translateY) => {
@@ -229,6 +277,16 @@ function DraftInput({
                 channelId={channelId}
                 rootId={rootId}
             />
+            {Boolean(voiceRecorder.notice) && (
+                <View style={style.voiceNoticeContainer}>
+                    <Text
+                        style={[style.voiceNoticeText, voiceRecorder.notice?.isError && style.voiceNoticeError]}
+                        testID={`${testID}.voice_notice`}
+                    >
+                        {voiceRecorder.notice?.text}
+                    </Text>
+                </View>
+            )}
             <SafeAreaView
                 edges={edges}
                 onLayout={handleLayout}
@@ -272,28 +330,58 @@ function DraftInput({
                         rootId={rootId}
                     />
                     <View style={style.actionsContainer}>
-                        <QuickActions
-                            testID={quickActionsTestID}
-                            channelId={channelId}
-                            fileCount={files.length}
-                            addFiles={addFiles}
-                            updateValue={updateValue}
-                            value={value}
-                            postPriority={postPriority}
-                            updatePostPriority={updatePostPriority}
-                            canShowPostPriority={canShowPostPriority}
-                            postBoRConfig={postBoRConfig}
-                            updatePostBoRStatus={updatePostBoRStatus}
-                            focus={focus}
-                            location={location}
-                        />
-                        <SendAction
-                            testID={sendActionTestID}
-                            disabled={sendActionDisabled}
-                            sendMessage={handleSendMessage}
-                            showScheduledPostOptions={handleShowScheduledPostOptions}
-                            scheduledPostEnabled={scheduledPostsEnabled}
-                        />
+                        {voiceRecorder.isActive ? (
+                            <VoiceRecordingBar
+                                testID={voiceBarTestID}
+                                phase={voiceRecorder.phase}
+                                elapsedMs={voiceRecorder.elapsedMs}
+                                liveLevels={voiceRecorder.liveLevels}
+                                dragX={voiceDragX}
+                                onPause={voiceRecorder.pauseRecording}
+                                onResume={voiceRecorder.resumeRecording}
+                                onCancel={voiceRecorder.cancelRecording}
+                                onSend={voiceRecorder.finishAndSend}
+                            />
+                        ) : (
+                            <QuickActions
+                                testID={quickActionsTestID}
+                                channelId={channelId}
+                                fileCount={files.length}
+                                addFiles={addFiles}
+                                updateValue={updateValue}
+                                value={value}
+                                postPriority={postPriority}
+                                updatePostPriority={updatePostPriority}
+                                canShowPostPriority={canShowPostPriority}
+                                postBoRConfig={postBoRConfig}
+                                updatePostBoRStatus={updatePostBoRStatus}
+                                focus={focus}
+                                location={location}
+                            />
+                        )}
+                        {(!voiceRecorder.isActive || voiceRecorder.phase === 'holding') && (
+                            showVoiceRecordButton ? (
+                                <VoiceRecordButton
+                                    testID={voiceRecordTestID}
+                                    phase={voiceRecorder.phase}
+                                    disabled={Boolean(currentCall)}
+                                    dragX={voiceDragX}
+                                    dragY={voiceDragY}
+                                    onStartHold={voiceRecorder.startHold}
+                                    onLock={voiceRecorder.lockRecording}
+                                    onCancel={voiceRecorder.cancelRecording}
+                                    onReleaseSend={voiceRecorder.finishAndSend}
+                                />
+                            ) : (
+                                <SendAction
+                                    testID={sendActionTestID}
+                                    disabled={sendActionDisabled}
+                                    sendMessage={handleSendMessage}
+                                    showScheduledPostOptions={handleShowScheduledPostOptions}
+                                    scheduledPostEnabled={scheduledPostsEnabled}
+                                />
+                            )
+                        )}
                     </View>
                 </ScrollView>
             </SafeAreaView>
