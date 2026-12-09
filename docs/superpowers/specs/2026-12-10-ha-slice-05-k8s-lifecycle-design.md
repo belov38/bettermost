@@ -134,9 +134,9 @@ Replaces the per-node `Orchestrator.Start` recovery.
 **Store changes**
 - `registerConn` stamps `lastheartbeatat = now` when claiming ownership (fixes F4). (Pass `model.GetMillis()` as `heartbeatAt`.)
 - `ListEnvironmentsByNode`: its only caller is the `Orchestrator.Start` code being replaced; either make it honour `staleBeforeMillis` (F3) or remove it (builder's call; remove if unused).
-- New `ListStaleOwnedEnvironments(rctx, excludeNodeID string, staleBefore int64, limit int) ([]*model.AgentEnvironment, error)`: `deleteat = 0 AND connectednodeid <> '' AND connectednodeid <> excludeNodeID AND lastheartbeatat < staleBefore`, ordered, bounded.
+- New `ListStaleOwnedEnvironments(rctx, excludeNodeID string, staleBefore int64, limit int) ([]*model.AgentEnvironment, error)`: `deleteat = 0 AND connectednodeid <> '' AND connectednodeid <> excludeNodeID AND GREATEST(lastheartbeatat, updateat) < staleBefore`, ordered, bounded. Staleness uses `GREATEST(lastheartbeatat, updateat)` because old-version pods claim without stamping the heartbeat during a rolling upgrade; the claim bumps `updateat`.
 - New `ReclaimStaleEnvironment(rctx, envID, staleNodeID string, staleBefore, now int64) (ReclaimResult{Reclaimed bool, InterruptedRuns, ExpiredRequests, InvalidatedAuthAttempts int64}, error)` — **one transaction**:
-  1. `SELECT … FROM agentenvironments WHERE id=$env AND deleteat=0 AND connectednodeid=$stale AND lastheartbeatat < $staleBefore FOR UPDATE`. No row → commit, `Reclaimed=false`, touch nothing.
+  1. `SELECT … FROM agentenvironments WHERE id=$env AND deleteat=0 AND connectednodeid=$stale AND GREATEST(lastheartbeatat, updateat) < $staleBefore FOR UPDATE`. No row → commit, `Reclaimed=false`, touch nothing.
   2. Interrupt executing runs (same status set & error code `server_restarted` as today's `InterruptExecutingRunsForNode`; queued turns are kept) fenced on env + stale node.
   3. Expire pending requests for env + stale node.
   4. `InvalidateProviderAuthAttemptsForEnv` equivalent for env + `connectednodeid = staleNodeID`, all generations.
