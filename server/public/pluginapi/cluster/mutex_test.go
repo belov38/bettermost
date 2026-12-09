@@ -140,6 +140,43 @@ func TestMutexRefresh(t *testing.T) {
 
 		unlock(t, m, false)
 	})
+
+	t.Run("expired holder refresh and unlock do not disturb successor lock", func(t *testing.T) {
+		t.Parallel()
+
+		mockPluginAPI := newMockPluginAPI(t)
+		key := model.NewId()
+		m1 := mustNewMutex(mockPluginAPI, key)
+		m1.refreshInterval = time.Hour
+		m2 := mustNewMutex(mockPluginAPI, key)
+		m2.refreshInterval = time.Hour
+
+		locked, err := m1.TryLock()
+		require.NoError(t, err)
+		require.True(t, locked)
+
+		m1.lock.Lock()
+		m1Token := append([]byte(nil), m1.token...)
+		m1.lock.Unlock()
+
+		// Simulate lease expiration in KV store so successor m2 acquires the lock with a fresh token.
+		mockPluginAPI.clear()
+		locked, err = m2.TryLock()
+		require.NoError(t, err)
+		require.True(t, locked)
+
+		// Former holder's late refresh and unlock must fail cleanly and leave m2's lock intact.
+		require.Error(t, m1.refreshLock(m1Token))
+		unlock(t, m1, false)
+
+		// A third contender must still be blocked because m2 still owns the lock.
+		m3 := mustNewMutex(mockPluginAPI, key)
+		locked, err = m3.TryLock()
+		require.NoError(t, err)
+		assert.False(t, locked, "former holder unlock must not release successor lock")
+
+		unlock(t, m2, false)
+	})
 }
 
 func TestMutex(t *testing.T) {

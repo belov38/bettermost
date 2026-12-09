@@ -6,6 +6,7 @@ package sqlstore
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"log"
@@ -148,18 +149,34 @@ func (ss *SqlStore) withMigrationAdvisoryLock(fn func() error) error {
 		return fn()
 	}
 
-	db := ss.GetMaster().DB().DB
-	// Avoid self-deadlock if a test or custom setup configures a single-connection pool,
-	// since preMigration/migrate need a second pool connection while the advisory lock is held.
-	if db.Stats().MaxOpenConnections == 1 {
-		if ss.logger != nil {
-			ss.logger.Warn("Skipping postgres migration advisory lock because MaxOpenConnections is 1")
+	ctx := context.Background()
+	var lockDB *sql.DB
+	// Use a dedicated single-connection pool when DataSource is available so holding the
+	// advisory lock never consumes connections from the main master pool (which would
+	// deadlock Morph v1.1.0 when SqlSettings.MaxOpenConns <= 2).
+	if ss.settings != nil && ss.settings.DataSource != nil && *ss.settings.DataSource != "" {
+		dedicated, err := sql.Open(ss.DriverName(), *ss.settings.DataSource)
+		if err != nil {
+			return fmt.Errorf("failed to open dedicated connection for migration lock: %w", err)
 		}
-		return fn()
+		dedicated.SetMaxOpenConns(1)
+		dedicated.SetMaxIdleConns(1)
+		defer dedicated.Close()
+		lockDB = dedicated
+	} else {
+		db := ss.GetMaster().DB().DB
+		// Morph v1.1.0 needs up to 2 connections from the master pool (driver + NewMutex),
+		// so holding an advisory lock on the same pool requires at least 3 open connections.
+		if maxConns := db.Stats().MaxOpenConnections; maxConns > 0 && maxConns < 3 {
+			if ss.logger != nil {
+				ss.logger.Warn("Skipping postgres migration advisory lock because MaxOpenConnections < 3", mlog.Int("max_open_connections", maxConns))
+			}
+			return fn()
+		}
+		lockDB = db
 	}
 
-	ctx := context.Background()
-	conn, err := db.Conn(ctx)
+	conn, err := lockDB.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to acquire dedicated connection for migration lock: %w", err)
 	}

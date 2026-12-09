@@ -5,7 +5,7 @@ CREATE TABLE IF NOT EXISTS agentproviderauthattempts (
     environmentid VARCHAR(26) NOT NULL,
     providerinstanceid VARCHAR(26) NOT NULL,
     driverkind VARCHAR(64) NOT NULL,
-    instancekey VARCHAR(64) NOT NULL,
+    instancekey VARCHAR(128) NOT NULL,
     method VARCHAR(64) NOT NULL,
     connectednodeid VARCHAR(128) NOT NULL DEFAULT '',
     conngen BIGINT NOT NULL DEFAULT 0,

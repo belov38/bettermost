@@ -555,6 +555,36 @@ func TestWithMigrationAdvisoryLock(t *testing.T) {
 	}
 
 	wg.Wait()
+
+	t.Run("MaxOpenConns=2 does not deadlock startup migration lock", func(t *testing.T) {
+		smallSettings, err := makeSqlSettings(model.DatabaseDriverPostgres)
+		if err != nil {
+			t.Skip(err)
+		}
+		smallSettings.MaxOpenConns = model.NewPointer(2)
+		smallStore, err := New(*smallSettings, logger, nil)
+		require.NoError(t, err)
+		defer func() {
+			smallStore.Close()
+			storetest.CleanupSqlSettings(smallSettings)
+		}()
+		assert.NotNil(t, smallStore.GetInternalReplicaDB())
+	})
+
+	t.Run("GetInternalReplicaDB falls back to master when replica is offline", func(t *testing.T) {
+		offlineSettings, err := makeSqlSettings(model.DatabaseDriverPostgres)
+		if err != nil {
+			t.Skip(err)
+		}
+		offlineSettings.DataSourceReplicas = []string{"postgres://invalid:invalid@127.0.0.1:1/nonexistent?sslmode=disable&connect_timeout=1"}
+		offlineStore, err := New(*offlineSettings, logger, nil, SkipMigrations())
+		require.NoError(t, err)
+		defer func() {
+			offlineStore.Close()
+			storetest.CleanupSqlSettings(offlineSettings)
+		}()
+		assert.Same(t, offlineStore.GetMaster().DB().DB, offlineStore.GetInternalReplicaDB())
+	})
 }
 
 func TestGetDbVersion(t *testing.T) {

@@ -119,6 +119,11 @@ const (
 	// scheduledPostUnsendable: the destination channel no longer exists, so the post — and any
 	// series — can never send and is permanently deleted.
 	scheduledPostUnsendable
+
+	// scheduledPostAlreadyClaimed: another cluster node has already claimed this exact
+	// (scheduled_post_id, scheduled_at) occurrence; skip without creating a duplicate post
+	// or modifying the row while the claiming node finishes.
+	scheduledPostAlreadyClaimed
 )
 
 // processScheduledPostBatch processes one batch
@@ -138,6 +143,8 @@ func (a *App) processScheduledPostBatch(rctx request.CTX, scheduledPosts []*mode
 			continue
 		case scheduledPostUnsendable:
 			completedScheduledPosts = append(completedScheduledPosts, scheduledPost)
+			continue
+		case scheduledPostAlreadyClaimed:
 			continue
 		case scheduledPostPosted:
 		default:
@@ -244,11 +251,54 @@ func (a *App) postScheduledPost(rctx request.CTX, scheduledPost *model.Scheduled
 		return scheduledPostFailed, err
 	}
 
+	// Atomically claim this (scheduled_post_id, scheduled_at) occurrence in the primary DB
+	// before calling CreatePost so that even if a long-running batch loses its cluster.Mutex
+	// lease, no second node can publish a duplicate occurrence.
+	claimKey := fmt.Sprintf("sched_post_claim_%s_%d", scheduledPost.Id, scheduledPost.ScheduledAt)
+	claimed, claimErr := a.Srv().Platform().SetPluginKeyWithOptions(
+		model.CoreServerPluginID,
+		claimKey,
+		[]byte{1},
+		model.PluginKVSetOptions{
+			Atomic:          true,
+			OldValue:        nil,
+			ExpireInSeconds: 24 * 60 * 60,
+		},
+	)
+	if claimErr != nil {
+		rctx.Logger().Error(
+			"App.processScheduledPostBatch: failed to claim scheduled post occurrence",
+			mlog.String("scheduled_post_id", scheduledPost.Id),
+			mlog.String("error_code", model.ScheduledPostErrorUnknownError),
+			mlog.Err(claimErr),
+		)
+		scheduledPost.ErrorCode = model.ScheduledPostErrorUnknownError
+		return scheduledPostFailed, claimErr
+	}
+	if !claimed {
+		rctx.Logger().Info(
+			"App.processScheduledPostBatch: skipping scheduled post occurrence already claimed by another node",
+			mlog.String("scheduled_post_id", scheduledPost.Id),
+			mlog.Int("scheduled_at", scheduledPost.ScheduledAt),
+		)
+		return scheduledPostAlreadyClaimed, nil
+	}
+
 	_, _, appErr = a.CreatePost(rctx.WithContext(context.WithValue(rctx.Context(), model.PostContextKeyIsScheduledPost, true)), post, channel, model.CreatePostFlags{
 		TriggerWebhooks: true,
 		SetOnline:       false,
 	})
 	if appErr != nil {
+		// Release the occurrence claim if post creation failed so an explicit retry can proceed.
+		_, _ = a.Srv().Platform().SetPluginKeyWithOptions(
+			model.CoreServerPluginID,
+			claimKey,
+			nil,
+			model.PluginKVSetOptions{
+				Atomic:   true,
+				OldValue: []byte{1},
+			},
+		)
 		rctx.Logger().Error(
 			"App.processScheduledPostBatch: failed to post scheduled post",
 			mlog.String("scheduled_post_id", scheduledPost.Id),

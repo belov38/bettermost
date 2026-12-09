@@ -63,8 +63,9 @@ func (schedulers *Schedulers) Start() {
 		}()
 
 		now := time.Now()
+		canSchedule := schedulers.canSchedule()
 		for name, scheduler := range schedulers.schedulers {
-			if !scheduler.Enabled(schedulers.jobs.Config()) {
+			if !canSchedule || !scheduler.Enabled(schedulers.jobs.Config()) {
 				schedulers.nextRunTimes[name] = nil
 			} else {
 				schedulers.setNextRunTime(schedulers.jobs.Config(), name, now, false)
@@ -88,7 +89,7 @@ func (schedulers *Schedulers) Start() {
 
 					if time.Now().After(*nextTime) {
 						scheduler := schedulers.schedulers[name]
-						if scheduler == nil || !schedulers.isLeader || !scheduler.Enabled(cfg) {
+						if scheduler == nil || !schedulers.canSchedule() || !scheduler.Enabled(cfg) {
 							continue
 						}
 						rctx := request.EmptyContext(schedulers.jobs.Logger())
@@ -99,20 +100,25 @@ func (schedulers *Schedulers) Start() {
 					}
 				}
 			case newCfg := <-schedulers.configChanged:
+				canSchedule := schedulers.canSchedule()
+				cfgNow := time.Now()
 				for name, scheduler := range schedulers.schedulers {
-					if !schedulers.isLeader || !scheduler.Enabled(newCfg) {
+					if !canSchedule || !scheduler.Enabled(newCfg) {
 						schedulers.nextRunTimes[name] = nil
 					} else {
-						schedulers.setNextRunTime(newCfg, name, now, false)
+						schedulers.setNextRunTime(newCfg, name, cfgNow, false)
 					}
 				}
 			case isLeader := <-schedulers.clusterLeaderChanged:
-				for name := range schedulers.schedulers {
-					schedulers.isLeader = isLeader
-					if !isLeader {
+				schedulers.isLeader = isLeader
+				canSchedule := schedulers.canSchedule()
+				cfg := schedulers.jobs.Config()
+				leaderNow := time.Now()
+				for name, scheduler := range schedulers.schedulers {
+					if !canSchedule || !scheduler.Enabled(cfg) {
 						schedulers.nextRunTimes[name] = nil
-					} else {
-						schedulers.setNextRunTime(schedulers.jobs.Config(), name, now, false)
+					} else if schedulers.nextRunTimes[name] == nil || isLeader {
+						schedulers.setNextRunTime(cfg, name, leaderNow, false)
 					}
 				}
 			}
@@ -158,8 +164,21 @@ func (schedulers *Schedulers) setNextRunTime(cfg *model.Config, name string, now
 	mlog.Debug("Next run time for scheduler", mlog.String("scheduler_name", name), mlog.String("next_runtime", fmt.Sprintf("%v", schedulers.nextRunTimes[name])))
 }
 
+func (schedulers *Schedulers) canSchedule() bool {
+	return schedulers.isLeader || schedulers.jobs.getSchedulerCoordinator() != nil
+}
+
+func scheduleFingerprint(scheduler Scheduler, cfg *model.Config) string {
+	if fp, ok := scheduler.(ScheduleFingerprinter); ok {
+		return fp.ScheduleFingerprint(cfg)
+	}
+	return ""
+}
+
 func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Config, name string, now time.Time, scheduler Scheduler) *model.AppError {
 	coord := schedulers.jobs.getSchedulerCoordinator()
+	var prevShared *SchedulerNextRun
+	var fp string
 	if coord != nil {
 		unlock, acquired, lockErr := coord.TryLock(name)
 		if lockErr != nil {
@@ -172,29 +191,57 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 		}
 		defer unlock()
 
-		sharedNextRun, getErr := coord.GetNextRun(name)
+		fp = scheduleFingerprint(scheduler, cfg)
+		shared, getErr := coord.GetNextRun(name)
 		if getErr != nil {
 			mlog.Warn("Failed to read shared next run time for job scheduler", mlog.String("scheduler", name), mlog.Err(getErr))
 			return nil
 		}
-		if sharedNextRun != nil && sharedNextRun.After(time.Now()) {
-			schedulers.nextRunTimes[name] = sharedNextRun
+		prevShared = shared
+		if shared != nil && shared.Fingerprint == fp && shared.NextRun.After(time.Now()) {
+			next := shared.NextRun
+			schedulers.nextRunTimes[name] = &next
 			return nil
 		}
 	}
 
-	if _, err := schedulers.scheduleJob(rctx, cfg, name, scheduler); err != nil {
+	pendingJobs, err := schedulers.jobs.CheckForPendingJobsByType(name)
+	if err != nil {
 		return err
 	}
 
-	schedulers.setNextRunTime(cfg, name, now, true)
+	lastSuccessfulJob, err := schedulers.jobs.GetLastSuccessfulJobByType(name)
+	if err != nil {
+		return err
+	}
 
-	if coord != nil && schedulers.nextRunTimes[name] != nil {
-		if setErr := coord.SetNextRun(name, *schedulers.nextRunTimes[name]); setErr != nil {
-			mlog.Warn("Failed to persist shared next run time for job scheduler", mlog.String("scheduler", name), mlog.Err(setErr))
+	nextRun := scheduler.NextScheduleTime(cfg, now, true, lastSuccessfulJob)
+
+	// Claim the upcoming interval durably BEFORE creating the job so a SetNextRun failure
+	// cannot leave a newly created job unrecorded and cause another node to schedule a duplicate.
+	if coord != nil && nextRun != nil {
+		if setErr := coord.SetNextRun(name, SchedulerNextRun{NextRun: *nextRun, Fingerprint: fp}); setErr != nil {
+			mlog.Warn("Failed to persist shared next run time for job scheduler; skipping job creation", mlog.String("scheduler", name), mlog.Err(setErr))
+			return nil
 		}
 	}
 
+	if _, err := scheduler.ScheduleJob(rctx, cfg, pendingJobs, lastSuccessfulJob); err != nil {
+		if coord != nil && nextRun != nil {
+			// Best-effort rollback of the interval claim only when ScheduleJob failed before
+			// creating a pending job.
+			if pj, pjErr := schedulers.jobs.CheckForPendingJobsByType(name); pjErr == nil && !pj {
+				if prevShared != nil {
+					_ = coord.SetNextRun(name, *prevShared)
+				} else {
+					_ = coord.SetNextRun(name, SchedulerNextRun{NextRun: now, Fingerprint: fp})
+				}
+			}
+		}
+		return err
+	}
+
+	schedulers.nextRunTimes[name] = nextRun
 	return nil
 }
 

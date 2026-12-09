@@ -4,6 +4,7 @@
 package product_notices
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -17,6 +18,10 @@ type Scheduler struct {
 func (scheduler *Scheduler) NextScheduleTime(cfg *model.Config, _ time.Time, pendingJobs bool, lastSuccessfulJob *model.Job) *time.Time {
 	nextTime := time.Now().Add(time.Duration(*cfg.AnnouncementSettings.NoticesFetchFrequency) * time.Second)
 	return &nextTime
+}
+
+func (scheduler *Scheduler) ScheduleFingerprint(cfg *model.Config) string {
+	return fmt.Sprintf("product_notices:%d", *cfg.AnnouncementSettings.NoticesFetchFrequency)
 }
 
 func MakeScheduler(jobServer *jobs.JobServer) *Scheduler {

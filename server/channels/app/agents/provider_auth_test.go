@@ -4,10 +4,14 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 )
 
@@ -719,4 +724,143 @@ func TestProviderAuthManager_PersistentMultiPodAndEncryption(t *testing.T) {
 	expiredView, err := podA.getAttemptForSession(ownerID, sessionID, envID, provider.Id, rec2.attemptID)
 	require.NoError(t, err)
 	assert.Equal(t, "expired", expiredView.State)
+}
+
+type flakyProviderAuthStore struct {
+	*memHarnessStore
+	mu              sync.Mutex
+	getFailsLeft    int
+	updateFailsLeft int
+}
+
+func (s *flakyProviderAuthStore) GetProviderAuthAttempt(rctx request.CTX, id string) (*model.AgentProviderAuthAttempt, error) {
+	s.mu.Lock()
+	if s.getFailsLeft > 0 {
+		s.getFailsLeft--
+		s.mu.Unlock()
+		return nil, errors.New("transient db read error")
+	}
+	s.mu.Unlock()
+	return s.memHarnessStore.GetProviderAuthAttempt(rctx, id)
+}
+
+func (s *flakyProviderAuthStore) UpdateProviderAuthAttempt(rctx request.CTX, attempt *model.AgentProviderAuthAttempt) (bool, error) {
+	s.mu.Lock()
+	if s.updateFailsLeft > 0 {
+		s.updateFailsLeft--
+		s.mu.Unlock()
+		return false, errors.New("transient db write error")
+	}
+	s.mu.Unlock()
+	return s.memHarnessStore.UpdateProviderAuthAttempt(rctx, attempt)
+}
+
+type stubProviderAuthRouter struct {
+	mu          sync.Mutex
+	submitCalls []string
+	cancelCalls []string
+	submitErr   error
+	cancelErr   error
+}
+
+func (r *stubProviderAuthRouter) SubmitProviderAuth(_ context.Context, targetNodeID, envID string, expectedGen uint64, attemptID, callbackURL string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.submitCalls = append(r.submitCalls, fmt.Sprintf("%s:%s:%d:%s", targetNodeID, envID, expectedGen, attemptID))
+	return r.submitErr
+}
+
+func (r *stubProviderAuthRouter) CancelProviderAuth(_ context.Context, targetNodeID, envID string, expectedGen uint64, attemptID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.cancelCalls = append(r.cancelCalls, fmt.Sprintf("%s:%s:%d:%s", targetNodeID, envID, expectedGen, attemptID))
+	return r.cancelErr
+}
+
+func TestProviderAuthManager_ProgressRetriesAndCrossNodeSafety(t *testing.T) {
+	baseStore := newMemHarnessStore()
+	flakyStore := &flakyProviderAuthStore{memHarnessStore: baseStore}
+	signer := newEphemeralScopedTokenSigner(time.Hour)
+	logger := mlog.CreateTestLogger(t)
+
+	ownerID := model.NewId()
+	sessionID := model.NewId()
+	env := &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		ConnectedNodeId: "pod-a",
+		Status:          model.AgentEnvStatusReady,
+	}
+	_, err := baseStore.SaveEnvironment(request.EmptyContext(nil), env)
+	require.NoError(t, err)
+
+	provider := &model.AgentProviderInstance{
+		Id:            model.NewId(),
+		EnvironmentId: env.Id,
+		DriverKind:    model.AgentDriverCodex,
+		InstanceKey:   strings.Repeat("k", 100), // >64 chars, <=128 chars
+		Enabled:       true,
+	}
+	require.NoError(t, baseStore.UpsertProviderInstancesForEnv(request.EmptyContext(nil), env.Id, []*model.AgentProviderInstance{provider}))
+
+	podA := newPersistentProviderAuthManager(flakyStore, signer, "pod-a", logger)
+	rec, err := podA.reserveAttempt(ownerID, sessionID, env.Id, 42, provider, model.ProviderAuthMethodBrowserCallback, 300)
+	require.NoError(t, err)
+
+	// 1. Transient DB read + write errors during handleProgress recover via bounded retries.
+	flakyStore.getFailsLeft = 1
+	flakyStore.updateFailsLeft = 1
+	podA.handleProgress(env.Id, 42, &RunnerProviderAuthProgressPayload{
+		AttemptID:      rec.attemptID,
+		DriverKind:     provider.DriverKind,
+		InstanceKey:    provider.InstanceKey,
+		Method:         model.ProviderAuthMethodBrowserCallback,
+		State:          "awaiting_callback",
+		CallbackPrefix: "http://127.0.0.1:1455/auth/callback",
+	})
+	view, err := podA.getAttemptForSession(ownerID, sessionID, env.Id, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_callback", view.State)
+
+	// 2. Non-owning Pod B without a router must NOT corrupt or cancel Pod A's live attempt.
+	orchB := NewOrchestrator(OrchestratorConfig{
+		Store:       baseStore,
+		TokenSigner: signer,
+		Host:        newFakeAppHost(),
+		NodeID:      "pod-b",
+	})
+	_, err = orchB.SubmitProviderAuthCallback(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID, SubmitProviderAuthRequest{
+		CallbackURL: "http://127.0.0.1:1455/auth/callback?code=abc",
+	})
+	require.ErrorIs(t, err, ErrProviderAuthNodeMismatch)
+
+	_, err = orchB.CancelProviderAuthAttempt(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID)
+	require.ErrorIs(t, err, ErrProviderAuthCancelFailed)
+
+	// Attempt must remain active and uncorrupted on Pod A.
+	stillActive, err := podA.getAttemptForSession(ownerID, sessionID, env.Id, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "awaiting_callback", stillActive.State)
+
+	// 3. Non-owning Pod B WITH a router forwards submit and cancel to pod-a with exact gen.
+	router := &stubProviderAuthRouter{}
+	orchBWithRouter := NewOrchestrator(OrchestratorConfig{
+		Store:              baseStore,
+		TokenSigner:        signer,
+		Host:               newFakeAppHost(),
+		NodeID:             "pod-b",
+		ProviderAuthRouter: router,
+	})
+	_, err = orchBWithRouter.SubmitProviderAuthCallback(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID, SubmitProviderAuthRequest{
+		CallbackURL: "http://127.0.0.1:1455/auth/callback?code=abc",
+	})
+	require.NoError(t, err)
+	require.Len(t, router.submitCalls, 1)
+	assert.Equal(t, fmt.Sprintf("pod-a:%s:42:%s", env.Id, rec.attemptID), router.submitCalls[0])
+
+	// 4. Once runner disconnects from pod-a, Pod B without router can safely commit cancel.
+	require.NoError(t, baseStore.UpdateEnvironmentStatus(request.EmptyContext(nil), env.Id, model.AgentEnvStatusDegraded, "", 0))
+	canceledView, err := orchB.CancelProviderAuthAttempt(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "canceled", canceledView.State)
 }

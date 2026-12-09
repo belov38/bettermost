@@ -5,6 +5,7 @@ package app
 
 import (
 	"cmp"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Masterminds/semver/v3"
 	svg "github.com/h2non/go-is-svg"
@@ -1159,19 +1161,18 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 	}
 
 	// Leaderless: serialize transitional plugin uploads across pods via a distributed DB mutex
-	// rather than requiring a single cluster leader.
+	// rather than requiring a single cluster leader. Wait with a bounded timeout instead of
+	// giving up immediately on contention so a pod carrying a newer plugin version still persists
+	// its upgrade once an earlier pod finishes.
 	mutex, err := cluster.NewMutex(serverMutexAPI{a: New(ServerConnector(ch))}, "persist_transitional_plugins")
 	if err != nil {
 		ch.srv.Log().Warn("Failed to create mutex for persisting transitionally prepackaged plugins", mlog.Err(err))
 		return
 	}
-	locked, err := mutex.TryLock()
-	if err != nil {
-		ch.srv.Log().Warn("Failed to lock mutex for persisting transitionally prepackaged plugins", mlog.Err(err))
-		return
-	}
-	if !locked {
-		ch.srv.Log().Debug("Not persisting transitionally prepackaged plugins: another node holds the lock")
+	lockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := mutex.LockWithContext(lockCtx); err != nil {
+		ch.srv.Log().Warn("Failed to acquire mutex for persisting transitionally prepackaged plugins", mlog.Err(err))
 		return
 	}
 	defer mutex.Unlock()
@@ -1188,6 +1189,16 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 				mlog.String("bundle_path", p.Path),
 				mlog.String("signature_path", p.SignaturePath),
 			)
+
+			// Re-check the current shared filestore version under the mutex so a slower pod
+			// carrying an older prepackaged version never overwrites a newer version persisted
+			// by another pod while waiting for the lock.
+			if skip, checkErr := ch.shouldSkipFilestorePluginPersist(logger, p.Manifest); checkErr != nil {
+				logger.Warn("Failed to inspect existing filestore plugin version before persisting; skipping to avoid downgrade", mlog.Err(checkErr))
+				return
+			} else if skip {
+				return
+			}
 
 			logger.Info("Persisting transitionally prepackaged plugin")
 
@@ -1217,6 +1228,57 @@ func (ch *Channels) persistTransitionallyPrepackagedPlugins() {
 
 	pluginsEnvironment.ClearTransitionallyPrepackagedPlugins()
 	ch.srv.Log().Info("Finished persisting transitionally prepackaged plugins")
+}
+
+// shouldSkipFilestorePluginPersist inspects the bundle currently stored in the shared filestore
+// (if any) and returns true when the stored version is equal to or newer than candidate.
+func (ch *Channels) shouldSkipFilestorePluginPersist(logger *mlog.Logger, candidate *model.Manifest) (bool, error) {
+	bundleStorePath := getBundleStorePath(candidate.Id)
+	exists, appErr := ch.srv.fileExists(bundleStorePath)
+	if appErr != nil {
+		return false, appErr
+	}
+	if !exists {
+		return false, nil
+	}
+
+	reader, appErr := ch.srv.fileReader(bundleStorePath)
+	if appErr != nil {
+		return false, appErr
+	}
+	defer reader.Close()
+
+	tmpDir, err := os.MkdirTemp("", "mm-plugin-version-check")
+	if err != nil {
+		return false, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	storedManifest, _, extractErr := extractPlugin(reader, tmpDir)
+	if extractErr != nil {
+		// Treat a corrupted/unreadable existing bundle as replaceable, matching startup behavior.
+		logger.Warn("Existing filestore plugin bundle has unreadable manifest; replacing with prepackaged version", mlog.Err(extractErr))
+		return false, nil
+	}
+
+	candidateVer, err := semver.StrictNewVersion(candidate.Version)
+	if err != nil {
+		logger.Error("Skipping transitionally prepackaged plugin persist: invalid candidate version", mlog.Err(err))
+		return true, nil
+	}
+	storedVer, err := semver.StrictNewVersion(storedManifest.Version)
+	if err != nil {
+		logger.Warn("Existing filestore plugin bundle has invalid version; replacing with prepackaged version",
+			mlog.String("stored_version", storedManifest.Version), mlog.Err(err))
+		return false, nil
+	}
+
+	if !candidateVer.GreaterThan(storedVer) {
+		logger.Info("Skipping transitionally prepackaged plugin persist: filestore already has equal or newer version",
+			mlog.String("stored_version", storedManifest.Version))
+		return true, nil
+	}
+	return false, nil
 }
 
 // buildPrepackagedPlugin builds a PrepackagedPlugin from the plugin at the given path, additionally returning the directory in which it was extracted.

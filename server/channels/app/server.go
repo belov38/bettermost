@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -2292,37 +2294,67 @@ func (c *serverSchedulerCoordinator) TryLock(name string) (func(), bool, error) 
 	return mutex.Unlock, true, nil
 }
 
-func (c *serverSchedulerCoordinator) GetNextRun(name string) (*time.Time, error) {
+func (c *serverSchedulerCoordinator) GetNextRun(name string) (*jobs.SchedulerNextRun, error) {
 	if c == nil || c.srv == nil || c.srv.platform == nil {
 		return nil, nil
 	}
-	raw, appErr := c.srv.platform.KVGet(model.CoreServerPluginID, "job_sched_next_"+name)
-	if appErr != nil {
-		return nil, appErr
+	key := "job_sched_next_" + name
+	var raw []byte
+	if c.srv.Store() != nil && c.srv.Store().GetInternalMasterDB() != nil {
+		// Read directly from the primary database so a lagging read replica cannot
+		// return an absent or stale deadline immediately after another pod updates it.
+		var val []byte
+		err := c.srv.Store().GetInternalMasterDB().QueryRow(
+			`SELECT PValue FROM PluginKeyValueStore WHERE PluginId = $1 AND PKey = $2 AND (ExpireAt = 0 OR ExpireAt > $3)`,
+			model.CoreServerPluginID,
+			key,
+			model.GetMillis(),
+		).Scan(&val)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		raw = val
+	} else {
+		var appErr *model.AppError
+		raw, appErr = c.srv.platform.KVGet(model.CoreServerPluginID, key)
+		if appErr != nil {
+			return nil, appErr
+		}
 	}
 	if len(raw) == 0 {
 		return nil, nil
 	}
+	var persisted jobs.SchedulerNextRun
+	if err := json.Unmarshal(raw, &persisted); err == nil && !persisted.NextRun.IsZero() {
+		return &persisted, nil
+	}
+	// Backward compatibility with plain unix-ms values written by earlier builds.
 	ms, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
 	if err != nil || ms <= 0 {
 		return nil, nil
 	}
-	t := time.UnixMilli(ms)
-	return &t, nil
+	return &jobs.SchedulerNextRun{NextRun: time.UnixMilli(ms)}, nil
 }
 
-func (c *serverSchedulerCoordinator) SetNextRun(name string, nextRun time.Time) error {
+func (c *serverSchedulerCoordinator) SetNextRun(name string, next jobs.SchedulerNextRun) error {
 	if c == nil || c.srv == nil || c.srv.platform == nil {
 		return nil
 	}
-	ttlSecs := int64(time.Until(nextRun).Seconds()) + 3600
+	payload, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	ttlSecs := int64(time.Until(next.NextRun).Seconds()) + 3600
 	if ttlSecs < 3600 {
 		ttlSecs = 3600
 	}
 	_, appErr := c.srv.platform.SetPluginKeyWithOptions(
 		model.CoreServerPluginID,
 		"job_sched_next_"+name,
-		[]byte(strconv.FormatInt(nextRun.UnixMilli(), 10)),
+		payload,
 		model.PluginKVSetOptions{
 			ExpireInSeconds: ttlSecs,
 		},

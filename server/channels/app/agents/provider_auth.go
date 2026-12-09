@@ -50,7 +50,16 @@ var (
 	ErrProviderAuthInvalidReq   = errors.New("invalid provider auth request")
 	ErrProviderAuthSessionEnd   = errors.New("provider auth session ended")
 	ErrProviderAuthCancelFailed = errors.New("failed to deliver provider auth cancellation to runner")
+	ErrProviderAuthNodeMismatch = errors.New("provider auth attempt runner is connected to another node")
 )
+
+// ProviderAuthCommandRouter routes submit/cancel commands to the cluster node currently
+// holding the runner WebSocket for an auth attempt. When nil, a non-owning pod never
+// falls back to its local gateway or falsely terminalizes a live attempt on another pod.
+type ProviderAuthCommandRouter interface {
+	SubmitProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID, callbackURL string) error
+	CancelProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID string) error
+}
 
 // ProviderAuthAttemptView is the sanitized, session-scoped view returned to the initiating browser.
 // It is served exclusively over HTTPS with Cache-Control: no-store and never broadcast over WebSocket.
@@ -710,6 +719,48 @@ func (m *providerAuthManager) abortReserved(attemptID string) {
 	delete(m.attemptsByID, attemptID)
 }
 
+const (
+	providerAuthProgressMaxRetries = 3
+)
+
+func isProviderAuthNonRetryableErr(err error) bool {
+	if err == nil {
+		return true
+	}
+	var nfErr *store.ErrNotFound
+	return errors.As(err, &nfErr) || errors.Is(err, context.Canceled)
+}
+
+func (m *providerAuthManager) retryStoreOp(op func() error) error {
+	var lastErr error
+	backoff := 50 * time.Millisecond
+	for attempt := 0; attempt < providerAuthProgressMaxRetries; attempt++ {
+		lastErr = op()
+		if lastErr == nil || isProviderAuthNonRetryableErr(lastErr) {
+			return lastErr
+		}
+		if attempt < providerAuthProgressMaxRetries-1 {
+			time.Sleep(backoff)
+			backoff *= 3
+		}
+	}
+	return lastErr
+}
+
+func (m *providerAuthManager) updateProgressAttempt(ctx request.CTX, row *model.AgentProviderAuthAttempt) {
+	if err := m.retryStoreOp(func() error {
+		_, updateErr := m.store.UpdateProviderAuthAttempt(ctx, row)
+		return updateErr
+	}); err != nil && m.log != nil {
+		m.log.Error("Failed to persist provider auth progress after retries",
+			mlog.String("attempt_id", row.Id),
+			mlog.String("env_id", row.EnvironmentId),
+			mlog.String("target_state", row.State),
+			mlog.Err(err),
+		)
+	}
+}
+
 func (m *providerAuthManager) handleProgress(envID string, connGen uint64, p *RunnerProviderAuthProgressPayload) {
 	if p == nil || strings.TrimSpace(p.AttemptID) == "" {
 		return
@@ -723,8 +774,22 @@ func (m *providerAuthManager) handleProgress(envID string, connGen uint64, p *Ru
 		now := m.nowTime()
 		nowMs := now.UnixMilli()
 
-		row, err := m.store.GetProviderAuthAttempt(ctx, p.AttemptID)
-		if err != nil {
+		var row *model.AgentProviderAuthAttempt
+		getErr := m.retryStoreOp(func() error {
+			var err error
+			row, err = m.store.GetProviderAuthAttempt(ctx, p.AttemptID)
+			return err
+		})
+		if getErr != nil {
+			var nfErr *store.ErrNotFound
+			if !errors.As(getErr, &nfErr) && m.log != nil {
+				m.log.Error("Failed to load provider auth attempt for runner progress after retries",
+					mlog.String("attempt_id", p.AttemptID),
+					mlog.String("env_id", envID),
+					mlog.String("progress_state", p.State),
+					mlog.Err(getErr),
+				)
+			}
 			return
 		}
 		if row.EnvironmentId != envID || row.DriverKind != p.DriverKind || row.InstanceKey != p.InstanceKey {
@@ -746,7 +811,7 @@ func (m *providerAuthManager) handleProgress(envID string, connGen uint64, p *Ru
 			row.ErrorMessage = providerAuthSessionEndedMsg
 			row.UpdateAt = nowMs
 			row.TerminalAt = nowMs
-			_, _ = m.store.UpdateProviderAuthAttempt(ctx, row)
+			m.updateProgressAttempt(ctx, row)
 			return
 		}
 
@@ -757,7 +822,7 @@ func (m *providerAuthManager) handleProgress(envID string, connGen uint64, p *Ru
 			row.ErrorMessage = "The workspace runner returned an invalid sign-in link."
 			row.UpdateAt = nowMs
 			row.TerminalAt = nowMs
-			_, _ = m.store.UpdateProviderAuthAttempt(ctx, row)
+			m.updateProgressAttempt(ctx, row)
 			return
 		}
 
@@ -797,7 +862,7 @@ func (m *providerAuthManager) handleProgress(envID string, connGen uint64, p *Ru
 			row.ErrorCode = p.ErrorCode
 			row.ErrorMessage = p.ErrorMessage
 			row.UpdateAt = nowMs
-			_, _ = m.store.UpdateProviderAuthAttempt(ctx, row)
+			m.updateProgressAttempt(ctx, row)
 		case "succeeded", "failed", "canceled", "expired":
 			row.State = p.State
 			row.ChallengeCiphertext = nil
@@ -806,7 +871,7 @@ func (m *providerAuthManager) handleProgress(envID string, connGen uint64, p *Ru
 			row.ErrorMessage = p.ErrorMessage
 			row.UpdateAt = nowMs
 			row.TerminalAt = nowMs
-			_, _ = m.store.UpdateProviderAuthAttempt(ctx, row)
+			m.updateProgressAttempt(ctx, row)
 		}
 		return
 	}
@@ -1000,66 +1065,34 @@ func (m *providerAuthManager) getActiveAttemptForSession(ownerUserID, sessionID,
 	return nil
 }
 
-func (m *providerAuthManager) prepareSubmitForSession(ownerUserID, sessionID, envID, providerID, attemptID string) (view *ProviderAuthAttemptView, connGen uint64, shouldForward bool, err error) {
+func (m *providerAuthManager) invalidateEnvForNode(envID, targetNodeID string, departingGen uint64) {
 	if m.store != nil {
-		row, loadErr := m.loadRowForSession(ownerUserID, sessionID, envID, providerID, attemptID, m.nowTime())
-		if loadErr != nil {
-			return nil, 0, false, loadErr
-		}
-		v, viewErr := m.rowToView(row)
-		if viewErr != nil {
-			return nil, 0, false, viewErr
-		}
-		if isProviderAuthTerminalState(row.State) {
-			return v, row.ConnGen, false, nil
-		}
-		if row.Method != model.ProviderAuthMethodBrowserCallback {
-			return nil, 0, false, ErrProviderAuthInvalidReq
-		}
-		if row.State == "verifying" {
-			return v, row.ConnGen, false, nil
-		}
-		return v, row.ConnGen, true, nil
+		_, _ = m.store.InvalidateProviderAuthAttemptsForEnv(m.masterCtx(), envID, targetNodeID, departingGen, 0, m.nowTime().UnixMilli())
+		return
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.expireAndEvictLocked(m.nowTime())
-
-	rec, ok := m.attemptsByID[attemptID]
-	if !ok {
-		return nil, 0, false, ErrProviderAuthNotFound
-	}
-	if rec.ownerUserID != ownerUserID || rec.sessionID != sessionID || rec.envID != envID || rec.providerInstanceID != providerID {
-		return nil, 0, false, ErrProviderAuthNotFound
-	}
-	if isProviderAuthTerminalState(rec.state) {
-		return rec.viewLocked(), rec.connGen, false, nil
-	}
-	if rec.method != model.ProviderAuthMethodBrowserCallback {
-		return nil, 0, false, ErrProviderAuthInvalidReq
-	}
-	if rec.state == "verifying" {
-		return rec.viewLocked(), rec.connGen, false, nil
-	}
-	return rec.viewLocked(), rec.connGen, true, nil
+	m.invalidateEnvGen(envID, departingGen)
 }
 
-func (m *providerAuthManager) prepareCancelForSession(ownerUserID, sessionID, envID, providerID, attemptID string) (view *ProviderAuthAttemptView, connGen uint64, needsRunnerCancel bool, err error) {
+func (m *providerAuthManager) prepareSubmitForSession(ownerUserID, sessionID, envID, providerID, attemptID string) (view *ProviderAuthAttemptView, boundNodeID string, connGen uint64, shouldForward bool, err error) {
 	if m.store != nil {
 		row, loadErr := m.loadRowForSession(ownerUserID, sessionID, envID, providerID, attemptID, m.nowTime())
 		if loadErr != nil {
-			return nil, 0, false, loadErr
+			return nil, "", 0, false, loadErr
 		}
 		v, viewErr := m.rowToView(row)
 		if viewErr != nil {
-			return nil, 0, false, viewErr
+			return nil, "", 0, false, viewErr
 		}
 		if isProviderAuthTerminalState(row.State) {
-			return v, row.ConnGen, false, nil
+			return v, row.ConnectedNodeId, row.ConnGen, false, nil
 		}
-		return v, row.ConnGen, true, nil
+		if row.Method != model.ProviderAuthMethodBrowserCallback {
+			return nil, "", 0, false, ErrProviderAuthInvalidReq
+		}
+		if row.State == "verifying" {
+			return v, row.ConnectedNodeId, row.ConnGen, false, nil
+		}
+		return v, row.ConnectedNodeId, row.ConnGen, true, nil
 	}
 
 	m.mu.Lock()
@@ -1069,15 +1102,55 @@ func (m *providerAuthManager) prepareCancelForSession(ownerUserID, sessionID, en
 
 	rec, ok := m.attemptsByID[attemptID]
 	if !ok {
-		return nil, 0, false, ErrProviderAuthNotFound
+		return nil, "", 0, false, ErrProviderAuthNotFound
 	}
 	if rec.ownerUserID != ownerUserID || rec.sessionID != sessionID || rec.envID != envID || rec.providerInstanceID != providerID {
-		return nil, 0, false, ErrProviderAuthNotFound
+		return nil, "", 0, false, ErrProviderAuthNotFound
 	}
 	if isProviderAuthTerminalState(rec.state) {
-		return rec.viewLocked(), rec.connGen, false, nil
+		return rec.viewLocked(), m.nodeID, rec.connGen, false, nil
 	}
-	return rec.viewLocked(), rec.connGen, true, nil
+	if rec.method != model.ProviderAuthMethodBrowserCallback {
+		return nil, "", 0, false, ErrProviderAuthInvalidReq
+	}
+	if rec.state == "verifying" {
+		return rec.viewLocked(), m.nodeID, rec.connGen, false, nil
+	}
+	return rec.viewLocked(), m.nodeID, rec.connGen, true, nil
+}
+
+func (m *providerAuthManager) prepareCancelForSession(ownerUserID, sessionID, envID, providerID, attemptID string) (view *ProviderAuthAttemptView, boundNodeID string, connGen uint64, needsRunnerCancel bool, err error) {
+	if m.store != nil {
+		row, loadErr := m.loadRowForSession(ownerUserID, sessionID, envID, providerID, attemptID, m.nowTime())
+		if loadErr != nil {
+			return nil, "", 0, false, loadErr
+		}
+		v, viewErr := m.rowToView(row)
+		if viewErr != nil {
+			return nil, "", 0, false, viewErr
+		}
+		if isProviderAuthTerminalState(row.State) {
+			return v, row.ConnectedNodeId, row.ConnGen, false, nil
+		}
+		return v, row.ConnectedNodeId, row.ConnGen, true, nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.expireAndEvictLocked(m.nowTime())
+
+	rec, ok := m.attemptsByID[attemptID]
+	if !ok {
+		return nil, "", 0, false, ErrProviderAuthNotFound
+	}
+	if rec.ownerUserID != ownerUserID || rec.sessionID != sessionID || rec.envID != envID || rec.providerInstanceID != providerID {
+		return nil, "", 0, false, ErrProviderAuthNotFound
+	}
+	if isProviderAuthTerminalState(rec.state) {
+		return rec.viewLocked(), m.nodeID, rec.connGen, false, nil
+	}
+	return rec.viewLocked(), m.nodeID, rec.connGen, true, nil
 }
 
 func (m *providerAuthManager) commitCanceledForSession(ownerUserID, sessionID, envID, providerID, attemptID string) (*ProviderAuthAttemptView, error) {
@@ -1183,6 +1256,8 @@ func ProviderAuthErrorToAppError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.provider_auth.session_ended.app_error", nil, err.Error(), http.StatusConflict)
 	case errors.Is(err, ErrProviderAuthCancelFailed):
 		return model.NewAppError(where, "api.agent_harness.provider_auth.cancel_failed.app_error", nil, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, ErrProviderAuthNodeMismatch):
+		return model.NewAppError(where, "api.agent_harness.provider_auth.node_mismatch.app_error", nil, err.Error(), http.StatusServiceUnavailable)
 	default:
 		return model.NewAppError(where, "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)
 	}
@@ -1325,7 +1400,7 @@ func (o *Orchestrator) SubmitProviderAuthCallback(
 	if err != nil {
 		return nil, err
 	}
-	view, expectedGen, shouldForward, err := o.providerAuth.prepareSubmitForSession(userID, sessionID, env.Id, provider.Id, attemptID)
+	view, boundNodeID, expectedGen, shouldForward, err := o.providerAuth.prepareSubmitForSession(userID, sessionID, env.Id, provider.Id, attemptID)
 	if err != nil {
 		return nil, err
 	}
@@ -1337,6 +1412,33 @@ func (o *Orchestrator) SubmitProviderAuthCallback(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	// Route or guard cross-node attempts BEFORE touching this pod's local RunnerGateway,
+	// so a non-owning pod never mistakes its own empty connection map for a dead runner
+	// (nor matches an unrelated local connection with the same generation number).
+	if boundNodeID != "" && boundNodeID != o.providerAuth.nodeID {
+		if o.providerAuthRouter != nil {
+			if err := o.providerAuthRouter.SubmitProviderAuth(ctx, boundNodeID, env.Id, expectedGen, attemptID, req.CallbackURL); err != nil {
+				if errors.Is(err, ErrRunnerNotConnected) || errors.Is(err, ErrRunnerConnChanged) {
+					o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
+					return nil, ErrProviderAuthSessionEnd
+				}
+				return nil, err
+			}
+			return view, nil
+		}
+		masterCtx := store.RequestContextWithMaster(rctx)
+		freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if freshEnv == nil || freshEnv.ConnectedNodeId == "" || freshEnv.ConnectedNodeId != boundNodeID {
+			o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
+			return nil, ErrProviderAuthSessionEnd
+		}
+		return nil, ErrProviderAuthNodeMismatch
+	}
+
 	if err := o.gateway.SendCommandSyncForGen(ctx, env.Id, expectedGen, MsgServerProviderAuthSubmit, ServerProviderAuthSubmitPayload{
 		AttemptID:   attemptID,
 		CallbackURL: req.CallbackURL,
@@ -1362,7 +1464,7 @@ func (o *Orchestrator) CancelProviderAuthAttempt(
 	if err != nil {
 		return nil, err
 	}
-	view, expectedGen, needsRunnerCancel, err := o.providerAuth.prepareCancelForSession(userID, sessionID, env.Id, provider.Id, attemptID)
+	view, boundNodeID, expectedGen, needsRunnerCancel, err := o.providerAuth.prepareCancelForSession(userID, sessionID, env.Id, provider.Id, attemptID)
 	if err != nil {
 		return nil, err
 	}
@@ -1374,6 +1476,28 @@ func (o *Orchestrator) CancelProviderAuthAttempt(
 	if ctx == nil {
 		ctx = context.Background()
 	}
+
+	// Never treat another pod's local ErrRunnerNotConnected as sufficient to commit canceled
+	// while the runner is still bound to boundNodeID.
+	if boundNodeID != "" && boundNodeID != o.providerAuth.nodeID {
+		if o.providerAuthRouter != nil {
+			sendErr := o.providerAuthRouter.CancelProviderAuth(ctx, boundNodeID, env.Id, expectedGen, attemptID)
+			if sendErr != nil && !errors.Is(sendErr, ErrRunnerNotConnected) && !errors.Is(sendErr, ErrRunnerConnChanged) {
+				return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, sendErr)
+			}
+			return o.providerAuth.commitCanceledForSession(userID, sessionID, env.Id, provider.Id, attemptID)
+		}
+		masterCtx := store.RequestContextWithMaster(rctx)
+		freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
+		if getErr != nil {
+			return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, getErr)
+		}
+		if freshEnv != nil && freshEnv.ConnectedNodeId == boundNodeID {
+			return nil, fmt.Errorf("%w: runner is connected to node %s", ErrProviderAuthCancelFailed, boundNodeID)
+		}
+		return o.providerAuth.commitCanceledForSession(userID, sessionID, env.Id, provider.Id, attemptID)
+	}
+
 	sendErr := o.gateway.SendCommandSyncForGen(ctx, env.Id, expectedGen, MsgServerProviderAuthCancel, ServerProviderAuthCancelPayload{
 		AttemptID: attemptID,
 	})

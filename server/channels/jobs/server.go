@@ -14,12 +14,27 @@ import (
 	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
+// SchedulerNextRun stores the shared next-run timestamp for a scheduler along with
+// a schedule configuration fingerprint so config updates (e.g. RefreshPostStatsRunTime)
+// invalidate deadlines computed under an obsolete configuration.
+type SchedulerNextRun struct {
+	NextRun     time.Time `json:"next_run"`
+	Fingerprint string    `json:"fingerprint,omitempty"`
+}
+
 // SchedulerCoordinator coordinates periodic job scheduling across multiple
 // leaderless server nodes so each due scheduler runs at most once per interval.
 type SchedulerCoordinator interface {
 	TryLock(name string) (unlock func(), acquired bool, err error)
-	GetNextRun(name string) (*time.Time, error)
-	SetNextRun(name string, nextRun time.Time) error
+	GetNextRun(name string) (*SchedulerNextRun, error)
+	SetNextRun(name string, next SchedulerNextRun) error
+}
+
+// ScheduleFingerprinter is optionally implemented by schedulers whose cadence or
+// time-of-day depends on server configuration so shared deadlines from an obsolete
+// schedule configuration are not restored after a config update.
+type ScheduleFingerprinter interface {
+	ScheduleFingerprint(cfg *model.Config) string
 }
 
 type JobServer struct {
@@ -31,10 +46,15 @@ type JobServer struct {
 	// readPermission returns the permission needed to read jobs of a type, or nil if there is none.
 	readPermission func(jobType string) *model.Permission
 
-	// mut is used to protect the following fields from concurrent access.
-	mut                  sync.Mutex
-	workers              *Workers
-	schedulers           *Schedulers
+	// mut protects lifecycle fields (workers, schedulers). Never acquire mut from
+	// inside the scheduler goroutine because StopSchedulers holds mut while waiting
+	// for the goroutine to stop.
+	mut        sync.Mutex
+	workers    *Workers
+	schedulers *Schedulers
+
+	// coordMut protects schedulerCoordinator independently of mut.
+	coordMut             sync.RWMutex
 	schedulerCoordinator SchedulerCoordinator
 }
 
@@ -147,13 +167,13 @@ func (srv *JobServer) HandleClusterLeaderChange(isLeader bool) {
 }
 
 func (srv *JobServer) SetSchedulerCoordinator(coord SchedulerCoordinator) {
-	srv.mut.Lock()
-	defer srv.mut.Unlock()
+	srv.coordMut.Lock()
+	defer srv.coordMut.Unlock()
 	srv.schedulerCoordinator = coord
 }
 
 func (srv *JobServer) getSchedulerCoordinator() SchedulerCoordinator {
-	srv.mut.Lock()
-	defer srv.mut.Unlock()
+	srv.coordMut.RLock()
+	defer srv.coordMut.RUnlock()
 	return srv.schedulerCoordinator
 }
