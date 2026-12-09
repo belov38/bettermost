@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"time"
 
@@ -51,6 +52,17 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+func closeAndDiscardConn(conn *sql.Conn) {
+	if conn == nil {
+		return
+	}
+	// Mark the underlying driver connection bad so database/sql physically closes
+	// the PostgreSQL TCP session rather than returning it to the idle pool on
+	// non-TCP errors (e.g. context.DeadlineExceeded / statement cancel).
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = conn.Close()
+}
+
 func (c *Cluster) leaderLoop(ctx context.Context, clusterName, dsn string) {
 	defer c.wg.Done()
 
@@ -90,9 +102,14 @@ func (c *Cluster) leaderLoop(ctx context.Context, clusterName, dsn string) {
 	maxBackoff := max(minBackoff, min(c.maxReconnectInterval, leaderMaxBackoff))
 	backoff := minBackoff
 
+	queryTimeout := c.leaderQueryTimeout
+	if queryTimeout <= 0 {
+		queryTimeout = leaderQueryTimeout
+	}
+
 	dropConn := func(reason string, connErr error) {
 		if conn != nil {
-			_ = conn.Close()
+			closeAndDiscardConn(conn)
 			conn = nil
 		}
 		wasLeader := c.isLeader.Load()
@@ -132,7 +149,7 @@ func (c *Cluster) leaderLoop(ctx context.Context, clusterName, dsn string) {
 		}
 
 		if !c.isLeader.Load() {
-			qCtx, qCancel := context.WithTimeout(ctx, leaderQueryTimeout)
+			qCtx, qCancel := context.WithTimeout(ctx, queryTimeout)
 			var acquired bool
 			err = conn.QueryRowContext(qCtx, "SELECT pg_try_advisory_lock($1)", lockKey).Scan(&acquired)
 			qCancel()
@@ -163,9 +180,13 @@ func (c *Cluster) leaderLoop(ctx context.Context, clusterName, dsn string) {
 		} else {
 			// While leader, check liveness on the SAME pinned *sql.Conn using SELECT 1.
 			// Never re-call pg_try_advisory_lock because PostgreSQL session advisory locks are re-entrant.
-			qCtx, qCancel := context.WithTimeout(ctx, leaderQueryTimeout)
+			keepaliveSQL := "SELECT 1"
+			if c.leaderKeepaliveQueryFn != nil {
+				keepaliveSQL = c.leaderKeepaliveQueryFn()
+			}
+			qCtx, qCancel := context.WithTimeout(ctx, queryTimeout)
 			var one int
-			err = conn.QueryRowContext(qCtx, "SELECT 1").Scan(&one)
+			err = conn.QueryRowContext(qCtx, keepaliveSQL).Scan(&one)
 			qCancel()
 			if err != nil {
 				if ctx.Err() != nil {

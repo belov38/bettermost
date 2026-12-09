@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -539,4 +540,213 @@ func TestSoftLeaderConnectionTerminationFailover(t *testing.T) {
 	// Old leader's LISTEN/NOTIFY bus stays healthy (separate connection from advisory-lock session).
 	assert.Equal(t, 0, oldLeader.HealthScore())
 	assert.False(t, oldLeader.IsLeader())
+}
+
+func TestSoftLeaderKeepaliveTimeoutPhysicallyClosesSession(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	t.Run("Failover to standby after non-TCP keepalive context.DeadlineExceeded", func(t *testing.T) {
+		clusterName := "leader-timeout-failover"
+		hostA := newPresenceTestHost(t, db, nil, "node-a", clusterName, dsn, "")
+		hostB := newPresenceTestHost(t, db, nil, "node-b", clusterName, dsn, "")
+
+		var failKeepalive atomic.Bool
+		nodeA := NewWithHost(hostA, WithLeaderPollInterval(120*time.Millisecond))
+		nodeA.leaderQueryTimeout = 80 * time.Millisecond
+		nodeA.leaderKeepaliveQueryFn = func() string {
+			if failKeepalive.Load() {
+				// Real PostgreSQL query that outlives leaderQueryTimeout (80ms), causing lib/pq
+				// to cancel the statement without closing TCP (non-ErrBadConn error).
+				return "SELECT CASE WHEN pg_sleep(1) IS NULL THEN 1 ELSE 1 END"
+			}
+			return "SELECT 1"
+		}
+		nodeB := NewWithHost(hostB, WithLeaderPollInterval(120*time.Millisecond))
+		hostA.clusterRef.Store(nodeA)
+		hostB.clusterRef.Store(nodeB)
+
+		// Start A first so A deterministically acquires initial leadership.
+		nodeA.StartInterNodeCommunication()
+		t.Cleanup(nodeA.StopInterNodeCommunication)
+
+		require.Eventually(t, func() bool {
+			return nodeA.IsLeader()
+		}, 3*time.Second, 20*time.Millisecond)
+
+		lockKey := leaderLockKey(clusterName)
+		oldPID, found := findAdvisoryLockPID(t, db, lockKey)
+		require.True(t, found, "node A must hold advisory lock in pg_locks")
+
+		// Start standby B.
+		nodeB.StartInterNodeCommunication()
+		t.Cleanup(nodeB.StopInterNodeCommunication)
+		require.False(t, nodeB.IsLeader())
+
+		// Trigger non-TCP keepalive timeout on A.
+		failKeepalive.Store(true)
+
+		// A must drop leadership, fire listener, and physically close oldPID so PG releases the lock.
+		require.Eventually(t, func() bool {
+			return !nodeA.IsLeader() && hostA.leaderChangedCalls.Load() >= 2
+		}, 3*time.Second, 20*time.Millisecond, "node A must drop leadership on keepalive timeout")
+		assert.Equal(t, []bool{true, false}, hostA.observedLeaderStates()[:2])
+
+		// The old PG backend must be physically closed (gone from pg_stat_activity), not pooled idle.
+		require.Eventually(t, func() bool {
+			var count int
+			err := db.QueryRow("SELECT COUNT(*) FROM pg_stat_activity WHERE pid = $1", oldPID).Scan(&count)
+			return err == nil && count == 0
+		}, 2*time.Second, 20*time.Millisecond, "old leader PG backend PID %d must be physically closed, not returned to idle pool", oldPID)
+
+		// Standby B must acquire leadership on a fresh backend PID.
+		require.Eventually(t, func() bool {
+			return nodeB.IsLeader() && hostB.leaderChangedCalls.Load() >= 1
+		}, 3*time.Second, 20*time.Millisecond, "standby B must acquire leadership after A's keepalive timeout")
+		assert.Equal(t, []bool{true}, hostB.observedLeaderStates())
+
+		newPID, found := findAdvisoryLockPID(t, db, lockKey)
+		require.True(t, found)
+		assert.NotEqual(t, oldPID, newPID, "new leader must hold advisory lock on a distinct PG backend PID")
+	})
+
+	t.Run("Solo reconnect after keepalive timeout uses new backend PID with no lock re-entrancy", func(t *testing.T) {
+		clusterName := "leader-timeout-solo"
+		hostSolo := newPresenceTestHost(t, db, nil, "node-solo", clusterName, dsn, "")
+
+		var failOnce atomic.Bool
+		nodeSolo := NewWithHost(hostSolo, WithLeaderPollInterval(120*time.Millisecond))
+		nodeSolo.leaderQueryTimeout = 80 * time.Millisecond
+		nodeSolo.leaderKeepaliveQueryFn = func() string {
+			if failOnce.Swap(false) {
+				return "SELECT CASE WHEN pg_sleep(1) IS NULL THEN 1 ELSE 1 END"
+			}
+			return "SELECT 1"
+		}
+		hostSolo.clusterRef.Store(nodeSolo)
+
+		nodeSolo.StartInterNodeCommunication()
+		t.Cleanup(nodeSolo.StopInterNodeCommunication)
+
+		require.Eventually(t, func() bool {
+			return nodeSolo.IsLeader()
+		}, 3*time.Second, 20*time.Millisecond)
+
+		lockKey := leaderLockKey(clusterName)
+		pidBefore, found := findAdvisoryLockPID(t, db, lockKey)
+		require.True(t, found)
+
+		// Inject a single keepalive timeout.
+		failOnce.Store(true)
+
+		// Wait for loss and subsequent re-acquisition on a brand-new PG backend PID.
+		require.Eventually(t, func() bool {
+			return hostSolo.leaderChangedCalls.Load() >= 3 && nodeSolo.IsLeader()
+		}, 4*time.Second, 20*time.Millisecond, "solo node must drop leadership on timeout and re-acquire cleanly")
+		assert.Equal(t, []bool{true, false, true}, hostSolo.observedLeaderStates())
+
+		pidAfter, found := findAdvisoryLockPID(t, db, lockKey)
+		require.True(t, found)
+		assert.NotEqual(t, pidBefore, pidAfter, "reconnected leader must open a new PG backend PID, never reuse old session")
+
+		// Verify lock count is 1 (cleanly released on stop).
+		nodeSolo.StopInterNodeCommunication()
+		_, stillLocked := findAdvisoryLockPID(t, db, lockKey)
+		assert.False(t, stillLocked, "advisory lock must be fully released on stop")
+	})
+}
+
+func TestGracefulByeIsStrictlyFinalBeacon(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	clusterName := "bye-final-beacon-test"
+	hostA := newPresenceTestHost(t, db, nil, "node-a", clusterName, dsn, "")
+	hostB := newPresenceTestHost(t, db, nil, "node-b", clusterName, dsn, "")
+
+	// Very frequent heartbeats on B + long peerTTL on A so any post-bye ping/hello would re-add B.
+	nodeA := NewWithHost(hostA, WithPeerTTL(30*time.Second), WithHeartbeatInterval(10*time.Second))
+	nodeB := NewWithHost(hostB, WithPeerTTL(30*time.Second), WithHeartbeatInterval(15*time.Millisecond))
+
+	// Tap the raw broadcast channel to verify wire ordering of B's presence beacons.
+	rawListener := pq.NewListener(dsn, 100*time.Millisecond, time.Second, nil)
+	t.Cleanup(func() { _ = rawListener.Close() })
+	require.NoError(t, rawListener.Listen(nodeA.broadcastChannel()))
+
+	var wireMu sync.Mutex
+	var bKinds []string
+	stopTap := make(chan struct{})
+	tapDone := make(chan struct{})
+	go func() {
+		defer close(tapDone)
+		for {
+			select {
+			case <-stopTap:
+				return
+			case n, ok := <-rawListener.NotificationChannel():
+				if !ok {
+					return
+				}
+				if n == nil {
+					continue
+				}
+				env, err := decodeWireEnvelope(n.Extra)
+				if err != nil || env.SourceID != "node-b" {
+					continue
+				}
+				if env.Kind == kindHello || env.Kind == kindPing || env.Kind == kindBye {
+					wireMu.Lock()
+					bKinds = append(bKinds, env.Kind)
+					wireMu.Unlock()
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopTap)
+		<-tapDone
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+
+	// Wait until A knows B and B has actively emitted multiple periodic pings.
+	require.Eventually(t, func() bool {
+		wireMu.Lock()
+		n := len(bKinds)
+		wireMu.Unlock()
+		return n >= 3 && len(nodeA.livePeerIDs()) == 1 && nodeA.livePeerIDs()[0] == "node-b"
+	}, 2*time.Second, 15*time.Millisecond)
+
+	// Stop B gracefully under active heartbeat traffic.
+	nodeB.StopInterNodeCommunication()
+
+	// Wait for bye to be observed on the raw wire and on A, plus a settling window
+	// to prove no stray hello/ping arrives after bye.
+	require.Eventually(t, func() bool {
+		wireMu.Lock()
+		defer wireMu.Unlock()
+		for _, k := range bKinds {
+			if k == kindBye {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second, 15*time.Millisecond, "node B must emit bye on stop")
+
+	time.Sleep(150 * time.Millisecond)
+
+	wireMu.Lock()
+	snapshotKinds := append([]string(nil), bKinds...)
+	wireMu.Unlock()
+	require.NotEmpty(t, snapshotKinds)
+	assert.Equal(t, kindBye, snapshotKinds[len(snapshotKinds)-1],
+		"bye must be the strictly final presence beacon emitted by node B; saw sequence %v", snapshotKinds)
+
+	// Node A must have removed B and kept it removed.
+	infos, err := nodeA.GetClusterInfos()
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	assert.Equal(t, "node-a", infos[0].Id)
+	assert.Empty(t, nodeA.livePeerIDs())
 }

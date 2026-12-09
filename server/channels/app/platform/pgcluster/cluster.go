@@ -78,9 +78,11 @@ type Cluster struct {
 	outboundDrainTimeout time.Duration
 	listenerPingInterval time.Duration
 
-	// Optional hooks used in unit tests to observe/gate outbound writes or listener construction.
-	outboundSendHook func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error
-	newListenerFn    func(dsn string, minReconnect, maxReconnect time.Duration, cb pq.EventCallbackType) *pq.Listener
+	// Optional hooks used in unit tests to observe/gate outbound writes, listener construction, or leader keepalive.
+	outboundSendHook       func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error
+	newListenerFn          func(dsn string, minReconnect, maxReconnect time.Duration, cb pq.EventCallbackType) *pq.Listener
+	leaderQueryTimeout     time.Duration
+	leaderKeepaliveQueryFn func() string
 
 	handlersMu sync.RWMutex
 	handlers   map[model.ClusterEvent][]einterfaces.ClusterMessageHandler
@@ -479,18 +481,21 @@ func (c *Cluster) StopInterNodeCommunication() {
 	}
 	c.writeCancel()
 
-	// 3. Best-effort broadcast bye beacon so live peers evict this node immediately.
-	c.sendBye(broadcastCh)
-
-	// 4. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal loops and close pq.Listener.
+	// 3. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal loops and close pq.Listener.
 	c.runCancel()
 	if c.listener != nil {
 		_ = c.listener.Close()
 		c.listener = nil
 	}
 
-	// 5. Wait for all background goroutines (including leader unlock and discovery row delete) to exit cleanly.
+	// 4. Wait for all background goroutines (including presenceLoop, fastLaneWorker,
+	//    leader unlock, and discovery row delete) to exit cleanly so no hello/ping
+	//    beacon can be emitted concurrently with or after bye.
 	c.wg.Wait()
+
+	// 5. Best-effort broadcast bye as the strictly final presence beacon so live peers
+	//    evict this node immediately without any racing hello/ping re-adding it.
+	c.sendBye(broadcastCh)
 	c.clearPeers()
 }
 
