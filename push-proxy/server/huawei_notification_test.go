@@ -5,11 +5,16 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
@@ -665,5 +670,203 @@ func TestHuaweiRejectsRedirects(t *testing.T) {
 		assert.Equal(t, int32(0), redirectTargetCalls.Load(), "push redirect target must never be called")
 		assert.NotContains(t, logs.String(), "steal-bearer")
 		assert.NotContains(t, logs.String(), "bearer-secret")
+	})
+}
+
+type failingBodyReader struct {
+	err error
+}
+
+func (f failingBodyReader) Read(_ []byte) (int, error) { return 0, f.err }
+func (f failingBodyReader) Close() error               { return nil }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestHuaweiOAuthCacheWaitHonorsCallerDeadlineWithoutCancellingRefresh(t *testing.T) {
+	releaseOAuth := make(chan struct{})
+	oauthStarted := make(chan struct{})
+	var oauthCalls atomic.Int32
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth2/v3/token" {
+			if oauthCalls.Add(1) == 1 {
+				close(oauthStarted)
+				<-releaseOAuth
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"fresh-tok","expires_in":3600}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ts.Close()
+
+	srv := newTestHuaweiServerForTLS(t, ts, HuaweiPushSettings{
+		Type:         "huawei_rn",
+		ClientID:     "cid",
+		ClientSecret: "sec",
+		AuthURL:      ts.URL + "/oauth2/v3/token",
+		APIURL:       ts.URL,
+	}, newTestHuaweiLogger(t), nil, nil, 10, 5)
+
+	// Start a slow OAuth refresh (e.g. startup check) in the background.
+	type result struct {
+		token string
+		err   error
+	}
+	callerBCh := make(chan result, 1)
+	go func() {
+		tok, err := srv.getAccessToken(context.Background(), false)
+		callerBCh <- result{token: tok, err: err}
+	}()
+	<-oauthStarted
+
+	// Caller A has a short attempt deadline and must stop waiting promptly
+	// without cancelling the in-flight OAuth refresh for Caller B.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, errA := srv.getAccessToken(shortCtx, false)
+	require.ErrorIs(t, errA, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 500*time.Millisecond)
+
+	// Release OAuth refresh: Caller B succeeds with a single OAuth request.
+	close(releaseOAuth)
+	resB := <-callerBCh
+	require.NoError(t, resB.err)
+	assert.Equal(t, "fresh-tok", resB.token)
+	assert.Equal(t, int32(1), oauthCalls.Load())
+}
+
+func TestHuaweiHTTP401And429ClassifiedBeforeBodyReadError(t *testing.T) {
+	t.Run("HTTP 401 with broken body triggers OAuth refresh and succeeds", func(t *testing.T) {
+		var oauthCalls atomic.Int32
+		var sendCalls atomic.Int32
+
+		srv := NewHuaweiNotificationServer(HuaweiPushSettings{
+			Type:         "huawei_rn",
+			ClientID:     "cid",
+			ClientSecret: "sec",
+			AuthURL:      "https://oauth.example.test/oauth2/v3/token",
+			APIURL:       "https://push.example.test",
+		}, newTestHuaweiLogger(t), nil, nil, 10, 5)
+		srv.httpTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "oauth.example.test" {
+				n := oauthCalls.Add(1)
+				body := fmt.Sprintf(`{"access_token":"tok-%d","expires_in":3600}`, n)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			}
+			n := sendCalls.Add(1)
+			if n == 1 {
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Header:     make(http.Header),
+					Body:       failingBodyReader{err: io.ErrUnexpectedEOF},
+				}, nil
+			}
+			assert.Equal(t, "Bearer tok-2", req.Header.Get("Authorization"))
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"code":"80000000","msg":"Success"}`)),
+			}, nil
+		})
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: "hms-tok-1",
+			Type:     model.PushTypeMessage,
+		})
+		assert.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+		assert.Equal(t, int32(2), oauthCalls.Load())
+		assert.Equal(t, int32(2), sendCalls.Load())
+	})
+
+	t.Run("HTTP 429 with broken body stays non-retryable quota error", func(t *testing.T) {
+		var sendCalls atomic.Int32
+
+		srv := NewHuaweiNotificationServer(HuaweiPushSettings{
+			Type:         "huawei_rn",
+			ClientID:     "cid",
+			ClientSecret: "sec",
+			AuthURL:      "https://oauth.example.test/oauth2/v3/token",
+			APIURL:       "https://push.example.test",
+		}, newTestHuaweiLogger(t), nil, nil, 10, 5)
+		srv.httpTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host == "oauth.example.test" {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"access_token":"tok-1","expires_in":3600}`)),
+				}, nil
+			}
+			sendCalls.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     make(http.Header),
+				Body:       failingBodyReader{err: io.ErrUnexpectedEOF},
+			}, nil
+		})
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: "hms-tok-1",
+			Type:     model.PushTypeMessage,
+		})
+		assert.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, int32(1), sendCalls.Load(), "HTTP 429 must not be retried even when body read fails")
+	})
+}
+
+func TestHuaweiRefusesConflictingHTTPStatusAndResultCode(t *testing.T) {
+	t.Run("HTTP 403 with 80000000 must not report OK", func(t *testing.T) {
+		err := classifyHuaweiResult(http.StatusForbidden, "tok-1", huaweiSendResponse{
+			Code:      huaweiCodeSuccess,
+			RequestID: "req-403-ok",
+		})
+		require.Error(t, err)
+		var hErr *huaweiAPIError
+		require.ErrorAs(t, err, &hErr)
+		assert.False(t, hErr.Unreg)
+		assert.Equal(t, http.StatusForbidden, hErr.HTTPStatus)
+	})
+
+	t.Run("HTTP 403 with 80300007 must not report REMOVE", func(t *testing.T) {
+		err := classifyHuaweiResult(http.StatusForbidden, "tok-1", huaweiSendResponse{
+			Code:      huaweiCodeAllTokensInvalid,
+			RequestID: "req-403-unreg",
+		})
+		require.Error(t, err)
+		var hErr *huaweiAPIError
+		require.ErrorAs(t, err, &hErr)
+		assert.False(t, hErr.Unreg)
+	})
+
+	t.Run("HTTP 403 with 80100000 illegal_tokens must not report REMOVE", func(t *testing.T) {
+		err := classifyHuaweiResult(http.StatusForbidden, "tok-1", huaweiSendResponse{
+			Code:      huaweiCodePartialSuccess,
+			Msg:       `{"success":0,"failure":1,"illegal_tokens":["tok-1"]}`,
+			RequestID: "req-403-partial",
+		})
+		require.Error(t, err)
+		var hErr *huaweiAPIError
+		require.ErrorAs(t, err, &hErr)
+		assert.False(t, hErr.Unreg)
+	})
+
+	t.Run("HTTP 200 preserves OK and REMOVE semantics", func(t *testing.T) {
+		assert.NoError(t, classifyHuaweiResult(http.StatusOK, "tok-1", huaweiSendResponse{Code: huaweiCodeSuccess}))
+		err := classifyHuaweiResult(http.StatusOK, "tok-1", huaweiSendResponse{Code: huaweiCodeAllTokensInvalid})
+		var hErr *huaweiAPIError
+		require.ErrorAs(t, err, &hErr)
+		assert.True(t, hErr.Unreg)
 	})
 }

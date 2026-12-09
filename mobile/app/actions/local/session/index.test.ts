@@ -402,6 +402,7 @@ describe('session actions', () => {
             jest.mocked(getServerCredentials).mockImplementation(async () => (activeToken ? {serverUrl: mockServerUrl, userId: activeToken, token: activeToken} : null));
             jest.mocked(removeServerCredentials).mockImplementation(async () => {
                 activeToken = null;
+                return true;
             });
             jest.mocked(pruneAuditQueueOnSessionEnd).mockImplementationOnce(async () => {
                 // Concurrent login B starts after A's credentials were cleared.
@@ -424,11 +425,37 @@ describe('session actions', () => {
             });
 
             expect(result).toEqual({aborted: true});
-            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl);
+            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl, 5);
             expect(WebsocketManager.invalidateClient).not.toHaveBeenCalled();
             expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
             expect(clearCookiesForServer).not.toHaveBeenCalled();
             expect(deleteFileCache).not.toHaveBeenCalled();
+        });
+
+        it('should abort recipient-bound terminateSession immediately when removeServerCredentials rejects a stale credential epoch', async () => {
+            const dbA = {id: 'db-A'} as unknown as Database;
+            (DatabaseManager.serverDatabases as ServerDatabases) = {
+                [mockServerUrl]: {database: dbA, operator: mockOperator as unknown as ServerDataOperator},
+            };
+
+            jest.mocked(getCurrentUserId).mockResolvedValue('user-A');
+            jest.mocked(DatabaseManager.getServerLifecycleEpoch).mockReturnValue(2);
+            jest.mocked(getServerCredentialEpoch).mockReturnValue(7);
+            jest.mocked(getServerCredentials).mockResolvedValue({serverUrl: mockServerUrl, userId: 'token-A', token: 'token-A'});
+            jest.mocked(removeServerCredentials).mockResolvedValueOnce(false);
+
+            const result = await terminateSession(mockServerUrl, false, {
+                expectedUserId: 'user-A',
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: 2,
+                expectedCredentialEpoch: 7,
+                expectedCredentialToken: 'token-A',
+            });
+
+            expect(result).toEqual({aborted: true});
+            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl, 7);
+            expect(pruneAuditQueueOnSessionEnd).not.toHaveBeenCalled();
+            expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
         });
 
         it('should abort recipient-bound terminateSession if DatabaseManager.deleteServerDatabase aborts on concurrent DB replacement', async () => {

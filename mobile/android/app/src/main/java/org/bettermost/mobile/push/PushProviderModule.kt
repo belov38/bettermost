@@ -91,8 +91,8 @@ class PushProviderModule(
                     map[url] = userId
                 }
             }
-            PushProviderManager.seedServerDeviceTokensIfAbsent(reactContext, map, deviceToken)
-            promise.resolve(null)
+            val persisted = PushProviderManager.seedServerDeviceTokensIfAbsent(reactContext, map, deviceToken)
+            promise.resolve(persisted)
         } catch (t: Throwable) {
             promise.reject("PUSH_PROVIDER_SEED_FAILED", t.message, t)
         }

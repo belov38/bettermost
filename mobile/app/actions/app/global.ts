@@ -30,7 +30,32 @@ export const storePreauthSecretMigrationDone = async () => {
 };
 
 export const storeDeviceToken = async (token: string, prepareRecordsOnly = false) => {
-    return storeGlobal(GLOBAL_IDENTIFIERS.DEVICE_TOKEN, token, prepareRecordsOnly);
+    if (prepareRecordsOnly) {
+        return storeGlobal(GLOBAL_IDENTIFIERS.DEVICE_TOKEN, token, true);
+    }
+
+    try {
+        const {database} = DatabaseManager.getAppDatabaseAndOperator();
+        let record: GlobalModel | undefined;
+        await database.write(async () => {
+            const collection = database.get<GlobalModel>(GLOBAL);
+            try {
+                const existing = await collection.find(GLOBAL_IDENTIFIERS.DEVICE_TOKEN);
+                record = await existing.update((r) => {
+                    r.value = token;
+                });
+            } catch {
+                record = await collection.create((r) => {
+                    r._raw.id = GLOBAL_IDENTIFIERS.DEVICE_TOKEN;
+                    r.value = token;
+                });
+            }
+        }, 'storeDeviceToken');
+        return record ? [record] : [];
+    } catch (error) {
+        logError('storeDeviceToken', error);
+        return {error};
+    }
 };
 
 export const storeVoIPDeviceToken = async (token: string, prepareRecordsOnly = false) => {

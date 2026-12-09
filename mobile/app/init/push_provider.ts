@@ -41,7 +41,7 @@ type BettermostPushProviderNativeModule = {
     getActiveProvider?: () => Promise<string | null>;
     register?: () => Promise<AndroidPushTokenEvent | null>;
     getLastRegisteredToken?: () => Promise<AndroidPushTokenEvent | null>;
-    seedServerDeviceTokensIfAbsent?: (serverUserIds: Record<string, string>, deviceToken: string) => Promise<void>;
+    seedServerDeviceTokensIfAbsent?: (serverUserIds: Record<string, string>, deviceToken: string) => Promise<boolean | void>;
     getConfirmedServerDeviceTokens?: () => Promise<Record<string, ConfirmedServerEntry | string> | null>;
     confirmServerDeviceToken?: (serverUrl: string, deviceToken: string, userId?: string, lifecycleEpoch?: number) => void;
     clearConfirmedServerDeviceToken?: (serverUrl: string, lifecycleEpoch?: number) => void;
@@ -189,8 +189,9 @@ const safeGetStoredDeviceToken = async (): Promise<string> => {
     }
 };
 
-const getAuthoritativeExistingServerUrls = async (): Promise<string[]> => {
+const getAuthoritativeExistingServerUrls = async (): Promise<{urls: string[]; complete: boolean}> => {
     const urls = new Set<string>(Object.keys(DatabaseManager.serverDatabases));
+    let complete = true;
     try {
         const allServers = await getAllServers();
         for (const server of allServers) {
@@ -199,9 +200,10 @@ const getAuthoritativeExistingServerUrls = async (): Promise<string[]> => {
             }
         }
     } catch (error) {
+        complete = false;
         logDebug('PushProvider: failed to query authoritative servers', getFullErrorMessage(error));
     }
-    return Array.from(urls);
+    return {urls: Array.from(urls), complete};
 };
 
 const hydrateConfirmedServerTokensIfNeeded = async (): Promise<void> => {
@@ -244,16 +246,19 @@ const hydrateConfirmedServerTokensIfNeeded = async (): Promise<void> => {
  * servers not yet connected in `DatabaseManager.serverDatabases`) and never
  * overwrites an already-confirmed entry or newly added servers.
  */
-export const seedLegacyServerDeviceTokens = async (previousToken: string): Promise<void> => {
+export const seedLegacyServerDeviceTokens = async (previousToken: string): Promise<boolean> => {
     if (Platform.OS !== 'android' || !previousToken) {
-        return;
+        return true;
     }
 
     ensureServerRemovedSubscribed();
     await hydrateConfirmedServerTokensIfNeeded();
-    const existingServerUrls = await getAuthoritativeExistingServerUrls();
+    const {urls: existingServerUrls, complete} = await getAuthoritativeExistingServerUrls();
+    if (!complete) {
+        return false;
+    }
     if (!existingServerUrls.length) {
-        return;
+        return true;
     }
 
     const serverUserIds: Record<string, string> = {};
@@ -262,20 +267,38 @@ export const seedLegacyServerDeviceTokens = async (previousToken: string): Promi
             // eslint-disable-next-line no-await-in-loop
             const userId = await safeGetCurrentUserId(serverUrl);
             serverUserIds[serverUrl] = userId;
-            syncedEntryByServer.set(serverUrl, {token: previousToken, userId});
-            pendingSyncServers.add(serverUrl);
         }
     }
 
-    if (!Object.keys(serverUserIds).length) {
-        return;
+    const urlsToSeed = Object.keys(serverUserIds);
+    if (!urlsToSeed.length) {
+        return true;
+    }
+
+    const seedNative = getNativePushProvider()?.seedServerDeviceTokensIfAbsent;
+    if (!seedNative) {
+        logDebug('PushProvider: native legacy seeder unavailable; deferring global token overwrite');
+        return false;
     }
 
     try {
-        await getNativePushProvider()?.seedServerDeviceTokensIfAbsent?.(serverUserIds, previousToken);
+        const persisted = await seedNative(serverUserIds, previousToken);
+        if (persisted === false) {
+            logDebug('PushProvider: native legacy seed commit returned false');
+            return false;
+        }
     } catch (error) {
         logDebug('PushProvider: failed to seed legacy confirmed server tokens', getFullErrorMessage(error));
+        return false;
     }
+
+    for (const serverUrl of urlsToSeed) {
+        if (!syncedEntryByServer.has(serverUrl)) {
+            syncedEntryByServer.set(serverUrl, {token: previousToken, userId: serverUserIds[serverUrl]});
+            pendingSyncServers.add(serverUrl);
+        }
+    }
+    return true;
 };
 
 export const getActiveAndroidPushProvider = async (): Promise<string | null> => {
@@ -585,18 +608,20 @@ export const syncDeviceTokenWithServers = async (deviceToken: string): Promise<v
     latestDeviceToken = deviceToken;
     await hydrateConfirmedServerTokensIfNeeded();
 
-    const authoritativeServers = new Set<string>(await getAuthoritativeExistingServerUrls());
+    const {urls: existingServerUrls, complete} = await getAuthoritativeExistingServerUrls();
+    const authoritativeServers = new Set<string>(existingServerUrls);
     const trackedServers = new Set<string>([
         ...Array.from(pendingSyncServers),
         ...Array.from(syncedEntryByServer.keys()),
     ]);
 
-    // Only prune servers that have actually been logged out / removed from the
-    // authoritative server list — never prune existing logged-in servers that
-    // simply have not connected yet.
-    for (const trackedUrl of trackedServers) {
-        if (!authoritativeServers.has(trackedUrl)) {
-            clearServerDeviceTokenState(trackedUrl);
+    // Only prune servers when the authoritative server list read succeeded;
+    // a transient app-DB query failure must never wipe confirmations of offline servers.
+    if (complete) {
+        for (const trackedUrl of trackedServers) {
+            if (!authoritativeServers.has(trackedUrl)) {
+                clearServerDeviceTokenState(trackedUrl);
+            }
         }
     }
 

@@ -31,8 +31,24 @@ let cachedServerCredentials: ServerCredential[] | undefined;
 // even before the KeyChain write or subsequent DB creation completes.
 const serverCredentialEpochs = new Map<string, number>();
 
+// Per-server FIFO serialization queue for native KeyChain internet-credential writes/resets
+// so an in-flight reset for an old session can never reorder after a newer sign-in's write.
+const serverCredentialChains = new Map<string, Promise<unknown>>();
+
 export const getServerCredentialEpoch = (serverUrl: string): number => {
     return serverCredentialEpochs.get(serverUrl) ?? 0;
+};
+
+const enqueueServerCredentialOp = <T>(serverUrl: string, op: () => Promise<T>): Promise<T> => {
+    const previous = serverCredentialChains.get(serverUrl) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(op);
+    const tail = next.catch(() => undefined).finally(() => {
+        if (serverCredentialChains.get(serverUrl) === tail) {
+            serverCredentialChains.delete(serverUrl);
+        }
+    });
+    serverCredentialChains.set(serverUrl, tail);
+    return next;
 };
 
 const getPreauthSecretService = (serverUrl: string) => (
@@ -137,22 +153,24 @@ export const setServerCredentials = async (serverUrl: string, token: string) => 
 
     serverCredentialEpochs.set(serverUrl, (serverCredentialEpochs.get(serverUrl) ?? 0) + 1);
 
-    try {
-        const stored = await KeyChain.setInternetCredentials(serverUrl, token, token, {
-            accessGroup: getKeychainAccessGroup(),
-            securityLevel: KeyChain.SECURITY_LEVEL.SECURE_SOFTWARE,
-        });
-        if (stored === false) {
-            throw new Error('failed to store credentials');
-        }
+    await enqueueServerCredentialOp(serverUrl, async () => {
+        try {
+            const stored = await KeyChain.setInternetCredentials(serverUrl, token, token, {
+                accessGroup: getKeychainAccessGroup(),
+                securityLevel: KeyChain.SECURITY_LEVEL.SECURE_SOFTWARE,
+            });
+            if (stored === false) {
+                throw new Error('failed to store credentials');
+            }
 
-        // The pre-auth secret lives in its own entry; a token write must never disturb it.
-        const existing = cachedServerCredentials?.find((c) => c.serverUrl === serverUrl);
-        replaceCachedCredential(serverUrl, {serverUrl, userId: token, token, preauthSecret: existing?.preauthSecret});
-    } catch (e) {
-        logWarning('setServerCredentials: could not set credentials', getFullErrorMessage(e));
-        throw e;
-    }
+            // The pre-auth secret lives in its own entry; a token write must never disturb it.
+            const existing = cachedServerCredentials?.find((c) => c.serverUrl === serverUrl);
+            replaceCachedCredential(serverUrl, {serverUrl, userId: token, token, preauthSecret: existing?.preauthSecret});
+        } catch (e) {
+            logWarning('setServerCredentials: could not set credentials', getFullErrorMessage(e));
+            throw e;
+        }
+    });
 };
 
 /**
@@ -182,12 +200,25 @@ export const setPreauthSecret = async (serverUrl: string, preauthSecret: string)
     }
 };
 
-export const removeServerCredentials = async (serverUrl: string) => {
-    const epochBeforeReset = getServerCredentialEpoch(serverUrl);
-    await KeyChain.resetInternetCredentials({server: serverUrl});
-    if (getServerCredentialEpoch(serverUrl) === epochBeforeReset) {
-        replaceCachedCredential(serverUrl, null);
+export const removeServerCredentials = async (serverUrl: string, expectedCredentialEpoch?: number): Promise<boolean> => {
+    if (expectedCredentialEpoch !== undefined && getServerCredentialEpoch(serverUrl) !== expectedCredentialEpoch) {
+        return false;
     }
+
+    return enqueueServerCredentialOp(serverUrl, async () => {
+        // Re-check synchronously at the native KeyChain dispatch boundary so a
+        // concurrent sign-in that began while queued aborts this stale reset.
+        if (expectedCredentialEpoch !== undefined && getServerCredentialEpoch(serverUrl) !== expectedCredentialEpoch) {
+            return false;
+        }
+
+        const epochBeforeReset = getServerCredentialEpoch(serverUrl);
+        await KeyChain.resetInternetCredentials({server: serverUrl});
+        if (getServerCredentialEpoch(serverUrl) === epochBeforeReset) {
+            replaceCachedCredential(serverUrl, null);
+        }
+        return true;
+    });
 };
 
 export const removePreauthSecret = async (serverUrl: string): Promise<boolean> => {

@@ -261,9 +261,16 @@ export const terminateSession = async (
     }
 
     // Remove server credentials (critical)
+    let credentialsResetAborted = false;
     await safeExecute('removeServerCredentials', async () => {
-        await removeServerCredentials(serverUrl);
+        const removed = expectedTarget ? await removeServerCredentials(serverUrl, expectedTarget.expectedCredentialEpoch) : await removeServerCredentials(serverUrl);
+        if (removed === false) {
+            credentialsResetAborted = true;
+        }
     });
+    if (credentialsResetAborted) {
+        return {aborted: true};
+    }
 
     if (expectedTarget) {
         if (!isExpectedSessionTargetActiveSync(serverUrl, expectedTarget)) {

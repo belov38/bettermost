@@ -71,6 +71,18 @@ describe('/app/actions/app/global', () => {
         expect(storedValue).toBe(inputValue);
     });
 
+    test('storeDeviceToken returns error when database batch write fails', async () => {
+        const previousToken = await getDeviceToken();
+        const {database} = DatabaseManager.getAppDatabaseAndOperator();
+        const writeSpy = jest.spyOn(database, 'write').mockRejectedValueOnce(new Error('sqlite busy'));
+
+        const result = await storeDeviceToken('failed-token');
+
+        expect(result).toEqual({error: expect.any(Error)});
+        await expect(getDeviceToken()).resolves.toBe(previousToken);
+        writeSpy.mockRestore();
+    });
+
     test('storeOnboardingViewedValue', async () => {
         let storedValue = await getOnboardingViewed();
         expect(storedValue).toBe(false);

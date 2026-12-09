@@ -108,10 +108,10 @@ object PushProviderManager {
         }
     }
 
-    private fun persistConfirmedTokensLocked(context: Context, synchronous: Boolean = false) {
+    private fun persistConfirmedTokensLocked(context: Context, synchronous: Boolean = false): Boolean {
         val appContext = context.applicationContext ?: context
-        try {
-            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return
+        return try {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) ?: return false
             val json = JSONObject()
             for ((serverUrl, reg) in confirmedServerRegistrations) {
                 val obj = JSONObject()
@@ -126,41 +126,55 @@ object PushProviderManager {
                 editor.commit()
             } else {
                 editor.apply()
+                true
             }
         } catch (t: Throwable) {
             TurboLog.w(TAG, "Failed to persist confirmed server push tokens: ${t.javaClass.simpleName}")
+            false
         }
     }
 
     /**
      * Conservatively seeds legacy confirmed server tokens from an existing
      * global device token for authoritative pre-existing servers ONLY when a
-     * server has no entry yet. Uses synchronous `commit()` so seeded state is
-     * durable before JS overwrites the global device token.
+     * server has no entry yet. Uses synchronous `commit()` and returns whether
+     * persistence succeeded so JS never overwrites the global device token
+     * before legacy routes are durable. Already-persisted confirmations count
+     * as success.
      */
     fun seedServerDeviceTokensIfAbsent(
         context: Context,
         serverUserIds: Map<String, String>,
         legacyDeviceToken: String,
-    ) {
-        if (serverUserIds.isEmpty() || PushTokenFormat.parse(legacyDeviceToken) == null) {
-            return
+    ): Boolean {
+        if (serverUserIds.isEmpty()) {
+            return true
+        }
+        if (PushTokenFormat.parse(legacyDeviceToken) == null) {
+            return false
         }
         synchronized(lock) {
             ensureConfirmedTokensLoadedLocked(context)
-            var changed = false
+            val addedUrls = ArrayList<String>()
             for ((serverUrl, userId) in serverUserIds) {
                 if (serverUrl.isNotBlank() && !confirmedServerRegistrations.containsKey(serverUrl)) {
                     confirmedServerRegistrations[serverUrl] = ConfirmedServerRegistration(
                         token = legacyDeviceToken,
                         userId = userId.trim(),
                     )
-                    changed = true
+                    addedUrls.add(serverUrl)
                 }
             }
-            if (changed) {
-                persistConfirmedTokensLocked(context, synchronous = true)
+            if (addedUrls.isEmpty()) {
+                return true
             }
+            val committed = persistConfirmedTokensLocked(context, synchronous = true)
+            if (!committed) {
+                for (url in addedUrls) {
+                    confirmedServerRegistrations.remove(url)
+                }
+            }
+            return committed
         }
     }
 
@@ -190,7 +204,7 @@ object PushProviderManager {
                 token = fullDeviceToken,
                 userId = userId.trim(),
             )
-            persistConfirmedTokensLocked(context)
+            persistConfirmedTokensLocked(context, synchronous = true)
         }
     }
 

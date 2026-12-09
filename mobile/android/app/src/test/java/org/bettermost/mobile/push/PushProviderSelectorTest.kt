@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import com.mattermost.helpers.CustomPushNotificationHelper
 import io.jsonwebtoken.Jwts
+import kotlinx.coroutines.runBlocking
 import org.bettermost.mobile.CustomPushNotification
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,21 +34,29 @@ class PushProviderSelectorTest {
     }
 
     /**
-     * In-memory SharedPreferences backing store that persists across
-     * `PushProviderManager.simulateProcessRestartForTesting()` calls.
+     * In-memory SharedPreferences backing store that distinguishes `apply()`
+     * (in-memory only until flushed) from durable `commit()`, and reloads only
+     * durable state on `discardUncommittedWrites()` to model a real process kill.
      */
     private class InMemorySharedPreferences : SharedPreferences {
-        private val store = LinkedHashMap<String, Any?>()
+        private val memoryStore = LinkedHashMap<String, Any?>()
+        private val durableStore = LinkedHashMap<String, Any?>()
+        var failNextCommit: Boolean = false
 
-        override fun getAll(): MutableMap<String, *> = LinkedHashMap(store)
-        override fun getString(key: String?, defValue: String?): String? = (store[key] as? String) ?: defValue
+        fun discardUncommittedWrites() {
+            memoryStore.clear()
+            memoryStore.putAll(durableStore)
+        }
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(memoryStore)
+        override fun getString(key: String?, defValue: String?): String? = (memoryStore[key] as? String) ?: defValue
         @Suppress("UNCHECKED_CAST")
-        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = (store[key] as? MutableSet<String>) ?: defValues
-        override fun getInt(key: String?, defValue: Int): Int = (store[key] as? Int) ?: defValue
-        override fun getLong(key: String?, defValue: Long): Long = (store[key] as? Long) ?: defValue
-        override fun getFloat(key: String?, defValue: Float): Float = (store[key] as? Float) ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (store[key] as? Boolean) ?: defValue
-        override fun contains(key: String?): Boolean = store.containsKey(key)
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = (memoryStore[key] as? MutableSet<String>) ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int = (memoryStore[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = (memoryStore[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = (memoryStore[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = (memoryStore[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = memoryStore.containsKey(key)
         override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
         override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
@@ -65,15 +74,26 @@ class PushProviderSelectorTest {
             override fun remove(key: String?): SharedPreferences.Editor = apply { if (key != null) removals.add(key) }
             override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
 
+            private fun applyTo(target: LinkedHashMap<String, Any?>) {
+                if (clearAll) target.clear()
+                removals.forEach { target.remove(it) }
+                target.putAll(staged)
+            }
+
             override fun commit(): Boolean {
-                if (clearAll) store.clear()
-                removals.forEach { store.remove(it) }
-                store.putAll(staged)
+                if (failNextCommit) {
+                    failNextCommit = false
+                    return false
+                }
+                applyTo(memoryStore)
+                applyTo(durableStore)
                 return true
             }
 
             override fun apply() {
-                commit()
+                // Models Android async disk write: visible in-process immediately,
+                // but lost if the process dies before disk flush.
+                applyTo(memoryStore)
             }
         }
     }
@@ -83,6 +103,12 @@ class PushProviderSelectorTest {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
             return prefs.getOrPut(name ?: "default") { InMemorySharedPreferences() }
+        }
+        fun getFakePrefs(name: String): InMemorySharedPreferences =
+            prefs.getOrPut(name) { InMemorySharedPreferences() }
+        fun simulateProcessKill() {
+            prefs.values.forEach { it.discardUncommittedWrites() }
+            PushProviderManager.simulateProcessRestartForTesting()
         }
     }
 
@@ -190,18 +216,20 @@ class PushProviderSelectorTest {
 
             // Before overwriting global deviceToken with new Huawei token, JS seeds authoritative
             // pre-existing servers (Server A online, Server B offline/unconnected) with old token.
-            PushProviderManager.seedServerDeviceTokensIfAbsent(
-                context = ctx,
-                serverUserIds = mapOf(serverA to "user-a", serverB to "user-b"),
-                legacyDeviceToken = "android_rn-v2:legacy-fcm-old",
+            assertTrue(
+                PushProviderManager.seedServerDeviceTokensIfAbsent(
+                    context = ctx,
+                    serverUserIds = mapOf(serverA to "user-a", serverB to "user-b"),
+                    legacyDeviceToken = "android_rn-v2:legacy-fcm-old",
+                ),
             )
 
             // Global token is overwritten to Huawei; Server A migrates & confirms, Server B is offline.
             val newGlobalHuaweiToken = "\"huawei_rn-v2:IQAAA:hms-new\""
             PushProviderManager.confirmServerDeviceToken(ctx, serverA, "huawei_rn-v2:IQAAA:hms-new", "user-a")
 
-            // Simulate full process kill + restart (clears all in-memory state, keeps SharedPreferences).
-            PushProviderManager.simulateProcessRestartForTesting()
+            // Simulate full process kill + restart (discards any unflushed apply() writes, keeps committed state).
+            ctx.simulateProcessKill()
 
             // Offline Server B's genuine signed push on old legacy FCM token MUST still verify after restart.
             val sigB = signPushJwt(keyB.private, "ack-b-legacy", "legacy-fcm-old")
@@ -429,7 +457,7 @@ class PushProviderSelectorTest {
     }
 
     @Test
-    fun rechecksDestructiveSessionRecipientAfterBlockingAckAndAbortsOnAccountSwitch() {
+    fun rechecksDestructiveSessionRecipientAfterBlockingAckAndAbortsOnAccountSwitch() = runBlocking {
         PushProviderManager.resetForTesting()
         try {
             val ctx = PersistentFakeContext()
@@ -439,55 +467,177 @@ class PushProviderSelectorTest {
             val sharedInstallToken = "huawei_rn-v2:IQAAA:shared-install-tok"
             val sharedInstallStoredInDb = "\"$sharedInstallToken\""
 
-            // User A is active when the signed wipe arrives and passes initial verification.
             PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-A", lifecycleEpoch = 0L)
-            val epochAtVerify = PushProviderManager.getServerClearEpoch(sharedUrl)
-            val wipeForUserA = signPushJwt(
-                privateKey = serverKey.private,
-                ackId = "ack-wipe-delayed",
-                deviceId = "IQAAA:shared-install-tok",
-                userId = "user-A",
-            )
-            val outcome = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
-                ctx, wipeForUserA, sharedUrl, "ack-wipe-delayed", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+
+            // 1. Positive control: active user remains user-A across blocking ACK -> dispatches with stamped user-A.
+            val epoch1 = PushProviderManager.getServerClearEpoch(sharedUrl)
+            val wipe1 = signPushJwt(serverKey.private, "ack-wipe-ok", "IQAAA:shared-install-tok", userId = "user-A")
+            val outcome1 = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+                ctx, wipe1, sharedUrl, "ack-wipe-ok", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
                 true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-A",
             )
-            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, outcome.result)
-            assertEquals("user-A", outcome.signedUserId)
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, outcome1.result)
+            var acked1 = false
+            var dispatched1 = false
+            var stampedUser1: String? = null
+            val delivered1 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = outcome1,
+                serverUrl = sharedUrl,
+                type = CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                ackId = "ack-wipe-ok",
+                isIdLoaded = false,
+                verifiedClearEpoch = epoch1,
+                onSendReceiptAck = {
+                    acked1 = true
+                    null
+                },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { "user-A" },
+                onStampVerifiedSessionUserId = { stampedUser1 = it },
+                onDispatch = { dispatched1 = true },
+            )
+            assertTrue(delivered1)
+            assertTrue(acked1)
+            assertTrue(dispatched1)
+            assertEquals("user-A", stampedUser1)
 
-            // Valid case: while User A is still active after ReceiptDelivery.send completes, dispatch proceeds.
+            // 2. Account switch inside blocking ACK callback (user-A -> user-B, same epoch): dispatch MUST NOT run.
+            var activeUser2 = "user-A"
+            val epoch2 = PushProviderManager.getServerClearEpoch(sharedUrl)
+            val wipe2 = signPushJwt(serverKey.private, "ack-wipe-switch", "IQAAA:shared-install-tok", userId = "user-A")
+            val outcome2 = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+                ctx, wipe2, sharedUrl, "ack-wipe-switch", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                true, false, "10.5.0", serverPub, sharedInstallStoredInDb, activeUser2,
+            )
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, outcome2.result)
+            var dispatched2 = false
+            val delivered2 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = outcome2,
+                serverUrl = sharedUrl,
+                type = CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                ackId = "ack-wipe-switch",
+                isIdLoaded = false,
+                verifiedClearEpoch = epoch2,
+                onSendReceiptAck = {
+                    activeUser2 = "user-B"
+                    null
+                },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { activeUser2 },
+                onStampVerifiedSessionUserId = {},
+                onDispatch = { dispatched2 = true },
+            )
+            assertFalse(delivered2)
+            assertFalse(dispatched2)
+
+            // 3. Epoch-only advance inside blocking ACK callback (same user-A relogin): dispatch MUST NOT run.
+            val epoch3 = PushProviderManager.getServerClearEpoch(sharedUrl)
+            val wipe3 = signPushJwt(serverKey.private, "ack-wipe-epoch", "IQAAA:shared-install-tok", userId = "user-A")
+            val outcome3 = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+                ctx, wipe3, sharedUrl, "ack-wipe-epoch", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-A",
+            )
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED, outcome3.result)
+            var dispatched3 = false
+            val delivered3 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = outcome3,
+                serverUrl = sharedUrl,
+                type = CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                ackId = "ack-wipe-epoch",
+                isIdLoaded = false,
+                verifiedClearEpoch = epoch3,
+                onSendReceiptAck = {
+                    PushProviderManager.clearConfirmedServerDeviceToken(ctx, sharedUrl, lifecycleEpoch = 1L)
+                    PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-A", lifecycleEpoch = 1L)
+                    null
+                },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { "user-A" },
+                onStampVerifiedSessionUserId = {},
+                onDispatch = { dispatched3 = true },
+            )
+            assertFalse(delivered3)
+            assertFalse(dispatched3)
+
+            // 4. Ordinary signed message JWT (ack_id + device_id ONLY, no user_id) rewritten to type=session
+            //    MUST be rejected at verification — neither ACK nor dispatch may run.
+            val ordinaryPushJwt = signPushJwt(serverKey.private, "ack-rewritten-msg", "IQAAA:shared-install-tok", userId = null)
+            val rewrittenOutcome = CustomPushNotificationHelper.evaluatePushSignatureOutcome(
+                ctx, ordinaryPushJwt, sharedUrl, "ack-rewritten-msg", "huawei_rn", CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                true, false, "10.5.0", serverPub, sharedInstallStoredInDb, "user-A",
+            )
+            assertEquals(CustomPushNotificationHelper.SignatureVerificationResult.REJECTED, rewrittenOutcome.result)
+            var acked4 = false
+            var dispatched4 = false
+            val delivered4 = CustomPushNotification.executeVerifiedDeliveryPipeline(
+                outcome = rewrittenOutcome,
+                serverUrl = sharedUrl,
+                type = CustomPushNotificationHelper.PUSH_TYPE_SESSION,
+                ackId = "ack-rewritten-msg",
+                isIdLoaded = false,
+                verifiedClearEpoch = PushProviderManager.getServerClearEpoch(sharedUrl),
+                onSendReceiptAck = {
+                    acked4 = true
+                    null
+                },
+                onMergeIdLoadedBundle = {},
+                queryActiveUserId = { "user-A" },
+                onStampVerifiedSessionUserId = {},
+                onDispatch = { dispatched4 = true },
+            )
+            assertFalse(delivered4)
+            assertFalse(acked4)
+            assertFalse(dispatched4)
+        } finally {
+            PushProviderManager.resetForTesting()
+        }
+    }
+
+    @Test
+    fun sharedPrefsDurabilityDistinguishesApplyFromCommitAndRollsBackFailedSeed() {
+        PushProviderManager.resetForTesting()
+        try {
+            val ctx = PersistentFakeContext()
+            val prefs = ctx.getFakePrefs("bettermost_push_provider")
+
+            // Verify fake itself drops unflushed apply() writes on process kill while keeping commit().
+            prefs.edit().putString("ephemeral_key", "from-apply").apply()
+            assertEquals("from-apply", prefs.getString("ephemeral_key", null))
+            ctx.simulateProcessKill()
+            assertNull(prefs.getString("ephemeral_key", null))
+
+            // Failed commit() during legacy seeding MUST return false and roll back in-memory entries.
+            val serverUrl = "https://offline.example.com"
+            prefs.failNextCommit = true
+            assertFalse(
+                PushProviderManager.seedServerDeviceTokensIfAbsent(
+                    context = ctx,
+                    serverUserIds = mapOf(serverUrl to "user-1"),
+                    legacyDeviceToken = "android_rn-v2:legacy-tok",
+                ),
+            )
+            assertNull(PushProviderManager.getConfirmedServerRegistrations(ctx)[serverUrl])
+
+            // Retry with commit() succeeding persists durably across process kill.
             assertTrue(
-                CustomPushNotification.isDestructiveSessionStillTarget(
-                    serverUrl = sharedUrl,
-                    verifiedTargetUserId = outcome.signedUserId,
-                    verifiedClearEpoch = epochAtVerify,
-                    currentClearEpoch = PushProviderManager.getServerClearEpoch(sharedUrl),
-                    currentActiveUserId = "user-A",
+                PushProviderManager.seedServerDeviceTokensIfAbsent(
+                    context = ctx,
+                    serverUserIds = mapOf(serverUrl to "user-1"),
+                    legacyDeviceToken = "android_rn-v2:legacy-tok",
                 ),
             )
-
-            // Race case 1: User A switches to User B while ReceiptDelivery.send is blocked (same epoch, user changed).
-            assertFalse(
-                CustomPushNotification.isDestructiveSessionStillTarget(
-                    serverUrl = sharedUrl,
-                    verifiedTargetUserId = outcome.signedUserId,
-                    verifiedClearEpoch = epochAtVerify,
-                    currentClearEpoch = epochAtVerify,
-                    currentActiveUserId = "user-B",
+            // Already-persisted confirmation still counts as success.
+            assertTrue(
+                PushProviderManager.seedServerDeviceTokensIfAbsent(
+                    context = ctx,
+                    serverUserIds = mapOf(serverUrl to "user-1"),
+                    legacyDeviceToken = "android_rn-v2:legacy-tok",
                 ),
             )
-
-            // Race case 2: User A logs out during ReceiptDelivery.send (clear epoch advances) and User B logs in.
-            PushProviderManager.clearConfirmedServerDeviceToken(ctx, sharedUrl, lifecycleEpoch = 1L)
-            PushProviderManager.confirmServerDeviceToken(ctx, sharedUrl, sharedInstallToken, "user-B", lifecycleEpoch = 1L)
-            assertFalse(
-                CustomPushNotification.isDestructiveSessionStillTarget(
-                    serverUrl = sharedUrl,
-                    verifiedTargetUserId = outcome.signedUserId,
-                    verifiedClearEpoch = epochAtVerify,
-                    currentClearEpoch = PushProviderManager.getServerClearEpoch(sharedUrl),
-                    currentActiveUserId = "user-B",
-                ),
+            ctx.simulateProcessKill()
+            assertEquals(
+                ConfirmedServerRegistration("android_rn-v2:legacy-tok", "user-1"),
+                PushProviderManager.getConfirmedServerRegistrations(ctx)[serverUrl],
             )
         } finally {
             PushProviderManager.resetForTesting()
@@ -550,7 +700,7 @@ class PushProviderSelectorTest {
 
             // Case B: Standard logout clears sharedUrl from SharedPreferences without touching otherUrl.
             PushProviderManager.clearConfirmedServerDeviceToken(ctx, sharedUrl)
-            PushProviderManager.simulateProcessRestartForTesting()
+            ctx.simulateProcessKill()
 
             assertNull(PushProviderManager.getConfirmedServerRegistrations(ctx)[sharedUrl])
             assertEquals("huawei_rn-v2:IQAAA:hms-other", PushProviderManager.getConfirmedServerTokens(ctx)[otherUrl])

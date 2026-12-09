@@ -44,9 +44,16 @@ const (
 	huaweiCodeFlowControl        = "80300012"
 	huaweiCodeInternalError      = "81000001"
 
-	huaweiMaxResponseBytes   = 1 << 20 // 1 MiB
-	huaweiTokenRefreshMargin = 5 * time.Minute
+	huaweiMaxResponseBytes    = 1 << 20 // 1 MiB
+	huaweiTokenRefreshMargin  = 5 * time.Minute
+	huaweiOAuthRefreshTimeout = 30 * time.Second
 )
+
+type huaweiTokenRefresh struct {
+	done  chan struct{}
+	token string
+	err   error
+}
 
 var errHuaweiRedirectDisallowed = errors.New("huawei push client redirects are not allowed")
 
@@ -66,9 +73,10 @@ type HuaweiNotificationServer struct {
 	ttl                string
 	now                func() time.Time
 
-	tokenMu     sync.Mutex
-	accessToken string
-	tokenExpiry time.Time
+	tokenMu         sync.Mutex
+	accessToken     string
+	tokenExpiry     time.Time
+	inFlightRefresh *huaweiTokenRefresh
 }
 
 type huaweiOAuthResponse struct {
@@ -257,13 +265,52 @@ func (me *HuaweiNotificationServer) checkCredentialExpiry() {
 
 func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRefresh bool) (string, error) {
 	me.tokenMu.Lock()
-	defer me.tokenMu.Unlock()
-
 	now := me.now()
 	if !forceRefresh && me.accessToken != "" && now.Before(me.tokenExpiry) {
-		return me.accessToken, nil
+		token := me.accessToken
+		me.tokenMu.Unlock()
+		return token, nil
 	}
 
+	inflight := me.inFlightRefresh
+	if inflight == nil {
+		if err := ctx.Err(); err != nil {
+			me.tokenMu.Unlock()
+			return "", err
+		}
+		inflight = &huaweiTokenRefresh{done: make(chan struct{})}
+		me.inFlightRefresh = inflight
+		go func(call *huaweiTokenRefresh) {
+			refreshCtx, cancel := context.WithTimeout(context.Background(), huaweiOAuthRefreshTimeout)
+			defer cancel()
+			token, expiry, err := me.fetchAccessToken(refreshCtx)
+
+			me.tokenMu.Lock()
+			if err == nil {
+				me.accessToken = token
+				me.tokenExpiry = expiry
+			}
+			if me.inFlightRefresh == call {
+				me.inFlightRefresh = nil
+			}
+			call.token = token
+			call.err = err
+			close(call.done)
+			me.tokenMu.Unlock()
+		}(inflight)
+	}
+	me.tokenMu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-inflight.done:
+		return inflight.token, inflight.err
+	}
+}
+
+func (me *HuaweiNotificationServer) fetchAccessToken(ctx context.Context) (string, time.Time, error) {
+	now := me.now()
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", me.HuaweiPushSettings.ClientID)
@@ -271,7 +318,7 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, me.authURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", &huaweiAPIError{
+		return "", time.Time{}, &huaweiAPIError{
 			Summary: "failed creating Huawei OAuth request",
 			Reason:  tokenSourceError,
 		}
@@ -281,29 +328,19 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 	resp, err := me.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, errHuaweiRedirectDisallowed) {
-			return "", &huaweiAPIError{
+			return "", time.Time{}, &huaweiAPIError{
 				Summary: "huawei oauth redirect rejected",
 				Reason:  tokenSourceError,
 			}
 		}
-		return "", err
+		return "", time.Time{}, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, huaweiMaxResponseBytes))
-	if err != nil {
-		return "", &huaweiAPIError{
-			HTTPStatus: resp.StatusCode,
-			Summary:    "failed reading Huawei OAuth response",
-			Retryable:  true,
-			Reason:     unavailable,
-		}
-	}
-
-	// Classify transient HTTP statuses BEFORE attempting JSON parsing so gateway
-	// HTML responses (e.g. 502/503) remain retryable.
+	// Classify HTTP statuses that do not need the response body BEFORE reading it
+	// so truncated/errored bodies on 5xx/429 keep exact retry/quota semantics.
 	if resp.StatusCode >= 500 {
-		return "", &huaweiAPIError{
+		return "", time.Time{}, &huaweiAPIError{
 			HTTPStatus: resp.StatusCode,
 			Summary:    "huawei oauth service unavailable",
 			Retryable:  true,
@@ -311,10 +348,20 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 		}
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
-		return "", &huaweiAPIError{
+		return "", time.Time{}, &huaweiAPIError{
 			HTTPStatus: resp.StatusCode,
 			Summary:    "huawei oauth rate limited",
 			Reason:     quotaExceeded,
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, huaweiMaxResponseBytes))
+	if err != nil {
+		return "", time.Time{}, &huaweiAPIError{
+			HTTPStatus: resp.StatusCode,
+			Summary:    "failed reading Huawei OAuth response",
+			Retryable:  true,
+			Reason:     unavailable,
 		}
 	}
 
@@ -325,7 +372,7 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 		if parseErr == nil && (tokenResp.Error != 0 || tokenResp.SubError != 0) {
 			summary = fmt.Sprintf("huawei oauth authentication failed (error=%d sub_error=%d)", tokenResp.Error, tokenResp.SubError)
 		}
-		return "", &huaweiAPIError{
+		return "", time.Time{}, &huaweiAPIError{
 			HTTPStatus: resp.StatusCode,
 			Summary:    summary,
 			Reason:     tokenSourceError,
@@ -333,7 +380,7 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 	}
 
 	if parseErr != nil || tokenResp.AccessToken == "" {
-		return "", &huaweiAPIError{
+		return "", time.Time{}, &huaweiAPIError{
 			HTTPStatus: resp.StatusCode,
 			Summary:    "huawei oauth response missing access token",
 			Reason:     tokenSourceError,
@@ -345,9 +392,7 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 		ttl = time.Hour
 	}
 	margin := min(huaweiTokenRefreshMargin, ttl/10)
-	me.accessToken = tokenResp.AccessToken
-	me.tokenExpiry = now.Add(ttl - margin)
-	return me.accessToken, nil
+	return tokenResp.AccessToken, now.Add(ttl - margin), nil
 }
 
 func (me *HuaweiNotificationServer) invalidateAccessToken(token string) {
@@ -573,16 +618,9 @@ func (me *HuaweiNotificationServer) sendOnce(ctx context.Context, accessToken, d
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, huaweiMaxResponseBytes))
-	if err != nil {
-		return &huaweiAPIError{
-			HTTPStatus: resp.StatusCode,
-			Summary:    "failed reading Huawei push response",
-			Retryable:  true,
-			Reason:     unavailable,
-		}
-	}
-
+	// Classify HTTP statuses that do not depend on the response body BEFORE
+	// reading it so a truncated/errored body on 401 still refreshes the OAuth
+	// token and 429 stays non-retryable.
 	if resp.StatusCode == http.StatusUnauthorized {
 		return &huaweiAPIError{
 			HTTPStatus: resp.StatusCode,
@@ -609,6 +647,16 @@ func (me *HuaweiNotificationServer) sendOnce(ctx context.Context, accessToken, d
 		}
 	}
 
+	body, err := io.ReadAll(io.LimitReader(resp.Body, huaweiMaxResponseBytes))
+	if err != nil {
+		return &huaweiAPIError{
+			HTTPStatus: resp.StatusCode,
+			Summary:    "failed reading Huawei push response",
+			Retryable:  true,
+			Reason:     unavailable,
+		}
+	}
+
 	var sendResp huaweiSendResponse
 	if err := json.Unmarshal(body, &sendResp); err != nil {
 		if resp.StatusCode >= 400 {
@@ -629,10 +677,31 @@ func (me *HuaweiNotificationServer) sendOnce(ctx context.Context, accessToken, d
 }
 
 func classifyHuaweiResult(httpStatus int, deviceToken string, resp huaweiSendResponse) error {
+	isHTTP2xx := httpStatus >= http.StatusOK && httpStatus < http.StatusMultipleChoices
+	conflictingStatusError := func() error {
+		reason := internalError
+		if httpStatus >= 400 && httpStatus < 500 {
+			reason = invalidArgument
+		}
+		return &huaweiAPIError{
+			HTTPStatus: httpStatus,
+			Code:       resp.Code,
+			Summary:    "conflicting HTTP status and Huawei result code",
+			RequestID:  resp.RequestID,
+			Reason:     reason,
+		}
+	}
+
 	switch resp.Code {
 	case huaweiCodeSuccess:
+		if !isHTTP2xx {
+			return conflictingStatusError()
+		}
 		return nil
 	case huaweiCodeAllTokensInvalid:
+		if !isHTTP2xx {
+			return conflictingStatusError()
+		}
 		return &huaweiAPIError{
 			HTTPStatus: httpStatus,
 			Code:       resp.Code,
@@ -642,6 +711,9 @@ func classifyHuaweiResult(httpStatus int, deviceToken string, resp huaweiSendRes
 			Reason:     unregistered,
 		}
 	case huaweiCodePartialSuccess:
+		if !isHTTP2xx {
+			return conflictingStatusError()
+		}
 		var partial huaweiPartialResult
 		if err := json.Unmarshal([]byte(resp.Msg), &partial); err == nil {
 			// Only signal REMOVE when Huawei explicitly identifies this exact token in illegal_tokens.

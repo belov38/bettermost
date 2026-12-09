@@ -529,4 +529,57 @@ describe('push_provider', () => {
 
         getClientSpy.mockRestore();
     });
+
+    it('should preserve confirmed offline servers when getAllServers fails during syncDeviceTokenWithServers', async () => {
+        const onlineUrl = 'https://online.example.com';
+        const offlineUrl = 'https://offline.example.com';
+        DatabaseManager.serverDatabases = {
+            [onlineUrl]: {database: {}} as ServerDatabase,
+        };
+        NativeModules.BettermostPushProvider = {
+            getConfirmedServerDeviceTokens: jest.fn().mockResolvedValue({
+                [onlineUrl]: {token: 'android_rn-v2:old', userId: 'user-1'},
+                [offlineUrl]: {token: 'android_rn-v2:old', userId: 'user-2'},
+            }),
+            confirmServerDeviceToken: jest.fn(),
+            clearConfirmedServerDeviceToken: jest.fn(),
+        };
+
+        jest.mocked(getAllServers).mockRejectedValueOnce(new Error('app db locked'));
+
+        const mockClient = {
+            setExtraSessionProps: jest.fn().mockResolvedValue({}),
+        };
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
+
+        await syncDeviceTokenWithServers('huawei_rn-v2:new');
+
+        // Online server still syncs, but offline server confirmation MUST NOT be pruned on failed server-list read.
+        expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+        expect(NativeModules.BettermostPushProvider.clearConfirmedServerDeviceToken).not.toHaveBeenCalled();
+
+        getClientSpy.mockRestore();
+    });
+
+    it('should return false from seedLegacyServerDeviceTokens when native commit returns false or rejects', async () => {
+        const serverUrl = 'https://offline.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        jest.mocked(getAllServers).mockResolvedValue([]);
+
+        const seedMock = jest.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('commit failed')).mockResolvedValueOnce(true);
+        NativeModules.BettermostPushProvider = {
+            getConfirmedServerDeviceTokens: jest.fn().mockResolvedValue({}),
+            seedServerDeviceTokensIfAbsent: seedMock,
+        };
+
+        await expect(seedLegacyServerDeviceTokens('android_rn-v2:old')).resolves.toBe(false);
+        await expect(seedLegacyServerDeviceTokens('android_rn-v2:old')).resolves.toBe(false);
+        await expect(seedLegacyServerDeviceTokens('android_rn-v2:old')).resolves.toBe(true);
+
+        // Already-seeded entry counts as success without needing another native write.
+        await expect(seedLegacyServerDeviceTokens('android_rn-v2:old')).resolves.toBe(true);
+        expect(seedMock).toHaveBeenCalledTimes(3);
+    });
 });

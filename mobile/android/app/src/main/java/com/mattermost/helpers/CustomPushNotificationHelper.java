@@ -279,7 +279,11 @@ public class CustomPushNotificationHelper {
         if (dbHelper != null) {
             WMDatabase db = getDatabaseForServer(dbHelper, context, serverUrl);
             if (db != null) {
-                return queryCurrentUserId(db);
+                try {
+                    return queryCurrentUserId(db);
+                } finally {
+                    db.close();
+                }
             }
             if (isZeroPersistenceServer(dbHelper, serverUrl)) {
                 org.bettermost.mobile.push.ConfirmedServerRegistration confirmed =
@@ -341,9 +345,16 @@ public class CustomPushNotificationHelper {
             );
         }
 
-        String serverVersion = queryConfigServerVersion(db);
-        String signingKey = queryConfigSigningKey(db);
-        String currentUserId = queryCurrentUserId(db);
+        String serverVersion;
+        String signingKey;
+        String currentUserId;
+        try {
+            serverVersion = queryConfigServerVersion(db);
+            signingKey = queryConfigSigningKey(db);
+            currentUserId = queryCurrentUserId(db);
+        } finally {
+            db.close();
+        }
         return evaluatePushSignatureOutcome(
                 context,
                 signature,
@@ -557,16 +568,19 @@ public class CustomPushNotificationHelper {
 
             String signedUserId = claims.get("user_id", String.class);
 
-            // For destructive session/wipe pushes, verify the signed recipient
-            // `user_id` claim (set by server sendMobileWipeSignal) against the
-            // current active session user so a queued wipe for a logged-out user
-            // sharing the same install device token cannot wipe a new account.
+            // For destructive session/wipe pushes, REQUIRE a non-empty signed
+            // `user_id` claim (always emitted by server sendMobileWipeSignal,
+            // never present on ordinary message/clear pushes) matching the
+            // active session user. This prevents both cross-account stale wipes
+            // and relay downgrades that rewrite an ordinary push to type=session.
             if (PUSH_TYPE_SESSION.equals(notificationType)) {
-                if (signedUserId != null && !signedUserId.isEmpty()) {
-                    if (expectedUserId == null || expectedUserId.isEmpty() || !signedUserId.equals(expectedUserId)) {
-                        TurboLog.Companion.i("Bettermost Notifications Signature verification", "Session wipe JWT user_id does not match active session user");
-                        return new JwtCheckResult(false, null);
-                    }
+                if (signedUserId == null || signedUserId.isEmpty()) {
+                    TurboLog.Companion.i("Bettermost Notifications Signature verification", "Session wipe JWT missing required signed user_id");
+                    return new JwtCheckResult(false, null);
+                }
+                if (expectedUserId == null || expectedUserId.isEmpty() || !signedUserId.equals(expectedUserId)) {
+                    TurboLog.Companion.i("Bettermost Notifications Signature verification", "Session wipe JWT user_id does not match active session user");
+                    return new JwtCheckResult(false, null);
                 }
             }
             return new JwtCheckResult(true, (signedUserId != null && !signedUserId.isEmpty()) ? signedUserId : null);

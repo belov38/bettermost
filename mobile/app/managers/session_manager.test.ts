@@ -409,6 +409,7 @@ describe('SessionManager', () => {
             jest.mocked(getServerCredentials).mockImplementation(async () => (activeToken ? {serverUrl: mockServerUrl, userId: activeToken, token: activeToken} : null));
             jest.mocked(removeServerCredentials).mockImplementation(async () => {
                 activeToken = null;
+                return true;
             });
 
             let resolveWebsocketClose!: () => void;
@@ -420,11 +421,12 @@ describe('SessionManager', () => {
             DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
                 serverUrl: mockServerUrl,
                 removeServer: false,
+                auditEventId: 'audit-aborted-1',
                 expectedUserId: 'user-A',
             });
 
             await TestHelper.wait(30);
-            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl);
+            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl, 1);
             expect(WebsocketManager.invalidateClient).toHaveBeenCalledWith(mockServerUrl);
 
             // Simulate concurrent sign-in as user-B on the same URL (e.g. Add Server or magic link)
@@ -446,6 +448,11 @@ describe('SessionManager', () => {
             expect(SecurityManager.removeServer).not.toHaveBeenCalled();
             expect(EphemeralModeManager.removeServer).not.toHaveBeenCalled();
             expect(SessionAttributesManager.removeServer).not.toHaveBeenCalled();
+            expect(attachAuditEventErrorReason).toHaveBeenCalledWith(
+                mockServerUrl,
+                'audit-aborted-1',
+                'session wipe aborted: active account changed',
+            );
 
             DatabaseManager.serverDatabases = originalServerDatabases;
         });

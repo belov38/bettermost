@@ -19,7 +19,7 @@ import {requestNotifications} from 'react-native-permissions';
 
 import {storeDeviceToken} from '@actions/app/global';
 import {markChannelAsViewed} from '@actions/local/channel';
-import {enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
+import {attachAuditEventErrorReason, enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
 import {updateThread} from '@actions/local/thread';
 import {backgroundNotification, openNotification} from '@actions/remote/notifications';
 import {isCallsStartedMessage} from '@calls/utils';
@@ -293,29 +293,55 @@ class PushNotificationsSingleton {
             const startCredentialEpoch = expectedUserId ? (getServerCredentialEpoch?.(serverUrl) ?? 0) : undefined;
             const expectedDatabase = expectedUserId ? DatabaseManager.serverDatabases[serverUrl]?.database : undefined;
 
+            if (notification.userInteraction) {
+                if (expectedUserId && !(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
+                    logDebug('PushNotifications: skipping stale session expiry interaction after account/session change', serverUrl);
+                    return;
+                }
+                DeviceEventEmitter.emit(Events.SESSION_EXPIRED, serverUrl);
+                return;
+            }
+
+            // On Android, silent destructive SERVER_LOGOUT requires an explicit
+            // native-verified signed recipient user ID from the ECDSA wipe JWT;
+            // ordinary signed pushes or compatibility-only events must never
+            // authorize clearing credentials or deleting a local database.
+            if (Platform.OS === 'android' && !expectedUserId) {
+                logDebug('PushNotifications: rejecting Android silent session wipe without verified signed recipient user ID', serverUrl);
+                return;
+            }
+
             if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
                 logDebug('PushNotifications: skipping stale session notification after account/session change', serverUrl);
                 return;
             }
 
-            if (notification.userInteraction) {
-                DeviceEventEmitter.emit(Events.SESSION_EXPIRED, serverUrl);
-            } else {
-                const auditEventId = await this.enqueueSessionWipeAuditEvent(serverUrl, notification.payload?.signature);
-                if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
-                    logDebug('PushNotifications: skipping stale SERVER_LOGOUT after account/session change', serverUrl);
-                    return;
-                }
-                DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
-                    serverUrl,
-                    auditEventId,
-                    ...(expectedUserId ? {
-                        expectedUserId,
-                        expectedLifecycleEpoch: startEpoch,
-                        expectedCredentialEpoch: startCredentialEpoch,
-                    } : {}),
-                });
+            const auditEventId = await this.enqueueSessionWipeAuditEvent(serverUrl, notification.payload?.signature);
+            if (!(await this.isSessionTargetStillActive(serverUrl, expectedUserId, startEpoch, expectedDatabase, startCredentialEpoch))) {
+                logDebug('PushNotifications: skipping stale SERVER_LOGOUT after account/session change', serverUrl);
+                await this.markAbortedSessionWipeAuditEvent(serverUrl, auditEventId, 'session wipe aborted: active account changed');
+                return;
             }
+            DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {
+                serverUrl,
+                auditEventId,
+                ...(expectedUserId ? {
+                    expectedUserId,
+                    expectedLifecycleEpoch: startEpoch,
+                    expectedCredentialEpoch: startCredentialEpoch,
+                } : {}),
+            });
+        }
+    };
+
+    private markAbortedSessionWipeAuditEvent = async (serverUrl: string, auditEventId: string | undefined, reason: string) => {
+        if (!auditEventId || typeof attachAuditEventErrorReason !== 'function') {
+            return;
+        }
+        try {
+            await attachAuditEventErrorReason(serverUrl, auditEventId, reason);
+        } catch (error) {
+            logWarning('markAbortedSessionWipeAuditEvent: failed to record abort reason', getFullErrorMessage(error));
         }
     };
 
@@ -463,6 +489,7 @@ class PushNotificationsSingleton {
 
     registerDeviceToken = (prefix: string, deviceToken: string, sourceSequence?: number): Promise<void> => {
         const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        const previousSequence = this.lastAndroidTokenSequence;
         if (hasSequence) {
             if (sourceSequence < this.lastAndroidTokenSequence) {
                 logDebug('PushNotifications: ignoring stale Android token sequence', sourceSequence, 'latest:', this.lastAndroidTokenSequence);
@@ -486,25 +513,47 @@ class PushNotificationsSingleton {
             }
 
             const isFirstRegistration = !this.configured;
-            if (isFirstRegistration) {
-                this.configured = true;
-            }
+            const rollbackOnFailure = () => {
+                if (isFirstRegistration) {
+                    this.configured = false;
+                }
+                if (hasSequence && this.lastAndroidTokenSequence === sourceSequence) {
+                    this.lastAndroidTokenSequence = previousSequence;
+                }
+            };
 
             const tokenChanged = previousToken !== token;
             if (tokenChanged && previousToken) {
-                // Seed pre-existing servers with the old global token BEFORE
-                // overwriting global deviceToken so offline/unconnected servers
-                // continue verifying signed pushes on their old token/channel.
-                await seedLegacyServerDeviceTokens(previousToken);
+                // Seed pre-existing servers durably BEFORE overwriting global
+                // deviceToken so offline/unconnected servers continue verifying
+                // signed pushes on their old token/channel after restart.
+                const seeded = await seedLegacyServerDeviceTokens(previousToken);
+                if (!seeded) {
+                    logWarning('PushNotifications: aborting token replacement because legacy server seeding did not persist');
+                    rollbackOnFailure();
+                    return;
+                }
             }
 
             if (isFirstRegistration || tokenChanged) {
-                await storeDeviceToken(token);
+                try {
+                    const storeResult = await storeDeviceToken(token);
+                    if (storeResult && typeof storeResult === 'object' && 'error' in storeResult && storeResult.error) {
+                        logWarning('PushNotifications: aborting server token sync because local device token commit failed', getFullErrorMessage(storeResult.error));
+                        rollbackOnFailure();
+                        return;
+                    }
+                } catch (error) {
+                    logWarning('PushNotifications: aborting server token sync because local device token commit threw', getFullErrorMessage(error));
+                    rollbackOnFailure();
+                    return;
+                }
                 const redactedDeviceId = deviceToken.substring(0, 16);
                 logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
             }
 
             if (isFirstRegistration) {
+                this.configured = true;
                 this.requestNotificationReplyPermissions();
             }
 

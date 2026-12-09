@@ -5,7 +5,7 @@ import {AppState, DeviceEventEmitter, NativeModules, Platform} from 'react-nativ
 
 import {storeDeviceToken} from '@actions/app/global';
 import {markChannelAsViewed} from '@actions/local/channel';
-import {enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
+import {attachAuditEventErrorReason, enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
 import {updateThread} from '@actions/local/thread';
 import {openNotification} from '@actions/remote/notifications';
 import {Device, Events, PushNotification, Screens} from '@constants';
@@ -96,6 +96,7 @@ jest.mock('@managers/ephemeral_mode_manager', () => ({
     default: {isEphemeralModeEnabled: jest.fn()},
 }));
 jest.mock('@actions/local/ephemeral_mode/audit_queue', () => ({
+    attachAuditEventErrorReason: jest.fn(),
     enqueueAuditEvent: jest.fn(),
 }));
 jest.mock('@queries/app/global', () => ({
@@ -107,6 +108,7 @@ describe('PushNotifications', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
+        Platform.OS = 'ios';
         NativeModules.BettermostPushProvider = undefined;
         DatabaseManager.serverDatabases = {};
         jest.mocked(getDeviceToken).mockResolvedValue('');
@@ -343,6 +345,7 @@ describe('PushNotifications', () => {
             jest.mocked(getDeviceToken).mockResolvedValueOnce('android_rn-v2:legacy-old-fcm');
             const seedSpy = jest.spyOn(pushProvider, 'seedLegacyServerDeviceTokens').mockImplementation(async (prev: string) => {
                 callOrder.push(`seed:${prev}`);
+                return true;
             });
             jest.mocked(storeDeviceToken).mockImplementationOnce(async (next: string) => {
                 callOrder.push(`store:${next}`);
@@ -359,6 +362,61 @@ describe('PushNotifications', () => {
                 'store:huawei_rn-v2:hms-new-token',
                 'sync:huawei_rn-v2:hms-new-token',
             ]);
+
+            seedSpy.mockRestore();
+            syncSpy.mockRestore();
+            pushNotifications.cleanup();
+        });
+
+        it('should abort global token overwrite and allow retry when legacy seeding fails', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+            pushNotifications.cleanup();
+
+            jest.mocked(getDeviceToken).mockResolvedValue('android_rn-v2:legacy-old-fcm');
+            const seedSpy = jest.spyOn(pushProvider, 'seedLegacyServerDeviceTokens').
+                mockResolvedValueOnce(false).
+                mockResolvedValueOnce(true);
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockResolvedValue();
+
+            // First attempt: seeding fails -> must NOT overwrite global token or sync servers.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-new-token', 1);
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+            expect(syncSpy).not.toHaveBeenCalled();
+
+            // Retry with same sequence: seeding succeeds -> persists and syncs.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-new-token', 1);
+            expect(storeDeviceToken).toHaveBeenCalledWith('huawei_rn-v2:hms-new-token');
+            expect(syncSpy).toHaveBeenCalledWith('huawei_rn-v2:hms-new-token');
+
+            seedSpy.mockRestore();
+            syncSpy.mockRestore();
+            pushNotifications.cleanup();
+        });
+
+        it('should abort server token sync and allow retry when local storeDeviceToken commit returns an error', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+            pushNotifications.cleanup();
+
+            jest.mocked(getDeviceToken).mockResolvedValue('android_rn-v2:old-token');
+            const seedSpy = jest.spyOn(pushProvider, 'seedLegacyServerDeviceTokens').mockResolvedValue(true);
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockResolvedValue();
+            jest.mocked(storeDeviceToken).
+                mockResolvedValueOnce({error: new Error('db write failed')}).
+                mockResolvedValueOnce([]);
+
+            // Commit failure must stop before syncing servers.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-new-token', 2);
+            expect(storeDeviceToken).toHaveBeenCalledTimes(1);
+            expect(syncSpy).not.toHaveBeenCalled();
+
+            // Retry with same sequence succeeds once local commit succeeds.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-new-token', 2);
+            expect(storeDeviceToken).toHaveBeenCalledTimes(2);
+            expect(syncSpy).toHaveBeenCalledWith('huawei_rn-v2:hms-new-token');
 
             seedSpy.mockRestore();
             syncSpy.mockRestore();
@@ -832,6 +890,11 @@ describe('PushNotifications', () => {
             await pendingHandler;
 
             expect(DeviceEventEmitter.emit).not.toHaveBeenCalledWith(Events.SERVER_LOGOUT, expect.anything());
+            expect(attachAuditEventErrorReason).toHaveBeenCalledWith(
+                SERVER_URL,
+                'audit-evt-stale',
+                'session wipe aborted: active account changed',
+            );
             DatabaseManager.serverDatabases = originalServerDatabases;
         });
 
@@ -888,7 +951,36 @@ describe('PushNotifications', () => {
             await pushNotifications.handleSessionNotification(notification as any);
 
             expect(DeviceEventEmitter.emit).not.toHaveBeenCalledWith(Events.SERVER_LOGOUT, expect.anything());
+            expect(enqueueAuditEvent).not.toHaveBeenCalled();
+            expect(attachAuditEventErrorReason).not.toHaveBeenCalled();
             DatabaseManager.serverDatabases = originalServerDatabases;
+        });
+
+        it('should refuse Android silent SERVER_LOGOUT without verified_session_user_id while preserving userInteraction SESSION_EXPIRED', async () => {
+            Platform.OS = 'android';
+            jest.mocked(EphemeralModeManager.isEphemeralModeEnabled).mockReturnValue(true);
+
+            // Silent Android session notification without native-verified signed recipient -> MUST NOT wipe or enqueue audit.
+            await pushNotifications.handleSessionNotification({
+                payload: {
+                    server_url: SERVER_URL,
+                    signature: 'ordinary-push-sig-without-user-id',
+                },
+                userInteraction: false,
+            } as any);
+
+            expect(DeviceEventEmitter.emit).not.toHaveBeenCalledWith(Events.SERVER_LOGOUT, expect.anything());
+            expect(enqueueAuditEvent).not.toHaveBeenCalled();
+
+            // User-initiated tap on a session expiry notification still emits safe SESSION_EXPIRED.
+            await pushNotifications.handleSessionNotification({
+                payload: {
+                    server_url: SERVER_URL,
+                },
+                userInteraction: true,
+            } as any);
+
+            expect(DeviceEventEmitter.emit).toHaveBeenCalledWith(Events.SESSION_EXPIRED, SERVER_URL);
         });
     });
 

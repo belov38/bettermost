@@ -176,6 +176,17 @@ export class SessionManagerSingleton {
         return target;
     };
 
+    private recordAbortedSessionWipe = async (serverUrl: string, auditEventId: string | undefined, reason: string) => {
+        if (!auditEventId) {
+            return;
+        }
+        try {
+            await attachAuditEventErrorReason(serverUrl, auditEventId, reason);
+        } catch (error) {
+            logError('SessionManager.recordAbortedSessionWipe', getFullErrorMessage(error));
+        }
+    };
+
     private onLogout = async ({
         serverUrl,
         removeServer,
@@ -200,6 +211,7 @@ export class SessionManagerSingleton {
                 );
                 if (!captured) {
                     logDebug('SessionManager: skipping stale logout because active account/session changed or is unavailable', serverUrl);
+                    await this.recordAbortedSessionWipe(serverUrl, auditEventId, 'session wipe aborted: active account changed');
                     return;
                 }
                 sessionTarget = captured;
@@ -210,6 +222,7 @@ export class SessionManagerSingleton {
 
             if (sessionTarget && !(await isExpectedSessionTargetActive(serverUrl, sessionTarget))) {
                 logDebug('SessionManager: aborting stale logout before unenrollServer because active account changed', serverUrl);
+                await this.recordAbortedSessionWipe(serverUrl, auditEventId, 'session wipe aborted: active account changed');
                 return;
             }
 
@@ -218,12 +231,14 @@ export class SessionManagerSingleton {
 
             if (sessionTarget && !(await isExpectedSessionTargetActive(serverUrl, sessionTarget))) {
                 logDebug('SessionManager: aborting stale logout before terminateSession because active account changed', serverUrl);
+                await this.recordAbortedSessionWipe(serverUrl, auditEventId, 'session wipe aborted: active account changed');
                 return;
             }
 
             const result = await terminateSession(serverUrl, removeServer, sessionTarget);
             if (result.aborted) {
                 logDebug('SessionManager: aborted stale logout during terminateSession because active account/session changed', serverUrl);
+                await this.recordAbortedSessionWipe(serverUrl, auditEventId, 'session wipe aborted: active account changed');
                 return;
             }
             const postTerminateEpoch = DatabaseManager.getServerLifecycleEpoch?.(serverUrl) ?? 0;
