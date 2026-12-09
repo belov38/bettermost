@@ -210,10 +210,12 @@ describe("ManagedCliInstaller", () => {
     const toolDir = path.join(root, "antigravity");
     mkdirSync(toolDir, { recursive: true });
     const lockPath = path.join(toolDir, ".lock");
-    writeFileSync(lockPath, "2147483646");
+    const lockContent = "2147483646";
+    writeFileSync(lockPath, lockContent);
     const st = statSync(lockPath);
+    const contentHash = createHash("sha256").update(lockContent).digest("hex").slice(0, 12);
     // Simulate a crashed earlier reclaimer that left a stale generation-0 guard behind.
-    const staleGuard0 = path.join(toolDir, `.lock.reclaim.${st.dev}-${st.ino}.0`);
+    const staleGuard0 = path.join(toolDir, `.lock.reclaim.${st.dev}-${st.ino}-${contentHash}.0`);
     writeFileSync(
       staleGuard0,
       JSON.stringify({ pid: 2147483646, hostname: hostname(), startedAt: new Date(0).toISOString(), token: "dead" }),
