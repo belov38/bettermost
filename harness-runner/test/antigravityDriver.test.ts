@@ -4,16 +4,22 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { CliInstallStatus, ManagedCliInstaller } from "../src/core/cliInstaller.js";
+import { ManagedCliInstaller, type CliInstallStatus } from "../src/core/cliInstaller.js";
 import { ProcessLedger } from "../src/core/processLedger.js";
+import { clearKnownSecrets } from "../src/core/redact.js";
 import {
   AntigravityDriver,
   selectAntigravityPermissionOutcome,
 } from "../src/drivers/antigravity/antigravityDriver.js";
 import {
+  ANTIGRAVITY_MANAGED_AUTH_FILENAME,
+  resolveAntigravityHome,
+} from "../src/drivers/antigravity/env.js";
+import {
   mapSessionUpdate,
   type AntigravityEventMapperContext,
 } from "../src/drivers/antigravity/eventMapper.js";
+import { resolveAntigravityAsset } from "../src/index.js";
 import type { RunnerEventPayload } from "../src/protocol/types.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -95,7 +101,7 @@ describe("antigravity eventMapper", () => {
     };
   }
 
-  it("maps agent_message_chunk and agent_thought_chunk to text.delta and reasoning.delta", () => {
+  it("maps agent_message_chunk and agent_thought_chunk to text.delta, reasoning.delta, and reasoning.done on transition", () => {
     const ctx = makeCtx();
     const thought = mapSessionUpdate(
       {
@@ -125,6 +131,13 @@ describe("antigravity eventMapper", () => {
     );
     expect(text).toEqual([
       {
+        kind: "reasoning.done",
+        thread_id: "thread-1",
+        run_id: "run-1",
+        native_thread_id: "sess-1",
+        data: { native_item_id: "t1", summary: "Thinking..." },
+      },
+      {
         kind: "text.delta",
         thread_id: "thread-1",
         run_id: "run-1",
@@ -132,6 +145,35 @@ describe("antigravity eventMapper", () => {
         data: { delta: "Hello world", native_item_id: "m1" },
       },
     ]);
+  });
+
+  it("redacts secrets in edit tool titles and payloads", () => {
+    const ctx: AntigravityEventMapperContext = {
+      ...makeCtx(),
+      knownSecrets: ["custom-secret-value-1234"],
+    };
+    const editEv = mapSessionUpdate(
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "call_edit_secret",
+        title: "Edit file with AIzaSyD1234567890abcdefghijklmnop_XYZ and custom-secret-value-1234",
+        kind: "edit",
+        status: "completed",
+        content: [
+          {
+            type: "diff",
+            path: "/workspace/env.txt",
+            oldText: "",
+            newText: "GEMINI_API_KEY=top_secret_val\n",
+          },
+        ],
+      },
+      ctx,
+    );
+    const title = String(editEv[0]?.data.title);
+    expect(title).not.toContain("AIzaSyD1234567890abcdefghijklmnop_XYZ");
+    expect(title).not.toContain("custom-secret-value-1234");
+    expect(JSON.stringify(editEv[0]?.data.payload)).not.toContain("top_secret_val");
   });
 
   it("merges tool_call and tool_call_update for execute, edit, and other kinds", () => {
@@ -310,6 +352,7 @@ describe("AntigravityDriver", () => {
     for (const d of drivers) {
       await d.shutdown();
     }
+    clearKnownSecrets();
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -317,10 +360,16 @@ describe("AntigravityDriver", () => {
     binaryPath?: string;
     installer?: ManagedCliInstaller;
     extraEnv?: Record<string, string>;
+    probeTimeoutMs?: number;
+    titleTimeoutMs?: number;
+    log?: (level: "debug" | "info" | "warn" | "error", message: string, meta?: Record<string, unknown>) => void;
   }): AntigravityDriver {
     const d = new AntigravityDriver({
       ...(opts.binaryPath !== undefined ? { binaryPath: opts.binaryPath } : {}),
       ...(opts.installer !== undefined ? { installer: opts.installer } : {}),
+      ...(opts.probeTimeoutMs !== undefined ? { probeTimeoutMs: opts.probeTimeoutMs } : {}),
+      ...(opts.titleTimeoutMs !== undefined ? { titleTimeoutMs: opts.titleTimeoutMs } : {}),
+      ...(opts.log ? { log: opts.log } : {}),
       stateDir,
       workspaceRoot,
       processLedger,
@@ -533,6 +582,12 @@ describe("AntigravityDriver", () => {
       .map((e) => String(e.data.delta))
       .join("");
     expect(reasoning).toContain("hello.txt");
+
+    const reasoningDone = events.find((e) => e.kind === "reasoning.done");
+    expect(reasoningDone?.data).toMatchObject({
+      native_item_id: "t1",
+      summary: reasoning,
+    });
 
     const text = events
       .filter((e) => e.kind === "text.delta")
@@ -1158,5 +1213,358 @@ describe("AntigravityDriver", () => {
       ),
     ).toBe(true);
     expect(msgs.filter((m) => m.method === "session/prompt")).toHaveLength(2);
+  });
+
+  it("probe() and generateTitle() enforce timeouts on hung initialize and terminate child processes", async () => {
+    const pidFile = path.join(tmpDir, "hung.pid");
+    const hungBin = path.join(tmpDir, "hungAgy.sh");
+    await fs.writeFile(
+      hungBin,
+      `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 30\n`,
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({
+      binaryPath: hungBin,
+      probeTimeoutMs: 500,
+      titleTimeoutMs: 500,
+    });
+
+    const snap = await driver.probe();
+    expect(snap.status).toBe("error");
+    expect(snap.error).toMatch(/timed out/i);
+    const probePid = Number((await fs.readFile(pidFile, "utf8")).trim());
+    expect(() => process.kill(probePid, 0)).toThrow();
+
+    await fs.rm(pidFile, { force: true });
+    const longPrompt =
+      "A long prompt excerpt that should fall back to sixty characters on hung title init";
+    const title = await driver.generateTitle({
+      threadId: "thread-title-timeout",
+      promptExcerpt: longPrompt,
+      responseExcerpt: "",
+    });
+    expect(title).toBe(longPrompt.slice(0, 60));
+    const titlePid = Number((await fs.readFile(pidFile, "utf8")).trim());
+    expect(() => process.kill(titlePid, 0)).toThrow();
+  });
+
+  it("interruptTurn during session/set_config_option aborts before run.started and session/prompt", async () => {
+    const logPath = path.join(tmpDir, "interrupt-config.jsonl");
+    const delayedConfigBin = path.join(tmpDir, "delayedConfigAgy.mjs");
+    await fs.writeFile(
+      delayedConfigBin,
+      [
+        "#!/usr/bin/env node",
+        'import { appendFileSync } from "node:fs";',
+        'import { createInterface } from "node:readline";',
+        `const logPath = ${JSON.stringify(logPath)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  appendFileSync(logPath, JSON.stringify(msg) + '\\n');",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-cfg-1', configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'flash', options: [{ value: 'flash', name: 'Flash' }, { value: 'pro', name: 'Pro' }] }] } });",
+        "  } else if (msg.method === 'session/set_config_option') {",
+        "    setTimeout(() => send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [] } }), 120);",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: delayedConfigBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    const startPromise = driver.startTurn({
+      runId: "run-cfg-int",
+      threadId: "thread-cfg-int",
+      model: "pro",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "hello",
+    });
+
+    // Wait until session/set_config_option is in flight, then interrupt.
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      try {
+        const msgs = await readLogMessages(logPath);
+        if (msgs.some((m) => m.method === "session/set_config_option")) break;
+      } catch {
+        // not created yet
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    await driver.interruptTurn({
+      runId: "run-cfg-int",
+      threadId: "thread-cfg-int",
+      reason: "user_cancelled_during_config",
+    });
+    await startPromise;
+
+    expect(events.some((e) => e.kind === "run.interrupted")).toBe(true);
+    expect(events.some((e) => e.kind === "run.started")).toBe(false);
+    const msgs = await readLogMessages(logPath);
+    expect(msgs.some((m) => m.method === "session/prompt")).toBe(false);
+  });
+
+  it("shutdown() aborts in-flight startTurn open without leaking child processes", async () => {
+    const pidFile = path.join(tmpDir, "shutdown-race.pid");
+    const hungBin = path.join(tmpDir, "shutdownRaceAgy.mjs");
+    await fs.writeFile(
+      hungBin,
+      [
+        "#!/usr/bin/env node",
+        'import { writeFileSync } from "node:fs";',
+        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: hungBin });
+    const startPromise = driver
+      .startTurn({
+        runId: "run-shut-1",
+        threadId: "thread-shut-1",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspaceRoot,
+        prompt: "hi",
+      })
+      .catch((err) => err);
+
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      try {
+        await fs.access(pidFile);
+        break;
+      } catch {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+    const childPid = Number((await fs.readFile(pidFile, "utf8")).trim());
+
+    await driver.shutdown();
+    const res = await startPromise;
+    expect(res).toBeInstanceOf(Error);
+    expect(() => process.kill(childPid, 0)).toThrow();
+  });
+
+  it("steerTurn rejection preserves a live turn and superseded initial prompt does not interrupt", async () => {
+    // Case A: steer prompt rejects with -32603 while initial prompt is still running.
+    const steerRejectBin = path.join(tmpDir, "steerRejectAgy.mjs");
+    await fs.writeFile(
+      steerRejectBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "let promptCount = 0;",
+        "let firstPromptId;",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-steer-reject' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    promptCount += 1;",
+        "    if (promptCount === 1) {",
+        "      firstPromptId = msg.id;",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer-reject', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working...' } } } });",
+        "    } else {",
+        "      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'session busy' } });",
+        "      setTimeout(() => {",
+        "        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer-reject', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' Done!' } } } });",
+        "        send({ jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'end_turn' } });",
+        "      }, 30);",
+        "    }",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driverA = createDriver({ binaryPath: steerRejectBin });
+    const eventsA: RunnerEventPayload[] = [];
+    driverA.setEventListener((ev) => eventsA.push(ev));
+
+    await driverA.startTurn({
+      runId: "run-steer-rej",
+      threadId: "thread-steer-rej",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "start",
+    });
+    await waitForEvent(eventsA, (e) => e.kind === "text.delta");
+    await driverA.steerTurn({
+      runId: "run-steer-rej",
+      threadId: "thread-steer-rej",
+      message: "rejected steer",
+    });
+    await waitForEvent(eventsA, (e) => e.kind === "run.completed");
+    expect(eventsA.some((e) => e.kind === "run.failed")).toBe(false);
+    expect(
+      eventsA
+        .filter((e) => e.kind === "text.delta")
+        .map((e) => String(e.data.delta))
+        .join(""),
+    ).toBe("Working... Done!");
+
+    // Case B: initial prompt returns stopReason "cancelled" (superseded) while steer prompt is running.
+    const steerSupersedeBin = path.join(tmpDir, "steerSupersedeAgy.mjs");
+    await fs.writeFile(
+      steerSupersedeBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "let promptCount = 0;",
+        "let firstPromptId;",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-steer-sup' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    promptCount += 1;",
+        "    if (promptCount === 1) {",
+        "      firstPromptId = msg.id;",
+        "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-steer-sup', update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Initial thought' }, messageId: 't_sup' } } });",
+        "    } else {",
+        "      send({ jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'cancelled' } });",
+        "      setTimeout(() => {",
+        "        send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "      }, 30);",
+        "    }",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driverB = createDriver({ binaryPath: steerSupersedeBin });
+    const eventsB: RunnerEventPayload[] = [];
+    driverB.setEventListener((ev) => eventsB.push(ev));
+
+    await driverB.startTurn({
+      runId: "run-steer-sup",
+      threadId: "thread-steer-sup",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "start",
+    });
+    await waitForEvent(eventsB, (e) => e.kind === "reasoning.delta");
+    await driverB.steerTurn({
+      runId: "run-steer-sup",
+      threadId: "thread-steer-sup",
+      message: "new direction",
+    });
+    await waitForEvent(eventsB, (e) => e.kind === "run.completed");
+    expect(eventsB.some((e) => e.kind === "run.interrupted")).toBe(false);
+    // Turn ended with open reasoning; finalizeTurn must flush reasoning.done before run.completed.
+    const doneIdx = eventsB.findIndex((e) => e.kind === "reasoning.done");
+    const completedIdx = eventsB.findIndex((e) => e.kind === "run.completed");
+    expect(doneIdx).toBeGreaterThan(-1);
+    expect(doneIdx).toBeLessThan(completedIdx);
+  });
+
+  it("latest channel manifest failure transitions probe() from installing to error with message", async () => {
+    let rejectFetch!: (err: Error) => void;
+    const deferredFetch = (() =>
+      new Promise<Response>((_, reject) => {
+        rejectFetch = reject;
+      })) as unknown as typeof fetch;
+
+    const installer = new ManagedCliInstaller({
+      rootDir: path.join(stateDir, "clis"),
+      tool: "antigravity",
+      validate: async () => {},
+    });
+    const driver = createDriver({ installer });
+
+    const installPromise = installer.ensureFrom(() =>
+      resolveAntigravityAsset("latest", "linux_amd64", { fetchImpl: deferredFetch }),
+    );
+
+    const installingSnap = await driver.probe();
+    expect(installingSnap.status).toBe("installing");
+
+    rejectFetch(new Error("ECONNREFUSED manifest host unreachable"));
+    await expect(installPromise).rejects.toThrow("ECONNREFUSED");
+
+    const failedSnap = await driver.probe();
+    expect(failedSnap.status).toBe("error");
+    expect(failedSnap.error).toContain("ECONNREFUSED");
+  });
+
+  it("redacts managed Antigravity custom API keys from stderr logs and error events", async () => {
+    const geminiHome = resolveAntigravityHome(stateDir);
+    await fs.mkdir(geminiHome, { recursive: true });
+    const secretKey = "custom_antigravity_api_key_secret_98765";
+    await fs.writeFile(
+      path.join(geminiHome, ANTIGRAVITY_MANAGED_AUTH_FILENAME),
+      JSON.stringify({ method: "gemini-api-key", apiKey: secretKey }),
+      { mode: 0o600 },
+    );
+
+    const leakyBin = path.join(tmpDir, "leakyAgy.mjs");
+    await fs.writeFile(
+      leakyBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        `const secret = ${JSON.stringify(secretKey)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "process.stderr.write(`stderr leaked ${secret}\\n`);",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-leak-1' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: `upstream rejected ${secret}` } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const logs: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+    const driver = createDriver({
+      binaryPath: leakyBin,
+      log: (_level, message, meta) => logs.push({ message, ...(meta ? { meta } : {}) }),
+    });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-leak-1",
+      threadId: "thread-leak-1",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "trigger error",
+    });
+
+    const failed = await waitForEvent(events, (e) => e.kind === "run.failed");
+    expect(String(failed.data.error_message)).not.toContain(secretKey);
+    expect(String(failed.data.error_message)).toContain("[REDACTED]");
+    expect(JSON.stringify(logs)).not.toContain(secretKey);
   });
 });

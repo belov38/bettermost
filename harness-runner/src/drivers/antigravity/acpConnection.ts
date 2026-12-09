@@ -34,6 +34,8 @@ export interface OpenAgyConnectionOptions {
   readonly clientVersion?: string;
   /** Receives each stderr line; stderr never reaches the JSON-RPC parser. */
   readonly onStderr?: (line: string) => void;
+  /** Optional abort signal to cancel startup / initialize and terminate the child cleanly. */
+  readonly signal?: AbortSignal;
 }
 
 function hasExited(child: ChildProcess): boolean {
@@ -55,9 +57,9 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   let rl: ReturnType<typeof createInterface> | undefined;
+  let closed = false;
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      let closed = false;
       const safeClose = () => {
         if (closed) return;
         closed = true;
@@ -74,7 +76,12 @@ function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uin
         if (!trimmed.startsWith("{")) {
           return;
         }
-        controller.enqueue(encoder.encode(`${trimmed}\n`));
+        try {
+          controller.enqueue(encoder.encode(`${trimmed}\n`));
+        } catch {
+          closed = true;
+          rl?.close();
+        }
       });
       rl.on("close", safeClose);
       stdout.on("error", (err) => {
@@ -88,6 +95,7 @@ function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uin
       });
     },
     cancel() {
+      closed = true;
       rl?.close();
     },
   });
@@ -96,6 +104,11 @@ function createJsonLineStream(stdout: NodeJS.ReadableStream): ReadableStream<Uin
 export async function openAgyConnection(
   opts: OpenAgyConnectionOptions,
 ): Promise<AcpConnectionHandle> {
+  if (opts.signal?.aborted) {
+    throw opts.signal.reason instanceof Error
+      ? opts.signal.reason
+      : new Error("agy connection aborted before spawn");
+  }
   const args = antigravityAcpArgs(opts.geminiHome, opts.login ? { login: true } : undefined);
   const spawnOptions = {
     cwd: opts.cwd,
@@ -164,8 +177,24 @@ export async function openAgyConnection(
     return closing;
   };
 
+  let onAbort: (() => void) | undefined;
+  const abortedPromise = opts.signal
+    ? new Promise<never>((_, reject) => {
+        const rejectWithReason = () => {
+          const reason = opts.signal?.reason;
+          reject(reason instanceof Error ? reason : new Error("agy connection aborted"));
+        };
+        if (opts.signal!.aborted) {
+          rejectWithReason();
+          return;
+        }
+        onAbort = rejectWithReason;
+        opts.signal!.addEventListener("abort", onAbort, { once: true });
+      })
+    : undefined;
+
   try {
-    const initialize = await Promise.race([
+    const races: Array<Promise<InitializeResponse>> = [
       connection.agent.request("initialize", {
         protocolVersion: 1,
         clientInfo: { name: "bettermost", version: opts.clientVersion ?? "0.1.0" },
@@ -177,10 +206,16 @@ export async function openAgyConnection(
       exited.then(() => {
         throw new Error("agy exited before completing ACP initialize");
       }),
-    ]);
+    ];
+    if (abortedPromise) races.push(abortedPromise);
+    const initialize = await Promise.race(races);
     return { connection, initialize, close };
   } catch (err) {
     await close();
     throw err;
+  } finally {
+    if (onAbort && opts.signal) {
+      opts.signal.removeEventListener("abort", onAbort);
+    }
   }
 }

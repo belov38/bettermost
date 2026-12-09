@@ -146,6 +146,35 @@ export class ManagedCliInstaller {
     return tracked;
   }
 
+  /**
+   * Resolves a release asset asynchronously (e.g., reading cli-versions.json or fetching a remote
+   * manifest) and installs it while reporting `installing` → `ready` | `failed` across the whole
+   * lifecycle so resolution/network failures surface cleanly as `failed`.
+   */
+  ensureFrom(resolveAsset: () => Promise<CliReleaseAsset | undefined>): Promise<string> {
+    this.state = { phase: "installing" };
+    const run = this.chain.then(async () => {
+      this.state = { phase: "installing" };
+      let asset: CliReleaseAsset | undefined;
+      try {
+        asset = await resolveAsset();
+        if (!asset) {
+          throw new Error("no matching CLI release asset found for platform");
+        }
+      } catch (e) {
+        this.state = { phase: "failed", error: errMsg(e) };
+        this.log?.("warn", "CLI release resolution failed", {
+          tool: path.basename(this.toolDir),
+          error: errMsg(e),
+        });
+        throw e;
+      }
+      return this.install(asset);
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
   private dirName(asset: CliReleaseAsset) {
     return `${asset.version}-${asset.sha512.slice(0, 12)}`;
   }

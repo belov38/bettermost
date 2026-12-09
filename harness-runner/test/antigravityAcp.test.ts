@@ -67,6 +67,71 @@ describe("openAgyConnection", () => {
     }
   });
 
+  it("closes cleanly without ERR_INVALID_STATE when stdout has an unterminated partial JSON line", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-partial-"));
+    const scriptPath = path.join(tmpDir, "partialAgy.mjs");
+    fs.writeFileSync(
+      scriptPath,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } }) + '\\n');",
+        "    process.stdout.write('{\"jsonrpc\":\"2.0\",\"partial\":true');",
+        "  }",
+        "});",
+        "setInterval(() => {}, 1000);",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const uncaught: unknown[] = [];
+    const onUncaught = (err: unknown) => uncaught.push(err);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const handle = await openAgyConnection({
+        executable: scriptPath,
+        geminiHome: "/unused",
+        cwd: here,
+        env: { ...process.env },
+        client: new ClientApp(),
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      await handle.close();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("aborts hung initialize via AbortSignal and terminates the child", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-abort-"));
+    const scriptPath = path.join(tmpDir, "hungAgy.mjs");
+    fs.writeFileSync(scriptPath, "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n", {
+      mode: 0o755,
+    });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new Error("init timed out")), 60);
+    try {
+      await expect(
+        openAgyConnection({
+          executable: scriptPath,
+          geminiHome: "/unused",
+          cwd: here,
+          env: { ...process.env },
+          client: new ClientApp(),
+          signal: ac.signal,
+        }),
+      ).rejects.toThrow("init timed out");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("registers with a ProcessLedger and replays a scripted turn", async () => {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ledger-"));
     const processLedger = await ProcessLedger.create({ stateDir });

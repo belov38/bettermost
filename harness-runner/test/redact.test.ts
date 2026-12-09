@@ -62,4 +62,19 @@ describe("structured secret redaction", () => {
     expect(out).not.toContain("bmr_0123");
     expect(out).toBe("failed using [REDACTED] and [REDACTED]");
   });
+
+  it("redacts Google API keys, Google OAuth ya29 tokens, and GEMINI_API_KEY / GOOGLE_API_KEY assignments", () => {
+    const apiKey = "AIzaSyD1234567890abcdefghijklmnop_XYZ";
+    const oauth = "ya29.a0AfH6SMC_token_value-123.456";
+    const out = redactSecrets(
+      `failed ${apiKey} and ${oauth} with GEMINI_API_KEY=my_gem_secret GOOGLE_API_KEY=my_goog_secret`,
+    );
+    expect(out).not.toContain(apiKey);
+    expect(out).not.toContain(oauth);
+    expect(out).not.toContain("my_gem_secret");
+    expect(out).not.toContain("my_goog_secret");
+    expect(out).toBe(
+      "failed [REDACTED] and [REDACTED] with GEMINI_API_KEY=[REDACTED] GOOGLE_API_KEY=[REDACTED]",
+    );
+  });
 });

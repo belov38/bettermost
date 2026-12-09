@@ -76,18 +76,20 @@ function isLinuxMusl(): boolean {
   return report?.header?.glibcVersionRuntime === undefined;
 }
 
-async function resolveAntigravityAsset(
+export async function resolveAntigravityAsset(
   channel: "pinned" | "latest",
   target: string,
+  opts?: { readonly signal?: AbortSignal; readonly fetchImpl?: typeof fetch },
 ): Promise<CliReleaseAsset | undefined> {
   if (channel === "pinned") {
     const versionsPath = fileURLToPath(new URL("../cli-versions.json", import.meta.url));
     const parsed = JSON.parse(await fs.promises.readFile(versionsPath, "utf8")) as CliVersionsFile;
     return pinnedAntigravityAsset(parsed, target);
   }
-  const res = await fetch(`${ANTIGRAVITY_MANIFEST_BASE}/${target}.json`, {
-    signal: AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS),
-  });
+  const timeoutSignal = AbortSignal.timeout(MANIFEST_FETCH_TIMEOUT_MS);
+  const signal = opts?.signal ? AbortSignal.any([opts.signal, timeoutSignal]) : timeoutSignal;
+  const fetchFn = opts?.fetchImpl ?? fetch;
+  const res = await fetchFn(`${ANTIGRAVITY_MANIFEST_BASE}/${target}.json`, { signal });
   if (!res.ok) {
     throw new Error(`manifest fetch failed with HTTP ${res.status}`);
   }
@@ -202,11 +204,13 @@ export async function startRunner(
   });
 
   let shuttingDown = false;
+  const shutdownAbort = new AbortController();
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
+    shutdownAbort.abort(new Error("runner shutdown"));
     logJson("info", "Shutting down bettermost-runner");
     await wsClient.stop();
     await sessionManager.shutdown();
@@ -214,40 +218,39 @@ export async function startRunner(
 
   if (!config.antigravityBin) {
     const target = antigravityTarget(process.platform, process.arch, isLinuxMusl());
-    if (target) {
-      void (async () => {
-        try {
-          if (shuttingDown || antigravityDriver.hasActiveTurns()) {
+    if (target && !shuttingDown && !antigravityDriver.hasActiveTurns()) {
+      const installPromise = antigravityInstaller.ensureFrom(async () => {
+        if (shuttingDown || antigravityDriver.hasActiveTurns()) {
+          throw new Error("Antigravity CLI installation skipped while runner is busy or shutting down");
+        }
+        return resolveAntigravityAsset(config.antigravityCliChannel, target, {
+          signal: shutdownAbort.signal,
+        });
+      });
+      void installPromise
+        .catch((err) => {
+          if (shuttingDown) {
             return;
           }
-          const asset = await resolveAntigravityAsset(config.antigravityCliChannel, target);
-          if (!asset) {
-            logJson("warn", "No Antigravity CLI release asset found for platform target", {
-              channel: config.antigravityCliChannel,
-              target,
-            });
-            return;
-          }
-          if (shuttingDown || antigravityDriver.hasActiveTurns()) {
-            return;
-          }
-          await antigravityInstaller.ensure(asset);
-        } catch (err) {
           logJson("warn", "Background Antigravity CLI installation failed", {
             channel: config.antigravityCliChannel,
             target,
             error: err instanceof Error ? err.message : String(err),
           });
-        } finally {
-          if (!shuttingDown) {
-            await sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
-              logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
-                error: err instanceof Error ? err.message : String(err),
-              });
-            });
+        })
+        .finally(() => {
+          if (shuttingDown) {
+            return;
           }
-        }
-      })();
+          void sessionManager.probeAndPublish(["antigravity"]).catch((err) => {
+            if (shuttingDown) {
+              return;
+            }
+            logJson("warn", "Failed to publish Antigravity provider snapshot after CLI install", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        });
     }
   }
 

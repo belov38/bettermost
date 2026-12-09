@@ -27,12 +27,40 @@ export interface TrackedAntigravityToolCall {
   locations?: ReadonlyArray<ToolCallLocation>;
 }
 
+export interface ActiveReasoningState {
+  itemId?: string;
+  text: string;
+}
+
 export interface AntigravityEventMapperContext {
   readonly threadId: string;
   readonly runId: string;
   readonly nativeThreadId: string;
   readonly nativeTurnId?: string;
   readonly toolCalls: Map<string, TrackedAntigravityToolCall>;
+  readonly knownSecrets?: ReadonlyArray<string>;
+  activeReasoning?: ActiveReasoningState;
+}
+
+export function flushActiveReasoning(
+  ctx: AntigravityEventMapperContext,
+): RunnerEventPayload | undefined {
+  const active = ctx.activeReasoning;
+  if (!active) {
+    return undefined;
+  }
+  ctx.activeReasoning = undefined;
+  return {
+    kind: "reasoning.done",
+    thread_id: ctx.threadId,
+    run_id: ctx.runId,
+    native_thread_id: ctx.nativeThreadId,
+    ...(ctx.nativeTurnId ? { native_turn_id: ctx.nativeTurnId } : {}),
+    data: {
+      ...(active.itemId ? { native_item_id: active.itemId } : {}),
+      summary: active.text,
+    },
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -105,6 +133,7 @@ export function extractCommandFromInput(rawInput: unknown): {
 function extractCommandOutput(
   rawOutput: unknown,
   content: ReadonlyArray<ToolCallContent> | undefined,
+  knownSecrets?: ReadonlyArray<string>,
 ): { readonly output?: string; readonly exitCode?: number } {
   let output: string | undefined;
   let exitCode: number | undefined;
@@ -123,7 +152,7 @@ function extractCommandOutput(
     output = extractTextFromContent(content);
   }
   return {
-    ...(output !== undefined ? { output: redactSecrets(output) } : {}),
+    ...(output !== undefined ? { output: redactSecrets(output, knownSecrets) } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
   };
 }
@@ -177,14 +206,22 @@ function buildToolCallUpsert(
     readonly native_thread_id: string;
     readonly native_turn_id?: string;
   },
+  knownSecrets?: ReadonlyArray<string>,
 ): RunnerEventPayload {
   const status = mapToolCallStatus(tracked.status);
 
   if (tracked.kind === "execute") {
     const { command, cwd } = extractCommandFromInput(tracked.rawInput);
-    const { output, exitCode } = extractCommandOutput(tracked.rawOutput, tracked.content);
-    const safeCommand = command ? redactSecrets(command) : "";
-    const title = (safeCommand || redactSecrets(tracked.title) || "Command").slice(0, 512);
+    const { output, exitCode } = extractCommandOutput(
+      tracked.rawOutput,
+      tracked.content,
+      knownSecrets,
+    );
+    const safeCommand = command ? redactSecrets(command, knownSecrets) : "";
+    const title = (safeCommand || redactSecrets(tracked.title, knownSecrets) || "Command").slice(
+      0,
+      512,
+    );
     return {
       ...base,
       kind: "item.upsert",
@@ -206,7 +243,8 @@ function buildToolCallUpsert(
   if (tracked.kind === "edit") {
     const changes = extractFileChanges(tracked);
     const firstPath = changes[0] && typeof changes[0].path === "string" ? changes[0].path : undefined;
-    const title = (tracked.title || (firstPath ? `Edit ${firstPath}` : "File change")).slice(0, 512);
+    const rawTitle = tracked.title || (firstPath ? `Edit ${firstPath}` : "File change");
+    const title = redactSecrets(rawTitle, knownSecrets).slice(0, 512);
     return {
       ...base,
       kind: "item.upsert",
@@ -216,8 +254,10 @@ function buildToolCallUpsert(
         status,
         title,
         payload: {
-          changes: redactObject(changes),
-          ...(tracked.rawInput !== undefined ? { arguments: redactObject(tracked.rawInput) } : {}),
+          changes: redactObject(changes, knownSecrets),
+          ...(tracked.rawInput !== undefined
+            ? { arguments: redactObject(tracked.rawInput, knownSecrets) }
+            : {}),
         },
       },
     };
@@ -227,9 +267,9 @@ function buildToolCallUpsert(
   const textContent = extractTextFromContent(tracked.content);
   const result =
     tracked.rawOutput !== undefined
-      ? redactObject(tracked.rawOutput)
+      ? redactObject(tracked.rawOutput, knownSecrets)
       : textContent !== undefined
-        ? redactSecrets(textContent)
+        ? redactSecrets(textContent, knownSecrets)
         : undefined;
 
   return {
@@ -239,11 +279,13 @@ function buildToolCallUpsert(
       native_item_id: tracked.toolCallId,
       kind: "tool_call" satisfies AgentTurnItemKind,
       status,
-      title: redactSecrets(tracked.title || toolName).slice(0, 512),
+      title: redactSecrets(tracked.title || toolName, knownSecrets).slice(0, 512),
       payload: {
-        tool_name: toolName,
+        tool_name: redactSecrets(toolName, knownSecrets),
         tool_kind: tracked.kind,
-        ...(tracked.rawInput !== undefined ? { arguments: redactObject(tracked.rawInput) } : {}),
+        ...(tracked.rawInput !== undefined
+          ? { arguments: redactObject(tracked.rawInput, knownSecrets) }
+          : {}),
         ...(result !== undefined ? { result } : {}),
         ...(tracked.locations && tracked.locations.length > 0
           ? { locations: tracked.locations }
@@ -269,17 +311,19 @@ export function mapSessionUpdate(
       if (update.content.type !== "text" || update.content.text.length === 0) {
         return [];
       }
+      const events: RunnerEventPayload[] = [];
+      const done = flushActiveReasoning(ctx);
+      if (done) events.push(done);
       const messageId = asString(update.messageId);
-      return [
-        {
-          ...base,
-          kind: "text.delta",
-          data: {
-            delta: update.content.text,
-            ...(messageId ? { native_item_id: messageId } : {}),
-          },
+      events.push({
+        ...base,
+        kind: "text.delta",
+        data: {
+          delta: update.content.text,
+          ...(messageId ? { native_item_id: messageId } : {}),
         },
-      ];
+      });
+      return events;
     }
 
     case "agent_thought_chunk": {
@@ -287,19 +331,42 @@ export function mapSessionUpdate(
         return [];
       }
       const messageId = asString(update.messageId);
-      return [
-        {
-          ...base,
-          kind: "reasoning.delta",
-          data: {
-            delta: update.content.text,
-            ...(messageId ? { native_item_id: messageId } : {}),
-          },
+      const events: RunnerEventPayload[] = [];
+      if (
+        ctx.activeReasoning &&
+        messageId &&
+        ctx.activeReasoning.itemId &&
+        ctx.activeReasoning.itemId !== messageId
+      ) {
+        const done = flushActiveReasoning(ctx);
+        if (done) events.push(done);
+      }
+      if (!ctx.activeReasoning) {
+        ctx.activeReasoning = {
+          ...(messageId ? { itemId: messageId } : {}),
+          text: update.content.text,
+        };
+      } else {
+        ctx.activeReasoning.text += update.content.text;
+        if (!ctx.activeReasoning.itemId && messageId) {
+          ctx.activeReasoning.itemId = messageId;
+        }
+      }
+      events.push({
+        ...base,
+        kind: "reasoning.delta",
+        data: {
+          delta: update.content.text,
+          ...(messageId ? { native_item_id: messageId } : {}),
         },
-      ];
+      });
+      return events;
     }
 
     case "tool_call": {
+      const events: RunnerEventPayload[] = [];
+      const done = flushActiveReasoning(ctx);
+      if (done) events.push(done);
       const prev = ctx.toolCalls.get(update.toolCallId);
       const tracked: TrackedAntigravityToolCall = {
         toolCallId: update.toolCallId,
@@ -329,10 +396,14 @@ export function mapSessionUpdate(
             : {}),
       };
       ctx.toolCalls.set(update.toolCallId, tracked);
-      return [buildToolCallUpsert(tracked, base)];
+      events.push(buildToolCallUpsert(tracked, base, ctx.knownSecrets));
+      return events;
     }
 
     case "tool_call_update": {
+      const events: RunnerEventPayload[] = [];
+      const done = flushActiveReasoning(ctx);
+      if (done) events.push(done);
       const prev = ctx.toolCalls.get(update.toolCallId);
       const tracked: TrackedAntigravityToolCall = {
         toolCallId: update.toolCallId,
@@ -362,10 +433,14 @@ export function mapSessionUpdate(
             : {}),
       };
       ctx.toolCalls.set(update.toolCallId, tracked);
-      return [buildToolCallUpsert(tracked, base)];
+      events.push(buildToolCallUpsert(tracked, base, ctx.knownSecrets));
+      return events;
     }
 
     case "plan": {
+      const events: RunnerEventPayload[] = [];
+      const done = flushActiveReasoning(ctx);
+      if (done) events.push(done);
       const steps = update.entries.map((entry, idx) => ({
         id: `step-${idx + 1}`,
         text: entry.content,
@@ -373,39 +448,40 @@ export function mapSessionUpdate(
         priority: entry.priority,
       }));
       const allCompleted = steps.length > 0 && steps.every((s) => s.status === "completed");
-      return [
-        {
-          ...base,
-          kind: "item.upsert",
-          data: {
-            native_item_id: `plan:${ctx.nativeTurnId ?? ctx.runId}`,
-            kind: "plan" satisfies AgentTurnItemKind,
-            status: (allCompleted ? "completed" : "running") satisfies AgentTurnItemStatus,
-            title: "Plan",
-            payload: { steps },
-          },
+      events.push({
+        ...base,
+        kind: "item.upsert",
+        data: {
+          native_item_id: `plan:${ctx.nativeTurnId ?? ctx.runId}`,
+          kind: "plan" satisfies AgentTurnItemKind,
+          status: (allCompleted ? "completed" : "running") satisfies AgentTurnItemStatus,
+          title: "Plan",
+          payload: { steps },
         },
-      ];
+      });
+      return events;
     }
 
     case "plan_update": {
+      const events: RunnerEventPayload[] = [];
+      const done = flushActiveReasoning(ctx);
+      if (done) events.push(done);
       if (update.plan.type === "markdown") {
-        return [
-          {
-            ...base,
-            kind: "item.upsert",
-            data: {
-              native_item_id: update.plan.planId,
-              kind: "plan" satisfies AgentTurnItemKind,
-              status: "running" satisfies AgentTurnItemStatus,
-              title: "Plan",
-              payload: {
-                markdown: update.plan.content,
-                ...(update.plan.path ? { path: update.plan.path } : {}),
-              },
+        events.push({
+          ...base,
+          kind: "item.upsert",
+          data: {
+            native_item_id: update.plan.planId,
+            kind: "plan" satisfies AgentTurnItemKind,
+            status: "running" satisfies AgentTurnItemStatus,
+            title: "Plan",
+            payload: {
+              markdown: update.plan.content,
+              ...(update.plan.path ? { path: update.plan.path } : {}),
             },
           },
-        ];
+        });
+        return events;
       }
       const steps = update.plan.entries.map((entry, idx) => ({
         id: `step-${idx + 1}`,
@@ -414,19 +490,18 @@ export function mapSessionUpdate(
         priority: entry.priority,
       }));
       const allCompleted = steps.length > 0 && steps.every((s) => s.status === "completed");
-      return [
-        {
-          ...base,
-          kind: "item.upsert",
-          data: {
-            native_item_id: update.plan.planId,
-            kind: "plan" satisfies AgentTurnItemKind,
-            status: (allCompleted ? "completed" : "running") satisfies AgentTurnItemStatus,
-            title: "Plan",
-            payload: { steps },
-          },
+      events.push({
+        ...base,
+        kind: "item.upsert",
+        data: {
+          native_item_id: update.plan.planId,
+          kind: "plan" satisfies AgentTurnItemKind,
+          status: (allCompleted ? "completed" : "running") satisfies AgentTurnItemStatus,
+          title: "Plan",
+          payload: { steps },
         },
-      ];
+      });
+      return events;
     }
 
     default:
