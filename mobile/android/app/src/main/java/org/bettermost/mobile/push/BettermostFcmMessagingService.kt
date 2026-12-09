@@ -1,19 +1,21 @@
 package org.bettermost.mobile.push
 
+import android.os.Bundle
 import com.google.firebase.messaging.RemoteMessage
 import com.mattermost.turbolog.TurboLog
+import com.wix.reactnativenotifications.core.notification.IPushNotification
+import com.wix.reactnativenotifications.core.notification.PushNotification
 import com.wix.reactnativenotifications.fcm.FcmInstanceIdListenerService
 
 /**
  * Replaces react-native-notifications' default FcmInstanceIdListenerService so
- * incoming FCM data messages and token rotations are gated against the single
- * active Android push channel.
+ * incoming FCM data messages and token rotations are gated against the active
+ * Android push channel and tagged with their delivery provider for strict
+ * channel-bound ES256 signature verification.
  *
- * - In default builds (without RUSTORE_PROJECT_ID) or when FCM is active, all
- *   FCM messages and token rotations flow unchanged to the parent handler.
- * - When RuStore (or another non-FCM provider) is active, stray FCM messages
- *   are dropped before PushNotification.get(...).onReceived(), preventing
- *   duplicate notifications and premature delivery ACKs.
+ * Deduplication is intentionally NOT performed here before signature
+ * verification; CustomPushNotification deduplicates verified user banners only
+ * after verifying the signature bound to this channel.
  */
 class BettermostFcmMessagingService : FcmInstanceIdListenerService() {
     companion object {
@@ -21,18 +23,27 @@ class BettermostFcmMessagingService : FcmInstanceIdListenerService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val data = message.data
-        if (!AndroidPushChannelManager.shouldAcceptFcmMessage(
-                context = applicationContext,
-                ackId = data["ack_id"],
-                postId = data["post_id"],
-                type = data["type"],
-            )
-        ) {
-            TurboLog.d(TAG, "Ignoring FCM message (inactive provider or duplicate during handover)")
+        if (!AndroidPushChannelManager.isFcmAllowedForIncoming(applicationContext)) {
+            TurboLog.d(TAG, "Ignoring FCM message because another push channel is active")
             return
         }
-        super.onMessageReceived(message)
+
+        val bundle = message.toIntent().extras ?: Bundle()
+        // Overwrite any remote-supplied internal delivery marker so signature
+        // verification always binds to the actual transport that delivered it.
+        bundle.putString(
+            AndroidPushChannelManager.EXTRA_DELIVERY_PROVIDER,
+            PushChannelCoordinator.PROVIDER_FCM,
+        )
+
+        try {
+            val notification = PushNotification.get(applicationContext, bundle)
+            notification?.onReceived()
+        } catch (e: IPushNotification.InvalidNotificationException) {
+            TurboLog.d(TAG, "FCM message handling aborted: ${e.javaClass.simpleName}")
+        } catch (e: Exception) {
+            TurboLog.w(TAG, "Failed to process FCM push notification: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onNewToken(token: String) {

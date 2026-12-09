@@ -86,18 +86,49 @@ type ruStoreAPIError struct {
 	Structured bool
 }
 
-func (e *ruStoreAPIError) Error() string {
-	code := e.ErrorCode
-	if code == "" {
-		code = e.Status
+var knownRuStoreErrorCodes = map[string]string{
+	invalidArgument:          invalidArgument,
+	ruStoreUnauthenticated:   ruStoreUnauthenticated,
+	ruStorePermissionDenied:  ruStorePermissionDenied,
+	ruStoreNotFound:          ruStoreNotFound,
+	unregistered:             unregistered,
+	"SENDER_ID_MISMATCH":     "SENDER_ID_MISMATCH",
+	quotaExceeded:            quotaExceeded,
+	"RESOURCE_EXHAUSTED":     "RESOURCE_EXHAUSTED",
+	"TOO_MANY_REQUESTS":      "TOO_MANY_REQUESTS",
+	internalError:            internalError,
+	unavailable:              unavailable,
+	"DEADLINE_EXCEEDED":      "DEADLINE_EXCEEDED",
+	"FAILED_PRECONDITION":    "FAILED_PRECONDITION",
+	"THIRD_PARTY_AUTH_ERROR": "THIRD_PARTY_AUTH_ERROR",
+}
+
+func normalizeRuStoreErrorCode(raw string) string {
+	upper := strings.ToUpper(strings.TrimSpace(raw))
+	if upper == "" {
+		return ""
 	}
+	if known, ok := knownRuStoreErrorCodes[upper]; ok {
+		return known
+	}
+	return "UNKNOWN"
+}
+
+func (e *ruStoreAPIError) normalizedCode() string {
 	if !e.Structured {
-		return fmt.Sprintf("rustore push API error (http=%d status=UNSTRUCTURED)", e.HTTPStatus)
+		return "UNSTRUCTURED"
 	}
-	if code != "" {
-		return fmt.Sprintf("rustore push API error (http=%d status=%s)", e.HTTPStatus, code)
+	if e.ErrorCode != "" && e.ErrorCode != "UNKNOWN" {
+		return e.ErrorCode
 	}
-	return fmt.Sprintf("rustore push API error (http=%d)", e.HTTPStatus)
+	if e.Status != "" && e.Status != "UNKNOWN" {
+		return e.Status
+	}
+	return "UNKNOWN"
+}
+
+func (e *ruStoreAPIError) Error() string {
+	return fmt.Sprintf("rustore push API error (http=%d status=%s)", e.HTTPStatus, e.normalizedCode())
 }
 
 func NewRuStoreNotificationServer(
@@ -404,24 +435,24 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 	var env ruStoreErrorEnvelope
 	if len(body) > 0 && json.Unmarshal(body, &env) == nil && env.Error != nil {
 		p := env.Error
-		status := strings.ToUpper(strings.TrimSpace(p.Status))
-		var detailErrorCode string
+		rawStatus := strings.TrimSpace(p.Status)
+		var rawDetailErrorCode string
 		for _, d := range p.Details {
-			if ec := strings.ToUpper(strings.TrimSpace(d.ErrorCode)); ec != "" {
-				detailErrorCode = ec
+			if ec := strings.TrimSpace(d.ErrorCode); ec != "" {
+				rawDetailErrorCode = ec
 				break
 			}
 		}
 
 		// Per https://www.rustore.ru/help/en/sdk/push-notifications/send-push-notifications,
-		// genuine RuStore Push API errors use the structured {"error":{"code", "status", "message"}}
-		// envelope where HTTP status matches error.code.
-		codeMatches := p.Code == 0 || p.Code == statusCode
-		if codeMatches && (status != "" || detailErrorCode != "") {
+		// genuine RuStore Push API errors include an explicit numeric error.code
+		// matching the HTTP status code alongside status/details. Missing or
+		// mismatched error.code must not be treated as a valid vendor error.
+		if p.Code != 0 && p.Code == statusCode && (rawStatus != "" || rawDetailErrorCode != "") {
 			apiErr.Structured = true
 			apiErr.Code = p.Code
-			apiErr.Status = status
-			apiErr.ErrorCode = detailErrorCode
+			apiErr.Status = normalizeRuStoreErrorCode(rawStatus)
+			apiErr.ErrorCode = normalizeRuStoreErrorCode(rawDetailErrorCode)
 			apiErr.message = strings.TrimSpace(p.Message)
 		}
 	}
@@ -429,49 +460,62 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 	return apiErr
 }
 
+func isDocumentedRuStoreNotFoundTokenMessage(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	if lower == "requested entity was not found." || lower == "requested entity was not found" {
+		return true
+	}
+	mentionsToken := strings.Contains(lower, "registration token") ||
+		strings.Contains(lower, "push token") ||
+		strings.Contains(lower, "device token")
+	indicatesGone := strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "unregistered") ||
+		strings.Contains(lower, "expired")
+	return mentionsToken && indicatesGone
+}
+
+func isDocumentedRuStoreMalformedTokenMessage(message string) bool {
+	lower := strings.ToLower(strings.TrimSpace(message))
+	mentionsToken := strings.Contains(lower, "registration token") ||
+		strings.Contains(lower, "push token") ||
+		strings.Contains(lower, "device token")
+	indicatesMalformed := strings.Contains(lower, "not a valid") ||
+		strings.Contains(lower, "invalid")
+	return mentionsToken && indicatesMalformed
+}
+
 // isRuStoreInvalidToken reports whether the RuStore Push API returned a
-// structured token-specific error (expired/unregistered or explicitly malformed
-// registration token) so Mattermost can retire the stale device registration.
-// Unstructured HTTP 404/400 responses (e.g. from reverse proxies or wrong
-// Endpoint overrides) must never trigger REMOVE.
+// positively-identified, documented token-specific error (expired/unregistered
+// or explicitly malformed registration token) so Mattermost can retire the
+// stale device registration. Unstructured or generic HTTP 404/400 responses
+// (reverse proxies, missing error.code, wrong routes, generic payload errors)
+// must never trigger REMOVE.
 func isRuStoreInvalidToken(err error) bool {
 	var apiErr *ruStoreAPIError
-	if !errors.As(err, &apiErr) || !apiErr.Structured {
+	if !errors.As(err, &apiErr) || !apiErr.Structured || apiErr.Code != apiErr.HTTPStatus {
 		return false
 	}
 
-	switch apiErr.ErrorCode {
-	case unregistered, "SENDER_ID_MISMATCH":
+	if apiErr.HTTPStatus == http.StatusNotFound &&
+		(apiErr.ErrorCode == unregistered || apiErr.Status == unregistered) {
 		return true
 	}
 
-	if apiErr.Status == unregistered {
+	if (apiErr.HTTPStatus == http.StatusForbidden || apiErr.HTTPStatus == http.StatusNotFound) &&
+		apiErr.ErrorCode == "SENDER_ID_MISMATCH" {
 		return true
 	}
 
-	lowerMsg := strings.ToLower(apiErr.message)
-
-	if (apiErr.HTTPStatus == http.StatusNotFound || apiErr.Code == http.StatusNotFound) &&
-		(apiErr.Status == ruStoreNotFound || apiErr.ErrorCode == ruStoreNotFound) {
-		if (strings.Contains(lowerMsg, "project") || strings.Contains(lowerMsg, "route") ||
-			strings.Contains(lowerMsg, "path") || strings.Contains(lowerMsg, "endpoint")) &&
-			strings.Contains(lowerMsg, "not found") {
-			return false
-		}
+	if apiErr.HTTPStatus == http.StatusNotFound &&
+		apiErr.Status == ruStoreNotFound &&
+		isDocumentedRuStoreNotFoundTokenMessage(apiErr.message) {
 		return true
 	}
 
-	// RuStore documents HTTP 400 INVALID_ARGUMENT for malformed registration tokens:
-	// "The registration token is not a valid FCM registration token".
-	// Only invalidate when the message explicitly targets the registration/push token
-	// so generic payload validation errors remain FAIL.
-	if (apiErr.HTTPStatus == http.StatusBadRequest || apiErr.Code == http.StatusBadRequest) &&
-		apiErr.Status == invalidArgument {
-		mentionsToken := strings.Contains(lowerMsg, "registration token") || strings.Contains(lowerMsg, "push token")
-		indicatesMalformed := strings.Contains(lowerMsg, "not a valid") || strings.Contains(lowerMsg, "invalid")
-		if mentionsToken && indicatesMalformed {
-			return true
-		}
+	if apiErr.HTTPStatus == http.StatusBadRequest &&
+		apiErr.Status == invalidArgument &&
+		isDocumentedRuStoreMalformedTokenMessage(apiErr.message) {
+		return true
 	}
 
 	return false
@@ -508,19 +552,7 @@ func ruStoreErrorCode(err error) string {
 	if !errors.As(err, &apiErr) {
 		return "NONE"
 	}
-	if !apiErr.Structured {
-		return "UNSTRUCTURED"
-	}
-	if apiErr.ErrorCode != "" {
-		return apiErr.ErrorCode
-	}
-	if apiErr.Status != "" {
-		return apiErr.Status
-	}
-	if apiErr.HTTPStatus != 0 {
-		return strconv.Itoa(apiErr.HTTPStatus)
-	}
-	return "NONE"
+	return apiErr.normalizedCode()
 }
 
 func ruStoreFailureReason(err error) string {

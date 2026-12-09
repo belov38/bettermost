@@ -334,6 +334,30 @@ func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
 			expectRemoval:  true,
 		},
 		{
+			name:           "404 missing error.code fails without removing token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"status":"NOT_FOUND"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "404 generic NOT_FOUND no matching route fails without removing token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"No matching route"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "404 NOT_FOUND with empty message fails without removing token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":""}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
 			name:           "404 project not found fails without wiping user token",
 			httpStatus:     http.StatusNotFound,
 			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Project project-42 not found"}}`,
@@ -487,7 +511,7 @@ func TestRuStoreLogsAndErrorsNeverExposeServiceTokenOrRawDeviceToken(t *testing.
 
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"token ` + rawDeviceToken + ` not found"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"registration token ` + rawDeviceToken + ` not found"}}`))
 		}))
 		defer ts.Close()
 
@@ -546,6 +570,42 @@ func TestRuStoreLogsAndErrorsNeverExposeServiceTokenOrRawDeviceToken(t *testing.
 		assert.NotContains(t, allLogs, "super-secret-rustore-s2s-token")
 		assert.NotContains(t, allLogs, rawDeviceToken)
 		assert.Contains(t, allLogs, "0123456789abcdef…")
+	})
+
+	t.Run("arbitrary status and detailErrorCode echoing secrets are normalized to UNKNOWN", func(t *testing.T) {
+		logger, buf := newCapturingLogger(t)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"code":400,"status":"BAD_` + rawDeviceToken + `","message":"super-secret-rustore-s2s-token ` + rawDeviceToken + `","details":[{"errorCode":"DETAIL_` + rawDeviceToken + `"}]}}`))
+		}))
+		defer ts.Close()
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ProjectID:    "project-42",
+			ServiceToken: "super-secret-rustore-s2s-token",
+			Endpoint:     ts.URL,
+		}, logger, nil, nil, 30, 8)
+		srv.httpClient = ts.Client()
+		require.NoError(t, srv.Initialize())
+
+		resp := srv.SendNotification(2, &model.PushNotification{
+			ServerId: "srv-1",
+			DeviceId: rawDeviceToken,
+			Type:     model.PushTypeMessage,
+		})
+		require.Equal(t, PUSH_STATUS_FAIL, resp[PUSH_STATUS])
+		assert.Equal(t, "rustore push API error (http=400 status=UNKNOWN)", resp[PUSH_STATUS_ERROR_MSG])
+		assert.NotContains(t, resp[PUSH_STATUS_ERROR_MSG], rawDeviceToken)
+		assert.NotContains(t, resp[PUSH_STATUS_ERROR_MSG], "super-secret-rustore-s2s-token")
+
+		_ = flushLogs(t, logger, buf)
+		allLogs := buf.String()
+		assert.NotContains(t, allLogs, "super-secret-rustore-s2s-token")
+		assert.NotContains(t, allLogs, rawDeviceToken)
+		assert.NotContains(t, allLogs, "DETAIL_")
+		assert.NotContains(t, allLogs, "BAD_")
 	})
 
 	t.Run("unstructured proxy 404 body echoing token never leaks into PushResponse or logs", func(t *testing.T) {

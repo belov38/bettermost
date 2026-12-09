@@ -29,21 +29,20 @@ import androidx.core.app.RemoteInput;
 import androidx.core.graphics.drawable.IconCompat;
 
 import org.bettermost.mobile.*;
+import org.bettermost.mobile.push.AndroidPushChannelManager;
+import org.bettermost.mobile.push.PushChannelCoordinatorKt;
+import org.bettermost.mobile.push.PushSignatureVerifier;
 import com.mattermost.rnutils.helpers.NotificationHelper;
 import com.nozbe.watermelondb.WMDatabase;
 import com.mattermost.turbolog.TurboLog;
 
 import java.io.IOException;
-import java.security.KeyFactory;
-import java.security.PublicKey;
-import java.security.spec.X509EncodedKeySpec;
+import java.util.Collections;
 import java.util.Date;
 import java.util.Objects;
+import java.util.Set;
 
-import io.jsonwebtoken.IncorrectClaimException;
-import io.jsonwebtoken.JwtException;
-import io.jsonwebtoken.Jwts;
-import io.jsonwebtoken.MissingClaimException;
+import kotlin.Pair;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -236,6 +235,10 @@ public class CustomPushNotificationHelper {
     }
 
     public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId) {
+        return verifySignature(context, signature, serverUrl, ackId, null);
+    }
+
+    public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId, String deliveryProvider) {
         if (signature == null) {
             // Backward compatibility with old push proxies
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signature in the notification");
@@ -272,7 +275,7 @@ public class CustomPushNotificationHelper {
                 return false;
             }
             
-            return verifyJwt(dbHelper, signature, ackId, zeroPersistenceSigningKey);
+            return verifyJwt(context, dbHelper, signature, ackId, zeroPersistenceSigningKey, deliveryProvider);
         }
 
         if (signature.equals("NO_SIGNATURE")) {
@@ -351,56 +354,39 @@ public class CustomPushNotificationHelper {
             return false;
         }
 
-        return verifyJwt(dbHelper, signature, ackId, signingKey);
+        return verifyJwt(context, dbHelper, signature, ackId, signingKey, deliveryProvider);
     }
 
-    private static boolean verifyJwt(DatabaseHelper dbHelper, String signature, String ackId, String signingKey) {
-        try {
-            byte[] encoded = Base64.decode(signingKey, 0);
-            KeyFactory kf = KeyFactory.getInstance("EC");
-            PublicKey pubKey = (PublicKey) kf.generatePublic(new X509EncodedKeySpec(encoded));
-
+    private static boolean verifyJwt(
+            Context context,
+            DatabaseHelper dbHelper,
+            String signature,
+            String ackId,
+            String signingKey,
+            String deliveryProvider
+    ) {
+        Set<String> allowedTokens;
+        if (deliveryProvider != null && !deliveryProvider.trim().isEmpty()) {
+            allowedTokens = AndroidPushChannelManager.INSTANCE.getExpectedTokensForProvider(context, deliveryProvider);
+            if (allowedTokens.isEmpty()) {
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No expected device token for delivery channel");
+                return false;
+            }
+        } else {
             String storedDeviceToken = getDeviceToken(dbHelper);
-            if (storedDeviceToken == null) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No device token stored");
+            Pair<String, String> parsed = PushChannelCoordinatorKt.parseLegacyPrefixedDeviceToken(storedDeviceToken);
+            if (parsed == null || parsed.getSecond().isEmpty()) {
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No valid device token stored");
                 return false;
             }
-            String[] tokenParts = storedDeviceToken.split(":", 2);
-            if (tokenParts.length != 2) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Wrong stored device token format");
-                return false;
-            }
-            String deviceToken = tokenParts[1].substring(0, tokenParts[1].length() -1 );
-            if (deviceToken.isEmpty()) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Empty stored device token");
-                return false;
-            }
-
-            Jwts.parser()
-                    .require("ack_id", ackId)
-                    .require("device_id", deviceToken)
-                    .verifyWith((PublicKey) pubKey)
-                    .build()
-                    .parseSignedClaims(signature);
-        } catch (MissingClaimException e) {
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Missing claim: %s", e.getMessage()));
-            e.printStackTrace();
-            return false;
-        } catch (IncorrectClaimException e) {
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Incorrect claim: %s", e.getMessage()));
-            e.printStackTrace();
-            return false;
-        } catch (JwtException e) {
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Cannot verify JWT: %s", e.getMessage()));
-            e.printStackTrace();
-            return false;
-        } catch (Exception e) {
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", String.format("Exception while parsing JWT: %s", e.getMessage()));
-            e.printStackTrace();
-            return false;
+            allowedTokens = Collections.singleton(parsed.getSecond());
         }
 
-        return true;
+        boolean verified = PushSignatureVerifier.verifyJwtForAllowedTokens(signature, ackId, signingKey, allowedTokens);
+        if (!verified) {
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "JWT signature or channel device_id claim verification failed");
+        }
+        return verified;
     }
 
     private static Bitmap getCircleBitmap(Bitmap bitmap) {

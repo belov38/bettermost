@@ -8,9 +8,12 @@ import com.mattermost.helpers.CustomPushNotificationHelper
 import com.mattermost.helpers.DatabaseHelper
 import com.mattermost.helpers.Network
 import com.mattermost.helpers.PushNotificationDataHelper
+import com.mattermost.helpers.database_extension.getDatabaseForServer
 import com.mattermost.helpers.database_extension.getServerUrlForIdentifier
+import com.mattermost.helpers.database_extension.queryCurrentUserId
 import com.mattermost.rnutils.helpers.NotificationHelper
 import com.mattermost.turbolog.TurboLog
+import org.bettermost.mobile.push.AndroidPushChannelManager
 import com.wix.reactnativenotifications.Defs.NOTIFICATION_RECEIVED_EVENT_NAME
 import com.wix.reactnativenotifications.core.AppLaunchHelper
 import com.wix.reactnativenotifications.core.AppLifecycleFacade
@@ -47,6 +50,7 @@ class CustomPushNotification(
         val postId = initialData.getString("post_id")
         val channelId = initialData.getString("channel_id")
         val signature = initialData.getString("signature")
+        val deliveryProvider = initialData.getString(AndroidPushChannelManager.EXTRA_DELIVERY_PROVIDER)
         val isIdLoaded = initialData.getString("id_loaded") == "true"
         val notificationId = NotificationHelper.getNotificationId(initialData)
         val serverUrl = addServerUrlToBundle(initialData)
@@ -54,7 +58,17 @@ class CustomPushNotification(
 
         GlobalScope.launch {
             try {
-                handlePushNotificationInCoroutine(serverUrl, type, channelId, ackId, isIdLoaded, notificationId, postId, signature)
+                handlePushNotificationInCoroutine(
+                    serverUrl,
+                    type,
+                    channelId,
+                    ackId,
+                    isIdLoaded,
+                    notificationId,
+                    postId,
+                    signature,
+                    deliveryProvider,
+                )
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -69,8 +83,16 @@ class CustomPushNotification(
             isIdLoaded: Boolean,
             notificationId: Int,
             postId: String?,
-            signature: String?
+            signature: String?,
+            deliveryProvider: String?,
     ) {
+        // Verify signature strictly against the delivery channel's expected token(s)
+        // BEFORE sending a delivery ACK and BEFORE mutating banner deduplication state.
+        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId, deliveryProvider)) {
+            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
+            return
+        }
+
         if (ackId != null && serverUrl != null) {
             val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded)
             if (isIdLoaded && response != null) {
@@ -83,12 +105,40 @@ class CustomPushNotification(
             }
         }
 
-        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId)) {
-            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
+        val resolvedBundle = mNotificationProps.asBundle()
+        val resolvedPostId = resolvedBundle.getString("post_id") ?: postId
+        val serverScope = serverUrl ?: resolvedBundle.getString("server_id")
+        val userScope = resolveCurrentUserId(serverUrl)
+        if (!AndroidPushChannelManager.shouldDisplayVerifiedBanner(
+                context = mContext,
+                type = type,
+                serverScope = serverScope,
+                userScope = userScope,
+                postId = resolvedPostId,
+            )
+        ) {
+            TurboLog.d("CustomPushNotification", "Skipping duplicate verified banner notification")
             return
         }
 
         finishProcessingNotification(serverUrl, type, channelId, notificationId)
+    }
+
+    private fun resolveCurrentUserId(serverUrl: String?): String? {
+        if (serverUrl.isNullOrBlank()) {
+            return null
+        }
+        return try {
+            val dbHelper = DatabaseHelper.instance ?: return null
+            val db = dbHelper.getDatabaseForServer(mContext, serverUrl) ?: return null
+            try {
+                queryCurrentUserId(db)
+            } finally {
+                db.close()
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override fun onOpened() {

@@ -44,6 +44,22 @@ class AndroidPushProviderModule(
     }
 
     @ReactMethod
+    fun confirmServerTokenSynced(prefixedToken: String, serverUrl: String, promise: Promise) {
+        executor.execute {
+            try {
+                val confirmed = AndroidPushChannelManager.confirmServerTokenSynced(
+                    reactApplicationContext,
+                    prefixedToken,
+                    serverUrl,
+                )
+                promise.resolve(confirmed)
+            } catch (e: Exception) {
+                promise.reject("E_PUSH_CONFIRM_SERVER_SYNC", e.javaClass.simpleName, e)
+            }
+        }
+    }
+
+    @ReactMethod
     fun confirmTokenSynced(prefixedToken: String, promise: Promise) {
         executor.execute {
             try {
@@ -51,6 +67,37 @@ class AndroidPushProviderModule(
                 promise.resolve(cleaned)
             } catch (e: Exception) {
                 promise.reject("E_PUSH_CONFIRM_SYNC", e.javaClass.simpleName, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun setServerRequiresClientSync(serverUrl: String, required: Boolean, promise: Promise) {
+        try {
+            AndroidPushChannelManager.setServerRequiresClientSync(reactApplicationContext, serverUrl, required)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("E_PUSH_CLIENT_SYNC_FLAG", e.javaClass.simpleName, e)
+        }
+    }
+
+    @ReactMethod
+    fun clearDeferredSyncForServer(serverUrl: String?, promise: Promise) {
+        try {
+            AndroidPushChannelManager.clearDeferredSyncForServer(reactApplicationContext, serverUrl)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("E_PUSH_CLEAR_DEFERRED", e.javaClass.simpleName, e)
+        }
+    }
+
+    @ReactMethod
+    fun hasPendingTokenSync(promise: Promise) {
+        executor.execute {
+            try {
+                promise.resolve(AndroidPushChannelManager.hasPendingTokenSync(reactApplicationContext))
+            } catch (e: Exception) {
+                promise.reject("E_PUSH_HAS_PENDING_SYNC", e.javaClass.simpleName, e)
             }
         }
     }

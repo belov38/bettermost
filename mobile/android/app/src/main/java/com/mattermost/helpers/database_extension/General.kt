@@ -121,11 +121,12 @@ fun DatabaseHelper.getDeviceToken(): String? {
     return null
 }
 
-fun DatabaseHelper.getActiveServerUrls(): List<String> {
+fun DatabaseHelper.getActiveServerUrlsOrNull(): List<String>? {
+    val db = defaultDatabase ?: return null
     val urls = ArrayList<String>()
-    try {
+    return try {
         val query = "SELECT url FROM Servers WHERE last_active_at != 0 AND identifier != ''"
-        defaultDatabase?.rawQuery(query)?.use { cursor ->
+        db.rawQuery(query).use { cursor ->
             while (cursor.moveToNext()) {
                 val url = cursor.getString(0)
                 if (!url.isNullOrBlank()) {
@@ -133,10 +134,11 @@ fun DatabaseHelper.getActiveServerUrls(): List<String> {
                 }
             }
         }
+        urls
     } catch (e: Exception) {
         e.printStackTrace()
+        null
     }
-    return urls
 }
 
 fun DatabaseHelper.updateDeviceToken(prefixedToken: String): Boolean {

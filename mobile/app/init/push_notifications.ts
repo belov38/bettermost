@@ -28,7 +28,9 @@ import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
+import {getPreauthSecret} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
+import {getDeviceToken} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
 import {getCurrentChannelId} from '@queries/servers/system';
 import {getIsCRTEnabled, getThreadById} from '@queries/servers/thread';
@@ -42,11 +44,15 @@ import {logDebug, logError, logInfo, logWarning} from '@utils/log';
 import {convertToNotificationData} from '@utils/notification';
 
 import {
+    clearAndroidDeferredPushSync,
+    confirmAndroidPushServerTokenSynced,
     confirmAndroidPushTokenSynced,
     getActiveAndroidPushProvider,
+    hasPendingAndroidPushSync,
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
     scheduleAndroidBackgroundTokenSync,
+    setAndroidServerRequiresClientSync,
     subscribeAndroidPushTokenUpdates,
     type AndroidPushTokenEvent,
 } from './android_push_provider';
@@ -106,9 +112,26 @@ class PushNotificationsSingleton {
         this.appStateSubscription = undefined;
     }
 
-    onAppStateChange = (nextState: string) => {
-        if (nextState === 'active' && this.pendingSyncServers.size > 0 && this.lastRegisteredToken) {
-            this.syncDeviceTokenToServers(this.lastRegisteredToken, Array.from(this.pendingSyncServers));
+    onAppStateChange = async (nextState: string) => {
+        if (nextState !== 'active') {
+            return;
+        }
+        if (this.pendingSyncServers.size > 0 && this.lastRegisteredToken) {
+            if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+                await clearAndroidDeferredPushSync().catch(() => undefined);
+            }
+            await this.syncDeviceTokenToServers(this.lastRegisteredToken, Array.from(this.pendingSyncServers));
+            return;
+        }
+        if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+            const hasPending = await hasPendingAndroidPushSync().catch(() => false);
+            if (hasPending) {
+                const token = this.lastRegisteredToken || await getDeviceToken();
+                if (token) {
+                    await clearAndroidDeferredPushSync().catch(() => undefined);
+                    await this.syncDeviceTokenToServers(token);
+                }
+            }
         }
     };
 
@@ -386,10 +409,15 @@ class PushNotificationsSingleton {
 
     syncDeviceTokenToServers = async (token: string, targetServerUrls?: string[]) => {
         const activeServerUrls = Object.keys(DatabaseManager.serverDatabases ?? {});
+        for (const pendingUrl of Array.from(this.pendingSyncServers)) {
+            if (!activeServerUrls.includes(pendingUrl)) {
+                this.pendingSyncServers.delete(pendingUrl);
+            }
+        }
+
         const serverUrls = targetServerUrls ? targetServerUrls.filter((url) => activeServerUrls.includes(url)) : activeServerUrls;
         if (!serverUrls.length) {
-            this.pendingSyncServers.clear();
-            if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+            if (this.pendingSyncServers.size === 0 && activeServerUrls.length === 0 && Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
                 await confirmAndroidPushTokenSynced(token).catch((error) => {
                     logDebug('PushNotifications.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
                 });
@@ -399,11 +427,20 @@ class PushNotificationsSingleton {
 
         await Promise.all(serverUrls.map(async (serverUrl) => {
             try {
+                if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+                    const preauthSecret = await getPreauthSecret(serverUrl).catch(() => undefined);
+                    await setAndroidServerRequiresClientSync(serverUrl, Boolean(preauthSecret)).catch(() => undefined);
+                }
                 const res = await setExtraSessionProps(serverUrl);
                 if (res && 'error' in res && res.error) {
                     this.pendingSyncServers.add(serverUrl);
                 } else {
                     this.pendingSyncServers.delete(serverUrl);
+                    if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+                        await confirmAndroidPushServerTokenSynced(token, serverUrl).catch((error) => {
+                            logDebug('PushNotifications.confirmAndroidPushServerTokenSynced', getFullErrorMessage(error));
+                        });
+                    }
                 }
             } catch (error) {
                 this.pendingSyncServers.add(serverUrl);
@@ -432,7 +469,10 @@ class PushNotificationsSingleton {
 
         const token = `${prefix}-v2:${deviceToken}`;
         const isFirstConfig = !this.configured;
-        if (!isFirstConfig && this.lastRegisteredToken === token && this.pendingSyncServers.size === 0) {
+        const nativeHasPending = Platform.OS === 'android' && isAndroidPushProviderAvailable() ?
+            await hasPendingAndroidPushSync().catch(() => false) :
+            false;
+        if (!isFirstConfig && this.lastRegisteredToken === token && this.pendingSyncServers.size === 0 && !nativeHasPending) {
             return;
         }
 

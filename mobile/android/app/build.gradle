@@ -268,6 +268,7 @@ dependencies {
     runtimeOnly('io.jsonwebtoken:jjwt-orgjson:0.12.5') {
         exclude(group: 'org.json', module: 'json') //provided by Android natively
     }
+    testImplementation 'org.json:json:20240303'
 }
 
 configurations.all {

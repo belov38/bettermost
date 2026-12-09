@@ -13,7 +13,11 @@ export type AndroidPushTokenEvent = {
 type AndroidPushProviderNativeModule = {
     register: () => Promise<AndroidPushTokenEvent | null>;
     getActiveProvider: () => Promise<string | null>;
+    confirmServerTokenSynced?: (prefixedToken: string, serverUrl: string) => Promise<boolean>;
     confirmTokenSynced?: (prefixedToken: string) => Promise<boolean>;
+    setServerRequiresClientSync?: (serverUrl: string, required: boolean) => Promise<boolean>;
+    clearDeferredSyncForServer?: (serverUrl: string | null) => Promise<boolean>;
+    hasPendingTokenSync?: () => Promise<boolean>;
     scheduleBackgroundTokenSync?: () => Promise<boolean>;
     addListener: (eventName: string) => void;
     removeListeners: (count: number) => void;
@@ -55,12 +59,44 @@ export async function getActiveAndroidPushProvider(): Promise<string | null> {
     return mod.getActiveProvider();
 }
 
+export async function confirmAndroidPushServerTokenSynced(prefixedToken: string, serverUrl: string): Promise<boolean> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.confirmServerTokenSynced !== 'function') {
+        return false;
+    }
+    return mod.confirmServerTokenSynced(prefixedToken, serverUrl);
+}
+
 export async function confirmAndroidPushTokenSynced(prefixedToken: string): Promise<boolean> {
     const mod = getNativeModule();
     if (!mod || typeof mod.confirmTokenSynced !== 'function') {
         return false;
     }
     return mod.confirmTokenSynced(prefixedToken);
+}
+
+export async function setAndroidServerRequiresClientSync(serverUrl: string, required: boolean): Promise<boolean> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.setServerRequiresClientSync !== 'function') {
+        return false;
+    }
+    return mod.setServerRequiresClientSync(serverUrl, required);
+}
+
+export async function clearAndroidDeferredPushSync(serverUrl?: string): Promise<boolean> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.clearDeferredSyncForServer !== 'function') {
+        return false;
+    }
+    return mod.clearDeferredSyncForServer(serverUrl ?? null);
+}
+
+export async function hasPendingAndroidPushSync(): Promise<boolean> {
+    const mod = getNativeModule();
+    if (!mod || typeof mod.hasPendingTokenSync !== 'function') {
+        return false;
+    }
+    return mod.hasPendingTokenSync();
 }
 
 export async function scheduleAndroidBackgroundTokenSync(): Promise<boolean> {
