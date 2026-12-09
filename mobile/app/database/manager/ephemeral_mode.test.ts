@@ -293,4 +293,91 @@ describe('DatabaseManager ZPM wiring', () => {
             DatabaseManager.serverDatabases = originalServerDatabases;
         }
     });
+
+    it('awaits ordinary destroyServerDatabase row destroy and chains concurrent removals before same-URL createServerDatabase', async () => {
+        const originalAppDb = DatabaseManager.appDatabase;
+        const originalServerDatabases = DatabaseManager.serverDatabases;
+        const targetServerUrl = 'https://ordinary-remove-reopen.example.com';
+        try {
+            DatabaseManager.serverDatabases = {
+                [targetServerUrl]: {database: {id: 'db-1'}} as any,
+            };
+            const events: string[] = [];
+
+            let resolveDestroyWrite!: () => void;
+            const deferredDestroyWrite = new Promise<void>((resolve) => {
+                resolveDestroyWrite = () => {
+                    events.push('destroy-row-done');
+                    resolve();
+                };
+            });
+
+            DatabaseManager.appDatabase = {
+                database: {
+                    write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                    collections: {
+                        get: jest.fn(() => ({
+                            create: jest.fn(async () => undefined),
+                        })),
+                    },
+                },
+            } as any;
+
+            const serverRecord = {
+                destroyPermanently: jest.fn(async () => {
+                    events.push('destroy-row-start');
+                    await deferredDestroyWrite;
+                }),
+                update: jest.fn(async () => {
+                    events.push('second-removal-update');
+                }),
+            } as unknown as ServersModel;
+
+            jest.mocked(getServer).
+                mockResolvedValueOnce(serverRecord). // 1st ordinary destroyServerDatabase
+                mockResolvedValueOnce(undefined). // 2nd queued removal sees row already gone
+                mockImplementation(async () => {
+                    events.push('create-getServer');
+                    return undefined;
+                });
+
+            jest.spyOn(DatabaseManager as any, 'deleteServerDatabaseFiles').mockImplementation(async () => {
+                events.push('delete-files');
+            });
+
+            // 1. Ordinary Remove Server (unguarded destroyServerDatabase) pauses inside row destroy write.
+            const destroyPromise = DatabaseManager.destroyServerDatabase(targetServerUrl);
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(events).toEqual(['destroy-row-start']);
+
+            // 2. Second concurrent removal + immediate same-URL reopen arrive while first is in flight.
+            const secondRemovalPromise = DatabaseManager.deleteServerDatabase(targetServerUrl);
+            const reopenPromise = DatabaseManager.createServerDatabase({
+                config: {
+                    dbName: targetServerUrl,
+                    displayName: 'Reopened',
+                    identifier: 'id-reopen',
+                    serverUrl: targetServerUrl,
+                },
+            });
+
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(events).toEqual(['destroy-row-start']);
+
+            // Release first destroy write -> finishes destroy + deleteFiles -> second removal drains -> reopen runs LAST.
+            resolveDestroyWrite();
+            await Promise.all([destroyPromise, secondRemovalPromise, reopenPromise]);
+
+            expect(events).toEqual([
+                'destroy-row-start',
+                'destroy-row-done',
+                'delete-files',
+                'create-getServer',
+            ]);
+        } finally {
+            DatabaseManager.appDatabase = originalAppDb;
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        }
+    });
 });

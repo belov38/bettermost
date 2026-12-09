@@ -511,69 +511,54 @@ class DatabaseManagerSingleton {
             return false;
         }
 
-        // Guarded teardown uses strict lookup so SQLite/access errors surface
-        // as cleanup failures instead of looking like an already-removed row.
-        const server = expectedTarget ? await getServerStrict(serverUrl) : await getServer(serverUrl);
-        if (!server) {
-            return true;
-        }
-
-        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-            return false;
-        }
-
-        // Hold the per-URL cleanup fence across the entire committed row write +
-        // handle drop + file deletion so a concurrent createServerDatabase cannot
-        // reopen the same SQLite path before cleanup completes.
+        // Atomically install this removal as the new per-URL queue tail BEFORE
+        // awaiting any predecessor so concurrent removals serialize strictly in
+        // FIFO order and createServerDatabase always waits for the latest tail.
+        const previousDeletion = this.pendingDatabaseDeletions.get(serverUrl);
         let releaseFence!: () => void;
         const fencePromise = new Promise<void>((resolve) => {
             releaseFence = resolve;
         });
-        const previousDeletion = this.pendingDatabaseDeletions.get(serverUrl);
-        if (previousDeletion) {
-            await previousDeletion.catch(() => undefined);
-        }
         this.pendingDatabaseDeletions.set(serverUrl, fencePromise);
 
         let committedTransition = false;
         let epochAfterNotify = -1;
         try {
+            if (previousDeletion) {
+                await previousDeletion.catch(() => undefined);
+            }
+
             if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
                 return false;
             }
 
-            if (removeServer) {
-                if (expectedTarget) {
-                    await database.write(async () => {
-                        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-                            return;
-                        }
-                        await server.destroyPermanently();
-                        committedTransition = true;
-                    });
-                    if (!committedTransition) {
-                        return false;
-                    }
-                } else {
-                    database.write(async () => {
-                        await server.destroyPermanently();
-                    });
-                    committedTransition = true;
+            // Guarded teardown uses strict lookup so SQLite/access errors surface
+            // as cleanup failures instead of looking like an already-removed row.
+            const server = expectedTarget ? await getServerStrict(serverUrl) : await getServer(serverUrl);
+            if (!server) {
+                return true;
+            }
+
+            if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                return false;
+            }
+
+            await database.write(async () => {
+                if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                    return;
                 }
-            } else {
-                await database.write(async () => {
-                    if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
-                        return;
-                    }
+                if (removeServer) {
+                    await server.destroyPermanently();
+                } else {
                     await server.update((record) => {
                         record.lastActiveAt = 0;
                         record.identifier = '';
                     });
-                    committedTransition = true;
-                });
-                if (!committedTransition) {
-                    return false;
                 }
+                committedTransition = true;
+            });
+            if (!committedTransition) {
+                return false;
             }
 
             if (!expectedTarget || this.serverDatabases[serverUrl]?.database === expectedTarget.expectedDatabase) {
@@ -582,11 +567,7 @@ class DatabaseManagerSingleton {
             this.notifyServerRemoved(serverUrl);
             epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
 
-            if (removeServer && !expectedTarget) {
-                this.deleteServerDatabaseFiles(serverUrl);
-            } else {
-                await this.deleteServerDatabaseFiles(serverUrl);
-            }
+            await this.deleteServerDatabaseFiles(serverUrl);
 
             if (removeServer) {
                 await removePreauthSecret(serverUrl);

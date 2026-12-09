@@ -281,7 +281,11 @@ func (me *HuaweiNotificationServer) getAccessToken(ctx context.Context, forceRef
 		inflight = &huaweiTokenRefresh{done: make(chan struct{})}
 		me.inFlightRefresh = inflight
 		go func(call *huaweiTokenRefresh) {
-			refreshCtx, cancel := context.WithTimeout(context.Background(), huaweiOAuthRefreshTimeout)
+			refreshTimeout := huaweiOAuthRefreshTimeout
+			if me.retryTimeout > 0 {
+				refreshTimeout = me.retryTimeout
+			}
+			refreshCtx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
 			defer cancel()
 			token, expiry, err := me.fetchAccessToken(refreshCtx)
 

@@ -51,6 +51,7 @@ import {
     hasUnmigratedConfirmedServer,
     isSupportedAndroidPushPrefix,
     registerAndroidPushProvider,
+    registerPendingTokenRegistrationRetrier,
     seedLegacyServerDeviceTokens,
     subscribeToAndroidPushTokenUpdates,
     syncDeviceTokenWithServers,
@@ -76,6 +77,7 @@ class PushNotificationsSingleton {
     subscriptions?: EmitterSubscription[];
     private registrationQueue: Promise<void> = Promise.resolve();
     private lastAndroidTokenSequence = 0;
+    private pendingRegistration: {prefix: string; deviceToken: string; sequence?: number} | null = null;
 
     init(register: boolean) {
         logDebug('PushNotifications: Initializing');
@@ -103,7 +105,54 @@ class PushNotificationsSingleton {
         this.subscriptions?.forEach((v) => v.remove());
         this.subscriptions = [];
         this.lastAndroidTokenSequence = 0;
+        this.pendingRegistration = null;
+        registerPendingTokenRegistrationRetrier(null);
     }
+
+    private recordPendingRegistration = (prefix: string, deviceToken: string, sourceSequence?: number) => {
+        const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        if (hasSequence && sourceSequence < this.lastAndroidTokenSequence) {
+            return;
+        }
+        if (
+            hasSequence &&
+            typeof this.pendingRegistration?.sequence === 'number' &&
+            sourceSequence < this.pendingRegistration.sequence
+        ) {
+            return;
+        }
+        this.pendingRegistration = {
+            prefix,
+            deviceToken,
+            ...(hasSequence ? {sequence: sourceSequence} : {}),
+        };
+        registerPendingTokenRegistrationRetrier(() => this.retryPendingDeviceTokenRegistration());
+    };
+
+    private clearPendingRegistrationIfSatisfied = (sourceSequence?: number) => {
+        if (!this.pendingRegistration) {
+            return;
+        }
+        const hasSequence = typeof sourceSequence === 'number' && sourceSequence > 0;
+        const pendingSeq = this.pendingRegistration.sequence;
+        if (!hasSequence || typeof pendingSeq !== 'number' || sourceSequence >= pendingSeq) {
+            this.pendingRegistration = null;
+            registerPendingTokenRegistrationRetrier(null);
+        }
+    };
+
+    retryPendingDeviceTokenRegistration = async (): Promise<void> => {
+        const pending = this.pendingRegistration;
+        if (!pending) {
+            return;
+        }
+        if (typeof pending.sequence === 'number' && pending.sequence > 0 && pending.sequence < this.lastAndroidTokenSequence) {
+            this.pendingRegistration = null;
+            registerPendingTokenRegistrationRetrier(null);
+            return;
+        }
+        await this.registerDeviceToken(pending.prefix, pending.deviceToken, pending.sequence);
+    };
 
     async registerIfNeeded() {
         const isRegistered = await Notifications.isRegisteredForRemoteNotifications();
@@ -555,6 +604,7 @@ class PushNotificationsSingleton {
                 if (hasSequence && this.lastAndroidTokenSequence === sourceSequence) {
                     this.lastAndroidTokenSequence = previousSequence;
                 }
+                this.recordPendingRegistration(prefix, deviceToken, sourceSequence);
             };
 
             let previousToken = '';
@@ -598,6 +648,8 @@ class PushNotificationsSingleton {
                 const redactedDeviceId = deviceToken.substring(0, 16);
                 logDebug('Notification token registered', `${prefix}-v2:${redactedDeviceId}...`);
             }
+
+            this.clearPendingRegistrationIfSatisfied(sourceSequence);
 
             if (isFirstRegistration) {
                 this.configured = true;

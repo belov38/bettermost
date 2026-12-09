@@ -1,6 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {Q} from '@nozbe/watermelondb';
+
 import {Tutorial} from '@constants';
 import {GLOBAL_IDENTIFIERS, MM_TABLES} from '@constants/database';
 import DatabaseManager from '@database/manager';
@@ -39,12 +41,29 @@ export const storeDeviceToken = async (token: string, prepareRecordsOnly = false
         let record: GlobalModel | undefined;
         await database.write(async () => {
             const collection = database.get<GlobalModel>(GLOBAL);
-            try {
-                const existing = await collection.find(GLOBAL_IDENTIFIERS.DEVICE_TOKEN);
-                record = await existing.update((r) => {
-                    r.value = token;
-                });
-            } catch {
+            const existingRecords = await collection.query(
+                Q.where('id', GLOBAL_IDENTIFIERS.DEVICE_TOKEN),
+                Q.take(1),
+            ).fetch();
+
+            if (existingRecords.length > 0) {
+                const existing = existingRecords[0];
+
+                // WatermelonDB mutates `existing._raw` during prepareUpdate and
+                // clears `__original` before `adapter.batch` resolves; snapshot the
+                // prior raw state independently so an adapter failure restores the
+                // cached record cleanly instead of leaving a phantom value.
+                const previousRaw = {...existing._raw};
+                try {
+                    record = await existing.update((r) => {
+                        r.value = token;
+                    });
+                } catch (updateError) {
+                    existing._raw = previousRaw;
+                    (existing as unknown as {_preparedState?: string | null})._preparedState = null;
+                    throw updateError;
+                }
+            } else {
                 record = await collection.create((r) => {
                     r._raw.id = GLOBAL_IDENTIFIERS.DEVICE_TOKEN;
                     r.value = token;

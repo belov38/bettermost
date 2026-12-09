@@ -21,6 +21,7 @@ import {getDefaultThemeByAppearance} from '@context/theme';
 import DatabaseManager from '@database/manager';
 import {getAllServerCredentials, getServerCredentialEpoch, getServerCredentials} from '@init/credentials';
 import {determineRouteFromLaunchProps} from '@init/launch';
+import {retryPendingDeviceTokenRegistration} from '@init/push_provider';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import IntuneManager from '@managers/intune_manager';
 import SecurityManager from '@managers/security_manager';
@@ -140,6 +141,7 @@ export class SessionManagerSingleton {
         switch (appState) {
             case 'active':
                 setTimeout(cancelAllSessionNotifications, 750);
+                retryPendingDeviceTokenRegistration();
                 break;
             case 'inactive':
                 this.scheduleAllSessionNotifications();

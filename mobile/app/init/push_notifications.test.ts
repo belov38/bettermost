@@ -456,6 +456,58 @@ describe('PushNotifications', () => {
             syncSpy.mockRestore();
             pushNotifications.cleanup();
         });
+
+        it('should keep a transiently failed registration pending and retry it on reconnect without letting stale sequences overwrite newer ones', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+            pushNotifications.cleanup();
+
+            jest.mocked(getDeviceTokenStrict).
+                mockRejectedValueOnce(new Error('transient app db lock')).
+                mockResolvedValue('android_rn-v2:old-token');
+            const seedSpy = jest.spyOn(pushProvider, 'seedLegacyServerDeviceTokens').mockResolvedValue(true);
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockResolvedValue();
+            jest.mocked(storeDeviceToken).mockResolvedValue([]);
+
+            // 1. Sequence 2 fails strict read -> kept pending, global token not overwritten.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-2', 2);
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+            expect(syncSpy).not.toHaveBeenCalled();
+
+            // 2. Reconnect trigger (flushPendingDeviceTokenSync) retries pending sequence 2 once DB recovers.
+            await pushProvider.flushPendingDeviceTokenSync('https://chat.example.com');
+            expect(seedSpy).toHaveBeenCalledWith('android_rn-v2:old-token');
+            expect(storeDeviceToken).toHaveBeenCalledWith('huawei_rn-v2:hms-token-2');
+            expect(syncSpy).toHaveBeenCalledWith('huawei_rn-v2:hms-token-2');
+
+            // 3. After succeeding, a subsequent reconnect does NOT re-run registration (no busy loop).
+            jest.mocked(storeDeviceToken).mockClear();
+            syncSpy.mockClear();
+            await pushProvider.flushPendingDeviceTokenSync('https://chat.example.com');
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+
+            // 4. If seq 3 fails and then newer seq 4 succeeds, reconnect MUST NOT replay stale seq 3.
+            jest.mocked(getDeviceTokenStrict).mockResolvedValue('huawei_rn-v2:hms-token-2');
+            jest.mocked(storeDeviceToken).
+                mockResolvedValueOnce({error: new Error('disk full')}).
+                mockResolvedValueOnce([]);
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-3', 3);
+            expect(syncSpy).not.toHaveBeenCalled();
+
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-4', 4);
+            expect(syncSpy).toHaveBeenLastCalledWith('huawei_rn-v2:hms-token-4');
+
+            syncSpy.mockClear();
+            jest.mocked(storeDeviceToken).mockClear();
+            await pushProvider.flushPendingDeviceTokenSync('https://chat.example.com');
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+            expect(syncSpy).not.toHaveBeenCalled();
+
+            seedSpy.mockRestore();
+            syncSpy.mockRestore();
+            pushNotifications.cleanup();
+        });
     });
 
     describe('handleMessageNotification', () => {

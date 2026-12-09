@@ -64,6 +64,8 @@ const ALTERNATIVE_ANDROID_PUSH_PREFIXES = new Set<string>([
 let latestDeviceToken = '';
 let confirmedTokensHydrated = false;
 let serverRemovedSubscribed = false;
+let pendingRegistrationRetrier: (() => Promise<void>) | null = null;
+let isRetryingPendingRegistration = false;
 const syncedEntryByServer = new Map<string, ConfirmedServerEntry>();
 const pendingSyncServers = new Set<string>();
 const inFlightSyncByServer = new Map<string, Promise<SyncSessionPropsResult>>();
@@ -671,8 +673,32 @@ export const syncDeviceTokenWithServers = async (deviceToken: string): Promise<v
     await Promise.all(serversToSync.map((serverUrl) => syncSessionPropsForServer(serverUrl, {force: false})));
 };
 
+export const registerPendingTokenRegistrationRetrier = (retrier: (() => Promise<void>) | null): void => {
+    pendingRegistrationRetrier = retrier;
+};
+
+/**
+ * Retries the latest transiently failed local token registration (if any) on
+ * an existing reconnect or foreground-resume trigger. Guarded against
+ * re-entrancy so a single trigger never loops.
+ */
+export const retryPendingDeviceTokenRegistration = async (): Promise<void> => {
+    if (!pendingRegistrationRetrier || isRetryingPendingRegistration) {
+        return;
+    }
+    isRetryingPendingRegistration = true;
+    try {
+        await pendingRegistrationRetrier();
+    } catch (error) {
+        logDebug('PushProvider: pending device token registration retry failed', getFullErrorMessage(error));
+    } finally {
+        isRetryingPendingRegistration = false;
+    }
+};
+
 export const flushPendingDeviceTokenSync = async (serverUrl: string): Promise<void> => {
     ensureServerRemovedSubscribed();
+    await retryPendingDeviceTokenRegistration();
     await hydrateConfirmedServerTokensIfNeeded();
 
     if (!hasPendingDeviceTokenSync(serverUrl)) {

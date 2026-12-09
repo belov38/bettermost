@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -686,6 +687,9 @@ func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { r
 
 func TestHuaweiOAuthCacheWaitHonorsCallerDeadlineWithoutCancellingRefresh(t *testing.T) {
 	releaseOAuth := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseOAuth) }) }
+
 	oauthStarted := make(chan struct{})
 	var oauthCalls atomic.Int32
 
@@ -693,7 +697,11 @@ func TestHuaweiOAuthCacheWaitHonorsCallerDeadlineWithoutCancellingRefresh(t *tes
 		if r.URL.Path == "/oauth2/v3/token" {
 			if oauthCalls.Add(1) == 1 {
 				close(oauthStarted)
-				<-releaseOAuth
+				select {
+				case <-releaseOAuth:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"access_token":"fresh-tok","expires_in":3600}`))
@@ -701,7 +709,9 @@ func TestHuaweiOAuthCacheWaitHonorsCallerDeadlineWithoutCancellingRefresh(t *tes
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
+	// Defer order is LIFO: release() runs BEFORE ts.Close() even on early assertion failure.
 	defer ts.Close()
+	defer release()
 
 	srv := newTestHuaweiServerForTLS(t, ts, HuaweiPushSettings{
 		Type:         "huawei_rn",
@@ -721,7 +731,12 @@ func TestHuaweiOAuthCacheWaitHonorsCallerDeadlineWithoutCancellingRefresh(t *tes
 		tok, err := srv.getAccessToken(context.Background(), false)
 		callerBCh <- result{token: tok, err: err}
 	}()
-	<-oauthStarted
+
+	select {
+	case <-oauthStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OAuth request to start")
+	}
 
 	// Caller A has a short attempt deadline and must stop waiting promptly
 	// without cancelling the in-flight OAuth refresh for Caller B.
@@ -733,11 +748,74 @@ func TestHuaweiOAuthCacheWaitHonorsCallerDeadlineWithoutCancellingRefresh(t *tes
 	assert.Less(t, time.Since(start), 500*time.Millisecond)
 
 	// Release OAuth refresh: Caller B succeeds with a single OAuth request.
-	close(releaseOAuth)
-	resB := <-callerBCh
+	release()
+	var resB result
+	select {
+	case resB = <-callerBCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Caller B OAuth result")
+	}
 	require.NoError(t, resB.err)
 	assert.Equal(t, "fresh-tok", resB.token)
 	assert.Equal(t, int32(1), oauthCalls.Load())
+}
+
+func TestHuaweiHungOAuthExchangeBoundedByRetryTimeoutAllowsRetryRecovery(t *testing.T) {
+	var oauthCalls atomic.Int32
+	var sendCalls atomic.Int32
+	unblockFirst := make(chan struct{})
+	var unblockOnce sync.Once
+	unblock := func() { unblockOnce.Do(func() { close(unblockFirst) }) }
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/oauth2/v3/token":
+			n := oauthCalls.Add(1)
+			if n == 1 {
+				// First OAuth exchange hangs until the server's retryTimeout cancels it.
+				select {
+				case <-r.Context().Done():
+					return
+				case <-unblockFirst:
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"recovered-tok","expires_in":3600}`))
+		case "/v1/cid/messages:send":
+			sendCalls.Add(1)
+			assert.Equal(t, "Bearer recovered-tok", r.Header.Get("Authorization"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":"80000000","msg":"Success"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+	defer unblock()
+
+	srv := newTestHuaweiServerForTLS(t, ts, HuaweiPushSettings{
+		Type:         "huawei_rn",
+		ClientID:     "cid",
+		ClientSecret: "sec",
+		AuthURL:      ts.URL + "/oauth2/v3/token",
+		APIURL:       ts.URL,
+	}, newTestHuaweiLogger(t), nil, nil, 5, 1)
+	// Bound per-attempt and shared OAuth refresh timeout tightly so recovery is fast.
+	srv.retryTimeout = 120 * time.Millisecond
+
+	start := time.Now()
+	resp := srv.SendNotification(2, &model.PushNotification{
+		ServerId: "srv-1",
+		DeviceId: "hms-tok-1",
+		Type:     model.PushTypeMessage,
+	})
+	elapsed := time.Since(start)
+
+	assert.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+	assert.Equal(t, int32(2), oauthCalls.Load(), "second retry should launch a fresh OAuth exchange after hung first exchange times out")
+	assert.Equal(t, int32(1), sendCalls.Load())
+	assert.Less(t, elapsed, 4*time.Second)
 }
 
 func TestHuaweiHTTP401And429ClassifiedBeforeBodyReadError(t *testing.T) {
