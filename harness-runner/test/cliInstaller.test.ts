@@ -206,6 +206,39 @@ describe("ManagedCliInstaller", () => {
     expect(readFileSync(lockPath, "utf8")).toBe(replacementPayload);
   });
 
+  it("supersedes a stale reclaim guard via next generation without unlinking a concurrent live guard", async () => {
+    const toolDir = path.join(root, "antigravity");
+    mkdirSync(toolDir, { recursive: true });
+    const lockPath = path.join(toolDir, ".lock");
+    writeFileSync(lockPath, "2147483646");
+    const st = statSync(lockPath);
+    // Simulate a crashed earlier reclaimer that left a stale generation-0 guard behind.
+    const staleGuard0 = path.join(toolDir, `.lock.reclaim.${st.dev}-${st.ino}.0`);
+    writeFileSync(
+      staleGuard0,
+      JSON.stringify({ pid: 2147483646, hostname: hostname(), startedAt: new Date(0).toISOString(), token: "dead" }),
+    );
+
+    const asset = register("guard-race.tgz", goodTar("1"), "1.0.0");
+    let active = 0;
+    let maxConcurrent = 0;
+    const makeSlow = () =>
+      mk(async () => {
+        active++;
+        maxConcurrent = Math.max(maxConcurrent, active);
+        await new Promise((r) => setTimeout(r, 60));
+        active--;
+      });
+
+    const [a, b] = await Promise.all([makeSlow().ensure(asset), makeSlow().ensure(asset)]);
+    expect(a).toBe(b);
+    expect(maxConcurrent).toBe(1);
+    expect(requests).toBe(1);
+    // Stale generation-0 guard for the replaced inode is pruned once the winner holds its new lock.
+    const entries = readdirSync(toolDir);
+    expect(entries.some((e) => e.startsWith(".lock"))).toBe(false);
+  });
+
   it("does not load or trust a non-executable file as current", async () => {
     const inst = mk();
     await inst.ensure(register("a.tgz", goodTar("1"), "1.0.0"));
