@@ -347,14 +347,16 @@ func TestListenerDSNResolution(t *testing.T) {
 	require.Equal(t, 0, nodeA.HealthScore())
 	require.Equal(t, 0, nodeB.HealthScore())
 
-	// Confirm Postgres actually sees nodeB's listener connected using the libpq DSN's application_name.
-	var listenerCount int
-	err := db.QueryRow(`
-		SELECT COUNT(*) FROM pg_stat_activity
-		WHERE datname = current_database() AND application_name = $1
-	`, appName).Scan(&listenerCount)
-	require.NoError(t, err)
-	assert.Equal(t, 1, listenerCount, "pq.Listener should connect using ListenerDataSource")
+	// Confirm Postgres sees both nodeB's pq.Listener and leader advisory-lock session
+	// connected using the libpq DSN's application_name (S4).
+	require.Eventually(t, func() bool {
+		var listenerCount int
+		err := db.QueryRow(`
+			SELECT COUNT(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND application_name = $1
+		`, appName).Scan(&listenerCount)
+		return err == nil && listenerCount == 2
+	}, 3*time.Second, 20*time.Millisecond, "both pq.Listener and leader advisory-lock session should connect using ListenerDataSource")
 
 	// Send via nodeA (MasterDB) -> received by nodeB (libpq ListenerDataSource).
 	beforeMasterCalls := hostA.masterDBCalls.Load()
@@ -917,7 +919,7 @@ func TestHealthScoreAndReconnectCacheHealing(t *testing.T) {
 			}
 		}()
 
-		// Terminate B's dedicated pq.Listener backend.
+		// Terminate ONLY B's dedicated pq.Listener backend (not its leader advisory-lock session).
 		var terminated int
 		err := db.QueryRow(`
 			SELECT COUNT(*) FROM (
@@ -925,6 +927,7 @@ func TestHealthScoreAndReconnectCacheHealing(t *testing.T) {
 				FROM pg_stat_activity
 				WHERE datname = current_database()
 				  AND application_name = $1
+				  AND query LIKE 'LISTEN %'
 				  AND pid <> pg_backend_pid()
 			) t
 		`, appNameB).Scan(&terminated)

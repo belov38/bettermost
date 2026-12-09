@@ -117,7 +117,12 @@ type Cluster struct {
 
 	fastLaneCh  chan wireEnvelope
 	cacheHealCh chan struct{}
+	helloWakeCh chan struct{}
 	rpcSem      chan struct{}
+
+	peersMu  sync.RWMutex
+	peers    map[string]peerEntry
+	isLeader atomic.Bool
 }
 
 // New constructs a PostgreSQL-backed ClusterInterface for ps.
@@ -149,6 +154,7 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		listenerPingInterval: defaultListenerPingInterval,
 		handlers:             make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
 		rpcSem:               make(chan struct{}, defaultRPCLaneConcurrency),
+		peers:                make(map[string]peerEntry),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -285,6 +291,8 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.startupTimedOut.Store(false)
 	c.lateConnectHealed.Store(false)
 	c.pendingOutboundInvAll.Store(false)
+	c.isLeader.Store(false)
+	c.clearPeers()
 
 	c.sendMu.Lock()
 	c.acceptStopCh = make(chan struct{})
@@ -297,6 +305,8 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.fastLaneCh = make(chan wireEnvelope, defaultFastLaneQueueSize)
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
+	c.helloWakeCh = make(chan struct{}, 1)
+	helloWakeCh := c.helloWakeCh
 
 	connectedCh := make(chan struct{})
 	var connectedOnce sync.Once
@@ -322,7 +332,7 @@ func (c *Cluster) StartInterNodeCommunication() {
 		c.minReconnectInterval,
 		c.maxReconnectInterval,
 		func(ev pq.ListenerEventType, err error) {
-			c.handleListenerEvent(runCtx, cacheHealCh, markConnected, ev, err, dsn)
+			c.handleListenerEvent(runCtx, cacheHealCh, helloWakeCh, markConnected, ev, err, dsn)
 		},
 	)
 	c.listener = listener
@@ -353,6 +363,19 @@ func (c *Cluster) StartInterNodeCommunication() {
 	// Start periodic clusterevents TTL cleanup loop.
 	c.wg.Add(1)
 	go c.cleanupLoop(runCtx)
+
+	// Start presence beacon (hello/ping) and expiry loop.
+	c.wg.Add(1)
+	go c.presenceLoop(runCtx, helloWakeCh, broadcastCh)
+
+	// Start clusterdiscovery registration and heartbeat loop.
+	discoveryReadyCh := make(chan struct{})
+	c.wg.Add(1)
+	go c.discoveryLoop(runCtx, clusterName, nodeID, discoveryReadyCh)
+
+	// Start dedicated PostgreSQL session advisory-lock loop for soft IsLeader().
+	c.wg.Add(1)
+	go c.leaderLoop(runCtx, clusterName, dsn)
 
 	// Subscribe asynchronously so pq.Listener.Listen() can never block Server.Start() indefinitely.
 	subscribedCh := make(chan struct{})
@@ -386,6 +409,9 @@ func (c *Cluster) StartInterNodeCommunication() {
 		case <-runCtx.Done():
 			return
 		}
+		// Broadcast hello only after BOTH broadcastCh and nodeCh are subscribed so
+		// peers' direct nodeCh ping replies cannot race ahead of LISTEN nodeCh.
+		c.scheduleHello(helloWakeCh)
 		close(subscribedCh)
 		if c.startupTimedOut.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
 			c.scheduleCacheHeal(cacheHealCh, "late_subscribe")
@@ -399,6 +425,11 @@ func (c *Cluster) StartInterNodeCommunication() {
 	defer startupTimer.Stop()
 	select {
 	case <-subscribedCh:
+		select {
+		case <-discoveryReadyCh:
+		case <-runCtx.Done():
+		case <-startupTimer.C:
+		}
 		c.logInfo("Started PostgreSQL cluster inter-node communication",
 			mlog.String("cluster_name", clusterName),
 			mlog.String("node_id", nodeID),
@@ -427,6 +458,8 @@ func (c *Cluster) StopInterNodeCommunication() {
 	c.startedAtomic.Store(false)
 	c.connected.Store(false)
 
+	broadcastCh := c.activeBroadcastCh
+
 	// 1. Stop accepting new outbound sends and close outboundCh so the worker drains.
 	c.accepting.Store(false)
 	close(c.acceptStopCh)
@@ -446,15 +479,19 @@ func (c *Cluster) StopInterNodeCommunication() {
 	}
 	c.writeCancel()
 
-	// 3. Cancel listener/cleanup/fast-lane/cache-heal loops and close pq.Listener.
+	// 3. Best-effort broadcast bye beacon so live peers evict this node immediately.
+	c.sendBye(broadcastCh)
+
+	// 4. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal loops and close pq.Listener.
 	c.runCancel()
 	if c.listener != nil {
 		_ = c.listener.Close()
 		c.listener = nil
 	}
 
-	// 4. Wait for all background goroutines to exit cleanly.
+	// 5. Wait for all background goroutines (including leader unlock and discovery row delete) to exit cleanly.
 	c.wg.Wait()
+	c.clearPeers()
 }
 
 func (c *Cluster) Shutdown() {
@@ -789,6 +826,7 @@ func (c *Cluster) deleteOverflowPayload(ctx context.Context, refID string) {
 func (c *Cluster) handleListenerEvent(
 	runCtx context.Context,
 	cacheHealCh chan<- struct{},
+	helloWakeCh chan<- struct{},
 	markConnected func(),
 	ev pq.ListenerEventType,
 	err error,
@@ -807,7 +845,6 @@ func (c *Cluster) handleListenerEvent(
 		if c.startupTimedOut.Load() && c.lateConnectHealed.CompareAndSwap(false, true) {
 			c.scheduleCacheHeal(cacheHealCh, "late_connect")
 		}
-		c.onListenerConnected()
 	case pq.ListenerEventDisconnected:
 		c.connected.Store(false)
 		if err != nil {
@@ -829,12 +866,8 @@ func (c *Cluster) handleListenerEvent(
 			markConnected()
 		}
 		c.scheduleCacheHeal(cacheHealCh, "reconnected")
-		c.onListenerConnected()
+		c.scheduleHello(helloWakeCh)
 	}
-}
-
-func (c *Cluster) onListenerConnected() {
-	// Hook for Task 3 presence hello beacon.
 }
 
 func (c *Cluster) scheduleCacheHeal(ch chan<- struct{}, reason string) {
@@ -1008,7 +1041,7 @@ func (c *Cluster) handleFastLaneEnvelope(ctx context.Context, env wireEnvelope) 
 		}
 		c.dispatchClusterMessage(msg)
 	case kindHello, kindPing, kindBye:
-		c.handlePresenceEnvelope(env)
+		c.handlePresenceEnvelope(ctx, env)
 	case kindConfig:
 		c.handleConfigReload()
 	case kindRPCResult:
@@ -1072,29 +1105,13 @@ func (c *Cluster) cleanupExpiredEvents(ctx context.Context) (int64, error) {
 	return rows, nil
 }
 
-// --- Hooks and minimal safe stubs for Tasks 3 & 4 ---
-
-func (c *Cluster) handlePresenceEnvelope(_ wireEnvelope) {}
+// --- Hooks and minimal safe stubs for Task 4 ---
 
 func (c *Cluster) handleConfigReload() {}
 
 func (c *Cluster) dispatchRPCRequest(_ context.Context, _ wireEnvelope) {}
 
 func (c *Cluster) handleRPCResponse(_ context.Context, _ wireEnvelope) {}
-
-func (c *Cluster) IsLeader() bool {
-	return false
-}
-
-func (c *Cluster) GetMyClusterInfo() *model.ClusterInfo {
-	return &model.ClusterInfo{
-		Id: c.GetClusterId(),
-	}
-}
-
-func (c *Cluster) GetClusterInfos() ([]*model.ClusterInfo, error) {
-	return []*model.ClusterInfo{c.GetMyClusterInfo()}, nil
-}
 
 func (c *Cluster) SendClusterMessageToNode(_ string, _ *model.ClusterMessage) error {
 	return errNotImplementedYet
