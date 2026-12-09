@@ -347,6 +347,10 @@ func (s *SqlAgentHarnessStore) InvalidateProviderAuthAttemptsForEnv(rctx request
 		} else {
 			q = q.Where(sq.NotEq{"conngen": int64(exceptConnGen)})
 		}
+	} else if connectedNodeID != "" {
+		// Node-scoped invalidation (e.g. startup crash recovery): expire only this node's
+		// abandoned attempts so another node's live takeover attempt is never touched.
+		q = q.Where(sq.Eq{"connectednodeid": connectedNodeID})
 	}
 
 	res, err := s.GetMaster().ExecBuilder(q)

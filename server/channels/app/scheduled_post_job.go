@@ -5,6 +5,8 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"net/http"
@@ -251,20 +253,17 @@ func (a *App) postScheduledPost(rctx request.CTX, scheduledPost *model.Scheduled
 		return scheduledPostFailed, err
 	}
 
-	// Atomically claim this (scheduled_post_id, scheduled_at) occurrence in the primary DB
-	// before calling CreatePost so that even if a long-running batch loses its cluster.Mutex
-	// lease, no second node can publish a duplicate occurrence.
+	// Two-phase recoverable claim for this (scheduled_post_id, scheduled_at) occurrence in the
+	// primary DB before calling CreatePost:
+	// - Phase 1 writes a short-lived "claiming" lease (2m) via atomic CAS.
+	// - Before calling CreatePost we tag the post with Props["scheduled_post_occurrence"].
+	// - Phase 2 promotes the claim to "posted" (24h TTL) via CAS conditioned on our claim token.
+	// If a pod crashes while "claiming", another pod inspects the primary Posts table once the
+	// 2m lease expires: if the post was committed, it promotes the claim and finalizes the
+	// ScheduledPosts row without duplicating; if not committed, it takes over the claim and sends it.
+	occurrenceID := fmt.Sprintf("%s:%d", scheduledPost.Id, scheduledPost.ScheduledAt)
 	claimKey := fmt.Sprintf("sched_post_claim_%s_%d", scheduledPost.Id, scheduledPost.ScheduledAt)
-	claimed, claimErr := a.Srv().Platform().SetPluginKeyWithOptions(
-		model.CoreServerPluginID,
-		claimKey,
-		[]byte{1},
-		model.PluginKVSetOptions{
-			Atomic:          true,
-			OldValue:        nil,
-			ExpireInSeconds: 24 * 60 * 60,
-		},
-	)
+	claimRaw, alreadyPosted, skipClaim, claimErr := a.claimScheduledPostOccurrence(rctx, scheduledPost, occurrenceID, claimKey)
 	if claimErr != nil {
 		rctx.Logger().Error(
 			"App.processScheduledPostBatch: failed to claim scheduled post occurrence",
@@ -275,28 +274,32 @@ func (a *App) postScheduledPost(rctx request.CTX, scheduledPost *model.Scheduled
 		scheduledPost.ErrorCode = model.ScheduledPostErrorUnknownError
 		return scheduledPostFailed, claimErr
 	}
-	if !claimed {
+	if alreadyPosted {
+		return scheduledPostPosted, nil
+	}
+	if skipClaim {
 		rctx.Logger().Info(
-			"App.processScheduledPostBatch: skipping scheduled post occurrence already claimed by another node",
+			"App.processScheduledPostBatch: skipping scheduled post occurrence actively claimed by another node",
 			mlog.String("scheduled_post_id", scheduledPost.Id),
 			mlog.Int("scheduled_at", scheduledPost.ScheduledAt),
 		)
 		return scheduledPostAlreadyClaimed, nil
 	}
 
-	_, _, appErr = a.CreatePost(rctx.WithContext(context.WithValue(rctx.Context(), model.PostContextKeyIsScheduledPost, true)), post, channel, model.CreatePostFlags{
+	post.AddProp(scheduledPostOccurrenceProp, occurrenceID)
+	createdPost, _, appErr := a.CreatePost(rctx.WithContext(context.WithValue(rctx.Context(), model.PostContextKeyIsScheduledPost, true)), post, channel, model.CreatePostFlags{
 		TriggerWebhooks: true,
 		SetOnline:       false,
 	})
 	if appErr != nil {
-		// Release the occurrence claim if post creation failed so an explicit retry can proceed.
+		// Release ONLY our own claim token if post creation failed so an explicit retry can proceed.
 		_, _ = a.Srv().Platform().SetPluginKeyWithOptions(
 			model.CoreServerPluginID,
 			claimKey,
 			nil,
 			model.PluginKVSetOptions{
 				Atomic:   true,
-				OldValue: []byte{1},
+				OldValue: claimRaw,
 			},
 		)
 		rctx.Logger().Error(
@@ -311,7 +314,179 @@ func (a *App) postScheduledPost(rctx request.CTX, scheduledPost *model.Scheduled
 		return scheduledPostFailed, appErr
 	}
 
+	postedPayload, _ := json.Marshal(scheduledPostClaim{
+		State:  scheduledPostClaimStatePosted,
+		PostId: createdPost.Id,
+	})
+	_, _ = a.Srv().Platform().SetPluginKeyWithOptions(
+		model.CoreServerPluginID,
+		claimKey,
+		postedPayload,
+		model.PluginKVSetOptions{
+			Atomic:          true,
+			OldValue:        claimRaw,
+			ExpireInSeconds: scheduledPostClaimPostedTTLSeconds,
+		},
+	)
+
 	return scheduledPostPosted, nil
+}
+
+const (
+	scheduledPostOccurrenceProp        = "scheduled_post_occurrence"
+	scheduledPostClaimStateClaiming    = "claiming"
+	scheduledPostClaimStatePosted      = "posted"
+	scheduledPostClaimLeaseMs          = int64(2 * time.Minute / time.Millisecond)
+	scheduledPostClaimPostedTTLSeconds = 24 * 60 * 60
+)
+
+type scheduledPostClaim struct {
+	State      string `json:"state"`
+	Token      string `json:"token,omitempty"`
+	ClaimedAt  int64  `json:"claimed_at,omitempty"`
+	ClaimUntil int64  `json:"claim_until,omitempty"`
+	PostId     string `json:"post_id,omitempty"`
+}
+
+func (a *App) scheduledPostQueryTimeout() time.Duration {
+	if a.Config() != nil && a.Config().SqlSettings.QueryTimeout != nil && *a.Config().SqlSettings.QueryTimeout > 0 {
+		return time.Duration(*a.Config().SqlSettings.QueryTimeout) * time.Second
+	}
+	return 30 * time.Second
+}
+
+func (a *App) readScheduledPostClaimPrimary(claimKey string) (*scheduledPostClaim, []byte, error) {
+	var raw []byte
+	if db := a.Srv().Store().GetInternalMasterDB(); db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), a.scheduledPostQueryTimeout())
+		defer cancel()
+		err := db.QueryRowContext(
+			ctx,
+			`SELECT PValue FROM PluginKeyValueStore WHERE PluginId = $1 AND PKey = $2 AND (ExpireAt = 0 OR ExpireAt > $3)`,
+			model.CoreServerPluginID,
+			claimKey,
+			model.GetMillis(),
+		).Scan(&raw)
+		if err != nil {
+			if stderrors.Is(err, sql.ErrNoRows) {
+				return nil, nil, nil
+			}
+			return nil, nil, err
+		}
+	} else {
+		var appErr *model.AppError
+		raw, appErr = a.Srv().Platform().KVGet(model.CoreServerPluginID, claimKey)
+		if appErr != nil {
+			return nil, nil, appErr
+		}
+	}
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+	var claim scheduledPostClaim
+	if err := json.Unmarshal(raw, &claim); err != nil {
+		return nil, raw, nil
+	}
+	return &claim, raw, nil
+}
+
+func (a *App) findCommittedScheduledPostPrimary(scheduledPost *model.ScheduledPost, occurrenceID string, sinceMillis int64) (string, error) {
+	db := a.Srv().Store().GetInternalMasterDB()
+	if db == nil {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), a.scheduledPostQueryTimeout())
+	defer cancel()
+	var postID string
+	err := db.QueryRowContext(
+		ctx,
+		`SELECT Id FROM Posts WHERE ChannelId = $1 AND UserId = $2 AND CreateAt >= $3 AND Props->>'scheduled_post_occurrence' = $4 LIMIT 1`,
+		scheduledPost.ChannelId,
+		scheduledPost.UserId,
+		sinceMillis,
+		occurrenceID,
+	).Scan(&postID)
+	if err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return postID, nil
+}
+
+func (a *App) claimScheduledPostOccurrence(
+	_ request.CTX,
+	scheduledPost *model.ScheduledPost,
+	occurrenceID, claimKey string,
+) (claimRaw []byte, alreadyPosted bool, skip bool, err error) {
+	nowMs := model.GetMillis()
+	existing, oldRaw, readErr := a.readScheduledPostClaimPrimary(claimKey)
+	if readErr != nil {
+		return nil, false, false, readErr
+	}
+
+	if existing != nil {
+		if existing.State == scheduledPostClaimStatePosted {
+			return nil, true, false, nil
+		}
+		if existing.State == scheduledPostClaimStateClaiming {
+			if existing.ClaimUntil > nowMs {
+				return nil, false, true, nil
+			}
+			// Abandoned claim: check durable primary Posts table to distinguish a pod crash
+			// before CreatePost from a crash after CreatePost committed.
+			committedPostID, findErr := a.findCommittedScheduledPostPrimary(scheduledPost, occurrenceID, existing.ClaimedAt-5000)
+			if findErr != nil {
+				return nil, false, false, findErr
+			}
+			if committedPostID != "" {
+				postedPayload, _ := json.Marshal(scheduledPostClaim{
+					State:  scheduledPostClaimStatePosted,
+					PostId: committedPostID,
+				})
+				_, _ = a.Srv().Platform().SetPluginKeyWithOptions(
+					model.CoreServerPluginID,
+					claimKey,
+					postedPayload,
+					model.PluginKVSetOptions{
+						Atomic:          true,
+						OldValue:        oldRaw,
+						ExpireInSeconds: scheduledPostClaimPostedTTLSeconds,
+					},
+				)
+				return nil, true, false, nil
+			}
+		}
+	}
+
+	newClaim, marshalErr := json.Marshal(scheduledPostClaim{
+		State:      scheduledPostClaimStateClaiming,
+		Token:      model.NewId(),
+		ClaimedAt:  nowMs,
+		ClaimUntil: nowMs + scheduledPostClaimLeaseMs,
+	})
+	if marshalErr != nil {
+		return nil, false, false, marshalErr
+	}
+
+	ok, setErr := a.Srv().Platform().SetPluginKeyWithOptions(
+		model.CoreServerPluginID,
+		claimKey,
+		newClaim,
+		model.PluginKVSetOptions{
+			Atomic:          true,
+			OldValue:        oldRaw,
+			ExpireInSeconds: scheduledPostClaimPostedTTLSeconds,
+		},
+	)
+	if setErr != nil {
+		return nil, false, false, setErr
+	}
+	if !ok {
+		return nil, false, true, nil
+	}
+	return newClaim, false, false, nil
 }
 
 // canPostScheduledPost checks whether the scheduled post be created based on permissions and other checks.

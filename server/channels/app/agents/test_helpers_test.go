@@ -1523,6 +1523,10 @@ func (m *memHarnessStore) InvalidateProviderAuthAttemptsForEnv(_ request.CTX, en
 			if a.ConnGen == exceptConnGen && (connectedNodeID == "" || a.ConnectedNodeId == connectedNodeID) {
 				continue
 			}
+		} else if connectedNodeID != "" {
+			if a.ConnectedNodeId != connectedNodeID {
+				continue
+			}
 		}
 		a.State = "expired"
 		a.ChallengeCiphertext = nil

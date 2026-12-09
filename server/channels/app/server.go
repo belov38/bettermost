@@ -2294,17 +2294,27 @@ func (c *serverSchedulerCoordinator) TryLock(name string) (func(), bool, error) 
 	return mutex.Unlock, true, nil
 }
 
-func (c *serverSchedulerCoordinator) GetNextRun(name string) (*jobs.SchedulerNextRun, error) {
+func (c *serverSchedulerCoordinator) queryTimeout() time.Duration {
+	if c != nil && c.srv != nil && c.srv.Config() != nil && c.srv.Config().SqlSettings.QueryTimeout != nil && *c.srv.Config().SqlSettings.QueryTimeout > 0 {
+		return time.Duration(*c.srv.Config().SqlSettings.QueryTimeout) * time.Second
+	}
+	return 30 * time.Second
+}
+
+func (c *serverSchedulerCoordinator) GetNextRun(name string) (*jobs.SchedulerNextRun, []byte, error) {
 	if c == nil || c.srv == nil || c.srv.platform == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	key := "job_sched_next_" + name
 	var raw []byte
 	if c.srv.Store() != nil && c.srv.Store().GetInternalMasterDB() != nil {
-		// Read directly from the primary database so a lagging read replica cannot
-		// return an absent or stale deadline immediately after another pod updates it.
+		// Read directly from the primary database with the configured SqlSettings.QueryTimeout
+		// so neither replica lag nor an unbounded query can compromise scheduler coordination.
+		ctx, cancel := context.WithTimeout(context.Background(), c.queryTimeout())
+		defer cancel()
 		var val []byte
-		err := c.srv.Store().GetInternalMasterDB().QueryRow(
+		err := c.srv.Store().GetInternalMasterDB().QueryRowContext(
+			ctx,
 			`SELECT PValue FROM PluginKeyValueStore WHERE PluginId = $1 AND PKey = $2 AND (ExpireAt = 0 OR ExpireAt > $3)`,
 			model.CoreServerPluginID,
 			key,
@@ -2312,57 +2322,62 @@ func (c *serverSchedulerCoordinator) GetNextRun(name string) (*jobs.SchedulerNex
 		).Scan(&val)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return nil, nil
+				return nil, nil, nil
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		raw = val
 	} else {
 		var appErr *model.AppError
 		raw, appErr = c.srv.platform.KVGet(model.CoreServerPluginID, key)
 		if appErr != nil {
-			return nil, appErr
+			return nil, nil, appErr
 		}
 	}
 	if len(raw) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var persisted jobs.SchedulerNextRun
 	if err := json.Unmarshal(raw, &persisted); err == nil && !persisted.NextRun.IsZero() {
-		return &persisted, nil
+		return &persisted, raw, nil
 	}
 	// Backward compatibility with plain unix-ms values written by earlier builds.
 	ms, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
 	if err != nil || ms <= 0 {
-		return nil, nil
+		return nil, raw, nil
 	}
-	return &jobs.SchedulerNextRun{NextRun: time.UnixMilli(ms)}, nil
+	return &jobs.SchedulerNextRun{NextRun: time.UnixMilli(ms)}, raw, nil
 }
 
-func (c *serverSchedulerCoordinator) SetNextRun(name string, next jobs.SchedulerNextRun) error {
+func (c *serverSchedulerCoordinator) CompareAndSetNextRun(name string, oldRaw []byte, next jobs.SchedulerNextRun) ([]byte, bool, error) {
 	if c == nil || c.srv == nil || c.srv.platform == nil {
-		return nil
+		return nil, false, nil
 	}
 	payload, err := json.Marshal(next)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	ttlSecs := int64(time.Until(next.NextRun).Seconds()) + 3600
 	if ttlSecs < 3600 {
 		ttlSecs = 3600
 	}
-	_, appErr := c.srv.platform.SetPluginKeyWithOptions(
+	ok, appErr := c.srv.platform.SetPluginKeyWithOptions(
 		model.CoreServerPluginID,
 		"job_sched_next_"+name,
 		payload,
 		model.PluginKVSetOptions{
+			Atomic:          true,
+			OldValue:        oldRaw,
 			ExpireInSeconds: ttlSecs,
 		},
 	)
 	if appErr != nil {
-		return appErr
+		return nil, false, appErr
 	}
-	return nil
+	if !ok {
+		return nil, false, nil
+	}
+	return payload, true, nil
 }
 
 func emailBatchingSettingChanged(oldCfg, newCfg *model.Config) bool {

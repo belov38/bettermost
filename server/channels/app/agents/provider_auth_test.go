@@ -863,4 +863,14 @@ func TestProviderAuthManager_ProgressRetriesAndCrossNodeSafety(t *testing.T) {
 	canceledView, err := orchB.CancelProviderAuthAttempt(request.EmptyContext(nil), ownerID, sessionID, provider.Id, rec.attemptID)
 	require.NoError(t, err)
 	assert.Equal(t, "canceled", canceledView.State)
+
+	// 5. Startup recovery on pod-a (invalidateEnv with exceptConnGen=0) must only expire pod-a's
+	// own attempts and never expire a live takeover attempt created on pod-b.
+	podB := newPersistentProviderAuthManager(flakyStore, signer, "pod-b", logger)
+	recB, err := podB.reserveAttempt(ownerID, sessionID, env.Id, 99, provider, model.ProviderAuthMethodDeviceCode, 300)
+	require.NoError(t, err)
+	podA.invalidateEnv(env.Id, 0)
+	stillLiveB, err := podB.getAttemptForSession(ownerID, sessionID, env.Id, provider.Id, recB.attemptID)
+	require.NoError(t, err)
+	assert.Equal(t, "starting", stillLiveB.State, "pod-a startup invalidation must not expire pod-b's live attempt")
 }

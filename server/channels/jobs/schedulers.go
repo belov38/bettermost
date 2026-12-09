@@ -11,6 +11,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 type Scheduler interface {
@@ -175,9 +176,37 @@ func scheduleFingerprint(scheduler Scheduler, cfg *model.Config) string {
 	return ""
 }
 
+const schedulerClaimLeaseDuration = time.Minute
+
+var allSchedulerJobStatuses = []string{
+	model.JobStatusPending,
+	model.JobStatusInProgress,
+	model.JobStatusSuccess,
+	model.JobStatusWarning,
+	model.JobStatusError,
+	model.JobStatusCancelRequested,
+	model.JobStatusCanceled,
+}
+
+func (schedulers *Schedulers) hasJobCreatedSince(jobType string, since time.Time) (bool, error) {
+	if schedulers.jobs == nil || schedulers.jobs.Store == nil {
+		return false, nil
+	}
+	job, err := schedulers.jobs.Store.Job().GetNewestJobByStatusesAndType(allSchedulerJobStatuses, jobType)
+	var nfErr *store.ErrNotFound
+	if err != nil {
+		if errors.As(err, &nfErr) {
+			return false, nil
+		}
+		return false, err
+	}
+	return job != nil && job.CreateAt >= since.UnixMilli(), nil
+}
+
 func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Config, name string, now time.Time, scheduler Scheduler) *model.AppError {
 	coord := schedulers.jobs.getSchedulerCoordinator()
 	var prevShared *SchedulerNextRun
+	var prevRaw []byte
 	var fp string
 	if coord != nil {
 		unlock, acquired, lockErr := coord.TryLock(name)
@@ -192,16 +221,45 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 		defer unlock()
 
 		fp = scheduleFingerprint(scheduler, cfg)
-		shared, getErr := coord.GetNextRun(name)
+		shared, raw, getErr := coord.GetNextRun(name)
 		if getErr != nil {
 			mlog.Warn("Failed to read shared next run time for job scheduler", mlog.String("scheduler", name), mlog.Err(getErr))
 			return nil
 		}
 		prevShared = shared
-		if shared != nil && shared.Fingerprint == fp && shared.NextRun.After(time.Now()) {
-			next := shared.NextRun
-			schedulers.nextRunTimes[name] = &next
-			return nil
+		prevRaw = raw
+		if shared != nil && shared.Fingerprint == fp {
+			checkNow := time.Now()
+			if shared.ClaimToken == "" {
+				if shared.NextRun.After(checkNow) {
+					next := shared.NextRun
+					schedulers.nextRunTimes[name] = &next
+					return nil
+				}
+			} else {
+				// Another node claimed this interval and is either still creating the job or crashed mid-flight.
+				if shared.ClaimUntil.After(checkNow) {
+					mlog.Debug("Skipping job scheduler tick because another node holds an active interval claim", mlog.String("scheduler", name))
+					return nil
+				}
+				// Claim lease expired: inspect the durable Jobs table to distinguish an abandoned
+				// claim (pod crashed before ScheduleJob) from an already-created job (pod crashed before finalize).
+				created, checkErr := schedulers.hasJobCreatedSince(name, shared.ClaimedAt)
+				if checkErr != nil {
+					mlog.Warn("Failed to verify abandoned scheduler claim against job store", mlog.String("scheduler", name), mlog.Err(checkErr))
+					return nil
+				}
+				if created {
+					finalized := SchedulerNextRun{NextRun: shared.NextRun, Fingerprint: fp}
+					if _, _, finErr := coord.CompareAndSetNextRun(name, raw, finalized); finErr != nil {
+						mlog.Warn("Failed to finalize recovered scheduler interval claim", mlog.String("scheduler", name), mlog.Err(finErr))
+					}
+					next := shared.NextRun
+					schedulers.nextRunTimes[name] = &next
+					return nil
+				}
+				// No job was created for the abandoned claim; fall through to take it over via CAS on prevRaw.
+			}
 		}
 	}
 
@@ -217,28 +275,54 @@ func (schedulers *Schedulers) runDueScheduler(rctx request.CTX, cfg *model.Confi
 
 	nextRun := scheduler.NextScheduleTime(cfg, now, true, lastSuccessfulJob)
 
-	// Claim the upcoming interval durably BEFORE creating the job so a SetNextRun failure
-	// cannot leave a newly created job unrecorded and cause another node to schedule a duplicate.
+	// Phase 1: Atomically claim this interval conditioned on prevRaw BEFORE creating the job.
+	// If our mutex expired while reading store state and another node already claimed/advanced
+	// the interval, CAS returns ok==false and we abort without creating a duplicate job.
+	var claimRaw []byte
+	var claimAt time.Time
 	if coord != nil && nextRun != nil {
-		if setErr := coord.SetNextRun(name, SchedulerNextRun{NextRun: *nextRun, Fingerprint: fp}); setErr != nil {
-			mlog.Warn("Failed to persist shared next run time for job scheduler; skipping job creation", mlog.String("scheduler", name), mlog.Err(setErr))
+		claimAt = time.Now()
+		claim := SchedulerNextRun{
+			NextRun:     *nextRun,
+			Fingerprint: fp,
+			ClaimToken:  model.NewId(),
+			ClaimedAt:   claimAt,
+			ClaimUntil:  claimAt.Add(schedulerClaimLeaseDuration),
+		}
+		var ok bool
+		var setErr error
+		claimRaw, ok, setErr = coord.CompareAndSetNextRun(name, prevRaw, claim)
+		if setErr != nil {
+			mlog.Warn("Failed to persist shared claim for job scheduler; skipping job creation", mlog.String("scheduler", name), mlog.Err(setErr))
+			return nil
+		}
+		if !ok {
+			mlog.Debug("Skipping job scheduler execution because another node updated the shared interval claim", mlog.String("scheduler", name))
 			return nil
 		}
 	}
 
 	if _, err := scheduler.ScheduleJob(rctx, cfg, pendingJobs, lastSuccessfulJob); err != nil {
-		if coord != nil && nextRun != nil {
-			// Best-effort rollback of the interval claim only when ScheduleJob failed before
-			// creating a pending job.
-			if pj, pjErr := schedulers.jobs.CheckForPendingJobsByType(name); pjErr == nil && !pj {
-				if prevShared != nil {
-					_ = coord.SetNextRun(name, *prevShared)
+		if coord != nil && nextRun != nil && len(claimRaw) > 0 {
+			// Conditional rollback strictly fenced on claimRaw so a stale holder can never
+			// overwrite a successor's claim. Only roll back if no job was actually created.
+			if created, checkErr := schedulers.hasJobCreatedSince(name, claimAt); checkErr == nil && !created {
+				if prevShared != nil && prevShared.ClaimToken == "" {
+					_, _, _ = coord.CompareAndSetNextRun(name, claimRaw, *prevShared)
 				} else {
-					_ = coord.SetNextRun(name, SchedulerNextRun{NextRun: now, Fingerprint: fp})
+					_, _, _ = coord.CompareAndSetNextRun(name, claimRaw, SchedulerNextRun{NextRun: now, Fingerprint: fp})
 				}
 			}
 		}
 		return err
+	}
+
+	// Phase 2: Promote the short-lived claim to a finalized deadline, fenced on claimRaw.
+	if coord != nil && nextRun != nil && len(claimRaw) > 0 {
+		finalized := SchedulerNextRun{NextRun: *nextRun, Fingerprint: fp}
+		if _, _, finErr := coord.CompareAndSetNextRun(name, claimRaw, finalized); finErr != nil {
+			mlog.Warn("Failed to finalize shared next run time for job scheduler", mlog.String("scheduler", name), mlog.Err(finErr))
+		}
 	}
 
 	schedulers.nextRunTimes[name] = nextRun

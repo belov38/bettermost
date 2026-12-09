@@ -3,6 +3,8 @@
 package jobs
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"sync"
@@ -242,14 +244,15 @@ func TestRandomDelay(t *testing.T) {
 type fakeSchedulerCoordinator struct {
 	mu      sync.Mutex
 	locked  map[string]bool
-	nextRun map[string]SchedulerNextRun
+	rawData map[string][]byte
 	setErr  error
+	onCAS   func(name string)
 }
 
 func newFakeSchedulerCoordinator() *fakeSchedulerCoordinator {
 	return &fakeSchedulerCoordinator{
 		locked:  make(map[string]bool),
-		nextRun: make(map[string]SchedulerNextRun),
+		rawData: make(map[string][]byte),
 	}
 }
 
@@ -267,24 +270,50 @@ func (f *fakeSchedulerCoordinator) TryLock(name string) (func(), bool, error) {
 	}, true, nil
 }
 
-func (f *fakeSchedulerCoordinator) GetNextRun(name string) (*SchedulerNextRun, error) {
+func (f *fakeSchedulerCoordinator) GetNextRun(name string) (*SchedulerNextRun, []byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	nr, ok := f.nextRun[name]
-	if !ok {
-		return nil, nil
+	raw, ok := f.rawData[name]
+	if !ok || len(raw) == 0 {
+		return nil, nil, nil
 	}
-	cp := nr
-	return &cp, nil
+	var nr SchedulerNextRun
+	if err := json.Unmarshal(raw, &nr); err != nil {
+		return nil, raw, err
+	}
+	cp := append([]byte(nil), raw...)
+	return &nr, cp, nil
 }
 
-func (f *fakeSchedulerCoordinator) SetNextRun(name string, next SchedulerNextRun) error {
+func (f *fakeSchedulerCoordinator) CompareAndSetNextRun(name string, oldRaw []byte, next SchedulerNextRun) ([]byte, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.setErr != nil {
-		return f.setErr
+	if f.onCAS != nil {
+		f.onCAS(name)
 	}
-	f.nextRun[name] = next
+	if f.setErr != nil {
+		return nil, false, f.setErr
+	}
+	cur := f.rawData[name]
+	if !bytes.Equal(cur, oldRaw) {
+		return nil, false, nil
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return nil, false, err
+	}
+	f.rawData[name] = encoded
+	return append([]byte(nil), encoded...), true, nil
+}
+
+func (f *fakeSchedulerCoordinator) forceSet(name string, next SchedulerNextRun) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	f.rawData[name] = encoded
 	return nil
 }
 
@@ -359,7 +388,7 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 
 	require.NotNil(t, nodeA.schedulers.nextRunTimes[model.JobTypeHealthCheck])
 	require.NotNil(t, nodeB.schedulers.nextRunTimes[model.JobTypeHealthCheck])
-	assert.Equal(t, *nodeA.schedulers.nextRunTimes[model.JobTypeHealthCheck], *nodeB.schedulers.nextRunTimes[model.JobTypeHealthCheck])
+	assert.True(t, nodeA.schedulers.nextRunTimes[model.JobTypeHealthCheck].Equal(*nodeB.schedulers.nextRunTimes[model.JobTypeHealthCheck]))
 
 	// Changing the schedule config fingerprint invalidates the obsolete future deadline.
 	sharedCounter.mu.Lock()
@@ -370,18 +399,84 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 	assert.Equal(t, 2, sharedCounter.calls, "schedule config change must invalidate obsolete shared deadline")
 	sharedCounter.mu.Unlock()
 
-	// If SetNextRun fails before job creation, ScheduleJob must NOT run (no duplicate job on retry).
-	require.NoError(t, coord.SetNextRun(model.JobTypeHealthCheck, SchedulerNextRun{NextRun: now.Add(-time.Minute), Fingerprint: "daily:00:15:00"}))
+	// If CompareAndSetNextRun fails before job creation, ScheduleJob must NOT run (no duplicate job on retry).
+	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{NextRun: now.Add(-time.Minute), Fingerprint: "daily:00:15:00"}))
 	coord.mu.Lock()
 	coord.setErr = errors.New("db unavailable")
 	coord.mu.Unlock()
 	require.Nil(t, nodeA.schedulers.runDueScheduler(rctx, nodeA.Config(), model.JobTypeHealthCheck, now, sharedCounter))
 	sharedCounter.mu.Lock()
-	assert.Equal(t, 2, sharedCounter.calls, "ScheduleJob must not run when SetNextRun fails to claim interval")
+	assert.Equal(t, 2, sharedCounter.calls, "ScheduleJob must not run when CompareAndSetNextRun fails to claim interval")
 	sharedCounter.mu.Unlock()
 	coord.mu.Lock()
 	coord.setErr = nil
 	coord.mu.Unlock()
+
+	// If our mutex expired and another node modified the record before our CAS, we must abort without creating a duplicate.
+	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{NextRun: now.Add(-time.Minute), Fingerprint: "daily:00:15:00"}))
+	injectedOnce := false
+	coord.mu.Lock()
+	coord.onCAS = func(name string) {
+		if !injectedOnce {
+			injectedOnce = true
+			// Simulate successor advancing the record after mutex lease loss.
+			encoded, _ := json.Marshal(SchedulerNextRun{NextRun: now.Add(2 * time.Hour), Fingerprint: "daily:00:15:00"})
+			coord.rawData[name] = encoded
+		}
+	}
+	coord.mu.Unlock()
+	require.Nil(t, nodeA.schedulers.runDueScheduler(rctx, nodeA.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+	coord.mu.Lock()
+	coord.onCAS = nil
+	coord.mu.Unlock()
+	sharedCounter.mu.Lock()
+	assert.Equal(t, 2, sharedCounter.calls, "stale lock owner must abort when CAS detects a newer record")
+	sharedCounter.mu.Unlock()
+
+	// Abandoned claim (pod crashed BEFORE ScheduleJob): expired ClaimUntil with no recent job allows peer recovery.
+	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{
+		NextRun:     now.Add(time.Hour),
+		Fingerprint: "daily:00:15:00",
+		ClaimToken:  "dead-pod-token",
+		ClaimedAt:   now.Add(-2 * time.Minute),
+		ClaimUntil:  now.Add(-time.Minute),
+	}))
+	require.Nil(t, nodeB.schedulers.runDueScheduler(rctx, nodeB.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+	sharedCounter.mu.Lock()
+	assert.Equal(t, 3, sharedCounter.calls, "peer must recover abandoned claim when no job was created")
+	sharedCounter.mu.Unlock()
+
+	// Abandoned claim (pod crashed AFTER ScheduleJob before finalize): expired ClaimUntil WITH a job created at >= ClaimedAt promotes without duplicate.
+	mockStoreC := &storetest.Store{}
+	mockStoreC.JobStore.On("GetCountByStatusAndType", mock.AnythingOfType("string"), mock.AnythingOfType("string")).Return(int64(0), nil)
+	mockStoreC.JobStore.On("GetNewestJobByStatusesAndType", mock.AnythingOfType("[]string"), mock.AnythingOfType("string")).Return(&model.Job{
+		Id:       model.NewId(),
+		CreateAt: now.Add(-90 * time.Second).UnixMilli(),
+	}, nil)
+	cfgC := &model.Config{}
+	cfgC.SetDefaults()
+	nodeC := &JobServer{
+		Store:         mockStoreC,
+		ConfigService: &testutils.StaticConfigService{Cfg: cfgC},
+	}
+	nodeC.initSchedulers()
+	nodeC.SetSchedulerCoordinator(coord)
+	nodeC.RegisterJobType(model.JobTypeHealthCheck, nil, sharedCounter)
+	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{
+		NextRun:     now.Add(time.Hour),
+		Fingerprint: "daily:00:15:00",
+		ClaimToken:  "dead-after-create",
+		ClaimedAt:   now.Add(-2 * time.Minute),
+		ClaimUntil:  now.Add(-time.Minute),
+	}))
+	require.Nil(t, nodeC.schedulers.runDueScheduler(rctx, nodeC.Config(), model.JobTypeHealthCheck, now, sharedCounter))
+	sharedCounter.mu.Lock()
+	assert.Equal(t, 3, sharedCounter.calls, "peer must finalize recovered claim without creating a duplicate when job already exists")
+	sharedCounter.mu.Unlock()
+	finalRec, _, err := coord.GetNextRun(model.JobTypeHealthCheck)
+	require.NoError(t, err)
+	require.NotNil(t, finalRec)
+	assert.Empty(t, finalRec.ClaimToken, "recovered claim must be finalized")
 
 	// When the lock is currently held by another node, a peer skips cleanly.
 	unlock, acquired, err := coord.TryLock(model.JobTypeHealthCheck)
@@ -390,10 +485,10 @@ func TestLeaderlessSchedulerCoordinator(t *testing.T) {
 	defer unlock()
 
 	// Force sharedNextRun into the past so only the lock prevents scheduling.
-	require.NoError(t, coord.SetNextRun(model.JobTypeHealthCheck, SchedulerNextRun{NextRun: now.Add(-time.Minute), Fingerprint: "daily:00:15:00"}))
+	require.NoError(t, coord.forceSet(model.JobTypeHealthCheck, SchedulerNextRun{NextRun: now.Add(-time.Minute), Fingerprint: "daily:00:15:00"}))
 	require.Nil(t, nodeB.schedulers.runDueScheduler(rctx, nodeB.Config(), model.JobTypeHealthCheck, now, sharedCounter))
 	sharedCounter.mu.Lock()
-	assert.Equal(t, 2, sharedCounter.calls, "node must skip when another node currently holds the scheduler lock")
+	assert.Equal(t, 3, sharedCounter.calls, "node must skip when another node currently holds the scheduler lock")
 	sharedCounter.mu.Unlock()
 
 	// Coordinator reads must remain independent of JobServer.mut (never deadlock with StopSchedulers).
