@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -26,26 +27,26 @@ import (
 )
 
 const (
-	defaultDockerSocketPath     = "/var/run/docker.sock"
-	defaultDockerAPIVersion     = "v1.43"
-	defaultDockerBaseURL        = "http://docker"
-	defaultDockerRunnerImage    = defaultK8sRunnerImage
-	defaultDockerCPULimit       = defaultK8sCPULimit
-	defaultDockerMemoryLimit    = defaultK8sMemoryLimit
-	defaultDockerPidsLimit      = int64(512)
-	dockerRunnerUserSpec        = "1000:1000"
-	dockerStopTimeoutSecs       = 30
-	dockerMaxErrorBodyBytes     = 4096
-	dockerResourceNamePrefix    = "bettermost-agent-"
-	dockerSecretsHashLabel      = "bettermost.io/secrets-hash"
-	dockerSecretKeysLabel       = "bettermost.io/secret-keys"
-	dockerEnvironmentIDLabel    = "bettermost.io/environment-id"
-	dockerOwnerUserIDLabel      = "bettermost.io/owner-user-id"
-	dockerAppNameLabel          = "app.bettermost.io/name"
-	dockerManagedByLabel        = "app.bettermost.io/managed-by"
-	dockerRunnerTokenEnvKey     = "BETTERMOST_RUNNER_TOKEN"
-	dockerRequestTimeout        = 30 * time.Second
-	dockerDialTimeout           = 10 * time.Second
+	defaultDockerSocketPath  = "/var/run/docker.sock"
+	defaultDockerAPIVersion  = "v1.43"
+	defaultDockerBaseURL     = "http://docker"
+	defaultDockerRunnerImage = defaultK8sRunnerImage
+	defaultDockerCPULimit    = defaultK8sCPULimit
+	defaultDockerMemoryLimit = defaultK8sMemoryLimit
+	defaultDockerPidsLimit   = int64(512)
+	dockerRunnerUserSpec     = "1000:1000"
+	dockerStopTimeoutSecs    = 30
+	dockerMaxErrorBodyBytes  = 4096
+	dockerResourceNamePrefix = "bettermost-agent-"
+	dockerSecretsHashLabel   = "bettermost.io/secrets-hash"
+	dockerSecretKeysLabel    = "bettermost.io/secret-keys"
+	dockerEnvironmentIDLabel = "bettermost.io/environment-id"
+	dockerOwnerUserIDLabel   = "bettermost.io/owner-user-id"
+	dockerAppNameLabel       = "app.bettermost.io/name"
+	dockerManagedByLabel     = "app.bettermost.io/managed-by"
+	dockerRunnerTokenEnvKey  = "BETTERMOST_RUNNER_TOKEN"
+	dockerRequestTimeout     = 30 * time.Second
+	dockerDialTimeout        = 10 * time.Second
 )
 
 var (
@@ -164,6 +165,24 @@ type DockerProvisioner struct {
 	memoryBytes int64
 	nanoCPUs    int64
 	client      *dockerHTTPClient
+
+	lockMu         sync.Mutex
+	containerLocks map[string]*sync.Mutex
+}
+
+func (p *DockerProvisioner) lockContainer(name string) func() {
+	p.lockMu.Lock()
+	if p.containerLocks == nil {
+		p.containerLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := p.containerLocks[name]
+	if !ok {
+		mu = &sync.Mutex{}
+		p.containerLocks[name] = mu
+	}
+	p.lockMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewDockerProvisioner initializes a Docker Engine provisioner.
@@ -288,6 +307,8 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	if err != nil {
 		return err
 	}
+	unlock := p.lockContainer(names.container)
+	defer unlock()
 
 	// A stopped container keeps the image it was created with; recreate it (preserving token,
 	// user secrets and the volume) so waking applies the currently configured runner image.
@@ -340,6 +361,11 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 		if err := validateSecretKey(k); err != nil {
 			return nil, err
 		}
+	}
+
+	if len(set) > 0 || len(del) > 0 {
+		unlock := p.lockContainer(names.container)
+		defer unlock()
 	}
 
 	existing, err := p.inspectContainer(ctx, names.container)
@@ -616,6 +642,16 @@ func (p *DockerProvisioner) stopContainer(ctx context.Context, name string) erro
 	return err
 }
 
+func (p *DockerProvisioner) renameContainer(ctx context.Context, oldName, newName string) error {
+	return p.client.doJSON(
+		ctx,
+		http.MethodPost,
+		fmt.Sprintf("/containers/%s/rename?name=%s", url.PathEscape(oldName), url.QueryEscape(newName)),
+		nil,
+		nil,
+	)
+}
+
 func (p *DockerProvisioner) removeContainer(ctx context.Context, name string) error {
 	return p.client.doJSON(ctx, http.MethodDelete, fmt.Sprintf("/containers/%s?force=true", url.PathEscape(name)), nil, nil)
 }
@@ -635,12 +671,42 @@ func (p *DockerProvisioner) recreateContainer(
 	if err := p.stopContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
 		return err
 	}
-	if err := p.removeContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
-		return err
+
+	// Retain the old container under a backup name until the replacement is created so a failed
+	// create (e.g., daemon 500 or missing image) never leaves the workspace without a container.
+	backupName := fmt.Sprintf("%s-old-%d", names.container, time.Now().UnixNano())
+	renamed := true
+	if err := p.renameContainer(ctx, names.container, backupName); err != nil {
+		if !isDockerNotFound(err) {
+			return err
+		}
+		renamed = false
 	}
+
 	if err := p.createContainer(ctx, env, names, rawToken, userSecrets); err != nil {
+		if renamed {
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if restoreErr := p.renameContainer(restoreCtx, backupName, names.container); restoreErr != nil && p.cfg.Logger != nil {
+				p.cfg.Logger.Warn("Failed to restore previous docker container name after create failure",
+					mlog.String("backup", backupName),
+					mlog.String("container", names.container),
+					mlog.Err(restoreErr),
+				)
+			}
+		}
 		return err
 	}
+
+	if renamed {
+		if err := p.removeContainer(ctx, backupName); err != nil && !isDockerNotFound(err) && p.cfg.Logger != nil {
+			p.cfg.Logger.Warn("Failed to remove replaced docker container backup",
+				mlog.String("backup", backupName),
+				mlog.Err(err),
+			)
+		}
+	}
+
 	if startAfter {
 		return p.startContainer(ctx, names.container)
 	}

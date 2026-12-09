@@ -150,6 +150,24 @@ func (d *fakeDockerDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.running = true
 		w.WriteHeader(http.StatusNoContent)
 
+	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/rename"):
+		oldName := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/rename")
+		newName := r.URL.Query().Get("name")
+		c, ok := d.containers[oldName]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "no such container"})
+			return
+		}
+		if _, exists := d.containers[newName]; exists {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "target container name already in use"})
+			return
+		}
+		delete(d.containers, oldName)
+		d.containers[newName] = c
+		w.WriteHeader(http.StatusNoContent)
+
 	case r.Method == http.MethodPost && strings.HasPrefix(p, "/containers/") && strings.HasSuffix(p, "/stop"):
 		name := strings.TrimSuffix(strings.TrimPrefix(p, "/containers/"), "/stop")
 		c, ok := d.containers[name]
@@ -591,12 +609,14 @@ func TestDockerProvisioner_EnsureRunning_RecreatesStoppedContainerOnImageChange(
 		}
 		return -1
 	}
-	del := idx("DELETE", "/containers/"+name)
+	rename := idx("POST", "/containers/"+name+"/rename")
 	create := idx("POST", "/containers/create")
+	delBackup := idx("DELETE", "/containers/"+name+"-old-")
 	start := idx("POST", "/containers/"+name+"/start")
-	require.GreaterOrEqual(t, del, 0, "calls: %v", daemon.calls)
-	require.Greater(t, create, del, "calls: %v", daemon.calls)
-	require.Greater(t, start, create, "calls: %v", daemon.calls)
+	require.GreaterOrEqual(t, rename, 0, "calls: %v", daemon.calls)
+	require.Greater(t, create, rename, "calls: %v", daemon.calls)
+	require.Greater(t, delBackup, create, "calls: %v", daemon.calls)
+	require.Greater(t, start, delBackup, "calls: %v", daemon.calls)
 
 	c := daemon.containers[name]
 	require.NotNil(t, c)
@@ -605,6 +625,69 @@ func TestDockerProvisioner_EnsureRunning_RecreatesStoppedContainerOnImageChange(
 	token, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
 	assert.Equal(t, "tok-initial-123", token)
 	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+}
+
+func TestDockerProvisioner_EnsureRunning_RetainsOldContainerOnCreateFailure(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+
+	daemon.mu.Lock()
+	daemon.failOnMatch = "/containers/create"
+	daemon.failStatus = http.StatusInternalServerError
+	daemon.mu.Unlock()
+
+	err := prov.EnsureRunning(context.Background(), env)
+	require.Error(t, err)
+
+	// Old container must be restored under its canonical name so subsequent wakes recover cleanly.
+	daemon.mu.Lock()
+	restored := daemon.containers[name]
+	daemon.failOnMatch = ""
+	daemon.mu.Unlock()
+	require.NotNil(t, restored, "old container must be retained when replacement create fails")
+	assert.Equal(t, "old", restored.req.Image)
+	token, secrets := parseDockerEnvVarsForContainer(restored.req.Env, restored.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+
+	// Retry once Docker recovers -> upgrades cleanly to "new" preserving secrets.
+	require.NoError(t, prov.EnsureRunning(context.Background(), env))
+	daemon.mu.Lock()
+	upgraded := daemon.containers[name]
+	daemon.mu.Unlock()
+	require.NotNil(t, upgraded)
+	assert.Equal(t, "new", upgraded.req.Image)
+	assert.True(t, upgraded.running)
+	token, secrets = parseDockerEnvVarsForContainer(upgraded.req.Env, upgraded.req.Labels)
+	assert.Equal(t, "tok-initial-123", token)
+	assert.Equal(t, map[string]string{"FOO": "bar"}, secrets)
+}
+
+func TestDockerProvisioner_EnsureRunning_SerializesWithSyncSecrets(t *testing.T) {
+	daemon, prov, env, name := newImageSwapDockerFixture(t, false)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var wakeErr, syncErr error
+	go func() {
+		defer wg.Done()
+		wakeErr = prov.EnsureRunning(context.Background(), env)
+	}()
+	go func() {
+		defer wg.Done()
+		_, syncErr = prov.SyncSecrets(context.Background(), env, map[string]string{"FOO": "updated"}, nil)
+	}()
+	wg.Wait()
+
+	require.NoError(t, wakeErr)
+	require.NoError(t, syncErr)
+
+	daemon.mu.Lock()
+	c := daemon.containers[name]
+	daemon.mu.Unlock()
+	require.NotNil(t, c)
+	assert.Equal(t, "new", c.req.Image)
+	_, secrets := parseDockerEnvVarsForContainer(c.req.Env, c.req.Labels)
+	assert.Equal(t, "updated", secrets["FOO"])
 }
 
 func TestDockerProvisioner_EnsureRunning_DoesNotRecreateRunningContainer(t *testing.T) {
