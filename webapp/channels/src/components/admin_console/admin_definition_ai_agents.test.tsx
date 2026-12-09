@@ -5,6 +5,7 @@ import Permissions from 'mattermost-redux/constants/permissions';
 import {RESOURCE_KEYS, ResourceToSysConsolePermissionsTable} from 'mattermost-redux/constants/permissions_sysconsole';
 
 import {getConsoleAccess} from 'selectors/admin_console';
+
 import type {GlobalState} from 'types/store';
 
 import AdminDefinition from './admin_definition';
@@ -84,6 +85,14 @@ describe('AdminDefinition - AI Agents section', () => {
             // Disabling HarnessSettings.Enable must NOT disable EnableChannelMentions (which would overwrite it to false on Save).
             expect(isDisabled({}, {'HarnessSettings.Enable': false}, undefined, false, undefined, undefined, true)).toBe(false);
             expect(isDisabled({}, {'HarnessSettings.Enable': false}, undefined, false, undefined, undefined, false)).toBe(true);
+
+            const defaultDriverSetting = schema.settings.find((s: AdminDefinitionSetting) => s.key === 'HarnessSettings.DefaultDriver');
+            expect(defaultDriverSetting).toBeDefined();
+            let optionValues: string[] = [];
+            if (defaultDriverSetting && 'options' in defaultDriverSetting && Array.isArray(defaultDriverSetting.options)) {
+                optionValues = defaultDriverSetting.options.map((opt) => opt.value);
+            }
+            expect(optionValues).toEqual(expect.arrayContaining(['codex', 'claude', 'opencode', 'antigravity']));
         }
     });
 });

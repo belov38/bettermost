@@ -11,6 +11,7 @@ import type {
 export type ProviderEligibilityReason =
     'eligible' |
     'disabled' |
+    'installing' |
     'unavailable' |
     'error' |
     'unauthenticated' |
@@ -28,6 +29,7 @@ export type ThreadRecoveryKind =
     'workspace_offline' |
     'providers_loading' |
     'providers_error' |
+    'installing' |
     'unauthenticated' |
     'no_models' |
     'unavailable' |
@@ -85,6 +87,9 @@ export function getProviderEligibility(
     }
     if (!provider.enabled) {
         return {eligible: false, reason: 'disabled'};
+    }
+    if (provider.status === 'installing') {
+        return {eligible: false, reason: 'installing'};
     }
     if (provider.status === 'unavailable') {
         return {eligible: false, reason: 'unavailable'};
@@ -199,6 +204,8 @@ export function getThreadRecoveryState(
     }
 
     switch (eligibility.reason) {
+    case 'installing':
+        return {blocked: true, kind: 'installing', provider: matched, reason: eligibility.reason};
     case 'unauthenticated':
         return {blocked: true, kind: 'unauthenticated', provider: matched, reason: eligibility.reason};
     case 'no_models':
@@ -233,6 +240,8 @@ export function getProviderSetupCommand(
     case 'opencode':
         baseCmd = 'opencode auth login';
         break;
+    case 'antigravity':
+        return '';
     default:
         return '';
     }
@@ -257,6 +266,8 @@ export function getProviderPrimarySecretKey(driverKind: AgentDriverKind): string
         return 'ANTHROPIC_API_KEY';
     case 'opencode':
         return 'OPENROUTER_API_KEY';
+    case 'antigravity':
+        return 'GEMINI_API_KEY';
     default:
         return '';
     }

@@ -72,6 +72,7 @@
   "agents.harness.providers.heading": "Probed Harness Providers",
   "agents.harness.providers.probe_requested": "Provider re-probe requested.",
   "agents.harness.providers.reprobe": "Re-probe",
+  "agents.harness.providers.status.installing": "Installing…",
   "agents.harness.request.approval": "Approval required",
   "agents.harness.request.approve": "Approve",
   "agents.harness.request.custom_answer_placeholder": "Or enter a custom response...",

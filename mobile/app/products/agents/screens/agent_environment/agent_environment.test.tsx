@@ -256,6 +256,35 @@ describe('AgentEnvironmentScreen', () => {
         expect(probeHarnessProviders).toHaveBeenCalledWith(SERVER_URL);
     });
 
+    it('renders Antigravity provider name and Installing… status for installing providers', async () => {
+        const installingAntigravity: AgentProviderInstance = {
+            ...sampleProvider,
+            id: 'prov3',
+            driver_kind: 'antigravity',
+            display_name: '',
+            status: 'installing',
+            auth_status: 'unknown',
+            models: [],
+        };
+        jest.mocked(fetchHarnessProviders).mockImplementation(async () => {
+            harnessStore.setProviders(SERVER_URL, [sampleProvider, installingAntigravity]);
+            return {data: [sampleProvider, installingAntigravity]};
+        });
+
+        const {getByTestId, getByText} = renderWithIntlAndTheme(
+            <AgentEnvironmentScreen isHarnessEnabled={true}/>,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('agent_environment.tab.providers')).toBeTruthy();
+        });
+
+        fireEvent.press(getByTestId('agent_environment.tab.providers'));
+        expect(getByTestId('agent_environment.provider.antigravity')).toBeTruthy();
+        expect(getByText('Antigravity')).toBeTruthy();
+        expect(getByText('Installing…')).toBeTruthy();
+    });
+
     it('lists active/archived threads, creates a new thread, and archives/restores', async () => {
         const {getByTestId, getByText, queryByText} = renderWithIntlAndTheme(
             <AgentEnvironmentScreen isHarnessEnabled={true}/>,

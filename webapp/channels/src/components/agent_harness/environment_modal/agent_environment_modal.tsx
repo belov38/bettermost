@@ -627,7 +627,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
         }
         let canceled = false;
         const interactiveProviders = providers.filter(
-            (p) => p.enabled && (p.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out'),
+            (p) => p.enabled && p.status !== 'installing' && p.status !== 'unavailable' && (p.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out'),
         );
         if (interactiveProviders.length === 0) {
             return undefined;
@@ -809,6 +809,24 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 actionPrimary: true,
                 disabledByAdmin: false,
             };
+        case 'installing':
+            return {
+                badgeTone: 'warning' as const,
+                badgeIcon: (
+                    <RefreshIcon
+                        size={14}
+                        className='AgentSettings__spin'
+                    />
+                ),
+                badgeLabel: formatMessage({id: 'agent_harness.provider_state.installing', defaultMessage: 'Installing…'}),
+                actionLabel: formatMessage({id: 'agent_harness.provider_action.details', defaultMessage: 'Details'}),
+                actionPrimary: false,
+                disabledByAdmin: false,
+                detailMessage: formatMessage({
+                    id: 'agent_harness.provider_detail.installing',
+                    defaultMessage: '{provider} is being installed in your workspace. This takes a moment on first start.',
+                }, {provider: displayName}),
+            };
         case 'unavailable':
             return {
                 badgeTone: 'muted' as const,
@@ -878,7 +896,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                     defaultMessage='Checking…'
                 />
             );
-        } else if (eligibility.reason === 'unavailable') {
+        } else if (eligibility.reason === 'unavailable' || eligibility.reason === 'installing') {
             checkBtnLabel = (
                 <FormattedMessage
                     id='agent_harness.provider_action.check_again'
@@ -889,6 +907,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
 
         const hasInteractiveAuthPanel =
             eligibility.reason !== 'unavailable' &&
+            eligibility.reason !== 'installing' &&
             ((prov.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out') || prov.capabilities?.auth_source === 'external');
         const usesUnifiedAuthPanel =
             hasInteractiveAuthPanel ||
@@ -1044,6 +1063,32 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                     />
                                 </span>
                             )}
+                        </div>
+                    </div>
+                );
+            }
+
+            if (eligibility.reason === 'installing') {
+                return (
+                    <div className='AgentSettings__setupPanel'>
+                        <p className='AgentSettings__setupText'>
+                            <FormattedMessage
+                                id='agent_harness.provider_setup.installing_desc'
+                                defaultMessage='{provider} is being installed in your workspace. It will be ready to sign in once installation completes.'
+                                values={{provider: displayName}}
+                            />
+                        </p>
+                        <div className='AgentSettings__setupFooter'>
+                            <button
+                                type='button'
+                                className='btn btn-tertiary btn-sm'
+                                disabled={probing}
+                                onClick={handleProbeProviders}
+                                data-testid={`agent-provider-check-btn-${prov.driver_kind}`}
+                            >
+                                <RefreshIcon size={14}/>
+                                {checkBtnLabel}
+                            </button>
                         </div>
                     </div>
                 );

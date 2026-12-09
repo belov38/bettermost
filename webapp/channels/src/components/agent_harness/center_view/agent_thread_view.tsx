@@ -1115,6 +1115,37 @@ const AgentThreadView: React.FC = () => {
             );
         }
 
+        if (recovery.kind === 'installing') {
+            return (
+                <div
+                    className='AgentCenterView__bannerStrip'
+                    data-testid='agent-center-installing-banner'
+                >
+                    <span className='AgentCenterView__bannerText'>
+                        <FormattedMessage
+                            id='agent_harness.center_view.provider_installing'
+                            defaultMessage='{provider} is installing in this workspace…'
+                            values={{provider: providerName}}
+                        />
+                    </span>
+                    <button
+                        type='button'
+                        className='AgentCenterView__bannerBtn'
+                        onClick={() => handleOpenSettingsModal({
+                            tab: 'providers',
+                            providerInstanceId: targetProviderId,
+                            intent: 'details',
+                        })}
+                    >
+                        <FormattedMessage
+                            id='agent_harness.center_view.view_provider_settings'
+                            defaultMessage='View provider settings'
+                        />
+                    </button>
+                </div>
+            );
+        }
+
         if (recovery.kind === 'unknown') {
             return (
                 <div

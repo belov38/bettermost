@@ -52,7 +52,22 @@ type Props = {
 type TabKey = 'environment' | 'secrets' | 'providers' | 'threads';
 
 const SECRET_KEY_RE = /^[A-Z][A-Z0-9_]*$/;
-const DRIVERS: AgentDriverKind[] = ['codex', 'claude', 'opencode'];
+const DRIVERS: AgentDriverKind[] = ['codex', 'claude', 'opencode', 'antigravity'];
+
+function formatDriverLabel(driverKind?: string): string {
+    switch ((driverKind || '').toLowerCase()) {
+        case 'codex':
+            return 'Codex';
+        case 'claude':
+            return 'Claude';
+        case 'opencode':
+            return 'OpenCode';
+        case 'antigravity':
+            return 'Antigravity';
+        default:
+            return driverKind || 'Agent';
+    }
+}
 
 function formatTimestamp(ms: number | undefined): string {
     if (!ms || ms <= 0) {
@@ -1193,7 +1208,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                         >
                                             <View style={styles.cardHeader}>
                                                 <Text style={styles.cardTitle}>
-                                                    {prov.display_name || prov.driver_kind}
+                                                    {prov.display_name || formatDriverLabel(prov.driver_kind)}
                                                 </Text>
                                                 <View style={styles.chipWrap}>
                                                     {Boolean(prov.version) && (
@@ -1201,12 +1216,16 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                             <Text style={styles.chipText}>{prov.version}</Text>
                                                         </View>
                                                     )}
-                                                    <View style={styles.chip}>
-                                                        <Text style={styles.chipText}>{prov.status}</Text>
+                                                    <View style={[styles.chip, prov.status === 'installing' && styles.statusBadgeWarning]}>
+                                                        <Text style={styles.chipText}>
+                                                            {prov.status === 'installing' ? intl.formatMessage({id: 'agents.harness.providers.status.installing', defaultMessage: 'Installing…'}) : prov.status}
+                                                        </Text>
                                                     </View>
-                                                    <View style={styles.chip}>
-                                                        <Text style={styles.chipText}>{prov.auth_status}</Text>
-                                                    </View>
+                                                    {prov.status !== 'installing' && (
+                                                        <View style={styles.chip}>
+                                                            <Text style={styles.chipText}>{prov.auth_status}</Text>
+                                                        </View>
+                                                    )}
                                                 </View>
                                             </View>
                                             {prov.models && prov.models.length > 0 && (
@@ -1248,7 +1267,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                                     testID={`agent_environment.threads.driver.${driver}`}
                                                 >
                                                     <Text style={[styles.chipText, active && styles.chipTextSelected]}>
-                                                        {driver}
+                                                        {formatDriverLabel(driver)}
                                                     </Text>
                                                 </Pressable>
                                             );
@@ -1351,7 +1370,7 @@ const AgentEnvironmentScreen = ({isHarnessEnabled}: Props) => {
                                             </Text>
                                             <View style={styles.chipWrap}>
                                                 <View style={styles.chip}>
-                                                    <Text style={styles.chipText}>{thread.driver_kind}</Text>
+                                                    <Text style={styles.chipText}>{formatDriverLabel(thread.driver_kind)}</Text>
                                                 </View>
                                                 {Boolean(thread.model) && (
                                                     <View style={styles.chip}>

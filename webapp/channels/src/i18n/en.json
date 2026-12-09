@@ -2167,6 +2167,9 @@
     "defaultMessage": "Performance Monitoring",
     "description": "Page name for Environment > Performance Monitoring in the System Console sidebar."
   },
+  "admin.aiAgents.driver.antigravity": {
+    "defaultMessage": "Antigravity"
+  },
   "admin.announcement_banner_feature_discovery.copy": {
     "defaultMessage": "Create announcement banners to notify all members of important information.",
     "description": "Body copy on the feature discovery (upsell) page for the announcement banner feature, shown to admins without the required license."
@@ -18214,6 +18217,51 @@
   "agent.selectBot": {
     "defaultMessage": "Select a bot",
     "description": "Fallback text on the AI agent dropdown button when no bot is selected yet."
+  },
+  "agent_harness.center_view.provider_installing": {
+    "defaultMessage": "{provider} is installing in this workspace…"
+  },
+  "agent_harness.provider_auth.antigravity_callback_desc": {
+    "defaultMessage": "Sign in with your personal Google account to use Antigravity in this workspace."
+  },
+  "agent_harness.provider_auth.antigravity_callback_required": {
+    "defaultMessage": "Paste the code or the full URL from the Antigravity page."
+  },
+  "agent_harness.provider_auth.antigravity_cb_step1_body": {
+    "defaultMessage": "Sign in with your Google account in the new tab. Keep Agent Settings open."
+  },
+  "agent_harness.provider_auth.antigravity_cb_step2_body": {
+    "defaultMessage": "After signing in with Google, copy the authorization code or the full URL from the Antigravity page."
+  },
+  "agent_harness.provider_auth.antigravity_cb_step2_title": {
+    "defaultMessage": "Copy the code or URL"
+  },
+  "agent_harness.provider_auth.antigravity_key_type": {
+    "defaultMessage": "API key type"
+  },
+  "agent_harness.provider_auth.antigravity_paste_helper": {
+    "defaultMessage": "Paste either the authorization code or the full redirect URL. Keep it private."
+  },
+  "agent_harness.provider_auth.antigravity_paste_label": {
+    "defaultMessage": "Paste the code or the full URL from the Antigravity page"
+  },
+  "agent_harness.provider_auth.antigravity_store_note": {
+    "defaultMessage": "Verified against Antigravity and saved write-only in your workspace credentials."
+  },
+  "agent_harness.provider_auth.signin_with_google": {
+    "defaultMessage": "Sign in with Google"
+  },
+  "agent_harness.provider_auth.tab_google": {
+    "defaultMessage": "Google sign-in"
+  },
+  "agent_harness.provider_detail.installing": {
+    "defaultMessage": "{provider} is being installed in your workspace. This takes a moment on first start."
+  },
+  "agent_harness.provider_setup.installing_desc": {
+    "defaultMessage": "{provider} is being installed in your workspace. It will be ready to sign in once installation completes."
+  },
+  "agent_harness.provider_state.installing": {
+    "defaultMessage": "Installing…"
   },
   "air_gapped_modal.close": {
     "defaultMessage": "Close",

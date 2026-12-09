@@ -59,6 +59,8 @@ function formatDriverLabel(driverKind?: string): string {
             return 'Claude';
         case 'opencode':
             return 'OpenCode';
+        case 'antigravity':
+            return 'Antigravity';
         default:
             return driverKind || 'Agent';
     }
@@ -67,7 +69,7 @@ function formatDriverLabel(driverKind?: string): string {
 function isProviderEligible(p: AgentProviderInstance): boolean {
     const auth = (p.auth_status || '').toLowerCase();
     const status = (p.status || '').toLowerCase();
-    return auth === 'authenticated' && status !== 'error' && status !== 'unavailable';
+    return auth === 'authenticated' && status !== 'error' && status !== 'unavailable' && status !== 'installing';
 }
 
 const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({

@@ -100,6 +100,15 @@ function defaultTabForProvider(provider: AgentProviderInstance, methods: Provide
         }
         return 'terminal';
     }
+    if (provider.driver_kind === 'antigravity') {
+        if (methods.includes('browser_callback')) {
+            return 'browser_callback';
+        }
+        if (methods.includes('upstream_api_key')) {
+            return 'upstream_api_key';
+        }
+        return 'terminal';
+    }
     return 'terminal';
 }
 
@@ -131,8 +140,20 @@ const ProviderAuthPanel: React.FC<Props> = ({
     );
     const authSource = provider.capabilities?.auth_source;
     const authUpstreams = useMemo(
-        () => provider.capabilities?.auth_upstreams ?? [],
-        [provider.capabilities?.auth_upstreams],
+        () => {
+            const list = provider.capabilities?.auth_upstreams ?? [];
+            if (list.length > 0) {
+                return list;
+            }
+            if (provider.driver_kind === 'antigravity') {
+                return [
+                    {id: 'gemini', display_name: 'Gemini API key'},
+                    {id: 'vertex', display_name: 'Vertex AI API key'},
+                ];
+            }
+            return list;
+        },
+        [provider.capabilities?.auth_upstreams, provider.driver_kind],
     );
 
     const hasInteractiveAuth = advertisedMethods.some((m) => m !== 'sign_out');
@@ -144,7 +165,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
     const [signingOutKey, setSigningOutKey] = useState<string | null>(null);
     const [localError, setLocalError] = useState<string | null>(null);
     const [selectedUpstream, setSelectedUpstream] = useState<string>(
-        () => authUpstreams.find((u) => !u.configured)?.id || authUpstreams[0]?.id || 'openrouter',
+        () => authUpstreams.find((u) => !u.configured)?.id || authUpstreams[0]?.id || (provider.driver_kind === 'antigravity' ? 'gemini' : 'openrouter'),
     );
     const [showAddAnotherOpenCode, setShowAddAnotherOpenCode] = useState(false);
     const [showTerminalFallback, setShowTerminalFallback] = useState(false);
@@ -433,10 +454,17 @@ const ProviderAuthPanel: React.FC<Props> = ({
             callbackUrlInputRef.current.value = '';
         }
         if (!trimmed) {
-            setLocalError(formatMessage({
-                id: 'agent_harness.provider_auth.callback_required',
-                defaultMessage: 'Paste the complete return address from the sign-in tab. It should start with {prefix}.',
-            }, {prefix: attempt.callback_prefix || 'http://127.0.0.1'}));
+            if (provider.driver_kind === 'antigravity') {
+                setLocalError(formatMessage({
+                    id: 'agent_harness.provider_auth.antigravity_callback_required',
+                    defaultMessage: 'Paste the code or the full URL from the Antigravity page.',
+                }));
+            } else {
+                setLocalError(formatMessage({
+                    id: 'agent_harness.provider_auth.callback_required',
+                    defaultMessage: 'Paste the complete return address from the sign-in tab. It should start with {prefix}.',
+                }, {prefix: attempt.callback_prefix || 'http://127.0.0.1'}));
+            }
             return;
         }
         setBusy(true);
@@ -463,7 +491,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                 setBusy(false);
             }
         }
-    }, [attempt, provider.id, formatMessage, onSigningInChange]);
+    }, [attempt, provider.id, provider.driver_kind, formatMessage, onSigningInChange]);
 
     const handleSubmitApiKey = useCallback(async (e: React.FormEvent, method: 'api_key' | 'upstream_api_key') => {
         e.preventDefault();
@@ -700,24 +728,32 @@ const ProviderAuthPanel: React.FC<Props> = ({
         return null;
     };
 
-    const renderOpenCodeUpstreamForm = () => {
+    const renderUpstreamApiKeyForm = () => {
+        const isAntigravity = provider.driver_kind === 'antigravity';
         const currentUpstream = authUpstreams.find((u) => u.id === selectedUpstream);
-        const upstreamLabel = currentUpstream?.display_name || 'OpenRouter';
+        const upstreamLabel = currentUpstream?.display_name || (isAntigravity ? 'Gemini API key' : 'OpenRouter');
         return (
             <form
                 className='AgentSettings__authForm'
                 onSubmit={(e) => handleSubmitApiKey(e, 'upstream_api_key')}
-                data-testid='agent-provider-opencode-form'
+                data-testid={isAntigravity ? 'agent-provider-antigravity-upstream-form' : 'agent-provider-opencode-form'}
             >
                 <div className='AgentSettings__authFieldRow'>
                     <label
                         className='AgentSettings__fieldLabel'
                         htmlFor={`oc-upstream-${provider.id}`}
                     >
-                        <FormattedMessage
-                            id='agent_harness.provider_auth.upstream_provider'
-                            defaultMessage='Upstream provider'
-                        />
+                        {isAntigravity ? (
+                            <FormattedMessage
+                                id='agent_harness.provider_auth.antigravity_key_type'
+                                defaultMessage='API key type'
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='agent_harness.provider_auth.upstream_provider'
+                                defaultMessage='Upstream provider'
+                            />
+                        )}
                     </label>
                     <select
                         id={`oc-upstream-${provider.id}`}
@@ -731,7 +767,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                             }
                         }}
                         disabled={busy || isSigningIn}
-                        data-testid='agent-provider-opencode-upstream-select'
+                        data-testid={isAntigravity ? 'agent-provider-antigravity-upstream-select' : 'agent-provider-opencode-upstream-select'}
                     >
                         {authUpstreams.map((u) => (
                             <option
@@ -748,11 +784,15 @@ const ProviderAuthPanel: React.FC<Props> = ({
                         className='AgentSettings__fieldLabel'
                         htmlFor={`oc-key-${provider.id}`}
                     >
-                        <FormattedMessage
-                            id='agent_harness.provider_auth.upstream_api_key_label'
-                            defaultMessage='{upstream} API key'
-                            values={{upstream: upstreamLabel}}
-                        />
+                        {isAntigravity ? (
+                            upstreamLabel
+                        ) : (
+                            <FormattedMessage
+                                id='agent_harness.provider_auth.upstream_api_key_label'
+                                defaultMessage='{upstream} API key'
+                                values={{upstream: upstreamLabel}}
+                            />
+                        )}
                     </label>
                     <div className='AgentSettings__inlineKeyFields'>
                         <input
@@ -769,13 +809,13 @@ const ProviderAuthPanel: React.FC<Props> = ({
                             autoComplete='off'
                             spellCheck={false}
                             disabled={busy || isSigningIn}
-                            data-testid='agent-provider-opencode-key-input'
+                            data-testid={isAntigravity ? 'agent-provider-antigravity-key-input' : 'agent-provider-opencode-key-input'}
                         />
                         <button
                             type='submit'
                             className='btn btn-primary btn-sm'
                             disabled={busy || isSigningIn || !runnerOnline}
-                            data-testid='agent-provider-opencode-save'
+                            data-testid={isAntigravity ? 'agent-provider-antigravity-save' : 'agent-provider-opencode-save'}
                         >
                             <FormattedMessage
                                 id='agent_harness.provider_setup.save_and_check'
@@ -785,10 +825,17 @@ const ProviderAuthPanel: React.FC<Props> = ({
                     </div>
                 </div>
                 <p className='AgentSettings__helperText'>
-                    <FormattedMessage
-                        id='agent_harness.provider_auth.opencode_store_note'
-                        defaultMessage='Saved write-only in your workspace OpenCode credentials without restarting active sessions.'
-                    />
+                    {isAntigravity ? (
+                        <FormattedMessage
+                            id='agent_harness.provider_auth.antigravity_store_note'
+                            defaultMessage='Verified against Antigravity and saved write-only in your workspace credentials.'
+                        />
+                    ) : (
+                        <FormattedMessage
+                            id='agent_harness.provider_auth.opencode_store_note'
+                            defaultMessage='Saved write-only in your workspace OpenCode credentials without restarting active sessions.'
+                        />
+                    )}
                 </p>
             </form>
         );
@@ -880,7 +927,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                     <div className='AgentSettings__connectedActions'>
                         {showAddAnotherOpenCode ? (
                             <div className='AgentSettings__addAnotherBox'>
-                                {renderOpenCodeUpstreamForm()}
+                                {renderUpstreamApiKeyForm()}
                                 <button
                                     type='button'
                                     className='btn btn-tertiary btn-xs'
@@ -951,6 +998,49 @@ const ProviderAuthPanel: React.FC<Props> = ({
     }
 
     // --- NOT CONNECTED / SETUP VIEW ---
+    if (provider.status === 'installing') {
+        return (
+            <div
+                className='AgentSettings__setupPanel'
+                data-testid={`agent-provider-installing-${provider.driver_kind}`}
+            >
+                <div className='AgentSettings__authStatus'>
+                    <RefreshIcon
+                        size={14}
+                        className='AgentSettings__spin'
+                    />
+                    <span>
+                        <FormattedMessage
+                            id='agent_harness.provider_state.installing'
+                            defaultMessage='Installing…'
+                        />
+                    </span>
+                </div>
+                <p className='AgentSettings__setupText'>
+                    <FormattedMessage
+                        id='agent_harness.provider_setup.installing_desc'
+                        defaultMessage='{provider} is being installed in your workspace. It will be ready to sign in once installation completes.'
+                        values={{provider: displayName}}
+                    />
+                </p>
+                <div className='AgentSettings__setupFooter'>
+                    <button
+                        type='button'
+                        className='btn btn-tertiary btn-sm'
+                        disabled={probing}
+                        onClick={onProbeProviders}
+                    >
+                        <RefreshIcon size={14}/>
+                        <FormattedMessage
+                            id='agent_harness.provider_action.check_again'
+                            defaultMessage='Check again'
+                        />
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
     if (provider.driver_kind === 'opencode' && authSource === 'external') {
         return (
             <div className='AgentSettings__setupPanel'>
@@ -1065,31 +1155,44 @@ const ProviderAuthPanel: React.FC<Props> = ({
         );
     }
 
-    // Build method tabs for Codex with full WAI-ARIA tablist keyboard navigation (P2-7)
-    const codexTabs: Array<{id: AuthModeTab; label: string}> = [];
+    // Build method tabs for multi-method providers (Codex, Antigravity) with full WAI-ARIA tablist keyboard navigation (P2-7)
+    const methodTabs: Array<{id: AuthModeTab; label: string}> = [];
     if (provider.driver_kind === 'codex') {
         if (advertisedMethods.includes('device_code')) {
-            codexTabs.push({
+            methodTabs.push({
                 id: 'device_code',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_device', defaultMessage: 'Device sign-in'}),
             });
         }
         if (advertisedMethods.includes('browser_callback')) {
-            codexTabs.push({
+            methodTabs.push({
                 id: 'browser_callback',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_callback', defaultMessage: 'Browser callback'}),
             });
         }
         if (advertisedMethods.includes('api_key')) {
-            codexTabs.push({
+            methodTabs.push({
                 id: 'api_key',
                 label: formatMessage({id: 'agent_harness.provider_auth.tab_apikey', defaultMessage: 'API key'}),
             });
         }
-        codexTabs.push({
+        methodTabs.push({
             id: 'terminal',
             label: formatMessage({id: 'agent_harness.provider_auth.tab_terminal', defaultMessage: 'Terminal'}),
         });
+    } else if (provider.driver_kind === 'antigravity') {
+        if (advertisedMethods.includes('browser_callback')) {
+            methodTabs.push({
+                id: 'browser_callback',
+                label: formatMessage({id: 'agent_harness.provider_auth.tab_google', defaultMessage: 'Google sign-in'}),
+            });
+        }
+        if (advertisedMethods.includes('upstream_api_key')) {
+            methodTabs.push({
+                id: 'upstream_api_key',
+                label: formatMessage({id: 'agent_harness.provider_auth.tab_apikey', defaultMessage: 'API key'}),
+            });
+        }
     }
 
     const selectAuthTab = (nextTab: AuthModeTab) => {
@@ -1105,22 +1208,22 @@ const ProviderAuthPanel: React.FC<Props> = ({
     };
 
     const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
-        if (codexTabs.length <= 1 || isSigningIn) {
+        if (methodTabs.length <= 1 || isSigningIn) {
             return;
         }
         let nextIdx: number | null = null;
         if (e.key === 'ArrowRight') {
-            nextIdx = (idx + 1) % codexTabs.length;
+            nextIdx = (idx + 1) % methodTabs.length;
         } else if (e.key === 'ArrowLeft') {
-            nextIdx = ((idx - 1) + codexTabs.length) % codexTabs.length;
+            nextIdx = ((idx - 1) + methodTabs.length) % methodTabs.length;
         } else if (e.key === 'Home') {
             nextIdx = 0;
         } else if (e.key === 'End') {
-            nextIdx = codexTabs.length - 1;
+            nextIdx = methodTabs.length - 1;
         }
         if (nextIdx !== null) {
             e.preventDefault();
-            const targetTab = codexTabs[nextIdx];
+            const targetTab = methodTabs[nextIdx];
             selectAuthTab(targetTab.id);
             tabRefs.current[targetTab.id]?.focus();
         }
@@ -1128,13 +1231,20 @@ const ProviderAuthPanel: React.FC<Props> = ({
 
     const activeTabButtonId = `agent-auth-tab-${provider.id}-${activeTab}`;
     const activeTabPanelId = `agent-auth-panel-${provider.id}-${activeTab}`;
+    const isAntigravity = provider.driver_kind === 'antigravity';
+    let callbackInputPlaceholder = 'http://127.0.0.1:1455/auth/callback?...';
+    if (isAntigravity) {
+        callbackInputPlaceholder = '4/0A…';
+    } else if (attempt?.callback_prefix) {
+        callbackInputPlaceholder = `${attempt.callback_prefix}?code=...&state=...`;
+    }
 
     return (
         <div
             className='AgentSettings__authPanel'
             data-testid={`agent-provider-auth-panel-${provider.driver_kind}`}
         >
-            {codexTabs.length > 1 && (
+            {methodTabs.length > 1 && (
                 <div
                     className='AgentSettings__authMethodTabs'
                     role='tablist'
@@ -1143,7 +1253,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                         defaultMessage: 'Sign-in methods',
                     })}
                 >
-                    {codexTabs.map((t, idx) => {
+                    {methodTabs.map((t, idx) => {
                         const isSelected = activeTab === t.id;
                         return (
                             <button
@@ -1315,8 +1425,8 @@ const ProviderAuthPanel: React.FC<Props> = ({
                 </div>
             )}
 
-            {/* CODEX BROWSER CALLBACK PASTE */}
-            {provider.driver_kind === 'codex' && activeTab === 'browser_callback' && (
+            {/* CODEX OR ANTIGRAVITY BROWSER CALLBACK PASTE */}
+            {(provider.driver_kind === 'codex' || isAntigravity) && activeTab === 'browser_callback' && (
                 <div
                     id={activeTabPanelId}
                     role='tabpanel'
@@ -1338,11 +1448,18 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                         />
                                     </strong>
                                     {' — '}
-                                    <FormattedMessage
-                                        id='agent_harness.provider_auth.cb_step1_body'
-                                        defaultMessage='Sign in to {provider} in the new tab. Keep Agent Settings open.'
-                                        values={{provider: displayName}}
-                                    />
+                                    {isAntigravity ? (
+                                        <FormattedMessage
+                                            id='agent_harness.provider_auth.antigravity_cb_step1_body'
+                                            defaultMessage='Sign in with your Google account in the new tab. Keep Agent Settings open.'
+                                        />
+                                    ) : (
+                                        <FormattedMessage
+                                            id='agent_harness.provider_auth.cb_step1_body'
+                                            defaultMessage='Sign in to {provider} in the new tab. Keep Agent Settings open.'
+                                            values={{provider: displayName}}
+                                        />
+                                    )}
                                     <div className='AgentSettings__authActionRow'>
                                         {/* eslint-disable-next-line @mattermost/use-external-link */}
                                         <a
@@ -1380,16 +1497,30 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                 </li>
                                 <li>
                                     <strong>
-                                        <FormattedMessage
-                                            id='agent_harness.provider_auth.cb_step2_title'
-                                            defaultMessage='Copy the return address'
-                                        />
+                                        {isAntigravity ? (
+                                            <FormattedMessage
+                                                id='agent_harness.provider_auth.antigravity_cb_step2_title'
+                                                defaultMessage='Copy the code or URL'
+                                            />
+                                        ) : (
+                                            <FormattedMessage
+                                                id='agent_harness.provider_auth.cb_step2_title'
+                                                defaultMessage='Copy the return address'
+                                            />
+                                        )}
                                     </strong>
                                     {' — '}
-                                    <FormattedMessage
-                                        id='agent_harness.provider_auth.cb_step2_body'
-                                        defaultMessage='After signing in, your browser may say it can’t reach localhost. That’s expected when your workspace runs on another machine. Copy the entire address from the browser’s address bar.'
-                                    />
+                                    {isAntigravity ? (
+                                        <FormattedMessage
+                                            id='agent_harness.provider_auth.antigravity_cb_step2_body'
+                                            defaultMessage='After signing in with Google, copy the authorization code or the full URL from the Antigravity page.'
+                                        />
+                                    ) : (
+                                        <FormattedMessage
+                                            id='agent_harness.provider_auth.cb_step2_body'
+                                            defaultMessage='After signing in, your browser may say it can’t reach localhost. That’s expected when your workspace runs on another machine. Copy the entire address from the browser’s address bar.'
+                                        />
+                                    )}
                                 </li>
                                 <li>
                                     <strong>
@@ -1403,10 +1534,17 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                             className='AgentSettings__fieldLabel'
                                             htmlFor={`cb-input-${provider.id}`}
                                         >
-                                            <FormattedMessage
-                                                id='agent_harness.provider_auth.return_address_label'
-                                                defaultMessage='Return address'
-                                            />
+                                            {isAntigravity ? (
+                                                <FormattedMessage
+                                                    id='agent_harness.provider_auth.antigravity_paste_label'
+                                                    defaultMessage='Paste the code or the full URL from the Antigravity page'
+                                                />
+                                            ) : (
+                                                <FormattedMessage
+                                                    id='agent_harness.provider_auth.return_address_label'
+                                                    defaultMessage='Return address'
+                                                />
+                                            )}
                                         </label>
                                         <div className='AgentSettings__inlineKeyFields'>
                                             <input
@@ -1416,7 +1554,7 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                                 className='form-control'
                                                 defaultValue=''
                                                 onChange={() => setLocalError(null)}
-                                                placeholder={attempt.callback_prefix ? `${attempt.callback_prefix}?code=...&state=...` : 'http://127.0.0.1:1455/auth/callback?...'}
+                                                placeholder={callbackInputPlaceholder}
                                                 autoComplete='off'
                                                 spellCheck={false}
                                                 disabled={busy}
@@ -1444,11 +1582,20 @@ const ProviderAuthPanel: React.FC<Props> = ({
                                             </div>
                                         )}
                                         <p className='AgentSettings__helperText'>
-                                            <FormattedMessage
-                                                id='agent_harness.provider_auth.return_address_helper'
-                                                defaultMessage='Paste the address here. It contains a one-time sign-in code. Keep it private.'
-                                            />
-                                            {attempt.callback_prefix ? ` (${attempt.callback_prefix})` : ''}
+                                            {isAntigravity ? (
+                                                <FormattedMessage
+                                                    id='agent_harness.provider_auth.antigravity_paste_helper'
+                                                    defaultMessage='Paste either the authorization code or the full redirect URL. Keep it private.'
+                                                />
+                                            ) : (
+                                                <>
+                                                    <FormattedMessage
+                                                        id='agent_harness.provider_auth.return_address_helper'
+                                                        defaultMessage='Paste the address here. It contains a one-time sign-in code. Keep it private.'
+                                                    />
+                                                    {attempt.callback_prefix ? ` (${attempt.callback_prefix})` : ''}
+                                                </>
+                                            )}
                                         </p>
                                     </div>
                                 </li>
@@ -1477,22 +1624,36 @@ const ProviderAuthPanel: React.FC<Props> = ({
                     ) : (
                         <div className='AgentSettings__authStartBox'>
                             <p className='AgentSettings__setupText'>
-                                <FormattedMessage
-                                    id='agent_harness.provider_auth.codex_callback_desc'
-                                    defaultMessage='Sign in via browser and paste the localhost return address if your workspace runs remotely.'
-                                />
+                                {isAntigravity ? (
+                                    <FormattedMessage
+                                        id='agent_harness.provider_auth.antigravity_callback_desc'
+                                        defaultMessage='Sign in with your personal Google account to use Antigravity in this workspace.'
+                                    />
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.provider_auth.codex_callback_desc'
+                                        defaultMessage='Sign in via browser and paste the localhost return address if your workspace runs remotely.'
+                                    />
+                                )}
                             </p>
                             <button
                                 type='button'
                                 className='btn btn-primary btn-sm'
                                 disabled={busy || isSigningIn}
                                 onClick={() => handleStartMethod('browser_callback')}
-                                data-testid='agent-provider-codex-callback-start'
+                                data-testid={isAntigravity ? 'agent-provider-antigravity-callback-start' : 'agent-provider-codex-callback-start'}
                             >
-                                <FormattedMessage
-                                    id='agent_harness.provider_auth.start_browser_signin'
-                                    defaultMessage='Start browser sign-in'
-                                />
+                                {isAntigravity ? (
+                                    <FormattedMessage
+                                        id='agent_harness.provider_auth.signin_with_google'
+                                        defaultMessage='Sign in with Google'
+                                    />
+                                ) : (
+                                    <FormattedMessage
+                                        id='agent_harness.provider_auth.start_browser_signin'
+                                        defaultMessage='Start browser sign-in'
+                                    />
+                                )}
                             </button>
                         </div>
                     )}
@@ -1587,10 +1748,15 @@ const ProviderAuthPanel: React.FC<Props> = ({
                 </div>
             )}
 
-            {/* OPENCODE UPSTREAM CONNECTION */}
-            {provider.driver_kind === 'opencode' && activeTab === 'upstream_api_key' && (
-                <div className='AgentSettings__authFlow'>
-                    {renderOpenCodeUpstreamForm()}
+            {/* OPENCODE OR ANTIGRAVITY UPSTREAM API KEY CONNECTION */}
+            {(provider.driver_kind === 'opencode' || isAntigravity) && activeTab === 'upstream_api_key' && (
+                <div
+                    id={isAntigravity ? activeTabPanelId : undefined}
+                    role={isAntigravity ? 'tabpanel' : undefined}
+                    aria-labelledby={isAntigravity ? activeTabButtonId : undefined}
+                    className='AgentSettings__authFlow'
+                >
+                    {renderUpstreamApiKeyForm()}
                     {setupCommand && (
                         <div className='AgentSettings__terminalToggle'>
                             <button

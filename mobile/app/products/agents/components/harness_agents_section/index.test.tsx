@@ -64,6 +64,7 @@ describe('HarnessAgentsSection', () => {
     test('fetches harness threads on mount and opens selected thread on press', async () => {
         harnessStore.setThreads(SERVER_URL, [
             makeThread({id: 'th-1', title: 'Sales Dashboard Example', root_post_id: 'root-1', driver_kind: 'codex', update_at: 3000}),
+            makeThread({id: 'th-2', title: 'Antigravity Research', root_post_id: 'root-3', driver_kind: 'antigravity', update_at: 2500}),
             makeThread({id: 'th-archived', title: 'Archived Chat', root_post_id: 'root-2', archived_at: 1500, update_at: 4000}),
         ]);
 
@@ -75,6 +76,8 @@ describe('HarnessAgentsSection', () => {
 
         expect(getByText('Sales Dashboard Example')).toBeTruthy();
         expect(getByText('Codex')).toBeTruthy();
+        expect(getByText('Antigravity Research')).toBeTruthy();
+        expect(getByText('Antigravity')).toBeTruthy();
         expect(queryByText('Archived Chat')).toBeNull();
 
         fireEvent.press(getByTestId('channel_list.harness_agents.thread.th-1'));
