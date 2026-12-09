@@ -102,8 +102,14 @@ export async function syncAndroidServerTokenWithLease(
     for (let attempt = 0; attempt < MAX_LEASE_REPLAYS; attempt++) {
         const lease = await mod.acquireServerSyncLease(serverUrl);
         if (!lease) {
+            // No native Android push token snapshot exists yet (e.g. cold upgrade
+            // before register() runs). Pass an explicit empty token ('') so
+            // setExtraSessionProps never rereads a stale legacy token from app.db
+            // outside the lease; server handleDeviceProps preserves existing
+            // session.DeviceId when device_id is empty (>=10.1.0) and older
+            // servers (<10.1.0) skip the PUT until a leased registration runs.
             try {
-                const res = await sendToken(undefined);
+                const res = await sendToken('');
                 if (res && 'error' in res && res.error) {
                     return {succeeded: false, error: res.error};
                 }

@@ -383,6 +383,7 @@ describe('actions/remote/entry/common', () => {
                 expect(confirmedGen).toBe(2);
                 expect(confirmCalls.every((t) => t === 'rustore_rn-v2:tok-B')).toBe(true);
             } finally {
+                mockQuery.fetch.mockReturnValue(['true']);
                 Platform.OS = originalPlatform;
                 NativeModules.AndroidPushProvider = originalModule;
             }
@@ -421,6 +422,116 @@ describe('actions/remote/entry/common', () => {
                     undefined,
                 );
             } finally {
+                mockQuery.fetch.mockReturnValue(['true']);
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
+
+        it('should never write legacy app.db FCM token outside lease when native snapshot is null and new RuStore registration completes mid-checkNotifications', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                (RESULTS as any).GRANTED = 'granted';
+
+                // Legacy FCM token still lives in app.db Global.deviceToken on upgrade,
+                // while native channel snapshot is initially null (before register()).
+                jest.mocked(getDeviceToken).mockResolvedValue('android_rn-v2:legacy-fcm-old');
+                mockQuery.fetch.mockResolvedValue([{value: '10.2.0'}]);
+
+                let snapshot: {prefixedToken: string; generation: number} | null = null;
+                let confirmedGen = 0;
+                let leaseCounter = 0;
+                let activeLeaseHolder: string | null = null;
+                const serverDeviceIdsWritten: string[] = [];
+                const confirmedTokens: string[] = [];
+
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    acquireServerSyncLease: jest.fn(async (url: string) => {
+                        if (!snapshot) {
+                            return null;
+                        }
+                        const leaseId = `lease-${++leaseCounter}`;
+                        activeLeaseHolder = leaseId;
+                        return {
+                            serverUrl: url,
+                            leaseId,
+                            prefixedToken: snapshot.prefixedToken,
+                            generation: snapshot.generation,
+                        };
+                    }),
+                    completeServerSyncLease: jest.fn(async (_url: string, leaseId: string, sentGen: number, succeeded: boolean) => {
+                        if (activeLeaseHolder === leaseId) {
+                            if (succeeded && sentGen > confirmedGen) {
+                                confirmedGen = sentGen;
+                            }
+                            activeLeaseHolder = null;
+                        }
+                        return {
+                            superseded: Boolean(snapshot && snapshot.generation > sentGen),
+                            latestPrefixedToken: snapshot?.prefixedToken ?? null,
+                            latestGeneration: snapshot?.generation ?? 0,
+                            confirmedUpToLatest: Boolean(snapshot && confirmedGen >= snapshot.generation),
+                        };
+                    }),
+                    confirmTokenSynced: jest.fn(async (tok: string) => {
+                        confirmedTokens.push(tok);
+                        return true;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                let resolveDeferredPermissions!: (value: {status: string}) => void;
+                let permissionsStartedResolve!: () => void;
+                const permissionsStarted = new Promise<void>((resolve) => {
+                    permissionsStartedResolve = resolve;
+                });
+                let permCalls = 0;
+                require('react-native-permissions').checkNotifications = jest.fn(() => {
+                    permCalls++;
+                    if (permCalls === 1) {
+                        permissionsStartedResolve();
+                        return new Promise((resolve) => {
+                            resolveDeferredPermissions = resolve;
+                        });
+                    }
+                    return Promise.resolve({status: RESULTS.GRANTED});
+                });
+
+                mockClient.setExtraSessionProps.mockImplementation(async (deviceId: string) => {
+                    serverDeviceIdsWritten.push(deviceId);
+                    return {};
+                });
+
+                // 1. First connect runs while native snapshot is null and pauses in checkNotifications.
+                const firstConnectCall = setExtraSessionProps(serverUrl, 'WebSocket Reconnect');
+                await permissionsStarted;
+
+                // 2. Initial RuStore registration creates snapshot (gen 1) and syncs/confirms new token.
+                snapshot = {prefixedToken: 'rustore_rn-v2:new-rustore-tok', generation: 1};
+                const newRegSyncRes = await setExtraSessionProps(serverUrl);
+                expect(newRegSyncRes).toEqual({});
+                expect(confirmedTokens).toEqual(['rustore_rn-v2:new-rustore-tok']);
+
+                // 3. Deferred checkNotifications from step 1 finally resolves.
+                resolveDeferredPermissions({status: RESULTS.GRANTED});
+                const firstConnectRes = await firstConnectCall;
+                expect(firstConnectRes).toEqual({});
+
+                // Old legacy FCM token from app.db MUST NEVER be written outside a lease;
+                // only the leased RuStore token and an explicit tokenless ('') metadata update occur.
+                const nonEmptyTokenWrites = serverDeviceIdsWritten.filter((id) => id !== '');
+                expect(nonEmptyTokenWrites).toEqual(['rustore_rn-v2:new-rustore-tok']);
+                expect(serverDeviceIdsWritten).not.toContain('android_rn-v2:legacy-fcm-old');
+                expect(confirmedGen).toBe(1);
+            } finally {
+                mockQuery.fetch.mockReturnValue(['true']);
                 Platform.OS = originalPlatform;
                 NativeModules.AndroidPushProvider = originalModule;
             }
