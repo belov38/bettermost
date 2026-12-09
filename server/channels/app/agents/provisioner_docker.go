@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -26,26 +27,26 @@ import (
 )
 
 const (
-	defaultDockerSocketPath     = "/var/run/docker.sock"
-	defaultDockerAPIVersion     = "v1.43"
-	defaultDockerBaseURL        = "http://docker"
-	defaultDockerRunnerImage    = defaultK8sRunnerImage
-	defaultDockerCPULimit       = defaultK8sCPULimit
-	defaultDockerMemoryLimit    = defaultK8sMemoryLimit
-	defaultDockerPidsLimit      = int64(512)
-	dockerRunnerUserSpec        = "1000:1000"
-	dockerStopTimeoutSecs       = 30
-	dockerMaxErrorBodyBytes     = 4096
-	dockerResourceNamePrefix    = "bettermost-agent-"
-	dockerSecretsHashLabel      = "bettermost.io/secrets-hash"
-	dockerSecretKeysLabel       = "bettermost.io/secret-keys"
-	dockerEnvironmentIDLabel    = "bettermost.io/environment-id"
-	dockerOwnerUserIDLabel      = "bettermost.io/owner-user-id"
-	dockerAppNameLabel          = "app.bettermost.io/name"
-	dockerManagedByLabel        = "app.bettermost.io/managed-by"
-	dockerRunnerTokenEnvKey     = "BETTERMOST_RUNNER_TOKEN"
-	dockerRequestTimeout        = 30 * time.Second
-	dockerDialTimeout           = 10 * time.Second
+	defaultDockerSocketPath  = "/var/run/docker.sock"
+	defaultDockerAPIVersion  = "v1.43"
+	defaultDockerBaseURL     = "http://docker"
+	defaultDockerRunnerImage = defaultK8sRunnerImage
+	defaultDockerCPULimit    = defaultK8sCPULimit
+	defaultDockerMemoryLimit = defaultK8sMemoryLimit
+	defaultDockerPidsLimit   = int64(512)
+	dockerRunnerUserSpec     = "1000:1000"
+	dockerStopTimeoutSecs    = 30
+	dockerMaxErrorBodyBytes  = 4096
+	dockerResourceNamePrefix = "bettermost-agent-"
+	dockerSecretsHashLabel   = "bettermost.io/secrets-hash"
+	dockerSecretKeysLabel    = "bettermost.io/secret-keys"
+	dockerEnvironmentIDLabel = "bettermost.io/environment-id"
+	dockerOwnerUserIDLabel   = "bettermost.io/owner-user-id"
+	dockerAppNameLabel       = "app.bettermost.io/name"
+	dockerManagedByLabel     = "app.bettermost.io/managed-by"
+	dockerRunnerTokenEnvKey  = "BETTERMOST_RUNNER_TOKEN"
+	dockerRequestTimeout     = 30 * time.Second
+	dockerDialTimeout        = 10 * time.Second
 )
 
 var (
@@ -164,6 +165,24 @@ type DockerProvisioner struct {
 	memoryBytes int64
 	nanoCPUs    int64
 	client      *dockerHTTPClient
+
+	lockMu         sync.Mutex
+	containerLocks map[string]*sync.Mutex
+}
+
+func (p *DockerProvisioner) lockContainer(name string) func() {
+	p.lockMu.Lock()
+	if p.containerLocks == nil {
+		p.containerLocks = make(map[string]*sync.Mutex)
+	}
+	mu, ok := p.containerLocks[name]
+	if !ok {
+		mu = &sync.Mutex{}
+		p.containerLocks[name] = mu
+	}
+	p.lockMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewDockerProvisioner initializes a Docker Engine provisioner.
@@ -288,6 +307,22 @@ func (p *DockerProvisioner) EnsureRunning(ctx context.Context, env *model.AgentE
 	if err != nil {
 		return err
 	}
+	unlock := p.lockContainer(names.container)
+	defer unlock()
+
+	// A stopped container keeps the image it was created with; recreate it (preserving token,
+	// user secrets and the volume) so waking applies the currently configured runner image.
+	existing, err := p.inspectContainer(ctx, names.container)
+	if err != nil && !isDockerNotFound(err) {
+		return fmt.Errorf("inspect docker container %s: %w", names.container, err)
+	}
+	if existing != nil && !existing.State.Running && existing.Config.Image != p.cfg.RunnerImage {
+		curToken, userSecrets := parseDockerEnvVarsForContainer(existing.Config.Env, existing.Config.Labels)
+		if err := p.recreateContainer(ctx, env, names, curToken, userSecrets, true); err != nil {
+			return fmt.Errorf("recreate docker container %s with image %s: %w", names.container, p.cfg.RunnerImage, err)
+		}
+		return nil
+	}
 	return p.startContainer(ctx, names.container)
 }
 
@@ -326,6 +361,11 @@ func (p *DockerProvisioner) SyncSecrets(ctx context.Context, env *model.AgentEnv
 		if err := validateSecretKey(k); err != nil {
 			return nil, err
 		}
+	}
+
+	if len(set) > 0 || len(del) > 0 {
+		unlock := p.lockContainer(names.container)
+		defer unlock()
 	}
 
 	existing, err := p.inspectContainer(ctx, names.container)
@@ -410,16 +450,22 @@ func (p *DockerProvisioner) RotateRunnerTokenIfCurrent(
 	return true, nil
 }
 
-// Destroy removes the user's container and persistent workspace volume.
+// Destroy removes the user's container, any retained replacement backup container, and the persistent workspace volume.
 func (p *DockerProvisioner) Destroy(ctx context.Context, env *model.AgentEnvironment) error {
 	names, err := resolveDockerResourceNames(env)
 	if err != nil {
 		return err
 	}
+	unlock := p.lockContainer(names.container)
+	defer unlock()
 
 	var errs []error
 	if err := p.removeContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
 		errs = append(errs, fmt.Errorf("remove docker container %s: %w", names.container, err))
+	}
+	backupName := dockerBackupContainerName(names.container)
+	if err := p.removeContainer(ctx, backupName); err != nil && !isDockerNotFound(err) {
+		errs = append(errs, fmt.Errorf("remove docker backup container %s: %w", backupName, err))
 	}
 	if err := p.removeVolume(ctx, names.volume); err != nil && !isDockerNotFound(err) {
 		errs = append(errs, fmt.Errorf("remove docker volume %s: %w", names.volume, err))
@@ -602,12 +648,26 @@ func (p *DockerProvisioner) stopContainer(ctx context.Context, name string) erro
 	return err
 }
 
+func (p *DockerProvisioner) renameContainer(ctx context.Context, oldName, newName string) error {
+	return p.client.doJSON(
+		ctx,
+		http.MethodPost,
+		fmt.Sprintf("/containers/%s/rename?name=%s", url.PathEscape(oldName), url.QueryEscape(newName)),
+		nil,
+		nil,
+	)
+}
+
 func (p *DockerProvisioner) removeContainer(ctx context.Context, name string) error {
 	return p.client.doJSON(ctx, http.MethodDelete, fmt.Sprintf("/containers/%s?force=true", url.PathEscape(name)), nil, nil)
 }
 
 func (p *DockerProvisioner) removeVolume(ctx context.Context, name string) error {
 	return p.client.doJSON(ctx, http.MethodDelete, fmt.Sprintf("/volumes/%s?force=true", url.PathEscape(name)), nil, nil)
+}
+
+func dockerBackupContainerName(containerName string) string {
+	return containerName + "-old"
 }
 
 func (p *DockerProvisioner) recreateContainer(
@@ -621,12 +681,46 @@ func (p *DockerProvisioner) recreateContainer(
 	if err := p.stopContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
 		return err
 	}
-	if err := p.removeContainer(ctx, names.container); err != nil && !isDockerNotFound(err) {
-		return err
+
+	// Retain the old container under a deterministic backup name until the replacement is created
+	// so a failed create never leaves the workspace without a container, and any leftover backup
+	// from a transient delete failure stays discoverable for later recreates or Destroy.
+	backupName := dockerBackupContainerName(names.container)
+	if err := p.removeContainer(ctx, backupName); err != nil && !isDockerNotFound(err) {
+		return fmt.Errorf("remove stale backup container %s: %w", backupName, err)
 	}
+	renamed := true
+	if err := p.renameContainer(ctx, names.container, backupName); err != nil {
+		if !isDockerNotFound(err) {
+			return err
+		}
+		renamed = false
+	}
+
 	if err := p.createContainer(ctx, env, names, rawToken, userSecrets); err != nil {
+		if renamed {
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			if restoreErr := p.renameContainer(restoreCtx, backupName, names.container); restoreErr != nil && p.cfg.Logger != nil {
+				p.cfg.Logger.Warn("Failed to restore previous docker container name after create failure",
+					mlog.String("backup", backupName),
+					mlog.String("container", names.container),
+					mlog.Err(restoreErr),
+				)
+			}
+		}
 		return err
 	}
+
+	if renamed {
+		if err := p.removeContainer(ctx, backupName); err != nil && !isDockerNotFound(err) && p.cfg.Logger != nil {
+			p.cfg.Logger.Warn("Failed to remove replaced docker container backup",
+				mlog.String("backup", backupName),
+				mlog.Err(err),
+			)
+		}
+	}
+
 	if startAfter {
 		return p.startContainer(ctx, names.container)
 	}
