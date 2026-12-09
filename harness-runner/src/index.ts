@@ -219,14 +219,17 @@ export async function startRunner(
   if (!config.antigravityBin) {
     const target = antigravityTarget(process.platform, process.arch, isLinuxMusl());
     if (target && !shuttingDown && !antigravityDriver.hasActiveTurns()) {
-      const installPromise = antigravityInstaller.ensureFrom(async () => {
-        if (shuttingDown || antigravityDriver.hasActiveTurns()) {
-          throw new Error("Antigravity CLI installation skipped while runner is busy or shutting down");
-        }
-        return resolveAntigravityAsset(config.antigravityCliChannel, target, {
-          signal: shutdownAbort.signal,
-        });
-      });
+      const installPromise = antigravityInstaller.ensureFrom(
+        async () => {
+          if (shuttingDown || antigravityDriver.hasActiveTurns()) {
+            throw new Error("Antigravity CLI installation skipped while runner is busy or shutting down");
+          }
+          return resolveAntigravityAsset(config.antigravityCliChannel, target, {
+            signal: shutdownAbort.signal,
+          });
+        },
+        shutdownAbort.signal,
+      );
       void installPromise
         .catch((err) => {
           if (shuttingDown) {

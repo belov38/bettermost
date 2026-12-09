@@ -2480,7 +2480,15 @@ export class ProviderAuthManager {
         return;
       }
 
-      const verified = await this.verifyAuthAfterChange(attempt, driver, true, "verified");
+      let verified = false;
+      try {
+        verified = await this.verifyAuthAfterChange(attempt, driver, true, "verified");
+      } catch (verifyErr) {
+        this.log?.("warn", "Antigravity post-save probe threw an error", {
+          error: redactSecrets(verifyErr instanceof Error ? verifyErr.message : String(verifyErr), [apiKey]),
+        });
+        verified = false;
+      }
       if (!verified) {
         await attemptRollback();
         if (!attempt.terminal) {

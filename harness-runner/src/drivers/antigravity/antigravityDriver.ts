@@ -8,6 +8,7 @@ import {
   ClientApp,
   RequestError,
   type LoadSessionResponse,
+  type McpServer,
   type NewSessionResponse,
   type PermissionOption,
   type RequestPermissionOutcome,
@@ -453,7 +454,10 @@ export class AntigravityDriver implements HarnessDriver {
   private shuttingDown = false;
   private readonly shutdownAbort = new AbortController();
   private authExclusivePromise: Promise<void> | undefined;
-  private readonly authQueuedTurns = new Map<string, { interrupted: boolean; reason?: string }>();
+  private readonly authQueuedTurns = new Map<
+    string,
+    { interrupted: boolean; reason?: string; abortController: AbortController }
+  >();
   private readonly activeTurnsByRunId = new Map<string, ActiveAntigravityTurn>();
   private readonly pendingRequests = new Map<string, PendingAntigravityRequest>();
   private readonly auxiliaryHandles = new Set<AcpConnectionHandle>();
@@ -761,11 +765,16 @@ export class AntigravityDriver implements HarnessDriver {
     }
 
     if (this.authExclusivePromise) {
-      const queued = { interrupted: false as boolean, reason: undefined as string | undefined };
+      const queued = {
+        interrupted: false as boolean,
+        reason: undefined as string | undefined,
+        abortController: new AbortController(),
+      };
       this.authQueuedTurns.set(params.runId, queued);
+      const waitSignal = AbortSignal.any([this.shutdownAbort.signal, queued.abortController.signal]);
       try {
-        while (this.authExclusivePromise !== undefined && !this.shuttingDown) {
-          await raceWithAbort(this.authExclusivePromise, this.shutdownAbort.signal).catch(() => {});
+        while (this.authExclusivePromise !== undefined && !this.shuttingDown && !queued.interrupted) {
+          await raceWithAbort(this.authExclusivePromise, waitSignal).catch(() => {});
         }
       } finally {
         this.authQueuedTurns.delete(params.runId);
@@ -785,7 +794,12 @@ export class AntigravityDriver implements HarnessDriver {
       }
     }
 
-    const { auth, knownSecrets } = this.readManagedAuthWithRedaction();
+    const { auth, knownSecrets: authSecrets } = this.readManagedAuthWithRedaction();
+    let knownSecrets = authSecrets;
+    if (params.mcp?.bearerToken) {
+      registerKnownSecret(params.mcp.bearerToken);
+      knownSecrets = [...(authSecrets ?? []), params.mcp.bearerToken];
+    }
 
     const ctx: ActiveAntigravityTurn = {
       runId: params.runId,
@@ -914,13 +928,33 @@ export class AntigravityDriver implements HarnessDriver {
       let sessionConfig: ParsedSessionConfig | undefined;
       let createdFreshSession = false;
 
+      let mcpServers: McpServer[] = [];
+      if (params.mcp) {
+        if (handle.initialize.agentCapabilities?.mcpCapabilities?.http) {
+          mcpServers = [
+            {
+              type: "http",
+              name: params.mcp.serverName,
+              url: params.mcp.url,
+              headers: [{ name: "Authorization", value: `Bearer ${params.mcp.bearerToken}` }],
+            },
+          ];
+        } else {
+          this.log?.(
+            "warn",
+            "Antigravity ACP agent did not advertise HTTP MCP transport; skipping per-turn Bettermost MCP server",
+            { runId: ctx.runId, serverName: params.mcp.serverName },
+          );
+        }
+      }
+
       if (params.nativeThreadId) {
         try {
           const loadRes = await raceWithAbort(
             handle.connection.agent.request("session/load", {
               sessionId: params.nativeThreadId,
               cwd: params.cwd,
-              mcpServers: [],
+              mcpServers,
             }),
             turnSetupSignal,
           );
@@ -943,7 +977,7 @@ export class AntigravityDriver implements HarnessDriver {
         const newRes = await raceWithAbort(
           handle.connection.agent.request("session/new", {
             cwd: params.cwd,
-            mcpServers: [],
+            mcpServers,
           }),
           turnSetupSignal,
         );
@@ -977,7 +1011,7 @@ export class AntigravityDriver implements HarnessDriver {
         sessionConfig.currentModel !== params.model
       ) {
         try {
-          await raceWithAbort(
+          const modelRes = await raceWithAbort(
             handle.connection.agent.request("session/set_config_option", {
               sessionId,
               configId: sessionConfig.modelConfigId,
@@ -985,6 +1019,13 @@ export class AntigravityDriver implements HarnessDriver {
             }),
             turnSetupSignal,
           );
+          if (
+            modelRes &&
+            Array.isArray((modelRes as { configOptions?: unknown }).configOptions) &&
+            (modelRes as { configOptions: unknown[] }).configOptions.length > 0
+          ) {
+            sessionConfig = parseAntigravitySessionConfig(modelRes);
+          }
         } catch (err) {
           if (turnSetupSignal.aborted) {
             throw err;
@@ -1099,6 +1140,7 @@ export class AntigravityDriver implements HarnessDriver {
     if (queued) {
       queued.interrupted = true;
       queued.reason = params.reason ?? "user_interrupted";
+      queued.abortController.abort(new Error(queued.reason));
       return;
     }
 
@@ -1692,11 +1734,12 @@ export class AntigravityDriver implements HarnessDriver {
     auth: AntigravityManagedAuth | undefined,
     authStatus: AgentProviderAuthStatus,
   ): DriverCapabilities {
-    const authSource: ProviderAuthSource = auth
-      ? "managed_store"
-      : authStatus === "authenticated"
-        ? "external"
-        : "none";
+    const authSource: ProviderAuthSource =
+      authStatus !== "authenticated"
+        ? "none"
+        : auth
+          ? "managed_store"
+          : "external";
     const authUpstreams: ProviderAuthUpstreamInfo[] = ANTIGRAVITY_SUPPORTED_UPSTREAMS.map((u) => {
       const isConfigured =
         (u.id === "gemini" && auth?.method === "gemini-api-key") ||

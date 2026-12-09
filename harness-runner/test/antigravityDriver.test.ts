@@ -1726,4 +1726,112 @@ describe("AntigravityDriver", () => {
     expect(generated).not.toContain(customKey);
     expect(generated).toContain("[REDACTED]");
   });
+
+  it("interruptTurn immediately wakes an auth-queued turn and emits run.interrupted without releasing the auth gate", async () => {
+    const driver = createDriver({ binaryPath: "/nonexistent/should-not-spawn" });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    const releaseGate = driver.beginAuthExclusive();
+    expect(releaseGate).toBeDefined();
+
+    const startPromise = driver.startTurn({
+      runId: "run-auth-queued",
+      threadId: "thread-auth-queued",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "wait for auth",
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    await driver.interruptTurn({
+      runId: "run-auth-queued",
+      threadId: "thread-auth-queued",
+      reason: "user_stopped_queued",
+    });
+
+    // Must resolve immediately even while the auth gate is still held.
+    await startPromise;
+    expect(events.some((e) => e.kind === "run.interrupted" && e.data.reason === "user_stopped_queued")).toBe(true);
+    // Auth gate must still be held (second beginAuthExclusive returns undefined until released).
+    expect(driver.beginAuthExclusive()).toBeUndefined();
+    releaseGate!();
+  });
+
+  it("passes per-turn MCP HTTP server when advertised and refreshes configOptions after model change", async () => {
+    const logPath = path.join(tmpDir, "mcp-model-refresh.jsonl");
+    const mcpBin = path.join(tmpDir, "mcpModelAgy.mjs");
+    await fs.writeFile(
+      mcpBin,
+      [
+        "#!/usr/bin/env node",
+        'import { appendFileSync } from "node:fs";',
+        'import { createInterface } from "node:readline";',
+        `const logPath = ${JSON.stringify(logPath)};`,
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  appendFileSync(logPath, JSON.stringify(msg) + '\\n');",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' }, agentCapabilities: { mcpCapabilities: { http: true } } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-mcp-1', configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'model-a', options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }] }, { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] } });",
+        "  } else if (msg.method === 'session/set_config_option') {",
+        "    if (msg.params.configId === 'model') {",
+        "      // Model switch resets thought_level to medium.",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [{ id: 'model', category: 'model', type: 'select', currentValue: 'model-b', options: [{ value: 'model-a', name: 'A' }, { value: 'model-b', name: 'B' }] }, { id: 'thought_level', category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] }] } });",
+        "    } else {",
+        "      send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [] } });",
+        "    }",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: mcpBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-mcp-refresh",
+      threadId: "thread-mcp-refresh",
+      model: "model-b",
+      reasoningEffort: "high",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "test mcp",
+      mcp: {
+        serverName: "bettermost",
+        url: "http://127.0.0.1:43210/mcp",
+        bearerToken: "scoped_mcp_tok_123",
+      },
+    });
+
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+    const msgs = await readLogMessages(logPath);
+    const sessionNew = msgs.find((m) => m.method === "session/new") as {
+      params?: { mcpServers?: Array<{ type: string; name: string; url: string; headers: Array<{ name: string; value: string }> }> };
+    };
+    expect(sessionNew?.params?.mcpServers).toEqual([
+      {
+        type: "http",
+        name: "bettermost",
+        url: "http://127.0.0.1:43210/mcp",
+        headers: [{ name: "Authorization", value: "Bearer scoped_mcp_tok_123" }],
+      },
+    ]);
+    const configCalls = msgs.filter((m) => m.method === "session/set_config_option") as Array<{
+      params?: { configId?: string; value?: string };
+    }>;
+    expect(configCalls.map((c) => [c.params?.configId, c.params?.value])).toEqual([
+      ["model", "model-b"],
+      ["thought_level", "high"],
+    ]);
+  });
 });

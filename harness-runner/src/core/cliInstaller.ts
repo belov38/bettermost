@@ -163,7 +163,10 @@ export class ManagedCliInstaller {
    * manifest) and installs it while reporting `installing` → `ready` | `failed` across the whole
    * lifecycle so resolution/network failures surface cleanly as `failed`.
    */
-  ensureFrom(resolveAsset: () => Promise<CliReleaseAsset | undefined>): Promise<string> {
+  ensureFrom(
+    resolveAsset: () => Promise<CliReleaseAsset | undefined>,
+    signal?: AbortSignal,
+  ): Promise<string> {
     this.state = { phase: "installing" };
     const run = this.chain.then(async () => {
       this.state = { phase: "installing" };
@@ -181,7 +184,7 @@ export class ManagedCliInstaller {
         });
         throw e;
       }
-      return this.install(asset);
+      return this.install(asset, signal);
     });
     this.chain = run.catch(() => undefined);
     return run;
