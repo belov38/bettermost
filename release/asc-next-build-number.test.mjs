@@ -92,9 +92,21 @@ test("resolveNextBuildNumber queries ASC API and increments max", async () => {
     if (url.includes("/v1/apps?")) {
       return { ok: true, json: async () => ({ data: [{ id: "app-123" }] }) };
     }
+    if (url.includes("cursor=page2")) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [{ attributes: { version: "1000" } }],
+          links: {},
+        }),
+      };
+    }
     return {
       ok: true,
-      json: async () => ({ data: [{ attributes: { version: "860" } }, { attributes: { version: "859" } }] }),
+      json: async () => ({
+        data: [{ attributes: { version: "860" } }, { attributes: { version: "859" } }],
+        links: { next: "https://api.appstoreconnect.apple.com/v1/builds?cursor=page2" },
+      }),
     };
   };
 
@@ -106,9 +118,10 @@ test("resolveNextBuildNumber queries ASC API and increments max", async () => {
     fetchImpl: fakeFetch,
   });
 
-  assert.equal(next, "861");
-  assert.equal(calls.length, 2);
+  assert.equal(next, "1001");
+  assert.equal(calls.length, 3);
   assert.match(calls[0].url, /filter\[bundleId\]=org\.bettermost\.mobile/);
   assert.match(calls[1].url, /filter\[app\]=app-123/);
+  assert.match(calls[2].url, /cursor=page2/);
   assert.match(calls[0].auth, /^Bearer /);
 });

@@ -43,7 +43,7 @@ trap cleanup EXIT
 key_path=
 if [[ -n ${APPLE_API_KEY_PATH:-} ]]; then
   [[ -f $APPLE_API_KEY_PATH ]] || { echo "missing APPLE_API_KEY_PATH: $APPLE_API_KEY_PATH" >&2; exit 1; }
-  key_path=$APPLE_API_KEY_PATH
+  key_path="$(cd "$(dirname "$APPLE_API_KEY_PATH")" && pwd)/$(basename "$APPLE_API_KEY_PATH")"
 elif [[ -n ${APPLE_API_KEY:-} ]]; then
   key_path="$work_dir/AuthKey_${APPLE_API_KEY_ID:-key}.p8"
   (umask 077; printf '%s\n' "$APPLE_API_KEY" > "$key_path")

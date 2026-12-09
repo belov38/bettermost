@@ -7,7 +7,7 @@
   `vX.Y.Z-nightly.YYYYMMDD.<run>` (next patch after the last stable tag), builds the server
   tarballs, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly`, and publishes a GitHub
   prerelease. Keeps the 10 newest. Pause: `gh variable set PAUSE_NIGHTLY -b true`.
-- **iOS TestFlight** — `.github/workflows/ios-testflight.yml`, on pushes to `main` touching `mobile/**` (or on demand). Uses Apple Cloud-Managed Distribution signing via App Store Connect API key (no `.p12` or keychain setup), auto-increments `CFBundleVersion` via `release/asc-next-build-number.mjs`, and uploads directly to TestFlight. Skips pushes until the four Apple credentials are configured. Pause: `gh variable set PAUSE_IOS_TESTFLIGHT -b true`.
+- **iOS TestFlight** — `.github/workflows/ios-testflight.yml`, runs after `CI` passes on `main` when `mobile/**` or the iOS release scripts change (or on demand; `upload=false` archives any ref with no Apple secrets). Uses Apple Cloud-Managed Distribution signing via App Store Connect API key (no `.p12` or keychain setup), auto-increments `CFBundleVersion` via `release/asc-next-build-number.mjs`, and uploads directly to TestFlight. Skips automatic runs until the four Apple credentials are configured. Pause: `gh variable set PAUSE_IOS_TESTFLIGHT -b true`.
 - **stable** — promotes a nightly's commit, never `main` HEAD:
 
 ```

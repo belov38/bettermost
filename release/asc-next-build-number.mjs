@@ -128,12 +128,21 @@ export async function fetchAscBuildNumbers({
     throw new Error(`No App Store Connect app found for bundleId "${bundleId}".`);
   }
 
-  const buildsUrl = `${base}/v1/builds?filter[app]=${encodeURIComponent(app.id)}&sort=-uploadedDate&limit=200&fields[builds]=version`;
-  const buildsPayload = await ascJson(buildsUrl, token, fetchImpl);
-  const builds = Array.isArray(buildsPayload?.data) ? buildsPayload.data : [];
-  return builds
-    .map((build) => build?.attributes?.version)
-    .filter((version) => typeof version === "string" && version.length > 0);
+  const versions = [];
+  let buildsUrl = `${base}/v1/builds?filter[app]=${encodeURIComponent(app.id)}&sort=-uploadedDate&limit=200&fields[builds]=version`;
+  while (buildsUrl) {
+    const buildsPayload = await ascJson(buildsUrl, token, fetchImpl);
+    const builds = Array.isArray(buildsPayload?.data) ? buildsPayload.data : [];
+    for (const build of builds) {
+      const version = build?.attributes?.version;
+      if (typeof version === "string" && version.length > 0) {
+        versions.push(version);
+      }
+    }
+    const nextUrl = buildsPayload?.links?.next;
+    buildsUrl = typeof nextUrl === "string" && nextUrl.length > 0 ? nextUrl : "";
+  }
+  return versions;
 }
 
 export function readLocalMaxBuildNumber({
