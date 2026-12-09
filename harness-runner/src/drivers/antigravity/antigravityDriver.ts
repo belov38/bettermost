@@ -1401,6 +1401,18 @@ export class AntigravityDriver implements HarnessDriver {
               // Superseded by an in-flight steer prompt; let the steer prompt complete the turn.
               return;
             }
+            if (!ctx.interruptRequested && isSteer && ctx.completedStopReason !== undefined) {
+              this.finalizeTurn(ctx, {
+                kind: "run.completed",
+                thread_id: ctx.threadId,
+                run_id: ctx.runId,
+                native_thread_id: sessionId,
+                data: {
+                  stop_reason: ctx.completedStopReason,
+                },
+              });
+              return;
+            }
             this.finalizeTurn(ctx, {
               kind: "run.interrupted",
               thread_id: ctx.threadId,
@@ -1457,6 +1469,18 @@ export class AntigravityDriver implements HarnessDriver {
           if (code === -32800) {
             if (ctx.pendingPrompts > 0) {
               // Superseded by an in-flight steer prompt; do not tear down the live turn.
+              return;
+            }
+            if (isSteer && ctx.completedStopReason !== undefined) {
+              this.finalizeTurn(ctx, {
+                kind: "run.completed",
+                thread_id: ctx.threadId,
+                run_id: ctx.runId,
+                native_thread_id: sessionId,
+                data: {
+                  stop_reason: ctx.completedStopReason,
+                },
+              });
               return;
             }
             this.finalizeTurn(ctx, {

@@ -593,4 +593,108 @@ describe('ProviderAuthPanel', () => {
         );
         expect(screen.getByTestId('agent-provider-signout-antigravity')).toBeInTheDocument();
     });
+
+    test('exposes Sign out retry when Antigravity probe reports error/unknown with retained managed_store ownership, and hides it when unauthenticated', async () => {
+        const baseAgy = makeProvider({
+            id: 'prov_agy_retry',
+            driver_kind: 'antigravity',
+            display_name: 'Antigravity',
+            status: 'error',
+            auth_status: 'error',
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: false,
+                supports_approvals: true,
+                supports_user_input: false,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: false,
+                auth_methods: ['browser_callback', 'upstream_api_key', 'sign_out'],
+                auth_source: 'managed_store',
+            },
+        });
+        const signOutSpy = jest.spyOn(Client4, 'startHarnessProviderAuth').mockResolvedValue({
+            attempt_id: 'auth_agy_signout_retry',
+            provider_instance_id: 'prov_agy_retry',
+            driver_kind: 'antigravity',
+            instance_key: 'default',
+            method: 'sign_out',
+            state: 'succeeded',
+            updated_at: Date.now(),
+        });
+
+        const {rerender} = renderWithContext(
+            <ProviderAuthPanel
+                provider={baseAgy}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+
+        const retryBtn = screen.getByTestId('agent-provider-signout-antigravity');
+        expect(retryBtn).toBeInTheDocument();
+
+        await act(async () => {
+            fireEvent.click(retryBtn);
+        });
+        expect(signOutSpy).toHaveBeenCalledWith('prov_agy_retry', {method: 'sign_out'});
+
+        // Unknown auth_status with retained managed_store still shows Sign out
+        rerender(
+            <ProviderAuthPanel
+                provider={{
+                    ...baseAgy,
+                    status: 'error',
+                    auth_status: 'unknown',
+                    capabilities: {...baseAgy.capabilities, auth_source: 'managed_store'},
+                }}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-provider-signout-antigravity')).toBeInTheDocument();
+
+        // Once unauthenticated probe clears auth_source to 'none', Sign out disappears
+        rerender(
+            <ProviderAuthPanel
+                provider={{
+                    ...baseAgy,
+                    status: 'ready',
+                    auth_status: 'unauthenticated',
+                    capabilities: {...baseAgy.capabilities, auth_source: 'none'},
+                }}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+        expect(screen.queryByTestId('agent-provider-signout-antigravity')).not.toBeInTheDocument();
+    });
 });

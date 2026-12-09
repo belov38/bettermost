@@ -2025,4 +2025,153 @@ describe("AntigravityDriver", () => {
       /AntigravityCliChannel="latest"|ANTIGRAVITY_BIN/,
     );
   });
+
+  it("never splits a known secret ending in a pattern prefix or drains held text across tool/plan/thought updates", async () => {
+    const geminiHome = resolveAntigravityHome(stateDir);
+    await fs.mkdir(geminiHome, { recursive: true });
+    // Ends in 'a' (a 1-char prefix of 'AIza' / 'API_KEY') to exercise boundary straddling.
+    const edgeSecret = "custom-value-a";
+    await fs.writeFile(
+      path.join(geminiHome, ANTIGRAVITY_MANAGED_AUTH_FILENAME),
+      JSON.stringify({ method: "gemini-api-key", apiKey: edgeSecret }),
+      { mode: 0o600 },
+    );
+
+    const aizaPart1 = "AIzaSyInterleavedFirst123456789";
+    const aizaPart2 = "InterleavedSecondHalf9999";
+    const interleavedBin = path.join(tmpDir, "interleavedSecretAgy.mjs");
+    await fs.writeFile(
+      interleavedBin,
+      [
+        "#!/usr/bin/env node",
+        'import { createInterface } from "node:readline";',
+        "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+        `const edge = ${JSON.stringify(edgeSecret)};`,
+        `const aiza1 = ${JSON.stringify(aizaPart1)};`,
+        `const aiza2 = ${JSON.stringify(aizaPart2)};`,
+        "createInterface({ input: process.stdin }).on('line', (line) => {",
+        "  if (!line.trim()) return;",
+        "  const msg = JSON.parse(line);",
+        "  if (msg.method === 'initialize') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+        "  } else if (msg.method === 'session/new') {",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-interleaved' } });",
+        "  } else if (msg.method === 'session/prompt') {",
+        "    // 1. Complete known secret ending in 'a' followed by '!' in reasoning and text.",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-edge', content: { type: 'text', text: 'Note ' + edge } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-edge', content: { type: 'text', text: '! done' } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: 'Key1=' + edge } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: '! Key2=' + aiza1 } } } });",
+        "    // 2. Interleave tool_call, tool_call_update, plan, and thought between halves of AIza key.",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Check', kind: 'read', status: 'in_progress' } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'plan', entries: [{ content: 'Verify', status: 'completed', priority: 'medium' }] } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_thought_chunk', messageId: 'th-mid', content: { type: 'text', text: 'still thinking' } } } });",
+        "    // 3. Emit continuation of AIza key and another known secret split across tool_call.",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: aiza2 + ' Key3=' + edge.slice(0, 7) } } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'tool_call', toolCallId: 'tc-2', title: 'Check 2', kind: 'read', status: 'completed' } } });",
+        "    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-interleaved', update: { sessionUpdate: 'agent_message_chunk', messageId: 'm-1', content: { type: 'text', text: edge.slice(7) + '.' } } } });",
+        "    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });",
+        "  }",
+        "});",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const driver = createDriver({ binaryPath: interleavedBin });
+    const events: RunnerEventPayload[] = [];
+    driver.setEventListener((ev) => events.push(ev));
+
+    await driver.startTurn({
+      runId: "run-interleaved",
+      threadId: "thread-interleaved",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: workspaceRoot,
+      prompt: "inspect",
+    });
+    await waitForEvent(events, (e) => e.kind === "run.completed");
+
+    const joinedText = events
+      .filter((e) => e.kind === "text.delta")
+      .map((e) => String(e.data.delta))
+      .join("");
+    const joinedReasoning = events
+      .filter((e) => e.kind === "reasoning.delta" && e.data.native_item_id === "th-edge")
+      .map((e) => String(e.data.delta))
+      .join("");
+
+    expect(joinedReasoning).toBe("Note [REDACTED]! done");
+    expect(joinedReasoning).not.toContain(edgeSecret);
+    expect(joinedText).toBe("Key1=[REDACTED]! Key2=[REDACTED] Key3=[REDACTED].");
+    expect(joinedText).not.toContain(edgeSecret);
+    expect(joinedText).not.toContain(aizaPart1);
+    expect(joinedText).not.toContain(aizaPart2);
+  });
+
+  it("completes the turn when a late steer replies cancelled or -32800 after initial prompt finished", async () => {
+    for (const mode of ["cancelled_result", "cancelled_error"] as const) {
+      const binPath = path.join(tmpDir, `lateSteer_${mode}.mjs`);
+      await fs.writeFile(
+        binPath,
+        [
+          "#!/usr/bin/env node",
+          'import { createInterface } from "node:readline";',
+          "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+          `const mode = ${JSON.stringify(mode)};`,
+          "let promptCount = 0;",
+          "let firstPromptId = null;",
+          "createInterface({ input: process.stdin }).on('line', (line) => {",
+          "  if (!line.trim()) return;",
+          "  const msg = JSON.parse(line);",
+          "  if (msg.method === 'initialize') {",
+          "    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake', version: '1.5.25' } } });",
+          "  } else if (msg.method === 'session/new') {",
+          "    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-late-' + mode } });",
+          "  } else if (msg.method === 'session/prompt') {",
+          "    promptCount += 1;",
+          "    if (promptCount === 1) {",
+          "      firstPromptId = msg.id;",
+          "      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'sess-late-' + mode, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Finished' } } } });",
+          "    } else {",
+          "      send({ jsonrpc: '2.0', id: firstPromptId, result: { stopReason: 'end_turn' } });",
+          "      setTimeout(() => {",
+          "        if (mode === 'cancelled_result') {",
+          "          send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'cancelled' } });",
+          "        } else {",
+          "          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32800, message: 'Request cancelled' } });",
+          "        }",
+          "      }, 20);",
+          "    }",
+          "  }",
+          "});",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      const driver = createDriver({ binaryPath: binPath });
+      const events: RunnerEventPayload[] = [];
+      driver.setEventListener((ev) => events.push(ev));
+
+      await driver.startTurn({
+        runId: `run-late-${mode}`,
+        threadId: `thread-late-${mode}`,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspaceRoot,
+        prompt: "start",
+      });
+      await waitForEvent(events, (e) => e.kind === "text.delta");
+      await driver.steerTurn({
+        runId: `run-late-${mode}`,
+        threadId: `thread-late-${mode}`,
+        message: "late steer",
+      });
+
+      const completed = await waitForEvent(events, (e) => e.kind === "run.completed");
+      expect(completed.data.stop_reason).toBe("end_turn");
+      expect(events.some((e) => e.kind === "run.interrupted")).toBe(false);
+      expect(events.some((e) => e.kind === "run.failed")).toBe(false);
+    }
+  });
 });

@@ -81,7 +81,20 @@ const ACTIVE_SECRET_TAIL_RE =
 
 const MAX_STREAM_BUFFER_CHARS = 16_384;
 
-function computeStreamHoldback(text: string, knownSecrets?: ReadonlyArray<string>): number {
+function collectActiveKnownSecrets(knownSecrets?: ReadonlyArray<string>): string[] {
+  const unique = new Set<string>();
+  for (const secret of getKnownSecrets()) {
+    if (secret.length >= 4) unique.add(secret);
+  }
+  if (knownSecrets) {
+    for (const secret of knownSecrets) {
+      if (secret.length >= 4) unique.add(secret);
+    }
+  }
+  return [...unique];
+}
+
+function computeStreamHoldback(text: string, allSecrets: ReadonlyArray<string>): number {
   let hold = 0;
 
   // 1. Hold back any active secret pattern reaching the very end of the raw chunk (may continue in next chunk).
@@ -104,12 +117,7 @@ function computeStreamHoldback(text: string, knownSecrets?: ReadonlyArray<string
   }
 
   // 3. Hold back any trailing prefix of a known dynamic secret (local or globally registered).
-  const allSecrets = [
-    ...getKnownSecrets(),
-    ...(knownSecrets ?? []),
-  ];
   for (const secret of allSecrets) {
-    if (!secret || secret.length < 4) continue;
     const maxLen = Math.min(text.length, secret.length - 1);
     for (let len = maxLen; len > hold; len--) {
       if (text.endsWith(secret.slice(0, len))) {
@@ -122,18 +130,49 @@ function computeStreamHoldback(text: string, knownSecrets?: ReadonlyArray<string
   return hold;
 }
 
+function adjustEmitBoundaryForKnownSecrets(
+  text: string,
+  initialEmitLen: number,
+  allSecrets: ReadonlyArray<string>,
+): number {
+  let emitLen = initialEmitLen;
+  let changed = true;
+  while (changed && emitLen > 0) {
+    changed = false;
+    for (const secret of allSecrets) {
+      const searchStart = Math.max(0, emitLen - secret.length + 1);
+      let idx = text.indexOf(secret, searchStart);
+      while (idx !== -1 && idx < emitLen) {
+        if (idx + secret.length > emitLen) {
+          emitLen = idx;
+          changed = true;
+          break;
+        }
+        idx = text.indexOf(secret, idx + 1);
+      }
+      if (changed) break;
+    }
+  }
+  return emitLen;
+}
+
 function pushStreamChunk(
   state: StreamRedactorState,
   chunk: string,
   knownSecrets?: ReadonlyArray<string>,
 ): string {
   const combined = state.buffer + chunk;
-  const hold = computeStreamHoldback(combined, knownSecrets);
+  const allSecrets = collectActiveKnownSecrets(knownSecrets);
+  const hold = computeStreamHoldback(combined, allSecrets);
   if (hold === 0 || hold > MAX_STREAM_BUFFER_CHARS) {
     state.buffer = "";
     return redactSecrets(combined, knownSecrets);
   }
-  const emitLen = combined.length - hold;
+  const emitLen = adjustEmitBoundaryForKnownSecrets(combined, combined.length - hold, allSecrets);
+  if (combined.length - emitLen > MAX_STREAM_BUFFER_CHARS) {
+    state.buffer = "";
+    return redactSecrets(combined, knownSecrets);
+  }
   state.buffer = combined.slice(emitLen);
   if (emitLen === 0) {
     return "";
@@ -488,13 +527,9 @@ export function mapSessionUpdate(
       const events: RunnerEventPayload[] = [];
       events.push(...flushActiveReasoning(ctx));
       const messageId = asString(update.messageId);
-      if (ctx.textStream && messageId && ctx.textStream.itemId && ctx.textStream.itemId !== messageId) {
-        const flushedPrev = flushTextStream(ctx);
-        if (flushedPrev) events.push(flushedPrev);
-      }
       if (!ctx.textStream) {
         ctx.textStream = { buffer: "", ...(messageId ? { itemId: messageId } : {}) };
-      } else if (!ctx.textStream.itemId && messageId) {
+      } else if (messageId) {
         ctx.textStream.itemId = messageId;
       }
       const safeDelta = pushStreamChunk(ctx.textStream, update.content.text, ctx.knownSecrets);
@@ -517,8 +552,6 @@ export function mapSessionUpdate(
       }
       const messageId = asString(update.messageId);
       const events: RunnerEventPayload[] = [];
-      const flushedText = flushTextStream(ctx);
-      if (flushedText) events.push(flushedText);
       if (
         ctx.activeReasoning &&
         messageId &&
@@ -557,7 +590,7 @@ export function mapSessionUpdate(
 
     case "tool_call": {
       const events: RunnerEventPayload[] = [];
-      events.push(...flushAllPendingStreams(ctx));
+      events.push(...flushActiveReasoning(ctx));
       const prev = ctx.toolCalls.get(update.toolCallId);
       const tracked: TrackedAntigravityToolCall = {
         toolCallId: update.toolCallId,
@@ -593,7 +626,7 @@ export function mapSessionUpdate(
 
     case "tool_call_update": {
       const events: RunnerEventPayload[] = [];
-      events.push(...flushAllPendingStreams(ctx));
+      events.push(...flushActiveReasoning(ctx));
       const prev = ctx.toolCalls.get(update.toolCallId);
       const tracked: TrackedAntigravityToolCall = {
         toolCallId: update.toolCallId,
@@ -629,7 +662,7 @@ export function mapSessionUpdate(
 
     case "plan": {
       const events: RunnerEventPayload[] = [];
-      events.push(...flushAllPendingStreams(ctx));
+      events.push(...flushActiveReasoning(ctx));
       const steps = update.entries.map((entry, idx) => ({
         id: `step-${idx + 1}`,
         text: redactSecrets(entry.content, ctx.knownSecrets),
@@ -653,7 +686,7 @@ export function mapSessionUpdate(
 
     case "plan_update": {
       const events: RunnerEventPayload[] = [];
-      events.push(...flushAllPendingStreams(ctx));
+      events.push(...flushActiveReasoning(ctx));
       if (update.plan.type === "markdown") {
         events.push({
           ...base,

@@ -1787,6 +1787,31 @@ const ProviderAuthPanel: React.FC<Props> = ({
                 </div>
             )}
 
+            {provider.driver_kind !== 'opencode' && canSignOut && runnerOnline && secureTransport && (
+                <div className='AgentSettings__connectedActions'>
+                    <button
+                        type='button'
+                        className='btn btn-tertiary btn-sm'
+                        disabled={signingOutKey !== null || isSigningIn}
+                        onClick={() => handleSignOut()}
+                        data-testid={`agent-provider-signout-${provider.driver_kind}`}
+                    >
+                        <LogoutVariantIcon size={14}/>
+                        {provider.driver_kind === 'claude' ? (
+                            <FormattedMessage
+                                id='agent_harness.provider_auth.remove_key'
+                                defaultMessage='Remove key'
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='agent_harness.provider_auth.sign_out'
+                                defaultMessage='Sign out'
+                            />
+                        )}
+                    </button>
+                </div>
+            )}
+
             {renderAttemptBanner()}
             {localError && (
                 <div

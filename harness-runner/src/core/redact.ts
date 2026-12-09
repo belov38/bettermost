@@ -42,16 +42,23 @@ export function redactSecrets(
 ): string {
   let out = text;
 
+  const combinedSecrets = new Set<string>();
   for (const secret of globalKnownSecrets) {
-    if (out.includes(secret)) {
-      out = out.replaceAll(secret, "[REDACTED]");
+    if (secret.length >= 4) {
+      combinedSecrets.add(secret);
     }
   }
   if (knownSecrets) {
     for (const secret of knownSecrets) {
-      if (secret.length >= 4 && out.includes(secret)) {
-        out = out.replaceAll(secret, "[REDACTED]");
+      if (secret.length >= 4) {
+        combinedSecrets.add(secret);
       }
+    }
+  }
+  const sortedSecrets = [...combinedSecrets].sort((a, b) => b.length - a.length);
+  for (const secret of sortedSecrets) {
+    if (out.includes(secret)) {
+      out = out.replaceAll(secret, "[REDACTED]");
     }
   }
 
