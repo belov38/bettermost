@@ -1,12 +1,17 @@
 const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\b(Bearer\s+)[^\s"',;]+/gi, "$1[REDACTED]"],
   [/\b(sk-(?:proj-|live-|test-|ant-)?[A-Za-z0-9_-]{8,})\b/g, "[REDACTED]"],
+  [/\b(AIza[0-9A-Za-z_-]{20,})\b/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9_-])(ya29\.[0-9A-Za-z._-]+)/g, "[REDACTED]"],
+  [/([?&]code=)[^&\s"'#]+/gi, "$1[REDACTED]"],
+  [/(?<![A-Za-z0-9_/-])(1\/\/[0-9A-Za-z._-]+)/g, "[REDACTED]"],
+  [/(?<![A-Za-z0-9_/-])(4\/0[0-9A-Za-z._~-]+)/g, "[REDACTED]"],
   [/\b(ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g, "[REDACTED]"],
   [/\b(bmrt_[A-Za-z0-9._-]{16,})\b/g, "[REDACTED]"],
   [/\b(bmlm_[A-Za-z0-9._-]{16,})\b/g, "[REDACTED]"],
   [/\b(bmr_[A-Za-z0-9]{16,})\b/g, "[REDACTED]"],
   [
-    /\b((?:OPENAI_API_KEY|ANTHROPIC_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)\s*[=:]\s*)[^\s"',;]+/gi,
+    /\b((?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|BETTERMOST_RUNNER_TOKEN|API_KEY|ACCESS_TOKEN|AUTH_TOKEN|SECRET_KEY)\s*[=:]\s*)[^\s"',;]+/gi,
     "$1[REDACTED]",
   ],
 ];
@@ -27,22 +32,33 @@ export function clearKnownSecrets(): void {
   globalKnownSecrets.clear();
 }
 
+export function getKnownSecrets(): ReadonlyArray<string> {
+  return [...globalKnownSecrets];
+}
+
 export function redactSecrets(
   text: string,
   knownSecrets?: ReadonlyArray<string>,
 ): string {
   let out = text;
 
+  const combinedSecrets = new Set<string>();
   for (const secret of globalKnownSecrets) {
-    if (out.includes(secret)) {
-      out = out.replaceAll(secret, "[REDACTED]");
+    if (secret.length >= 4) {
+      combinedSecrets.add(secret);
     }
   }
   if (knownSecrets) {
     for (const secret of knownSecrets) {
-      if (secret.length >= 4 && out.includes(secret)) {
-        out = out.replaceAll(secret, "[REDACTED]");
+      if (secret.length >= 4) {
+        combinedSecrets.add(secret);
       }
+    }
+  }
+  const sortedSecrets = [...combinedSecrets].sort((a, b) => b.length - a.length);
+  for (const secret of sortedSecrets) {
+    if (out.includes(secret)) {
+      out = out.replaceAll(secret, "[REDACTED]");
     }
   }
 

@@ -233,6 +233,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     const probingRef = useRef(false);
     const probeAttemptIdRef = useRef(0);
     const probeFallbackTimerRef = useRef<number | null>(null);
+    const prevProviderStatusRef = useRef<Record<string, string>>({});
     const probeTimeoutTimerRef = useRef<number | null>(null);
 
     const clearProbeTimers = useCallback(() => {
@@ -452,6 +453,37 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
         }, PROBE_TIMEOUT_MS);
     }, [clearProbeTimers, providersProbedAt, dispatch, formatMessage]);
 
+    // Announce automatic transitions into or out of 'installing' while the modal is open.
+    useEffect(() => {
+        const prev = prevProviderStatusRef.current;
+        const next: Record<string, string> = {};
+        const transitions: string[] = [];
+        for (const prov of providers) {
+            const key = prov.id || prov.driver_kind;
+            next[key] = prov.status;
+            const oldStatus = prev[key];
+            if (oldStatus && oldStatus !== prov.status && (oldStatus === 'installing' || prov.status === 'installing')) {
+                const displayName = prov.display_name || getAgentDriverDisplayName(prov.driver_kind);
+                const elig = getProviderEligibility(prov);
+                let stateText = formatMessage({id: 'agent_harness.provider_state.installing', defaultMessage: 'Installing…'});
+                if (elig.eligible) {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.connected', defaultMessage: 'Connected'});
+                } else if (elig.reason === 'unauthenticated') {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.not_signed_in', defaultMessage: 'Not signed in'});
+                } else if (elig.reason === 'error' || elig.reason === 'auth_error') {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.error', defaultMessage: 'Error'});
+                } else if (elig.reason === 'unavailable') {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.unavailable', defaultMessage: 'Unavailable'});
+                }
+                transitions.push(`${displayName}: ${stateText}`);
+            }
+        }
+        prevProviderStatusRef.current = next;
+        if (transitions.length > 0 && !probingRef.current) {
+            setLiveAnnouncement(transitions.join('. '));
+        }
+    }, [providers, formatMessage]);
+
     const runWorkspaceAction = useCallback(async (
         name: string,
         fn: () => Promise<{error?: unknown}>,
@@ -627,7 +659,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
         }
         let canceled = false;
         const interactiveProviders = providers.filter(
-            (p) => p.enabled && (p.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out'),
+            (p) => p.enabled && p.status !== 'installing' && p.status !== 'unavailable' && (p.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out'),
         );
         if (interactiveProviders.length === 0) {
             return undefined;
@@ -809,6 +841,24 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                 actionPrimary: true,
                 disabledByAdmin: false,
             };
+        case 'installing':
+            return {
+                badgeTone: 'warning' as const,
+                badgeIcon: (
+                    <RefreshIcon
+                        size={14}
+                        className='AgentSettings__spin'
+                    />
+                ),
+                badgeLabel: formatMessage({id: 'agent_harness.provider_state.installing', defaultMessage: 'Installing…'}),
+                actionLabel: formatMessage({id: 'agent_harness.provider_action.details', defaultMessage: 'Details'}),
+                actionPrimary: false,
+                disabledByAdmin: false,
+                detailMessage: formatMessage({
+                    id: 'agent_harness.provider_detail.installing',
+                    defaultMessage: '{provider} is being installed in your workspace. This takes a moment on first start.',
+                }, {provider: displayName}),
+            };
         case 'unavailable':
             return {
                 badgeTone: 'muted' as const,
@@ -878,7 +928,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                     defaultMessage='Checking…'
                 />
             );
-        } else if (eligibility.reason === 'unavailable') {
+        } else if (eligibility.reason === 'unavailable' || eligibility.reason === 'installing') {
             checkBtnLabel = (
                 <FormattedMessage
                     id='agent_harness.provider_action.check_again'
@@ -889,6 +939,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
 
         const hasInteractiveAuthPanel =
             eligibility.reason !== 'unavailable' &&
+            eligibility.reason !== 'installing' &&
             ((prov.capabilities?.auth_methods ?? []).some((m) => m !== 'sign_out') || prov.capabilities?.auth_source === 'external');
         const usesUnifiedAuthPanel =
             hasInteractiveAuthPanel ||
@@ -1044,6 +1095,32 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
                                     />
                                 </span>
                             )}
+                        </div>
+                    </div>
+                );
+            }
+
+            if (eligibility.reason === 'installing') {
+                return (
+                    <div className='AgentSettings__setupPanel'>
+                        <p className='AgentSettings__setupText'>
+                            <FormattedMessage
+                                id='agent_harness.provider_setup.installing_desc'
+                                defaultMessage='{provider} is being installed in your workspace. It will be ready to sign in once installation completes.'
+                                values={{provider: displayName}}
+                            />
+                        </p>
+                        <div className='AgentSettings__setupFooter'>
+                            <button
+                                type='button'
+                                className='btn btn-tertiary btn-sm'
+                                disabled={probing}
+                                onClick={handleProbeProviders}
+                                data-testid={`agent-provider-check-btn-${prov.driver_kind}`}
+                            >
+                                <RefreshIcon size={14}/>
+                                {checkBtnLabel}
+                            </button>
                         </div>
                     </div>
                 );

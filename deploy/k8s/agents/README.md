@@ -66,6 +66,17 @@ This directory contains production-ready Kubernetes / k3s manifests for isolatin
 
 Make sure the corresponding `RuntimeClass` resource is installed in your cluster before setting `RuntimeClassName` to a non-empty value.
 
+## Antigravity CLI Lazy Install & Egress Requirements
+
+Unlike Codex, OpenCode, and Claude (bundled in the runner image), the Google Antigravity CLI (`agy`) is downloaded lazily into each workspace PVC (`<stateDir>/clis/antigravity/`) on first runner start and verified against its SHA-512 digest.
+
+The default `02-networkpolicy.yaml` already permits public HTTPS egress on port `443`. If you apply a stricter domain-level egress proxy or firewall, allow outbound HTTPS (`443`) to:
+
+- `storage.googleapis.com` — official `agy` Linux tarballs under `/antigravity-public/antigravity-cli/` (required for both `pinned` and `latest` channels).
+- `antigravity-cli-auto-updater-974169037036.us-central1.run.app` — Google release manifests under `/manifests/<target>.json` (required only when `HarnessSettings.AntigravityCliChannel` is set to `"latest"`).
+
+If egress to these hosts is blocked, `antigravity` reports `status: "error"` while Codex, Claude, and OpenCode continue operating normally. Air-gapped deployments can instead pre-install `agy` in a custom runner image and point `ANTIGRAVITY_BIN` at it.
+
 ## Auto-Suspend (`0 ↔ 1`)
 
 Bettermost's background `IdleReaper` (active on the cluster leader when both `HarnessSettings.Enable` and `HarnessSettings.K8s.Enable` are `true`) sweeps every minute for managed Kubernetes environments (`provisioner_kind = "k8s"`) that have been idle longer than `IdleSuspendMinutes` with zero active runs and scales their `StatefulSet` down to `replicas: 0` while preserving the employee's `PVC` and `Secret`. The next turn or explicit `POST /api/v4/harness/environment/wake` scales the `StatefulSet` back to `replicas: 1`.

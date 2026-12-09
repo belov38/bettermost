@@ -20,6 +20,8 @@ export function getAgentDriverDisplayName(driverKind?: string): string {
         return 'Codex';
     case 'opencode':
         return 'OpenCode';
+    case 'antigravity':
+        return 'Antigravity';
     default:
         return driverKind || 'Agent';
     }
@@ -89,6 +91,30 @@ export const AgentProviderIcon: React.FC<AgentProviderIconProps> = ({
                 <path
                     d='M24 8H8V32H24V8ZM32 40H0V0H32V40Z'
                     fill='currentColor'
+                />
+            </svg>
+        );
+    }
+
+    if (normalized === 'antigravity') {
+        return (
+            <svg
+                width={size}
+                height={size}
+                viewBox='0 0 24 24'
+                fill='none'
+                aria-hidden='true'
+                className={className}
+                data-provider-icon='antigravity'
+            >
+                <path
+                    d='M12 2.5 3.5 20.5h3.8l4.7-10.2 4.7 10.2h3.8L12 2.5Z'
+                    fill='currentColor'
+                />
+                <path
+                    d='M8.6 15.8c2.2-1.4 4.6-1.4 6.8 0l-1.3 2.7c-1.4-.7-2.8-.7-4.2 0l-1.3-2.7Z'
+                    fill='currentColor'
+                    fillOpacity='0.55'
                 />
             </svg>
         );

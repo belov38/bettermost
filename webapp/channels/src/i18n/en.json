@@ -2167,6 +2167,10 @@
     "defaultMessage": "Performance Monitoring",
     "description": "Page name for Environment > Performance Monitoring in the System Console sidebar."
   },
+  "admin.aiAgents.driver.antigravity": {
+    "defaultMessage": "Antigravity",
+    "description": "Dropdown option label for the Google Antigravity agent driver under System Console > AI Agents > Default Driver."
+  },
   "admin.announcement_banner_feature_discovery.copy": {
     "defaultMessage": "Create announcement banners to notify all members of important information.",
     "description": "Body copy on the feature discovery (upsell) page for the announcement banner feature, shown to admins without the required license."
@@ -18214,6 +18218,66 @@
   "agent.selectBot": {
     "defaultMessage": "Select a bot",
     "description": "Fallback text on the AI agent dropdown button when no bot is selected yet."
+  },
+  "agent_harness.center_view.provider_installing": {
+    "defaultMessage": "{provider} is installing in this workspace…",
+    "description": "Status banner shown above the agent thread composer while the selected provider CLI is being installed in the user's workspace. {provider} is the provider display name (e.g., Antigravity)."
+  },
+  "agent_harness.provider_auth.antigravity_callback_desc": {
+    "defaultMessage": "Sign in with your personal Google account to use Antigravity in this workspace.",
+    "description": "Introductory helper text in the Agent Settings modal explaining Google account sign-in for Antigravity."
+  },
+  "agent_harness.provider_auth.antigravity_callback_required": {
+    "defaultMessage": "Paste the code or the full URL from the Antigravity page.",
+    "description": "Validation error shown in the Antigravity Google sign-in form when the user submits an empty authorization code or callback URL."
+  },
+  "agent_harness.provider_auth.antigravity_cb_step1_body": {
+    "defaultMessage": "Sign in with your Google account in the new tab. Keep Agent Settings open.",
+    "description": "Step 1 instruction text in the Antigravity Google sign-in checklist inside Agent Settings."
+  },
+  "agent_harness.provider_auth.antigravity_cb_step2_body": {
+    "defaultMessage": "After signing in with Google, copy the authorization code or the full URL from the Antigravity page.",
+    "description": "Step 2 instruction text in the Antigravity Google sign-in checklist telling the user what to copy after completing Google authentication."
+  },
+  "agent_harness.provider_auth.antigravity_cb_step2_title": {
+    "defaultMessage": "Copy the code or URL",
+    "description": "Bold title for Step 2 in the Antigravity Google sign-in checklist inside Agent Settings."
+  },
+  "agent_harness.provider_auth.antigravity_key_type": {
+    "defaultMessage": "API key type",
+    "description": "Label for the dropdown selector in Agent Settings where the user chooses between a Gemini API key and a Vertex AI API key for Antigravity."
+  },
+  "agent_harness.provider_auth.antigravity_paste_helper": {
+    "defaultMessage": "Paste either the authorization code or the full redirect URL. Keep it private.",
+    "description": "Helper text below the Antigravity Google sign-in input field explaining what can be pasted and warning the user to keep it private."
+  },
+  "agent_harness.provider_auth.antigravity_paste_label": {
+    "defaultMessage": "Paste the code or the full URL from the Antigravity page",
+    "description": "Field label for the text input where the user pastes the Google authorization code or callback URL to finish Antigravity sign-in."
+  },
+  "agent_harness.provider_auth.antigravity_store_note": {
+    "defaultMessage": "Verified against Antigravity and saved write-only in your workspace credentials.",
+    "description": "Helper text below the Antigravity API key form explaining that the key is verified and stored write-only in the workspace."
+  },
+  "agent_harness.provider_auth.signin_with_google": {
+    "defaultMessage": "Sign in with Google",
+    "description": "Primary button label in Agent Settings that starts Google account authentication for Antigravity."
+  },
+  "agent_harness.provider_auth.tab_google": {
+    "defaultMessage": "Google sign-in",
+    "description": "Tab label in Agent Settings for switching to the Google account sign-in method for Antigravity."
+  },
+  "agent_harness.provider_detail.installing": {
+    "defaultMessage": "{provider} is being installed in your workspace. This takes a moment on first start.",
+    "description": "Detail message shown inside a provider card in Agent Settings while its CLI is installing. {provider} is the provider display name."
+  },
+  "agent_harness.provider_setup.installing_desc": {
+    "defaultMessage": "{provider} is being installed in your workspace. It will be ready to sign in once installation completes.",
+    "description": "Setup panel description shown in Agent Settings when a provider is currently installing and cannot be signed into yet. {provider} is the provider display name."
+  },
+  "agent_harness.provider_state.installing": {
+    "defaultMessage": "Installing…",
+    "description": "Status badge label shown in Agent Settings when a provider CLI is currently being downloaded and installed into the workspace."
   },
   "air_gapped_modal.close": {
     "defaultMessage": "Close",

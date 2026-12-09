@@ -17,6 +17,7 @@ func TestAgentHarnessEnums(t *testing.T) {
 		assert.True(t, AgentDriverCodex.IsValid())
 		assert.True(t, AgentDriverClaude.IsValid())
 		assert.True(t, AgentDriverOpenCode.IsValid())
+		assert.True(t, AgentDriverAntigravity.IsValid())
 		assert.False(t, AgentDriverKind("").IsValid())
 		assert.False(t, AgentDriverKind("unknown").IsValid())
 	})
@@ -284,6 +285,13 @@ func TestAgentProviderInstancePreSaveAndIsValid(t *testing.T) {
 		require.Nil(t, p.IsValid())
 		assert.True(t, IsValidId(p.Id))
 		assert.Greater(t, p.UpdateAt, int64(0))
+	})
+
+	t.Run("antigravity provider instance with installing status is valid", func(t *testing.T) {
+		p := validInst()
+		p.DriverKind = AgentDriverAntigravity
+		p.Status = "installing"
+		require.Nil(t, p.IsValid())
 	})
 
 	t.Run("rejects invalid driver and missing instance key", func(t *testing.T) {

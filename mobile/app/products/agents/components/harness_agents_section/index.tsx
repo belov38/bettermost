@@ -37,6 +37,8 @@ function formatDriverLabel(driverKind?: string): string {
             return 'Claude';
         case 'opencode':
             return 'OpenCode';
+        case 'antigravity':
+            return 'Antigravity';
         default:
             return '';
     }

@@ -163,6 +163,9 @@ function getDriverLabel(driver?: AgentDriverKind): string {
     if (driver === 'opencode') {
         return 'OpenCode';
     }
+    if (driver === 'antigravity') {
+        return 'Antigravity';
+    }
     return 'Workspace default';
 }
 

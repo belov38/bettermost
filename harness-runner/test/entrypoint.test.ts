@@ -98,6 +98,7 @@ describe("entrypoint symlink execution & graceful SIGTERM shutdown", () => {
         CODEX_LAUNCH_ARGS: "",
         CLAUDE_BIN: "/nonexistent/claude-bin",
         OPENCODE_BIN: "/nonexistent/opencode-bin",
+        ANTIGRAVITY_BIN: "/nonexistent/antigravity-bin",
         // Override binaries so probe returns unavailable quickly without spawning real CLIs
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -128,7 +129,7 @@ describe("entrypoint symlink execution & graceful SIGTERM shutdown", () => {
       providers?: Array<{ driver_kind: string; status: string }>;
     };
     const driverKinds = (helloPayload.providers ?? []).map((p) => p.driver_kind).sort();
-    expect(driverKinds).toEqual(["claude", "codex", "opencode"]);
+    expect(driverKinds).toEqual(["antigravity", "claude", "codex", "opencode"]);
 
     const exitPromise = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
       (resolve) => {

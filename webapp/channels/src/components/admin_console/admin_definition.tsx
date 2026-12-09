@@ -6106,6 +6106,10 @@ const AdminDefinition: AdminDefinitionType = {
                                     value: 'opencode',
                                     display_name: defineMessage({id: 'admin.aiAgents.driver.opencode', defaultMessage: 'OpenCode'}),
                                 },
+                                {
+                                    value: 'antigravity',
+                                    display_name: defineMessage({id: 'admin.aiAgents.driver.antigravity', defaultMessage: 'Antigravity'}),
+                                },
                             ],
                         },
                         {

@@ -1,4 +1,4 @@
-export type AgentDriverKind = "codex" | "claude" | "opencode";
+export type AgentDriverKind = "codex" | "claude" | "opencode" | "antigravity";
 
 export type AgentRuntimeMode =
   | "approval-required"
@@ -14,7 +14,7 @@ export type AgentProviderAuthStatus =
   | "unauthenticated"
   | "error";
 
-export type AgentProviderStatus = "ready" | "unavailable" | "error";
+export type AgentProviderStatus = "ready" | "unavailable" | "error" | "installing";
 
 export type AgentTurnItemKind =
   | "text"

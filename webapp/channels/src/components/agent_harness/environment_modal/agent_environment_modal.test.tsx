@@ -187,4 +187,44 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
         await userEvent.click(screen.getByTestId('agent-env-recreate-btn'));
         expect(screen.getByTestId('agent-env-confirm-box')).toHaveTextContent('persistent volume claim (PVC)');
     });
+
+    test('renders Antigravity provider with icon and Installing status badge when status is installing', async () => {
+        const antigravityProvider: AgentProviderInstance = {
+            id: 'prov_agy',
+            environment_id: 'env_1',
+            driver_kind: 'antigravity',
+            instance_key: 'default',
+            display_name: '',
+            enabled: true,
+            status: 'installing',
+            auth_status: 'unknown',
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: false,
+                supports_approvals: true,
+                supports_user_input: false,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: false,
+                auth_methods: ['browser_callback', 'upstream_api_key', 'sign_out'],
+            },
+            models: [],
+            update_at: 1700000000000,
+        };
+        jest.spyOn(Client4, 'getHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'ready'});
+        jest.spyOn(Client4, 'listHarnessProviders').mockResolvedValue([...sampleProviders, antigravityProvider]);
+        jest.spyOn(Client4, 'syncHarnessEnvironmentSecrets').mockResolvedValue({keys: []});
+
+        renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
+
+        await waitFor(() => {
+            expect(screen.getByTestId('agent-provider-antigravity')).toBeInTheDocument();
+        });
+        const card = screen.getByTestId('agent-provider-antigravity');
+        expect(card).toHaveTextContent('Antigravity');
+        expect(card.querySelector('[data-provider-icon="antigravity"]')).toBeInTheDocument();
+        expect(screen.getByTestId('agent-provider-badge-antigravity')).toHaveTextContent('Installing…');
+        expect(screen.getByTestId('agent-provider-badge-antigravity')).not.toHaveTextContent('Error');
+    });
 });

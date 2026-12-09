@@ -413,4 +413,288 @@ describe('ProviderAuthPanel', () => {
         expect(screen.queryByTestId('agent-provider-opencode-remove-openai')).not.toBeInTheDocument();
         expect(screen.getByText('Managed by your workspace')).toBeInTheDocument();
     });
+
+    test('renders Antigravity Google sign-in link and submits bare code without callback_prefix error', async () => {
+        const agy = makeProvider({
+            id: 'prov_agy',
+            driver_kind: 'antigravity',
+            display_name: 'Antigravity',
+            auth_status: 'unauthenticated',
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: false,
+                supports_approvals: true,
+                supports_user_input: false,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: false,
+                auth_methods: ['browser_callback', 'upstream_api_key', 'sign_out'],
+                auth_source: 'none',
+                auth_upstreams: [
+                    {id: 'gemini', display_name: 'Gemini API key'},
+                    {id: 'vertex', display_name: 'Vertex AI API key'},
+                ],
+            },
+        });
+        const awaiting: AgentProviderAuthAttempt = {
+            attempt_id: 'auth_agy_1',
+            provider_instance_id: 'prov_agy',
+            driver_kind: 'antigravity',
+            instance_key: 'default',
+            method: 'browser_callback',
+            state: 'awaiting_callback',
+            authorize_url: 'https://accounts.google.com/o/oauth2/auth?client_id=test&state=xyz&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback',
+            callback_prefix: 'https://antigravity.google/oauth-callback',
+            expires_at: Date.now() + 600_000,
+            updated_at: Date.now(),
+        };
+        const verifying: AgentProviderAuthAttempt = {...awaiting, state: 'verifying'};
+        const succeeded: AgentProviderAuthAttempt = {...awaiting, state: 'succeeded', authorize_url: undefined, callback_prefix: undefined};
+
+        jest.spyOn(Client4, 'startHarnessProviderAuth').mockResolvedValue(awaiting);
+        const submitSpy = jest.spyOn(Client4, 'submitHarnessProviderAuthCallback').mockResolvedValue(verifying);
+        jest.spyOn(Client4, 'getHarnessProviderAuthAttempt').mockResolvedValue(succeeded);
+        const onRefreshProviders = jest.fn();
+
+        renderWithContext(
+            <ProviderAuthPanel
+                provider={agy}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={onRefreshProviders}
+                onAnnounce={jest.fn()}
+            />,
+        );
+
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('agent-provider-antigravity-callback-start'));
+        });
+
+        const openLink = screen.getByTestId('agent-provider-callback-open-link');
+        expect(openLink).toHaveAttribute('href', awaiting.authorize_url);
+        expect(screen.getByLabelText('Paste the code or the full URL from the Antigravity page')).toBeInTheDocument();
+
+        const input = screen.getByTestId('agent-provider-callback-input') as HTMLInputElement;
+        expect(input).toHaveAttribute('placeholder', '4/0A…');
+        input.value = '4/0Abc';
+
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('agent-provider-callback-submit'));
+        });
+
+        expect(submitSpy).toHaveBeenCalledWith('prov_agy', 'auth_agy_1', {
+            callback_url: '4/0Abc',
+        });
+        expect(input.value).toBe('');
+
+        await act(async () => {
+            jest.advanceTimersByTime(1300);
+        });
+
+        await waitFor(() => {
+            expect(onRefreshProviders).toHaveBeenCalled();
+            expect(screen.getByTestId('agent-provider-auth-success-antigravity')).toBeInTheDocument();
+        });
+    });
+
+    test('supports Antigravity upstream API key (Gemini / Vertex) and Sign out when connected', async () => {
+        const agy = makeProvider({
+            id: 'prov_agy',
+            driver_kind: 'antigravity',
+            display_name: 'Antigravity',
+            auth_status: 'unauthenticated',
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: false,
+                supports_approvals: true,
+                supports_user_input: false,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: false,
+                auth_methods: ['browser_callback', 'upstream_api_key', 'sign_out'],
+                auth_source: 'none',
+                auth_upstreams: [
+                    {id: 'gemini', display_name: 'Gemini API key'},
+                    {id: 'vertex', display_name: 'Vertex AI API key'},
+                ],
+            },
+        });
+        const startSpy = jest.spyOn(Client4, 'startHarnessProviderAuth').mockResolvedValue({
+            attempt_id: 'auth_agy_key',
+            provider_instance_id: 'prov_agy',
+            driver_kind: 'antigravity',
+            instance_key: 'default',
+            method: 'upstream_api_key',
+            state: 'succeeded',
+            updated_at: Date.now(),
+        });
+
+        const {rerender} = renderWithContext(
+            <ProviderAuthPanel
+                provider={agy}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+
+        fireEvent.click(screen.getByTestId('agent-provider-auth-tab-upstream_api_key'));
+        fireEvent.change(screen.getByTestId('agent-provider-antigravity-upstream-select'), {target: {value: 'vertex'}});
+        const keyInput = screen.getByTestId('agent-provider-antigravity-key-input') as HTMLInputElement;
+        keyInput.value = 'AIzaSyVertexKey123';
+
+        await act(async () => {
+            fireEvent.click(screen.getByTestId('agent-provider-antigravity-save'));
+        });
+
+        expect(startSpy).toHaveBeenCalledWith('prov_agy', {
+            method: 'upstream_api_key',
+            upstream_id: 'vertex',
+            api_key: 'AIzaSyVertexKey123',
+        });
+
+        // Connected view shows Sign out for managed_store
+        rerender(
+            <ProviderAuthPanel
+                provider={{
+                    ...agy,
+                    auth_status: 'authenticated',
+                    capabilities: {...agy.capabilities, auth_source: 'managed_store'},
+                }}
+                displayName='Antigravity'
+                isConnected={true}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+        expect(screen.getByTestId('agent-provider-signout-antigravity')).toBeInTheDocument();
+    });
+
+    test('exposes Sign out retry when Antigravity probe reports error/unknown with retained managed_store ownership, and hides it when unauthenticated', async () => {
+        const baseAgy = makeProvider({
+            id: 'prov_agy_retry',
+            driver_kind: 'antigravity',
+            display_name: 'Antigravity',
+            status: 'error',
+            auth_status: 'error',
+            capabilities: {
+                supports_steer: true,
+                supports_interrupt: true,
+                supports_plan_mode: false,
+                supports_approvals: true,
+                supports_user_input: false,
+                supports_reasoning: true,
+                supports_resume: true,
+                supports_attachments: false,
+                auth_methods: ['browser_callback', 'upstream_api_key', 'sign_out'],
+                auth_source: 'managed_store',
+            },
+        });
+        const signOutSpy = jest.spyOn(Client4, 'startHarnessProviderAuth').mockResolvedValue({
+            attempt_id: 'auth_agy_signout_retry',
+            provider_instance_id: 'prov_agy_retry',
+            driver_kind: 'antigravity',
+            instance_key: 'default',
+            method: 'sign_out',
+            state: 'succeeded',
+            updated_at: Date.now(),
+        });
+
+        const {rerender} = renderWithContext(
+            <ProviderAuthPanel
+                provider={baseAgy}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+
+        const retryBtn = screen.getByRole('button', {name: 'Sign out'});
+        expect(retryBtn).toBeInTheDocument();
+
+        await act(async () => {
+            fireEvent.click(retryBtn);
+        });
+        expect(signOutSpy).toHaveBeenCalledWith('prov_agy_retry', {method: 'sign_out'});
+
+        // Unknown auth_status with retained managed_store still shows Sign out
+        rerender(
+            <ProviderAuthPanel
+                provider={{
+                    ...baseAgy,
+                    status: 'error',
+                    auth_status: 'unknown',
+                    capabilities: {...baseAgy.capabilities, auth_source: 'managed_store'},
+                }}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+        expect(screen.getByRole('button', {name: 'Sign out'})).toBeInTheDocument();
+
+        // Once unauthenticated probe clears auth_source to 'none', Sign out disappears
+        rerender(
+            <ProviderAuthPanel
+                provider={{
+                    ...baseAgy,
+                    status: 'ready',
+                    auth_status: 'unauthenticated',
+                    capabilities: {...baseAgy.capabilities, auth_source: 'none'},
+                }}
+                displayName='Antigravity'
+                isConnected={false}
+                runnerOnline={true}
+                setupCommand=''
+                probing={false}
+                copiedKey={null}
+                isHttps={true}
+                onCopyText={jest.fn()}
+                onProbeProviders={jest.fn()}
+                onRefreshProviders={jest.fn()}
+                onAnnounce={jest.fn()}
+            />,
+        );
+        expect(screen.queryByRole('button', {name: 'Sign out'})).not.toBeInTheDocument();
+    });
 });

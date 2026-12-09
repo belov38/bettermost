@@ -9,10 +9,11 @@ Bettermost splits AI agent execution into two planes:
 - **Control Plane (`bettermost/server`)**: Native Go backend inside the Bettermost server. Owns authentication/authorization, PostgreSQL persistence, Mattermost DM/thread posts, Agents 2.x compatibility endpoints, Harness extension REST/WS endpoints, K8s lifecycle management (`StatefulSet 0 ↔ 1`), idle-suspend reaping, and Context Handoff reconstruction.
 - **Execution Plane (`bettermost-runner`)**: TypeScript (Node 24) daemon running inside a per-employee isolated sandbox — **one personal Kubernetes/k3s `StatefulSet` (`replicas: 0 ↔ 1`) per employee**, with automatic idle suspend, optional `runtimeClassName` (`runc` / `kata-fc` / `gvisor`), `automountServiceAccountToken: false`, strict `NetworkPolicy`, and Downward API metadata.
 - **Transport (`Runner → Bettermost`)**: Each runner opens an **outbound WSS connection** to Bettermost (`/api/v4/harness/runner/ws`) authenticated by a per-environment bearer token (stored in Postgres only as a SHA-256 hash). Optional Tailscale (`tsnet`) transport is supported for private/hybrid topologies.
-- **Wave 1 Harnesses**:
+- **Supported Harnesses**:
   - `codex` — native `codex app-server` over stdio JSON-RPC.
-  - `claude` — `@anthropic-ai/claude-agent-sdk` with per-environment `CLAUDE_CONFIG_DIR`.
+  - `claude` — `@anthropic-ai/claude-agent-sdk` (bundled native binary) with per-environment `CLAUDE_CONFIG_DIR`.
   - `opencode` — `opencode serve` v1/v2 HTTP + SSE.
+  - `antigravity` — Google Antigravity (`agy acp`) over stdio ACP (`@agentclientprotocol/sdk`), lazily installed into the workspace volume.
 
 ### Thread-Oriented UX & Ownership (Stage 1)
 
@@ -73,11 +74,11 @@ Probed harness instances available inside a given environment.
 | --- | --- | --- | --- |
 | `id` | `VARCHAR(26)` | `PRIMARY KEY` | Stable ID preserved across re-probes |
 | `environmentid` | `VARCHAR(26)` | `NOT NULL` | FK (logical) to `agentenvironments.id` |
-| `driverkind` | `VARCHAR(32)` | `NOT NULL` | `codex` \| `claude` \| `opencode` |
+| `driverkind` | `VARCHAR(32)` | `NOT NULL` | `codex` \| `claude` \| `opencode` \| `antigravity` |
 | `instancekey` | `VARCHAR(128)` | `NOT NULL` | Unique key per driver inside env (e.g. `default`) |
 | `displayname` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | Human-readable label |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Whether usable by user |
-| `status` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | `ready` \| `unavailable` \| `error` |
+| `status` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | `ready` \| `installing` \| `unavailable` \| `error` |
 | `version` | `VARCHAR(64)` | `NOT NULL DEFAULT ''` | Harness CLI/SDK version string |
 | `authstatus` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | `unknown` \| `authenticated` \| `unauthenticated` \| `error` |
 | `capabilities` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb` | Serialized `ProviderCapabilities` |
@@ -100,7 +101,7 @@ Indexes:
 | `botuserid` | `VARCHAR(26)` | `NOT NULL` | System agent `Bots.UserId` |
 | `title` | `VARCHAR(256)` | `NOT NULL DEFAULT ''` | Thread display title |
 | `titlesource` | `VARCHAR(32)` | `NOT NULL DEFAULT 'fallback'` | `fallback` \| `auto` \| `user` |
-| `driverkind` | `VARCHAR(32)` | `NOT NULL` | Active harness driver (`codex` \| `claude` \| `opencode`) |
+| `driverkind` | `VARCHAR(32)` | `NOT NULL` | Active harness driver (`codex` \| `claude` \| `opencode` \| `antigravity`) |
 | `providerinstanceid` | `VARCHAR(26)` | `NOT NULL DEFAULT ''` | Bound `AgentProviderInstance.Id` |
 | `nativethreadid` | `VARCHAR(256)` | `NOT NULL DEFAULT ''` | Harness-native session/thread identifier |
 | `model` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | Selected model ID |
@@ -628,7 +629,7 @@ Migration `000247_create_agent_schedules.{up,down}.sql` adds the `agentschedules
 | `lastrunat` | `BIGINT` | `NOT NULL DEFAULT 0` | Last fire epoch ms |
 | `lastrunid` | `VARCHAR(26)` | `NOT NULL DEFAULT ''` | Most recent `AgentRun.Id` |
 | `lasterror` | `TEXT` | `NOT NULL DEFAULT ''` | Sanitized error from most recent failure |
-| `driver` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | Optional driver override (`codex` \| `claude` \| `opencode`) |
+| `driver` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | Optional driver override (`codex` \| `claude` \| `opencode` \| `antigravity`) |
 | `model` | `VARCHAR(128)` | `NOT NULL DEFAULT ''` | Optional model override |
 | `cwd` | `VARCHAR(1024)` | `NOT NULL DEFAULT ''` | Optional working directory inside `/workspace` |
 | `runtimemode` | `VARCHAR(32)` | `NOT NULL DEFAULT ''` | Optional approval runtime mode |
@@ -652,4 +653,34 @@ All endpoints require an authenticated user session and enforce `schedule.UserId
 | `PATCH /api/v4/harness/schedules/{id}` | Update caller's own schedule and recompute `next_run_at` |
 | `DELETE /api/v4/harness/schedules/{id}` | Soft-delete caller's own schedule |
 | `POST /api/v4/harness/schedules/{id}/run` | Trigger an immediate manual run inside caller's own personal environment |
+
+---
+
+## 7. Antigravity Driver (`antigravity`) & Managed CLI Provisioning
+
+### 7.1 Bundled vs. Lazily Installed CLIs
+
+- **Bundled in `bettermost-runner` image:** Codex (`@openai/codex`, Apache-2.0) and OpenCode (`opencode-ai`, MIT) are lockfile-pinned under `harness-runner/clis/`. Claude Code runs from the native binary bundled inside `@anthropic-ai/claude-agent-sdk` (no duplicate global `@anthropic-ai/claude-code` install). CLI self-updaters are disabled (`DISABLE_AUTOUPDATER=1`, `AGY_CLI_DISABLE_AUTO_UPDATE=true`).
+- **Lazily installed into the workspace PVC (`antigravity`):** Because `agy` is proprietary with no embeddable SDK, it is never baked into the published runner image. On runner startup (unless `ANTIGRAVITY_BIN` is explicitly set), `ManagedCliInstaller` downloads the Linux archive for the container's architecture/libc (`linux_amd64` and `linux_arm64` glibc assets are pinned in `cli-versions.json` to match the official Debian runner image; musl Linux hosts should use `AntigravityCliChannel: "latest"` or set `ANTIGRAVITY_BIN`) from Google's allowlisted storage prefix (`https://storage.googleapis.com/antigravity-public/antigravity-cli/`), verifies its SHA-512 checksum and single-entry tarball structure, validates `agy --version` and `agy acp --help`, unpacks into `<stateDir>/clis/antigravity/<version>-<sha12>/`, and atomically flips the `<stateDir>/clis/antigravity/current` symlink.
+- **Provider status during install:** While downloading or verifying, `antigravity` reports `status: "installing"` (non-error) while Codex, Claude, and OpenCode remain immediately available. If egress is blocked or the download fails, `antigravity` transitions to `status: "error"` and retries on the next runner start; incomplete `*.partial` directories are cleaned up automatically and `current` never points to an unverified binary.
+
+### 7.2 Update Channels & Rollout
+
+- **Channel setting (`HarnessSettings.AntigravityCliChannel` → `BM_ANTIGRAVITY_CLI_CHANNEL`):**
+  - `pinned` (default): installs the exact version and SHA-512 recorded in the runner image's `harness-runner/cli-versions.json` (minimum supported `agy` version: `1.5.1`). Upgrading `RunnerImage` updates the pinned manifest; stopped/suspended workspaces pick up the new image on their next wake without disrupting running workspaces.
+  - `latest`: fetches Google's release manifest from `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<target>.json`, validates the artifact host/path allowlist and SHA-512, and installs newer releases on runner start.
+- **Safe upgrades:** Updates are checked only at runner startup when no Antigravity turn is active. Credentials live separately in `GEMINI_HOME` (`<stateDir>/antigravity/gemini`), so version swaps never disturb sign-in state. The installer retains the current and previous versions for rollback and prunes older directories.
+
+### 7.3 Protocol & Capabilities
+
+- `AntigravityDriver` communicates with `agy acp --gemini-dir <GEMINI_HOME> --app-data-dir antigravity-acp` over stdio JSON-RPC using `@agentclientprotocol/sdk` (ACP v1), with non-JSON stdout prelude filtering and `AGY_ACP_FORCE_FILE_STORAGE=1` + `SSH_CONNECTION` so credentials stay isolated inside the workspace rather than falling back to an OS keychain.
+- Supported capabilities: streaming text (`agent_message_chunk`), reasoning summaries (`agent_thought_chunk` + `reasoning.done`), tool/command/file-diff items (`tool_call` / `tool_call_update`), plans (`plan`), interactive approvals (`session/request_permission` matched by option `kind`, auto-approved in `full-access`), mid-turn steering (`session/prompt`), interruption (`session/cancel`), and thread resume (`session/load`). Plan mode, attachments, Gemini Enterprise, and Vertex ADC are out of scope for v1.
+
+### 7.4 Authentication Methods & Terms-of-Service Boundary
+
+- **Google account (`browser_callback` / `oauth-personal`):** Spawns the official `agy acp --login` binary with `SSH_CONNECTION` set so `agy` generates its own Google OAuth URL (`https://accounts.google.com/o/oauth2/auth`, `redirect_uri=https://antigravity.google/oauth-callback`). Both the server (`validateServerChallengePayload`) and runner validate the authorize URL strictly before exposing it in the UI. The user signs in with their **personal Google account** in their browser and pastes either the authorization code or full `https://antigravity.google/oauth-callback?...` URL back into Agent Settings; invalid inputs are rejected before touching `agy`'s stdin while keeping the attempt retryable.
+- **Gemini API key (`upstream_api_key`, `upstream_id: "gemini"`):** Stored write-only (`0600`) in `<GEMINI_HOME>/.bettermost-auth.json` as `gemini-api-key` (`GEMINI_API_KEY`) and verified via ACP `initialize` + `session/new`.
+- **Vertex AI API key (`upstream_api_key`, `upstream_id: "vertex"`):** Stored write-only (`0600`) as `agent-platform` (`GOOGLE_API_KEY`) and verified via ACP `initialize` + `session/new`.
+- **Sign out (`sign_out`):** Invokes ACP `logout` (when advertised by `agentCapabilities.auth.logout`), removes `.bettermost-auth.json`, and re-probes to confirm the workspace is no longer authenticated.
+- **Isolation & ToS note:** Bettermost workspaces are strictly single-owner (`AgentEnvironment.OwnerUserId`); credentials are never shared across users. Google sign-in uses the official `agy` CLI with the user's personal Google account inside their own isolated workspace. Note that on self-hosted or employer-operated infrastructure, workspace credentials reside on the operator's persistent volume (PVC/Docker volume); organizations requiring commercial API billing or avoiding personal account credentials on shared infrastructure should use Gemini or Vertex AI API keys instead.
 

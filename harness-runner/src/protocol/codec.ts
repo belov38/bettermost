@@ -26,7 +26,7 @@ import type {
   WireEnvelope,
 } from "./types.js";
 
-const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode"]);
+const VALID_DRIVERS = new Set<string>(["codex", "claude", "opencode", "antigravity"]);
 const VALID_AUTH_METHODS = new Set<string>([
   "device_code",
   "browser_callback",

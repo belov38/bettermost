@@ -62,4 +62,32 @@ describe("structured secret redaction", () => {
     expect(out).not.toContain("bmr_0123");
     expect(out).toBe("failed using [REDACTED] and [REDACTED]");
   });
+
+  it("redacts Google API keys, Google OAuth ya29 tokens, and GEMINI_API_KEY / GOOGLE_API_KEY assignments", () => {
+    const apiKey = "AIzaSyD1234567890abcdefghijklmnop_XYZ";
+    const oauth = "ya29.a0AfH6SMC_token_value-123.456";
+    const out = redactSecrets(
+      `failed ${apiKey} and ${oauth} with GEMINI_API_KEY=my_gem_secret GOOGLE_API_KEY=my_goog_secret`,
+    );
+    expect(out).not.toContain(apiKey);
+    expect(out).not.toContain(oauth);
+    expect(out).not.toContain("my_gem_secret");
+    expect(out).not.toContain("my_goog_secret");
+    expect(out).toBe(
+      "failed [REDACTED] and [REDACTED] with GEMINI_API_KEY=[REDACTED] GOOGLE_API_KEY=[REDACTED]",
+    );
+  });
+
+  it("redacts OAuth callback code query params, Google OAuth codes (4/0...), and refresh tokens (1//...)", () => {
+    const authCode = "4/0Ab-x_y.z~secretCode123";
+    const refreshTok = "1//0gRefreshToken_abc-123.xyz";
+    const callbackUrl = `https://antigravity.google/oauth-callback?state=S&code=${authCode}&scope=openid`;
+    const out = redactSecrets(`url=${callbackUrl} bare=${authCode} refresh=${refreshTok}`);
+
+    expect(out).not.toContain(authCode);
+    expect(out).not.toContain(refreshTok);
+    expect(out).toContain("code=[REDACTED]&scope=openid");
+    expect(out).toContain("bare=[REDACTED]");
+    expect(out).toContain("refresh=[REDACTED]");
+  });
 });

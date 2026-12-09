@@ -6,6 +6,7 @@ import type {AgentEnvironment, AgentProviderInstance} from '@mattermost/types/ag
 import {
     filterEligibleProviders,
     getProviderEligibility,
+    getProviderPrimarySecretKey,
     getProviderSetupCommand,
     getThreadRecoveryState,
     isEnvironmentAutoWakeable,
@@ -61,6 +62,7 @@ describe('components/agent_harness/provider_eligibility', () => {
         expect(getProviderEligibility(makeProvider())).toEqual({eligible: true, reason: 'eligible'});
         expect(getProviderEligibility(makeProvider({models: []}))).toEqual({eligible: true, reason: 'eligible'});
         expect(getProviderEligibility(makeProvider({enabled: false}))).toEqual({eligible: false, reason: 'disabled'});
+        expect(getProviderEligibility(makeProvider({status: 'installing'}))).toEqual({eligible: false, reason: 'installing'});
         expect(getProviderEligibility(makeProvider({status: 'unavailable'}))).toEqual({eligible: false, reason: 'unavailable'});
         expect(getProviderEligibility(makeProvider({status: 'error'}))).toEqual({eligible: false, reason: 'error'});
         expect(getProviderEligibility(makeProvider({auth_status: 'unauthenticated'}))).toEqual({eligible: false, reason: 'unauthenticated'});
@@ -104,6 +106,15 @@ describe('components/agent_harness/provider_eligibility', () => {
         })).toBe(
             'XDG_DATA_HOME=\'/tmp/my dir/data\' XDG_CONFIG_HOME=\'/tmp/my dir/config\' opencode auth login',
         );
+        expect(getProviderSetupCommand('antigravity')).toBe('');
+        expect(getProviderSetupCommand('antigravity', {GEMINI_HOME: '/var/runner/gemini'})).toBe('');
+    });
+
+    test('getProviderPrimarySecretKey maps Antigravity to GEMINI_API_KEY', () => {
+        expect(getProviderPrimarySecretKey('antigravity')).toBe('GEMINI_API_KEY');
+        expect(getProviderPrimarySecretKey('codex')).toBe('OPENAI_API_KEY');
+        expect(getProviderPrimarySecretKey('claude')).toBe('ANTHROPIC_API_KEY');
+        expect(getProviderPrimarySecretKey('opencode')).toBe('OPENROUTER_API_KEY');
     });
 
     test('filterEligibleProviders preserves stable inventory order', () => {
@@ -192,5 +203,14 @@ describe('components/agent_harness/provider_eligibility', () => {
         // Provider problems still surface while the managed workspace sleeps
         const unauthCodex = makeProvider({id: 'x1', driver_kind: 'codex', auth_status: 'unauthenticated'});
         expect(getThreadRecoveryState(k8sSuspended, [unauthCodex], thread, true)).toMatchObject({blocked: true, kind: 'unauthenticated'});
+
+        // Installing provider returns installing recovery kind rather than unavailable error
+        const installingAgy = makeProvider({id: 'a1', driver_kind: 'antigravity', status: 'installing', auth_status: 'unknown'});
+        expect(getThreadRecoveryState(
+            readyEnv,
+            [installingAgy],
+            {driver_kind: 'antigravity', provider_instance_id: 'a1'},
+            true,
+        )).toMatchObject({blocked: true, kind: 'installing', reason: 'installing'});
     });
 });
