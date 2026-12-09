@@ -279,9 +279,9 @@ export async function restoreManagedAntigravityAuth(
 ): Promise<void> {
   const filePath = antigravityManagedAuthPath(geminiHome);
   if (previousRaw === undefined) {
-    await fs.rm(filePath, { force: true }).catch(() => {});
+    await fs.rm(filePath, { force: true });
   } else {
-    await atomicWriteFile0600(filePath, previousRaw).catch(() => {});
+    await atomicWriteFile0600(filePath, previousRaw);
   }
 }
 

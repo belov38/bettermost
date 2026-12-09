@@ -139,6 +139,7 @@ interface ActiveAntigravityTurn {
   readonly cwd: string;
   readonly permissionMode: AntigravityPermissionMode;
   readonly knownSecrets?: ReadonlyArray<string>;
+  readonly abortController: AbortController;
   nativeThreadId?: string;
   handle?: AcpConnectionHandle;
   closePromise?: Promise<void>;
@@ -159,6 +160,7 @@ interface ActiveAntigravityTurn {
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    void promise.catch(() => {});
     const reason = signal.reason;
     return Promise.reject(reason instanceof Error ? reason : new Error("Operation aborted"));
   }
@@ -791,6 +793,7 @@ export class AntigravityDriver implements HarnessDriver {
       cwd: params.cwd,
       permissionMode: mapAntigravityPermissionMode(params.runtimeMode),
       ...(knownSecrets ? { knownSecrets } : {}),
+      abortController: new AbortController(),
       ...(params.nativeThreadId ? { nativeThreadId: params.nativeThreadId } : {}),
       acceptingUpdates: false,
       startedEmitted: false,
@@ -865,6 +868,8 @@ export class AntigravityDriver implements HarnessDriver {
           this.handlePermissionRequest(ctx, req),
         );
 
+      const turnSetupSignal = AbortSignal.any([this.shutdownAbort.signal, ctx.abortController.signal]);
+
       const handle = await this.openTrackedConnection({
         executable,
         geminiHome: this.geminiHome,
@@ -872,7 +877,7 @@ export class AntigravityDriver implements HarnessDriver {
         env: childEnv,
         client,
         processLedger: this.processLedger,
-        signal: this.shutdownAbort.signal,
+        signal: turnSetupSignal,
         ...(this.clientVersion ? { clientVersion: this.clientVersion } : {}),
         onStderr: (line) => {
           this.log?.("debug", "agy turn stderr", {
@@ -911,15 +916,18 @@ export class AntigravityDriver implements HarnessDriver {
 
       if (params.nativeThreadId) {
         try {
-          const loadRes = await handle.connection.agent.request("session/load", {
-            sessionId: params.nativeThreadId,
-            cwd: params.cwd,
-            mcpServers: [],
-          });
+          const loadRes = await raceWithAbort(
+            handle.connection.agent.request("session/load", {
+              sessionId: params.nativeThreadId,
+              cwd: params.cwd,
+              mcpServers: [],
+            }),
+            turnSetupSignal,
+          );
           sessionId = params.nativeThreadId;
           sessionConfig = parseAntigravitySessionConfig(loadRes);
         } catch (err) {
-          if (!isSessionNotFoundAcpError(err)) {
+          if (turnSetupSignal.aborted || !isSessionNotFoundAcpError(err)) {
             throw err;
           }
           ctx.recoveredFromLostSession = true;
@@ -932,10 +940,13 @@ export class AntigravityDriver implements HarnessDriver {
       }
 
       if (!sessionId) {
-        const newRes = await handle.connection.agent.request("session/new", {
-          cwd: params.cwd,
-          mcpServers: [],
-        });
+        const newRes = await raceWithAbort(
+          handle.connection.agent.request("session/new", {
+            cwd: params.cwd,
+            mcpServers: [],
+          }),
+          turnSetupSignal,
+        );
         sessionId = newRes.sessionId;
         sessionConfig = parseAntigravitySessionConfig(newRes);
         createdFreshSession = true;
@@ -966,12 +977,18 @@ export class AntigravityDriver implements HarnessDriver {
         sessionConfig.currentModel !== params.model
       ) {
         try {
-          await handle.connection.agent.request("session/set_config_option", {
-            sessionId,
-            configId: sessionConfig.modelConfigId,
-            value: params.model,
-          });
+          await raceWithAbort(
+            handle.connection.agent.request("session/set_config_option", {
+              sessionId,
+              configId: sessionConfig.modelConfigId,
+              value: params.model,
+            }),
+            turnSetupSignal,
+          );
         } catch (err) {
+          if (turnSetupSignal.aborted) {
+            throw err;
+          }
           this.log?.("warn", "Antigravity session/set_config_option(model) failed", {
             runId: ctx.runId,
             model: params.model,
@@ -990,12 +1007,18 @@ export class AntigravityDriver implements HarnessDriver {
         sessionConfig.currentThoughtLevel !== params.reasoningEffort
       ) {
         try {
-          await handle.connection.agent.request("session/set_config_option", {
-            sessionId,
-            configId: sessionConfig.thoughtLevelConfigId,
-            value: params.reasoningEffort,
-          });
+          await raceWithAbort(
+            handle.connection.agent.request("session/set_config_option", {
+              sessionId,
+              configId: sessionConfig.thoughtLevelConfigId,
+              value: params.reasoningEffort,
+            }),
+            turnSetupSignal,
+          );
         } catch (err) {
+          if (turnSetupSignal.aborted) {
+            throw err;
+          }
           this.log?.("warn", "Antigravity session/set_config_option(thought_level) failed", {
             runId: ctx.runId,
             reasoningEffort: params.reasoningEffort,
@@ -1032,6 +1055,21 @@ export class AntigravityDriver implements HarnessDriver {
       this.dispatchPrompt(ctx, effectivePrompt, false);
       return { nativeThreadId: sessionId };
     } catch (err) {
+      if (ctx.interruptRequested && !this.shuttingDown) {
+        this.finalizeTurn(ctx, {
+          kind: "run.interrupted",
+          thread_id: ctx.threadId,
+          run_id: ctx.runId,
+          ...(ctx.nativeThreadId ? { native_thread_id: ctx.nativeThreadId } : {}),
+          data: {
+            ...(ctx.interruptReason ? { reason: ctx.interruptReason } : {}),
+          },
+        });
+        if (ctx.closePromise) {
+          await ctx.closePromise;
+        }
+        return { ...(ctx.nativeThreadId ? { nativeThreadId: ctx.nativeThreadId } : {}) };
+      }
       if (ctx.interruptTimer) {
         clearTimeout(ctx.interruptTimer);
         ctx.interruptTimer = undefined;
@@ -1072,7 +1110,7 @@ export class AntigravityDriver implements HarnessDriver {
     ctx.interruptReason = params.reason ?? "user_interrupted";
     this.expirePendingRequestsForRun(ctx.runId, ctx.interruptReason);
 
-    if (ctx.handle && ctx.nativeThreadId) {
+    if (ctx.handle && ctx.nativeThreadId && ctx.startedEmitted) {
       try {
         await ctx.handle.connection.agent.notify("session/cancel", {
           sessionId: ctx.nativeThreadId,
@@ -1095,6 +1133,9 @@ export class AntigravityDriver implements HarnessDriver {
           });
         }, this.interruptGraceMs);
       }
+    } else {
+      // Cancel in-flight initialize, session/new, session/load, or session/set_config_option immediately.
+      ctx.abortController.abort(new Error(ctx.interruptReason));
     }
   }
 
@@ -1119,13 +1160,23 @@ export class AntigravityDriver implements HarnessDriver {
 
     this.pendingRequests.delete(key);
     const decision = extractApprovalDecision(params);
+    const siblingPending: Array<typeof pending> = [];
     if (decision === "acceptForSession") {
       const turn = this.activeTurnsByRunId.get(params.runId);
       if (turn) {
         turn.autoApproveRemaining = true;
       }
+      for (const [otherKey, other] of this.pendingRequests.entries()) {
+        if (other.runId === params.runId) {
+          this.pendingRequests.delete(otherKey);
+          siblingPending.push(other);
+        }
+      }
     }
     pending.resolve(decision);
+    for (const sibling of siblingPending) {
+      sibling.resolve("acceptForSession");
+    }
   }
 
   async unloadThread(params: UnloadThreadParams): Promise<void> {
@@ -1150,7 +1201,9 @@ export class AntigravityDriver implements HarnessDriver {
   }
 
   async generateTitle(params: GenerateTitleParams): Promise<string> {
-    const fallback = fallbackTitleFromPrompt(params.promptExcerpt);
+    const { auth, knownSecrets } = this.readManagedAuthWithRedaction();
+    const redactedExcerpt = redactSecrets(params.promptExcerpt, knownSecrets);
+    const fallback = fallbackTitleFromPrompt(redactedExcerpt);
     if (this.shuttingDown) {
       return fallback;
     }
@@ -1160,7 +1213,6 @@ export class AntigravityDriver implements HarnessDriver {
     }
 
     await this.ensureSession().catch(() => {});
-    const { auth } = this.readManagedAuthWithRedaction();
     const childEnv = this.buildChildEnv(auth);
 
     let collected = "";
@@ -1217,7 +1269,7 @@ export class AntigravityDriver implements HarnessDriver {
           prompt: [
             {
               type: "text",
-              text: `Reply with a 3-6 word title for: ${params.promptExcerpt.slice(0, 500)}`,
+              text: `Reply with a 3-6 word title for: ${redactedExcerpt.slice(0, 500)}`,
             },
           ],
         }),
@@ -1228,7 +1280,7 @@ export class AntigravityDriver implements HarnessDriver {
         .map((line) => line.trim())
         .find((line) => line.length > 0);
       if (!firstLine) return fallback;
-      const cleaned = firstLine.replace(/^["'`]+|["'`]+$/g, "").trim();
+      const cleaned = redactSecrets(firstLine.replace(/^["'`]+|["'`]+$/g, "").trim(), knownSecrets);
       if (!cleaned) return fallback;
       return cleaned.length > 120 ? cleaned.slice(0, 120) : cleaned;
     } catch {

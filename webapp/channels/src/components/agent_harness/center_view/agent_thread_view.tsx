@@ -1121,7 +1121,12 @@ const AgentThreadView: React.FC = () => {
                     className='AgentCenterView__bannerStrip'
                     data-testid='agent-center-installing-banner'
                 >
-                    <span className='AgentCenterView__bannerText'>
+                    <span
+                        className='AgentCenterView__bannerText'
+                        role='status'
+                        aria-live='polite'
+                        aria-atomic='true'
+                    >
                         <FormattedMessage
                             id='agent_harness.center_view.provider_installing'
                             defaultMessage='{provider} is installing in this workspace…'

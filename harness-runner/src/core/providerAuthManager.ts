@@ -2245,10 +2245,27 @@ export class ProviderAuthManager {
 
       const verified = await this.verifyAuthAfterChange(attempt, driver, true, "verified");
       if (!verified) {
+        let rollbackError: string | undefined;
+        try {
+          await restoreManagedAntigravityAuth(contract.geminiHome, prevManagedAuth);
+        } catch (restoreErr) {
+          rollbackError = redactSecrets(
+            restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+            attempt.submittedSecrets,
+          );
+          this.log?.("error", "Failed to restore previous Antigravity credentials after verification failure", {
+            error: rollbackError,
+          });
+        }
+        wroteManagedAuth = false;
+        await driverForRollback?.refreshAfterAuthChange?.().catch(() => {});
+        await this.probeAndPublish([attempt.driverKind]).catch(() => {});
         if (!attempt.terminal) {
           this.finishTerminal(attempt, "failed", {
             errorCode: "verification_failed",
-            errorMessage: "Sign-in finished, but the workspace couldn’t verify the connection.",
+            errorMessage: rollbackError
+              ? "Sign-in finished, but the workspace couldn’t verify the connection and couldn’t restore the previous credentials."
+              : "Sign-in finished, but the workspace couldn’t verify the connection.",
           });
         }
         return;
@@ -2261,20 +2278,49 @@ export class ProviderAuthManager {
           attempt.submittedSecrets,
         ),
       });
-      if (!attempt.terminal) {
-        this.finishTerminal(attempt, "failed", {
-          errorCode: "verification_failed",
-          errorMessage: "Sign-in finished, but the workspace couldn’t verify the connection.",
-        });
-      }
-    } finally {
+      let rollbackError: string | undefined;
       if (wroteManagedAuth && !committed) {
-        await restoreManagedAntigravityAuth(contract.geminiHome, prevManagedAuth);
+        try {
+          await restoreManagedAntigravityAuth(contract.geminiHome, prevManagedAuth);
+        } catch (restoreErr) {
+          rollbackError = redactSecrets(
+            restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+            attempt.submittedSecrets,
+          );
+          this.log?.("error", "Failed to restore previous Antigravity credentials after submit error", {
+            error: rollbackError,
+          });
+        }
+        wroteManagedAuth = false;
         await driverForRollback?.refreshAfterAuthChange?.().catch(() => {});
         await this.probeAndPublish([attempt.driverKind]).catch(() => {});
       }
-      attempt.inFlightOps = Math.max(0, attempt.inFlightOps - 1);
-      this.releaseLockIfIdle(attempt);
+      if (!attempt.terminal) {
+        this.finishTerminal(attempt, "failed", {
+          errorCode: "verification_failed",
+          errorMessage: rollbackError
+            ? "Sign-in finished, but the workspace couldn’t verify the connection and couldn’t restore the previous credentials."
+            : "Sign-in finished, but the workspace couldn’t verify the connection.",
+        });
+      }
+    } finally {
+      try {
+        if (wroteManagedAuth && !committed) {
+          await restoreManagedAntigravityAuth(contract.geminiHome, prevManagedAuth).catch((restoreErr) => {
+            this.log?.("error", "Failed to restore previous Antigravity credentials during cleanup", {
+              error: redactSecrets(
+                restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+                attempt.submittedSecrets,
+              ),
+            });
+          });
+          await driverForRollback?.refreshAfterAuthChange?.().catch(() => {});
+          await this.probeAndPublish([attempt.driverKind]).catch(() => {});
+        }
+      } finally {
+        attempt.inFlightOps = Math.max(0, attempt.inFlightOps - 1);
+        this.releaseLockIfIdle(attempt);
+      }
     }
   }
 
@@ -2371,7 +2417,24 @@ export class ProviderAuthManager {
       timeoutId.unref?.();
       const verifySignal = AbortSignal.any([abortController.signal, timeoutController.signal]);
 
+      let rollbackFailed = false;
+      const attemptRollback = async (): Promise<void> => {
+        if (!wroteDisk || committed) return;
+        wroteDisk = false;
+        try {
+          await restoreManagedAntigravityAuth(geminiHome, prevManagedAuth);
+        } catch (restoreErr) {
+          rollbackFailed = true;
+          this.log?.("error", "Failed to restore previous Antigravity credentials after API key rejection", {
+            error: redactSecrets(restoreErr instanceof Error ? restoreErr.message : String(restoreErr), [apiKey]),
+          });
+        }
+        await driver.refreshAfterAuthChange?.().catch(() => {});
+        await this.probeAndPublish([driver.driverKind]).catch(() => {});
+      };
+
       let handle: AcpConnectionHandle | undefined;
+      let verifyFailed = false;
       try {
         handle = await openAgyConnection({
           executable: cfg.binaryPath,
@@ -2389,21 +2452,28 @@ export class ProviderAuthManager {
           verifySignal,
         );
       } catch (err) {
+        verifyFailed = true;
         const redactedErr = redactSecrets(err instanceof Error ? err.message : String(err), [apiKey]);
         this.log?.("warn", "Antigravity API key verification failed", {
           upstreamId: upstreamId?.trim().toLowerCase(),
           error: redactedErr,
         });
-        if (!attempt.terminal) {
-          this.finishTerminal(attempt, "failed", {
-            errorCode: "verification_failed",
-            errorMessage: "Antigravity rejected this API key. Check the key and try again.",
-          });
-        }
-        return;
       } finally {
         clearTimeout(timeoutId);
         await handle?.close().catch(() => {});
+      }
+
+      if (verifyFailed) {
+        await attemptRollback();
+        if (!attempt.terminal) {
+          this.finishTerminal(attempt, "failed", {
+            errorCode: "verification_failed",
+            errorMessage: rollbackFailed
+              ? "Antigravity rejected this API key, and the previous credential could not be restored. Re-enter a valid credential."
+              : "Antigravity rejected this API key. Check the key and try again.",
+          });
+        }
+        return;
       }
 
       if (attempt.terminal) {
@@ -2412,25 +2482,37 @@ export class ProviderAuthManager {
 
       const verified = await this.verifyAuthAfterChange(attempt, driver, true, "verified");
       if (!verified) {
+        await attemptRollback();
         if (!attempt.terminal) {
           this.finishTerminal(attempt, "failed", {
             errorCode: "verification_failed",
-            errorMessage: "Antigravity couldn’t verify the saved API key.",
+            errorMessage: rollbackFailed
+              ? "Antigravity couldn’t verify the saved API key, and the previous credential could not be restored. Re-enter a valid credential."
+              : "Antigravity couldn’t verify the saved API key.",
           });
         }
         return;
       }
       committed = true;
     } finally {
-      if (attempt.abortController === abortController) {
-        attempt.abortController = undefined;
+      try {
+        if (attempt.abortController === abortController) {
+          attempt.abortController = undefined;
+        }
+        if (wroteDisk && !committed) {
+          try {
+            await restoreManagedAntigravityAuth(geminiHome, prevManagedAuth);
+          } catch (restoreErr) {
+            this.log?.("error", "Failed to restore previous Antigravity credentials during cleanup", {
+              error: redactSecrets(restoreErr instanceof Error ? restoreErr.message : String(restoreErr), [apiKey]),
+            });
+          }
+          await driver.refreshAfterAuthChange?.().catch(() => {});
+          await this.probeAndPublish([driver.driverKind]).catch(() => {});
+        }
+      } finally {
+        releaseAuthGate();
       }
-      if (wroteDisk && !committed) {
-        await restoreManagedAntigravityAuth(geminiHome, prevManagedAuth);
-        await driver.refreshAfterAuthChange?.().catch(() => {});
-        await this.probeAndPublish([driver.driverKind]).catch(() => {});
-      }
-      releaseAuthGate();
     }
   }
 
@@ -2515,9 +2597,17 @@ export class ProviderAuthManager {
         return;
       }
 
-      await removeManagedAntigravityAuth(geminiHome);
-      if (attempt.terminal) {
-        return;
+      const isApiKeyManaged =
+        currentAuth?.method === "gemini-api-key" || currentAuth?.method === "agent-platform";
+
+      // For managed API keys, deleting .bettermost-auth.json is what clears the credential.
+      // For Google OAuth (oauth-personal), keep ownership metadata until sign-out is confirmed
+      // so a failed logout leaves auth_source="managed_store" and the user can retry Sign out.
+      if (isApiKeyManaged) {
+        await removeManagedAntigravityAuth(geminiHome);
+        if (attempt.terminal) {
+          return;
+        }
       }
 
       attempt.state = "verifying";
@@ -2540,12 +2630,19 @@ export class ProviderAuthManager {
       }
 
       const updated = inventory.find((p) => p.driver_kind === driver.driverKind);
-      if (updated?.auth_status === "authenticated") {
+      if (updated?.auth_status !== "unauthenticated") {
         this.finishTerminal(attempt, "failed", {
           errorCode: "internal",
-          errorMessage: "Unable to sign out of Antigravity.",
+          errorMessage:
+            updated?.auth_status === "authenticated"
+              ? "Unable to sign out of Antigravity."
+              : "Unable to confirm Antigravity sign-out. Check workspace connectivity and try again.",
         });
         return;
+      }
+
+      if (!isApiKeyManaged && currentAuth) {
+        await removeManagedAntigravityAuth(geminiHome);
       }
 
       this.finishTerminal(attempt, "succeeded", { verificationStatus: "verified" });

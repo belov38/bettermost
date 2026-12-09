@@ -233,6 +233,7 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
     const probingRef = useRef(false);
     const probeAttemptIdRef = useRef(0);
     const probeFallbackTimerRef = useRef<number | null>(null);
+    const prevProviderStatusRef = useRef<Record<string, string>>({});
     const probeTimeoutTimerRef = useRef<number | null>(null);
 
     const clearProbeTimers = useCallback(() => {
@@ -451,6 +452,37 @@ export const AgentSettingsContent: React.FC<AgentSettingsContentProps> = ({
             }
         }, PROBE_TIMEOUT_MS);
     }, [clearProbeTimers, providersProbedAt, dispatch, formatMessage]);
+
+    // Announce automatic transitions into or out of 'installing' while the modal is open.
+    useEffect(() => {
+        const prev = prevProviderStatusRef.current;
+        const next: Record<string, string> = {};
+        const transitions: string[] = [];
+        for (const prov of providers) {
+            const key = prov.id || prov.driver_kind;
+            next[key] = prov.status;
+            const oldStatus = prev[key];
+            if (oldStatus && oldStatus !== prov.status && (oldStatus === 'installing' || prov.status === 'installing')) {
+                const displayName = prov.display_name || getAgentDriverDisplayName(prov.driver_kind);
+                const elig = getProviderEligibility(prov);
+                let stateText = formatMessage({id: 'agent_harness.provider_state.installing', defaultMessage: 'Installing…'});
+                if (elig.eligible) {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.connected', defaultMessage: 'Connected'});
+                } else if (elig.reason === 'unauthenticated') {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.not_signed_in', defaultMessage: 'Not signed in'});
+                } else if (elig.reason === 'error' || elig.reason === 'auth_error') {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.error', defaultMessage: 'Error'});
+                } else if (elig.reason === 'unavailable') {
+                    stateText = formatMessage({id: 'agent_harness.provider_state.unavailable', defaultMessage: 'Unavailable'});
+                }
+                transitions.push(`${displayName}: ${stateText}`);
+            }
+        }
+        prevProviderStatusRef.current = next;
+        if (transitions.length > 0 && !probingRef.current) {
+            setLiveAnnouncement(transitions.join('. '));
+        }
+    }, [providers, formatMessage]);
 
     const runWorkspaceAction = useCallback(async (
         name: string,

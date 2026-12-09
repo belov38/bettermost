@@ -26,9 +26,17 @@ function open(extraEnv: Record<string, string>, onStderr?: (l: string) => void) 
 describe("openAgyConnection", () => {
   it("initializes against the recorded agent and routes stderr away from JSON-RPC", async () => {
     const stderr: string[] = [];
-    const handle = await open({ FAKE_AGY_STDERR: "boom: not json" }, (l) => stderr.push(l));
+    let resolveStderr!: () => void;
+    const sawExpectedStderr = new Promise<void>((resolve) => {
+      resolveStderr = resolve;
+    });
+    const handle = await open({ FAKE_AGY_STDERR: "boom: not json" }, (l) => {
+      stderr.push(l);
+      if (l === "boom: not json") resolveStderr();
+    });
     try {
       expect(handle.initialize.agentInfo?.version).toBe("1.5.25");
+      await sawExpectedStderr;
       expect(stderr).toContain("boom: not json");
     } finally {
       await handle.close();
@@ -42,7 +50,22 @@ describe("openAgyConnection", () => {
   });
 
   it("rejects when the agent exits before initialize", async () => {
-    await expect(open({ FAKE_AGY_INIT: path.join(fixtures, "session-new.json"), FAKE_AGY_EXIT_AFTER_MS: "50" })).rejects.toThrow();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-exit-init-"));
+    try {
+      const exitBin = path.join(tmpDir, "exit-early.sh");
+      fs.writeFileSync(exitBin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await expect(
+        openAgyConnection({
+          executable: exitBin,
+          geminiHome: "/unused",
+          cwd: here,
+          env: { PATH: process.env.PATH ?? "" },
+          client: new ClientApp(),
+        }),
+      ).rejects.toThrow(/exited before completing ACP initialize|closed|disconnected/i);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it("ignores non-JSON stdout prelude lines without sending JSON-RPC parse errors to agy", async () => {

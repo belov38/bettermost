@@ -721,6 +721,106 @@ describe("ProviderAuthManager Antigravity flows", () => {
       expect(last.state).toBe("failed");
       expect(last.error_code).toBe("internal");
       expect(last.error_message).toBe("Unable to sign out of Antigravity.");
+      // Ownership metadata must be preserved so settings still shows Sign out for retry.
+      expect(readManagedAntigravityAuth(geminiHome)).toEqual({ method: "oauth-personal" });
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("sign_out fails on inconclusive probe (unknown/error) instead of reporting verified success", async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "bm-agy-signout-inconclusive-"));
+    try {
+      const geminiHome = path.join(tmpDir, "gemini");
+      await writeManagedAntigravityAuth(geminiHome, { method: "oauth-personal" });
+
+      const events: RunnerProviderAuthProgressPayload[] = [];
+      const driver = makeFakeAntigravityDriver({
+        driverKind: "antigravity",
+        binaryPath: "/nonexistent/agy",
+        childEnv: { PATH: process.env.PATH ?? "" },
+        workspaceRoot: tmpDir,
+        geminiHome,
+      });
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        probeAndPublish: async () => [makeInventoryProvider("unknown")],
+        emitProgress: (e) => events.push(e),
+      });
+
+      await mgr.handleStart({
+        attempt_id: "agy_signout_unknown",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "sign_out",
+      });
+
+      const last = events[events.length - 1]!;
+      expect(last.state).toBe("failed");
+      expect(last.error_code).toBe("internal");
+      expect(readManagedAntigravityAuth(geminiHome)).toEqual({ method: "oauth-personal" });
+    } finally {
+      await fsPromises.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds Antigravity auth gate across abortAllOnDisconnect until login child actually exits", async () => {
+    const tmpDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), "bm-agy-disconnect-gate-"));
+    try {
+      const geminiHome = path.join(tmpDir, "gemini");
+      const slowExitBin = path.join(tmpDir, "slow-exit-login.mjs");
+      await fsPromises.writeFile(
+        slowExitBin,
+        [
+          "#!/usr/bin/env node",
+          'import * as fs from "node:fs";',
+          `const fixture = fs.readFileSync(${JSON.stringify(path.join(fixturesDir, "login-stdout.txt"))}, "utf8");`,
+          "process.stdout.write(fixture);",
+          'process.on("SIGTERM", () => { setTimeout(() => process.exit(0), 120); });',
+          "setInterval(() => {}, 1000);",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+
+      let gateHeld = false;
+      const events: RunnerProviderAuthProgressPayload[] = [];
+      const driver: HarnessDriver = {
+        ...makeFakeAntigravityDriver({
+          driverKind: "antigravity",
+          binaryPath: slowExitBin,
+          childEnv: { PATH: process.env.PATH ?? "" },
+          workspaceRoot: tmpDir,
+          geminiHome,
+        }),
+        beginAuthExclusive: () => {
+          gateHeld = true;
+          return () => {
+            gateHeld = false;
+          };
+        },
+      };
+
+      const mgr = new ProviderAuthManager({
+        getDriver: (k) => (k === "antigravity" ? driver : undefined),
+        probeAndPublish: async () => [makeInventoryProvider("unauthenticated")],
+        emitProgress: (e) => events.push(e),
+      });
+
+      await mgr.handleStart({
+        attempt_id: "agy_disconnect_gate",
+        driver_kind: "antigravity",
+        instance_key: "default",
+        method: "browser_callback",
+      });
+      await waitForCondition(() => events.some((e) => e.state === "awaiting_callback"));
+      expect(gateHeld).toBe(true);
+
+      mgr.abortAllOnDisconnect();
+      // Immediately after SIGTERM, child is still shutting down (120ms delay), so gate must stay held.
+      expect(gateHeld).toBe(true);
+      await waitForCondition(() => !gateHeld, 3000);
+      expect(gateHeld).toBe(false);
     } finally {
       await fsPromises.rm(tmpDir, { recursive: true, force: true });
     }

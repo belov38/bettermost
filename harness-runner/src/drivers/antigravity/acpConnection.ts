@@ -150,6 +150,16 @@ export async function openAgyConnection(
     ),
   );
 
+  const isGroupAlive = (): boolean => {
+    if (!child.pid) return !hasExited(child);
+    try {
+      process.kill(-child.pid, 0);
+      return true;
+    } catch (err) {
+      return (err as NodeJS.ErrnoException | undefined)?.code !== "ESRCH";
+    }
+  };
+
   const close = (): Promise<void> => {
     closing ??= (async () => {
       try {
@@ -158,6 +168,8 @@ export async function openAgyConnection(
         // ignore
       }
       if (!hasExited(child)) {
+        // While the ChildProcess has not exited, its PID/PGID cannot be recycled, so
+        // signaling directly works even if a wrapper script exec'd another binary.
         signalGroup(child, "SIGTERM");
         let timer: NodeJS.Timeout | undefined;
         const timedOut = await Promise.race([
@@ -172,7 +184,21 @@ export async function openAgyConnection(
           await exited;
         }
       }
-      await tracked?.untrack();
+      if (tracked) {
+        // Stop any surviving descendants in the process group before removing the ledger record.
+        await tracked.stop(KILL_GRACE_MS);
+        return;
+      }
+      if (isGroupAlive()) {
+        signalGroup(child, "SIGTERM");
+        const deadline = Date.now() + KILL_GRACE_MS;
+        while (isGroupAlive() && Date.now() < deadline) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+        }
+        if (isGroupAlive()) {
+          signalGroup(child, "SIGKILL");
+        }
+      }
     })();
     return closing;
   };

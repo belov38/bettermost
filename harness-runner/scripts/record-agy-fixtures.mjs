@@ -21,9 +21,29 @@ const home = mkdtempSync(join(tmpdir(), "agy-fixture-"));
 const realHomeDir = realpathSync(home);
 const repo = join(home, "repo");
 mkdirSync(repo);
+const ALLOWED_ENV_KEYS = [
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TERM",
+  "TZ",
+  "TMPDIR",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+];
 const env = {
-  ...process.env,
-  // Fresh HOME: otherwise agy finds the developer's real credentials in the OS keychain.
+  ...Object.fromEntries(
+    ALLOWED_ENV_KEYS.filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]),
+  ),
+  // Fresh HOME + allowlisted env: never inherit developer credentials (GEMINI_API_KEY, ADC, keychain).
   HOME: home,
   GEMINI_HOME: join(home, "gemini"),
   AGY_ACP_FORCE_FILE_STORAGE: "1",
