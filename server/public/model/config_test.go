@@ -6084,3 +6084,71 @@ func TestHALifecycleConfigDefaults(t *testing.T) {
 	cfg2.SetDefaults()
 	assert.Equal(t, 5, *cfg2.ServiceSettings.DrainDelaySeconds)
 }
+
+func TestClusterListenerDataSourceConfig(t *testing.T) {
+	t.Run("defaults to empty string", func(t *testing.T) {
+		cfg := Config{}
+		cfg.SetDefaults()
+
+		require.NotNil(t, cfg.ClusterSettings.ListenerDataSource)
+		assert.Equal(t, "", *cfg.ClusterSettings.ListenerDataSource)
+	})
+
+	t.Run("sanitize leaves empty string untouched", func(t *testing.T) {
+		for _, opts := range []*SanitizeOptions{nil, {PartiallyRedactDataSources: true}} {
+			cfg := Config{}
+			cfg.SetDefaults()
+			cfg.SqlSettings.DriverName = NewPointer(DatabaseDriverPostgres)
+			cfg.ClusterSettings.ListenerDataSource = NewPointer("")
+
+			cfg.Sanitize(nil, opts)
+
+			require.NotNil(t, cfg.ClusterSettings.ListenerDataSource)
+			assert.Equal(t, "", *cfg.ClusterSettings.ListenerDataSource)
+		}
+	})
+
+	const (
+		urlDSN   = "postgres://u:secret@db:5432/bm?sslmode=require"
+		libpqDSN = "user=u password=secret host=db dbname=bm"
+	)
+
+	t.Run("sanitize replaces non-empty URL and libpq DSN with FakeSetting by default", func(t *testing.T) {
+		for _, dsn := range []string{urlDSN, libpqDSN} {
+			cfg := Config{}
+			cfg.SetDefaults()
+			cfg.SqlSettings.DriverName = NewPointer(DatabaseDriverPostgres)
+			cfg.ClusterSettings.ListenerDataSource = NewPointer(dsn)
+
+			cfg.Sanitize(nil, nil)
+
+			require.NotNil(t, cfg.ClusterSettings.ListenerDataSource)
+			assert.Equal(t, FakeSetting, *cfg.ClusterSettings.ListenerDataSource)
+			assert.NotContains(t, *cfg.ClusterSettings.ListenerDataSource, "secret")
+		}
+	})
+
+	t.Run("sanitize with PartiallyRedactDataSources redacts URL and falls back to FakeSetting for libpq", func(t *testing.T) {
+		cfgURL := Config{}
+		cfgURL.SetDefaults()
+		cfgURL.SqlSettings.DriverName = NewPointer(DatabaseDriverPostgres)
+		cfgURL.ClusterSettings.ListenerDataSource = NewPointer(urlDSN)
+
+		cfgURL.Sanitize(nil, &SanitizeOptions{PartiallyRedactDataSources: true})
+
+		require.NotNil(t, cfgURL.ClusterSettings.ListenerDataSource)
+		assert.Equal(t, "postgres://****:****@db:5432/bm?sslmode=require", *cfgURL.ClusterSettings.ListenerDataSource)
+		assert.NotContains(t, *cfgURL.ClusterSettings.ListenerDataSource, "secret")
+
+		cfgLibpq := Config{}
+		cfgLibpq.SetDefaults()
+		cfgLibpq.SqlSettings.DriverName = NewPointer(DatabaseDriverPostgres)
+		cfgLibpq.ClusterSettings.ListenerDataSource = NewPointer(libpqDSN)
+
+		cfgLibpq.Sanitize(nil, &SanitizeOptions{PartiallyRedactDataSources: true})
+
+		require.NotNil(t, cfgLibpq.ClusterSettings.ListenerDataSource)
+		assert.Equal(t, FakeSetting, *cfgLibpq.ClusterSettings.ListenerDataSource)
+		assert.NotContains(t, *cfgLibpq.ClusterSettings.ListenerDataSource, "secret")
+	})
+}

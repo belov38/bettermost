@@ -70,6 +70,10 @@ func Desanitize(actual, target *model.Config) {
 		*target.SqlSettings.DataSource = *actual.SqlSettings.DataSource
 	}
 
+	if target.ClusterSettings.ListenerDataSource != nil && *target.ClusterSettings.ListenerDataSource == model.FakeSetting && actual.ClusterSettings.ListenerDataSource != nil {
+		*target.ClusterSettings.ListenerDataSource = *actual.ClusterSettings.ListenerDataSource
+	}
+
 	if target.ElasticsearchSettings.Password != nil && *target.ElasticsearchSettings.Password == model.FakeSetting && actual.ElasticsearchSettings.Password != nil {
 		*target.ElasticsearchSettings.Password = *actual.ElasticsearchSettings.Password
 	}
