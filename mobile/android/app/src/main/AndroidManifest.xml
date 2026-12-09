@@ -131,5 +131,21 @@
         <!-- Opt out of react-native-nitro-bg-timer-plus foreground service -->
         <service android:name="com.margelo.nitro.backgroundtimer.NitroBackgroundTimerService" tools:node="remove" />
 
+        <!-- RuStore Push SDK messaging service; disabled unless RUSTORE_PROJECT_ID is configured at build time -->
+        <service
+            android:name=".push.RuStorePushMessagingService"
+            android:enabled="${rustorePushEnabled}"
+            android:exported="true"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="ru.rustore.sdk.pushclient.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="ru.rustore.sdk.pushclient.internal.arbiter.ArbiterBroadcastReceiver"
+            android:enabled="${rustorePushEnabled}"
+            tools:node="merge" />
+
     </application>
 </manifest>

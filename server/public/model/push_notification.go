@@ -13,6 +13,8 @@ const (
 	PushNotifyAndroid            = "android"
 	PushNotifyAppleReactNative   = "apple_rn"
 	PushNotifyAndroidReactNative = "android_rn"
+	PushNotifyRuStore            = "rustore"
+	PushNotifyRuStoreReactNative = "rustore_rn"
 	PushNotifyAppleOxide         = "apple_oxide"
 	PushNotifyAndroidOxide       = "android_oxide"
 

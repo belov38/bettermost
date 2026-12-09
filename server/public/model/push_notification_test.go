@@ -53,6 +53,12 @@ func TestPushNotificationDeviceId(t *testing.T) {
 	require.Equal(t, msg.DeviceId, "", msg.DeviceId)
 	msg.Platform = ""
 	msg.DeviceId = ""
+
+	msg.SetDeviceIdAndPlatform(PushNotifyRuStoreReactNative + "-v2:token:with:colon")
+	require.Equal(t, PushNotifyRuStoreReactNative+"-v2", msg.Platform)
+	require.Equal(t, "token:with:colon", msg.DeviceId)
+	msg.Platform = ""
+	msg.DeviceId = ""
 }
 
 func TestIsMHPNSEndpoint(t *testing.T) {

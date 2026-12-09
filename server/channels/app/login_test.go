@@ -446,6 +446,25 @@ func TestDoLoginVoIPDeviceId(t *testing.T) {
 		assert.Equal(t, before, sessionCount(t))
 	})
 
+	t.Run("accepts rustore_rn-v2 token in the standard DeviceId slot and rejects it in VoIP", func(t *testing.T) {
+		session, err := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
+			DeviceId: model.PushNotifyRuStoreReactNative + "-v2:rustore-token-123",
+		})
+
+		require.Nil(t, err)
+		require.NotNil(t, session)
+		assert.Equal(t, model.PushNotifyRuStoreReactNative+"-v2:rustore-token-123", session.DeviceId)
+
+		before := sessionCount(t)
+		voipSession, voipErr := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
+			VoIPDeviceId: model.PushNotifyRuStoreReactNative + "-v2:rustore-token-123",
+		})
+		require.NotNil(t, voipErr)
+		require.Nil(t, voipSession)
+		assert.Equal(t, "api.user.attach_device_id.invalid_voip_device_id.app_error", voipErr.Id)
+		assert.Equal(t, before, sessionCount(t))
+	})
+
 	t.Run("rejects malformed standard DeviceId even when VoIP token is valid", func(t *testing.T) {
 		// Validation order must not short-circuit on the first valid field —
 		// a bad standard token should fail the whole login.

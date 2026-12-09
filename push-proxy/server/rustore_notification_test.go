@@ -1,0 +1,470 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See License.txt for license information.
+
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
+)
+
+func TestRuStoreInitialize(t *testing.T) {
+	logger, err := mlog.NewLogger()
+	require.NoError(t, err)
+
+	t.Run("missing Type fails", func(t *testing.T) {
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			ProjectID:    "proj-1",
+			ServiceToken: "secret-token",
+		}, logger, nil, nil, 30, 8)
+		require.Error(t, srv.Initialize())
+	})
+
+	t.Run("missing ProjectId fails", func(t *testing.T) {
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ServiceToken: "secret-token",
+		}, logger, nil, nil, 30, 8)
+		require.Error(t, srv.Initialize())
+	})
+
+	t.Run("missing ServiceToken and ServiceTokenFile fails", func(t *testing.T) {
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:      pushNotifyRuStoreReactNative,
+			ProjectID: "proj-1",
+		}, logger, nil, nil, 30, 8)
+		require.Error(t, srv.Initialize())
+	})
+
+	t.Run("loads token from ServiceTokenFile and trims whitespace", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "rustore-token-*")
+		require.NoError(t, err)
+		_, err = f.WriteString("  file-service-token\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:             pushNotifyRuStoreReactNative,
+			ProjectID:        "proj-1",
+			ServiceTokenFile: f.Name(),
+		}, logger, nil, nil, 30, 8)
+		require.NoError(t, srv.Initialize())
+		assert.Equal(t, "file-service-token", srv.serviceToken)
+		assert.Equal(t, defaultRuStoreEndpoint, srv.endpoint)
+	})
+
+	t.Run("empty ServiceTokenFile fails", func(t *testing.T) {
+		f, err := os.CreateTemp(t.TempDir(), "rustore-empty-*")
+		require.NoError(t, err)
+		_, err = f.WriteString("   \n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:             pushNotifyRuStoreReactNative,
+			ProjectID:        "proj-1",
+			ServiceTokenFile: f.Name(),
+		}, logger, nil, nil, 30, 8)
+		require.Error(t, srv.Initialize())
+	})
+
+	t.Run("invalid Endpoint fails", func(t *testing.T) {
+		srv := NewRuStoreNotificationServer(RuStorePushSettings{
+			Type:         pushNotifyRuStoreReactNative,
+			ProjectID:    "proj-1",
+			ServiceToken: "secret-token",
+			Endpoint:     "ftp://invalid",
+		}, logger, nil, nil, 30, 8)
+		require.Error(t, srv.Initialize())
+	})
+}
+
+func newTestRuStoreServer(
+	t *testing.T,
+	handler http.HandlerFunc,
+	m *metrics,
+	st *stats,
+) (*RuStoreNotificationServer, *httptest.Server) {
+	t.Helper()
+
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+
+	logger, err := mlog.NewLogger()
+	require.NoError(t, err)
+
+	srv := NewRuStoreNotificationServer(RuStorePushSettings{
+		Type:         pushNotifyRuStoreReactNative,
+		ProjectID:    "project-42",
+		ServiceToken: "s2s-secret-token",
+		Endpoint:     ts.URL,
+	}, logger, m, st, 30, 8)
+	require.NoError(t, srv.Initialize())
+	return srv, ts
+}
+
+func TestRuStoreSendNotificationFullAndIdLoadedPayloads(t *testing.T) {
+	t.Run("sends data-only message with Bearer auth and FCM-parity fields", func(t *testing.T) {
+		var gotPath, gotAuth, gotContentType string
+		var gotBody map[string]any
+
+		m := newMetrics()
+		defer m.shutdown()
+		st := &stats{}
+
+		srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotAuth = r.Header.Get("Authorization")
+			gotContentType = r.Header.Get("Content-Type")
+			raw, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.NoError(t, json.Unmarshal(raw, &gotBody))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}, m, st)
+
+		msg := &model.PushNotification{
+			AckId:            "ack-1",
+			Platform:         pushNotifyRuStoreReactNative,
+			ServerId:         "srv-1",
+			DeviceId:         "rustore-device-token-1234567890",
+			PostId:           "post-1",
+			RootId:           "root-1",
+			ChannelId:        "chan-1",
+			ChannelName:      "Town Square",
+			TeamId:           "team-1",
+			Type:             model.PushTypeMessage,
+			SubType:          model.PushSubTypeCalls,
+			SenderId:         "user-1",
+			SenderName:       "Alice",
+			Message:          "Hello :smile:",
+			Badge:            3,
+			Category:         model.CategoryCanReply,
+			Version:          "2",
+			IsCRTEnabled:     true,
+			Signature:        "signed-jwt",
+			OverrideUsername: "bot",
+			OverrideIconURL:  "https://example.com/icon.png",
+			FromWebhook:      "true",
+		}
+
+		resp := srv.SendNotification(2, msg)
+		require.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+
+		assert.Equal(t, "/v1/projects/project-42/messages:send", gotPath)
+		assert.Equal(t, "Bearer s2s-secret-token", gotAuth)
+		assert.Equal(t, "application/json", gotContentType)
+
+		messageMap, ok := gotBody["message"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "rustore-device-token-1234567890", messageMap["token"])
+		assert.NotContains(t, messageMap, "notification", "must send data-only payload so client controls rendering and visibility")
+
+		dataMap, ok := messageMap["data"].(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "ack-1", dataMap["ack_id"])
+		assert.Equal(t, model.PushTypeMessage, dataMap["type"])
+		assert.Equal(t, string(model.PushSubTypeCalls), dataMap["sub_type"])
+		assert.Equal(t, "2", dataMap["version"])
+		assert.Equal(t, "chan-1", dataMap["channel_id"])
+		assert.Equal(t, "true", dataMap["is_crt_enabled"])
+		assert.Equal(t, "srv-1", dataMap["server_id"])
+		assert.Equal(t, model.CategoryCanReply, dataMap["category"])
+		assert.Equal(t, "3", dataMap["badge"])
+		assert.Equal(t, "root-1", dataMap["root_id"])
+		assert.Equal(t, "signed-jwt", dataMap["signature"])
+		assert.Equal(t, "team-1", dataMap["team_id"])
+		assert.Equal(t, "user-1", dataMap["sender_id"])
+		assert.Equal(t, "Alice", dataMap["sender_name"])
+		assert.Equal(t, "Town Square", dataMap["channel_name"])
+		assert.Equal(t, "post-1", dataMap["post_id"])
+		assert.Equal(t, "bot", dataMap["override_username"])
+		assert.Equal(t, "https://example.com/icon.png", dataMap["override_icon_url"])
+		assert.Equal(t, "true", dataMap["from_webhook"])
+		assert.NotContains(t, dataMap, "id_loaded")
+
+		androidSends, _, _ := st.swap()
+		assert.Equal(t, int64(1), androidSends)
+		assert.Equal(t, float64(1), testutil.ToFloat64(m.metricSuccessWithAck.WithLabelValues(pushNotifyRuStore, model.PushTypeMessage, "")))
+	})
+
+	t.Run("preserves ID-loaded payload without leaking message body or channel name", func(t *testing.T) {
+		var gotBody map[string]any
+		srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}, nil, nil)
+
+		msg := &model.PushNotification{
+			AckId:       "ack-id-loaded",
+			ServerId:    "srv-1",
+			DeviceId:    "rustore-token",
+			PostId:      "post-99",
+			ChannelId:   "chan-99",
+			ChannelName: "Secret Channel",
+			TeamId:      "team-99",
+			Type:        model.PushTypeMessage,
+			SenderId:    "user-99",
+			SenderName:  "Bob",
+			Message:     "You have a new message",
+			Badge:       -1,
+			IsIdLoaded:  true,
+		}
+
+		resp := srv.SendNotification(2, msg)
+		require.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+
+		dataMap := gotBody["message"].(map[string]any)["data"].(map[string]any)
+		assert.Equal(t, "true", dataMap["id_loaded"])
+		assert.Equal(t, "Someone", dataMap["sender_name"])
+		assert.Equal(t, "post-99", dataMap["post_id"])
+		assert.Equal(t, "You have a new message", dataMap["message"])
+		assert.Equal(t, "NO_SIGNATURE", dataMap["signature"])
+		assert.NotContains(t, dataMap, "channel_name")
+		assert.NotContains(t, dataMap, "badge")
+	})
+
+	t.Run("sends clear notification without message fields", func(t *testing.T) {
+		var gotBody map[string]any
+		srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"OK"}`))
+		}, nil, nil)
+
+		msg := &model.PushNotification{
+			ServerId:  "srv-1",
+			DeviceId:  "rustore-token",
+			ChannelId: "chan-1",
+			Type:      model.PushTypeClear,
+			Badge:     0,
+		}
+
+		resp := srv.SendNotification(2, msg)
+		require.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+
+		dataMap := gotBody["message"].(map[string]any)["data"].(map[string]any)
+		assert.Equal(t, model.PushTypeClear, dataMap["type"])
+		assert.Equal(t, "0", dataMap["badge"])
+		assert.NotContains(t, dataMap, "message")
+	})
+}
+
+func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
+	testCases := []struct {
+		name           string
+		httpStatus     int
+		body           string
+		expectedStatus string
+		expectedCalls  int32
+		expectRemoval  bool
+	}{
+		{
+			name:           "404 NOT_FOUND nested error removes stale token without retry",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Push token not found"}}`,
+			expectedStatus: PUSH_STATUS_REMOVE,
+			expectedCalls:  1,
+			expectRemoval:  true,
+		},
+		{
+			name:           "404 flat NOT_FOUND removes stale token without retry",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"code":404,"status":"NOT_FOUND","message":"User push token is invalid"}`,
+			expectedStatus: PUSH_STATUS_REMOVE,
+			expectedCalls:  1,
+			expectRemoval:  true,
+		},
+		{
+			name:           "UNREGISTERED errorCode in details removes stale token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found.","details":[{"errorCode":"UNREGISTERED"}]}}`,
+			expectedStatus: PUSH_STATUS_REMOVE,
+			expectedCalls:  1,
+			expectRemoval:  true,
+		},
+		{
+			name:           "404 project not found fails without wiping user token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Project project-42 not found"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "401 UNAUTHENTICATED fails without retry or removal",
+			httpStatus:     http.StatusUnauthorized,
+			body:           `{"error":{"code":401,"status":"UNAUTHENTICATED","message":"Invalid service token"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "403 PERMISSION_DENIED fails without retry or removal",
+			httpStatus:     http.StatusForbidden,
+			body:           `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Service token forbidden"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "400 INVALID_ARGUMENT fails without retry or removal",
+			httpStatus:     http.StatusBadRequest,
+			body:           `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid payload"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "429 TOO_MANY_REQUESTS fails without retry or removal",
+			httpStatus:     http.StatusTooManyRequests,
+			body:           `{"error":{"code":429,"status":"TOO_MANY_REQUESTS","message":"Rate limit exceeded"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			m := newMetrics()
+			defer m.shutdown()
+
+			srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.httpStatus)
+				_, _ = w.Write([]byte(tc.body))
+			}, m, nil)
+
+			start := time.Now()
+			resp := srv.SendNotification(2, &model.PushNotification{
+				ServerId: "srv-1",
+				DeviceId: "token-1234567890abcdef1234",
+				Type:     model.PushTypeMessage,
+			})
+
+			assert.Equal(t, tc.expectedStatus, resp[PUSH_STATUS])
+			assert.Equal(t, tc.expectedCalls, calls.Load())
+			assert.Less(t, time.Since(start), 900*time.Millisecond)
+
+			if tc.expectRemoval {
+				assert.Equal(t, float64(1), testutil.ToFloat64(m.metricRemoval.WithLabelValues(pushNotifyRuStore, "", unregistered)))
+			} else {
+				assert.Equal(t, float64(0), testutil.ToFloat64(m.metricRemoval.WithLabelValues(pushNotifyRuStore, "", unregistered)))
+			}
+		})
+	}
+}
+
+func TestRuStoreRetryOnInternalServerError(t *testing.T) {
+	var calls atomic.Int32
+	srv, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		n := calls.Add(1)
+		if n < 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"status":"INTERNAL","message":"Temporary error"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"OK"}`))
+	}, nil, nil)
+
+	resp := srv.SendNotification(2, &model.PushNotification{
+		ServerId: "srv-1",
+		DeviceId: "token-retry",
+		Type:     model.PushTypeMessage,
+	})
+
+	assert.Equal(t, PUSH_STATUS_OK, resp[PUSH_STATUS])
+	assert.EqualValues(t, 2, calls.Load())
+}
+
+func TestServerRoutesRuStoreV2ToRuStoreTarget(t *testing.T) {
+	var gotToken string
+	var gotPath string
+
+	ruStoreTarget, _ := newTestRuStoreServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var payload ruStoreSendRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		gotToken = payload.Message.Token
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"OK"}`))
+	}, nil, nil)
+
+	logger, err := mlog.NewLogger()
+	require.NoError(t, err)
+
+	srv := New(&ConfigPushProxy{}, logger)
+	srv.pushTargets[pushNotifyRuStoreReactNative] = ruStoreTarget
+
+	msg := model.PushNotification{
+		ServerId: "srv-1",
+		Platform: pushNotifyRuStoreReactNative + "-v2",
+		DeviceId: "rustore-token-abc",
+		Type:     model.PushTypeMessage,
+		Message:  "hello",
+	}
+	buf, err := json.Marshal(msg)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/send_push", bytes.NewReader(buf))
+	rec := httptest.NewRecorder()
+	srv.handleSendNotification(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	pr := PushResponseFromJson(rec.Body)
+	assert.Equal(t, PUSH_STATUS_OK, pr[PUSH_STATUS])
+	assert.Equal(t, "/v1/projects/project-42/messages:send", gotPath)
+	assert.Equal(t, "rustore-token-abc", gotToken)
+}
+
+func TestRuStoreLogsNeverExposeServiceTokenOrRawDeviceToken(t *testing.T) {
+	logger, buf := newCapturingLogger(t)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"token invalid"}}`))
+	}))
+	defer ts.Close()
+
+	srv := NewRuStoreNotificationServer(RuStorePushSettings{
+		Type:         pushNotifyRuStoreReactNative,
+		ProjectID:    "project-42",
+		ServiceToken: "super-secret-rustore-s2s-token",
+		Endpoint:     ts.URL,
+	}, logger, nil, nil, 30, 8)
+	require.NoError(t, srv.Initialize())
+
+	rawDeviceToken := "0123456789abcdef-sensitive-tail-secret"
+	resp := srv.SendNotification(2, &model.PushNotification{
+		ServerId: "srv-1",
+		DeviceId: rawDeviceToken,
+		Type:     model.PushTypeMessage,
+	})
+	require.Equal(t, PUSH_STATUS_REMOVE, resp[PUSH_STATUS])
+
+	_ = flushLogs(t, logger, buf)
+	allLogs := buf.String()
+	assert.NotContains(t, allLogs, "super-secret-rustore-s2s-token")
+	assert.NotContains(t, allLogs, rawDeviceToken)
+	assert.Contains(t, allLogs, "0123456789abcdef…")
+}

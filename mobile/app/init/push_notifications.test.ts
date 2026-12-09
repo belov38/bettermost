@@ -7,6 +7,7 @@ import {storeDeviceToken} from '@actions/app/global';
 import {markChannelAsViewed} from '@actions/local/channel';
 import {enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
 import {updateThread} from '@actions/local/thread';
+import {setExtraSessionProps} from '@actions/remote/entry/common';
 import {openNotification} from '@actions/remote/notifications';
 import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
@@ -19,6 +20,11 @@ import InAppNotificationStore from '@store/in_app_notification_store';
 import {NavigationStore} from '@store/navigation_store';
 import {isMainActivity} from '@utils/helpers';
 
+import {
+    isAndroidPushProviderAvailable,
+    registerAndroidPushChannel,
+    subscribeAndroidPushTokenUpdates,
+} from './android_push_provider';
 import PushNotifications from './push_notifications';
 
 import type ThreadModel from '@typings/database/models/servers/thread';
@@ -64,7 +70,15 @@ jest.mock('react-native-notifications', () => ({
 jest.mock('@actions/app/global');
 jest.mock('@actions/local/channel');
 jest.mock('@actions/local/thread');
+jest.mock('@actions/remote/entry/common', () => ({
+    setExtraSessionProps: jest.fn().mockResolvedValue({}),
+}));
 jest.mock('@actions/remote/notifications');
+jest.mock('./android_push_provider', () => ({
+    isAndroidPushProviderAvailable: jest.fn(() => false),
+    registerAndroidPushChannel: jest.fn(),
+    subscribeAndroidPushTokenUpdates: jest.fn(),
+}));
 jest.mock('@utils/general', () => ({
     ...jest.requireActual('@utils/general'),
     isBetaApp: jest.fn(),
@@ -140,6 +154,8 @@ describe('PushNotifications', () => {
 
         it('should store device token with correct prefix for Android', async () => {
             pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
             Platform.OS = 'android';
             const deviceToken = 'test-token';
 
@@ -148,6 +164,95 @@ describe('PushNotifications', () => {
             expect(storeDeviceToken).toHaveBeenCalledWith(
                 `${Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE}-v2:${deviceToken}`,
             );
+        });
+
+        it('should register RuStore channel via AndroidPushProvider without calling FCM registerRemoteNotifications', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            Platform.OS = 'android';
+            DatabaseManager.serverDatabases = {'https://server-a.example': {database: {}}} as any;
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(registerAndroidPushChannel).mockResolvedValue({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-token-1',
+            });
+
+            await pushNotifications.registerIfNeeded();
+
+            expect(mockNotifications.registerRemoteNotifications).not.toHaveBeenCalled();
+            expect(storeDeviceToken).toHaveBeenCalledWith(
+                `${Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE}-v2:rustore-token-1`,
+            );
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-a.example');
+            DatabaseManager.serverDatabases = {} as any;
+        });
+
+        it('should update stored token and sync connected servers on RuStore token rotation and provider switch', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            Platform.OS = 'android';
+            DatabaseManager.serverDatabases = {
+                'https://server-a.example': {database: {}},
+                'https://server-b.example': {database: {}},
+            } as any;
+
+            // Initial FCM registration
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'fcm-token-1'});
+            expect(storeDeviceToken).toHaveBeenLastCalledWith('android_rn-v2:fcm-token-1');
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(2);
+
+            // Switch to RuStore provider
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-token-1',
+            });
+            expect(storeDeviceToken).toHaveBeenLastCalledWith('rustore_rn-v2:rustore-token-1');
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(4);
+
+            // Duplicate RuStore token is ignored
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-token-1',
+            });
+            expect(storeDeviceToken).toHaveBeenCalledTimes(2);
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(4);
+
+            // RuStore token rotation updates storage and re-syncs all servers
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-token-2',
+            });
+            expect(storeDeviceToken).toHaveBeenLastCalledWith('rustore_rn-v2:rustore-token-2');
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(6);
+
+            // Stray FCM token event while RuStore is active must be ignored
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'fcm-stray-token'});
+            expect(storeDeviceToken).toHaveBeenCalledTimes(3);
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(6);
+
+            // Explicit switch back to FCM via AndroidPushProvider updates storage and syncs
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE,
+                deviceToken: 'fcm-token-2',
+            });
+            expect(storeDeviceToken).toHaveBeenLastCalledWith('android_rn-v2:fcm-token-2');
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(8);
+
+            DatabaseManager.serverDatabases = {} as any;
+        });
+
+        it('should subscribe to AndroidPushProvider token updates on init and remove on cleanup', () => {
+            const androidSub = {remove: jest.fn()};
+            jest.mocked(subscribeAndroidPushTokenUpdates).mockReturnValueOnce(androidSub as any);
+
+            pushNotifications.init(false);
+            expect(subscribeAndroidPushTokenUpdates).toHaveBeenCalledWith(pushNotifications.onAndroidPushTokenUpdated);
+
+            pushNotifications.cleanup();
+            expect(androidSub.remove).toHaveBeenCalledTimes(1);
         });
     });
 

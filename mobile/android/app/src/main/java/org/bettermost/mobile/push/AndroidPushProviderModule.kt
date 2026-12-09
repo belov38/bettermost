@@ -1,0 +1,59 @@
+package org.bettermost.mobile.push
+
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import java.util.concurrent.Executors
+
+class AndroidPushProviderModule(
+    reactContext: ReactApplicationContext,
+) : ReactContextBaseJavaModule(reactContext) {
+    private val executor = Executors.newSingleThreadExecutor()
+
+    override fun getName(): String = MODULE_NAME
+
+    @ReactMethod
+    fun register(promise: Promise) {
+        executor.execute {
+            try {
+                val registration = AndroidPushChannelManager.register(reactApplicationContext)
+                if (registration == null) {
+                    promise.resolve(null)
+                    return@execute
+                }
+                val result = Arguments.createMap().apply {
+                    putString("provider", registration.provider)
+                    putString("deviceToken", registration.token)
+                }
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("E_PUSH_REGISTER", e.javaClass.simpleName, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun getActiveProvider(promise: Promise) {
+        try {
+            promise.resolve(AndroidPushChannelManager.getActiveProvider(reactApplicationContext))
+        } catch (e: Exception) {
+            promise.reject("E_PUSH_PROVIDER", e.javaClass.simpleName, e)
+        }
+    }
+
+    @ReactMethod
+    fun addListener(@Suppress("UNUSED_PARAMETER") eventName: String) {
+        // Required for React Native NativeEventEmitter
+    }
+
+    @ReactMethod
+    fun removeListeners(@Suppress("UNUSED_PARAMETER") count: Int) {
+        // Required for React Native NativeEventEmitter
+    }
+
+    companion object {
+        const val MODULE_NAME = "AndroidPushProvider"
+    }
+}

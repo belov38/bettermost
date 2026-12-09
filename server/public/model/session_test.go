@@ -165,6 +165,8 @@ func TestIsValidVoIPDeviceId(t *testing.T) {
 		{"missing separator", PushNotifyAppleReactNative, false},
 		{"missing platform", ":abcd", false},
 		{"android is not VoIP-capable yet", PushNotifyAndroidReactNative + ":abcd", false},
+		{"rustore is not VoIP-capable", PushNotifyRuStoreReactNative + ":abcd", false},
+		{"rustore-v2 is not VoIP-capable", PushNotifyRuStoreReactNative + "-v2:abcd", false},
 		{"legacy bare apple prefix not allowed", "apple:abcd", false},
 		{"oxide apple is not VoIP-capable yet", PushNotifyAppleOxide + ":abcd", false},
 		{"oxide android is not VoIP-capable yet", PushNotifyAndroidOxide + ":abcd", false},
@@ -198,9 +200,11 @@ func TestIsValidStandardDeviceId(t *testing.T) {
 		{"missing platform", ":abcd", false},
 		{"legacy bare apple prefix not allowed", "apple:abcd", false},
 		{"legacy bare android prefix not allowed", "android:abcd", false},
+		{"legacy bare rustore prefix not allowed", PushNotifyRuStore + ":abcd", false},
 		{"valid apple_rn", PushNotifyAppleReactNative + ":abcd", true},
 		{"valid apple_rnbeta", PushNotifyAppleReactNative + "beta:abcd", true},
 		{"valid android_rn", PushNotifyAndroidReactNative + ":abcd", true},
+		{"valid rustore_rn", PushNotifyRuStoreReactNative + ":abcd", true},
 		{"valid apple_oxide", PushNotifyAppleOxide + ":abcd", true},
 		{"valid android_oxide", PushNotifyAndroidOxide + ":abcd", true},
 		// Mobile encodes the app-version it speaks in a "-v<N>" suffix on
@@ -208,6 +212,10 @@ func TestIsValidStandardDeviceId(t *testing.T) {
 		{"apple_rn-v2", PushNotifyAppleReactNative + "-v2:abcd", true},
 		{"apple_rnbeta-v2", PushNotifyAppleReactNative + "beta-v2:abcd", true},
 		{"android_rn-v2", PushNotifyAndroidReactNative + "-v2:abcd", true},
+		{"rustore_rn-v2", PushNotifyRuStoreReactNative + "-v2:abcd", true},
+		{"rustore_rn-v2 with colon in token", PushNotifyRuStoreReactNative + "-v2:part1:part2", true},
+		{"rustore_rn missing token", PushNotifyRuStoreReactNative + ":", false},
+		{"rustore_rn-vabc not stripped, fails allowlist", PushNotifyRuStoreReactNative + "-vabc:abcd", false},
 		{"apple_oxide-v2", PushNotifyAppleOxide + "-v2:abcd", true},
 		{"android_oxide-v2", PushNotifyAndroidOxide + "-v2:abcd", true},
 		{"unknown platform with -v2", "foo_rn-v2:abcd", false},
@@ -239,6 +247,7 @@ func TestRedactDeviceId(t *testing.T) {
 		{"16-char token passes through", PushNotifyAppleReactNative + ":0123456789abcdef", PushNotifyAppleReactNative + ":0123456789abcdef"},
 		{"17-char token truncated", PushNotifyAppleReactNative + ":0123456789abcdefg", PushNotifyAppleReactNative + ":0123456789abcdef…"},
 		{"long token truncated", PushNotifyAndroidReactNative + ":abcdef0123456789cafebabe1234", PushNotifyAndroidReactNative + ":abcdef0123456789…"},
+		{"long rustore token truncated", PushNotifyRuStoreReactNative + "-v2:abcdef0123456789cafebabe1234", PushNotifyRuStoreReactNative + "-v2:abcdef0123456789…"},
 	}
 
 	for _, tc := range testCases {

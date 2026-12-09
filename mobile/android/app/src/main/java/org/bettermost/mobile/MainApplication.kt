@@ -30,6 +30,8 @@ import com.wix.reactnativenotifications.core.notification.IPushNotification
 import expo.modules.ApplicationLifecycleDispatcher
 import expo.modules.ExpoReactHostFactory
 import expo.modules.image.okhttp.ExpoImageOkHttpClientGlideModule
+import org.bettermost.mobile.push.AndroidPushProviderPackage
+import org.bettermost.mobile.push.RuStorePushInitializer
 import java.io.File
 
 class MainApplication : Application(), ReactApplication, INotificationsApplication {
@@ -44,6 +46,7 @@ class MainApplication : Application(), ReactApplication, INotificationsApplicati
             context = applicationContext,
             packageList = PackageList(this).packages.apply {
                 add(WatermelonDBJSIPackage())
+                add(AndroidPushProviderPackage())
             },
             jsMainModulePath = "index"
         )
@@ -54,6 +57,9 @@ class MainApplication : Application(), ReactApplication, INotificationsApplicati
 
         // Initialize Sentry early for native crash reporting
         RNSentrySDK.init(this)
+
+        // Initialize RuStore Push SDK only when RUSTORE_PROJECT_ID is configured at build time
+        RuStorePushInitializer.initIfConfigured(this)
 
         // Delete any previous temp files created by the app
         val tempFolder = File(applicationContext.cacheDir, RealPathUtil.CACHE_DIR_NAME)

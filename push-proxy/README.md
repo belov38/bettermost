@@ -12,6 +12,9 @@ Operator prerequisites:
 
 No changes to the standard `apple_rn` / `apple_rnbeta` entries are required.
 
+## RuStore Push notifications (Android)
+
+The proxy supports direct delivery to RuStore Push (`https://vkpns.rustore.ru/v1/projects/{project_id}/messages:send`) for `rustore_rn` / `rustore_rn-v2` device registrations via `RuStorePushSettings` (`Type: "rustore_rn"`, `ProjectId`, and `ServiceTokenFile` or `ServiceToken`; optional `Endpoint` override). RuStore targets are disabled by default (`"RuStorePushSettings": []`). See [`docs/RUSTORE_PUSH.md`](../docs/RUSTORE_PUSH.md) for full setup and verification details.
 
 # How to Release
 
