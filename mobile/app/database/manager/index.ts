@@ -52,10 +52,33 @@ class DatabaseManagerSingleton {
     public serverDatabases: ServerDatabases = {};
     private serverRemovedListeners: Set<(serverUrl: string, lifecycleEpoch: number) => void> = new Set();
     private serverLifecycleEpochs: Map<string, number> = new Map();
-    private pendingDatabaseDeletions: Map<string, Promise<void>> = new Map();
+    private serverDatabaseLifecycleChains: Map<string, Promise<void>> = new Map();
 
     public getServerLifecycleEpoch = (serverUrl: string): number => {
         return this.serverLifecycleEpochs.get(serverUrl) ?? 0;
+    };
+
+    private enqueueServerDatabaseLifecycleOp = async <T>(
+        serverUrl: string,
+        op: () => Promise<T>,
+    ): Promise<T> => {
+        const previous = this.serverDatabaseLifecycleChains.get(serverUrl);
+        let release!: () => void;
+        const tail = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        this.serverDatabaseLifecycleChains.set(serverUrl, tail);
+        try {
+            if (previous) {
+                await previous.catch(() => undefined);
+            }
+            return await op();
+        } finally {
+            if (this.serverDatabaseLifecycleChains.get(serverUrl) === tail) {
+                this.serverDatabaseLifecycleChains.delete(serverUrl);
+            }
+            release();
+        }
     };
 
     private isExpectedDatabaseTargetCurrent = (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): boolean => {
@@ -193,62 +216,69 @@ class DatabaseManagerSingleton {
         const {dbName, displayName, identifier, serverUrl} = config;
 
         if (serverUrl) {
-            // Advance the per-server lifecycle epoch synchronously before any await so an
-            // in-flight recipient-bound wipe for an older session aborts immediately.
+            // Advance the per-server lifecycle epoch synchronously before queuing so an
+            // in-flight guarded teardown that has not yet committed aborts immediately.
             const nextEpoch = (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1;
             this.serverLifecycleEpochs.set(serverUrl, nextEpoch);
 
-            const pendingDeletion = this.pendingDatabaseDeletions.get(serverUrl);
-            if (pendingDeletion) {
-                await pendingDeletion.catch(() => undefined);
-            }
+            let created: ServerDatabase | undefined;
+            let createError: unknown;
+            let hasCreateError = false;
+            await this.enqueueServerDatabaseLifecycleOp(serverUrl, async () => {
+                try {
+                    const databaseName = urlSafeBase64Encode(serverUrl);
+                    const databaseFilePath = this.getDatabaseFilePath(databaseName);
+                    const migrations = ServerDatabaseMigrations;
+                    const modelClasses = this.serverModels;
+                    const schema = serverSchema;
 
-            try {
-                const databaseName = urlSafeBase64Encode(serverUrl);
-                const databaseFilePath = this.getDatabaseFilePath(databaseName);
-                const migrations = ServerDatabaseMigrations;
-                const modelClasses = this.serverModels;
-                const schema = serverSchema;
+                    const server = await getServer(serverUrl);
+                    const zpm = server?.persistenceFlag === 'zero-persistence';
 
-                const server = await getServer(serverUrl);
-                const zpm = server?.persistenceFlag === 'zero-persistence';
-
-                if (zpm) {
-                    try {
-                        await this.deleteServerDatabaseFiles(serverUrl);
-                    } catch {
-                        logDebug('createServerDatabase: no stale SQLite file to delete', serverUrl);
+                    if (zpm) {
+                        try {
+                            await this.deleteServerDatabaseFiles(serverUrl);
+                        } catch {
+                            logDebug('createServerDatabase: no stale SQLite file to delete', serverUrl);
+                        }
                     }
+
+                    // WatermelonDB's own in-memory form; bare `:memory:` doesn't survive its reset/VACUUM path.
+                    const memoryDbName = `file:zpm_${databaseName}?mode=memory&cache=shared`;
+                    const adapter = new SQLiteAdapter({
+                        dbName: zpm ? memoryDbName : databaseFilePath,
+                        migrationEvents: this.buildMigrationCallbacks(databaseName, serverUrl),
+                        migrations,
+                        jsi: true,
+                        schema,
+                    });
+
+                    // Registers the new server connection into the DEFAULT database
+                    await this.addServerToAppDatabase({
+                        databaseFilePath: zpm ? '' : databaseFilePath,
+                        displayName: displayName || dbName,
+                        identifier,
+                        serverUrl,
+                    });
+
+                    const database = new Database({adapter, modelClasses});
+                    const operator = new ServerDataOperator(database);
+                    const serverDatabase = {database, operator};
+
+                    this.serverDatabases[serverUrl] = serverDatabase;
+                    created = serverDatabase;
+                } catch (e) {
+                    createError = e;
+                    hasCreateError = true;
                 }
+            });
 
-                // WatermelonDB's own in-memory form; bare `:memory:` doesn't survive its reset/VACUUM path.
-                const memoryDbName = `file:zpm_${databaseName}?mode=memory&cache=shared`;
-                const adapter = new SQLiteAdapter({
-                    dbName: zpm ? memoryDbName : databaseFilePath,
-                    migrationEvents: this.buildMigrationCallbacks(databaseName, serverUrl),
-                    migrations,
-                    jsi: true,
-                    schema,
-                });
-
-                // Registers the new server connection into the DEFAULT database
-                await this.addServerToAppDatabase({
-                    databaseFilePath: zpm ? '' : databaseFilePath,
-                    displayName: displayName || dbName,
-                    identifier,
-                    serverUrl,
-                });
-
-                const database = new Database({adapter, modelClasses});
-                const operator = new ServerDataOperator(database);
-                const serverDatabase = {database, operator};
-
-                this.serverDatabases[serverUrl] = serverDatabase;
-
-                return serverDatabase;
-            } catch (e) {
-                logError('Error initializing database', e);
-                const recovered = await attemptServerDatabaseRecovery(serverUrl, e, 'createServerDatabase', {resync: false});
+            if (created) {
+                return created;
+            }
+            if (hasCreateError) {
+                logError('Error initializing database', createError);
+                const recovered = await attemptServerDatabaseRecovery(serverUrl, createError, 'createServerDatabase', {resync: false});
                 if (recovered) {
                     return this.serverDatabases[serverUrl];
                 }
@@ -511,23 +541,16 @@ class DatabaseManagerSingleton {
             return false;
         }
 
-        // Atomically install this removal as the new per-URL queue tail BEFORE
-        // awaiting any predecessor so concurrent removals serialize strictly in
-        // FIFO order and createServerDatabase always waits for the latest tail.
-        const previousDeletion = this.pendingDatabaseDeletions.get(serverUrl);
-        let releaseFence!: () => void;
-        const fencePromise = new Promise<void>((resolve) => {
-            releaseFence = resolve;
-        });
-        this.pendingDatabaseDeletions.set(serverUrl, fencePromise);
+        const clearServerRecord = (record: ServersModel) => {
+            record.lastActiveAt = 0;
+            record.identifier = '';
+        };
 
+        // Serialize create and remove operations per serverUrl via one FIFO queue
+        // so A -> C -> B never lets C open a path concurrently with B's cleanup.
         let committedTransition = false;
         let epochAfterNotify = -1;
-        try {
-            if (previousDeletion) {
-                await previousDeletion.catch(() => undefined);
-            }
-
+        const executed = await this.enqueueServerDatabaseLifecycleOp(serverUrl, async () => {
             if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
                 return false;
             }
@@ -550,10 +573,7 @@ class DatabaseManagerSingleton {
                 if (removeServer) {
                     await server.destroyPermanently();
                 } else {
-                    await server.update((record) => {
-                        record.lastActiveAt = 0;
-                        record.identifier = '';
-                    });
+                    await server.update(clearServerRecord);
                 }
                 committedTransition = true;
             });
@@ -572,14 +592,14 @@ class DatabaseManagerSingleton {
             if (removeServer) {
                 await removePreauthSecret(serverUrl);
             }
-        } finally {
-            if (this.pendingDatabaseDeletions.get(serverUrl) === fencePromise) {
-                this.pendingDatabaseDeletions.delete(serverUrl);
-            }
-            releaseFence();
+            return true;
+        });
+
+        if (!executed) {
+            return false;
         }
 
-        if (expectedTarget) {
+        if (expectedTarget && committedTransition) {
             const expectedPostNotifyEpoch = expectedTarget.expectedLifecycleEpoch + 1;
             if (epochAfterNotify !== expectedPostNotifyEpoch || this.getServerLifecycleEpoch(serverUrl) !== expectedPostNotifyEpoch) {
                 return false;

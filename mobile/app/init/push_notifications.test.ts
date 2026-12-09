@@ -508,6 +508,102 @@ describe('PushNotifications', () => {
             syncSpy.mockRestore();
             pushNotifications.cleanup();
         });
+
+        it('should not let a queued unsequenced retry of failed A overwrite live unsequenced B awaiting storage', async () => {
+            Platform.OS = 'ios';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+            pushNotifications.cleanup();
+
+            const persisted: string[] = [];
+            const synced: string[] = [];
+            let storedToken = '';
+            jest.mocked(getDeviceTokenStrict).mockImplementation(async () => storedToken);
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockImplementation(async (tok: string) => {
+                synced.push(tok);
+            });
+
+            // 1. Unsequenced APNs registration A fails storage -> stored as pending.
+            jest.mocked(storeDeviceToken).mockResolvedValueOnce({error: new Error('transient write failure')});
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_APPLE_REACT_NATIVE, 'apns-token-A');
+            expect(persisted).toEqual([]);
+            expect(synced).toEqual([]);
+
+            // 2. Live unsequenced registration B begins and suspends awaiting storeDeviceToken.
+            let resolveStoreB!: () => void;
+            const deferredStoreB = new Promise<void>((resolve) => {
+                resolveStoreB = resolve;
+            });
+            jest.mocked(storeDeviceToken).mockImplementation(async (nextToken: string) => {
+                if (nextToken === 'apple_rn-v2:apns-token-B') {
+                    await deferredStoreB;
+                }
+                persisted.push(nextToken);
+                storedToken = nextToken;
+                return [];
+            });
+
+            const liveBPromise = pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_APPLE_REACT_NATIVE, 'apns-token-B');
+            await new Promise((resolve) => setImmediate(resolve));
+
+            // 3. Reconnect/foreground trigger fires while B is still awaiting storage.
+            const retryPromise = pushProvider.flushPendingDeviceTokenSync('https://chat.example.com');
+
+            resolveStoreB();
+            await Promise.all([liveBPromise, retryPromise]);
+
+            // B must persist and sync exactly once; stale pending A must never execute after B.
+            expect(persisted).toEqual(['apple_rn-v2:apns-token-B']);
+            expect(synced).toEqual(['apple_rn-v2:apns-token-B']);
+            expect(storedToken).toBe('apple_rn-v2:apns-token-B');
+
+            syncSpy.mockRestore();
+            pushNotifications.cleanup();
+        });
+
+        it('should keep lastAndroidTokenSequence monotonic after seq2 fails so delayed seq1 never persists or syncs before seq2 retry', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            pushProvider.resetDeviceTokenSyncState();
+            pushNotifications.cleanup();
+
+            const persisted: string[] = [];
+            const synced: string[] = [];
+            let storedToken = 'android_rn-v2:old-token';
+            jest.mocked(getDeviceTokenStrict).mockImplementation(async () => storedToken);
+            const seedSpy = jest.spyOn(pushProvider, 'seedLegacyServerDeviceTokens').mockResolvedValue(true);
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockImplementation(async (tok: string) => {
+                synced.push(tok);
+            });
+            jest.mocked(storeDeviceToken).
+                mockResolvedValueOnce({error: new Error('transient sqlite error')}).
+                mockImplementation(async (nextToken: string) => {
+                    persisted.push(nextToken);
+                    storedToken = nextToken;
+                    return [];
+                });
+
+            // 1. Newer seq2 (token-B) fails transiently -> remains pending; monotonic sequence stays 2.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-B', 2);
+            expect(persisted).toEqual([]);
+            expect(synced).toEqual([]);
+
+            // 2. Delayed native register() resolution seq1 (token-A) arrives before retry -> MUST be rejected.
+            await pushNotifications.registerDeviceToken(Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE, 'hms-token-A', 1);
+            expect(persisted).toEqual([]);
+            expect(synced).toEqual([]);
+            expect(storedToken).toBe('android_rn-v2:old-token');
+
+            // 3. Reconnect retries pending seq2 (token-B) -> succeeds once and never replays seq1.
+            await pushProvider.flushPendingDeviceTokenSync('https://chat.example.com');
+            expect(persisted).toEqual(['huawei_rn-v2:hms-token-B']);
+            expect(synced).toEqual(['huawei_rn-v2:hms-token-B']);
+            expect(storedToken).toBe('huawei_rn-v2:hms-token-B');
+
+            seedSpy.mockRestore();
+            syncSpy.mockRestore();
+            pushNotifications.cleanup();
+        });
     });
 
     describe('handleMessageNotification', () => {

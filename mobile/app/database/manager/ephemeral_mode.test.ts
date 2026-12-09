@@ -380,4 +380,117 @@ describe('DatabaseManager ZPM wiring', () => {
             DatabaseManager.serverDatabases = originalServerDatabases;
         }
     });
+
+    it('serializes A (remove) -> C (create) -> B (remove) per URL so C and B never overlap after A completes', async () => {
+        const originalAppDb = DatabaseManager.appDatabase;
+        const originalServerDatabases = DatabaseManager.serverDatabases;
+        const targetServerUrl = 'https://acb-order.example.com';
+        try {
+            DatabaseManager.serverDatabases = {
+                [targetServerUrl]: {database: {id: 'db-A'}} as any,
+            };
+            const events: string[] = [];
+
+            let resolveADeleteFiles!: () => void;
+            const deferredADeleteFiles = new Promise<void>((resolve) => {
+                resolveADeleteFiles = () => {
+                    events.push('A-delete-files-done');
+                    resolve();
+                };
+            });
+
+            let resolveCCreateGetServer!: () => void;
+            const deferredCCreateGetServer = new Promise<undefined>((resolve) => {
+                resolveCCreateGetServer = () => {
+                    events.push('C-create-done');
+                    resolve(undefined);
+                };
+            });
+
+            DatabaseManager.appDatabase = {
+                database: {
+                    write: jest.fn(async (fn: () => Promise<void>) => fn()),
+                    collections: {
+                        get: jest.fn(() => ({
+                            create: jest.fn(async () => undefined),
+                        })),
+                    },
+                },
+            } as any;
+
+            const serverRecordA = {
+                update: jest.fn(async () => {
+                    events.push('A-row-updated');
+                }),
+            } as unknown as ServersModel;
+
+            const serverRecordB = {
+                update: jest.fn(async () => {
+                    events.push('B-row-updated');
+                }),
+            } as unknown as ServersModel;
+
+            jest.mocked(getServer).
+                mockResolvedValueOnce(serverRecordA). // A lookup
+                mockImplementationOnce(async () => { // C lookup (inside createServerDatabase)
+                    events.push('C-create-start');
+                    return deferredCCreateGetServer;
+                }).
+                mockImplementationOnce(async () => { // B lookup (must NOT start until C completes)
+                    events.push('B-lookup-start');
+                    return serverRecordB;
+                });
+
+            jest.spyOn(DatabaseManager as any, 'deleteServerDatabaseFiles').
+                mockImplementationOnce(async () => {
+                    events.push('A-delete-files-start');
+                    await deferredADeleteFiles;
+                }).
+                mockImplementationOnce(async () => {
+                    events.push('B-delete-files');
+                });
+
+            // 1. Removal A starts and blocks in deleteServerDatabaseFiles.
+            const removeAPromise = DatabaseManager.deleteServerDatabase(targetServerUrl);
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(events).toEqual(['A-row-updated', 'A-delete-files-start']);
+
+            // 2. Create C arrives while A is in flight, followed by Removal B BEFORE A completes.
+            const createCPromise = DatabaseManager.createServerDatabase({
+                config: {
+                    dbName: targetServerUrl,
+                    displayName: 'C',
+                    identifier: 'id-c',
+                    serverUrl: targetServerUrl,
+                },
+            });
+            const removeBPromise = DatabaseManager.deleteServerDatabase(targetServerUrl);
+
+            // 3. Release A -> ONLY C must resume; B MUST stay blocked behind C!
+            resolveADeleteFiles();
+            await removeAPromise;
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+            expect(events).toEqual(['A-row-updated', 'A-delete-files-start', 'A-delete-files-done', 'C-create-start']);
+
+            // 4. Release C -> C completes BEFORE B starts lookup/row-update/unlink!
+            resolveCCreateGetServer();
+            await Promise.all([createCPromise, removeBPromise]);
+
+            expect(events).toEqual([
+                'A-row-updated',
+                'A-delete-files-start',
+                'A-delete-files-done',
+                'C-create-start',
+                'C-create-done',
+                'B-lookup-start',
+                'B-row-updated',
+                'B-delete-files',
+            ]);
+        } finally {
+            DatabaseManager.appDatabase = originalAppDb;
+            DatabaseManager.serverDatabases = originalServerDatabases;
+        }
+    });
 });
