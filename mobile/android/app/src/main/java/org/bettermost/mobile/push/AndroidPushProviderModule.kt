@@ -10,7 +10,9 @@ import java.util.concurrent.Executors
 class AndroidPushProviderModule(
     reactContext: ReactApplicationContext,
 ) : ReactContextBaseJavaModule(reactContext) {
-    private val executor = Executors.newSingleThreadExecutor()
+    // Cached pool so a blocked per-server lease acquisition on one server
+    // never starves another server's lease or completeServerSyncLease().
+    private val executor = Executors.newCachedThreadPool()
 
     override fun getName(): String = MODULE_NAME
 
@@ -44,17 +46,57 @@ class AndroidPushProviderModule(
     }
 
     @ReactMethod
-    fun confirmServerTokenSynced(prefixedToken: String, serverUrl: String, promise: Promise) {
+    fun acquireServerSyncLease(serverUrl: String, promise: Promise) {
         executor.execute {
             try {
-                val confirmed = AndroidPushChannelManager.confirmServerTokenSynced(
-                    reactApplicationContext,
-                    prefixedToken,
-                    serverUrl,
-                )
-                promise.resolve(confirmed)
+                val lease = AndroidPushChannelManager.acquireServerSyncLease(reactApplicationContext, serverUrl)
+                if (lease == null) {
+                    promise.resolve(null)
+                    return@execute
+                }
+                val result = Arguments.createMap().apply {
+                    putString("serverUrl", lease.serverUrl)
+                    putString("leaseId", lease.leaseId)
+                    putString("prefixedToken", lease.prefixedToken)
+                    putDouble("generation", lease.generation.toDouble())
+                }
+                promise.resolve(result)
             } catch (e: Exception) {
-                promise.reject("E_PUSH_CONFIRM_SERVER_SYNC", e.javaClass.simpleName, e)
+                promise.reject("E_PUSH_ACQUIRE_LEASE", e.javaClass.simpleName, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun completeServerSyncLease(
+        serverUrl: String,
+        leaseId: String,
+        sentGeneration: Double,
+        succeeded: Boolean,
+        promise: Promise,
+    ) {
+        executor.execute {
+            try {
+                val completion = AndroidPushChannelManager.completeServerSyncLease(
+                    context = reactApplicationContext,
+                    serverUrl = serverUrl,
+                    leaseId = leaseId,
+                    sentGeneration = sentGeneration.toLong(),
+                    succeeded = succeeded,
+                )
+                val result = Arguments.createMap().apply {
+                    putBoolean("superseded", completion.superseded)
+                    if (completion.latestPrefixedToken != null) {
+                        putString("latestPrefixedToken", completion.latestPrefixedToken)
+                    } else {
+                        putNull("latestPrefixedToken")
+                    }
+                    putDouble("latestGeneration", completion.latestGeneration.toDouble())
+                    putBoolean("confirmedUpToLatest", completion.confirmedUpToLatest)
+                }
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("E_PUSH_COMPLETE_LEASE", e.javaClass.simpleName, e)
             }
         }
     }

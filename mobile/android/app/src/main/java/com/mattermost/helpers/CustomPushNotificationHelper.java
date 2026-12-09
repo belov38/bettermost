@@ -31,7 +31,8 @@ import androidx.core.graphics.drawable.IconCompat;
 import org.bettermost.mobile.*;
 import org.bettermost.mobile.push.AndroidPushChannelManager;
 import org.bettermost.mobile.push.PushChannelCoordinatorKt;
-import org.bettermost.mobile.push.PushSignatureVerifier;
+import org.bettermost.mobile.push.PushSignaturePolicy;
+import org.bettermost.mobile.push.PushSignatureStatus;
 import com.mattermost.rnutils.helpers.NotificationHelper;
 import com.nozbe.watermelondb.WMDatabase;
 import com.mattermost.turbolog.TurboLog;
@@ -235,158 +236,109 @@ public class CustomPushNotificationHelper {
     }
 
     public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId) {
-        return verifySignature(context, signature, serverUrl, ackId, null);
+        return evaluateSignatureStatus(context, signature, serverUrl, ackId, null) != PushSignatureStatus.REJECTED;
     }
 
     public static boolean verifySignature(final Context context, String signature, String serverUrl, String ackId, String deliveryProvider) {
+        return evaluateSignatureStatus(context, signature, serverUrl, ackId, deliveryProvider) != PushSignatureStatus.REJECTED;
+    }
+
+    public static PushSignatureStatus evaluateSignatureStatus(
+            final Context context,
+            String signature,
+            String serverUrl,
+            String ackId,
+            String deliveryProvider
+    ) {
         if (signature == null) {
-            // Backward compatibility with old push proxies
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signature in the notification");
-            return true;
+            PushSignatureStatus status = PushSignaturePolicy.evaluate(
+                    deliveryProvider,
+                    null,
+                    ackId,
+                    serverUrl,
+                    false,
+                    null,
+                    null,
+                    Collections.emptySet()
+            );
+            if (status == PushSignatureStatus.REJECTED) {
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Rejected unsigned notification for delivery channel");
+            } else {
+                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signature in legacy FCM notification (compat mode)");
+            }
+            return status;
         }
 
         if (serverUrl == null) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "No server_url for server_id");
-            return false;
+            return PushSignatureStatus.REJECTED;
         }
 
         DatabaseHelper dbHelper = DatabaseHelper.Companion.getInstance();
         if (dbHelper == null) {
             TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot access the database");
-            return false;
+            return PushSignatureStatus.REJECTED;
         }
+
+        boolean isZeroPersistence = false;
+        String serverVersion = null;
+        String signingKey = null;
 
         WMDatabase db = getDatabaseForServer(dbHelper, context, serverUrl);
         if (db == null) {
-            boolean isZeroPersistence = isZeroPersistenceServer(dbHelper, serverUrl);
+            isZeroPersistence = isZeroPersistenceServer(dbHelper, serverUrl);
             if (!isZeroPersistence) {
                 TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot access the server database");
-                return false;
+                return PushSignatureStatus.REJECTED;
             }
-
-            if (signature.equals("NO_SIGNATURE")) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Cannot verify unsigned notification for zero-persistence server");
-                return false;
+            signingKey = getZeroPersistenceSigningKey(dbHelper, serverUrl);
+        } else {
+            try {
+                if (signature.equals("NO_SIGNATURE")) {
+                    serverVersion = queryConfigServerVersion(db);
+                } else {
+                    signingKey = queryConfigSigningKey(db);
+                }
+            } finally {
+                db.close();
             }
-
-            String zeroPersistenceSigningKey = getZeroPersistenceSigningKey(dbHelper, serverUrl);
-            if (zeroPersistenceSigningKey == null) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signing key stored for zero-persistence server");
-                return false;
-            }
-            
-            return verifyJwt(context, dbHelper, signature, ackId, zeroPersistenceSigningKey, deliveryProvider);
         }
 
-        if (signature.equals("NO_SIGNATURE")) {
-            String version = queryConfigServerVersion(db);
-            if (version == null) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No server version");
-                return false;
-            }
-
-            if (!version.matches("[0-9]+(\\.[0-9]+)*")) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Invalid server version");
-                return false;
-            }
-
-            String[] parts = version.split("\\.");
-            int major = parts.length > 0 ? Integer.parseInt(parts[0]) : 0;
-            int minor = parts.length > 1 ? Integer.parseInt(parts[1]) : 0;
-            int patch = parts.length > 2 ? Integer.parseInt(parts[2]) : 0;
-
-            int[][] targets = {{9,8,0},{9,7,3},{9,6,3},{9,5,5},{8,1,14}};
-            boolean rejected = false;
-            for (int i = 0; i < targets.length; i++) {
-                boolean first = i == 0;
-                int[] targetVersion = targets[i];
-                int majorTarget = targetVersion[0];
-                int minorTarget = targetVersion[1];
-                int patchTarget = targetVersion[2];
-
-                if (major > majorTarget) {
-                    // Only reject if we are considering the first (highest) version.
-                    // Any version in between should be acceptable.
-                    rejected = first;
-                    break;
-                }
-
-                if (major < majorTarget) {
-                    // Continue to see if it complies with a smaller target
-                    continue;
-                }
-
-                // Same major
-                if (minor > minorTarget) {
-                    // Only reject if we are considering the first (highest) version.
-                    // Any version in between should be acceptable.
-                    rejected = first;
-                    break;
-                }
-
-                if (minor < minorTarget) {
-                    // Continue to see if it complies with a smaller target
-                    continue;
-                }
-
-                // Same major and same minor
-                if (patch >= patchTarget) {
-                    rejected = true;
-                    break;
-                }
-
-                // Patch is lower than target
-                return true;
-            }
-
-            if (rejected) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "Server version should send signature");
-                return false;
-            }
-
-            // Version number is below any of the targets, so it should not send the signature
-            return true;
+        Set<String> allowedTokens = Collections.emptySet();
+        if (!signature.equals("NO_SIGNATURE")) {
+            allowedTokens = resolveAllowedTokens(context, dbHelper, deliveryProvider);
         }
 
-        String signingKey = queryConfigSigningKey(db);
-        if (signingKey == null) {
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", "No signing key");
-            return false;
+        PushSignatureStatus status = PushSignaturePolicy.evaluate(
+                deliveryProvider,
+                signature,
+                ackId,
+                serverUrl,
+                isZeroPersistence,
+                serverVersion,
+                signingKey,
+                allowedTokens
+        );
+        if (status == PushSignatureStatus.REJECTED) {
+            TurboLog.Companion.i("Bettermost Notifications Signature verification", "Signature or channel device_id verification failed");
         }
-
-        return verifyJwt(context, dbHelper, signature, ackId, signingKey, deliveryProvider);
+        return status;
     }
 
-    private static boolean verifyJwt(
+    private static Set<String> resolveAllowedTokens(
             Context context,
             DatabaseHelper dbHelper,
-            String signature,
-            String ackId,
-            String signingKey,
             String deliveryProvider
     ) {
-        Set<String> allowedTokens;
         if (deliveryProvider != null && !deliveryProvider.trim().isEmpty()) {
-            allowedTokens = AndroidPushChannelManager.INSTANCE.getExpectedTokensForProvider(context, deliveryProvider);
-            if (allowedTokens.isEmpty()) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No expected device token for delivery channel");
-                return false;
-            }
-        } else {
-            String storedDeviceToken = getDeviceToken(dbHelper);
-            Pair<String, String> parsed = PushChannelCoordinatorKt.parseLegacyPrefixedDeviceToken(storedDeviceToken);
-            if (parsed == null || parsed.getSecond().isEmpty()) {
-                TurboLog.Companion.i("Bettermost Notifications Signature verification", "No valid device token stored");
-                return false;
-            }
-            allowedTokens = Collections.singleton(parsed.getSecond());
+            return AndroidPushChannelManager.INSTANCE.getExpectedTokensForProvider(context, deliveryProvider);
         }
-
-        boolean verified = PushSignatureVerifier.verifyJwtForAllowedTokens(signature, ackId, signingKey, allowedTokens);
-        if (!verified) {
-            TurboLog.Companion.i("Bettermost Notifications Signature verification", "JWT signature or channel device_id claim verification failed");
+        String storedDeviceToken = getDeviceToken(dbHelper);
+        Pair<String, String> parsed = PushChannelCoordinatorKt.parseLegacyPrefixedDeviceToken(storedDeviceToken);
+        if (parsed == null || parsed.getSecond().isEmpty()) {
+            return Collections.emptySet();
         }
-        return verified;
+        return Collections.singleton(parsed.getSecond());
     }
 
     private static Bitmap getCircleBitmap(Bitmap bitmap) {

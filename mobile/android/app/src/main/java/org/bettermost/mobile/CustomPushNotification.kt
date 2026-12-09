@@ -14,6 +14,8 @@ import com.mattermost.helpers.database_extension.queryCurrentUserId
 import com.mattermost.rnutils.helpers.NotificationHelper
 import com.mattermost.turbolog.TurboLog
 import org.bettermost.mobile.push.AndroidPushChannelManager
+import org.bettermost.mobile.push.PushDeliveryOutcome
+import org.bettermost.mobile.push.PushDeliveryPipeline
 import com.wix.reactnativenotifications.Defs.NOTIFICATION_RECEIVED_EVENT_NAME
 import com.wix.reactnativenotifications.core.AppLaunchHelper
 import com.wix.reactnativenotifications.core.AppLifecycleFacade
@@ -86,42 +88,52 @@ class CustomPushNotification(
             signature: String?,
             deliveryProvider: String?,
     ) {
-        // Verify signature strictly against the delivery channel's expected token(s)
-        // BEFORE sending a delivery ACK and BEFORE mutating banner deduplication state.
-        if (!CustomPushNotificationHelper.verifySignature(mContext, signature, serverUrl, ackId, deliveryProvider)) {
-            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
-            return
-        }
-
-        if (ackId != null && serverUrl != null) {
-            val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded)
-            if (isIdLoaded && response != null) {
-                val current = mNotificationProps.asBundle()
-                if (!current.containsKey("server_url")) {
-                    response.putString("server_url", serverUrl)
-                }
-                current.putAll(response)
-                mNotificationProps = createProps(current)
-            }
-        }
-
-        val resolvedBundle = mNotificationProps.asBundle()
-        val resolvedPostId = resolvedBundle.getString("post_id") ?: postId
-        val serverScope = serverUrl ?: resolvedBundle.getString("server_id")
+        val initialBundle = mNotificationProps.asBundle()
+        val serverScope = serverUrl ?: initialBundle.getString("server_id")
         val userScope = resolveCurrentUserId(serverUrl)
-        if (!AndroidPushChannelManager.shouldDisplayVerifiedBanner(
-                context = mContext,
-                type = type,
-                serverScope = serverScope,
-                userScope = userScope,
-                postId = resolvedPostId,
-            )
-        ) {
-            TurboLog.d("CustomPushNotification", "Skipping duplicate verified banner notification")
-            return
-        }
 
-        finishProcessingNotification(serverUrl, type, channelId, notificationId)
+        val outcome = PushDeliveryPipeline.execute(
+            type = type,
+            serverScope = serverScope,
+            userScope = userScope,
+            initialPostId = postId,
+            evaluateSignature = {
+                CustomPushNotificationHelper.evaluateSignatureStatus(
+                    mContext,
+                    signature,
+                    serverUrl,
+                    ackId,
+                    deliveryProvider,
+                )
+            },
+            sendAckAndResolvePostId = {
+                if (ackId != null && serverUrl != null) {
+                    val response = ReceiptDelivery.send(ackId, serverUrl, postId, type, isIdLoaded)
+                    if (isIdLoaded && response != null) {
+                        val current = mNotificationProps.asBundle()
+                        if (!current.containsKey("server_url")) {
+                            response.putString("server_url", serverUrl)
+                        }
+                        current.putAll(response)
+                        mNotificationProps = createProps(current)
+                    }
+                }
+                mNotificationProps.asBundle().getString("post_id") ?: postId
+            },
+            verifiedBannerDeduplicator = AndroidPushChannelManager.getVerifiedBannerDeduplicator(mContext),
+            compatBannerDeduplicator = AndroidPushChannelManager.getCompatBannerDeduplicator(mContext),
+            finishProcessing = {
+                finishProcessingNotification(serverUrl, type, channelId, notificationId)
+            },
+        )
+
+        if (outcome == PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE) {
+            TurboLog.i("Mattermost Notifications Signature verification", "Notification skipped because we could not verify it.")
+        } else if (outcome == PushDeliveryOutcome.SUPPRESSED_DUPLICATE_VERIFIED_BANNER ||
+            outcome == PushDeliveryOutcome.SUPPRESSED_DUPLICATE_COMPAT_BANNER
+        ) {
+            TurboLog.d("CustomPushNotification", "Skipping duplicate banner notification ($outcome)")
+        }
     }
 
     private fun resolveCurrentUserId(serverUrl: String?): String? {

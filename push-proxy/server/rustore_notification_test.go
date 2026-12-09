@@ -358,6 +358,14 @@ func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
 			expectRemoval:  false,
 		},
 		{
+			name:           "404 project not found mentioning push token fails without wiping healthy token",
+			httpStatus:     http.StatusNotFound,
+			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Project for this push token not found"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
 			name:           "404 project not found fails without wiping user token",
 			httpStatus:     http.StatusNotFound,
 			body:           `{"error":{"code":404,"status":"NOT_FOUND","message":"Project project-42 not found"}}`,
@@ -385,6 +393,14 @@ func TestRuStoreErrorAndRemovalSemantics(t *testing.T) {
 			name:           "403 PERMISSION_DENIED fails without retry or removal",
 			httpStatus:     http.StatusForbidden,
 			body:           `{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Service token forbidden"}}`,
+			expectedStatus: PUSH_STATUS_FAIL,
+			expectedCalls:  1,
+			expectRemoval:  false,
+		},
+		{
+			name:           "400 payload TTL error mentioning device token fails without removing healthy token",
+			httpStatus:     http.StatusBadRequest,
+			body:           `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Invalid payload TTL supplied for this device token"}}`,
 			expectedStatus: PUSH_STATUS_FAIL,
 			expectedCalls:  1,
 			expectRemoval:  false,
@@ -511,7 +527,7 @@ func TestRuStoreLogsAndErrorsNeverExposeServiceTokenOrRawDeviceToken(t *testing.
 
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"registration token ` + rawDeviceToken + ` not found"}}`))
+			_, _ = w.Write([]byte(`{"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found: ` + rawDeviceToken + `","details":[{"errorCode":"UNREGISTERED"}]}}`))
 		}))
 		defer ts.Close()
 

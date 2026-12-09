@@ -12,8 +12,9 @@ import {HTTP_UNAUTHORIZED} from '@constants/network';
 import DatabaseManager from '@database/manager';
 import {
     clearAndroidDeferredPushSync,
-    confirmAndroidPushServerTokenSynced,
+    confirmAndroidPushTokenSynced,
     getLoginCompatibleDeviceToken,
+    syncAndroidServerTokenWithLease,
 } from '@init/android_push_provider';
 import IntuneManager from '@managers/intune_manager';
 import NetworkManager from '@managers/network_manager';
@@ -173,9 +174,12 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
         const {error} = await loginEntry({serverUrl});
         await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         if (deviceToken && !getLoginCompatibleDeviceToken(deviceToken)) {
-            const syncRes = await setExtraSessionProps(serverUrl);
-            if (!syncRes || !('error' in syncRes) || !syncRes.error) {
-                await confirmAndroidPushServerTokenSynced(deviceToken, serverUrl).catch(() => undefined);
+            const syncRes = await syncAndroidServerTokenWithLease(
+                serverUrl,
+                (exactToken) => setExtraSessionProps(serverUrl, undefined, exactToken),
+            );
+            if (syncRes.succeeded) {
+                await confirmAndroidPushTokenSynced(syncRes.latestToken ?? deviceToken).catch(() => undefined);
             }
         }
         await DatabaseManager.setActiveServerDatabase(serverUrl);
@@ -414,9 +418,12 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
         if (result && !result.failed) {
             await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
             if (deviceToken && !loginDeviceToken) {
-                const syncRes = await setExtraSessionProps(serverUrl);
-                if (!syncRes || !('error' in syncRes) || !syncRes.error) {
-                    await confirmAndroidPushServerTokenSynced(deviceToken, serverUrl).catch(() => undefined);
+                const syncRes = await syncAndroidServerTokenWithLease(
+                    serverUrl,
+                    (exactToken) => setExtraSessionProps(serverUrl, undefined, exactToken),
+                );
+                if (syncRes.succeeded) {
+                    await confirmAndroidPushTokenSynced(syncRes.latestToken ?? deviceToken).catch(() => undefined);
                 }
             }
         }
@@ -522,9 +529,12 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
         const {error} = await loginEntry({serverUrl: serverUrlToUse});
         await clearAndroidDeferredPushSync(serverUrlToUse).catch(() => undefined);
         if (magicDeviceId && !getLoginCompatibleDeviceToken(magicDeviceId)) {
-            const syncRes = await setExtraSessionProps(serverUrlToUse);
-            if (!syncRes || !('error' in syncRes) || !syncRes.error) {
-                await confirmAndroidPushServerTokenSynced(magicDeviceId, serverUrlToUse).catch(() => undefined);
+            const syncRes = await syncAndroidServerTokenWithLease(
+                serverUrlToUse,
+                (exactToken) => setExtraSessionProps(serverUrlToUse, undefined, exactToken),
+            );
+            if (syncRes.succeeded) {
+                await confirmAndroidPushTokenSynced(syncRes.latestToken ?? magicDeviceId).catch(() => undefined);
             }
         }
         await DatabaseManager.setActiveServerDatabase(serverUrlToUse);

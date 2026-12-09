@@ -24,7 +24,6 @@ import {isMainActivity} from '@utils/helpers';
 
 import {
     clearAndroidDeferredPushSync,
-    confirmAndroidPushServerTokenSynced,
     confirmAndroidPushTokenSynced,
     getActiveAndroidPushProvider,
     hasPendingAndroidPushSync,
@@ -33,6 +32,7 @@ import {
     scheduleAndroidBackgroundTokenSync,
     setAndroidServerRequiresClientSync,
     subscribeAndroidPushTokenUpdates,
+    syncAndroidServerTokenWithLease,
 } from './android_push_provider';
 import PushNotifications from './push_notifications';
 
@@ -85,7 +85,6 @@ jest.mock('@actions/remote/entry/common', () => ({
 jest.mock('@actions/remote/notifications');
 jest.mock('./android_push_provider', () => ({
     clearAndroidDeferredPushSync: jest.fn().mockResolvedValue(true),
-    confirmAndroidPushServerTokenSynced: jest.fn().mockResolvedValue(true),
     confirmAndroidPushTokenSynced: jest.fn().mockResolvedValue(false),
     getActiveAndroidPushProvider: jest.fn().mockResolvedValue(null),
     hasPendingAndroidPushSync: jest.fn().mockResolvedValue(false),
@@ -94,6 +93,10 @@ jest.mock('./android_push_provider', () => ({
     scheduleAndroidBackgroundTokenSync: jest.fn().mockResolvedValue(true),
     setAndroidServerRequiresClientSync: jest.fn().mockResolvedValue(true),
     subscribeAndroidPushTokenUpdates: jest.fn(),
+    syncAndroidServerTokenWithLease: jest.fn(async (_serverUrl: string, sendToken: (exactToken?: string) => Promise<{error?: unknown} | undefined>) => {
+        const res = await sendToken(undefined);
+        return {succeeded: !(res && 'error' in res && res.error)};
+    }),
 }));
 jest.mock('@init/credentials', () => ({
     getPreauthSecret: jest.fn().mockResolvedValue(undefined),
@@ -139,12 +142,15 @@ describe('PushNotifications', () => {
         jest.clearAllMocks();
         jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(false);
         jest.mocked(getActiveAndroidPushProvider).mockResolvedValue(null);
-        jest.mocked(confirmAndroidPushServerTokenSynced).mockResolvedValue(true);
         jest.mocked(confirmAndroidPushTokenSynced).mockResolvedValue(false);
         jest.mocked(clearAndroidDeferredPushSync).mockResolvedValue(true);
         jest.mocked(hasPendingAndroidPushSync).mockResolvedValue(false);
         jest.mocked(setAndroidServerRequiresClientSync).mockResolvedValue(true);
         jest.mocked(scheduleAndroidBackgroundTokenSync).mockResolvedValue(true);
+        jest.mocked(syncAndroidServerTokenWithLease).mockImplementation(async (_serverUrl, sendToken) => {
+            const res = await sendToken(undefined);
+            return {succeeded: !(res && 'error' in res && res.error)};
+        });
         jest.mocked(getPreauthSecret).mockResolvedValue(undefined);
         jest.mocked(getDeviceToken).mockResolvedValue('');
         pushNotifications = require('./push_notifications').default;
@@ -218,7 +224,7 @@ describe('PushNotifications', () => {
             expect(storeDeviceToken).toHaveBeenCalledWith(
                 `${Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE}-v2:rustore-token-1`,
             );
-            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-a.example');
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-a.example', undefined, undefined);
             DatabaseManager.serverDatabases = {} as any;
         });
 
@@ -411,8 +417,8 @@ describe('PushNotifications', () => {
             await pushNotifications.onAppStateChange('active');
 
             expect(clearAndroidDeferredPushSync).toHaveBeenCalled();
-            expect(setExtraSessionProps).toHaveBeenLastCalledWith('https://server-offline.example');
-            expect(confirmAndroidPushServerTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:rustore-handover-tok', 'https://server-offline.example');
+            expect(syncAndroidServerTokenWithLease).toHaveBeenCalledWith('https://server-offline.example', expect.any(Function));
+            expect(setExtraSessionProps).toHaveBeenLastCalledWith('https://server-offline.example', undefined, undefined);
             expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:rustore-handover-tok');
             expect(pushNotifications.pendingSyncServers.size).toBe(0);
 
@@ -438,8 +444,8 @@ describe('PushNotifications', () => {
 
             expect(clearAndroidDeferredPushSync).toHaveBeenCalled();
             expect(setAndroidServerRequiresClientSync).toHaveBeenCalledWith('https://preauth-srv.example', true);
-            expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example');
-            expect(confirmAndroidPushServerTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:bg-rotated-tok', 'https://preauth-srv.example');
+            expect(syncAndroidServerTokenWithLease).toHaveBeenCalledWith('https://preauth-srv.example', expect.any(Function));
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example', undefined, undefined);
             expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:bg-rotated-tok');
 
             DatabaseManager.serverDatabases = {} as any;

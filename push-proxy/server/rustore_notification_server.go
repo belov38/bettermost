@@ -461,27 +461,13 @@ func parseRuStoreAPIError(statusCode int, body []byte) *ruStoreAPIError {
 }
 
 func isDocumentedRuStoreNotFoundTokenMessage(message string) bool {
-	lower := strings.ToLower(strings.TrimSpace(message))
-	if lower == "requested entity was not found." || lower == "requested entity was not found" {
-		return true
-	}
-	mentionsToken := strings.Contains(lower, "registration token") ||
-		strings.Contains(lower, "push token") ||
-		strings.Contains(lower, "device token")
-	indicatesGone := strings.Contains(lower, "not found") ||
-		strings.Contains(lower, "unregistered") ||
-		strings.Contains(lower, "expired")
-	return mentionsToken && indicatesGone
+	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(message)), ".")
+	return normalized == "requested entity was not found"
 }
 
 func isDocumentedRuStoreMalformedTokenMessage(message string) bool {
-	lower := strings.ToLower(strings.TrimSpace(message))
-	mentionsToken := strings.Contains(lower, "registration token") ||
-		strings.Contains(lower, "push token") ||
-		strings.Contains(lower, "device token")
-	indicatesMalformed := strings.Contains(lower, "not a valid") ||
-		strings.Contains(lower, "invalid")
-	return mentionsToken && indicatesMalformed
+	normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(message)), ".")
+	return normalized == "the registration token is not a valid fcm registration token"
 }
 
 // isRuStoreInvalidToken reports whether the RuStore Push API returned a

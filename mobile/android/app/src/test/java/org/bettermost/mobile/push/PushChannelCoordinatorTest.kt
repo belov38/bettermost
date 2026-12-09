@@ -1,6 +1,7 @@
 package org.bettermost.mobile.push
 
 import io.jsonwebtoken.Jwts
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -168,7 +169,6 @@ class PushChannelCoordinatorTest {
         assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, first?.provider)
         assertEquals(0, fcm.getTokenCalls)
 
-        // If user signs out of RuStore / removes distributor, fall back cleanly to FCM and defer RuStore cleanup until servers confirm.
         rustore.available = false
         val second = coordinator.register(preferRuStore = true)
         assertEquals(PushChannelCoordinator.PROVIDER_FCM, second?.provider)
@@ -178,7 +178,6 @@ class PushChannelCoordinatorTest {
         assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, storage.getPendingCleanupProvider())
         assertEquals("rs-tok-1", storage.getPendingCleanupToken())
 
-        // Once servers confirm the new FCM token, deferred cleanup deletes the old RuStore token.
         assertTrue(coordinator.completePendingCleanup("android_rn-v2:fcm-tok-1"))
         assertEquals(1, rustore.deleteTokenCalls)
         assertNull(storage.getPendingCleanupProvider())
@@ -204,7 +203,6 @@ class PushChannelCoordinatorTest {
     fun upgradingFromLegacyFcmOnlyBuildConservativelyInitiatesHandover() {
         val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, currentToken = "legacy-fcm-1")
         val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, currentToken = "rs-tok-new")
-        // Fresh preferences (empty) on upgrade from a released FCM-only build whose token lives only in Global.deviceToken.
         val storage = InMemoryStorage()
         val legacyProvider = object : LegacyDeviceTokenProvider {
             override fun getLegacyRegistration(): Pair<String, String>? =
@@ -212,11 +210,9 @@ class PushChannelCoordinatorTest {
         }
         val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger, legacyProvider)
 
-        // Before register() runs, legacy FCM is recognized and verifiable.
         assertEquals(PushChannelCoordinator.PROVIDER_FCM, coordinator.getActiveProvider())
         assertEquals(setOf("legacy-fcm-1"), coordinator.getExpectedTokensForProvider(PushChannelCoordinator.PROVIDER_FCM))
 
-        // First RuStore opt-in registration keeps FCM alive in handover with its exact legacy token.
         val reg = coordinator.register(preferRuStore = true)
         assertNotNull(reg)
         assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, reg!!.provider)
@@ -228,198 +224,259 @@ class PushChannelCoordinatorTest {
     }
 
     @Test
-    fun signedDualChannelHandoverVerifiesPerChannelAndDeduplicatesBannersOnlyAfterValidationAcrossRestarts() {
+    fun productionSignaturePolicyRejectsNullOnRuStoreAndSeparatesLegacyCompatFromVerified() {
+        val (privateKey, publicKeyBase64) = generateEcKeyPair()
+
+        // RuStore MUST NOT accept null signature (vendor push-proxy always emits signature or NO_SIGNATURE).
+        assertEquals(
+            PushSignatureStatus.REJECTED,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
+                signature = null,
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "10.2.0",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("rs-tok"),
+            ),
+        )
+
+        // Legacy FCM null signature is explicitly compatibility-only, NEVER VERIFIED.
+        assertEquals(
+            PushSignatureStatus.LEGACY_UNSIGNED_COMPAT,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_FCM,
+                signature = null,
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "8.1.10",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("fcm-tok"),
+            ),
+        )
+
+        // NO_SIGNATURE on modern server or zero-persistence server is REJECTED; on old server is LEGACY_UNSIGNED_COMPAT.
+        assertEquals(
+            PushSignatureStatus.REJECTED,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
+                signature = "NO_SIGNATURE",
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "10.2.0",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("rs-tok"),
+            ),
+        )
+        assertEquals(
+            PushSignatureStatus.REJECTED,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_FCM,
+                signature = "NO_SIGNATURE",
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = true,
+                serverVersion = "8.1.10",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("fcm-tok"),
+            ),
+        )
+        assertEquals(
+            PushSignatureStatus.LEGACY_UNSIGNED_COMPAT,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
+                signature = "NO_SIGNATURE",
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "8.1.10",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("rs-tok"),
+            ),
+        )
+
+        // Signed ES256 JWT matching channel token is VERIFIED.
+        val validJwt = signPushJwt(privateKey, ackId = "ack-1", deviceId = "rs-tok")
+        assertEquals(
+            PushSignatureStatus.VERIFIED,
+            PushSignaturePolicy.evaluate(
+                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
+                signature = validJwt,
+                ackId = "ack-1",
+                serverUrl = "https://srv1.example",
+                isZeroPersistenceServer = false,
+                serverVersion = "10.2.0",
+                signingKeyBase64 = publicKeyBase64,
+                allowedTokens = setOf("rs-tok"),
+            ),
+        )
+    }
+
+    @Test
+    fun productionDeliveryPipelineHandoverVerifiesPerChannelPreventsUnsignedPoisoningAndSkipsEmptyUserScope() = runBlocking {
         val (privateKey, publicKeyBase64) = generateEcKeyPair()
         val (otherKey, _) = generateEcKeyPair()
 
-        val fcm = FakeAdapter(
-            PushChannelCoordinator.PROVIDER_FCM,
-            available = false,
-            deleteTokenError = RuntimeException("offline"),
-        )
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM, available = false)
         val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE, currentToken = "rs-tok-new")
         val storage = InMemoryStorage(
             provider = PushChannelCoordinator.PROVIDER_FCM,
             token = "old-fcm-token",
         )
         val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger)
+        assertNotNull(coordinator.register(preferRuStore = false))
 
-        // Switch FCM -> RuStore; handover stays open with both channel-bound tokens.
-        val reg = coordinator.register(preferRuStore = false)
-        assertNotNull(reg)
-        assertEquals(0, fcm.deleteTokenCalls)
-        assertEquals(setOf("old-fcm-token"), coordinator.getExpectedTokensForProvider(PushChannelCoordinator.PROVIDER_FCM))
-        assertEquals(setOf("rs-tok-new"), coordinator.getExpectedTokensForProvider(PushChannelCoordinator.PROVIDER_RUSTORE))
-
-        val persistentStore = InMemoryBannerDedupeStore()
-        var processor = VerifiedPushDeliveryProcessor(coordinator, PersistentBannerDeduplicator(persistentStore))
+        val verifiedStore = InMemoryBannerDedupeStore()
+        val compatStore = InMemoryBannerDedupeStore()
+        var verifiedDedupe = PersistentBannerDeduplicator(verifiedStore)
+        var compatDedupe = PersistentBannerDeduplicator(compatStore)
 
         val acksSent = mutableListOf<String>()
         var visibleBanners = 0
         var clearEventsApplied = 0
 
-        // 1. Invalid signature MUST be rejected BEFORE ACK and MUST NOT poison dedupe for post-42.
-        val badSig = signPushJwt(otherKey, ackId = "ack-forged", deviceId = "old-fcm-token")
+        suspend fun deliver(
+            provider: String,
+            type: String,
+            serverScope: String?,
+            userScope: String?,
+            postId: String?,
+            ackId: String,
+            signature: String?,
+            serverVersion: String = "10.2.0",
+            isZeroPersistence: Boolean = false,
+            onApplied: () -> Unit = { visibleBanners++ },
+        ): PushDeliveryOutcome {
+            if (!coordinator.isProviderAllowedForIncoming(provider)) {
+                return PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE
+            }
+            return PushDeliveryPipeline.execute(
+                type = type,
+                serverScope = serverScope,
+                userScope = userScope,
+                initialPostId = postId,
+                evaluateSignature = {
+                    PushSignaturePolicy.evaluate(
+                        deliveryProvider = provider,
+                        signature = signature,
+                        ackId = ackId,
+                        serverUrl = serverScope,
+                        isZeroPersistenceServer = isZeroPersistence,
+                        serverVersion = serverVersion,
+                        signingKeyBase64 = publicKeyBase64,
+                        allowedTokens = coordinator.getExpectedTokensForProvider(provider),
+                    )
+                },
+                sendAckAndResolvePostId = {
+                    acksSent.add(ackId)
+                    postId
+                },
+                verifiedBannerDeduplicator = verifiedDedupe,
+                compatBannerDeduplicator = compatDedupe,
+                finishProcessing = { onApplied() },
+            )
+        }
+
+        // 1. Unsigned legacy FCM payload (signature == null) arrives FIRST:
+        //    delivered ONLY as compat, MUST NOT poison verified dedupe for post-42!
         assertEquals(
-            VerifiedDeliveryOutcome.DROPPED_INVALID_SIGNATURE,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_FCM,
+            PushDeliveryOutcome.DELIVERED_LEGACY_UNSIGNED_COMPAT,
+            deliver(
+                provider = PushChannelCoordinator.PROVIDER_FCM,
                 type = "message",
                 serverScope = "https://srv1.example",
                 userScope = "user-a",
                 postId = "post-42",
-                ackId = "ack-forged",
-                signature = badSig,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { visibleBanners++ },
+                ackId = "ack-unsigned",
+                signature = null,
             ),
         )
-        assertEquals(0, acksSent.size)
-        assertEquals(0, visibleBanners)
+        assertEquals(1, visibleBanners)
+        assertTrue(verifiedStore.loadAll().isEmpty())
 
-        // 2. Cross-channel replay (JWT signed for old-fcm-token sent over RuStore) MUST fail verification & not poison dedupe.
+        // 2. Null signature on RuStore is strictly REJECTED before ACK.
+        assertEquals(
+            PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE,
+            deliver(
+                provider = PushChannelCoordinator.PROVIDER_RUSTORE,
+                type = "message",
+                serverScope = "https://srv1.example",
+                userScope = "user-a",
+                postId = "post-42",
+                ackId = "ack-rs-null",
+                signature = null,
+            ),
+        )
+        assertFalse("ack-rs-null" in acksSent)
+
+        // 3. Invalid signature & cross-channel replay are REJECTED before ACK and never touch verified dedupe.
+        val forgedJwt = signPushJwt(otherKey, ackId = "ack-forged", deviceId = "old-fcm-token")
+        assertEquals(
+            PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE,
+            deliver(PushChannelCoordinator.PROVIDER_FCM, "message", "https://srv1.example", "user-a", "post-42", "ack-forged", forgedJwt),
+        )
         val fcmJwtForPost42 = signPushJwt(privateKey, ackId = "ack-fcm-1", deviceId = "old-fcm-token")
         assertEquals(
-            VerifiedDeliveryOutcome.DROPPED_INVALID_SIGNATURE,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
-                type = "message",
-                serverScope = "https://srv1.example",
-                userScope = "user-a",
-                postId = "post-42",
-                ackId = "ack-fcm-1",
-                signature = fcmJwtForPost42,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { visibleBanners++ },
-            ),
+            PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE,
+            deliver(PushChannelCoordinator.PROVIDER_RUSTORE, "message", "https://srv1.example", "user-a", "post-42", "ack-fcm-1", fcmJwtForPost42),
         )
-        assertEquals(0, acksSent.size)
-        assertEquals(0, visibleBanners)
+        assertEquals(listOf("ack-unsigned"), acksSent)
 
-        // 3. Valid signed push on legacy FCM channel verifies against old-fcm-token, ACKs, and shows 1 banner.
+        // 4. Subsequent cryptographically VERIFIED FCM push for post-42 is NOT poisoned by step 1 -> DELIVERED_VERIFIED!
         assertEquals(
-            VerifiedDeliveryOutcome.DELIVERED,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_FCM,
-                type = "message",
-                serverScope = "https://srv1.example",
-                userScope = "user-a",
-                postId = "post-42",
-                ackId = "ack-fcm-1",
-                signature = fcmJwtForPost42,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { visibleBanners++ },
-            ),
-        )
-        assertEquals(listOf("ack-fcm-1"), acksSent)
-        assertEquals(1, visibleBanners)
-
-        // 4. Simulate process restart: new deduplicator & processor reading the same persisted store.
-        processor = VerifiedPushDeliveryProcessor(coordinator, PersistentBannerDeduplicator(persistentStore))
-
-        // 5. Second valid signed push for the SAME post_id arrives on RuStore with a DIFFERENT ack_id.
-        //    Signature verifies against rs-tok-new, independent ACK is sent, duplicate visible banner is suppressed -> still 1 banner!
-        val rsJwtForPost42 = signPushJwt(privateKey, ackId = "ack-rs-2", deviceId = "rs-tok-new")
-        assertEquals(
-            VerifiedDeliveryOutcome.SUPPRESSED_DUPLICATE_BANNER,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
-                type = "message",
-                serverScope = "https://srv1.example",
-                userScope = "user-a",
-                postId = "post-42",
-                ackId = "ack-rs-2",
-                signature = rsJwtForPost42,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { visibleBanners++ },
-            ),
-        )
-        assertEquals(listOf("ack-fcm-1", "ack-rs-2"), acksSent)
-        assertEquals(1, visibleBanners)
-
-        // 6. Same post_id on a DIFFERENT server or DIFFERENT user is NOT collapsed.
-        val rsJwtOtherServer = signPushJwt(privateKey, ackId = "ack-rs-3", deviceId = "rs-tok-new")
-        assertEquals(
-            VerifiedDeliveryOutcome.DELIVERED,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
-                type = "message",
-                serverScope = "https://srv2.example",
-                userScope = "user-a",
-                postId = "post-42",
-                ackId = "ack-rs-3",
-                signature = rsJwtOtherServer,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { visibleBanners++ },
-            ),
+            PushDeliveryOutcome.DELIVERED_VERIFIED,
+            deliver(PushChannelCoordinator.PROVIDER_FCM, "message", "https://srv1.example", "user-a", "post-42", "ack-fcm-1", fcmJwtForPost42),
         )
         assertEquals(2, visibleBanners)
 
-        // 7. Independent clear notifications are NEVER collapsed with message banners or with each other.
+        // 5. Simulate process restart: new deduplicators backed by the same persisted stores.
+        verifiedDedupe = PersistentBannerDeduplicator(verifiedStore)
+        compatDedupe = PersistentBannerDeduplicator(compatStore)
+
+        // 6. Second VERIFIED copy of post-42 arrives on RuStore with different ack_id -> suppressed (1 verified banner total).
+        val rsJwtForPost42 = signPushJwt(privateKey, ackId = "ack-rs-2", deviceId = "rs-tok-new")
+        assertEquals(
+            PushDeliveryOutcome.SUPPRESSED_DUPLICATE_VERIFIED_BANNER,
+            deliver(PushChannelCoordinator.PROVIDER_RUSTORE, "message", "https://srv1.example", "user-a", "post-42", "ack-rs-2", rsJwtForPost42),
+        )
+        assertEquals(2, visibleBanners)
+        assertTrue("ack-rs-2" in acksSent)
+
+        // 7. Late unsigned copy arriving AFTER verified copy is suppressed via read-only verified check.
+        assertEquals(
+            PushDeliveryOutcome.SUPPRESSED_DUPLICATE_COMPAT_BANNER,
+            deliver(PushChannelCoordinator.PROVIDER_FCM, "message", "https://srv1.example", "user-a", "post-42", "ack-unsigned-late", null),
+        )
+        assertEquals(2, visibleBanners)
+
+        // 8. Zero-persistence / missing userScope MUST skip cross-channel banner dedupe (no shared empty global key!).
+        val zpJwt1 = signPushJwt(privateKey, ackId = "ack-zp-1", deviceId = "rs-tok-new")
+        val zpJwt2 = signPushJwt(privateKey, ackId = "ack-zp-2", deviceId = "rs-tok-new")
+        assertEquals(
+            PushDeliveryOutcome.DELIVERED_VERIFIED,
+            deliver(PushChannelCoordinator.PROVIDER_RUSTORE, "message", "https://zp.example", null, "post-zp", "ack-zp-1", zpJwt1, isZeroPersistence = true),
+        )
+        assertEquals(
+            PushDeliveryOutcome.DELIVERED_VERIFIED,
+            deliver(PushChannelCoordinator.PROVIDER_RUSTORE, "message", "https://zp.example", "", "post-zp", "ack-zp-2", zpJwt2, isZeroPersistence = true),
+        )
+        assertEquals(4, visibleBanners)
+
+        // 9. Independent clear notifications are NEVER collapsed.
         val clearJwt1 = signPushJwt(privateKey, ackId = "ack-clear-1", deviceId = "rs-tok-new")
         val clearJwt2 = signPushJwt(privateKey, ackId = "ack-clear-2", deviceId = "rs-tok-new")
         assertEquals(
-            VerifiedDeliveryOutcome.DELIVERED,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
-                type = "clear",
-                serverScope = "https://srv1.example",
-                userScope = "user-a",
-                postId = "post-42",
-                ackId = "ack-clear-1",
-                signature = clearJwt1,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { clearEventsApplied++ },
-            ),
+            PushDeliveryOutcome.DELIVERED_VERIFIED,
+            deliver(PushChannelCoordinator.PROVIDER_RUSTORE, "clear", "https://srv1.example", "user-a", "post-42", "ack-clear-1", clearJwt1) { clearEventsApplied++ },
         )
         assertEquals(
-            VerifiedDeliveryOutcome.DELIVERED,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_RUSTORE,
-                type = "clear",
-                serverScope = "https://srv1.example",
-                userScope = "user-a",
-                postId = "post-42",
-                ackId = "ack-clear-2",
-                signature = clearJwt2,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { clearEventsApplied++ },
-            ),
+            PushDeliveryOutcome.DELIVERED_VERIFIED,
+            deliver(PushChannelCoordinator.PROVIDER_RUSTORE, "clear", "https://srv1.example", "user-a", "post-42", "ack-clear-2", clearJwt2) { clearEventsApplied++ },
         )
         assertEquals(2, clearEventsApplied)
-
-        // 8. Once handover completes, old FCM channel is deleted and blocked from further deliveries.
-        assertFalse(coordinator.completePendingCleanup("rustore_rn-v2:wrong-token"))
-        assertEquals(0, fcm.deleteTokenCalls)
-
-        assertTrue(coordinator.completePendingCleanup("rustore_rn-v2:rs-tok-new"))
-        assertEquals(1, fcm.deleteTokenCalls)
-        assertNull(storage.getPendingCleanupProvider())
-        assertNull(storage.getPendingCleanupToken())
-
-        val lateFcmJwt = signPushJwt(privateKey, ackId = "ack-fcm-late", deviceId = "old-fcm-token")
-        assertEquals(
-            VerifiedDeliveryOutcome.DROPPED_INACTIVE_CHANNEL,
-            processor.process(
-                deliveryProvider = PushChannelCoordinator.PROVIDER_FCM,
-                type = "message",
-                serverScope = "https://srv1.example",
-                userScope = "user-a",
-                postId = "post-99",
-                ackId = "ack-fcm-late",
-                signature = lateFcmJwt,
-                signingKeyBase64 = publicKeyBase64,
-                sendAck = { acksSent.add(it); null },
-                onDisplayOrApply = { visibleBanners++ },
-            ),
-        )
     }
 
     @Test
@@ -450,7 +507,6 @@ class PushChannelCoordinatorTest {
         )
         val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger)
 
-        // Active provider rotates -> accepted, marked changed, generation increments.
         val rotated = coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-tok-2")
         assertNotNull(rotated)
         assertEquals("rs-tok-2", rotated!!.token)
@@ -458,16 +514,12 @@ class PushChannelCoordinatorTest {
         assertEquals(2L, rotated.generation)
         assertEquals("rs-tok-2", storage.getActiveToken())
 
-        // Duplicate token -> changed = false, generation unchanged.
         val same = coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-tok-2")
         assertNotNull(same)
         assertFalse(same!!.changed)
         assertEquals(2L, same.generation)
 
-        // Blank token -> ignored.
         assertNull(coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_RUSTORE, "   "))
-
-        // Inactive provider cannot hijack active RuStore channel.
         assertNull(coordinator.onProviderTokenRotated(PushChannelCoordinator.PROVIDER_FCM, "hijack-token"))
         assertEquals(PushChannelCoordinator.PROVIDER_RUSTORE, storage.getActiveProvider())
         assertEquals("rs-tok-2", storage.getActiveToken())
@@ -480,15 +532,12 @@ class PushChannelCoordinatorTest {
         val storage = InMemoryStorage()
         val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger)
 
-        // Before initial registration, configured provider is allowed.
         assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))
 
-        // Once FCM is active, RuStore messages are ignored.
         storage.saveActiveRegistration(PushChannelCoordinator.PROVIDER_FCM, "fcm-tok")
         assertFalse(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))
         assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
 
-        // Once switched to RuStore, RuStore messages are accepted and stray FCM messages are rejected.
         storage.saveActiveRegistration(PushChannelCoordinator.PROVIDER_RUSTORE, "rs-tok")
         assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))
         assertFalse(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
@@ -501,11 +550,9 @@ class PushChannelCoordinatorTest {
         val storage = InMemoryStorage()
         val coordinator = PushChannelCoordinator(listOf(fcm, rustore), storage, NoOpLogger)
 
-        // Fresh default install (no persisted provider yet) accepts FCM and rejects RuStore.
         assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
         assertFalse(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))
 
-        // After FCM registration, FCM continues to be accepted.
         coordinator.register(preferRuStore = false)
         assertTrue(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
         assertFalse(coordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_RUSTORE))

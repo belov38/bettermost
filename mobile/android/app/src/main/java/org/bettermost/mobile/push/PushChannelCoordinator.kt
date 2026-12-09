@@ -61,6 +61,25 @@ data class PushRegistration(
     val generation: Long = 0L,
 )
 
+enum class PushSignatureStatus {
+    /** Cryptographically verified ES256 JWT bound strictly to the delivery channel's token. */
+    VERIFIED,
+
+    /** Explicitly allowed legacy unsigned compatibility path (never trusted as verified). */
+    LEGACY_UNSIGNED_COMPAT,
+
+    /** Rejected due to invalid/missing signature, wrong channel token, or disallowed unsigned delivery. */
+    REJECTED,
+}
+
+enum class PushDeliveryOutcome {
+    DROPPED_INVALID_SIGNATURE,
+    SUPPRESSED_DUPLICATE_VERIFIED_BANNER,
+    SUPPRESSED_DUPLICATE_COMPAT_BANNER,
+    DELIVERED_VERIFIED,
+    DELIVERED_LEGACY_UNSIGNED_COMPAT,
+}
+
 /**
  * Parses a Mattermost/Bettermost prefixed device token such as
  * `"android_rn-v2:token"`, `android_rn-v2:token`, or `android_rn:token`
@@ -126,19 +145,124 @@ object PushSignatureVerifier {
 }
 
 /**
- * Durable, TTL-bounded, channel-independent deduplicator for verified
- * user-visible message banners.
+ * Authoritative production signature policy shared by CustomPushNotificationHelper
+ * and unit tests. Distinguishes cryptographically VERIFIED notifications from
+ * explicitly allowed LEGACY_UNSIGNED_COMPAT compatibility paths and REJECTED
+ * payloads so unsigned messages can never claim verified status or bypass
+ * RuStore's required signature contract.
+ */
+object PushSignaturePolicy {
+    private val SIGNING_CUTOFF_VERSIONS = arrayOf(
+        intArrayOf(9, 8, 0),
+        intArrayOf(9, 7, 3),
+        intArrayOf(9, 6, 3),
+        intArrayOf(9, 5, 5),
+        intArrayOf(8, 1, 14),
+    )
+
+    @JvmStatic
+    fun isLegacyUnsignedServerVersion(version: String?): Boolean {
+        if (version.isNullOrBlank() || !version.matches(Regex("[0-9]+(\\.[0-9]+)*"))) {
+            return false
+        }
+        val parts = version.split(".")
+        val major = parts.getOrNull(0)?.toIntOrNull() ?: 0
+        val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+
+        var rejected = false
+        for (i in SIGNING_CUTOFF_VERSIONS.indices) {
+            val first = i == 0
+            val target = SIGNING_CUTOFF_VERSIONS[i]
+            val majorTarget = target[0]
+            val minorTarget = target[1]
+            val patchTarget = target[2]
+
+            if (major > majorTarget) {
+                rejected = first
+                break
+            }
+            if (major < majorTarget) {
+                continue
+            }
+            if (minor > minorTarget) {
+                rejected = first
+                break
+            }
+            if (minor < minorTarget) {
+                continue
+            }
+            if (patch >= patchTarget) {
+                rejected = true
+                break
+            }
+            return true
+        }
+        return !rejected
+    }
+
+    @JvmStatic
+    fun evaluate(
+        deliveryProvider: String?,
+        signature: String?,
+        ackId: String?,
+        serverUrl: String?,
+        isZeroPersistenceServer: Boolean,
+        serverVersion: String?,
+        signingKeyBase64: String?,
+        allowedTokens: Set<String>,
+    ): PushSignatureStatus {
+        val cleanProvider = deliveryProvider?.trim().takeIf { !it.isNullOrEmpty() }
+
+        if (signature == null) {
+            // RuStore push-proxy always emits `signature` (JWT or explicit "NO_SIGNATURE").
+            // Never accept missing/null signatures on vendor RuStore deliveries.
+            if (cleanProvider == PushChannelCoordinator.PROVIDER_RUSTORE) {
+                return PushSignatureStatus.REJECTED
+            }
+            // Legacy FCM compatibility with ancient unsigned push proxies: never trusted as VERIFIED.
+            return PushSignatureStatus.LEGACY_UNSIGNED_COMPAT
+        }
+
+        if (serverUrl.isNullOrBlank()) {
+            return PushSignatureStatus.REJECTED
+        }
+
+        if (signature == "NO_SIGNATURE") {
+            if (isZeroPersistenceServer) {
+                return PushSignatureStatus.REJECTED
+            }
+            return if (isLegacyUnsignedServerVersion(serverVersion)) {
+                PushSignatureStatus.LEGACY_UNSIGNED_COMPAT
+            } else {
+                PushSignatureStatus.REJECTED
+            }
+        }
+
+        val verified = PushSignatureVerifier.verifyJwtForAllowedTokens(
+            signature = signature,
+            ackId = ackId,
+            signingKeyBase64 = signingKeyBase64,
+            allowedTokens = allowedTokens,
+        )
+        return if (verified) PushSignatureStatus.VERIFIED else PushSignatureStatus.REJECTED
+    }
+}
+
+/**
+ * Durable, TTL-bounded, channel-independent deduplicator for user-visible
+ * message banners.
  *
  * Key properties:
- * - Invoked ONLY AFTER cryptographic signature verification succeeds so invalid
- *   or cross-channel forged payloads can never poison the cache and suppress a
- *   subsequent valid delivery.
  * - Keyed by (serverScope, userScope, postId) rather than ack_id so dual-channel
- *   or dual-session deliveries of the same post (which carry distinct ack_ids)
- *   produce at most one visible user notification.
- * - Persisted via [BannerDedupeStore] so duplicates arriving across process
- *   restarts are still suppressed.
- * - Never collapses non-message events (clear, session, badge-only, or delivery ACKs).
+ *   or dual-session deliveries of the same post (carrying distinct ack_ids)
+ *   produce at most one visible notification.
+ * - Requires BOTH non-empty serverScope AND non-empty userScope; when reliable
+ *   user/server identity is unavailable (e.g. zero-persistence servers without
+ *   a local server DB), cross-channel banner dedupe is skipped rather than
+ *   sharing an empty global placeholder across accounts.
+ * - Persisted via [BannerDedupeStore] across process restarts.
+ * - Never collapses non-message events (clear, session, badge-only, or ACKs).
  */
 class PersistentBannerDeduplicator(
     private val store: BannerDedupeStore,
@@ -146,6 +270,19 @@ class PersistentBannerDeduplicator(
     private val ttlMs: Long = 15 * 60 * 1000L,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
+    @Synchronized
+    fun hasSeenBanner(
+        type: String?,
+        serverScope: String?,
+        userScope: String?,
+        postId: String?,
+    ): Boolean {
+        val key = buildBannerKey(type, serverScope, userScope, postId) ?: return false
+        val now = clock()
+        val previous = store.loadAll()[key] ?: return false
+        return now - previous <= ttlMs
+    }
+
     @Synchronized
     fun shouldDisplayBanner(
         type: String?,
@@ -164,7 +301,6 @@ class PersistentBannerDeduplicator(
 
         val previous = entries[key]
         if (previous != null && now - previous <= ttlMs) {
-            // Refresh pruned map if needed without re-allowing duplicate.
             store.saveAll(entries)
             return false
         }
@@ -190,72 +326,67 @@ class PersistentBannerDeduplicator(
             if (type?.trim() != PUSH_TYPE_MESSAGE) {
                 return null
             }
-            val cleanPost = postId?.trim().orEmpty()
-            if (cleanPost.isEmpty()) {
-                return null
-            }
             val cleanServer = serverScope?.trim().orEmpty()
             val cleanUser = userScope?.trim().orEmpty()
+            val cleanPost = postId?.trim().orEmpty()
+            if (cleanServer.isEmpty() || cleanUser.isEmpty() || cleanPost.isEmpty()) {
+                return null
+            }
             return "banner:$cleanServer:$cleanUser:$cleanPost"
         }
     }
 }
 
-enum class VerifiedDeliveryOutcome {
-    DROPPED_INACTIVE_CHANNEL,
-    DROPPED_INVALID_SIGNATURE,
-    SUPPRESSED_DUPLICATE_BANNER,
-    DELIVERED,
-}
-
 /**
- * Pure Kotlin representation of the incoming push verification & post-validation
- * deduplication pipeline used by CustomPushNotification:
- *   1. Enforce channel allowance (without mutating dedupe state).
- *   2. Verify ES256 signature bound strictly to the delivery channel's expected token(s).
- *   3. Send independent delivery ACK (and optionally resolve id_loaded post_id).
- *   4. Apply persistent, channel-independent banner deduplication only after
- *      validation succeeds, without collapsing clear/session/badge/ack events.
+ * Authoritative production delivery pipeline executed by CustomPushNotification:
+ *   1. Evaluates signature status (VERIFIED / LEGACY_UNSIGNED_COMPAT / REJECTED)
+ *      BEFORE sending ACK and BEFORE mutating any deduplication store.
+ *   2. Sends independent delivery ACK (and resolves id_loaded payload if needed).
+ *   3. Separates trusted VERIFIED banner deduplication from LEGACY_UNSIGNED_COMPAT
+ *      so an unsigned/compatibility message can NEVER poison deduplication of a
+ *      subsequent cryptographically verified copy.
  */
-class VerifiedPushDeliveryProcessor(
-    private val coordinator: PushChannelCoordinator,
-    private val bannerDeduplicator: PersistentBannerDeduplicator,
-) {
-    fun process(
-        deliveryProvider: String,
+object PushDeliveryPipeline {
+    suspend fun execute(
         type: String?,
         serverScope: String?,
         userScope: String?,
-        postId: String?,
-        ackId: String?,
-        signature: String?,
-        signingKeyBase64: String,
-        sendAck: (ackId: String) -> String? = { null },
-        onDisplayOrApply: () -> Unit,
-    ): VerifiedDeliveryOutcome {
-        if (!coordinator.isProviderAllowedForIncoming(deliveryProvider)) {
-            return VerifiedDeliveryOutcome.DROPPED_INACTIVE_CHANNEL
+        initialPostId: String?,
+        evaluateSignature: () -> PushSignatureStatus,
+        sendAckAndResolvePostId: suspend () -> String?,
+        verifiedBannerDeduplicator: PersistentBannerDeduplicator,
+        compatBannerDeduplicator: PersistentBannerDeduplicator,
+        finishProcessing: suspend () -> Unit,
+    ): PushDeliveryOutcome {
+        val status = evaluateSignature()
+        if (status == PushSignatureStatus.REJECTED) {
+            return PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE
         }
 
-        val allowedTokens = coordinator.getExpectedTokensForProvider(deliveryProvider)
-        if (!PushSignatureVerifier.verifyJwtForAllowedTokens(signature, ackId, signingKeyBase64, allowedTokens)) {
-            return VerifiedDeliveryOutcome.DROPPED_INVALID_SIGNATURE
-        }
+        val resolvedPostId = sendAckAndResolvePostId() ?: initialPostId
 
-        var resolvedPostId = postId
-        if (!ackId.isNullOrBlank()) {
-            val ackResolvedPostId = sendAck(ackId)
-            if (resolvedPostId.isNullOrBlank() && !ackResolvedPostId.isNullOrBlank()) {
-                resolvedPostId = ackResolvedPostId
+        return when (status) {
+            PushSignatureStatus.VERIFIED -> {
+                if (!verifiedBannerDeduplicator.shouldDisplayBanner(type, serverScope, userScope, resolvedPostId)) {
+                    PushDeliveryOutcome.SUPPRESSED_DUPLICATE_VERIFIED_BANNER
+                } else {
+                    finishProcessing()
+                    PushDeliveryOutcome.DELIVERED_VERIFIED
+                }
             }
+            PushSignatureStatus.LEGACY_UNSIGNED_COMPAT -> {
+                // Read-only check against verified store: never write unsigned deliveries into it.
+                if (verifiedBannerDeduplicator.hasSeenBanner(type, serverScope, userScope, resolvedPostId)) {
+                    PushDeliveryOutcome.SUPPRESSED_DUPLICATE_COMPAT_BANNER
+                } else if (!compatBannerDeduplicator.shouldDisplayBanner(type, serverScope, userScope, resolvedPostId)) {
+                    PushDeliveryOutcome.SUPPRESSED_DUPLICATE_COMPAT_BANNER
+                } else {
+                    finishProcessing()
+                    PushDeliveryOutcome.DELIVERED_LEGACY_UNSIGNED_COMPAT
+                }
+            }
+            PushSignatureStatus.REJECTED -> PushDeliveryOutcome.DROPPED_INVALID_SIGNATURE
         }
-
-        if (!bannerDeduplicator.shouldDisplayBanner(type, serverScope, userScope, resolvedPostId)) {
-            return VerifiedDeliveryOutcome.SUPPRESSED_DUPLICATE_BANNER
-        }
-
-        onDisplayOrApply()
-        return VerifiedDeliveryOutcome.DELIVERED
     }
 }
 
@@ -290,19 +421,6 @@ class PushChannelCoordinator(
         storage.getPendingCleanupToken()
     }
 
-    /**
-     * Resolves a single working delivery channel in priority order:
-     * - When installed from RuStore ([preferRuStore] == true), RuStore is tried first
-     *   with fallback to FCM.
-     * - Otherwise FCM is tried first (preserving existing GMS behavior) with fallback
-     *   to RuStore when GMS is absent or FCM token acquisition fails.
-     *
-     * When switching away from a previously active provider (including upgrading from
-     * a released FCM-only build whose token exists only in legacy Global.deviceToken),
-     * records both the previous provider and previous token for deferred cleanup so
-     * signed pushes arriving on the old channel continue verifying and delivering until
-     * all active servers confirm the new token.
-     */
     fun register(preferRuStore: Boolean): PushRegistration? = synchronized(lock) {
         val ordered = orderAdapters(preferRuStore)
         for (adapter in ordered) {
@@ -347,7 +465,6 @@ class PushChannelCoordinator(
                 storage.setPendingCleanupRegistration(previousProvider, previousToken)
                 logger.debug("PushChannelCoordinator: deferred cleanup for previous provider=$previousProvider until servers sync")
             } else if (storage.getPendingCleanupProvider() == adapter.providerId) {
-                // Switched back to the pending-cleanup provider before cleanup ran; cancel cleanup.
                 storage.setPendingCleanupRegistration(null, null)
             }
 
@@ -366,11 +483,6 @@ class PushChannelCoordinator(
         return null
     }
 
-    /**
-     * Completes deferred provider handover after all active servers have
-     * confirmed [syncedPrefixedToken]. Deletes the old provider's token (best-effort)
-     * and closes the handover window so only the active channel remains open.
-     */
     fun completePendingCleanup(syncedPrefixedToken: String): Boolean = synchronized(lock) {
         val pendingProvider = storage.getPendingCleanupProvider() ?: return false
         val activeProvider = storage.getActiveProvider() ?: return false
@@ -388,11 +500,6 @@ class PushChannelCoordinator(
         return true
     }
 
-    /**
-     * Handles an asynchronous token rotation event emitted by a push SDK.
-     * Ignores events from unconfigured or non-active providers so a secondary
-     * SDK cannot hijack an installation owned by another channel.
-     */
     fun onProviderTokenRotated(providerId: String, rawToken: String): PushRegistration? = synchronized(lock) {
         val token = rawToken.trim()
         if (token.isEmpty()) {
@@ -425,12 +532,6 @@ class PushChannelCoordinator(
         )
     }
 
-    /**
-     * Channel-only ingress gate (does not mutate deduplication state).
-     * Accepts incoming messages from the active channel, from a channel in
-     * deferred handover cleanup, or from a configured channel before initial
-     * registration completes.
-     */
     fun isProviderAllowedForIncoming(providerId: String): Boolean = synchronized(lock) {
         val adapter = adapters.find { it.providerId == providerId } ?: return false
         if (!adapter.isConfigured()) {
@@ -443,11 +544,6 @@ class PushChannelCoordinator(
             pendingCleanup == providerId
     }
 
-    /**
-     * Returns the exact raw push token(s) strictly bound to [providerId] for ES256
-     * JWT `device_id` claim verification. Never returns another provider's token,
-     * ensuring an FCM-signed payload cannot pass on RuStore or vice-versa.
-     */
     fun getExpectedTokensForProvider(providerId: String): Set<String> = synchronized(lock) {
         val adapter = adapters.find { it.providerId == providerId } ?: return emptySet()
         if (!adapter.isConfigured()) {

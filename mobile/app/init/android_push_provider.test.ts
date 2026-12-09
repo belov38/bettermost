@@ -10,6 +10,7 @@ import {
     isAndroidPushProviderAvailable,
     registerAndroidPushChannel,
     subscribeAndroidPushTokenUpdates,
+    syncAndroidServerTokenWithLease,
 } from './android_push_provider';
 
 describe('android_push_provider', () => {
@@ -97,5 +98,74 @@ describe('android_push_provider', () => {
         expect(getLoginCompatibleDeviceToken('rustore_rn:tok6')).toBe('');
         expect(getLoginCompatibleDeviceToken('')).toBe('');
         expect(getLoginCompatibleDeviceToken('malformed')).toBe('');
+    });
+
+    it('should hold per-server lease across held JS PUT A, detect superseding B, and replay B strictly after A finishes', async () => {
+        Platform.OS = 'android';
+        let latestGen = 1;
+        let latestToken = 'rustore_rn-v2:tok-A';
+        let confirmedGen = 0;
+        let leaseCounter = 0;
+        const serverHistory: string[] = [];
+
+        NativeModules.AndroidPushProvider = {
+            register: jest.fn(),
+            getActiveProvider: jest.fn(),
+            acquireServerSyncLease: jest.fn(async (serverUrl: string) => ({
+                serverUrl,
+                leaseId: `lease-${++leaseCounter}`,
+                prefixedToken: latestToken,
+                generation: latestGen,
+            })),
+            completeServerSyncLease: jest.fn(async (_serverUrl: string, _leaseId: string, sentGen: number, succeeded: boolean) => {
+                if (succeeded && sentGen > confirmedGen) {
+                    confirmedGen = sentGen;
+                }
+                return {
+                    superseded: latestGen > sentGen,
+                    latestPrefixedToken: latestToken,
+                    latestGeneration: latestGen,
+                    confirmedUpToLatest: confirmedGen >= latestGen,
+                };
+            }),
+            addListener: jest.fn(),
+            removeListeners: jest.fn(),
+        };
+
+        let resolvePutA!: () => void;
+        const putAStarted = new Promise<void>((resolve) => {
+            // Resolved when PUT A enters sendToken
+            resolvePutA = resolve;
+        });
+        let releasePutA!: () => void;
+        const putAGate = new Promise<void>((resolve) => {
+            releasePutA = resolve;
+        });
+
+        const syncRun = syncAndroidServerTokenWithLease('https://srv1.example', async (exactToken) => {
+            if (exactToken === 'rustore_rn-v2:tok-A') {
+                resolvePutA();
+                await putAGate;
+            }
+            serverHistory.push(exactToken!);
+            return {};
+        });
+
+        await putAStarted;
+
+        // While PUT A is held in flight, rotation B arrives (gen 2).
+        latestGen = 2;
+        latestToken = 'rustore_rn-v2:tok-B';
+
+        // Release held PUT A -> stale gen 1 completes, sees superseded=true, replays B strictly after A.
+        releasePutA();
+        const result = await syncRun;
+
+        expect(result).toEqual({
+            succeeded: true,
+            latestToken: 'rustore_rn-v2:tok-B',
+        });
+        expect(serverHistory).toEqual(['rustore_rn-v2:tok-A', 'rustore_rn-v2:tok-B']);
+        expect(confirmedGen).toBe(2);
     });
 });

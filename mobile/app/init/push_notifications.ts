@@ -45,7 +45,6 @@ import {convertToNotificationData} from '@utils/notification';
 
 import {
     clearAndroidDeferredPushSync,
-    confirmAndroidPushServerTokenSynced,
     confirmAndroidPushTokenSynced,
     getActiveAndroidPushProvider,
     hasPendingAndroidPushSync,
@@ -54,6 +53,7 @@ import {
     scheduleAndroidBackgroundTokenSync,
     setAndroidServerRequiresClientSync,
     subscribeAndroidPushTokenUpdates,
+    syncAndroidServerTokenWithLease,
     type AndroidPushTokenEvent,
 } from './android_push_provider';
 
@@ -418,6 +418,7 @@ class PushNotificationsSingleton {
         const serverUrls = targetServerUrls ? targetServerUrls.filter((url) => activeServerUrls.includes(url)) : activeServerUrls;
         if (!serverUrls.length) {
             if (this.pendingSyncServers.size === 0 && activeServerUrls.length === 0 && Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+                // Authoritative native gate verifies app.db active servers before closing handover.
                 await confirmAndroidPushTokenSynced(token).catch((error) => {
                     logDebug('PushNotifications.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
                 });
@@ -425,21 +426,33 @@ class PushNotificationsSingleton {
             return;
         }
 
+        let latestSyncedToken = token;
+        const useAndroidLease = Platform.OS === 'android' && isAndroidPushProviderAvailable();
+
         await Promise.all(serverUrls.map(async (serverUrl) => {
             try {
-                if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+                if (useAndroidLease) {
                     const preauthSecret = await getPreauthSecret(serverUrl).catch(() => undefined);
                     await setAndroidServerRequiresClientSync(serverUrl, Boolean(preauthSecret)).catch(() => undefined);
-                }
-                const res = await setExtraSessionProps(serverUrl);
-                if (res && 'error' in res && res.error) {
-                    this.pendingSyncServers.add(serverUrl);
+
+                    const leaseResult = await syncAndroidServerTokenWithLease(
+                        serverUrl,
+                        (exactToken) => setExtraSessionProps(serverUrl, undefined, exactToken),
+                    );
+                    if (leaseResult.latestToken) {
+                        latestSyncedToken = leaseResult.latestToken;
+                    }
+                    if (leaseResult.succeeded) {
+                        this.pendingSyncServers.delete(serverUrl);
+                    } else {
+                        this.pendingSyncServers.add(serverUrl);
+                    }
                 } else {
-                    this.pendingSyncServers.delete(serverUrl);
-                    if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
-                        await confirmAndroidPushServerTokenSynced(token, serverUrl).catch((error) => {
-                            logDebug('PushNotifications.confirmAndroidPushServerTokenSynced', getFullErrorMessage(error));
-                        });
+                    const res = await setExtraSessionProps(serverUrl);
+                    if (res && 'error' in res && res.error) {
+                        this.pendingSyncServers.add(serverUrl);
+                    } else {
+                        this.pendingSyncServers.delete(serverUrl);
                     }
                 }
             } catch (error) {
@@ -448,9 +461,11 @@ class PushNotificationsSingleton {
             }
         }));
 
-        if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+        if (useAndroidLease) {
             if (this.pendingSyncServers.size === 0) {
-                await confirmAndroidPushTokenSynced(token).catch((error) => {
+                // Native AuthoritativeHandoverGate checks every app.db active server & generation
+                // before deleting the old provider token; tolerates missing/unready server DBs.
+                await confirmAndroidPushTokenSynced(latestSyncedToken).catch((error) => {
                     logDebug('PushNotifications.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
                 });
             } else {

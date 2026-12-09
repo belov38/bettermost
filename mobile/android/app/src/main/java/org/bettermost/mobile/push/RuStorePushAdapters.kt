@@ -66,8 +66,9 @@ class DatabaseLegacyDeviceTokenProvider(
 
 class SharedPreferencesBannerDedupeStore(
     context: Context,
+    prefsName: String = DEFAULT_PREFS_NAME,
 ) : BannerDedupeStore {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     @Synchronized
     override fun loadAll(): Map<String, Long> {
@@ -96,7 +97,8 @@ class SharedPreferencesBannerDedupeStore(
     }
 
     companion object {
-        private const val PREFS_NAME = "bettermost_push_banner_dedupe"
+        const val DEFAULT_PREFS_NAME = "bettermost_push_banner_dedupe"
+        const val COMPAT_PREFS_NAME = "bettermost_push_compat_banner_dedupe"
         private const val KEY_ENTRIES = "seen_banners_json"
     }
 }
@@ -232,18 +234,6 @@ class SharedPreferencesPushChannelStorage(
         editor.apply()
     }
 
-    @Synchronized
-    fun hasPendingSync(activeServers: List<String>?): Boolean {
-        val snapshot = getLatestTokenSnapshot() ?: return false
-        if (activeServers == null) {
-            return true
-        }
-        if (getPendingCleanupProvider() != null) {
-            return true
-        }
-        return activeServers.any { getConfirmedGeneration(it) < snapshot.generation }
-    }
-
     private fun readLongMap(key: String): MutableMap<String, Long> {
         val raw = prefs.getString(key, null) ?: return LinkedHashMap()
         val result = LinkedHashMap<String, Long>()
@@ -302,7 +292,7 @@ object AndroidPushChannelManager {
     private const val UNIQUE_SYNC_WORK_NAME = "bettermost_push_token_sync"
     private const val FOREGROUND_JS_GRACE_DELAY_SECONDS = 5L
 
-    private val syncSerializer = ServerSyncSerializer()
+    private val leaseManager = ServerSyncLeaseManager()
 
     @Volatile
     private var coordinator: PushChannelCoordinator? = null
@@ -311,7 +301,10 @@ object AndroidPushChannelManager {
     private var storage: SharedPreferencesPushChannelStorage? = null
 
     @Volatile
-    private var bannerDeduplicator: PersistentBannerDeduplicator? = null
+    private var verifiedBannerDeduplicator: PersistentBannerDeduplicator? = null
+
+    @Volatile
+    private var compatBannerDeduplicator: PersistentBannerDeduplicator? = null
 
     private fun getStorage(context: Context): SharedPreferencesPushChannelStorage {
         val existing = storage
@@ -354,20 +347,56 @@ object AndroidPushChannelManager {
         }
     }
 
-    private fun getBannerDeduplicator(context: Context): PersistentBannerDeduplicator {
-        val existing = bannerDeduplicator
+    private fun getHandoverGate(context: Context): AuthoritativeHandoverGate {
+        val appContext = context.applicationContext
+        return AuthoritativeHandoverGate(
+            store = getStorage(appContext),
+            serverListProvider = DatabaseServerListProvider(appContext),
+            localUpdater = DatabaseDeviceTokenUpdater(appContext),
+            leaseManager = leaseManager,
+            coordinator = getCoordinator(appContext),
+            logger = TurboLogPushChannelLogger,
+        )
+    }
+
+    fun getVerifiedBannerDeduplicator(context: Context): PersistentBannerDeduplicator {
+        val existing = verifiedBannerDeduplicator
         if (existing != null) {
             return existing
         }
         synchronized(this) {
-            val current = bannerDeduplicator
+            val current = verifiedBannerDeduplicator
             if (current != null) {
                 return current
             }
             val created = PersistentBannerDeduplicator(
-                store = SharedPreferencesBannerDedupeStore(context.applicationContext),
+                store = SharedPreferencesBannerDedupeStore(
+                    context.applicationContext,
+                    SharedPreferencesBannerDedupeStore.DEFAULT_PREFS_NAME,
+                ),
             )
-            bannerDeduplicator = created
+            verifiedBannerDeduplicator = created
+            return created
+        }
+    }
+
+    fun getCompatBannerDeduplicator(context: Context): PersistentBannerDeduplicator {
+        val existing = compatBannerDeduplicator
+        if (existing != null) {
+            return existing
+        }
+        synchronized(this) {
+            val current = compatBannerDeduplicator
+            if (current != null) {
+                return current
+            }
+            val created = PersistentBannerDeduplicator(
+                store = SharedPreferencesBannerDedupeStore(
+                    context.applicationContext,
+                    SharedPreferencesBannerDedupeStore.COMPAT_PREFS_NAME,
+                ),
+            )
+            compatBannerDeduplicator = created
             return created
         }
     }
@@ -381,8 +410,26 @@ object AndroidPushChannelManager {
     }
 
     fun register(context: Context): PushRegistration? {
-        val preferRuStore = RuStorePushInitializer.isProjectConfigured() && isInstalledFromRuStore(context)
-        return getCoordinator(context).register(preferRuStore = preferRuStore)
+        val appContext = context.applicationContext
+        val preferRuStore = RuStorePushInitializer.isProjectConfigured() && isInstalledFromRuStore(appContext)
+        val registration = getCoordinator(appContext).register(preferRuStore = preferRuStore) ?: return null
+
+        // Persist local DB token best-effort and schedule durable WorkManager sync BEFORE
+        // returning to React so a process crash between register() and JS sync never loses pending work.
+        val prefixedToken = SharedPreferencesPushChannelStorage.formatPrefixedToken(
+            registration.provider,
+            registration.token,
+        )
+        try {
+            DatabaseHelper.instance?.init(appContext)
+            DatabaseHelper.instance?.updateDeviceToken(prefixedToken)
+        } catch (e: Exception) {
+            TurboLog.w(TAG, "Failed to persist registered device token to app.db: ${e.javaClass.simpleName}")
+        }
+        if (registration.changed || hasPendingTokenSync(appContext)) {
+            enqueueBackgroundTokenSync(appContext, initialDelaySeconds = FOREGROUND_JS_GRACE_DELAY_SECONDS)
+        }
+        return registration
     }
 
     fun getActiveProvider(context: Context): String? =
@@ -397,31 +444,29 @@ object AndroidPushChannelManager {
     fun getExpectedTokensForProvider(context: Context, providerId: String): Set<String> =
         getCoordinator(context).getExpectedTokensForProvider(providerId)
 
-    fun shouldDisplayVerifiedBanner(
-        context: Context,
-        type: String?,
-        serverScope: String?,
-        userScope: String?,
-        postId: String?,
-    ): Boolean = getBannerDeduplicator(context).shouldDisplayBanner(
-        type = type,
-        serverScope = serverScope,
-        userScope = userScope,
-        postId = postId,
-    )
+    fun acquireServerSyncLease(context: Context, serverUrl: String): ServerWriteLease? {
+        return leaseManager.acquire(serverUrl, getStorage(context.applicationContext))
+    }
 
-    fun confirmServerTokenSynced(context: Context, prefixedToken: String, serverUrl: String): Boolean {
-        val store = getStorage(context.applicationContext)
-        val snapshot = store.getLatestTokenSnapshot() ?: return false
-        if (snapshot.prefixedToken != prefixedToken) {
-            return false
-        }
-        store.markServerConfirmed(serverUrl, snapshot.generation)
-        return true
+    fun completeServerSyncLease(
+        context: Context,
+        serverUrl: String,
+        leaseId: String,
+        sentGeneration: Long,
+        succeeded: Boolean,
+    ): LeaseCompletionResult {
+        val outcome = if (succeeded) SyncHttpOutcome.SUCCESS else SyncHttpOutcome.RETRYABLE_FAILURE
+        return leaseManager.complete(
+            serverUrl = serverUrl,
+            leaseId = leaseId,
+            sentGeneration = sentGeneration,
+            outcome = outcome,
+            store = getStorage(context.applicationContext),
+        )
     }
 
     fun confirmTokenSynced(context: Context, prefixedToken: String): Boolean =
-        getCoordinator(context).completePendingCleanup(prefixedToken)
+        getHandoverGate(context).tryCompleteHandover(prefixedToken)
 
     fun setServerRequiresClientSync(context: Context, serverUrl: String, required: Boolean) {
         getStorage(context.applicationContext).setRequiresClientSync(serverUrl, required)
@@ -431,11 +476,8 @@ object AndroidPushChannelManager {
         getStorage(context.applicationContext).clearDeferredForServer(serverUrl)
     }
 
-    fun hasPendingTokenSync(context: Context): Boolean {
-        val appContext = context.applicationContext
-        val servers = DatabaseServerListProvider(appContext).getActiveServerUrls()
-        return getStorage(appContext).hasPendingSync(servers)
-    }
+    fun hasPendingTokenSync(context: Context): Boolean =
+        getHandoverGate(context).hasPendingSync()
 
     fun handleRuStoreNewToken(context: Context, token: String) {
         handleProviderTokenRotation(context, PushChannelCoordinator.PROVIDER_RUSTORE, token)
@@ -464,18 +506,16 @@ object AndroidPushChannelManager {
             TurboLog.w(TAG, "Failed to persist rotated device token to app.db: ${e.javaClass.simpleName}")
         }
 
-        // 2. Emit JS event as a fast-path hint, NEVER treating emission as confirmation.
-        val emittedToJs = emitTokenUpdatedToJS(appContext, registration)
-
-        // 3. Always ensure durable WorkManager fallback exists using APPEND_OR_REPLACE
-        //    (never REPLACE, so an in-flight HTTP PUT is never orphaned mid-flight).
-        //    When ReactContext is active, apply a short grace delay so foreground JS
-        //    (with full NetworkManager headers / X-Mattermost-Preauth-Secret) syncs first
-        //    and confirms each server, making the worker a no-op if JS succeeded.
+        // 2. Always enqueue durable WorkManager fallback BEFORE emitting JS event so
+        //    a process crash or missing JS listener never loses the pending generation.
+        val hasActiveReact = hasActiveReactInstance(appContext)
         if (registration.changed || hasPendingTokenSync(appContext)) {
-            val delaySeconds = if (emittedToJs) FOREGROUND_JS_GRACE_DELAY_SECONDS else 0L
+            val delaySeconds = if (hasActiveReact) FOREGROUND_JS_GRACE_DELAY_SECONDS else 0L
             enqueueBackgroundTokenSync(appContext, initialDelaySeconds = delaySeconds)
         }
+
+        // 3. Emit JS event as a fast-path hint, NEVER treating emission as confirmation.
+        emitTokenUpdatedToJS(appContext, registration)
     }
 
     fun enqueueBackgroundTokenSync(context: Context, initialDelaySeconds: Long = 0L) {
@@ -502,15 +542,19 @@ object AndroidPushChannelManager {
 
     fun runBackgroundTokenSync(context: Context): BackgroundSyncResult {
         val appContext = context.applicationContext
+        val handoverGate = getHandoverGate(appContext)
         val syncCoordinator = BackgroundTokenSyncCoordinator(
             store = getStorage(appContext),
             serverListProvider = DatabaseServerListProvider(appContext),
             localUpdater = DatabaseDeviceTokenUpdater(appContext),
             client = NetworkSessionSyncClient(appContext),
             logger = TurboLogPushChannelLogger,
-            serializer = syncSerializer,
+            leaseManager = leaseManager,
+            onSupersededAfterSettled = {
+                enqueueBackgroundTokenSync(appContext, initialDelaySeconds = 0L)
+            },
             onAllServersConfirmed = { syncedToken ->
-                getCoordinator(appContext).completePendingCleanup(syncedToken)
+                handoverGate.tryCompleteHandover(syncedToken)
             },
         )
         return syncCoordinator.syncPending()
@@ -528,6 +572,16 @@ object AndroidPushChannelManager {
             bundle.putString(EXTRA_DELIVERY_PROVIDER, deliveryProvider)
         }
         return bundle
+    }
+
+    private fun hasActiveReactInstance(context: Context): Boolean {
+        return try {
+            val reactApp = context.applicationContext as? ReactApplication ?: return false
+            val reactContext: ReactContext = reactApp.reactHost?.currentReactContext ?: return false
+            reactContext.hasActiveReactInstance()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun emitTokenUpdatedToJS(context: Context, registration: PushRegistration): Boolean {

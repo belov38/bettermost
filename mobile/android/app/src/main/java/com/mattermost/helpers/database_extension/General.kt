@@ -125,7 +125,7 @@ fun DatabaseHelper.getActiveServerUrlsOrNull(): List<String>? {
     val db = defaultDatabase ?: return null
     val urls = ArrayList<String>()
     return try {
-        val query = "SELECT url FROM Servers WHERE last_active_at != 0 AND identifier != ''"
+        val query = "SELECT url FROM Servers WHERE last_active_at > 0 AND identifier != ''"
         db.rawQuery(query).use { cursor ->
             while (cursor.moveToNext()) {
                 val url = cursor.getString(0)

@@ -10,10 +10,30 @@ export type AndroidPushTokenEvent = {
     deviceToken: string;
 };
 
+export type AndroidServerSyncLease = {
+    serverUrl: string;
+    leaseId: string;
+    prefixedToken: string;
+    generation: number;
+};
+
+export type AndroidServerSyncLeaseCompletion = {
+    superseded: boolean;
+    latestPrefixedToken: string | null;
+    latestGeneration: number;
+    confirmedUpToLatest: boolean;
+};
+
 type AndroidPushProviderNativeModule = {
     register: () => Promise<AndroidPushTokenEvent | null>;
     getActiveProvider: () => Promise<string | null>;
-    confirmServerTokenSynced?: (prefixedToken: string, serverUrl: string) => Promise<boolean>;
+    acquireServerSyncLease?: (serverUrl: string) => Promise<AndroidServerSyncLease | null>;
+    completeServerSyncLease?: (
+        serverUrl: string,
+        leaseId: string,
+        sentGeneration: number,
+        succeeded: boolean,
+    ) => Promise<AndroidServerSyncLeaseCompletion>;
     confirmTokenSynced?: (prefixedToken: string) => Promise<boolean>;
     setServerRequiresClientSync?: (serverUrl: string, required: boolean) => Promise<boolean>;
     clearDeferredSyncForServer?: (serverUrl: string | null) => Promise<boolean>;
@@ -24,6 +44,8 @@ type AndroidPushProviderNativeModule = {
 };
 
 export const ANDROID_PUSH_TOKEN_UPDATED_EVENT = 'AndroidPushTokenUpdated';
+
+const MAX_LEASE_REPLAYS = 8;
 
 const LEGACY_LOGIN_DEVICE_PLATFORMS = new Set<string>([
     Device.PUSH_NOTIFY_APPLE_REACT_NATIVE,
@@ -59,12 +81,58 @@ export async function getActiveAndroidPushProvider(): Promise<string | null> {
     return mod.getActiveProvider();
 }
 
-export async function confirmAndroidPushServerTokenSynced(prefixedToken: string, serverUrl: string): Promise<boolean> {
+export async function syncAndroidServerTokenWithLease(
+    serverUrl: string,
+    sendToken: (exactToken?: string) => Promise<{error?: unknown} | undefined>,
+): Promise<{succeeded: boolean; latestToken?: string}> {
     const mod = getNativeModule();
-    if (!mod || typeof mod.confirmServerTokenSynced !== 'function') {
-        return false;
+    if (!mod || typeof mod.acquireServerSyncLease !== 'function' || typeof mod.completeServerSyncLease !== 'function') {
+        try {
+            const res = await sendToken(undefined);
+            return {succeeded: !(res && 'error' in res && res.error)};
+        } catch {
+            return {succeeded: false};
+        }
     }
-    return mod.confirmServerTokenSynced(prefixedToken, serverUrl);
+
+    const runAttempt = async (attempt: number): Promise<{succeeded: boolean; latestToken?: string}> => {
+        if (attempt >= MAX_LEASE_REPLAYS) {
+            return {succeeded: false};
+        }
+
+        const lease = await mod.acquireServerSyncLease!(serverUrl);
+        if (!lease) {
+            return {succeeded: true};
+        }
+
+        let succeeded = false;
+        try {
+            const res = await sendToken(lease.prefixedToken);
+            succeeded = !(res && 'error' in res && res.error);
+        } catch {
+            succeeded = false;
+        }
+
+        const completion = await mod.completeServerSyncLease!(
+            serverUrl,
+            lease.leaseId,
+            lease.generation,
+            succeeded,
+        );
+
+        if (completion.superseded) {
+            // A newer token generation arrived while our PUT was in flight.
+            // Replay strictly AFTER the stale PUT completed.
+            return runAttempt(attempt + 1);
+        }
+
+        return {
+            succeeded,
+            latestToken: completion.latestPrefixedToken ?? lease.prefixedToken,
+        };
+    };
+
+    return runAttempt(0);
 }
 
 export async function confirmAndroidPushTokenSynced(prefixedToken: string): Promise<boolean> {

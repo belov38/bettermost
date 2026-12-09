@@ -300,11 +300,11 @@ export async function entryInitialChannelId(database: Database, requestedChannel
     return myFirstTeamChannel?.id || '';
 }
 
-export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
+export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel, deviceTokenOverride?: string) => {
     try {
         const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const serverVersion = await getConfigValue(database, 'Version');
-        const deviceToken = await getDeviceToken();
+        const deviceToken = deviceTokenOverride ?? await getDeviceToken();
         const voipDeviceToken = await getVoIPDeviceToken();
 
         // For new servers, we want to send all the information.
@@ -316,6 +316,7 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
             const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
             const client = NetworkManager.getClient(serverUrl);
             await client.setExtraSessionProps(deviceToken, !granted, nativeApplicationVersion, voipDeviceToken || undefined, groupLabel);
+            return {sentDeviceToken: deviceToken};
         }
         return {};
     } catch (error) {
