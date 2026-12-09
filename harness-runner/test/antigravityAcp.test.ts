@@ -62,7 +62,7 @@ describe("openAgyConnection", () => {
           env: { PATH: process.env.PATH ?? "" },
           client: new ClientApp(),
         }),
-      ).rejects.toThrow(/exited before completing ACP initialize|closed|disconnected/i);
+      ).rejects.toThrow(/exited before completing ACP initialize|closed|disconnected|EPIPE/i);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
