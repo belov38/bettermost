@@ -1,0 +1,253 @@
+name: iOS TestFlight
+
+# Uploads mobile/ (org.bettermost.mobile) to Apple TestFlight on pushes to main that
+# touch mobile/ or these release scripts, using Apple Cloud-Managed Distribution signing
+# (only an App Store Connect API key is needed; no .p12 certificate or keychain setup).
+#
+# Required repository secrets (and APPLE_TEAM_ID as a secret or variable):
+#   APPLE_API_KEY      contents of AuthKey_<ID>.p8
+#   APPLE_API_KEY_ID   App Store Connect API Key ID
+#   APPLE_API_ISSUER   App Store Connect API Issuer UUID
+#   APPLE_TEAM_ID      10-character Apple Developer Team ID
+#
+# Pause push uploads: gh variable set PAUSE_IOS_TESTFLIGHT -b true
+# Resume:             gh variable delete PAUSE_IOS_TESTFLIGHT
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - mobile/**
+      - release/ios.sh
+      - release/asc-next-build-number.mjs
+      - .github/workflows/ios-testflight.yml
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload the archive to TestFlight (off archives only, to test the build)
+        type: boolean
+        default: true
+      build_number:
+        description: Optional CFBundleVersion override (blank auto-increments via App Store Connect)
+        type: string
+        default: ""
+      marketing_version:
+        description: Optional CFBundleShortVersionString override (blank keeps Info.plist)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  ios-testflight:
+    name: iOS TestFlight
+    if: github.repository == 'belov38/bettermost' && (github.event_name != 'push' || vars.PAUSE_IOS_TESTFLIGHT != 'true')
+    runs-on: macos-latest
+    timeout-minutes: 90
+    concurrency:
+      # Serialize TestFlight uploads so build numbers and upload records stay ordered.
+      # Archive-only dry runs do not upload and run independently.
+      group: ios-testflight${{ github.event_name == 'workflow_dispatch' && !inputs.upload && format('-archive-only-{0}', github.sha) || '' }}
+      cancel-in-progress: false
+    env:
+      # Ruby + Node are needed for CocoaPods and Metro; Java is Android-only.
+      MISE_DISABLE_TOOLS: java
+    steps:
+      - name: Check App Store Connect credentials
+        id: creds
+        env:
+          UPLOAD: ${{ (github.event_name == 'push' || inputs.upload) && '1' || '0' }}
+          EVENT_NAME: ${{ github.event_name }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ $UPLOAD != 1 ]]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          missing=()
+          for name in APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER APPLE_TEAM_ID; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if ((${#missing[@]} > 0)); then
+            msg="Missing App Store Connect secret(s)/variable(s) for iOS TestFlight: ${missing[*]}"
+            if [[ $EVENT_NAME == push ]]; then
+              echo "::notice::$msg (skipping push upload until configured)"
+              echo "### iOS TestFlight skipped" >> "$GITHUB_STEP_SUMMARY"
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::$msg"
+            exit 1
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        if: steps.creds.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup mise (Node + Ruby)
+        if: steps.creds.outputs.skip != 'true'
+        uses: jdx/mise-action@v2
+        with:
+          working_directory: mobile
+
+      - name: Identify release inputs
+        id: release
+        if: steps.creds.outputs.skip != 'true'
+        env:
+          SCRIPTS_HASH: ${{ hashFiles('release/ios.sh', 'release/asc-next-build-number.mjs', '.github/workflows/ios-testflight.yml') }}
+        run: |
+          set -euo pipefail
+          mobile_tree=$(git rev-parse HEAD:mobile)
+          identity="${mobile_tree}-${SCRIPTS_HASH:0:16}"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+          echo "- Mobile tree: \`$mobile_tree\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # Each finished upload saves its record under a run-scoped key so restore-keys loads the newest.
+      - name: Restore last upload record
+        if: steps.creds.outputs.skip != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ios-testflight-upload
+          key: ios-testflight-upload-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ios-testflight-upload-v1-
+
+      # App Store Connect lists a new build only minutes after upload finishes, so the cached
+      # number from the previous run counts as already taken when uploads run back-to-back.
+      - name: Compute next TestFlight build number
+        id: build_number
+        if: steps.creds.outputs.skip != 'true'
+        env:
+          UPLOAD: ${{ (github.event_name == 'push' || inputs.upload) && '1' || '0' }}
+          ASC_BUNDLE_ID: org.bettermost.mobile
+          BUILD_NUMBER_OVERRIDE: ${{ inputs.build_number }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          LAST_UPLOADED_BUILD="$(cat "$RUNNER_TEMP/ios-testflight-upload/build" 2>/dev/null || true)"
+          export LAST_UPLOADED_BUILD
+          extra=()
+          if [[ $UPLOAD != 1 && ( -z $APPLE_API_KEY || -z $APPLE_API_KEY_ID || -z $APPLE_API_ISSUER ) ]]; then
+            extra+=(--local-only)
+          fi
+          next_build=$(cd mobile && mise exec -- node ../release/asc-next-build-number.mjs "${extra[@]}")
+          echo "value=$next_build" >> "$GITHUB_OUTPUT"
+          echo "Next iOS TestFlight build number: $next_build"
+
+      # Skip push uploads when neither mobile/ nor the release scripts changed since the
+      # newest TestFlight build (and the build is < 30 days old; TestFlight expires at 90).
+      - name: Compare with last upload
+        id: shipped
+        if: steps.creds.outputs.skip != 'true' && github.event_name == 'push'
+        env:
+          IDENTITY: ${{ steps.release.outputs.identity }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/ios-testflight-upload"
+          if [[ "$(cat "$record/identity" 2>/dev/null || true)" != "$IDENTITY" ]]; then
+            echo "App inputs changed since last recorded upload."
+            exit 0
+          fi
+          if [[ "$(cat "$record/build" 2>/dev/null || true)" != "$((NEXT_BUILD - 1))" ]]; then
+            echo "TestFlight has a newer build than the recorded one."
+            exit 0
+          fi
+          uploaded_at="$(cat "$record/uploaded-at" 2>/dev/null || echo 0)"
+          if (( $(date +%s) - uploaded_at > 30 * 24 * 3600 )); then
+            echo "Last recorded upload is over 30 days old; refreshing."
+            exit 0
+          fi
+          echo "unchanged=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "### iOS TestFlight: nothing to upload"
+            echo "Mobile sources and release scripts match the latest TestFlight build:"
+            cat "$record/summary.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache npm
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ios-npm-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: |
+            ios-npm-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache CocoaPods
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ios-cocoapods-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock') }}
+          restore-keys: |
+            ios-cocoapods-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache Xcode compilation results
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/bettermost-ios-xcode-cas
+          key: ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/ios/Podfile.lock', 'mobile/ios/Podfile', 'mobile/ios/Podfile.properties.json') }}
+          restore-keys: |
+            ios-xcode-cas-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install mobile JS and iOS dependencies
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true'
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          make setup-mobile setup-ios
+
+      - name: Archive and upload to TestFlight
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true'
+        env:
+          VERSION: dev
+          SKIP_SETUP: "1"
+          UPLOAD: ${{ (github.event_name == 'push' || inputs.upload) && '1' || '0' }}
+          BUILD_NUMBER: ${{ steps.build_number.outputs.value }}
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          ARCHIVE_PATH: ${{ runner.temp }}/Bettermost.xcarchive
+        run: |
+          set -euo pipefail
+          XCODE_CAS_PATH="$HOME/Library/Caches/bettermost-ios-xcode-cas" release/ios.sh
+          {
+            echo "### iOS TestFlight $([[ $UPLOAD == 1 ]] && echo uploaded || echo 'archive-only succeeded')"
+            echo "- Bundle ID: \`org.bettermost.mobile\`"
+            echo "- Build number: \`$BUILD_NUMBER\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write upload record
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true' && (github.event_name == 'push' || inputs.upload)
+        env:
+          IDENTITY: ${{ steps.release.outputs.identity }}
+          NEXT_BUILD: ${{ steps.build_number.outputs.value }}
+        run: |
+          set -euo pipefail
+          record="$RUNNER_TEMP/ios-testflight-upload"
+          rm -rf "$record" && mkdir -p "$record"
+          printf '%s\n' "$IDENTITY" > "$record/identity"
+          printf '%s\n' "$NEXT_BUILD" > "$record/build"
+          date +%s > "$record/uploaded-at"
+          printf -- "- Build number: \`%s\`\n- Commit: \`%s\`\n" "$NEXT_BUILD" "$GITHUB_SHA" > "$record/summary.md"
+
+      - name: Save upload record
+        if: steps.creds.outputs.skip != 'true' && steps.shipped.outputs.unchanged != 'true' && (github.event_name == 'push' || inputs.upload)
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ios-testflight-upload
+          key: ios-testflight-upload-v1-${{ github.run_id }}-${{ github.run_attempt }}
