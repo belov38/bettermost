@@ -53,7 +53,6 @@ import {
     scheduleAndroidBackgroundTokenSync,
     setAndroidServerRequiresClientSync,
     subscribeAndroidPushTokenUpdates,
-    syncAndroidServerTokenWithLease,
     type AndroidPushTokenEvent,
 } from './android_push_provider';
 
@@ -426,34 +425,19 @@ class PushNotificationsSingleton {
             return;
         }
 
-        let latestSyncedToken = token;
-        const useAndroidLease = Platform.OS === 'android' && isAndroidPushProviderAvailable();
+        const useAndroidProvider = Platform.OS === 'android' && isAndroidPushProviderAvailable();
 
         await Promise.all(serverUrls.map(async (serverUrl) => {
             try {
-                if (useAndroidLease) {
+                if (useAndroidProvider) {
                     const preauthSecret = await getPreauthSecret(serverUrl).catch(() => undefined);
                     await setAndroidServerRequiresClientSync(serverUrl, Boolean(preauthSecret)).catch(() => undefined);
-
-                    const leaseResult = await syncAndroidServerTokenWithLease(
-                        serverUrl,
-                        (exactToken) => setExtraSessionProps(serverUrl, undefined, exactToken),
-                    );
-                    if (leaseResult.latestToken) {
-                        latestSyncedToken = leaseResult.latestToken;
-                    }
-                    if (leaseResult.succeeded) {
-                        this.pendingSyncServers.delete(serverUrl);
-                    } else {
-                        this.pendingSyncServers.add(serverUrl);
-                    }
+                }
+                const res = await setExtraSessionProps(serverUrl);
+                if (res && 'error' in res && res.error) {
+                    this.pendingSyncServers.add(serverUrl);
                 } else {
-                    const res = await setExtraSessionProps(serverUrl);
-                    if (res && 'error' in res && res.error) {
-                        this.pendingSyncServers.add(serverUrl);
-                    } else {
-                        this.pendingSyncServers.delete(serverUrl);
-                    }
+                    this.pendingSyncServers.delete(serverUrl);
                 }
             } catch (error) {
                 this.pendingSyncServers.add(serverUrl);
@@ -461,11 +445,11 @@ class PushNotificationsSingleton {
             }
         }));
 
-        if (useAndroidLease) {
+        if (useAndroidProvider) {
             if (this.pendingSyncServers.size === 0) {
                 // Native AuthoritativeHandoverGate checks every app.db active server & generation
                 // before deleting the old provider token; tolerates missing/unready server DBs.
-                await confirmAndroidPushTokenSynced(latestSyncedToken).catch((error) => {
+                await confirmAndroidPushTokenSynced(token).catch((error) => {
                     logDebug('PushNotifications.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
                 });
             } else {

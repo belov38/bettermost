@@ -270,6 +270,161 @@ describe('actions/remote/entry/common', () => {
 
             expect(result).toEqual({error: mockError});
         });
+
+        it('should serialize Android setExtraSessionProps across deferred checkNotifications overlapping rotation without stale overwrite', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                (RESULTS as any).GRANTED = 'granted';
+
+                let latestGen = 1;
+                let latestToken = 'rustore_rn-v2:tok-A';
+                let confirmedGen = 0;
+                let leaseCounter = 0;
+                let activeLeaseHolder: string | null = null;
+                const waiters: Array<() => void> = [];
+                const serverObservedTokens: string[] = [];
+                const confirmCalls: string[] = [];
+
+                const acquireLease = async (url: string) => {
+                    if (activeLeaseHolder) {
+                        await new Promise<void>((resolve) => {
+                            waiters.push(resolve);
+                        });
+                    }
+                    const leaseId = `lease-${++leaseCounter}`;
+                    activeLeaseHolder = leaseId;
+                    return {
+                        serverUrl: url,
+                        leaseId,
+                        prefixedToken: latestToken,
+                        generation: latestGen,
+                    };
+                };
+
+                const completeLease = async (_url: string, leaseId: string, sentGen: number, succeeded: boolean) => {
+                    if (activeLeaseHolder === leaseId) {
+                        if (succeeded && sentGen > confirmedGen) {
+                            confirmedGen = sentGen;
+                        }
+                        activeLeaseHolder = null;
+                        const next = waiters.shift();
+                        next?.();
+                    }
+                    return {
+                        superseded: latestGen > sentGen,
+                        latestPrefixedToken: latestToken,
+                        latestGeneration: latestGen,
+                        confirmedUpToLatest: confirmedGen >= latestGen,
+                    };
+                };
+
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    acquireServerSyncLease: jest.fn(acquireLease),
+                    completeServerSyncLease: jest.fn(completeLease),
+                    confirmTokenSynced: jest.fn(async (tok: string) => {
+                        confirmCalls.push(tok);
+                        return confirmedGen >= latestGen && !activeLeaseHolder;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                let resolveDeferredPermissions!: (value: {status: string}) => void;
+                let permissionsStartedResolve!: () => void;
+                const permissionsStarted = new Promise<void>((resolve) => {
+                    permissionsStartedResolve = resolve;
+                });
+                let permCalls = 0;
+                require('react-native-permissions').checkNotifications = jest.fn(() => {
+                    permCalls++;
+                    if (permCalls === 1) {
+                        permissionsStartedResolve();
+                        return new Promise((resolve) => {
+                            resolveDeferredPermissions = resolve;
+                        });
+                    }
+                    return Promise.resolve({status: RESULTS.GRANTED});
+                });
+
+                mockClient.setExtraSessionProps.mockImplementation(async (deviceId: string) => {
+                    serverObservedTokens.push(deviceId);
+                    return {};
+                });
+
+                // 1. First WebSocket connect calls setExtraSessionProps while permissions check is deferred.
+                const wsFirstConnectCall = setExtraSessionProps(serverUrl, 'WebSocket Reconnect');
+                await permissionsStarted;
+
+                // 2. Token rotates to tok-B (gen 2) and another writer (e.g. PushNotifications) calls setExtraSessionProps.
+                latestGen = 2;
+                latestToken = 'rustore_rn-v2:tok-B';
+                const rotationSyncCall = setExtraSessionProps(serverUrl);
+                await Promise.resolve();
+                await Promise.resolve();
+
+                // Second writer MUST be blocked on the shared per-server lease; nothing sent yet!
+                expect(serverObservedTokens).toEqual([]);
+                expect(confirmCalls).toEqual([]);
+
+                // 3. Deferred permissions check finally resolves; tok-A finishes and tok-B is written strictly after.
+                resolveDeferredPermissions({status: RESULTS.GRANTED});
+                const [wsRes, rotRes] = await Promise.all([wsFirstConnectCall, rotationSyncCall]);
+
+                expect(wsRes).toEqual({});
+                expect(rotRes).toEqual({});
+                expect(serverObservedTokens[0]).toBe('rustore_rn-v2:tok-A');
+                expect(serverObservedTokens[serverObservedTokens.length - 1]).toBe('rustore_rn-v2:tok-B');
+                expect(confirmedGen).toBe(2);
+                expect(confirmCalls.every((t) => t === 'rustore_rn-v2:tok-B')).toBe(true);
+            } finally {
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
+
+        it('should preserve non-Android setExtraSessionProps without acquiring Android lease', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'ios';
+                const acquireMock = jest.fn();
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    acquireServerSyncLease: acquireMock,
+                    completeServerSyncLease: jest.fn(),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+                (RESULTS as any).GRANTED = 'granted';
+                require('react-native-permissions').checkNotifications = jest.fn().mockResolvedValue({status: RESULTS.GRANTED});
+                jest.mocked(getDeviceToken).mockResolvedValueOnce('apple_rn-v2:ios-tok');
+                mockClient.setExtraSessionProps.mockResolvedValueOnce({});
+
+                const result = await setExtraSessionProps(serverUrl);
+
+                expect(result).toEqual({});
+                expect(acquireMock).not.toHaveBeenCalled();
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                    'apple_rn-v2:ios-tok',
+                    false,
+                    nativeApplicationVersion,
+                    undefined,
+                    undefined,
+                );
+            } finally {
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
     });
 
     describe('verifyPushProxy', () => {

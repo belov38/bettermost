@@ -84,36 +84,51 @@ export async function getActiveAndroidPushProvider(): Promise<string | null> {
 export async function syncAndroidServerTokenWithLease(
     serverUrl: string,
     sendToken: (exactToken?: string) => Promise<{error?: unknown} | undefined>,
-): Promise<{succeeded: boolean; latestToken?: string}> {
+): Promise<{succeeded: boolean; latestToken?: string; error?: unknown}> {
     const mod = getNativeModule();
     if (!mod || typeof mod.acquireServerSyncLease !== 'function' || typeof mod.completeServerSyncLease !== 'function') {
         try {
             const res = await sendToken(undefined);
-            return {succeeded: !(res && 'error' in res && res.error)};
-        } catch {
-            return {succeeded: false};
+            if (res && 'error' in res && res.error) {
+                return {succeeded: false, error: res.error};
+            }
+            return {succeeded: true};
+        } catch (error) {
+            return {succeeded: false, error};
         }
     }
 
-    const runAttempt = async (attempt: number): Promise<{succeeded: boolean; latestToken?: string}> => {
-        if (attempt >= MAX_LEASE_REPLAYS) {
-            return {succeeded: false};
-        }
-
-        const lease = await mod.acquireServerSyncLease!(serverUrl);
+    /* eslint-disable no-await-in-loop */
+    for (let attempt = 0; attempt < MAX_LEASE_REPLAYS; attempt++) {
+        const lease = await mod.acquireServerSyncLease(serverUrl);
         if (!lease) {
-            return {succeeded: true};
+            try {
+                const res = await sendToken(undefined);
+                if (res && 'error' in res && res.error) {
+                    return {succeeded: false, error: res.error};
+                }
+                return {succeeded: true};
+            } catch (error) {
+                return {succeeded: false, error};
+            }
         }
 
         let succeeded = false;
+        let lastError: unknown;
         try {
             const res = await sendToken(lease.prefixedToken);
-            succeeded = !(res && 'error' in res && res.error);
-        } catch {
+            if (res && 'error' in res && res.error) {
+                succeeded = false;
+                lastError = res.error;
+            } else {
+                succeeded = true;
+            }
+        } catch (error) {
             succeeded = false;
+            lastError = error;
         }
 
-        const completion = await mod.completeServerSyncLease!(
+        const completion = await mod.completeServerSyncLease(
             serverUrl,
             lease.leaseId,
             lease.generation,
@@ -122,17 +137,19 @@ export async function syncAndroidServerTokenWithLease(
 
         if (completion.superseded) {
             // A newer token generation arrived while our PUT was in flight.
-            // Replay strictly AFTER the stale PUT completed.
-            return runAttempt(attempt + 1);
+            // Replay iteratively strictly AFTER the stale PUT completed.
+            continue;
         }
 
         return {
             succeeded,
             latestToken: completion.latestPrefixedToken ?? lease.prefixedToken,
+            error: lastError,
         };
-    };
+    }
+    /* eslint-enable no-await-in-loop */
 
-    return runAttempt(0);
+    return {succeeded: false, error: new Error('Exceeded max push token sync lease replays')};
 }
 
 export async function confirmAndroidPushTokenSynced(prefixedToken: string): Promise<boolean> {

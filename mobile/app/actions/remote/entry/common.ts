@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {nativeApplicationVersion} from 'expo-application';
+import {Platform} from 'react-native';
 import {RESULTS, checkNotifications} from 'react-native-permissions';
 
 import {deletePostsForChannel, deletePostsForChannelsWithAutotranslation} from '@actions/local/channel';
@@ -18,6 +19,11 @@ import DatabaseManager from '@database/manager';
 import {getPreferenceValue} from '@helpers/api/preference';
 import {selectDefaultTeam} from '@helpers/api/team';
 import {DEFAULT_LOCALE} from '@i18n';
+import {
+    confirmAndroidPushTokenSynced,
+    isAndroidPushProviderAvailable,
+    syncAndroidServerTokenWithLease,
+} from '@init/android_push_provider';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
 import {getChannelById, queryChannelsById, queryMyChannelsByChannelIds} from '@queries/servers/channel';
@@ -300,7 +306,11 @@ export async function entryInitialChannelId(database: Database, requestedChannel
     return myFirstTeamChannel?.id || '';
 }
 
-export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel, deviceTokenOverride?: string) => {
+const sendExtraSessionPropsOnce = async (
+    serverUrl: string,
+    groupLabel?: RequestGroupLabel,
+    deviceTokenOverride?: string,
+) => {
     try {
         const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const serverVersion = await getConfigValue(database, 'Version');
@@ -316,13 +326,32 @@ export const setExtraSessionProps = async (serverUrl: string, groupLabel?: Reque
             const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
             const client = NetworkManager.getClient(serverUrl);
             await client.setExtraSessionProps(deviceToken, !granted, nativeApplicationVersion, voipDeviceToken || undefined, groupLabel);
-            return {sentDeviceToken: deviceToken};
         }
         return {};
     } catch (error) {
         logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
         return {error};
     }
+};
+
+export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
+    if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+        const leaseResult = await syncAndroidServerTokenWithLease(
+            serverUrl,
+            (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken),
+        );
+        if (!leaseResult.succeeded) {
+            return {error: leaseResult.error};
+        }
+        if (leaseResult.latestToken) {
+            await confirmAndroidPushTokenSynced(leaseResult.latestToken).catch((error) => {
+                logDebug('setExtraSessionProps.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
+            });
+        }
+        return {};
+    }
+
+    return sendExtraSessionPropsOnce(serverUrl, groupLabel);
 };
 
 export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGroupLabel) {
