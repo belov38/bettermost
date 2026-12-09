@@ -50,6 +50,7 @@ data class ServerWriteLease(
     val prefixedToken: String,
     val generation: Long,
     val sessionEpoch: Long,
+    val acquiredAtMs: Long = 0L,
 )
 
 data class LeaseCompletionResult(
@@ -152,6 +153,8 @@ class ServerSyncLeaseManager(
     private class Slot {
         val semaphore = Semaphore(1, true)
         val activeLeaseId = AtomicReference<String?>(null)
+        @Volatile
+        var activeLeaseAcquiredAtMs: Long = 0L
     }
 
     private val slots = ConcurrentHashMap<String, Slot>()
@@ -170,6 +173,8 @@ class ServerSyncLeaseManager(
         }
         val sessionEpoch = store.getSessionEpoch(serverUrl)
         val leaseId = UUID.randomUUID().toString()
+        val acquiredAtMs = clockMs()
+        slot.activeLeaseAcquiredAtMs = acquiredAtMs
         slot.activeLeaseId.set(leaseId)
         return ServerWriteLease(
             serverUrl = serverUrl,
@@ -177,12 +182,14 @@ class ServerSyncLeaseManager(
             prefixedToken = snapshot.prefixedToken,
             generation = snapshot.generation,
             sessionEpoch = sessionEpoch,
+            acquiredAtMs = acquiredAtMs,
         )
     }
 
     fun releaseWithoutMutation(serverUrl: String, leaseId: String) {
         val slot = slots[serverUrl] ?: return
         if (slot.activeLeaseId.compareAndSet(leaseId, null)) {
+            slot.activeLeaseAcquiredAtMs = 0L
             slot.semaphore.release()
         }
     }
@@ -207,6 +214,8 @@ class ServerSyncLeaseManager(
                 confirmedUpToLatest = latest != null && store.getConfirmedGeneration(serverUrl, currentEpoch) >= latestGen,
             )
         }
+        val leaseStartedAtMs = slot.activeLeaseAcquiredAtMs
+        slot.activeLeaseAcquiredAtMs = 0L
         try {
             val currentEpoch = store.getSessionEpoch(serverUrl)
             if (currentEpoch != sentSessionEpoch) {
@@ -232,16 +241,16 @@ class ServerSyncLeaseManager(
                     store.markServerConfirmed(serverUrl, sentSessionEpoch, sentGeneration)
                     if (ambiguous > 0L) {
                         val notBeforeMs = store.getAmbiguousReconcileNotBeforeMs(serverUrl, sentSessionEpoch)
-                        if (ambiguous >= sentGeneration || nowMs >= notBeforeMs) {
-                            // Either the ambiguous attempt itself was for this same (or newer)
-                            // generation, OR the durable reconciliation deadline has elapsed
-                            // (whether completed by the delayed background Worker or by a
-                            // foreground JS sync for HTTP/preauth servers).
+                        if (leaseStartedAtMs >= notBeforeMs) {
+                            // THIS request's lease/dispatch actually started at or after the durable
+                            // reconciliation due time (response completion time alone does not prove
+                            // ordering, and repeated ambiguity on the current generation must remain
+                            // unresolved until a legitimately post-due-time dispatch settles it).
                             store.clearAmbiguousWatermark(serverUrl, sentSessionEpoch, sentGeneration)
                         } else {
-                            // An earlier generation suffered an ambiguous transport drop and the
-                            // durable reconciliation window has not elapsed yet; keep the watermark
-                            // armed and report remaining delay + whether background sync is allowed.
+                            // An unresolved ambiguity window has not elapsed yet when this request
+                            // started; keep the watermark armed so a bounded post-due-time request
+                            // reconciles it.
                             needsDelayedReconciliation = true
                             reconcileDelayMs = (notBeforeMs - nowMs).coerceAtLeast(1L)
                             foregroundReconciliationOnly = !canUseBackgroundSync(serverUrl, store)
@@ -329,7 +338,7 @@ class AuthoritativeHandoverGate(
                 logger.debug("AuthoritativeHandoverGate: active server in app.db not yet confirmed for latest generation; keeping previous channel alive")
                 return false
             }
-            if (store.getAmbiguousWatermark(serverUrl, epoch) in 1L until snapshot.generation) {
+            if (store.getAmbiguousWatermark(serverUrl, epoch) > 0L) {
                 logger.debug("AuthoritativeHandoverGate: ambiguous transport reconciliation still pending; deferring handover cleanup")
                 return false
             }
@@ -358,7 +367,7 @@ class AuthoritativeHandoverGate(
             val epoch = store.getSessionEpoch(serverUrl)
             leaseManager.hasActiveLease(serverUrl) ||
                 store.getConfirmedGeneration(serverUrl, epoch) < snapshot.generation ||
-                store.getAmbiguousWatermark(serverUrl, epoch) in 1L until snapshot.generation
+                store.getAmbiguousWatermark(serverUrl, epoch) > 0L
         }
     }
 }
@@ -449,7 +458,7 @@ class BackgroundTokenSyncCoordinator(
         val allConfirmed = !anyLeaseInFlight && servers.all { serverUrl ->
             val epoch = store.getSessionEpoch(serverUrl)
             store.getConfirmedGeneration(serverUrl, epoch) >= finalSnapshot.generation &&
-                store.getAmbiguousWatermark(serverUrl, epoch) !in 1L until finalSnapshot.generation
+                store.getAmbiguousWatermark(serverUrl, epoch) == 0L
         }
         val anyUnconfirmedDeferred = servers.any { serverUrl ->
             val epoch = store.getSessionEpoch(serverUrl)
@@ -509,7 +518,7 @@ class BackgroundTokenSyncCoordinator(
             val epoch = lease.sessionEpoch
             val alreadyConfirmed = store.getConfirmedGeneration(serverUrl, epoch) >= lease.generation
             val ambiguousWatermark = store.getAmbiguousWatermark(serverUrl, epoch)
-            val pendingReconciliation = alreadyConfirmed && ambiguousWatermark in 1L until lease.generation
+            val pendingReconciliation = alreadyConfirmed && ambiguousWatermark > 0L
 
             if (alreadyConfirmed && !pendingReconciliation) {
                 leaseManager.releaseWithoutMutation(serverUrl, lease.leaseId)

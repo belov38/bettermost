@@ -55,11 +55,4 @@ class RuStoreChannelAdapter : PushChannelAdapter {
         }
         return RuStorePushClient.getToken().await(15, TimeUnit.SECONDS)
     }
-
-    override fun deleteToken() {
-        if (!isConfigured()) {
-            return
-        }
-        RuStorePushClient.deleteToken().await(10, TimeUnit.SECONDS)
-    }
 }

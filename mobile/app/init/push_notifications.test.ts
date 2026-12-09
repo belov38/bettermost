@@ -12,7 +12,7 @@ import {openNotification} from '@actions/remote/notifications';
 import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
-import {getPreauthSecret} from '@init/credentials';
+import {lookupPreauthSecretStrict} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import {getDeviceToken} from '@queries/app/global';
 import {getCurrentChannelId} from '@queries/servers/system';
@@ -96,7 +96,7 @@ jest.mock('./android_push_provider', () => ({
     subscribeAndroidPushTokenUpdates: jest.fn(),
 }));
 jest.mock('@init/credentials', () => ({
-    getPreauthSecret: jest.fn().mockResolvedValue(undefined),
+    lookupPreauthSecretStrict: jest.fn().mockResolvedValue({ok: true, secret: undefined}),
 }));
 jest.mock('@queries/app/global', () => ({
     getDeviceToken: jest.fn().mockResolvedValue(''),
@@ -145,7 +145,7 @@ describe('PushNotifications', () => {
         jest.mocked(hasPendingAndroidPushSync).mockResolvedValue(false);
         jest.mocked(setAndroidServerRequiresClientSync).mockResolvedValue(true);
         jest.mocked(scheduleAndroidBackgroundTokenSync).mockResolvedValue(true);
-        jest.mocked(getPreauthSecret).mockResolvedValue(undefined);
+        jest.mocked(lookupPreauthSecretStrict).mockResolvedValue({ok: true, secret: undefined});
         jest.mocked(getDeviceToken).mockResolvedValue('');
         pushNotifications = require('./push_notifications').default;
         pushNotifications.pendingSyncServers.clear();
@@ -431,7 +431,7 @@ describe('PushNotifications', () => {
             jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
             jest.mocked(hasPendingAndroidPushSync).mockResolvedValue(true);
             jest.mocked(getDeviceToken).mockResolvedValue('rustore_rn-v2:bg-rotated-tok');
-            jest.mocked(getPreauthSecret).mockResolvedValue('top-secret-preauth');
+            jest.mocked(lookupPreauthSecretStrict).mockResolvedValue({ok: true, secret: 'top-secret-preauth'});
             jest.mocked(setExtraSessionProps).mockResolvedValue({});
 
             await pushNotifications.onAppStateChange('active');
@@ -441,6 +441,28 @@ describe('PushNotifications', () => {
             expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example');
             expect(confirmAndroidPushTokenSynced).toHaveBeenCalledWith('rustore_rn-v2:bg-rotated-tok');
 
+            DatabaseManager.serverDatabases = {} as any;
+        });
+
+        it('should keep requiresClientSync=true conservatively when preauth secret lookup fails', async () => {
+            pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
+            Platform.OS = 'android';
+            DatabaseManager.serverDatabases = {
+                'https://keychain-err.example': {database: {}},
+            } as any;
+
+            jest.mocked(isAndroidPushProviderAvailable).mockReturnValue(true);
+            jest.mocked(lookupPreauthSecretStrict).mockResolvedValueOnce({ok: false});
+            jest.mocked(setExtraSessionProps).mockResolvedValue({});
+
+            await pushNotifications.onAndroidPushTokenUpdated({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-tok-1',
+            });
+
+            expect(setAndroidServerRequiresClientSync).toHaveBeenCalledWith('https://keychain-err.example', true);
             DatabaseManager.serverDatabases = {} as any;
         });
 

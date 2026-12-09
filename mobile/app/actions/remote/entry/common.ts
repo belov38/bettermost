@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {nativeApplicationVersion} from 'expo-application';
-import {Platform} from 'react-native';
+import {AppState, Platform} from 'react-native';
 import {RESULTS, checkNotifications} from 'react-native-permissions';
 
 import {deletePostsForChannel, deletePostsForChannelsWithAutotranslation} from '@actions/local/channel';
@@ -22,8 +22,10 @@ import {DEFAULT_LOCALE} from '@i18n';
 import {
     confirmAndroidPushTokenSynced,
     isAndroidPushProviderAvailable,
+    setAndroidServerRequiresClientSync,
     syncAndroidServerTokenWithLease,
 } from '@init/android_push_provider';
+import {lookupPreauthSecretStrict} from '@init/credentials';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
 import {getChannelById, queryChannelsById, queryMyChannelsByChannelIds} from '@queries/servers/channel';
@@ -310,8 +312,12 @@ const sendExtraSessionPropsOnce = async (
     serverUrl: string,
     groupLabel?: RequestGroupLabel,
     deviceTokenOverride?: string,
+    foregroundOnly = false,
 ) => {
     try {
+        if (foregroundOnly && AppState.currentState !== 'active') {
+            return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+        }
         const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
         const serverVersion = await getConfigValue(database, 'Version');
         const deviceToken = deviceTokenOverride ?? await getDeviceToken();
@@ -323,6 +329,11 @@ const sendExtraSessionPropsOnce = async (
         // create any issue.
         if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
             const res = await checkNotifications();
+            if (foregroundOnly && AppState.currentState !== 'active') {
+                // App left active state while acquiring lease/permissions; postpone dispatch
+                // cleanly with non-ambiguous status so the watermark remains pending for resume.
+                return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+            }
             const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
             const client = NetworkManager.getClient(serverUrl);
             await client.setExtraSessionProps(deviceToken, !granted, nativeApplicationVersion, voipDeviceToken || undefined, groupLabel);
@@ -392,21 +403,30 @@ const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: numbe
     const boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
     const timer = setTimeout(() => {
         foregroundPushReconcileTimers.delete(serverUrl);
-        if (!DatabaseManager.serverDatabases?.[serverUrl]) {
+        if (AppState.currentState !== 'active' || !DatabaseManager.serverDatabases?.[serverUrl]) {
+            // App left foreground before due timer fired; keep watermark durably pending
+            // so PushNotifications.onAppStateChange('active') reconciles on resume.
             return;
         }
-        setExtraSessionProps(serverUrl).catch((error) => {
+        setExtraSessionProps(serverUrl, undefined, true).catch((error) => {
             logDebug('setExtraSessionProps.foregroundReconciliation', getFullErrorMessage(error));
         });
     }, boundedDelayMs);
     foregroundPushReconcileTimers.set(serverUrl, timer);
 };
 
-export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
+export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel, foregroundOnly = false) => {
     if (Platform.OS === 'android' && isAndroidPushProviderAvailable()) {
+        if (foregroundOnly && AppState.currentState !== 'active') {
+            return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+        }
+        const preauthLookup = await lookupPreauthSecretStrict(serverUrl).catch(() => ({ok: false as const}));
+        const requiresClientSync = !preauthLookup.ok || Boolean(preauthLookup.secret);
+        await setAndroidServerRequiresClientSync(serverUrl, requiresClientSync).catch(() => undefined);
+
         const leaseResult = await syncAndroidServerTokenWithLease(
             serverUrl,
-            (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken),
+            (exactToken) => sendExtraSessionPropsOnce(serverUrl, groupLabel, exactToken, foregroundOnly),
         );
         if (!leaseResult.succeeded) {
             return {error: leaseResult.error};

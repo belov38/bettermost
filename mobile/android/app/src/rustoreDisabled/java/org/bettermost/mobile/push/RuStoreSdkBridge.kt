@@ -20,6 +20,4 @@ class RuStoreChannelAdapter : PushChannelAdapter {
     override fun isAvailable(): Boolean = false
 
     override fun getToken(): String? = null
-
-    override fun deleteToken() = Unit
 }

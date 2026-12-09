@@ -28,7 +28,7 @@ import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE, getLocalizedMessage} from '@i18n';
-import {getPreauthSecret} from '@init/credentials';
+import {lookupPreauthSecretStrict} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import {getDeviceToken} from '@queries/app/global';
 import {getServerDisplayName} from '@queries/app/servers';
@@ -433,8 +433,9 @@ class PushNotificationsSingleton {
         await Promise.all(serverUrls.map(async (serverUrl) => {
             try {
                 if (useAndroidProvider) {
-                    const preauthSecret = await getPreauthSecret(serverUrl).catch(() => undefined);
-                    await setAndroidServerRequiresClientSync(serverUrl, Boolean(preauthSecret)).catch(() => undefined);
+                    const lookup = await lookupPreauthSecretStrict(serverUrl).catch(() => ({ok: false as const}));
+                    const requiresClientSync = !lookup.ok || Boolean(lookup.secret);
+                    await setAndroidServerRequiresClientSync(serverUrl, requiresClientSync).catch(() => undefined);
                 }
                 const res = await setExtraSessionProps(serverUrl);
                 if (res && 'error' in res && res.error) {

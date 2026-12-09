@@ -15,6 +15,7 @@ class BackgroundTokenSyncCoordinatorTest {
     private class InMemoryPendingSyncStore(
         initialProvider: String? = "rustore_rn",
         initialToken: String? = null,
+        private val backgroundEligibleByDefault: Boolean = true,
     ) : PushChannelStorage, PendingSyncStore {
         private var provider: String? = if (initialToken != null) initialProvider else null
         private var rawToken: String? = initialToken?.substringAfter(":", initialToken)
@@ -27,6 +28,7 @@ class BackgroundTokenSyncCoordinatorTest {
         private val ambiguous = mutableMapOf<String, Long>()
         private val ambiguousNotBeforeMs = mutableMapOf<String, Long>()
         private val clientSyncRequired = mutableSetOf<String>()
+        private val backgroundEligible = mutableSetOf<String>()
         private var enqueueRetryPending = false
 
         private fun key(serverUrl: String, epoch: Long) = "$serverUrl#$epoch"
@@ -90,6 +92,9 @@ class BackgroundTokenSyncCoordinatorTest {
             val prefix = "$serverUrl#"
             ambiguous.keys.removeAll { it == serverUrl || it.startsWith(prefix) }
             ambiguousNotBeforeMs.keys.removeAll { it == serverUrl || it.startsWith(prefix) }
+            if (!backgroundEligibleByDefault) {
+                backgroundEligible.remove(serverUrl)
+            }
             return next
         }
 
@@ -172,11 +177,28 @@ class BackgroundTokenSyncCoordinatorTest {
         }
 
         @Synchronized
-        override fun requiresClientSync(serverUrl: String): Boolean = serverUrl in clientSyncRequired
+        override fun requiresClientSync(serverUrl: String): Boolean {
+            if (!isHttpsServerUrl(serverUrl)) {
+                return true
+            }
+            return if (backgroundEligibleByDefault) {
+                serverUrl in clientSyncRequired
+            } else {
+                serverUrl !in backgroundEligible
+            }
+        }
 
         @Synchronized
         override fun setRequiresClientSync(serverUrl: String, required: Boolean) {
-            if (required) clientSyncRequired.add(serverUrl) else clientSyncRequired.remove(serverUrl)
+            if (backgroundEligibleByDefault) {
+                if (required) clientSyncRequired.add(serverUrl) else clientSyncRequired.remove(serverUrl)
+            } else {
+                if (!required && isHttpsServerUrl(serverUrl)) {
+                    backgroundEligible.add(serverUrl)
+                } else {
+                    backgroundEligible.remove(serverUrl)
+                }
+            }
         }
 
         @Synchronized
@@ -192,13 +214,9 @@ class BackgroundTokenSyncCoordinatorTest {
         override val providerId: String,
         var currentToken: String? = null,
     ) : PushChannelAdapter {
-        var deleteTokenCalls = 0
         override fun isConfigured(): Boolean = true
         override fun isAvailable(): Boolean = true
         override fun getToken(): String? = currentToken
-        override fun deleteToken() {
-            deleteTokenCalls++
-        }
     }
 
     private object NoOpLogger : PushChannelLogger {
@@ -592,7 +610,7 @@ class BackgroundTokenSyncCoordinatorTest {
         }
         assertFalse(handoverGate.tryCompleteHandover("rustore_rn-v2:tok-B"))
         assertTrue(handoverGate.hasPendingSync())
-        assertEquals(0, fcm.deleteTokenCalls)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, store.getPendingCleanupProvider())
 
         // 3. Background worker running for these servers MUST defer without dispatching credentials
         //    and without uselessly enqueueing a delayed background Worker.
@@ -623,8 +641,163 @@ class BackgroundTokenSyncCoordinatorTest {
             assertEquals(0L, store.getAmbiguousWatermark(url))
         }
         assertTrue(handoverGate.tryCompleteHandover("rustore_rn-v2:tok-B"))
-        assertEquals(1, fcm.deleteTokenCalls)
+        assertEquals(null, store.getPendingCleanupProvider())
+        assertFalse(channelCoordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
         assertFalse(handoverGate.hasPendingSync())
+    }
+
+    @Test
+    fun requestStartedBeforeDueTimeThatCompletesAfterDueTimeDoesNotClearAmbiguousWatermark() {
+        val serverUrl = "https://s1.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-A")
+        store.setPendingCleanupRegistration(PushChannelCoordinator.PROVIDER_FCM, "old-fcm")
+        var nowMs = 1_000L
+        val clock = { nowMs }
+        val leaseManager = ServerSyncLeaseManager(clockMs = clock, ambiguousReconcileDelayMs = 35_000L)
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM)
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE)
+        val channelCoordinator = PushChannelCoordinator(listOf(fcm, rustore), store, NoOpLogger)
+        val gate = AuthoritativeHandoverGate(
+            store,
+            object : ServerListProvider { override fun getActiveServerUrls() = listOf(serverUrl) },
+            alwaysOkLocalUpdater(store),
+            leaseManager,
+            channelCoordinator,
+            NoOpLogger,
+        )
+
+        // 1. PUT A fails ambiguously at t=1000 -> due time = t=36000.
+        val leaseA = leaseManager.acquire(serverUrl, store)!!
+        leaseManager.complete(serverUrl, leaseA.leaseId, leaseA.generation, leaseA.sessionEpoch, SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE, store)
+        assertEquals(36_000L, store.getAmbiguousReconcileNotBeforeMs(serverUrl))
+
+        // 2. Rotate to B. PUT B acquires lease at t=2000 (< 36000), hangs in flight,
+        //    and its response arrives at t=40000 (>= 36000).
+        store.rotateTo("rustore_rn-v2:tok-B")
+        nowMs = 2_000L
+        val leaseB = leaseManager.acquire(serverUrl, store)!!
+        assertEquals(2_000L, leaseB.acquiredAtMs)
+        nowMs = 40_000L
+        val compB = leaseManager.complete(serverUrl, leaseB.leaseId, leaseB.generation, leaseB.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+
+        // Response wall time >= due time MUST NOT clear watermark because dispatch started at t=2000 < 36000!
+        assertTrue(compB.needsDelayedReconciliation)
+        assertFalse(compB.confirmedUpToLatest)
+        assertEquals(1L, store.getAmbiguousWatermark(serverUrl))
+        assertFalse(gate.tryCompleteHandover("rustore_rn-v2:tok-B"))
+
+        // 3. A new reconciliation request whose lease starts at t=40000 (>= 36000) settles cleanly.
+        val leaseReconcile = leaseManager.acquire(serverUrl, store)!!
+        assertEquals(40_000L, leaseReconcile.acquiredAtMs)
+        val compReconcile = leaseManager.complete(serverUrl, leaseReconcile.leaseId, leaseReconcile.generation, leaseReconcile.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+        assertFalse(compReconcile.needsDelayedReconciliation)
+        assertTrue(compReconcile.confirmedUpToLatest)
+        assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+        assertTrue(gate.tryCompleteHandover("rustore_rn-v2:tok-B"))
+    }
+
+    @Test
+    fun repeatedAmbiguityOnCurrentGenerationRemainsArmedUntilPostDueDispatch() {
+        val serverUrl = "https://s1.example"
+        val store = InMemoryPendingSyncStore(initialToken = "rustore_rn-v2:tok-A")
+        store.setPendingCleanupRegistration(PushChannelCoordinator.PROVIDER_FCM, "old-fcm")
+        var nowMs = 1_000L
+        val clock = { nowMs }
+        val leaseManager = ServerSyncLeaseManager(clockMs = clock, ambiguousReconcileDelayMs = 35_000L)
+        val fcm = FakeAdapter(PushChannelCoordinator.PROVIDER_FCM)
+        val rustore = FakeAdapter(PushChannelCoordinator.PROVIDER_RUSTORE)
+        val channelCoordinator = PushChannelCoordinator(listOf(fcm, rustore), store, NoOpLogger)
+        val serverList = object : ServerListProvider { override fun getActiveServerUrls() = listOf(serverUrl) }
+        val localUpdater = alwaysOkLocalUpdater(store)
+        val gate = AuthoritativeHandoverGate(store, serverList, localUpdater, leaseManager, channelCoordinator, NoOpLogger)
+
+        // 1. Gen 1 ambiguous at t=1000 -> due=36000.
+        val lease1 = leaseManager.acquire(serverUrl, store)!!
+        leaseManager.complete(serverUrl, lease1.leaseId, lease1.generation, lease1.sessionEpoch, SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE, store)
+
+        // 2. Rotate to Gen 2, Gen 2 ALSO suffers ambiguous transport failure at t=5000 -> watermark=2, due=40000.
+        nowMs = 5_000L
+        store.rotateTo("rustore_rn-v2:tok-B")
+        val lease2a = leaseManager.acquire(serverUrl, store)!!
+        leaseManager.complete(serverUrl, lease2a.leaseId, lease2a.generation, lease2a.sessionEpoch, SyncHttpOutcome.AMBIGUOUS_TRANSPORT_FAILURE, store)
+        assertEquals(2L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(40_000L, store.getAmbiguousReconcileNotBeforeMs(serverUrl))
+
+        // 3. Gen 2 retries early at t=6000 (< 40000) and succeeds -> MUST keep ambiguity armed!
+        nowMs = 6_000L
+        val lease2b = leaseManager.acquire(serverUrl, store)!!
+        val compEarly = leaseManager.complete(serverUrl, lease2b.leaseId, lease2b.generation, lease2b.sessionEpoch, SyncHttpOutcome.SUCCESS, store)
+        assertTrue(compEarly.needsDelayedReconciliation)
+        assertFalse(compEarly.confirmedUpToLatest)
+        assertEquals(2L, store.getAmbiguousWatermark(serverUrl))
+        assertFalse(gate.tryCompleteHandover("rustore_rn-v2:tok-B"))
+        assertTrue(gate.hasPendingSync())
+
+        // 4. Early background worker at t=10000 returns RECONCILE_DELAYED with 0 dispatches.
+        nowMs = 10_000L
+        val dispatches = mutableListOf<String>()
+        val bgCoordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = serverList,
+            localUpdater = localUpdater,
+            client = syncClient { _, tok ->
+                dispatches.add(tok)
+                SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+            leaseManager = leaseManager,
+            clockMs = clock,
+            onAllServersConfirmed = { gate.tryCompleteHandover(it) },
+        )
+        assertEquals(BackgroundSyncResult.RECONCILE_DELAYED, bgCoordinator.syncPending())
+        assertEquals(emptyList<String>(), dispatches)
+        assertEquals(2L, store.getAmbiguousWatermark(serverUrl))
+
+        // 5. Post-due-time dispatch at t=40000 settles cleanly and closes handover.
+        nowMs = 40_000L
+        assertEquals(BackgroundSyncResult.SUCCESS, bgCoordinator.syncPending())
+        assertEquals(listOf("rustore_rn-v2:tok-B"), dispatches)
+        assertEquals(0L, store.getAmbiguousWatermark(serverUrl))
+        assertEquals(null, store.getPendingCleanupProvider())
+        assertFalse(gate.hasPendingSync())
+    }
+
+    @Test
+    fun conservativeBackgroundEligibilityDefersFreshUnknownServersUntilVerifiedOptIn() {
+        val serverUrl = "https://fresh-server.example"
+        val store = InMemoryPendingSyncStore(
+            initialToken = "rustore_rn-v2:tok-1",
+            backgroundEligibleByDefault = false,
+        )
+        val sent = mutableListOf<String>()
+        val coordinator = BackgroundTokenSyncCoordinator(
+            store = store,
+            serverListProvider = object : ServerListProvider {
+                override fun getActiveServerUrls() = listOf(serverUrl)
+            },
+            localUpdater = alwaysOkLocalUpdater(store),
+            client = syncClient { _, tok ->
+                sent.add(tok)
+                SyncHttpOutcome.SUCCESS
+            },
+            logger = NoOpLogger,
+        )
+
+        // Fresh/unclassified HTTPS server must conservatively defer (0 background dispatches).
+        assertTrue(store.requiresClientSync(serverUrl))
+        assertEquals(BackgroundSyncResult.DEFERRED_TO_CLIENT_OR_CAPABILITY, coordinator.syncPending())
+        assertEquals(emptyList<String>(), sent)
+
+        // Once reliably classified as HTTPS without preauth secret, background worker opts in.
+        store.setRequiresClientSync(serverUrl, false)
+        store.clearDeferredForServer(serverUrl)
+        assertFalse(store.requiresClientSync(serverUrl))
+        assertEquals(BackgroundSyncResult.SUCCESS, coordinator.syncPending())
+        assertEquals(listOf("rustore_rn-v2:tok-1"), sent)
+
+        // Rotating session epoch conservatively revokes opt-in until new session is classified.
+        store.rotateSessionEpoch(serverUrl)
+        assertTrue(store.requiresClientSync(serverUrl))
     }
 
     @Test
@@ -830,7 +1003,7 @@ class BackgroundTokenSyncCoordinatorTest {
         val reg = channelCoordinator.register(preferRuStore = true)
         assertNotNull(reg)
         assertEquals(2L, reg!!.generation)
-        assertEquals(0, fcm.deleteTokenCalls)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, store.getPendingCleanupProvider())
 
         var dbServers: List<String>? = listOf("https://srv-a.example", "https://srv-b.example")
         val gate = AuthoritativeHandoverGate(
@@ -846,18 +1019,19 @@ class BackgroundTokenSyncCoordinatorTest {
 
         store.markServerConfirmed("https://srv-a.example", 0L, 2L)
         assertFalse(gate.tryCompleteHandover("rustore_rn-v2:rs-new"))
-        assertEquals(0, fcm.deleteTokenCalls)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, store.getPendingCleanupProvider())
         assertTrue(gate.hasPendingSync())
 
         dbServers = null
         assertFalse(gate.tryCompleteHandover("rustore_rn-v2:rs-new"))
-        assertEquals(0, fcm.deleteTokenCalls)
+        assertEquals(PushChannelCoordinator.PROVIDER_FCM, store.getPendingCleanupProvider())
         assertTrue(gate.hasPendingSync())
 
         dbServers = listOf("https://srv-a.example", "https://srv-b.example")
         store.markServerConfirmed("https://srv-b.example", 0L, 2L)
         assertTrue(gate.tryCompleteHandover("rustore_rn-v2:rs-new"))
-        assertEquals(1, fcm.deleteTokenCalls)
+        assertEquals(null, store.getPendingCleanupProvider())
+        assertFalse(channelCoordinator.isProviderAllowedForIncoming(PushChannelCoordinator.PROVIDER_FCM))
         assertFalse(gate.hasPendingSync())
     }
 }

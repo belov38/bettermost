@@ -601,13 +601,15 @@ describe('actions/remote/entry/common', () => {
         });
 
         it('should schedule single bounded foreground reconciliation for preauth/HTTP servers without closing handover early or enqueueing background sync', async () => {
-            const {NativeModules, Platform} = require('react-native');
+            const {AppState, NativeModules, Platform} = require('react-native');
             const originalPlatform = Platform.OS;
+            const originalAppState = AppState.currentState;
             const originalModule = NativeModules.AndroidPushProvider;
             const originalServerDatabases = DatabaseManager.serverDatabases;
 
             try {
                 Platform.OS = 'android';
+                AppState.currentState = 'active';
                 (RESULTS as any).GRANTED = 'granted';
                 require('react-native-permissions').checkNotifications = jest.fn().mockResolvedValue({status: RESULTS.GRANTED});
                 DatabaseManager.serverDatabases = {[serverUrl]: {database: mockDatabase}} as any;
@@ -668,7 +670,7 @@ describe('actions/remote/entry/common', () => {
                 expect(confirmMock).not.toHaveBeenCalled();
                 expect(scheduleBgMock).not.toHaveBeenCalled();
 
-                // 2. After bounded foreground deadline elapses, single foreground reconciliation PUT runs and closes handover.
+                // 2. After bounded foreground deadline elapses while active, single foreground reconciliation PUT runs and closes handover.
                 await new Promise((resolve) => setTimeout(resolve, 60));
 
                 expect(sentTokens).toEqual(['rustore_rn-v2:tok-B', 'rustore_rn-v2:tok-B']);
@@ -676,6 +678,76 @@ describe('actions/remote/entry/common', () => {
                 expect(confirmMock).toHaveBeenCalledWith('rustore_rn-v2:tok-B');
                 expect(scheduleBgMock).not.toHaveBeenCalled();
             } finally {
+                AppState.currentState = originalAppState;
+                DatabaseManager.serverDatabases = originalServerDatabases;
+                mockQuery.fetch.mockReturnValue(['true']);
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
+
+        it('should postpone foreground-only delayed reconciliation if AppState leaves active while awaiting checkNotifications', async () => {
+            const {AppState, NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalAppState = AppState.currentState;
+            const originalModule = NativeModules.AndroidPushProvider;
+            const originalServerDatabases = DatabaseManager.serverDatabases;
+
+            try {
+                Platform.OS = 'android';
+                AppState.currentState = 'active';
+                (RESULTS as any).GRANTED = 'granted';
+                DatabaseManager.serverDatabases = {[serverUrl]: {database: mockDatabase}} as any;
+
+                const completeCalls: Array<{succeeded: boolean; ambiguous: boolean}> = [];
+                const confirmMock = jest.fn().mockResolvedValue(true);
+                const sentTokens: string[] = [];
+
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    acquireServerSyncLease: jest.fn(async (url: string) => ({
+                        serverUrl: url,
+                        leaseId: `lease-${completeCalls.length + 1}`,
+                        prefixedToken: 'rustore_rn-v2:tok-B',
+                        generation: 2,
+                        sessionEpoch: 1,
+                    })),
+                    completeServerSyncLease: jest.fn(async (_u: string, _l: string, _g: number, _e: number, succeeded: boolean, ambiguous: boolean) => {
+                        completeCalls.push({succeeded, ambiguous});
+                        return {
+                            superseded: false,
+                            latestPrefixedToken: 'rustore_rn-v2:tok-B',
+                            latestGeneration: 2,
+                            confirmedUpToLatest: false,
+                            needsDelayedReconciliation: true,
+                            reconcileDelayMs: 25,
+                            foregroundReconciliationOnly: true,
+                        };
+                    }),
+                    confirmTokenSynced: confirmMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                // Simulate AppState leaving 'active' while checkNotifications() is awaiting during foreground-only pass.
+                require('react-native-permissions').checkNotifications = jest.fn(async () => {
+                    AppState.currentState = 'background';
+                    return {status: RESULTS.GRANTED};
+                });
+
+                mockClient.setExtraSessionProps.mockImplementation(async (deviceId: string) => {
+                    sentTokens.push(deviceId);
+                    return {};
+                });
+
+                const res = await setExtraSessionProps(serverUrl, undefined, true);
+                expect(res.error).toBeDefined();
+                expect(sentTokens).toEqual([]);
+                expect(completeCalls).toEqual([{succeeded: false, ambiguous: false}]);
+                expect(confirmMock).not.toHaveBeenCalled();
+            } finally {
+                AppState.currentState = originalAppState;
                 DatabaseManager.serverDatabases = originalServerDatabases;
                 mockQuery.fetch.mockReturnValue(['true']);
                 Platform.OS = originalPlatform;

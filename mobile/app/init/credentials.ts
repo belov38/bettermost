@@ -202,6 +202,21 @@ export const getPreauthSecret = async (serverUrl: string): Promise<string | unde
 };
 
 /**
+ * Strict preauth-secret lookup for conservative background-sync eligibility classification.
+ * Distinguishes a verified absence of a secret from a KeyChain read failure so failed
+ * lookups never opt a server into native background WorkManager sync.
+ */
+export const lookupPreauthSecretStrict = async (serverUrl: string): Promise<{ok: true; secret: string | undefined} | {ok: false}> => {
+    try {
+        const preauthCredentials = await KeyChain.getGenericPassword(getPreauthSecretOptions(serverUrl));
+        return {ok: true, secret: preauthCredentials ? preauthCredentials.password : undefined};
+    } catch (e) {
+        logWarning('lookupPreauthSecretStrict: could not read preauth secret', getFullErrorMessage(e));
+        return {ok: false};
+    }
+};
+
+/**
  * Reads the pre-MM-70605 shared pre-auth secret entry.
  * Returns undefined unless the entry is ours, since on iOS the lookup matches on service only.
  * Throws on keychain errors so callers (migration) can retry instead of treating failure as "missing".

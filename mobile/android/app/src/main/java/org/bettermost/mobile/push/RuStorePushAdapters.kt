@@ -51,10 +51,6 @@ class FcmChannelAdapter(
     override fun getToken(): String? {
         return Tasks.await(FirebaseMessaging.getInstance().token, 15, TimeUnit.SECONDS)
     }
-
-    override fun deleteToken() {
-        Tasks.await(FirebaseMessaging.getInstance().deleteToken(), 10, TimeUnit.SECONDS)
-    }
 }
 
 class DatabaseLegacyDeviceTokenProvider(
@@ -171,6 +167,8 @@ class SharedPreferencesPushChannelStorage(
         clearServerPrefixFromMap(KEY_DEFERRED_GENERATIONS, serverUrl)
         clearServerPrefixFromMap(KEY_AMBIGUOUS_WATERMARKS, serverUrl)
         clearServerPrefixFromMap(KEY_AMBIGUOUS_NOT_BEFORE_MS, serverUrl)
+        // Conservatively revoke background-worker opt-in until the new session is reliably classified.
+        setRequiresClientSync(serverUrl, true)
         return nextEpoch
     }
 
@@ -272,16 +270,22 @@ class SharedPreferencesPushChannelStorage(
 
     @Synchronized
     override fun requiresClientSync(serverUrl: String): Boolean {
-        val set = prefs.getStringSet(KEY_CLIENT_SYNC_REQUIRED, emptySet()) ?: emptySet()
-        return serverUrl in set
+        if (!isHttpsServerUrl(serverUrl)) {
+            return true
+        }
+        // Conservative allowlist: fresh/unknown servers default to requiring foreground
+        // client sync until JS reliably classifies them as HTTPS without a preauth secret.
+        val eligible = prefs.getStringSet(KEY_BACKGROUND_SYNC_ELIGIBLE, emptySet()) ?: emptySet()
+        return serverUrl !in eligible
     }
 
     @Synchronized
     override fun setRequiresClientSync(serverUrl: String, required: Boolean) {
-        val current = (prefs.getStringSet(KEY_CLIENT_SYNC_REQUIRED, emptySet()) ?: emptySet()).toMutableSet()
-        val changed = if (required) current.add(serverUrl) else current.remove(serverUrl)
+        val current = (prefs.getStringSet(KEY_BACKGROUND_SYNC_ELIGIBLE, emptySet()) ?: emptySet()).toMutableSet()
+        val optIn = !required && isHttpsServerUrl(serverUrl)
+        val changed = if (optIn) current.add(serverUrl) else current.remove(serverUrl)
         if (changed) {
-            prefs.edit().putStringSet(KEY_CLIENT_SYNC_REQUIRED, current).apply()
+            prefs.edit().putStringSet(KEY_BACKGROUND_SYNC_ELIGIBLE, current).apply()
         }
     }
 
@@ -362,7 +366,7 @@ class SharedPreferencesPushChannelStorage(
         private const val KEY_DEFERRED_GENERATIONS = "deferred_generations_v2_json"
         private const val KEY_AMBIGUOUS_WATERMARKS = "ambiguous_watermarks_json"
         private const val KEY_AMBIGUOUS_NOT_BEFORE_MS = "ambiguous_not_before_ms_json"
-        private const val KEY_CLIENT_SYNC_REQUIRED = "client_sync_required_servers"
+        private const val KEY_BACKGROUND_SYNC_ELIGIBLE = "background_sync_eligible_servers"
         private const val KEY_ENQUEUE_RETRY_PENDING = "enqueue_retry_pending"
 
         fun formatPrefixedToken(providerId: String, token: String): String = "$providerId-v2:$token"
