@@ -7,6 +7,7 @@
   `vX.Y.Z-nightly.YYYYMMDD.<run>` (next patch after the last stable tag), builds the server
   tarballs, pushes `ghcr.io/<owner>/bettermost:<tag>` and `:nightly`, and publishes a GitHub
   prerelease. Keeps the 10 newest. Pause: `gh variable set PAUSE_NIGHTLY -b true`.
+- **iOS TestFlight** — `.github/workflows/ios-testflight.yml`, runs after `CI` passes on `main` when `mobile/**` or the iOS release scripts change (or on demand; `upload=false` archives any ref with no Apple secrets). Uses Apple Cloud-Managed Distribution signing via App Store Connect API key (no `.p12` or keychain setup), auto-increments `CFBundleVersion` via `release/asc-next-build-number.mjs`, and uploads directly to TestFlight. Skips automatic runs until the four Apple credentials are configured. Pause: `gh variable set PAUSE_IOS_TESTFLIGHT -b true`.
 - **stable** — promotes a nightly's commit, never `main` HEAD:
 
 ```
@@ -47,6 +48,8 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 | `desktop-win.sh` | `.msi` + `.zip`, x64 / arm64, built on a Windows host over ssh | Azure Trusted Signing |
 | `desktop-linux.sh` | `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, x64 / arm64 (Docker) | — |
 | `android.sh` | `bettermost-android-<v>.apk` (arm64-v8a + armeabi-v7a) | release keystore |
+| `ios.sh` | iOS `.xcarchive` uploaded directly to Apple TestFlight (`UPLOAD=0` archives only) | Apple Cloud-Managed Distribution (ASC API key) |
+| `asc-next-build-number.mjs` | computes next `CFBundleVersion` from App Store Connect + local files | — |
 | `tag-stable.sh` | promotes a nightly's commit to a stable tag (`make tag-stable`) | — |
 | `notes.py` | release notes from PR `release-note` blocks | — |
 | `publish.sh` | uploads `release/out/<v>/*` + `SHA256SUMS` to the GitHub release | — |
@@ -66,6 +69,7 @@ Signing settings live in `release/local.env` (gitignored); start from `local.env
 - **Android** (`ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASS_FILE`, `ANDROID_KEY_ALIAS`): the
   release keystore. Back it up: without it existing installs cannot be updated. No Firebase
   config is shipped, so push notifications do not work in these builds.
+- **iOS TestFlight** (`APPLE_TEAM_ID`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` locally or `APPLE_API_KEY` PEM in GitHub secrets): an App Store Connect API key with App Manager / Developer access and registered App IDs for `org.bettermost.mobile`, `org.bettermost.mobile.NotificationService`, and `org.bettermost.mobile.Share`. No `.p12` certificate or manual provisioning profiles are needed.
 - **Docker**: `docker login ghcr.io` with a token that has `write:packages`. A new package is
   private until its visibility is changed on GitHub. For the nightly workflow, give this repo
   write access in the package settings (Manage Actions access), or set a `GHCR_TOKEN` secret.
