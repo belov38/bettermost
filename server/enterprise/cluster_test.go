@@ -1,0 +1,282 @@
+// Copyright (c) 2026-present Bettermost contributors.
+// See LICENSE.txt for license information.
+
+package enterprise_test
+
+import (
+	"bytes"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/app/platform"
+	"github.com/mattermost/mattermost/server/v8/channels/store/storetest"
+	"github.com/mattermost/mattermost/server/v8/channels/testlib"
+	"github.com/mattermost/mattermost/server/v8/config"
+
+	// Blank-import enterprise exactly like cmd/mattermost/main.go so init()
+	// registers the opt-in cluster factory.
+	_ "github.com/mattermost/mattermost/server/v8/enterprise"
+)
+
+func newMockBackedPlatformService(t *testing.T, mutateCfg func(cfg *model.Config)) *platform.PlatformService {
+	t.Helper()
+
+	tmpDir := t.TempDir()
+	cfgStore := config.NewTestMemoryStore()
+	cfg := cfgStore.Get()
+	*cfg.FileSettings.Directory = filepath.Join(tmpDir, "data")
+	*cfg.PluginSettings.Directory = filepath.Join(tmpDir, "plugins")
+	*cfg.PluginSettings.ClientDirectory = filepath.Join(tmpDir, "webapp")
+	*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
+	*cfg.LogSettings.EnableSentry = false
+	*cfg.LogSettings.EnableConsole = false
+	*cfg.LogSettings.EnableFile = false
+	*cfg.ServiceSettings.ListenAddress = "localhost:0"
+	*cfg.EmailSettings.EnableEmailBatching = false
+	if mutateCfg != nil {
+		mutateCfg(cfg)
+	}
+
+	mockStore := testlib.GetMockStoreForSetupFunctions()
+	ps, err := platform.New(
+		platform.ServiceConfig{},
+		platform.ConfigStore(cfgStore),
+		platform.StoreOverride(mockStore),
+		platform.DisableGlobalLogger(),
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, ps.Start(nil))
+
+	var closeOnce sync.Once
+	t.Cleanup(func() {
+		closeOnce.Do(func() {
+			if c := ps.Cluster(); c != nil {
+				c.StopInterNodeCommunication()
+			}
+			assert.NoError(t, ps.Shutdown())
+			assert.NoError(t, ps.ShutdownConfig())
+		})
+	})
+
+	return ps
+}
+
+func newPostgresPlatformService(t *testing.T, sqlSettings *model.SqlSettings, clusterName, nodeID string) (*platform.PlatformService, func()) {
+	t.Helper()
+
+	tmpDir := t.TempDir()
+	cfgStore := config.NewTestMemoryStore()
+	cfg := cfgStore.Get().Clone()
+	cfg.SqlSettings = *sqlSettings
+	cfg.SqlSettings.ConnMaxLifetimeMilliseconds = new(0)
+	cfg.SqlSettings.ConnMaxIdleTimeMilliseconds = new(0)
+	*cfg.ClusterSettings.Enable = true
+	*cfg.ClusterSettings.ClusterName = clusterName
+	*cfg.ClusterSettings.NodeId = nodeID
+	*cfg.EmailSettings.EnableEmailBatching = false
+	*cfg.FileSettings.Directory = filepath.Join(tmpDir, "data")
+	*cfg.PluginSettings.Directory = filepath.Join(tmpDir, "plugins")
+	*cfg.PluginSettings.ClientDirectory = filepath.Join(tmpDir, "webapp")
+	*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
+	*cfg.LogSettings.EnableSentry = false
+	*cfg.LogSettings.EnableConsole = false
+	*cfg.LogSettings.EnableFile = false
+	*cfg.AnnouncementSettings.AdminNoticesEnabled = false
+	*cfg.AnnouncementSettings.UserNoticesEnabled = false
+	*cfg.ServiceSettings.ListenAddress = "localhost:0"
+	*cfg.MetricsSettings.Enable = false
+
+	_, _, err := cfgStore.Set(cfg)
+	require.NoError(t, err)
+
+	ps, err := platform.New(
+		platform.ServiceConfig{},
+		platform.ConfigStore(cfgStore),
+		platform.DisableGlobalLogger(),
+	)
+	require.NoError(t, err)
+
+	require.NoError(t, ps.Start(nil))
+
+	var shutdownOnce sync.Once
+	shutdown := func() {
+		shutdownOnce.Do(func() {
+			if c := ps.Cluster(); c != nil {
+				c.StopInterNodeCommunication()
+			}
+			assert.NoError(t, ps.Shutdown())
+			assert.NoError(t, ps.ShutdownConfig())
+		})
+	}
+	t.Cleanup(shutdown)
+
+	return ps, shutdown
+}
+
+func TestClusterRegistrationOptInDisabled(t *testing.T) {
+	ps := newMockBackedPlatformService(t, func(cfg *model.Config) {
+		*cfg.ClusterSettings.Enable = false
+		*cfg.SqlSettings.DriverName = model.DatabaseDriverPostgres
+	})
+
+	assert.Nil(t, ps.Cluster(), "Cluster() must be nil when ClusterSettings.Enable is false")
+	assert.True(t, ps.IsLeader(), "IsLeader() must be true when clustering is disabled")
+	assert.Empty(t, ps.ClusterNodeID(), "ClusterNodeID() must be empty when clustering is disabled")
+}
+
+func TestClusterRegistrationNonPostgresReturnsNil(t *testing.T) {
+	for _, driver := range []string{"mysql", ""} {
+		t.Run("driver="+driver, func(t *testing.T) {
+			// SqlSettings.isValid() rejects non-Postgres drivers on configStore.Set,
+			// so mutate the test memory store config directly before platform.New
+			// to exercise the registered enterprise factory's driver guard.
+			ps := newMockBackedPlatformService(t, func(cfg *model.Config) {
+				*cfg.ClusterSettings.Enable = true
+				*cfg.SqlSettings.DriverName = driver
+			})
+
+			assert.Nil(t, ps.Cluster(), "Cluster() must be nil for non-postgres driver %q", driver)
+			assert.True(t, ps.IsLeader(), "IsLeader() must be true when no cluster backend is attached")
+			assert.Empty(t, ps.ClusterNodeID())
+		})
+	}
+}
+
+func TestTwoPlatformServicesBroadcastAndCacheInvalidation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real PostgreSQL cluster integration test in short mode")
+	}
+
+	sqlSettings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
+	t.Cleanup(func() {
+		storetest.CleanupSqlSettings(sqlSettings)
+	})
+
+	clusterName := "entit" + strings.ToLower(model.NewId()[:8])
+
+	// Construct psA first so schema migrations complete before psB opens the shared DB.
+	psA, shutdownA := newPostgresPlatformService(t, sqlSettings, clusterName, "pod-a")
+	psB, shutdownB := newPostgresPlatformService(t, sqlSettings, clusterName, "pod-b")
+
+	require.NotNil(t, psA.Cluster(), "pod-a must have a pgcluster backend when clustering is enabled on Postgres")
+	require.NotNil(t, psB.Cluster(), "pod-b must have a pgcluster backend when clustering is enabled on Postgres")
+
+	psA.RegisterClusterHandlers()
+	psB.RegisterClusterHandlers()
+
+	var receivedMu sync.Mutex
+	var receivedEvents []*model.WebSocketEvent
+	psB.Cluster().RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		ev, err := model.WebSocketEventFromJSON(bytes.NewReader(msg.Data))
+		if err != nil {
+			return
+		}
+		receivedMu.Lock()
+		receivedEvents = append(receivedEvents, ev)
+		receivedMu.Unlock()
+	})
+
+	psA.Cluster().StartInterNodeCommunication()
+	psB.Cluster().StartInterNodeCommunication()
+
+	assert.Equal(t, "pod-a", psA.NodeID())
+	assert.Equal(t, "pod-b", psB.NodeID())
+	assert.Equal(t, psA.NodeID(), psA.ClusterNodeID())
+	assert.Equal(t, psB.NodeID(), psB.ClusterNodeID())
+
+	hasClusterIDs := func(ps *platform.PlatformService, want ...string) bool {
+		infos, err := ps.Cluster().GetClusterInfos()
+		if err != nil {
+			return false
+		}
+		got := make([]string, 0, len(infos))
+		for _, info := range infos {
+			got = append(got, info.Id)
+		}
+		for _, id := range want {
+			if !slices.Contains(got, id) {
+				return false
+			}
+		}
+		return true
+	}
+
+	require.Eventually(t, func() bool {
+		return hasClusterIDs(psA, "pod-a", "pod-b") && hasClusterIDs(psB, "pod-a", "pod-b")
+	}, 10*time.Second, 50*time.Millisecond, "both nodes should report each other in GetClusterInfos()")
+
+	require.Eventually(t, func() bool {
+		return psA.IsLeader() != psB.IsLeader()
+	}, 10*time.Second, 50*time.Millisecond, "exactly one node should hold cluster leadership")
+
+	// 1. Small ClusterEventPublish (inline LISTEN/NOTIFY fast path)
+	smallEvent := model.NewWebSocketEvent(model.WebsocketEventPosted, "", model.NewId(), "", nil, "")
+	smallEvent.Add("marker", "small-payload")
+	psA.Publish(smallEvent)
+
+	// 2. Large (>10 KB) ClusterEventPublish (clusterevents overflow path)
+	largePayload := strings.Repeat("A", 12*1024)
+	largeEvent := model.NewWebSocketEvent(model.WebsocketEventPostEdited, "", model.NewId(), "", nil, "")
+	largeEvent.Add("marker", "large-payload")
+	largeEvent.Add("blob", largePayload)
+	psA.Publish(largeEvent)
+
+	findReceived := func(marker string) *model.WebSocketEvent {
+		receivedMu.Lock()
+		defer receivedMu.Unlock()
+		for _, ev := range receivedEvents {
+			if ev.GetData()["marker"] == marker {
+				return ev
+			}
+		}
+		return nil
+	}
+
+	require.Eventually(t, func() bool {
+		return findReceived("small-payload") != nil && findReceived("large-payload") != nil
+	}, 10*time.Second, 50*time.Millisecond, "pod-b should receive both small and >10KB publish events from pod-a")
+
+	gotSmall := findReceived("small-payload")
+	require.NotNil(t, gotSmall)
+	assert.Equal(t, model.WebsocketEventPosted, gotSmall.EventType())
+
+	gotLarge := findReceived("large-payload")
+	require.NotNil(t, gotLarge)
+	assert.Equal(t, model.WebsocketEventPostEdited, gotLarge.EventType())
+	assert.Equal(t, largePayload, gotLarge.GetData()["blob"])
+
+	// 3. ClusterEventClearSessionCacheForUser invalidation across nodes
+	rctx := request.TestContext(t)
+	userID := model.NewId()
+	session := &model.Session{
+		Id:     model.NewId(),
+		Token:  model.NewId(),
+		UserId: userID,
+	}
+	require.NoError(t, psB.AddSessionToCache(session))
+
+	cached, err := psB.GetSession(rctx, session.Token)
+	require.NoError(t, err)
+	require.Equal(t, session.Id, cached.Id)
+
+	psA.ClearUserSessionCache(userID)
+
+	require.Eventually(t, func() bool {
+		_, getErr := psB.GetSession(rctx, session.Token)
+		return getErr != nil
+	}, 10*time.Second, 50*time.Millisecond, "pod-b should clear its local session cache after pod-a broadcasts ClearUserSessionCache")
+
+	// Cleanly stop inter-node communication and shut down both services.
+	shutdownA()
+	shutdownB()
+}
