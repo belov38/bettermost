@@ -189,4 +189,14 @@ describe('redirectSystemPath', () => {
         expect(determineRouteFromLaunchProps).not.toHaveBeenCalled();
         expect(router.replace).not.toHaveBeenCalled();
     });
+
+    it.each([
+        'bettermost://chat.example.com/landing',
+        'https://chat.example.com/landing',
+        'bettermost://chat.example.com/subpath/signup_user_complete/?id=abc123',
+    ])('should forward warm-start server onboarding link %s with asServer enabled', async (path) => {
+        expect(await redirectSystemPath({path, initial: false})).toBeNull();
+        expect(parseAndHandleDeepLink).toHaveBeenCalledWith(path, undefined, undefined, true);
+        expect(alertInvalidDeepLink).not.toHaveBeenCalled();
+    });
 });

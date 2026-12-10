@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import Emm from '@mattermost/react-native-emm';
 import {match} from 'path-to-regexp';
 import {defineMessage, defineMessages, type IntlShape} from 'react-intl';
 import {Alert} from 'react-native';
@@ -304,6 +305,16 @@ const handleMobileQrLoginOnce = (serverUrl: string, token: string, intlShape?: I
     return entry.result;
 };
 
+const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
+
+const isServerBlockedByManagedConfig = (targetUrl: string): boolean => {
+    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+    if (managedConfig?.allowOtherServers !== 'false' || !managedConfig?.serverUrl) {
+        return false;
+    }
+    return normalizeServerUrlForCompare(managedConfig.serverUrl) !== normalizeServerUrlForCompare(targetUrl);
+};
+
 export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: IntlShape, location?: string): Promise<DeepLinkResult> {
     try {
         if (deepLink.type === DeepLink.Invalid || !deepLink.data || !deepLink.data.serverUrl) {
@@ -319,6 +330,12 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
 
         // After checking the server for http & https then we add it
         if (!existingServerUrl) {
+            if (isServerBlockedByManagedConfig(deepLink.data.serverUrl)) {
+                const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
+                Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+                return {error: true, alertShown: true};
+            }
+
             const theme = EphemeralStore.getTheme() || getDefaultThemeByAppearance();
 
             if (deepLink.type === DeepLink.MagicLink && 'token' in deepLink.data) {
@@ -330,7 +347,11 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
                 return {error: false};
             }
             if (NavigationStore.getVisibleScreen() === Screens.SERVER) {
-                updateParams({serverUrl: deepLink.data.serverUrl});
+                updateParams({
+                    serverUrl: deepLink.data.serverUrl,
+                    extra: deepLink,
+                    launchType: currentServerUrl ? Launch.AddServerFromDeepLink : Launch.DeepLink,
+                });
             } else if (!NavigationStore.getScreensInStack().includes(Screens.SERVER)) {
                 addNewServer(theme, deepLink.data.serverUrl, undefined, deepLink);
             }
@@ -342,6 +363,8 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
             DatabaseManager.setActiveServerDatabase(existingServerUrl);
             WebsocketManager.initializeClient(existingServerUrl, 'DeepLink');
             await NavigationStore.waitUntilScreenHasLoaded(Screens.HOME);
+        } else if (deepLink.type === DeepLink.Server && NavigationStore.getVisibleScreen() === Screens.SERVER) {
+            await navigateToRoot();
         }
 
         const {database} = DatabaseManager.getServerDatabaseAndOperator(existingServerUrl);
@@ -519,7 +542,7 @@ type ServerPathParams = {
 }
 
 export const matchServerDeepLink = match<ServerPathParams>(':serverUrl/{:path}{/*subpath}', {decode: decodeURIComponent});
-const reservedWords = ['login', 'signup', 'admin_console'];
+const reservedWords = ['login', 'signup', 'signup_user_complete', 'signup_email', 'landing', 'admin_console'];
 
 export function extractServerUrl(url: string) {
     const deepLinkUrl = decodeURIComponent(url).replace(/\.{2,}/g, '').replace(/\/+/g, '/');
@@ -547,16 +570,14 @@ export function extractServerUrl(url: string) {
 
         let extra = '';
 
-        if (!path || reservedWords.includes(path)) {
+        if (!path || reservedWords.includes(path.toLowerCase())) {
             return stripTrailingSlashes(matched.params.serverUrl);
         }
 
         if (subpath && subpath.length > 0) {
-            if (reservedWords.includes(subpath[subpath.length - 1])) {
-                subpath.pop();
-            }
-
-            extra = subpath.join('/');
+            const reservedIndex = subpath.findIndex((segment) => reservedWords.includes(segment.toLowerCase()));
+            const remaining = reservedIndex === -1 ? subpath : subpath.slice(0, reservedIndex);
+            extra = remaining.join('/');
         }
 
         if (extra) {
