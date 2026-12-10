@@ -168,6 +168,7 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 	delete(o.dispatchedRuns, runID)
 	delete(o.admittedOnGen, runID)
 	delete(o.admittedEnvRevByRun, runID)
+	delete(o.admittedOwnerByRun, runID)
 	delete(o.pendingRemoteAdmission, runID)
 	delete(o.dispatchedHandoff, runID)
 	if set := o.activeEnvRuns[envID]; set != nil {
@@ -450,17 +451,25 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 	// Always fence socket closure to BOTH the intended environment credential hash AND the
 	// monotonic connection-establishment revision ceiling (env.UpdateAt) so a delayed close RPC
 	// can NEVER kill a healthy replacement runner even after a same-token reconnect (Majors #7 & #8).
+	// Reject an operation missing its initial revision (<= 0) BEFORE attempting a fenced close
+	// rather than falling back to a fresh revision (Minor #7).
 	expectedTokenHash := strings.TrimSpace(env.AuthTokenHash)
 	expectedMaxConnRev := env.UpdateAt
+	if expectedMaxConnRev <= 0 {
+		return false, nil, "", nil
+	}
+	localApplied := true
 	if o.gateway != nil {
-		o.gateway.CloseEnvironmentFencedWithRev(env.Id, intentionalSuspend, expectedTokenHash, expectedMaxConnRev)
+		localApplied = o.gateway.CloseEnvironmentFencedWithRev(env.Id, intentionalSuspend, expectedTokenHash, expectedMaxConnRev)
 	}
 	if o.runnerRouter == nil {
-		return true, nil, "", nil
+		return localApplied, nil, "", nil
 	}
 	// Route CloseEnvironment to any remote peer named in ConnectedNodeId regardless of env.Status
 	// (including Provisioning/Waking sockets mid-hello and Degraded environments with active
-	// disconnect/grace state on the peer).
+	// disconnect/grace state on the peer). Keep expectedMaxConnRev strictly immutable across
+	// owner rediscovery so ownership moving to a replacement socket with a higher revision
+	// can never authorize closing that replacement (Major #7 / Minor #7).
 	target := strings.TrimSpace(env.ConnectedNodeId)
 	if target == "" || target == o.nodeID {
 		fresh, gErr := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id)
@@ -472,16 +481,10 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 			if expectedTokenHash == "" {
 				expectedTokenHash = strings.TrimSpace(fresh.AuthTokenHash)
 			}
-			// Keep the operation's original expectedMaxConnRev ceiling strictly immutable across
-			// owner rediscovery so ownership moving to a replacement socket with a higher revision
-			// can never authorize closing that replacement (Major #7).
-			if expectedMaxConnRev == 0 {
-				expectedMaxConnRev = fresh.UpdateAt
-			}
 		}
 	}
 	if target == "" || target == o.nodeID {
-		return true, nil, "", nil
+		return localApplied, nil, "", nil
 	}
 	if !o.runnerRouter.IsPeerLive(target) {
 		if o.runnerRouter.IsPeerPresent(target) {
@@ -519,7 +522,7 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 			}
 		}
 	}
-	return true, snapMap, target, nil
+	return localApplied && applied, snapMap, target, nil
 }
 
 // resolveOwnerNodeID resolves a post-repair ownerRef (either a verbatim node ID or a compact

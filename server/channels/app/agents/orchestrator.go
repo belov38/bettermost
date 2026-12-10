@@ -489,6 +489,7 @@ type Orchestrator struct {
 	dispatchedRuns          map[string]uint64                       // runID -> connection generation on which server.start_turn was sent or verified via hello/event
 	admittedOnGen           map[string]uint64                       // runID -> local connection generation (post-hello) on which StartTurn freshly admitted this run
 	admittedEnvRevByRun     map[string]int64                        // runID -> parent environment revision captured atomically inside SaveRun for cross-pod admission fencing (Major #3)
+	admittedOwnerByRun      map[string]string                       // runID -> parent environment owner node ID captured atomically inside SaveRun; preserved through scheduled drain retries (Major #2)
 	pendingRemoteAdmission  map[string]pendingRemoteAdmissionEntry  // runID -> unacknowledged queued-admission RPC awaiting bounded retry against original observedEnvRev (Major #3)
 	nextReplaySeq           atomic.Uint64                           // orchestrator-wide monotonic sequence for pendingReplayVersion (prevents version-1 ABA)
 	pendingReplayVersion    map[string]uint64                       // runID -> monotonic retry version for undelivered runtime request replay
@@ -576,6 +577,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		dispatchedRuns:          make(map[string]uint64),
 		admittedOnGen:           make(map[string]uint64),
 		admittedEnvRevByRun:     make(map[string]int64),
+		admittedOwnerByRun:      make(map[string]string),
 		pendingRemoteAdmission:  make(map[string]pendingRemoteAdmissionEntry),
 		pendingReplayVersion:    make(map[string]uint64),
 		incompleteHelloGen:      make(map[string]uint64),
@@ -3804,7 +3806,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 	unlockEnv()
 
-	// Retain prompt, effort, and original admitted environment revision until EventRunStarted or untrackRun.
+	// Retain prompt, effort, and original admitted environment owner & revision until EventRunStarted or untrackRun.
 	o.mu.Lock()
 	o.queuedRunPrompt[run.Id] = StartTurnRequest{
 		Prompt:          req.Prompt,
@@ -3814,14 +3816,19 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	if observedEnvRev > 0 {
 		o.admittedEnvRevByRun[run.Id] = observedEnvRev
 	}
+	if admittedOwner != "" {
+		o.admittedOwnerByRun[run.Id] = admittedOwner
+	}
 	o.mu.Unlock()
+
+	capturedRemoteOwner := admittedOwner != "" && admittedOwner != o.nodeID
 
 	// If another run is already active (executing OR already dispatched/queued), keep this run queued.
 	// Cross-pod note: because lockThread is node-local, the previously active run on a remote peer may
 	// have finished and run tryDispatchNextQueued before our SaveRun committed; re-check Postgres once
-	// when not locally connected so this run is never stranded in status=queued.
+	// when targeting a remote owner or not locally connected so this run is never stranded in status=queued.
 	recheckFailed := false
-	if anyActiveRun != nil && o.runnerRouter != nil && !o.gateway.IsConnected(thread.EnvironmentId) {
+	if anyActiveRun != nil && o.runnerRouter != nil && (capturedRemoteOwner || !o.gateway.IsConnected(thread.EnvironmentId)) {
 		latestRuns, listErr := o.store.ListRunsByThread(masterCtx, thread.Id, 0)
 		if listErr != nil {
 			recheckFailed = true
@@ -3842,11 +3849,12 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 			// Recheck failed transiently; schedule a drain retry so the run cannot strand if the peer already went idle.
 			o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
 		} else {
-			// Register/attempt remote admission against the captured remote owner + positive revision
-			// BEFORE the managed-environment wake branch and keep it active across wake so a
-			// transiently unreachable remote pod running R1 on an incomplete socket never strands R2 (Major #4).
+			// Drive remote admission retry registration strictly from capturedRemoteOwner (NEVER
+			// suppressed by a surviving stale local socket!) BEFORE the managed-environment wake
+			// branch and keep it active across wake so a transiently unreachable remote pod running
+			// R1 on an incomplete socket never strands R2 (Majors #3 & #4).
 			remoteAdmitted := false
-			if o.runnerRouter != nil && !o.gateway.IsConnected(thread.EnvironmentId) && ((admittedOwner != "" && admittedOwner != o.nodeID && observedEnvRev > 0) || o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId) != "") {
+			if o.runnerRouter != nil && ((capturedRemoteOwner && observedEnvRev > 0) || (!o.gateway.IsConnected(thread.EnvironmentId) && o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId) != "")) {
 				if gen, remote, dErr := o.dispatchRunToRunnerWithAdmission(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns, true, admittedOwner, observedEnvRev); dErr == nil && remote {
 					if gen > 0 {
 						o.deferRemoteDispatchedHandoff(thread.Id, thread.EnvironmentId, run.Id, run.DriverKind)
@@ -3881,6 +3889,25 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// ownership on a remote pod (Major #3).
 	gen, remote, err := o.dispatchRunToRunnerWithAdmission(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns, true, admittedOwner, observedEnvRev)
 	if err != nil {
+		if o.runnerRouter != nil && capturedRemoteOwner && observedEnvRev > 0 && !errors.Is(err, ErrRunnerConnChanged) {
+			// On an idle thread targeting a captured remote owner, ANY transient dispatch error
+			// (including ErrPeerUnavailable, ErrPeerRoutingUnsupported, ErrRunnerQueueFull,
+			// ErrRunnerNotConnected) MUST register pendingRemoteAdmission so the turn retries
+			// strictly against admittedOwner until acknowledged, fenced out, or no longer queued (Majors #2 & #3).
+			o.mu.Lock()
+			o.pendingRemoteAdmission[run.Id] = pendingRemoteAdmissionEntry{
+				threadID:       thread.Id,
+				envID:          thread.EnvironmentId,
+				ownerNodeID:    admittedOwner,
+				observedEnvRev: observedEnvRev,
+			}
+			o.mu.Unlock()
+			o.scheduleRemoteAdmissionRetry(thread.Id, run.Id, 25*time.Millisecond)
+			if errors.Is(err, ErrRunnerNotConnected) {
+				o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId)
+			}
+			return run, nil
+		}
 		if errors.Is(err, ErrRunnerNotConnected) {
 			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
 				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
@@ -7892,13 +7919,29 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 
 		o.mu.Lock()
 		origAdmittedRev := o.admittedEnvRevByRun[r.Id]
+		origAdmittedOwner := o.admittedOwnerByRun[r.Id]
 		o.mu.Unlock()
 		var (
 			gen    uint64
 			remote bool
 		)
-		if !o.gateway.IsConnected(thread.EnvironmentId) && origAdmittedRev > 0 {
-			gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, true, "", origAdmittedRev)
+		// Preserve captured (origAdmittedOwner, origAdmittedRev) across scheduled drain retries,
+		// and when clustered with no captured owner, consult authoritative DB ownership before
+		// allowing local gateway dispatch so a surviving stale local socket can NEVER steal a
+		// queued turn owned by another pod (Major #2).
+		effectiveOwner := origAdmittedOwner
+		if effectiveOwner == "" && o.runnerRouter != nil {
+			if env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); envErr == nil && env != nil {
+				if dbOwner := strings.TrimSpace(env.ConnectedNodeId); dbOwner != "" && dbOwner != o.nodeID {
+					effectiveOwner = dbOwner
+				}
+			}
+		}
+		capturedRemoteOwner := effectiveOwner != "" && effectiveOwner != o.nodeID
+		if origAdmittedRev > 0 && (capturedRemoteOwner || !o.gateway.IsConnected(thread.EnvironmentId)) {
+			gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, true, effectiveOwner, origAdmittedRev)
+		} else if capturedRemoteOwner {
+			gen, remote, err = o.dispatchRunToRunnerWithAdmission(masterCtx, thread, r, prompt, triggerPost, runs, false, effectiveOwner, 0)
 		} else {
 			gen, remote, err = o.dispatchRunToRunner(masterCtx, thread, r, prompt, triggerPost, runs)
 		}
@@ -7906,6 +7949,7 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 			if errors.Is(err, ErrRunnerConnChanged) {
 				o.mu.Lock()
 				delete(o.admittedEnvRevByRun, r.Id)
+				delete(o.admittedOwnerByRun, r.Id)
 				delete(o.pendingRemoteAdmission, r.Id)
 				o.mu.Unlock()
 				return
@@ -7952,7 +7996,7 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 						o.scheduleQueuedDrain(thread.Id, nextWakeRetryDelay(retryDelay))
 					}
 				}
-			} else if errors.Is(err, ErrRunnerQueueFull) || o.isEnvConnectedByID(masterCtx, thread.EnvironmentId) {
+			} else if errors.Is(err, ErrRunnerQueueFull) || errors.Is(err, ErrPeerUnavailable) || errors.Is(err, ErrPeerRoutingUnsupported) || o.isEnvConnectedByID(masterCtx, thread.EnvironmentId) {
 				o.scheduleQueuedDrain(thread.Id, nextDrainDelay(retryDelay))
 			}
 			return
@@ -8048,7 +8092,10 @@ func (o *Orchestrator) scheduleRemoteAdmissionRetry(threadID, runID string, dela
 			o.releaseRemoteRunTracking(entry.envID, runID)
 			return
 		}
-		if o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
+		// Only cancel remote admission retry due to a local socket when the retry did NOT capture
+		// a specific remote owner node; if entry.ownerNodeID names another pod, a stale or
+		// reappearing local socket on this pod MUST NEVER suppress delivery to entry.ownerNodeID (Major #3).
+		if (entry.ownerNodeID == "" || entry.ownerNodeID == o.nodeID) && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
 			o.mu.Lock()
 			delete(o.pendingRemoteAdmission, runID)
 			o.mu.Unlock()
@@ -8589,6 +8636,7 @@ func (o *Orchestrator) untrackRun(envID, runID string, thread *model.AgentThread
 	delete(o.dispatchedRuns, runID)
 	delete(o.admittedOnGen, runID)
 	delete(o.admittedEnvRevByRun, runID)
+	delete(o.admittedOwnerByRun, runID)
 	delete(o.pendingRemoteAdmission, runID)
 	delete(o.pendingReplayVersion, runID)
 	delete(o.queuedRunPrompt, runID)
@@ -8933,6 +8981,7 @@ func (o *Orchestrator) detachTrackedEnvStreamsForRuns(envID string, requestedRun
 		delete(o.dispatchedRuns, id)
 		delete(o.admittedOnGen, id)
 		delete(o.admittedEnvRevByRun, id)
+		delete(o.admittedOwnerByRun, id)
 		delete(o.pendingRemoteAdmission, id)
 		delete(o.pendingReplayVersion, id)
 		delete(o.queuedRunPrompt, id)
@@ -9087,6 +9136,13 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 		if remoteSnapshots != nil {
 			remoteSnap = remoteSnapshots[runID]
 		}
+		if remoteSnap == nil {
+			// Consult BOTH detachedSnapshots and pendingRepairSnapshots under lockRun BEFORE
+			// CancelRunWithSnapshot so a concurrent peer FetchDetachedRunSnapshots (which already
+			// detached the live projector stream into detachedSnapshots) or prior failed write
+			// (in pendingRepairSnapshots) still persists the full tail, tool calls, and annotations (Major #1).
+			remoteSnap = o.localWarmSnapshotForRunLocked(runID, false)
+		}
 
 		if hasMeta {
 			detachedSnap, cancelErr := o.projector.CancelRunWithSnapshot(masterCtx, meta, remoteSnap, safeMsg)
@@ -9104,12 +9160,16 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 				}
 				if _, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, runID, rawFromCode, reason); finErr == nil {
 					o.clearPendingFinalText(runID)
+					o.ackDetachedSnapshots([]string{runID})
 					if remoteOwnerNodeID != "" && remoteOwnerNodeID != o.nodeID {
 						ackedRemoteIDs = append(ackedRemoteIDs, runID)
 					}
 				}
-			} else if remoteOwnerNodeID != "" && remoteOwnerNodeID != o.nodeID {
-				ackedRemoteIDs = append(ackedRemoteIDs, runID)
+			} else {
+				o.ackDetachedSnapshots([]string{runID})
+				if remoteOwnerNodeID != "" && remoteOwnerNodeID != o.nodeID {
+					ackedRemoteIDs = append(ackedRemoteIDs, runID)
+				}
 			}
 		} else {
 			o.projector.DropRunStream(runID)

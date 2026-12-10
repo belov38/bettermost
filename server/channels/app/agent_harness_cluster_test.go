@@ -16,9 +16,12 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/plugin"
+	"github.com/mattermost/mattermost/server/public/plugin/plugintest"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
@@ -371,4 +374,80 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 	require.Nil(t, appErr)
 	assert.Equal(t, "prefix + tail", finalPost.Message)
 	assert.Equal(t, afterWinner.UpdateAt, finalPost.UpdateAt)
+
+	// Round 21 Major #5: Verify MessagesWillBeConsumed read-hook mutations are NEVER persisted
+	// back to PostgreSQL by harnessAppHost.UpdateResponsePostIfUnmodified, while MessageWillBeUpdated
+	// still runs on the write path!
+	t.Run("bypasses_MessagesWillBeConsumed_on_read_while_running_MessageWillBeUpdated_on_write", func(t *testing.T) {
+		var mockAPI plugintest.API
+		mockAPI.On("LoadPluginConfiguration", mock.Anything).Return(nil)
+		tearDown, _, _ := SetAppEnvironmentWithPlugins(t, []string{`
+			package main
+
+			import (
+				"github.com/mattermost/mattermost/server/public/model"
+				"github.com/mattermost/mattermost/server/public/plugin"
+			)
+
+			type MyPlugin struct {
+				plugin.MattermostPlugin
+			}
+
+			func (p *MyPlugin) MessagesWillBeConsumed(posts []*model.Post) []*model.Post {
+				for _, post := range posts {
+					post.Message = "display-mutated:" + post.Message
+					delete(post.Props, "persisted_custom_prop")
+				}
+				return posts
+			}
+
+			func (p *MyPlugin) MessageWillBeUpdated(c *plugin.Context, newPost, oldPost *model.Post) (*model.Post, string) {
+				newPost.AddProp("write_hook_ran", "yes")
+				return newPost, ""
+			}
+
+			func main() {
+				plugin.ClientMain(&MyPlugin{})
+			}
+		`}, th.App, func(*model.Manifest) plugin.API { return &mockAPI })
+		t.Cleanup(tearDown)
+
+		p, _, pErr := th.App.CreatePost(rctx, &model.Post{
+			UserId:    th.BasicUser.Id,
+			ChannelId: th.BasicChannel.Id,
+			RootId:    rootPost.Id,
+			Message:   "raw prefix",
+			Props: model.StringInterface{
+				"harness_status":        string(model.AgentRunStatusRunning),
+				"persisted_custom_prop": "must-survive",
+			},
+		}, th.BasicChannel, model.CreatePostFlags{})
+		require.Nil(t, pErr)
+
+		// Sanity check: App.GetSinglePost DOES run MessagesWillBeConsumed (strips persisted_custom_prop).
+		consumed, cErr := th.App.GetSinglePost(rctx, p.Id, false)
+		require.Nil(t, cErr)
+		assert.Equal(t, "display-mutated:raw prefix", consumed.Message)
+		assert.Nil(t, consumed.GetProp("persisted_custom_prop"))
+
+		// harnessAppHost.GetPost reads authoritative post directly without MessagesWillBeConsumed.
+		authPost, gErr := host.GetPost(rctx, p.Id)
+		require.NoError(t, gErr)
+		assert.Equal(t, "raw prefix", authPost.Message)
+		assert.Equal(t, "must-survive", authPost.GetProp("persisted_custom_prop"))
+
+		// Conditional repair persists terminal update without losing persisted_custom_prop
+		// AND still invokes MessageWillBeUpdated on the write path!
+		err := host.UpdateResponsePostIfUnmodified(rctx, p.Id, authPost.UpdateAt, "raw prefix + tail", model.StringInterface{
+			"harness_status": string(model.AgentRunStatusInterrupted),
+		}, true)
+		require.NoError(t, err)
+
+		stored, sErr := th.Server.Store().Post().GetSingle(rctx, p.Id, false)
+		require.NoError(t, sErr)
+		assert.Equal(t, "raw prefix + tail", stored.Message, "MessagesWillBeConsumed display prefix must not be persisted")
+		assert.Equal(t, "must-survive", stored.GetProp("persisted_custom_prop"), "prop stripped by MessagesWillBeConsumed must survive conditional repair")
+		assert.Equal(t, "yes", stored.GetProp("write_hook_ran"), "MessageWillBeUpdated hook must still run on conditional repair write path")
+		assert.Equal(t, string(model.AgentRunStatusInterrupted), stored.GetProp("harness_status"))
+	})
 }

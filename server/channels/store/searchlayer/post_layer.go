@@ -93,6 +93,15 @@ func (s SearchPostStore) Update(rctx request.CTX, newPost, oldPost *model.Post) 
 	return post, err
 }
 
+func (s SearchPostStore) UpdateIfUnmodified(rctx request.CTX, newPost, oldPost *model.Post, expectedUpdateAt int64, requireNonTerminalHarness bool) (*model.Post, error) {
+	post, err := s.PostStore.UpdateIfUnmodified(rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness)
+
+	if err == nil {
+		s.indexPost(rctx, post)
+	}
+	return post, err
+}
+
 func (s *SearchPostStore) Overwrite(rctx request.CTX, post *model.Post) (*model.Post, error) {
 	post, err := s.PostStore.Overwrite(rctx, post)
 	if err == nil {

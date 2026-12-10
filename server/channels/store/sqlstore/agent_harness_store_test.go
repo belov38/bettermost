@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -2502,19 +2503,34 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "prefix + tail", persisted.Message, "competing update must never overwrite finalized post")
 
-			// Round 20 Major #9: deadline-free outer context (context.Background()) + connect_timeout=1
-			// where startup succeeds quickly and checkTSA stalls forever -> MUST abort promptly via dialCtx deadline!
+			// Round 20 Major #9 + Round 21 Minor #9: deadline-free outer context (context.Background())
+			// + connect_timeout=1 where startup succeeds quickly and checkTSA stalls forever -> MUST
+			// confirm receipt of the TSA query and abort promptly via dialCtx deadline, with an
+			// independent socket-closing watchdog so a regression fails fast instead of hanging!
 			_, rewriteStallDSN := parseAndRewritePostgresDSN(t, *sqlStore.settings.DataSource)
 			lnStall, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = lnStall.Close() })
 			stallDone := make(chan struct{})
-			t.Cleanup(func() { close(stallDone) })
+			tsaReceived := make(chan struct{})
+			var closeAcceptedMu sync.Mutex
+			var acceptedConn net.Conn
+			t.Cleanup(func() {
+				close(stallDone)
+				closeAcceptedMu.Lock()
+				if acceptedConn != nil {
+					_ = acceptedConn.Close()
+				}
+				closeAcceptedMu.Unlock()
+			})
 			go func() {
 				nc, aErr := lnStall.Accept()
 				if aErr != nil {
 					return
 				}
+				closeAcceptedMu.Lock()
+				acceptedConn = nc
+				closeAcceptedMu.Unlock()
 				defer func() { _ = nc.Close() }()
 				var hdr [8]byte
 				if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
@@ -2535,8 +2551,13 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 						return
 					}
 				}
-				// Startup completes fast, then intentionally NEVER replies to checkTSA query.
+				// Startup completes fast; read the incoming checkTSA query to confirm pq reached checkTSA,
+				// then intentionally NEVER reply.
 				_, _ = nc.Write([]byte{'R', 0, 0, 0, 8, 0, 0, 0, 0, 'Z', 0, 0, 0, 5, 'I'})
+				qBuf := make([]byte, 512)
+				if n, rErr := nc.Read(qBuf); rErr == nil && n > 0 && qBuf[0] == 'Q' {
+					close(tsaReceived)
+				}
 				<-stallDone
 			}()
 			baseStallDSN := rewriteStallDSN(lnStall.Addr().String())
@@ -2547,14 +2568,42 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			})
 			stallConnector, err := newTrackedPQConnector(stallDSN)
 			require.NoError(t, err)
-			stallStart := time.Now()
-			stallConn, stallErr := stallConnector.Connect(context.Background())
-			stallElapsed := time.Since(stallStart)
-			if stallConn != nil {
-				_ = stallConn.Close()
+			type stallResult struct {
+				conn    driver.Conn
+				err     error
+				elapsed time.Duration
 			}
-			require.Error(t, stallErr, "deadline-free Connect(context.Background()) with connect_timeout=1 must abort stalled checkTSA")
-			assert.Less(t, stallElapsed, 3*time.Second, "stalled checkTSA with connect_timeout=1 must abort promptly, not hang indefinitely")
+			stallResCh := make(chan stallResult, 1)
+			go func() {
+				t0 := time.Now()
+				c, cErr := stallConnector.Connect(context.Background())
+				stallResCh <- stallResult{conn: c, err: cErr, elapsed: time.Since(t0)}
+			}()
+			select {
+			case <-tsaReceived:
+			case <-time.After(3 * time.Second):
+				closeAcceptedMu.Lock()
+				if acceptedConn != nil {
+					_ = acceptedConn.Close()
+				}
+				closeAcceptedMu.Unlock()
+				t.Fatal("proxy never received checkTSA query from pq")
+			}
+			select {
+			case res := <-stallResCh:
+				if res.conn != nil {
+					_ = res.conn.Close()
+				}
+				require.Error(t, res.err, "deadline-free Connect(context.Background()) with connect_timeout=1 must abort stalled checkTSA")
+				assert.Less(t, res.elapsed, 3*time.Second, "stalled checkTSA with connect_timeout=1 must abort promptly, not hang indefinitely")
+			case <-time.After(4 * time.Second):
+				closeAcceptedMu.Lock()
+				if acceptedConn != nil {
+					_ = acceptedConn.Close()
+				}
+				closeAcceptedMu.Unlock()
+				t.Fatal("Connect(context.Background()) hung past watchdog timeout during stalled checkTSA")
+			}
 
 			// CodeRabbit #4875560059: verify the reverse timeout ordering (connect_timeout=1 shorter than
 			// outer Connect deadline=4s): startup succeeds quickly, pq clears its deadline before checkTSA,

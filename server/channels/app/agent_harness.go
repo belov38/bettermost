@@ -221,9 +221,14 @@ func (h *harnessAppHost) CreatePost(rctx request.CTX, post *model.Post) (*model.
 }
 
 func (h *harnessAppHost) GetPost(rctx request.CTX, postID string) (*model.Post, error) {
-	p, appErr := h.app().GetSinglePost(rctx, postID, false)
-	if appErr != nil {
-		return nil, appErr
+	// Read the authoritative post directly from the post store (bypassing MessagesWillBeConsumed
+	// display hooks) so repair/merge inputs never see plugin-mutated display-only props or text (Major #5).
+	p, err := h.app().Srv().Store().Post().GetSingle(rctx, postID, false)
+	if err != nil {
+		return nil, err
+	}
+	if p.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("Post", postID)
 	}
 	return p, nil
 }
@@ -238,9 +243,12 @@ func (h *harnessAppHost) DeletePost(rctx request.CTX, postID string, deleteByID 
 
 func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, message string, props model.StringInterface, _ bool) error {
 	a := h.app()
-	existing, appErr := a.GetSinglePost(rctx, postID, false)
-	if appErr != nil {
-		return appErr
+	existing, err := a.Srv().Store().Post().GetSingle(store.RequestContextWithMaster(rctx), postID, true)
+	if err != nil {
+		return err
+	}
+	if existing.DeleteAt != 0 {
+		return store.NewErrNotFound("Post", postID)
 	}
 	updated := existing.Clone()
 	// Never overwrite a non-empty persisted response with an empty string (e.g. on replay after stream eviction).
@@ -250,7 +258,7 @@ func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, mes
 	for k, v := range props {
 		updated.AddProp(k, v)
 	}
-	_, _, appErr = a.UpdatePost(rctx, updated, nil)
+	_, _, appErr := a.UpdatePost(rctx, updated, nil)
 	if appErr != nil {
 		return appErr
 	}
@@ -260,13 +268,15 @@ func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, mes
 // UpdateResponsePostIfUnmodified applies a terminal response-post write through the full
 // App.UpdatePost path (preserving MessageWillBeUpdated hooks, edit-history archiving, root-post
 // revision updates, and post-commit broadcast) with row-locked CAS preconditions on
-// expectedUpdateAt and nonterminal harness_status (Majors #1 & #8).
+// expectedUpdateAt and nonterminal harness_status (Majors #1, #5 & #8).
 func (h *harnessAppHost) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface, _ bool) error {
 	a := h.app()
 	masterCtx := store.RequestContextWithMaster(rctx)
-	existing, appErr := a.GetSinglePost(masterCtx, postID, false)
-	if appErr != nil {
-		return appErr
+	// Read the authoritative post directly from the master store WITHOUT running
+	// MessagesWillBeConsumed so display-only read-hook mutations are never persisted back to PostgreSQL (Major #5).
+	existing, storeErr := a.Srv().Store().Post().GetSingle(masterCtx, postID, true)
+	if storeErr != nil {
+		return storeErr
 	}
 	if existing.DeleteAt != 0 {
 		return store.NewErrNotFound("Post", postID)
@@ -285,7 +295,7 @@ func (h *harnessAppHost) UpdateResponsePostIfUnmodified(rctx request.CTX, postID
 	for k, v := range props {
 		updated.AddProp(k, v)
 	}
-	_, _, appErr = a.UpdatePost(masterCtx, updated, &model.UpdatePostOptions{
+	_, _, appErr := a.UpdatePost(masterCtx, updated, &model.UpdatePostOptions{
 		ExpectedUpdateAt:          expectedUpdateAt,
 		RequireNonTerminalHarness: true,
 	})

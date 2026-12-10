@@ -312,7 +312,7 @@ describe('harness websocket event handlers', () => {
             create_at: 10,
         };
 
-        harnessStore.setRunDetail(SERVER_URL, 'run1', {
+        harnessStore.setRunDetail(SERVER_URL, {
             run: baseRun,
             thread: baseThread,
             items: [],
@@ -333,7 +333,7 @@ describe('harness websocket event handlers', () => {
 
         // While GET is in flight:
         // 1) WS delivers approval resolution for req1
-        handleAgentRuntimeRequestEvent(SERVER_URL, {
+        await handleAgentRuntimeRequestEvent(SERVER_URL, {
             event: 'agent_runtime_request_resolved',
             data: {
                 request: {
@@ -345,7 +345,7 @@ describe('harness websocket event handlers', () => {
         } as WebSocketMessage<AgentRuntimeRequestEventData>);
 
         // 2) WS opens a brand new request req2 for the same run
-        handleAgentRuntimeRequestEvent(SERVER_URL, {
+        await handleAgentRuntimeRequestEvent(SERVER_URL, {
             event: 'agent_runtime_request_opened',
             data: {
                 request: {
