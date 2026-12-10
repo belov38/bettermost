@@ -3,7 +3,7 @@
 
 import React, {useCallback, useMemo} from 'react';
 
-import {sortFileInfos} from 'mattermost-redux/utils/file_utils';
+import {isEmptyImage, sortFileInfos} from 'mattermost-redux/utils/file_utils';
 
 import FileAttachment from 'components/file_attachment';
 import FilePreviewModal from 'components/file_preview_modal';
@@ -65,7 +65,7 @@ export default function FileAttachmentList(props: Props) {
                 return false;
             }
             const t = getFileType(f.extension);
-            return t === FileTypes.IMAGE || t === FileTypes.VIDEO;
+            return (t === FileTypes.IMAGE && !isEmptyImage(f)) || t === FileTypes.VIDEO;
         });
 
         if ((isMulti || isSingleVideo) && allMedia) {
@@ -96,6 +96,9 @@ export default function FileAttachmentList(props: Props) {
                     compactDisplay={compactDisplay}
                     isInPermalink={isInPermalink}
                     disableActions={props.disableActions}
+                    disableDownload={props.disableDownload}
+                    handleFileDropdownOpened={props.handleFileDropdownOpened}
+                    overrideGenerateFileDownloadUrl={props.overrideGenerateFileDownloadUrl}
                 />
             );
         }
@@ -121,7 +124,7 @@ export default function FileAttachmentList(props: Props) {
                     handleFileDropdownOpened={props.handleFileDropdownOpened}
                     preventDownload={props.disableDownload}
                     disableActions={props.disableActions}
-                    disableThumbnail={isDeleted}
+                    disableThumbnail={isDeleted || isEmptyImage(fileInfo)}
                     disablePreview={isDeleted}
                     overrideGenerateFileDownloadUrl={props.overrideGenerateFileDownloadUrl}
                 />,
