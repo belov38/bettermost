@@ -4,6 +4,7 @@
 package pgcluster
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"time"
 
@@ -32,6 +33,7 @@ type Host interface {
 	GenerateSupportPacket(rctx request.CTX, options *model.SupportPacketOptions) ([]model.FileData, error)
 	DatabaseTypeAndSchemaVersion() (string, string, error)
 	ClientConfigHash() string
+	ClusterAuthKey() []byte
 	InvokeClusterLeaderChangedListeners()
 }
 
@@ -155,6 +157,18 @@ func (h *platformHost) ClientConfigHash() string {
 	return h.ps.ClientConfigHash()
 }
 
+func (h *platformHost) ClusterAuthKey() []byte {
+	if h.ps == nil {
+		return nil
+	}
+	key := h.ps.AsymmetricSigningKey()
+	if key == nil || key.D == nil {
+		return nil
+	}
+	sum := sha256.Sum256(key.D.Bytes())
+	return sum[:]
+}
+
 func (h *platformHost) InvokeClusterLeaderChangedListeners() {
 	if h.ps == nil {
 		return
@@ -255,6 +269,16 @@ func WithListenerReconnectBounds(minReconnect, maxReconnect time.Duration) Optio
 		}
 		if maxReconnect > 0 {
 			c.maxReconnectInterval = maxReconnect
+		}
+	}
+}
+
+// WithInvAllRetryInterval configures how often outboundWorker retries a pending
+// coalesced ClusterEventInvalidateAllCaches after a transient MasterDB() write failure.
+func WithInvAllRetryInterval(d time.Duration) Option {
+	return func(c *Cluster) {
+		if d > 0 {
+			c.invAllRetryInterval = d
 		}
 	}
 }

@@ -280,3 +280,113 @@ func TestTwoPlatformServicesBroadcastAndCacheInvalidation(t *testing.T) {
 	shutdownA()
 	shutdownB()
 }
+
+func TestInvalidateAllCachesSkipSendPurgesRoleCaches(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real PostgreSQL role cache invalidation test in short mode")
+	}
+
+	sqlSettings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
+	t.Cleanup(func() {
+		storetest.CleanupSqlSettings(sqlSettings)
+	})
+
+	clusterName := "roleinv" + strings.ToLower(model.NewId()[:8])
+	ps, shutdown := newPostgresPlatformService(t, sqlSettings, clusterName, "pod-role-cache")
+	defer shutdown()
+
+	rctx := request.TestContext(t)
+
+	// Seed default built-in roles required by Scheme().Save() on a fresh test DB.
+	for _, role := range model.MakeDefaultRoles() {
+		_, err := ps.Store.Role().Save(role)
+		require.NoError(t, err)
+	}
+
+	// Create a team scheme + channel scheme + team + channel so both roleCache
+	// and rolePermissionsCache (ChannelHigherScopedPermissions) are exercised.
+	teamScheme, err := ps.Store.Scheme().Save(&model.Scheme{
+		DisplayName: "Team Scheme " + model.NewId()[:6],
+		Name:        "team_scheme_" + strings.ToLower(model.NewId()[:8]),
+		Description: "team scheme for role cache recovery test",
+		Scope:       model.SchemeScopeTeam,
+	})
+	require.NoError(t, err)
+
+	channelScheme, err := ps.Store.Scheme().Save(&model.Scheme{
+		DisplayName: "Channel Scheme " + model.NewId()[:6],
+		Name:        "chan_scheme_" + strings.ToLower(model.NewId()[:8]),
+		Description: "channel scheme for role cache recovery test",
+		Scope:       model.SchemeScopeChannel,
+	})
+	require.NoError(t, err)
+
+	team, err := ps.Store.Team().Save(&model.Team{
+		DisplayName: "Role Test Team",
+		Name:        "team" + strings.ToLower(model.NewId()[:8]),
+		Email:       "role-test@example.com",
+		Type:        model.TeamOpen,
+		SchemeId:    &teamScheme.Id,
+	})
+	require.NoError(t, err)
+
+	_, err = ps.Store.Channel().Save(rctx, &model.Channel{
+		TeamId:      team.Id,
+		DisplayName: "Role Test Channel",
+		Name:        "chan" + strings.ToLower(model.NewId()[:8]),
+		Type:        model.ChannelTypeOpen,
+		SchemeId:    &channelScheme.Id,
+	}, -1)
+	require.NoError(t, err)
+
+	higherRoleName := teamScheme.DefaultChannelUserRole
+	chanRoleName := channelScheme.DefaultChannelUserRole
+
+	// Seed initial permissions on the higher-scoped role.
+	higherRole, err := ps.Store.Role().GetByName(rctx, higherRoleName)
+	require.NoError(t, err)
+	higherRole.Permissions = []string{model.PermissionCreatePost.Id}
+	_, err = ps.Store.Role().Save(higherRole)
+	require.NoError(t, err)
+
+	// Populate both roleCache and rolePermissionsCache through LocalCacheStore.
+	got1, err := ps.Store.Role().GetByName(rctx, higherRoleName)
+	require.NoError(t, err)
+	assert.Equal(t, []string{model.PermissionCreatePost.Id}, got1.Permissions)
+
+	perms1, err := ps.Store.Role().ChannelHigherScopedPermissions([]string{chanRoleName})
+	require.NoError(t, err)
+	require.Contains(t, perms1, chanRoleName)
+	assert.Contains(t, perms1[chanRoleName].Permissions, model.PermissionCreatePost.Id)
+	assert.NotContains(t, perms1[chanRoleName].Permissions, model.PermissionEditPost.Id)
+
+	// Mutate the higher-scoped role directly in PostgreSQL (simulating another node's
+	// update whose invalidation notification was missed while this node was disconnected).
+	updatedPerms := " " + model.PermissionCreatePost.Id + " " + model.PermissionEditPost.Id
+	_, err = ps.MasterDB().Exec("UPDATE roles SET permissions = $1 WHERE name = $2", updatedPerms, higherRoleName)
+	require.NoError(t, err)
+
+	// Confirm both caches still serve stale pre-update data before recovery.
+	staleRole, err := ps.Store.Role().GetByName(rctx, higherRoleName)
+	require.NoError(t, err)
+	assert.Equal(t, []string{model.PermissionCreatePost.Id}, staleRole.Permissions)
+
+	stalePerms, err := ps.Store.Role().ChannelHigherScopedPermissions([]string{chanRoleName})
+	require.NoError(t, err)
+	assert.NotContains(t, stalePerms[chanRoleName].Permissions, model.PermissionEditPost.Id)
+
+	// Run local cluster recovery cache invalidation.
+	require.Nil(t, ps.InvalidateAllCachesSkipSend())
+
+	// Both roleCache and rolePermissionsCache must now reflect the fresh DB row.
+	freshRole, err := ps.Store.Role().GetByName(rctx, higherRoleName)
+	require.NoError(t, err)
+	assert.Contains(t, freshRole.Permissions, model.PermissionCreatePost.Id)
+	assert.Contains(t, freshRole.Permissions, model.PermissionEditPost.Id)
+
+	freshPerms, err := ps.Store.Role().ChannelHigherScopedPermissions([]string{chanRoleName})
+	require.NoError(t, err)
+	require.Contains(t, freshPerms, chanRoleName)
+	assert.Contains(t, freshPerms[chanRoleName].Permissions, model.PermissionCreatePost.Id)
+	assert.Contains(t, freshPerms[chanRoleName].Permissions, model.PermissionEditPost.Id)
+}

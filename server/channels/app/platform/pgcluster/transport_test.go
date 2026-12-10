@@ -6,8 +6,9 @@ package pgcluster
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -112,15 +113,25 @@ func (l *capturingLogger) dumpAll() string {
 }
 
 type fakeHost struct {
-	db     *sql.DB
-	nodeID string
-	cfg    *model.Config
-	logger *capturingLogger
+	db      *sql.DB
+	nodeID  string
+	cfg     *model.Config
+	logger  *capturingLogger
+	authKey []byte
 
 	masterDBCalls      atomic.Int64
 	storeCalls         atomic.Int64
 	invalidateAllCalls atomic.Int64
 	invalidateAllCh    chan struct{}
+	reloadConfigCalls  atomic.Int64
+	reloadConfigCh     chan struct{}
+	reloadConfigMu     sync.RWMutex
+	reloadConfigFn     func() error
+}
+
+func defaultTestAuthKey() []byte {
+	sum := sha256.Sum256([]byte("pgcluster-unit-test-auth-key-v1"))
+	return sum[:]
 }
 
 func newFakeHost(t *testing.T, db *sql.DB, nodeID, clusterName, dataSource, listenerDSN string) *fakeHost {
@@ -137,7 +148,9 @@ func newFakeHost(t *testing.T, db *sql.DB, nodeID, clusterName, dataSource, list
 		nodeID:          nodeID,
 		cfg:             cfg,
 		logger:          newCapturingLogger(t),
+		authKey:         defaultTestAuthKey(),
 		invalidateAllCh: make(chan struct{}, 32),
+		reloadConfigCh:  make(chan struct{}, 32),
 	}
 }
 
@@ -172,7 +185,20 @@ func (h *fakeHost) InvalidateAllCachesSkipSend() *model.AppError {
 	return nil
 }
 
-func (h *fakeHost) ReloadConfig() error { return nil }
+func (h *fakeHost) ReloadConfig() error {
+	h.reloadConfigCalls.Add(1)
+	select {
+	case h.reloadConfigCh <- struct{}{}:
+	default:
+	}
+	h.reloadConfigMu.RLock()
+	fn := h.reloadConfigFn
+	h.reloadConfigMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return nil
+}
 
 func (h *fakeHost) GetWSQueues(userID, connectionID string, seqNum int64) (*model.WSQueues, error) {
 	return nil, nil
@@ -204,10 +230,65 @@ func (h *fakeHost) DatabaseTypeAndSchemaVersion() (string, string, error) {
 
 func (h *fakeHost) ClientConfigHash() string { return "test-config-hash" }
 
+func (h *fakeHost) ClusterAuthKey() []byte {
+	if h.authKey == nil {
+		return nil
+	}
+	cp := make([]byte, len(h.authKey))
+	copy(cp, h.authKey)
+	return cp
+}
+
 func (h *fakeHost) InvokeClusterLeaderChangedListeners() {}
+
+func signTestEnvelope(t *testing.T, c *Cluster, channel string, env *wireEnvelope) []byte {
+	t.Helper()
+	cp := *env
+	if cp.Version == 0 {
+		cp.Version = wireVersion
+	}
+	if macKey := c.clusterMACKey(); len(macKey) > 0 {
+		cp.MAC = computeEnvelopeMAC(macKey, channel, c.currentFullClusterName(), &cp)
+	}
+	encoded, err := encodeWireEnvelope(&cp)
+	require.NoError(t, err)
+	return encoded
+}
+
+func resolveTestPostgresDSNFromEnv() string {
+	if dsn := os.Getenv("TEST_DATABASE_POSTGRESQL_DSN"); dsn != "" {
+		return dsn
+	}
+	if dsn := os.Getenv("MM_SQLSETTINGS_DATASOURCE"); dsn != "" {
+		return dsn
+	}
+	host := os.Getenv("CI_POSTGRES_HOST")
+	port := os.Getenv("CI_POSTGRES_PORT")
+	if host != "" || port != "" {
+		if host == "" {
+			host = "localhost"
+		}
+		if port == "" {
+			port = "5432"
+		}
+		return fmt.Sprintf("postgres://mmuser:mostest_password@%s/mattermost_test?sslmode=disable&connect_timeout=10", net.JoinHostPort(host, port))
+	}
+	return ""
+}
+
+func configureTestPostgresEnv(t *testing.T) {
+	t.Helper()
+	if os.Getenv("TEST_DATABASE_POSTGRESQL_DSN") != "" {
+		return
+	}
+	if dsn := resolveTestPostgresDSNFromEnv(); dsn != "" {
+		t.Setenv("TEST_DATABASE_POSTGRESQL_DSN", dsn)
+	}
+}
 
 func setupTestPostgres(t *testing.T) (*sql.DB, string) {
 	t.Helper()
+	configureTestPostgresEnv(t)
 
 	settings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
 	t.Cleanup(func() {
@@ -283,6 +364,18 @@ func TestChannelNamingAndNormalization(t *testing.T) {
 	assert.NotEqual(t, norm1, norm2, "distinct >64-char names sharing a prefix must not collide")
 	assert.Equal(t, norm1, normalizeClusterName(norm1), "normalizeClusterName must be idempotent")
 
+	// A >64-char raw cluster name and its literal normalized string must stay on distinct
+	// channels, advisory lock keys, and derived subkeys.
+	assert.NotEqual(t, broadcastChannelName(longName1), broadcastChannelName(norm1),
+		"raw >64-char cluster name and its normalized form must produce distinct broadcast channels")
+	assert.NotEqual(t, nodeChannelName(longName1, "node-1"), nodeChannelName(norm1, "node-1"),
+		"raw >64-char cluster name and its normalized form must produce distinct node channels")
+	assert.NotEqual(t, leaderLockKey(longName1), leaderLockKey(norm1),
+		"raw >64-char cluster name and its normalized form must produce distinct leader lock keys")
+	testKey := defaultTestAuthKey()
+	assert.NotEqual(t, deriveClusterMACKey(testKey, rawClusterName(longName1)), deriveClusterMACKey(testKey, rawClusterName(norm1)))
+	assert.NotEqual(t, deriveClusterEncKey(testKey, rawClusterName(longName1)), deriveClusterEncKey(testKey, rawClusterName(norm1)))
+
 	for _, cname := range []string{"", "prod", longName1, "UPPER.Name-With Spaces/123"} {
 		bch := broadcastChannelName(cname)
 		assert.LessOrEqual(t, len(bch), 63)
@@ -326,6 +419,14 @@ func TestListenerDSNResolution(t *testing.T) {
 	hostFallback := newFakeHost(t, db, "node-fallback", "dsn-test", dsn, "")
 	cFallback := NewWithHost(hostFallback)
 	assert.Equal(t, dsn, cFallback.listenerDSN())
+
+	// Raw DSNs with trailing escaped spaces must be preserved verbatim (not TrimSpace-corrupted),
+	// while whitespace-only ListenerDataSource falls back to SqlSettings.DataSource.
+	rawEscapedSpaceDSN := `host=db.local user=mm password=secret\ `
+	hostEscapedOverride := newFakeHost(t, nil, "node-raw-1", "dsn-test", "postgres://fallback", rawEscapedSpaceDSN)
+	assert.Equal(t, rawEscapedSpaceDSN, NewWithHost(hostEscapedOverride).listenerDSN())
+	hostEscapedFallback := newFakeHost(t, nil, "node-raw-2", "dsn-test", rawEscapedSpaceDSN, "   \t  ")
+	assert.Equal(t, rawEscapedSpaceDSN, NewWithHost(hostEscapedFallback).listenerDSN())
 
 	// Non-empty libpq key=value ListenerDataSource is preferred for pq.Listener
 	// while MasterDB() is used for pg_notify/clusterevents.
@@ -755,11 +856,24 @@ func TestOutboundFIFOWaitForAllAndBackpressure(t *testing.T) {
 		workerEntered := make(chan struct{})
 		releaseWorker := make(chan struct{})
 		var gateOnce sync.Once
+		var releaseOnce sync.Once
+		release := func() {
+			releaseOnce.Do(func() { close(releaseWorker) })
+		}
+		t.Cleanup(release)
 		nodeA.outboundSendHook = func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error {
+			var hookErr error
 			gateOnce.Do(func() {
 				close(workerEntered)
-				<-releaseWorker
+				select {
+				case <-releaseWorker:
+				case <-ctx.Done():
+					hookErr = ctx.Err()
+				}
 			})
+			if hookErr != nil {
+				return hookErr
+			}
 			return nodeA.sendEnvelope(ctx, channel, env, overflowPayload)
 		}
 
@@ -781,7 +895,11 @@ func TestOutboundFIFOWaitForAllAndBackpressure(t *testing.T) {
 			SendType: model.ClusterSendReliable,
 			Data:     []byte("in-flight"),
 		})
-		<-workerEntered
+		select {
+		case <-workerEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for outbound worker to enter first send")
+		}
 
 		// Items 1 & 2: fill the size-2 outbound buffer completely.
 		nodeA.SendClusterMessage(&model.ClusterMessage{
@@ -819,7 +937,7 @@ func TestOutboundFIFOWaitForAllAndBackpressure(t *testing.T) {
 		})
 
 		// Unblock worker -> queued items flush + single coalesced ClusterEventInvalidateAllCaches arrives on B.
-		close(releaseWorker)
+		release()
 
 		select {
 		case <-invAllCh:
@@ -939,11 +1057,16 @@ func TestHealthScoreAndReconnectCacheHealing(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, terminated, "must terminate exactly 1 pq.Listener backend for node B")
 
-		// Wait for cache healing after reconnect.
+		// Wait for cache healing and config reload after reconnect.
 		select {
 		case <-hostB.invalidateAllCh:
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for InvalidateAllCachesSkipSend after listener reconnect")
+		}
+		select {
+		case <-hostB.reloadConfigCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for ReloadConfig after listener reconnect")
 		}
 
 		close(stopPoll)
@@ -1042,6 +1165,11 @@ func TestHealthScoreAndReconnectCacheHealing(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("timed out waiting for InvalidateAllCachesSkipSend on late connect")
 		}
+		select {
+		case <-hostB.reloadConfigCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for ReloadConfig on late connect")
+		}
 		assert.True(t, nodeB.subscribed.Load(), "late-connect cache heal must run only after LISTEN subscription completes")
 
 		require.Eventually(t, func() bool {
@@ -1092,26 +1220,23 @@ func TestMissingOverflowRowAndMalformedNotify(t *testing.T) {
 	_, err := db.Exec("SELECT pg_notify($1, $2)", ch, "{not-valid-json")
 	require.NoError(t, err)
 
-	// 2. Unsupported wire version.
-	badVer, err := json.Marshal(&wireEnvelope{Version: 99, Kind: kindMessage, SourceID: "node-a"})
-	require.NoError(t, err)
+	// 2. Unsupported wire version (signed so MAC passes and version check runs).
+	badVer := signTestEnvelope(t, nodeB, ch, &wireEnvelope{Version: 99, Kind: kindMessage, SourceID: "node-a"})
 	_, err = db.Exec("SELECT pg_notify($1, $2)", ch, string(badVer))
 	require.NoError(t, err)
 
-	// 3. Unknown kind.
-	badKind, err := json.Marshal(&wireEnvelope{Version: wireVersion, Kind: "unknown_kind", SourceID: "node-a"})
-	require.NoError(t, err)
+	// 3. Unknown kind (signed so MAC passes and kind switch runs).
+	badKind := signTestEnvelope(t, nodeB, ch, &wireEnvelope{Version: wireVersion, Kind: "unknown_kind", SourceID: "node-a"})
 	_, err = db.Exec("SELECT pg_notify($1, $2)", ch, string(badKind))
 	require.NoError(t, err)
 
 	// 4. Ref pointing to a missing clusterevents row (simulating UNLOGGED truncation on failover).
-	missingRef, err := json.Marshal(&wireEnvelope{
+	missingRef := signTestEnvelope(t, nodeB, ch, &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindRef,
 		SourceID: "node-a",
 		RefID:    model.NewId(),
 	})
-	require.NoError(t, err)
 	_, err = db.Exec("SELECT pg_notify($1, $2)", ch, string(missingRef))
 	require.NoError(t, err)
 
@@ -1431,8 +1556,7 @@ func TestListenerPingConcurrentWithNotifyBurstNoDeadlock(t *testing.T) {
 			Event:    model.ClusterEventPublish,
 			Data:     []byte(fmt.Sprintf("burst-%03d", i)),
 		}
-		encoded, encErr := encodeWireEnvelope(env)
-		require.NoError(t, encErr)
+		encoded := signTestEnvelope(t, nodeB, ch, env)
 		_, execErr := tx.Exec("SELECT pg_notify($1, $2)", ch, string(encoded))
 		require.NoError(t, execErr)
 	}
@@ -1509,4 +1633,372 @@ func TestStopInterNodeCommunicationBoundedOnBlackholedSocket(t *testing.T) {
 	assert.Less(t, stopElapsed, 1500*time.Millisecond, "StopInterNodeCommunication must remain bounded on a blackholed pq.Listener socket")
 	assert.True(t, host.logger.hasEntryContaining("warn", "Timed out waiting for PostgreSQL cluster listener shutdown"),
 		"expected bounded listener shutdown timeout warning; logs:\n%s", host.logger.dumpAll())
+}
+
+func TestInboundPerSenderFIFOOrder(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "inbound-fifo", dsn, "")
+	hostB := newFakeHost(t, db, "node-b", "inbound-fifo", dsn, "")
+
+	nodeA := NewWithHost(hostA)
+	nodeB := NewWithHost(hostB)
+
+	const totalEvents = 20
+	var orderMu sync.Mutex
+	observed := make([]string, 0, totalEvents)
+	allDone := make(chan struct{})
+	var doneOnce sync.Once
+
+	record := func(label string, delay time.Duration) {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		orderMu.Lock()
+		observed = append(observed, label)
+		if len(observed) == totalEvents {
+			doneOnce.Do(func() { close(allDone) })
+		}
+		orderMu.Unlock()
+	}
+
+	// Introduce asymmetric handler jitter (earlier events sleep longer than later events)
+	// so any non-FIFO multi-worker dispatch would reorder them.
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventUpdateStatus, func(msg *model.ClusterMessage) {
+		label := string(msg.Data)
+		var delay time.Duration
+		if strings.HasSuffix(label, ":00") || strings.HasSuffix(label, ":02") || strings.HasSuffix(label, ":04") {
+			delay = 25 * time.Millisecond
+		}
+		record(label, delay)
+	})
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		record(string(msg.Data), 0)
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+
+	expected := make([]string, 0, totalEvents)
+	for i := range totalEvents {
+		ev := model.ClusterEventUpdateStatus
+		label := fmt.Sprintf("status-away:%02d", i)
+		if i%2 == 1 {
+			ev = model.ClusterEventPublish
+			label = fmt.Sprintf("posted-online:%02d", i)
+		}
+		expected = append(expected, label)
+		nodeA.SendClusterMessage(&model.ClusterMessage{
+			Event:    ev,
+			SendType: model.ClusterSendReliable,
+			Data:     []byte(label),
+		})
+	}
+
+	select {
+	case <-allDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %d ordered inbound events", totalEvents)
+	}
+
+	orderMu.Lock()
+	defer orderMu.Unlock()
+	assert.Equal(t, expected, observed, "per-sender inbound events must be dispatched in strict FIFO order despite handler jitter")
+}
+
+func TestOutboundFailureRecoveryBroadcastsInvalidateAllCaches(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "outbound-recover", dsn, "")
+	hostB := newFakeHost(t, db, "node-b", "outbound-recover", dsn, "")
+
+	nodeA := NewWithHost(hostA, WithInvAllRetryInterval(50*time.Millisecond))
+	nodeB := NewWithHost(hostB)
+
+	var failWrites atomic.Bool
+	nodeA.outboundSendHook = func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error {
+		if failWrites.Load() {
+			return errors.New("simulated transient MasterDB failure")
+		}
+		return nodeA.sendEnvelope(ctx, channel, env, overflowPayload)
+	}
+
+	invAllCh := make(chan struct{}, 8)
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventInvalidateAllCaches, func(msg *model.ClusterMessage) {
+		invAllCh <- struct{}{}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+
+	// 1. Failing best-effort non-invalidation publish must NOT schedule InvalidateAllCaches.
+	failWrites.Store(true)
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendBestEffort,
+		WaitForAllToSend: true,
+		Data:             []byte("ephemeral"),
+	})
+	failWrites.Store(false)
+	select {
+	case <-invAllCh:
+		t.Fatal("failed best-effort non-invalidation message must not trigger InvalidateAllCaches")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 2. Failing cache-invalidation write (even best-effort) must schedule coalesced
+	//    InvalidateAllCaches and retry until MasterDB recovers.
+	failWrites.Store(true)
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventClearSessionCacheForUser,
+		SendType:         model.ClusterSendBestEffort,
+		WaitForAllToSend: true,
+		Data:             []byte("user-1"),
+	})
+
+	// Keep DB failed across at least one retry tick, then restore DB health.
+	time.Sleep(120 * time.Millisecond)
+	failWrites.Store(false)
+
+	select {
+	case <-invAllCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for coalesced ClusterEventInvalidateAllCaches after DB recovery")
+	}
+
+	// 3. Failing ClusterSendReliable non-invalidation write also triggers recovery InvalidateAllCaches.
+	failWrites.Store(true)
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Data:             []byte("reliable-failed"),
+	})
+	time.Sleep(80 * time.Millisecond)
+	failWrites.Store(false)
+
+	select {
+	case <-invAllCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for coalesced ClusterEventInvalidateAllCaches after reliable send failure")
+	}
+}
+
+func TestWireEnvelopeAuthenticationRejectsForgedNotify(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "auth-test", dsn, "")
+	hostB := newFakeHost(t, db, "node-b", "auth-test", dsn, "")
+
+	nodeA := NewWithHost(hostA)
+	nodeB := NewWithHost(hostB)
+
+	var busyCount atomic.Int32
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventBusyStateChanged, func(msg *model.ClusterMessage) {
+		busyCount.Add(1)
+	})
+
+	var rpcHookCalled atomic.Int32
+	nodeB.rpcRequestHook = func(ctx context.Context, env wireEnvelope) bool {
+		rpcHookCalled.Add(1)
+		return true
+	}
+
+	validCh := make(chan *model.ClusterMessage, 1)
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		validCh <- msg
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+
+	ch := nodeB.broadcastChannel()
+
+	// 1. Unsigned ClusterEventBusyStateChanged forged via raw pg_notify.
+	forgedBusy, err := encodeWireEnvelope(&wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindMessage,
+		SourceID: "attacker-node",
+		Event:    model.ClusterEventBusyStateChanged,
+		Data:     []byte(`{"busy":true,"expires":9999}`),
+	})
+	require.NoError(t, err)
+	_, err = db.Exec("SELECT pg_notify($1, $2)", ch, string(forgedBusy))
+	require.NoError(t, err)
+
+	// 2. Tampered MAC on forged rpc_req.
+	forgedRPC, err := encodeWireEnvelope(&wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindRPCRequest,
+		SourceID: "attacker-node",
+		ReqID:    "forged-req-1",
+		Op:       rpcOpQueryLogs,
+		MAC:      "AAAAAAAAAAAAAAAAAAAAAA",
+	})
+	require.NoError(t, err)
+	_, err = db.Exec("SELECT pg_notify($1, $2)", ch, string(forgedRPC))
+	require.NoError(t, err)
+
+	// 3. Validly signed envelope from a different key must also be rejected.
+	wrongKey := sha256.Sum256([]byte("wrong-cluster-key"))
+	wrongMACKey := deriveClusterMACKey(wrongKey[:], nodeB.currentFullClusterName())
+	wrongKeyEnv := &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindMessage,
+		SourceID: "node-a",
+		Event:    model.ClusterEventBusyStateChanged,
+		Data:     []byte(`{"busy":true}`),
+	}
+	wrongKeyEnv.MAC = computeEnvelopeMAC(wrongMACKey, ch, nodeB.currentFullClusterName(), wrongKeyEnv)
+	wrongKeyRaw, err := encodeWireEnvelope(wrongKeyEnv)
+	require.NoError(t, err)
+	_, err = db.Exec("SELECT pg_notify($1, $2)", ch, string(wrongKeyRaw))
+	require.NoError(t, err)
+
+	// Wait for MAC rejection warnings.
+	require.Eventually(t, func() bool {
+		return hostB.logger.hasEntryContaining("warn", "missing or invalid MAC")
+	}, 3*time.Second, 20*time.Millisecond)
+
+	// Send a legitimate authenticated message from A to act as a fence on B's listener.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Data:             []byte("authentic-fence"),
+	})
+
+	select {
+	case msg := <-validCh:
+		assert.Equal(t, []byte("authentic-fence"), msg.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for authentic message on node B")
+	}
+
+	assert.Equal(t, int32(0), busyCount.Load(), "forged ClusterEventBusyStateChanged must never be dispatched")
+	assert.Equal(t, int32(0), rpcHookCalled.Load(), "forged rpc_req must never be dispatched")
+}
+
+func TestStalledConfigReloadDoesNotHangShutdown(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "stalled-cfg-test", dsn, "")
+	hostB := newFakeHost(t, db, "node-b", "stalled-cfg-test", dsn, "")
+
+	reloadEntered := make(chan struct{})
+	releaseReload := make(chan struct{})
+	var enterOnce sync.Once
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseReload) }) }
+	t.Cleanup(release)
+
+	hostB.reloadConfigFn = func() error {
+		enterOnce.Do(func() { close(reloadEntered) })
+		<-releaseReload
+		return nil
+	}
+
+	nodeA := NewWithHost(hostA)
+	nodeB := NewWithHost(hostB)
+	nodeB.listenerCloseWaitTimeout = 150 * time.Millisecond
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+
+	// Trigger config reload on B from A.
+	require.Nil(t, nodeA.ConfigChanged(hostA.Config(), hostA.Config(), true))
+
+	select {
+	case <-reloadEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for node B to enter ReloadConfig")
+	}
+
+	// StopInterNodeCommunication must remain bounded even while ReloadConfig is wedged.
+	stopStart := time.Now()
+	nodeB.StopInterNodeCommunication()
+	stopElapsed := time.Since(stopStart)
+
+	assert.Less(t, stopElapsed, 1*time.Second, "stalled ReloadConfig must not hang StopInterNodeCommunication past shutdown wait bound")
+	assert.True(t, hostB.logger.hasEntryContaining("warn", "Timed out waiting for PostgreSQL cluster background tasks during shutdown"),
+		"expected bounded shutdown timeout warning; logs:\n%s", hostB.logger.dumpAll())
+	release()
+}
+
+func TestOverflowTTLCleanupMultiBatchCatchUp(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	host := newFakeHost(t, db, "node-a", "ttl-multibatch", dsn, "")
+	node := NewWithHost(host, WithEventTTL(500*time.Millisecond))
+
+	now := model.GetMillis()
+
+	// 1. Insert 1250 expired rows + 5 fresh rows and verify a single sweep drains all 1250
+	//    across multiple default-size (1000) batches.
+	_, err := db.Exec(`
+		INSERT INTO clusterevents (id, clustername, sourceid, payload, createat)
+		SELECT 'exp_' || g::text, 'ttl-multibatch', 'node-a', '\x6f6c64'::bytea, $1
+		FROM generate_series(1, 1250) AS g
+	`, now-10000)
+	require.NoError(t, err)
+
+	_, err = db.Exec(`
+		INSERT INTO clusterevents (id, clustername, sourceid, payload, createat)
+		SELECT 'fresh_' || g::text, 'ttl-multibatch', 'node-a', '\x6e6577'::bytea, $1
+		FROM generate_series(1, 5) AS g
+	`, now+60000)
+	require.NoError(t, err)
+	require.Equal(t, 1255, countClusterEvents(t, db))
+
+	deleted, err := node.cleanupExpiredEvents(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1250), deleted, "single sweep must drain >1000 expired rows across multiple batches")
+	assert.Equal(t, 5, countClusterEvents(t, db), "fresh rows must remain untouched")
+
+	// 2. Verify hitting cleanupMaxBatches logs a backlog warning.
+	node.cleanupBatchSize = 5
+	node.cleanupMaxBatches = 2
+	_, err = db.Exec(`
+		INSERT INTO clusterevents (id, clustername, sourceid, payload, createat)
+		SELECT 'cap_' || g::text, 'ttl-multibatch', 'node-a', '\x6f6c64'::bytea, $1
+		FROM generate_series(1, 15) AS g
+	`, now-10000)
+	require.NoError(t, err)
+
+	deleted, err = node.cleanupExpiredEvents(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(10), deleted)
+	assert.True(t, host.logger.hasEntryContaining("warn", "remaining expired rows"),
+		"hitting batch cap must log backlog warning; logs:\n%s", host.logger.dumpAll())
+}
+
+func TestResolveTestPostgresDSNFromEnv(t *testing.T) {
+	t.Setenv("TEST_DATABASE_POSTGRESQL_DSN", "")
+	t.Setenv("MM_SQLSETTINGS_DATASOURCE", "")
+	t.Setenv("CI_POSTGRES_HOST", "pg.internal")
+	t.Setenv("CI_POSTGRES_PORT", "15432")
+	assert.Equal(t,
+		"postgres://mmuser:mostest_password@pg.internal:15432/mattermost_test?sslmode=disable&connect_timeout=10",
+		resolveTestPostgresDSNFromEnv(),
+	)
+
+	// Defaults when only one of host/port is set.
+	t.Setenv("CI_POSTGRES_HOST", "pg.internal")
+	t.Setenv("CI_POSTGRES_PORT", "")
+	assert.Contains(t, resolveTestPostgresDSNFromEnv(), "@pg.internal:5432/")
+
+	t.Setenv("CI_POSTGRES_HOST", "")
+	t.Setenv("CI_POSTGRES_PORT", "25432")
+	assert.Contains(t, resolveTestPostgresDSNFromEnv(), "@localhost:25432/")
+
+	// MM_SQLSETTINGS_DATASOURCE takes precedence over CI_POSTGRES_*.
+	t.Setenv("MM_SQLSETTINGS_DATASOURCE", "postgres://custom:pass@db:5432/mm?sslmode=disable")
+	assert.Equal(t, "postgres://custom:pass@db:5432/mm?sslmode=disable", resolveTestPostgresDSNFromEnv())
 }

@@ -78,23 +78,49 @@ func newPendingRPC(peerIDs []string) *pendingRPC {
 	}
 }
 
-func (p *pendingRPC) deliver(reply rpcReply) {
+func (p *pendingRPC) expectsPeer(peerID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
-		return
+		return false
+	}
+	if _, ok := p.expected[peerID]; !ok {
+		return false
+	}
+	if _, dup := p.replies[peerID]; dup {
+		return false
+	}
+	return true
+}
+
+func (p *pendingRPC) deliver(reply rpcReply) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return false
 	}
 	if _, ok := p.expected[reply.sourceID]; !ok {
-		return
+		return false
 	}
 	if _, dup := p.replies[reply.sourceID]; dup {
-		return
+		return false
 	}
 	p.replies[reply.sourceID] = reply
 	if len(p.replies) == len(p.expected) {
 		p.closed = true
 		close(p.doneCh)
 	}
+	return true
+}
+
+func (c *Cluster) pendingRPCForPeer(reqID, peerID string) *pendingRPC {
+	c.pendingMu.Lock()
+	pending := c.pending[reqID]
+	c.pendingMu.Unlock()
+	if pending == nil || !pending.expectsPeer(peerID) {
+		return nil
+	}
+	return pending
 }
 
 func (p *pendingRPC) finishAndSnapshot() map[string]rpcReply {
@@ -222,12 +248,7 @@ func (c *Cluster) ConfigChanged(_ *model.Config, _ *model.Config, sendToOtherSer
 }
 
 func (c *Cluster) handleConfigReload() {
-	if c.host == nil {
-		return
-	}
-	if err := c.host.ReloadConfig(); err != nil {
-		c.logWarn("Failed to reload configuration after cluster config change signal", mlog.Err(err))
-	}
+	c.triggerConfigReload()
 }
 
 // --- Timeout & scatter-gather core ---
@@ -426,13 +447,33 @@ func (c *Cluster) handleRPCRequest(ctx context.Context, env wireEnvelope) {
 		return
 	}
 
+	wireData := respData
+	if len(wireData) > 0 {
+		if encKey := c.clusterEncKey(); len(encKey) > 0 {
+			encrypted, encErr := encryptRPCPayload(encKey, c.currentFullClusterName(), env.ReqID, env.Op, wireData)
+			if encErr != nil {
+				c.logWarn("Failed to encrypt cluster RPC response payload",
+					mlog.String("op", env.Op),
+					mlog.String("req_id", env.ReqID),
+					mlog.Err(encErr),
+				)
+				wireData = nil
+				if respErr == "" {
+					respErr = encErr.Error()
+				}
+			} else {
+				wireData = encrypted
+			}
+		}
+	}
+
 	replyEnv := &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindRPCResult,
 		SourceID: c.GetClusterId(),
 		ReqID:    env.ReqID,
 		Op:       env.Op,
-		Data:     respData,
+		Data:     wireData,
 		Err:      truncateWireErr(respErr),
 	}
 
@@ -547,7 +588,7 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 		defer cancel()
 
 		diag, err := c.host.GetSupportPacketDiagnostics(rctx)
-		if err != nil {
+		if diag == nil && err != nil {
 			return nil, err.Error()
 		}
 		raw, err := json.Marshal(rpcHealthDiagnosticsRes{Diagnostics: diag})
@@ -620,52 +661,77 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 	}
 }
 
-// --- Inbound RPC response delivery (runs on fast lane) ---
+// --- Inbound RPC response delivery (inline on fast lane; overflow offloaded to bounded reply lane) ---
+
+func (c *Cluster) decryptRPCResponseData(env wireEnvelope, data []byte) ([]byte, error) {
+	if len(data) == 0 {
+		return data, nil
+	}
+	encKey := c.clusterEncKey()
+	if len(encKey) == 0 {
+		return data, nil
+	}
+	return decryptRPCPayload(encKey, c.currentFullClusterName(), env.ReqID, env.Op, data)
+}
 
 func (c *Cluster) handleRPCResponse(ctx context.Context, env wireEnvelope) {
 	if env.ReqID == "" || env.SourceID == "" {
 		return
 	}
 
-	c.pendingMu.Lock()
-	pending := c.pending[env.ReqID]
-	c.pendingMu.Unlock()
-
+	// Verify active pending ownership BEFORE any DB fetch or delete so late,
+	// mismatched, or duplicate replies never touch clusterevents.
+	pending := c.pendingRPCForPeer(env.ReqID, env.SourceID)
 	if pending == nil {
-		// Late or unknown ReqID: best-effort clean up any point-to-point overflow row and ignore safely.
-		if env.Overflow && env.RefID != "" {
-			delCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
-			c.deleteOverflowPayload(delCtx, env.RefID)
-			cancel()
+		return
+	}
+
+	if env.Overflow && env.RefID != "" {
+		if ctx.Err() != nil {
+			return
 		}
+		select {
+		case c.rpcReplySem <- struct{}{}:
+		default:
+			c.logWarn("Cluster RPC reply lane saturated; dropping overflow RPC response",
+				mlog.String("op", env.Op),
+				mlog.String("req_id", env.ReqID),
+				mlog.String("source_id", env.SourceID),
+			)
+			return
+		}
+
+		rpcWG := c.rpcWG
+		if rpcWG != nil {
+			rpcWG.Add(1)
+		}
+		go func() {
+			if rpcWG != nil {
+				defer rpcWG.Done()
+			}
+			defer func() { <-c.rpcReplySem }()
+			c.handleOverflowRPCResponse(ctx, pending, env)
+		}()
 		return
 	}
 
 	data := env.Data
 	replyErr := env.Err
-	if env.Overflow && env.RefID != "" {
-		readCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
-		payload, err := c.fetchOverflowPayload(readCtx, env.RefID)
-		cancel()
-
-		// Point-to-point RPC reply rows have only a single reader; best-effort delete immediately.
-		delCtx, delCancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
-		c.deleteOverflowPayload(delCtx, env.RefID)
-		delCancel()
-
+	if len(data) > 0 {
+		plain, err := c.decryptRPCResponseData(env, data)
 		if err != nil {
-			c.logWarn("Failed to fetch cluster RPC response overflow payload",
+			c.logWarn("Failed to decrypt inline cluster RPC response payload",
 				mlog.String("op", env.Op),
 				mlog.String("req_id", env.ReqID),
-				mlog.String("ref_id", env.RefID),
 				mlog.String("source_id", env.SourceID),
 				mlog.Err(err),
 			)
+			data = nil
 			if replyErr == "" {
 				replyErr = err.Error()
 			}
 		} else {
-			data = payload
+			data = plain
 		}
 	}
 
@@ -674,6 +740,65 @@ func (c *Cluster) handleRPCResponse(ctx context.Context, env wireEnvelope) {
 		data:     data,
 		err:      replyErr,
 	})
+}
+
+func (c *Cluster) handleOverflowRPCResponse(ctx context.Context, pending *pendingRPC, env wireEnvelope) {
+	if ctx.Err() != nil || !pending.expectsPeer(env.SourceID) {
+		return
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
+	payload, fetchErr := c.fetchOverflowPayload(readCtx, env.RefID)
+	cancel()
+
+	var data []byte
+	replyErr := env.Err
+	if fetchErr != nil {
+		c.logWarn("Failed to fetch cluster RPC response overflow payload",
+			mlog.String("op", env.Op),
+			mlog.String("req_id", env.ReqID),
+			mlog.String("ref_id", env.RefID),
+			mlog.String("source_id", env.SourceID),
+			mlog.Err(fetchErr),
+		)
+		if replyErr == "" {
+			replyErr = fetchErr.Error()
+		}
+	} else {
+		plain, decErr := c.decryptRPCResponseData(env, payload)
+		if decErr != nil {
+			c.logWarn("Failed to decrypt overflow cluster RPC response payload",
+				mlog.String("op", env.Op),
+				mlog.String("req_id", env.ReqID),
+				mlog.String("ref_id", env.RefID),
+				mlog.String("source_id", env.SourceID),
+				mlog.Err(decErr),
+			)
+			if replyErr == "" {
+				replyErr = decErr.Error()
+			}
+		} else {
+			data = plain
+		}
+	}
+
+	// Deliver to caller FIRST so RPC latency never waits on cleanup DELETE.
+	delivered := pending.deliver(rpcReply{
+		sourceID: env.SourceID,
+		data:     data,
+		err:      replyErr,
+	})
+
+	// Only after delivery (and only if the row was actually fetched for this matched reply),
+	// schedule best-effort async cleanup with a short bounded timeout.
+	if delivered && fetchErr == nil {
+		refID := env.RefID
+		go func() {
+			delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
+			defer delCancel()
+			c.deleteOverflowPayload(delCtx, refID)
+		}()
+	}
 }
 
 // --- ClusterInterface scatter-gather RPC methods ---
@@ -738,6 +863,9 @@ func (c *Cluster) GetWSQueues(userID, connectionID string, seqNum int64) (map[st
 }
 
 func (c *Cluster) WebConnCountForUser(userID string) (int, *model.AppError) {
+	if !c.connected.Load() {
+		return 0, model.NewAppError("WebConnCountForUser", "ent.cluster.disconnected.error", nil, "cluster listener is disconnected; cannot confirm peer WebSocket absence", http.StatusInternalServerError)
+	}
 	if len(c.livePeersSnapshot()) == 0 {
 		return 0, nil
 	}
@@ -753,6 +881,9 @@ func (c *Cluster) WebConnCountForUser(userID string) (int, *model.AppError) {
 	peers, replies, err := c.scatterGather(ctx, rpcOpWebConnCountForUser, reqBody)
 	if err != nil {
 		return 0, model.NewAppError("WebConnCountForUser", "ent.cluster.send.error", nil, err.Error(), http.StatusInternalServerError)
+	}
+	if len(peers) == 0 && !c.connected.Load() {
+		return 0, model.NewAppError("WebConnCountForUser", "ent.cluster.disconnected.error", nil, "cluster listener disconnected before peer snapshot; cannot confirm peer WebSocket absence", http.StatusInternalServerError)
 	}
 
 	total := 0

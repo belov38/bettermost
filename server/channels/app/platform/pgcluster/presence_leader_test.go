@@ -6,6 +6,8 @@ package pgcluster
 import (
 	"database/sql"
 	"encoding/json"
+	"net"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -72,6 +74,7 @@ func (h *presenceTestHost) observedLeaderStates() []bool {
 
 func setupTestSqlStore(t *testing.T) (store.Store, *sql.DB, string) {
 	t.Helper()
+	configureTestPostgresEnv(t)
 
 	logger := mlog.CreateTestLogger(t)
 	settings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
@@ -348,13 +351,12 @@ func TestDeadPeerEvictedAfterPeerTTL(t *testing.T) {
 	infoBytes, err := json.Marshal(crashedInfo)
 	require.NoError(t, err)
 
-	pingEnv, err := encodeWireEnvelope(&wireEnvelope{
+	pingEnv := signTestEnvelope(t, nodeA, nodeA.broadcastChannel(), &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindPing,
 		SourceID: crashedInfo.Id,
 		Data:     infoBytes,
 	})
-	require.NoError(t, err)
 	_, err = db.Exec("SELECT pg_notify($1, $2)", nodeA.broadcastChannel(), string(pingEnv))
 	require.NoError(t, err)
 
@@ -855,4 +857,136 @@ func TestGetMyClusterInfoCachesSchemaVersion(t *testing.T) {
 	infoRefreshed := cluster.GetMyClusterInfo()
 	assert.Equal(t, "252", infoRefreshed.SchemaVersion)
 	assert.Equal(t, int64(3), host.calls.Load(), "expired schemaVersion cache must refresh from host")
+}
+
+func TestSoftLeaderBlackholedSocketDropsLeadershipAndBoundsShutdown(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	pgAddr := u.Host
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	var blackhole atomic.Bool
+	proxyStop := make(chan struct{})
+	var connMu sync.Mutex
+	var openConns []net.Conn
+	trackConn := func(c net.Conn) {
+		connMu.Lock()
+		openConns = append(openConns, c)
+		connMu.Unlock()
+	}
+
+	t.Cleanup(func() {
+		close(proxyStop)
+		_ = ln.Close()
+		connMu.Lock()
+		for _, c := range openConns {
+			_ = c.Close()
+		}
+		connMu.Unlock()
+	})
+
+	forwardUntilBlackhole := func(dst, src net.Conn) {
+		buf := make([]byte, 4096)
+		for {
+			_ = src.SetReadDeadline(time.Now().Add(30 * time.Millisecond))
+			n, rerr := src.Read(buf)
+			if n > 0 {
+				if blackhole.Load() {
+					// Hold the socket open silently without forwarding or closing.
+					<-proxyStop
+					return
+				}
+				if _, werr := dst.Write(buf[:n]); werr != nil {
+					return
+				}
+			}
+			if rerr != nil {
+				if ne, ok := rerr.(net.Error); ok && ne.Timeout() {
+					if blackhole.Load() {
+						<-proxyStop
+						return
+					}
+					select {
+					case <-proxyStop:
+						return
+					default:
+						continue
+					}
+				}
+				return
+			}
+		}
+	}
+
+	go func() {
+		for {
+			clientConn, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			trackConn(clientConn)
+			if blackhole.Load() {
+				// Accept and hold open silently to simulate a blackholed reconnect too.
+				continue
+			}
+			go func(c net.Conn) {
+				up, dialErr := net.DialTimeout("tcp", pgAddr, 2*time.Second)
+				if dialErr != nil {
+					_ = c.Close()
+					return
+				}
+				trackConn(up)
+				done := make(chan struct{}, 2)
+				go func() { forwardUntilBlackhole(up, c); done <- struct{}{} }()
+				go func() { forwardUntilBlackhole(c, up); done <- struct{}{} }()
+				<-done
+				if !blackhole.Load() {
+					_ = c.Close()
+					_ = up.Close()
+				}
+			}(clientConn)
+		}
+	}()
+
+	proxyURL := *u
+	proxyURL.Host = ln.Addr().String()
+	proxyDSN := proxyURL.String()
+
+	clusterName := "leader-blackhole-test"
+	hostA := newPresenceTestHost(t, db, nil, "node-a", clusterName, dsn, proxyDSN)
+	nodeA := NewWithHost(
+		hostA,
+		WithLeaderPollInterval(60*time.Millisecond),
+		WithListenerReconnectBounds(50*time.Millisecond, 100*time.Millisecond),
+	)
+	nodeA.leaderQueryTimeout = 150 * time.Millisecond
+	nodeA.listenerCloseWaitTimeout = 250 * time.Millisecond
+	hostA.clusterRef.Store(nodeA)
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+
+	require.Eventually(t, func() bool {
+		return nodeA.IsLeader()
+	}, 3*time.Second, 20*time.Millisecond, "node A must acquire leadership through proxy before blackhole")
+
+	// Blackhole all proxy traffic without closing TCP sockets.
+	blackhole.Store(true)
+
+	// Node A must detect the blackholed keepalive query, reset its socket/DB, and drop leadership.
+	require.Eventually(t, func() bool {
+		return !nodeA.IsLeader() && hostA.leaderChangedCalls.Load() >= 2
+	}, 3*time.Second, 20*time.Millisecond, "blackholed leader keepalive must drop leadership promptly")
+	assert.Equal(t, []bool{true, false}, hostA.observedLeaderStates()[:2])
+
+	// Shutdown while blackholed must remain strictly bounded.
+	stopStart := time.Now()
+	nodeA.StopInterNodeCommunication()
+	stopElapsed := time.Since(stopStart)
+	assert.Less(t, stopElapsed, 1500*time.Millisecond, "StopInterNodeCommunication must remain bounded when leader socket is blackholed")
+	assert.False(t, nodeA.IsLeader())
 }

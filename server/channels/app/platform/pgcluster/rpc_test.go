@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -429,7 +430,9 @@ func TestScatterGatherRPCsHappyPath(t *testing.T) {
 	require.Contains(t, logsMap, "host-c.cluster")
 	assert.Nil(t, logsMap["host-c.cluster"].Err)
 	assert.Equal(t, []string{"c-line-1"}, logsMap["host-c.cluster"].Lines)
-	assert.Equal(t, 0, countClusterEvents(t, db), "point-to-point overflow RPC reply row should be deleted after reading")
+	require.Eventually(t, func() bool {
+		return countClusterEvents(t, db) == 0
+	}, 3*time.Second, 15*time.Millisecond, "point-to-point overflow RPC reply row should be deleted asynchronously after reading")
 
 	// 7. GenerateSupportPacket: keyed by nodeID, filenames prefixed by filepath.Join(hostname, name), >10 KB overflow cleaned up.
 	zeroDur := time.Duration(0)
@@ -450,7 +453,9 @@ func TestScatterGatherRPCsHappyPath(t *testing.T) {
 	require.Contains(t, packets, nodeC.GetClusterId())
 	require.Len(t, packets[nodeC.GetClusterId()], 1)
 	assert.Equal(t, filepath.Join("host-c.cluster", "config.json"), packets[nodeC.GetClusterId()][0].Filename)
-	assert.Equal(t, 0, countClusterEvents(t, db), "point-to-point overflow support packet reply row should be deleted after reading")
+	require.Eventually(t, func() bool {
+		return countClusterEvents(t, db) == 0
+	}, 3*time.Second, 15*time.Millisecond, "point-to-point overflow support packet reply row should be deleted asynchronously after reading")
 }
 
 func TestScatterGatherTimeoutOnFrozenPeer(t *testing.T) {
@@ -767,21 +772,51 @@ func TestLateAndMismatchedRPCReplySafety(t *testing.T) {
 	}
 	require.NoError(t, nodeB.sendEnvelope(context.Background(), nodeB.nodeChannel(nodeA.GetClusterId()), unknownEnv, nil))
 
-	// 2. Send an overflow rpc_res for an unknown ReqID and verify A safely handles it and deletes the orphaned row.
-	largeReply := bytes.Repeat([]byte("Z"), 12*1024)
-	unknownOverflowEnv := &wireEnvelope{
+	// 2. Insert an unrelated clusterevents row and send an overflow rpc_res referencing that
+	//    row for an unknown ReqID; A must check pending ownership BEFORE fetching or deleting,
+	//    so the unrelated clusterevents row must remain intact.
+	unrelatedID := model.NewId()
+	_, err := db.Exec(`
+		INSERT INTO clusterevents (id, clustername, sourceid, payload, createat)
+		VALUES ($1, $2, $3, $4, $5)
+	`, unrelatedID, nodeA.currentClusterName(), "other-node", []byte("do-not-delete"), model.GetMillis())
+	require.NoError(t, err)
+
+	unknownOverflowRaw := signTestEnvelope(t, nodeA, nodeA.nodeChannel(nodeA.GetClusterId()), &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindRPCResult,
 		SourceID: nodeB.GetClusterId(),
 		ReqID:    "unknown-ovf-req-" + model.NewId(),
 		Op:       "query_logs",
-		Data:     largeReply,
-	}
-	require.NoError(t, nodeB.sendEnvelope(context.Background(), nodeB.nodeChannel(nodeA.GetClusterId()), unknownOverflowEnv, nil))
+		RefID:    unrelatedID,
+		Overflow: true,
+	})
+	_, err = db.Exec("SELECT pg_notify($1, $2)", nodeA.nodeChannel(nodeA.GetClusterId()), string(unknownOverflowRaw))
+	require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
-		return countClusterEvents(t, db) == 0
-	}, 3*time.Second, 25*time.Millisecond, "orphaned overflow rpc_res row should be cleaned up")
+	// Send an authentic fence broadcast so we know nodeA processed the rpc_res notification.
+	fenceCh := make(chan struct{}, 1)
+	nodeA.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		if string(msg.Data) == "late-rpc-fence" {
+			select {
+			case fenceCh <- struct{}{}:
+			default:
+			}
+		}
+	})
+	nodeB.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Data:             []byte("late-rpc-fence"),
+	})
+	select {
+	case <-fenceCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for fence message on node A")
+	}
+
+	assert.Equal(t, 1, countClusterEvents(t, db), "late/unknown overflow rpc_res must NOT delete unrelated clusterevents rows")
 
 	// 3. Trigger a real RPC timeout on A, then let B reply late after A has timed out.
 	allowReply := make(chan struct{})
@@ -855,6 +890,8 @@ func TestTruncateWireErrUTF8AndMaxInlineBudget(t *testing.T) {
 			Op:       rpcOpGenerateSupportPacket,
 			Err:      truncated,
 		}
+		macKey := deriveClusterMACKey(defaultTestAuthKey(), "default")
+		env.MAC = computeEnvelopeMAC(macKey, "bm_node_0123456789abcdef", "default", env)
 		encoded, err := encodeWireEnvelope(env)
 		require.NoError(t, err)
 		assert.LessOrEqual(t, len(encoded), maxInlineNotifyBytes,
@@ -864,4 +901,269 @@ func TestTruncateWireErrUTF8AndMaxInlineBudget(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, truncated, decoded.Err)
 	}
+}
+
+func TestRPCEncryptionHidesPlaintextLogsOnWireAndOverflow(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-enc-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.enc", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b.enc", clusterName, dsn)
+
+	const inlineSecret = "TOP_SECRET_INLINE_LOG_TOKEN_84729"
+	const overflowSecret = "TOP_SECRET_OVERFLOW_LOG_TOKEN_99182"
+
+	var sendLarge atomic.Bool
+	hostB.getLogsSkipSendFn = func(rctx request.CTX, page, perPage int, logFilter *model.LogFilter) ([]string, *model.AppError) {
+		if sendLarge.Load() {
+			return []string{overflowSecret + "-" + strings.Repeat("X", 12*1024)}, nil
+		}
+		return []string{inlineSecret}, nil
+	}
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	// Snoop nodeA's direct nodeChannel with a raw pq.Listener.
+	snooper := pq.NewListener(dsn, 100*time.Millisecond, time.Second, nil)
+	t.Cleanup(func() { _ = snooper.Close() })
+	require.NoError(t, snooper.Listen(nodeA.nodeChannel(nodeA.GetClusterId())))
+
+	var snoopMu sync.Mutex
+	var snoopedRaw []string
+	var snoopedData [][]byte
+	stopSnoop := make(chan struct{})
+	snoopDone := make(chan struct{})
+	go func() {
+		defer close(snoopDone)
+		for {
+			select {
+			case <-stopSnoop:
+				return
+			case n, ok := <-snooper.NotificationChannel():
+				if !ok {
+					return
+				}
+				if n == nil {
+					continue
+				}
+				snoopMu.Lock()
+				snoopedRaw = append(snoopedRaw, n.Extra)
+				if env, err := decodeWireEnvelope(n.Extra); err == nil && env.Kind == kindRPCResult {
+					snoopedData = append(snoopedData, append([]byte(nil), env.Data...))
+				}
+				snoopMu.Unlock()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stopSnoop)
+		<-snoopDone
+	})
+
+	rctx := request.EmptyContext(hostA.Log())
+
+	// 1. Inline QueryLogs reply must be encrypted on the wire and decrypted for caller.
+	logsMap, appErr := nodeA.QueryLogs(rctx, 0, 10, &model.LogFilter{})
+	require.Nil(t, appErr)
+	require.Contains(t, logsMap, "host-b.enc")
+	assert.Equal(t, []string{inlineSecret}, logsMap["host-b.enc"].Lines)
+
+	require.Eventually(t, func() bool {
+		snoopMu.Lock()
+		defer snoopMu.Unlock()
+		return len(snoopedData) >= 1
+	}, 2*time.Second, 15*time.Millisecond, "snooper should observe the inline rpc_res notification")
+
+	snoopMu.Lock()
+	for _, raw := range snoopedRaw {
+		assert.NotContains(t, raw, inlineSecret, "raw pg_notify payload must not contain plaintext log string")
+	}
+	for _, d := range snoopedData {
+		assert.NotContains(t, string(d), inlineSecret, "decoded envelope Data bytes must be AES-GCM ciphertext, not plaintext")
+	}
+	snoopMu.Unlock()
+
+	// 2. Overflow QueryLogs reply must ALSO store encrypted bytes in clusterevents.payload.
+	deleteGate := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDelete := func() { releaseOnce.Do(func() { close(deleteGate) }) }
+	t.Cleanup(releaseDelete)
+	var observedRefID atomic.Value
+	nodeA.overflowDeleteHook = func(ctx context.Context, refID string) {
+		observedRefID.Store(refID)
+		select {
+		case <-deleteGate:
+		case <-ctx.Done():
+		}
+	}
+
+	sendLarge.Store(true)
+	ovfLogs, appErr := nodeA.QueryLogs(rctx, 0, 10, &model.LogFilter{})
+	require.Nil(t, appErr)
+	require.Contains(t, ovfLogs, "host-b.enc")
+	require.Len(t, ovfLogs["host-b.enc"].Lines, 1)
+	assert.True(t, strings.HasPrefix(ovfLogs["host-b.enc"].Lines[0], overflowSecret))
+
+	require.Eventually(t, func() bool {
+		return observedRefID.Load() != nil
+	}, 2*time.Second, 10*time.Millisecond)
+	refID := observedRefID.Load().(string)
+
+	var storedPayload []byte
+	err := db.QueryRow("SELECT payload FROM clusterevents WHERE id = $1", refID).Scan(&storedPayload)
+	require.NoError(t, err)
+	assert.NotContains(t, string(storedPayload), overflowSecret, "overflow clusterevents payload must be encrypted ciphertext, not plaintext")
+	releaseDelete()
+}
+
+func TestCollectHealthDiagnosticsPreservesPartialOnSectionError(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-partial-diag-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.diag", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b.diag", clusterName, dsn)
+	hostC := newRPCTestHost(t, db, "node-c-"+model.NewId(), "host-c.diag", clusterName, dsn)
+
+	// Peer B returns non-nil partial diagnostics alongside a section failure error.
+	hostB.getDiagnosticsFn = func(rctx request.CTX) (*model.NodeDiagnostics, error) {
+		diag := &model.SupportPacketDiagnostics{Version: model.CurrentSupportPacketVersion}
+		diag.Server.OS = "linux"
+		diag.Server.Architecture = "amd64"
+		diag.Server.CPUCores = 16
+		return &model.NodeDiagnostics{
+			Diagnostics: diag,
+			Errors: model.SectionErrors{
+				"server":   nil,
+				"database": errors.New("section failed"),
+			},
+		}, errors.New("section failed")
+	}
+	// Peer C returns nil diagnostics with a fatal error -> omitted cleanly.
+	hostC.getDiagnosticsFn = func(rctx request.CTX) (*model.NodeDiagnostics, error) {
+		return nil, errors.New("fatal diagnostics failure")
+	}
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeC := NewWithHost(hostC, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	nodeC.StartInterNodeCommunication()
+	t.Cleanup(nodeC.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 2)
+
+	res := nodeA.CollectHealthDiagnostics(request.EmptyContext(hostA.Log()))
+	require.Contains(t, res, nodeB.GetClusterId(), "partial diagnostics must be preserved when peer returns (nonNilDiag, err)")
+	require.NotNil(t, res[nodeB.GetClusterId()].Diagnostics)
+	assert.Equal(t, 16, res[nodeB.GetClusterId()].Diagnostics.Server.CPUCores)
+	require.Error(t, res[nodeB.GetClusterId()].Errors["database"])
+	assert.Equal(t, "section failed", res[nodeB.GetClusterId()].Errors["database"].Error())
+	assert.NotContains(t, res, nodeC.GetClusterId(), "nil diagnostics with error should be omitted")
+}
+
+func TestOverflowRPCReplyDeliveredBeforeAsyncDelete(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-del-order-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.del", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b.del", clusterName, dsn)
+
+	largeLine := "OVF_LINE_" + strings.Repeat("Q", 12*1024)
+	hostB.getLogsSkipSendFn = func(rctx request.CTX, page, perPage int, logFilter *model.LogFilter) ([]string, *model.AppError) {
+		return []string{largeLine}, nil
+	}
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	deleteStarted := make(chan struct{})
+	releaseDelete := make(chan struct{})
+	var startOnce sync.Once
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseDelete) }) }
+	t.Cleanup(release)
+
+	nodeA.overflowDeleteHook = func(ctx context.Context, refID string) {
+		startOnce.Do(func() { close(deleteStarted) })
+		select {
+		case <-releaseDelete:
+		case <-ctx.Done():
+		}
+	}
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	// QueryLogs must return immediately with the decrypted overflow reply BEFORE
+	// the blocked async deleteOverflowPayload completes.
+	start := time.Now()
+	logsMap, appErr := nodeA.QueryLogs(request.EmptyContext(hostA.Log()), 0, 10, &model.LogFilter{})
+	elapsed := time.Since(start)
+
+	require.Nil(t, appErr)
+	assert.Less(t, elapsed, 1*time.Second, "overflow RPC reply delivery must not wait on async DELETE")
+	require.Contains(t, logsMap, "host-b.del")
+	assert.Equal(t, []string{largeLine}, logsMap["host-b.del"].Lines)
+
+	// Wait until the async cleanup goroutine is entered; row must still exist while blocked.
+	select {
+	case <-deleteStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected async overflow delete to start after delivery")
+	}
+	assert.Equal(t, 1, countClusterEvents(t, db), "overflow row should still be present while async delete is gated")
+
+	// Unblock async delete -> row is cleaned up.
+	release()
+	require.Eventually(t, func() bool {
+		return countClusterEvents(t, db) == 0
+	}, 2*time.Second, 15*time.Millisecond, "overflow row must be deleted once async cleanup unblocks")
+}
+
+func TestWebConnCountForUserDisconnectedReturnsError(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-disc-wc-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.wc", clusterName, dsn)
+	nodeA := NewWithHost(hostA)
+
+	// 1. Pre-start (disconnected): must NOT return (0, nil).
+	cnt, appErr := nodeA.WebConnCountForUser("user-1")
+	assert.Equal(t, 0, cnt)
+	require.NotNil(t, appErr, "disconnected node must return conservative AppError from WebConnCountForUser")
+
+	// 2. Healthy connected solo node (0 peers): returns (0, nil) immediately.
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	require.True(t, nodeA.connected.Load())
+
+	cnt, appErr = nodeA.WebConnCountForUser("user-1")
+	assert.Nil(t, appErr, "healthy connected solo node must return (0, nil)")
+	assert.Equal(t, 0, cnt)
+
+	// 3. Listener disconnected mid-run with 0 peers: must return conservative AppError.
+	nodeA.connected.Store(false)
+	cnt, appErr = nodeA.WebConnCountForUser("user-1")
+	assert.Equal(t, 0, cnt)
+	require.NotNil(t, appErr, "WebConnCountForUser must return conservative AppError when listener is disconnected")
+
+	// Restore connected before stop and verify post-stop also returns error.
+	nodeA.connected.Store(true)
+	nodeA.StopInterNodeCommunication()
+	cnt, appErr = nodeA.WebConnCountForUser("user-1")
+	assert.Equal(t, 0, cnt)
+	require.NotNil(t, appErr, "stopped node must return conservative AppError from WebConnCountForUser")
 }

@@ -154,6 +154,9 @@ func (ps *PlatformService) InvalidateAllCachesSkipSend() *model.AppError {
 	if err := ps.statusCache.Purge(); err != nil {
 		ps.logger.Warn("Failed to clear the status cache", mlog.Err(err))
 	}
+	if lcl, ok := ps.Store.(interface{ InvalidateLocal() }); ok {
+		lcl.InvalidateLocal()
+	}
 	ps.Store.Team().ClearCaches()
 	ps.Store.Channel().ClearCaches()
 	ps.Store.User().ClearCaches()

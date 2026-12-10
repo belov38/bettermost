@@ -86,6 +86,7 @@ Multi-replica clustering runs entirely over PostgreSQL—no Redis, gossip ports,
 - **PgBouncer / RDS Proxy (transaction pooling):** `LISTEN/NOTIFY` and PostgreSQL session advisory locks require a session-mode connection to the primary. If `SqlSettings.DataSource` goes through a transaction pooler, set `MM_CLUSTERSETTINGS_LISTENERDATASOURCE` (`ClusterSettings.ListenerDataSource`) to a direct session-mode primary PostgreSQL DSN. When unset, it falls back to `SqlSettings.DataSource`.
 - **Cross-pod config reload:** Use DB-backed configuration (`MM_CONFIG=postgres://...`) so config updates persist centrally and propagate reloads across all pods.
 - **Primary failover and cache healing:** Overflow payloads are stored in `clusterevents`, an `UNLOGGED` table (zero WAL overhead, primary-only, automatically truncated by PostgreSQL on primary crash or failover). Whenever a pod's listener reconnects, it automatically flushes local caches (`InvalidateAllCachesSkipSend`) so nodes do not serve stale data.
+- **Security boundary:** `pgcluster` authenticates all `NOTIFY` envelopes with HMAC-SHA256 and encrypts RPC response payloads with AES-256-GCM using domain-separated keys derived from the installation's `AsymmetricSigningKey`. `ClusterName` provides logical routing isolation between clusters sharing a database, while PostgreSQL roles with read access to the `systems` table remain within the database trust boundary.
 
 ## Leaderless HA status
 

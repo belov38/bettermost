@@ -4,10 +4,20 @@
 package pgcluster
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"hash"
+	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,6 +32,12 @@ const (
 	defaultEventTTL        = 5 * time.Minute
 	defaultCleanupInterval = 60 * time.Second
 	cleanupBatchLimit      = 1000
+	cleanupSweepBudget     = 5 * time.Second
+	cleanupMaxBatches      = 50
+
+	macKeyDomainPrefix = "bettermost-pgcluster-mac-v1:"
+	encKeyDomainPrefix = "bettermost-pgcluster-enc-v1:"
+	wireMACBytes       = 16
 
 	kindMessage    = "msg"
 	kindRef        = "ref"
@@ -53,6 +69,7 @@ type wireEnvelope struct {
 	Op       string             `json:"op,omitempty"`
 	Overflow bool               `json:"ovf,omitempty"`
 	Err      string             `json:"err,omitempty"`
+	MAC      string             `json:"mac,omitempty"`
 }
 
 // storedClusterMessage is the JSON body written to clusterevents.payload
@@ -63,14 +80,22 @@ type storedClusterMessage struct {
 	Data  []byte             `json:"d,omitempty"`
 }
 
-// normalizeClusterName trims whitespace, defaults empty names to "default",
-// and bounds oversized names to <= 64 bytes and <= 64 UTF-8 runes with a
-// deterministic SHA-256 suffix so they fit VARCHAR(64) columns safely.
-func normalizeClusterName(raw string) string {
+// rawClusterName trims whitespace and defaults empty names to "default"
+// without truncating, preserving full cluster-name uniqueness for hashed
+// channels, advisory lock keys, and domain-separated key derivation.
+func rawClusterName(raw string) string {
 	name := strings.TrimSpace(raw)
 	if name == "" {
 		return "default"
 	}
+	return name
+}
+
+// normalizeClusterName trims whitespace, defaults empty names to "default",
+// and bounds oversized names to <= 64 bytes and <= 64 UTF-8 runes with a
+// deterministic SHA-256 suffix so they fit VARCHAR(64) columns safely.
+func normalizeClusterName(raw string) string {
+	name := rawClusterName(raw)
 	if len(name) <= maxClusterNameLen && utf8.RuneCountInString(name) <= maxClusterNameLen {
 		return name
 	}
@@ -95,17 +120,143 @@ func normalizeClusterName(raw string) string {
 // broadcastChannelName returns the valid lowercase PostgreSQL LISTEN/NOTIFY
 // broadcast channel identifier for the given cluster name (27 chars).
 func broadcastChannelName(clusterName string) string {
-	norm := normalizeClusterName(clusterName)
-	sum := sha256.Sum256([]byte(norm))
+	full := rawClusterName(clusterName)
+	sum := sha256.Sum256([]byte(full))
 	return "bm_cluster_" + hex.EncodeToString(sum[:8])
 }
 
 // nodeChannelName returns the valid lowercase PostgreSQL LISTEN/NOTIFY
 // per-node channel identifier for the given cluster name and node ID (24 chars).
 func nodeChannelName(clusterName, nodeID string) string {
-	norm := normalizeClusterName(clusterName)
-	sum := sha256.Sum256([]byte(norm + "\x00" + nodeID))
+	full := rawClusterName(clusterName)
+	sum := sha256.Sum256([]byte(full + "\x00" + nodeID))
 	return "bm_node_" + hex.EncodeToString(sum[:8])
+}
+
+func deriveClusterSubkey(prefix string, authKey []byte, fullClusterName string) []byte {
+	if len(authKey) == 0 {
+		return nil
+	}
+	h := sha256.New()
+	h.Write([]byte(prefix))
+	h.Write(authKey)
+	h.Write([]byte{0})
+	h.Write([]byte(fullClusterName))
+	return h.Sum(nil)
+}
+
+func deriveClusterMACKey(authKey []byte, fullClusterName string) []byte {
+	return deriveClusterSubkey(macKeyDomainPrefix, authKey, fullClusterName)
+}
+
+func deriveClusterEncKey(authKey []byte, fullClusterName string) []byte {
+	return deriveClusterSubkey(encKeyDomainPrefix, authKey, fullClusterName)
+}
+
+func writeMACField(mac hash.Hash, b []byte) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
+	_, _ = mac.Write(lenBuf[:])
+	_, _ = mac.Write(b)
+}
+
+func computeEnvelopeMACTag(macKey []byte, channel, fullClusterName string, env *wireEnvelope) []byte {
+	mac := hmac.New(sha256.New, macKey)
+	writeMACField(mac, []byte(channel))
+	writeMACField(mac, []byte(fullClusterName))
+	var verBuf [8]byte
+	binary.BigEndian.PutUint64(verBuf[:], uint64(env.Version))
+	_, _ = mac.Write(verBuf[:])
+	writeMACField(mac, []byte(env.Kind))
+	writeMACField(mac, []byte(env.SourceID))
+	writeMACField(mac, []byte(env.Event))
+
+	var propCount [8]byte
+	binary.BigEndian.PutUint64(propCount[:], uint64(len(env.Props)))
+	_, _ = mac.Write(propCount[:])
+	if len(env.Props) > 0 {
+		keys := make([]string, 0, len(env.Props))
+		for k := range env.Props {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeMACField(mac, []byte(k))
+			writeMACField(mac, []byte(env.Props[k]))
+		}
+	}
+
+	writeMACField(mac, env.Data)
+	writeMACField(mac, []byte(env.RefID))
+	writeMACField(mac, []byte(env.ReqID))
+	writeMACField(mac, []byte(env.Op))
+	if env.Overflow {
+		_, _ = mac.Write([]byte{1})
+	} else {
+		_, _ = mac.Write([]byte{0})
+	}
+	writeMACField(mac, []byte(env.Err))
+
+	sum := mac.Sum(nil)
+	tag := make([]byte, wireMACBytes)
+	copy(tag, sum[:wireMACBytes])
+	return tag
+}
+
+func computeEnvelopeMAC(macKey []byte, channel, fullClusterName string, env *wireEnvelope) string {
+	return base64.RawURLEncoding.EncodeToString(computeEnvelopeMACTag(macKey, channel, fullClusterName, env))
+}
+
+func verifyEnvelopeMAC(macKey []byte, channel, fullClusterName string, env *wireEnvelope) bool {
+	if env == nil || env.MAC == "" {
+		return false
+	}
+	got, err := base64.RawURLEncoding.DecodeString(env.MAC)
+	if err != nil || len(got) != wireMACBytes {
+		return false
+	}
+	expected := computeEnvelopeMACTag(macKey, channel, fullClusterName, env)
+	return hmac.Equal(got, expected)
+}
+
+func rpcPayloadAAD(fullClusterName, reqID, op string) []byte {
+	return []byte(fullClusterName + "\x00" + reqID + "\x00" + op)
+}
+
+func encryptRPCPayload(encKey []byte, fullClusterName, reqID, op string, plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	aad := rpcPayloadAAD(fullClusterName, reqID, op)
+	return gcm.Seal(nonce, nonce, plaintext, aad), nil
+}
+
+func decryptRPCPayload(encKey []byte, fullClusterName, reqID, op string, ciphertext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(ciphertext) < nonceSize+gcm.Overhead() {
+		return nil, errors.New("encrypted RPC payload too short")
+	}
+	nonce := ciphertext[:nonceSize]
+	sealed := ciphertext[nonceSize:]
+	aad := rpcPayloadAAD(fullClusterName, reqID, op)
+	return gcm.Open(nil, nonce, sealed, aad)
 }
 
 func encodeWireEnvelope(env *wireEnvelope) ([]byte, error) {

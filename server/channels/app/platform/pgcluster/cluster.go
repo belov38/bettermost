@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"runtime"
 	"strings"
 	"sync"
@@ -29,7 +30,8 @@ const (
 	defaultOutboundWaitTimeout      = 2 * time.Second
 	defaultOutboundReliableWait     = 100 * time.Millisecond
 	defaultOutboundDrainTimeout     = 500 * time.Millisecond
-	defaultFastLaneQueueSize        = 4096
+	defaultInvAllRetryInterval      = 1 * time.Second
+	defaultFastLaneShardQueueSize   = 1024
 	defaultListenerPingInterval     = 30 * time.Second
 	defaultListenerCloseWaitTimeout = 2 * time.Second
 	defaultMinReconnectInterval     = 1 * time.Second
@@ -38,9 +40,10 @@ const (
 	defaultPeerTTL                  = 30 * time.Second
 	defaultLeaderPollInterval       = 5 * time.Second
 	defaultRPCLaneConcurrency       = 16
-	rpcShutdownWaitTimeout          = 2 * time.Second
+	defaultRPCReplyConcurrency      = 16
 	bestEffortDropLogInterval       = 5 * time.Second
 	defaultOverflowReadTimeout      = 5 * time.Second
+	rpcOverflowDeleteTimeout        = 2 * time.Second
 )
 
 var (
@@ -79,15 +82,20 @@ type Cluster struct {
 	outboundWaitTimeout      time.Duration
 	outboundReliableWait     time.Duration
 	outboundDrainTimeout     time.Duration
+	invAllRetryInterval      time.Duration
 	listenerPingInterval     time.Duration
 	listenerCloseWaitTimeout time.Duration
 
-	// Optional hooks used in unit tests to observe/gate outbound writes, listener construction, RPC handling, or leader keepalive.
+	// Optional hooks/knobs used in unit tests to observe/gate outbound writes, listener construction, RPC handling, cleanup, or leader keepalive.
 	outboundSendHook       func(ctx context.Context, channel string, env *wireEnvelope, overflowPayload []byte) error
+	overflowDeleteHook     func(ctx context.Context, refID string)
 	newListenerFn          func(dsn string, minReconnect, maxReconnect time.Duration, cb pq.EventCallbackType) *pq.Listener
 	rpcRequestHook         func(ctx context.Context, env wireEnvelope) bool
 	leaderQueryTimeout     time.Duration
 	leaderKeepaliveQueryFn func() string
+	cleanupBatchSize       int
+	cleanupMaxBatches      int
+	cleanupSweepBudget     time.Duration
 
 	handlersMu sync.RWMutex
 	handlers   map[model.ClusterEvent][]einterfaces.ClusterMessageHandler
@@ -102,19 +110,23 @@ type Cluster struct {
 	startupTimedOut   atomic.Bool
 	lateConnectHealed atomic.Bool
 
-	activeClusterName atomic.Pointer[string]
-	activeRunCtx      atomic.Pointer[runCtxHolder]
-	activeBroadcastCh string
-	activeNodeCh      string
+	activeClusterName     atomic.Pointer[string]
+	activeFullClusterName atomic.Pointer[string]
+	activeRunCtx          atomic.Pointer[runCtxHolder]
+	activeBroadcastCh     string
+	activeNodeCh          string
 
-	runCtx        context.Context
-	runCancel     context.CancelFunc
-	writeCtx      context.Context
-	writeCancel   context.CancelFunc
-	listener      *pq.Listener
-	subscribeDone chan struct{}
-	wg            sync.WaitGroup
-	rpcWG         *sync.WaitGroup
+	runCtx           context.Context
+	runCancel        context.CancelFunc
+	writeCtx         context.Context
+	writeCancel      context.CancelFunc
+	listener         *pq.Listener
+	subscribeDone    chan struct{}
+	leaderDone       chan struct{}
+	configReloadCh   atomic.Pointer[chan struct{}]
+	configReloadDone chan struct{}
+	wg               sync.WaitGroup
+	rpcWG            *sync.WaitGroup
 
 	sendMu                    sync.RWMutex
 	accepting                 atomic.Bool
@@ -126,10 +138,11 @@ type Cluster struct {
 	lastBestEffortDropLog     atomic.Int64
 	suppressedBestEffortDrops atomic.Int64
 
-	fastLaneCh  chan wireEnvelope
-	cacheHealCh chan struct{}
-	helloWakeCh chan struct{}
-	rpcSem      chan struct{}
+	fastLaneQueues []chan *wireEnvelope
+	cacheHealCh    chan struct{}
+	helloWakeCh    chan struct{}
+	rpcSem         chan struct{}
+	rpcReplySem    chan struct{}
 
 	pendingMu sync.Mutex
 	pending   map[string]*pendingRPC
@@ -169,10 +182,12 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		outboundWaitTimeout:      defaultOutboundWaitTimeout,
 		outboundReliableWait:     defaultOutboundReliableWait,
 		outboundDrainTimeout:     defaultOutboundDrainTimeout,
+		invAllRetryInterval:      defaultInvAllRetryInterval,
 		listenerPingInterval:     defaultListenerPingInterval,
 		listenerCloseWaitTimeout: defaultListenerCloseWaitTimeout,
 		handlers:                 make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
 		rpcSem:                   make(chan struct{}, defaultRPCLaneConcurrency),
+		rpcReplySem:              make(chan struct{}, defaultRPCReplyConcurrency),
 		pending:                  make(map[string]*pendingRPC),
 		peers:                    make(map[string]peerEntry),
 	}
@@ -224,19 +239,27 @@ func (c *Cluster) logError(msg string, fields ...mlog.Field) {
 	}
 }
 
-// normalizedClusterName returns the VARCHAR(64)-safe normalized cluster name.
-func (c *Cluster) normalizedClusterName() string {
+// rawConfiguredClusterName returns the trimmed, untruncated cluster name
+// (defaulting empty to "default") used for hashed channels, advisory lock keys,
+// and domain-separated key derivation.
+func (c *Cluster) rawConfiguredClusterName() string {
 	var raw string
 	if c.host != nil {
 		if cfg := c.host.Config(); cfg != nil {
 			raw = model.SafeDereference(cfg.ClusterSettings.ClusterName)
 		}
 	}
-	return normalizeClusterName(raw)
+	return rawClusterName(raw)
+}
+
+// normalizedClusterName returns the VARCHAR(64)-safe normalized cluster name
+// for DB columns (clusterevents.clustername, clusterdiscovery.clustername).
+func (c *Cluster) normalizedClusterName() string {
+	return normalizeClusterName(c.rawConfiguredClusterName())
 }
 
 // listenerDSN resolves ClusterSettings.ListenerDataSource with fallback to
-// SqlSettings.DataSource. Never log the returned string.
+// SqlSettings.DataSource, preserving raw DSN text verbatim. Never log the returned string.
 func (c *Cluster) listenerDSN() string {
 	if c.host == nil {
 		return ""
@@ -245,19 +268,46 @@ func (c *Cluster) listenerDSN() string {
 	if cfg == nil {
 		return ""
 	}
-	if dsn := strings.TrimSpace(model.SafeDereference(cfg.ClusterSettings.ListenerDataSource)); dsn != "" {
-		return dsn
+	if override := model.SafeDereference(cfg.ClusterSettings.ListenerDataSource); strings.TrimSpace(override) != "" {
+		return override
 	}
-	return strings.TrimSpace(model.SafeDereference(cfg.SqlSettings.DataSource))
+	if ds := model.SafeDereference(cfg.SqlSettings.DataSource); strings.TrimSpace(ds) != "" {
+		return ds
+	}
+	return ""
 }
 
-// currentClusterName returns the active cluster name pinned at startup,
+// currentClusterName returns the active DB-safe (<=64 char) cluster name pinned at startup,
 // falling back to normalizedClusterName when not started.
 func (c *Cluster) currentClusterName() string {
 	if ptr := c.activeClusterName.Load(); ptr != nil && *ptr != "" {
 		return *ptr
 	}
 	return c.normalizedClusterName()
+}
+
+// currentFullClusterName returns the active untruncated cluster name pinned at startup,
+// falling back to rawConfiguredClusterName when not started.
+func (c *Cluster) currentFullClusterName() string {
+	if ptr := c.activeFullClusterName.Load(); ptr != nil && *ptr != "" {
+		return *ptr
+	}
+	return c.rawConfiguredClusterName()
+}
+
+func (c *Cluster) clusterAuthKey() []byte {
+	if c.host == nil {
+		return nil
+	}
+	return c.host.ClusterAuthKey()
+}
+
+func (c *Cluster) clusterMACKey() []byte {
+	return deriveClusterMACKey(c.clusterAuthKey(), c.currentFullClusterName())
+}
+
+func (c *Cluster) clusterEncKey() []byte {
+	return deriveClusterEncKey(c.clusterAuthKey(), c.currentFullClusterName())
 }
 
 // currentRunCtx returns the active cluster run context, or context.Background() if not yet started.
@@ -270,12 +320,12 @@ func (c *Cluster) currentRunCtx() context.Context {
 
 // broadcastChannel returns the PostgreSQL LISTEN/NOTIFY broadcast channel for this cluster.
 func (c *Cluster) broadcastChannel() string {
-	return broadcastChannelName(c.currentClusterName())
+	return broadcastChannelName(c.currentFullClusterName())
 }
 
 // nodeChannel returns the PostgreSQL LISTEN/NOTIFY per-node channel for nodeID.
 func (c *Cluster) nodeChannel(nodeID string) string {
-	return nodeChannelName(c.currentClusterName(), nodeID)
+	return nodeChannelName(c.currentFullClusterName(), nodeID)
 }
 
 func (c *Cluster) GetClusterId() string {
@@ -314,15 +364,17 @@ func (c *Cluster) StartInterNodeCommunication() {
 		return
 	}
 
-	clusterName := c.normalizedClusterName()
+	fullClusterName := c.rawConfiguredClusterName()
+	clusterName := normalizeClusterName(fullClusterName)
 	nodeID := c.GetClusterId()
-	broadcastCh := broadcastChannelName(clusterName)
-	nodeCh := nodeChannelName(clusterName, nodeID)
+	broadcastCh := broadcastChannelName(fullClusterName)
+	nodeCh := nodeChannelName(fullClusterName, nodeID)
 
 	runCtx, runCancel := context.WithCancel(context.Background())
 	writeCtx, writeCancel := context.WithCancel(context.Background())
 
 	c.activeClusterName.Store(&clusterName)
+	c.activeFullClusterName.Store(&fullClusterName)
 	c.activeRunCtx.Store(&runCtxHolder{ctx: runCtx})
 	c.activeBroadcastCh = broadcastCh
 	c.activeNodeCh = nodeCh
@@ -349,11 +401,20 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.accepting.Store(true)
 	c.sendMu.Unlock()
 
-	c.fastLaneCh = make(chan wireEnvelope, defaultFastLaneQueueSize)
+	workerCount := max(runtime.NumCPU(), 4)
+	fastLaneQueues := make([]chan *wireEnvelope, workerCount)
+	for i := range workerCount {
+		fastLaneQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
+	}
+	c.fastLaneQueues = fastLaneQueues
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
 	c.helloWakeCh = make(chan struct{}, 1)
 	helloWakeCh := c.helloWakeCh
+	configReloadCh := make(chan struct{}, 1)
+	configReloadDone := make(chan struct{})
+	c.configReloadCh.Store(&configReloadCh)
+	c.configReloadDone = configReloadDone
 
 	connectedCh := make(chan struct{})
 	var connectedOnce sync.Once
@@ -384,7 +445,10 @@ func (c *Cluster) StartInterNodeCommunication() {
 	)
 	c.listener = listener
 
-	// Start cache-healing goroutine (coalesced async InvalidateAllCachesSkipSend).
+	// Start coalesced async config-reload goroutine (bounded shutdown wait via configReloadDone).
+	go c.configReloadLoop(runCtx, configReloadCh, configReloadDone)
+
+	// Start cache-healing goroutine (coalesced async InvalidateAllCachesSkipSend + config reload).
 	c.wg.Add(1)
 	go c.cacheHealLoop(runCtx, cacheHealCh)
 
@@ -395,17 +459,15 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.wg.Add(1)
 	go c.outboundWorker(writeCtx, outboundCh, outboundDone, invAllWakeCh, broadcastCh)
 
-	// Start inbound fast-lane worker pool.
-	workerCount := max(runtime.NumCPU(), 4)
-	fastLaneCh := c.fastLaneCh
-	for range workerCount {
+	// Start sharded inbound fast-lane workers (1 worker per per-sender FIFO shard queue).
+	for _, shardQ := range fastLaneQueues {
 		c.wg.Add(1)
-		go c.fastLaneWorker(runCtx, fastLaneCh)
+		go c.fastLaneWorker(runCtx, shardQ)
 	}
 
 	// Start listener notification reader (strictly draining notifyCh; never calls listener.Ping).
 	c.wg.Add(1)
-	go c.listenerLoop(runCtx, listener, fastLaneCh, cacheHealCh, nodeID)
+	go c.listenerLoop(runCtx, listener, fastLaneQueues, cacheHealCh, nodeID)
 
 	// Start separate periodic listener Ping loop so Ping() can never deadlock listenerLoop.
 	c.wg.Add(1)
@@ -424,9 +486,11 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.wg.Add(1)
 	go c.discoveryLoop(runCtx, clusterName, nodeID, discoveryReadyCh)
 
-	// Start dedicated PostgreSQL session advisory-lock loop for soft IsLeader().
-	c.wg.Add(1)
-	go c.leaderLoop(runCtx, clusterName, dsn)
+	// Start dedicated PostgreSQL session advisory-lock loop for soft IsLeader()
+	// (tracked via leaderDone with bounded shutdown wait so a blackholed socket cannot wedge Stop).
+	leaderDone := make(chan struct{})
+	c.leaderDone = leaderDone
+	go c.leaderLoop(runCtx, fullClusterName, dsn, leaderDone)
 
 	// Subscribe asynchronously so pq.Listener.Listen() can never block Server.Start() indefinitely.
 	// Tracked via subscribeDone (bounded wait on shutdown) rather than c.wg so a blackholed TCP
@@ -542,14 +606,18 @@ func (c *Cluster) StopInterNodeCommunication() {
 	}
 	c.writeCancel()
 
-	// 3. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal loops and
-	//    close pq.Listener with a bounded wait so a blackholed TCP socket holding pq.Listener's
-	//    internal lock cannot wedge shutdown indefinitely.
+	// 3. Cancel listener/presence/discovery/leader/cleanup/fast-lane/cache-heal/config-reload loops
+	//    and close pq.Listener asynchronously so a blackholed socket cannot wedge shutdown.
 	c.runCancel()
 	listener := c.listener
 	c.listener = nil
 	subscribeDone := c.subscribeDone
 	c.subscribeDone = nil
+	leaderDone := c.leaderDone
+	c.leaderDone = nil
+	configReloadDone := c.configReloadDone
+	c.configReloadDone = nil
+	c.configReloadCh.Store(nil)
 
 	var closeDone chan struct{}
 	if listener != nil {
@@ -560,53 +628,65 @@ func (c *Cluster) StopInterNodeCommunication() {
 		}()
 	}
 
-	if closeDone != nil || subscribeDone != nil {
+	// 4. Wait for fast-exiting background goroutines (including presenceLoop, listenerLoop,
+	//    fastLaneWorkers, and discovery row delete) to exit cleanly so no hello/ping beacon
+	//    or new RPC goroutine can start concurrently with shutdown wait or bye.
+	c.wg.Wait()
+
+	// 4b. Wait with a single bounded timeout for all goroutines that may touch sockets or
+	//     host callbacks (listener Close/Listen, leader unlock, config reload, in-flight RPCs).
+	var rpcDone chan struct{}
+	if rpcWG := c.rpcWG; rpcWG != nil {
+		rpcDone = make(chan struct{})
+		go func() {
+			rpcWG.Wait()
+			close(rpcDone)
+		}()
+	}
+
+	if closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || rpcDone != nil {
 		closeWait := c.listenerCloseWaitTimeout
 		if closeWait <= 0 {
 			closeWait = defaultListenerCloseWaitTimeout
 		}
 		closeTimer := time.NewTimer(closeWait)
-		waitListenerShutdown := func() {
+		waitBoundedShutdown := func() {
 			defer closeTimer.Stop()
-			for closeDone != nil || subscribeDone != nil {
+			for closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || rpcDone != nil {
 				select {
 				case <-closeDone:
 					closeDone = nil
 				case <-subscribeDone:
 					subscribeDone = nil
+				case <-leaderDone:
+					leaderDone = nil
+				case <-configReloadDone:
+					configReloadDone = nil
+				case <-rpcDone:
+					rpcDone = nil
 				case <-closeTimer.C:
-					c.logWarn("Timed out waiting for PostgreSQL cluster listener shutdown",
-						mlog.Duration("timeout", closeWait),
-						mlog.Bool("close_pending", closeDone != nil),
-						mlog.Bool("subscribe_pending", subscribeDone != nil),
-					)
+					if closeDone != nil || subscribeDone != nil {
+						c.logWarn("Timed out waiting for PostgreSQL cluster listener shutdown",
+							mlog.Duration("timeout", closeWait),
+							mlog.Bool("close_pending", closeDone != nil),
+							mlog.Bool("subscribe_pending", subscribeDone != nil),
+							mlog.Bool("leader_pending", leaderDone != nil),
+							mlog.Bool("config_reload_pending", configReloadDone != nil),
+							mlog.Bool("rpc_pending", rpcDone != nil),
+						)
+					} else {
+						c.logWarn("Timed out waiting for PostgreSQL cluster background tasks during shutdown",
+							mlog.Duration("timeout", closeWait),
+							mlog.Bool("leader_pending", leaderDone != nil),
+							mlog.Bool("config_reload_pending", configReloadDone != nil),
+							mlog.Bool("rpc_pending", rpcDone != nil),
+						)
+					}
 					return
 				}
 			}
 		}
-		waitListenerShutdown()
-	}
-
-	// 4. Wait for all background goroutines (including presenceLoop, fastLaneWorker,
-	//    leader unlock, and discovery row delete) to exit cleanly so no hello/ping
-	//    beacon can be emitted concurrently with or after bye.
-	c.wg.Wait()
-
-	// 4b. Bounded wait for any in-flight RPC handler goroutines (listenerLoop has already
-	//     exited so no new RPC goroutines can be added to rpcWG).
-	if rpcWG := c.rpcWG; rpcWG != nil {
-		rpcDone := make(chan struct{})
-		go func() {
-			rpcWG.Wait()
-			close(rpcDone)
-		}()
-		rpcTimer := time.NewTimer(rpcShutdownWaitTimeout)
-		select {
-		case <-rpcDone:
-			rpcTimer.Stop()
-		case <-rpcTimer.C:
-			c.logWarn("Timed out waiting for in-flight cluster RPC handlers during shutdown")
-		}
+		waitBoundedShutdown()
 	}
 
 	// 5. Best-effort broadcast bye as the strictly final presence beacon so live peers
@@ -721,15 +801,66 @@ func (c *Cluster) outboundWorker(
 	defer c.wg.Done()
 	defer close(outboundDone)
 
+	retryInterval := c.invAllRetryInterval
+	if retryInterval <= 0 {
+		retryInterval = defaultInvAllRetryInterval
+	}
+
+	var retryTimer *time.Timer
+	var retryCh <-chan time.Time
+	stopRetryTimer := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer = nil
+			retryCh = nil
+		}
+	}
+	defer stopRetryTimer()
+
+	armRetryTimer := func() {
+		if c.pendingOutboundInvAll.Load() && writeCtx.Err() == nil {
+			if retryTimer == nil {
+				retryTimer = time.NewTimer(retryInterval)
+				retryCh = retryTimer.C
+			}
+		} else {
+			stopRetryTimer()
+		}
+	}
+
 	flushPendingInvAll := func() {
 		if writeCtx.Err() != nil {
 			return
 		}
-		if c.pendingOutboundInvAll.Swap(false) {
-			c.sendOutboundMessage(writeCtx, broadcastCh, &model.ClusterMessage{
-				Event:    model.ClusterEventInvalidateAllCaches,
-				SendType: model.ClusterSendReliable,
-			})
+		if !c.pendingOutboundInvAll.Swap(false) {
+			stopRetryTimer()
+			return
+		}
+		err := c.sendOutboundMessage(writeCtx, broadcastCh, &model.ClusterMessage{
+			Event:    model.ClusterEventInvalidateAllCaches,
+			SendType: model.ClusterSendReliable,
+		})
+		if err != nil && !errors.Is(err, errPayloadTooLarge) {
+			c.pendingOutboundInvAll.Store(true)
+			armRetryTimer()
+			return
+		}
+		armRetryTimer()
+	}
+
+	handleItem := func(item outboundItem) {
+		failed := c.processOutboundItem(writeCtx, broadcastCh, item)
+		if failed {
+			armRetryTimer()
+			return
+		}
+		if len(outboundCh) == 0 && retryTimer == nil {
+			flushPendingInvAll()
 		}
 	}
 
@@ -741,15 +872,14 @@ func (c *Cluster) outboundWorker(
 				flushPendingInvAll()
 				return
 			}
-			c.processOutboundItem(writeCtx, broadcastCh, item)
-			if len(outboundCh) == 0 {
-				flushPendingInvAll()
-			}
+			handleItem(item)
 			continue
 		default:
 		}
 
-		flushPendingInvAll()
+		if retryTimer == nil {
+			flushPendingInvAll()
+		}
 
 		select {
 		case item, ok := <-outboundCh:
@@ -757,29 +887,39 @@ func (c *Cluster) outboundWorker(
 				flushPendingInvAll()
 				return
 			}
-			c.processOutboundItem(writeCtx, broadcastCh, item)
-			if len(outboundCh) == 0 {
+			handleItem(item)
+		case <-invAllWakeCh:
+			if retryTimer == nil {
 				flushPendingInvAll()
 			}
-		case <-invAllWakeCh:
+		case <-retryCh:
+			retryTimer = nil
+			retryCh = nil
 			flushPendingInvAll()
 		}
 	}
 }
 
-func (c *Cluster) processOutboundItem(writeCtx context.Context, broadcastCh string, item outboundItem) {
+func (c *Cluster) processOutboundItem(writeCtx context.Context, broadcastCh string, item outboundItem) bool {
 	defer func() {
 		if item.done != nil {
 			close(item.done)
 		}
 	}()
 	if writeCtx.Err() != nil {
-		return
+		return false
 	}
-	c.sendOutboundMessage(writeCtx, broadcastCh, item.msg)
+	err := c.sendOutboundMessage(writeCtx, broadcastCh, item.msg)
+	if err != nil && !errors.Is(err, errPayloadTooLarge) {
+		if item.msg.SendType == model.ClusterSendReliable || isCacheInvalidationEvent(item.msg.Event) {
+			c.pendingOutboundInvAll.Store(true)
+			return true
+		}
+	}
+	return false
 }
 
-func (c *Cluster) sendOutboundMessage(writeCtx context.Context, broadcastCh string, msg *model.ClusterMessage) {
+func (c *Cluster) sendOutboundMessage(writeCtx context.Context, broadcastCh string, msg *model.ClusterMessage) error {
 	env := &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindMessage,
@@ -803,6 +943,7 @@ func (c *Cluster) sendOutboundMessage(writeCtx context.Context, broadcastCh stri
 			append(msg.LogFields(), mlog.Err(err))...,
 		)
 	}
+	return err
 }
 
 // sendEnvelope writes env to channel via inline pg_notify when the final
@@ -832,11 +973,18 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 		return errMasterDBNotReady
 	}
 
+	macKey := c.clusterMACKey()
+	fullClusterName := c.currentFullClusterName()
+
 	// Inline fast path: only when no explicit overflowPayload was supplied.
 	// Base64 expands bytes by 4/3, so if len(env.Data) > maxInlineNotifyBytes
 	// the marshaled envelope is strictly > maxInlineNotifyBytes and we can skip the wasted marshal.
 	if len(overflowPayload) == 0 && len(env.Data) <= maxInlineNotifyBytes {
-		encoded, err := encodeWireEnvelope(env)
+		inlineEnv := *env
+		if len(macKey) > 0 {
+			inlineEnv.MAC = computeEnvelopeMAC(macKey, channel, fullClusterName, &inlineEnv)
+		}
+		encoded, err := encodeWireEnvelope(&inlineEnv)
 		if err != nil {
 			return fmt.Errorf("failed to marshal cluster envelope: %w", err)
 		}
@@ -908,6 +1056,9 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 			Overflow: true,
 		}
 	}
+	if len(macKey) > 0 {
+		refEnv.MAC = computeEnvelopeMAC(macKey, channel, fullClusterName, &refEnv)
+	}
 
 	refEncoded, err := encodeWireEnvelope(&refEnv)
 	if err != nil {
@@ -934,6 +1085,9 @@ func (c *Cluster) fetchOverflowPayload(ctx context.Context, refID string) ([]byt
 }
 
 func (c *Cluster) deleteOverflowPayload(ctx context.Context, refID string) {
+	if c.overflowDeleteHook != nil {
+		c.overflowDeleteHook(ctx, refID)
+	}
 	db := c.masterDB()
 	if db == nil || refID == "" {
 		return
@@ -1000,6 +1154,40 @@ func (c *Cluster) scheduleCacheHeal(ch chan<- struct{}, reason string) {
 	}
 }
 
+func (c *Cluster) triggerConfigReload() {
+	if c.host == nil {
+		return
+	}
+	chPtr := c.configReloadCh.Load()
+	if chPtr == nil || *chPtr == nil {
+		return
+	}
+	select {
+	case *chPtr <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Cluster) configReloadLoop(ctx context.Context, ch <-chan struct{}, done chan struct{}) {
+	defer close(done)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ch:
+			if ctx.Err() != nil {
+				return
+			}
+			if c.host == nil {
+				continue
+			}
+			if err := c.host.ReloadConfig(); err != nil && ctx.Err() == nil {
+				c.logWarn("Failed to reload configuration after cluster config change signal", mlog.Err(err))
+			}
+		}
+	}
+}
+
 func (c *Cluster) cacheHealLoop(ctx context.Context, ch <-chan struct{}) {
 	defer c.wg.Done()
 	for {
@@ -1014,14 +1202,26 @@ func (c *Cluster) cacheHealLoop(ctx context.Context, ch <-chan struct{}) {
 			if appErr := c.host.InvalidateAllCachesSkipSend(); appErr != nil {
 				c.logWarn("Failed to invalidate local caches during cluster recovery", mlog.Err(appErr))
 			}
+			if ctx.Err() == nil {
+				c.triggerConfigReload()
+			}
 		}
 	}
+}
+
+func fastLaneShardIndex(sourceID string, numShards int) int {
+	if numShards <= 1 {
+		return 0
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(sourceID))
+	return int(h.Sum32() % uint32(numShards))
 }
 
 func (c *Cluster) listenerLoop(
 	ctx context.Context,
 	listener *pq.Listener,
-	fastLaneCh chan<- wireEnvelope,
+	fastLaneQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1040,7 +1240,7 @@ func (c *Cluster) listenerLoop(
 				// lib/pq emits a nil notification after ListenerEventReconnected.
 				continue
 			}
-			c.routeNotification(ctx, n, fastLaneCh, cacheHealCh, selfNodeID)
+			c.routeNotification(ctx, n, fastLaneQueues, cacheHealCh, selfNodeID)
 		}
 	}
 }
@@ -1084,7 +1284,7 @@ func (c *Cluster) listenerPingLoop(
 func (c *Cluster) routeNotification(
 	ctx context.Context,
 	n *pq.Notification,
-	fastLaneCh chan<- wireEnvelope,
+	fastLaneQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1095,6 +1295,16 @@ func (c *Cluster) routeNotification(
 			mlog.Err(err),
 		)
 		return
+	}
+	if macKey := c.clusterMACKey(); len(macKey) > 0 {
+		if !verifyEnvelopeMAC(macKey, n.Channel, c.currentFullClusterName(), env) {
+			c.logWarn("Rejected cluster notification with missing or invalid MAC",
+				mlog.String("channel", n.Channel),
+				mlog.String("kind", env.Kind),
+				mlog.String("source_id", env.SourceID),
+			)
+			return
+		}
 	}
 	if env.Version != wireVersion {
 		c.logWarn("Ignoring cluster notification with unsupported wire version",
@@ -1112,8 +1322,9 @@ func (c *Cluster) routeNotification(
 	case kindRPCRequest:
 		c.dispatchRPCRequest(ctx, *env)
 	case kindMessage, kindRef, kindHello, kindPing, kindBye, kindConfig, kindRPCResult:
+		q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
 		select {
-		case fastLaneCh <- *env:
+		case q <- env:
 		default:
 			c.logWarn("Cluster inbound fast-lane queue full; dropping notification",
 				mlog.String("kind", env.Kind),
@@ -1122,6 +1333,9 @@ func (c *Cluster) routeNotification(
 			)
 			if isCacheInvalidationEnvelope(env) {
 				c.scheduleCacheHeal(cacheHealCh, "inbound_queue_overflow")
+			}
+			if env.Kind == kindConfig {
+				c.triggerConfigReload()
 			}
 		}
 	default:
@@ -1132,7 +1346,7 @@ func (c *Cluster) routeNotification(
 	}
 }
 
-func (c *Cluster) fastLaneWorker(ctx context.Context, fastLaneCh <-chan wireEnvelope) {
+func (c *Cluster) fastLaneWorker(ctx context.Context, fastLaneCh <-chan *wireEnvelope) {
 	defer c.wg.Done()
 	for {
 		select {
@@ -1142,7 +1356,10 @@ func (c *Cluster) fastLaneWorker(ctx context.Context, fastLaneCh <-chan wireEnve
 			if ctx.Err() != nil {
 				return
 			}
-			c.handleFastLaneEnvelope(ctx, env)
+			if env == nil {
+				continue
+			}
+			c.handleFastLaneEnvelope(ctx, *env)
 		}
 	}
 }
@@ -1220,7 +1437,11 @@ func (c *Cluster) cleanupLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cleanupCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
+			budget := c.cleanupSweepBudget
+			if budget <= 0 {
+				budget = cleanupSweepBudget
+			}
+			cleanupCtx, cancel := context.WithTimeout(ctx, budget)
 			_, err := c.cleanupExpiredEvents(cleanupCtx)
 			cancel()
 			if err != nil && ctx.Err() == nil && !errors.Is(err, errMasterDBNotReady) {
@@ -1235,20 +1456,65 @@ func (c *Cluster) cleanupExpiredEvents(ctx context.Context) (int64, error) {
 	if db == nil {
 		return 0, errMasterDBNotReady
 	}
-	cutoff := model.GetMillis() - c.eventTTL.Milliseconds()
-	res, err := db.ExecContext(ctx, `
-		DELETE FROM clusterevents
-		WHERE id IN (
-			SELECT id FROM clusterevents
-			WHERE createat < $1
-			ORDER BY createat
-			LIMIT $2
-			FOR UPDATE SKIP LOCKED
-		)
-	`, cutoff, cleanupBatchLimit)
-	if err != nil {
-		return 0, err
+
+	batchLimit := c.cleanupBatchSize
+	if batchLimit <= 0 {
+		batchLimit = cleanupBatchLimit
 	}
-	rows, _ := res.RowsAffected()
-	return rows, nil
+	maxBatches := c.cleanupMaxBatches
+	if maxBatches <= 0 {
+		maxBatches = cleanupMaxBatches
+	}
+	budget := c.cleanupSweepBudget
+	if budget <= 0 {
+		budget = cleanupSweepBudget
+	}
+
+	sweepCtx, sweepCancel := context.WithTimeout(ctx, budget)
+	defer sweepCancel()
+
+	cutoff := model.GetMillis() - c.eventTTL.Milliseconds()
+	var totalDeleted int64
+	var hitCap bool
+
+	for batch := range maxBatches {
+		if sweepCtx.Err() != nil {
+			hitCap = true
+			break
+		}
+		res, err := db.ExecContext(sweepCtx, `
+			DELETE FROM clusterevents
+			WHERE id IN (
+				SELECT id FROM clusterevents
+				WHERE createat < $1
+				ORDER BY createat
+				LIMIT $2
+				FOR UPDATE SKIP LOCKED
+			)
+		`, cutoff, batchLimit)
+		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && totalDeleted > 0 {
+				hitCap = true
+				break
+			}
+			return totalDeleted, err
+		}
+		rows, _ := res.RowsAffected()
+		totalDeleted += rows
+		if rows < int64(batchLimit) {
+			return totalDeleted, nil
+		}
+		if batch == maxBatches-1 {
+			hitCap = true
+		}
+	}
+
+	if hitCap && ctx.Err() == nil {
+		c.logWarn("Cluster overflow TTL cleanup sweep reached batch or time budget with remaining expired rows",
+			mlog.Int("total_deleted", int(totalDeleted)),
+			mlog.Int("batch_limit", batchLimit),
+			mlog.Int("max_batches", maxBatches),
+		)
+	}
+	return totalDeleted, nil
 }
