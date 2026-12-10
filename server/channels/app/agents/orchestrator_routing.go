@@ -247,13 +247,9 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	if env == nil {
 		return
 	}
-	issuedAtMS := model.GetMillis()
-	expectedTokenHash := ""
-	if !intentionalSuspend {
-		expectedTokenHash = env.AuthTokenHash
-	}
+	expectedTokenHash := env.AuthTokenHash
 	if o.gateway != nil {
-		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash, issuedAtMS)
+		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash)
 	}
 	if o.runnerRouter == nil {
 		return
@@ -267,11 +263,17 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 		if masterCtx != nil && masterCtx.Context() != nil {
 			baseCtx = masterCtx.Context()
 		}
-		if err := o.runnerRouter.CloseEnvironment(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash, issuedAtMS); err != nil && o.host != nil && o.host.Logger() != nil {
+		applied, err := o.runnerRouter.CloseEnvironment(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash)
+		if err != nil && o.host != nil && o.host.Logger() != nil {
 			o.host.Logger().Debug("Failed to route CloseEnvironment to peer node",
 				mlog.String("env_id", env.Id),
 				mlog.String("target_node_id", target),
 				mlog.Err(err),
+			)
+		} else if !applied && o.host != nil && o.host.Logger() != nil {
+			o.host.Logger().Debug("Remote CloseEnvironment fenced out by newer runner credential on peer",
+				mlog.String("env_id", env.Id),
+				mlog.String("target_node_id", target),
 			)
 		}
 	}
@@ -350,9 +352,14 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 				}
 				return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
 			}
-			if th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId); thErr == nil {
-				thread = th
+			th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId)
+			if thErr != nil {
+				return 0, thErr
 			}
+			if th == nil {
+				return 0, store.NewErrNotFound("AgentThread", r.AgentThreadId)
+			}
+			thread = th
 		}
 		threadID := payload.ThreadID
 		if threadID == "" && run != nil {
@@ -363,18 +370,38 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 			if listErr != nil {
 				return 0, listErr
 			}
+			foundTarget := payload.RunID == ""
 			for _, r := range runs {
-				if r == nil || r.Id == payload.RunID {
+				if r == nil {
+					continue
+				}
+				if r.Id == payload.RunID {
+					foundTarget = true
+					if r.Status != model.AgentRunStatusQueued {
+						if r.Status.IsActive() {
+							if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
+								return gen, nil
+							}
+						}
+						return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
+					}
 					continue
 				}
 				if r.Status == model.AgentRunStatusRunning ||
 					r.Status == model.AgentRunStatusWaitingApproval ||
 					r.Status == model.AgentRunStatusWaitingInput ||
 					(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(envID, r.Id)) {
-					// Another run is already executing or in-flight on this thread; leave payload.RunID
-					// queued in Postgres so finalizeRun -> tryDispatchNextQueued drains it in order.
+					// Another run is already executing or in-flight on this thread; transfer any explicit
+					// handoff intent to this socket-owning pod and leave payload.RunID queued in Postgres
+					// so finalizeRun -> tryDispatchNextQueued drains it in order with that handoff intact.
+					if payload.Handoff != nil && payload.Handoff.Reason != "" {
+						o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
+					}
 					return 0, nil
 				}
+			}
+			if !foundTarget {
+				return 0, store.NewErrNotFound("AgentRun", payload.RunID)
 			}
 		}
 	}
@@ -485,10 +512,10 @@ func (o *Orchestrator) HandleRemoteGenerateTitle(envID string, payload ServerGen
 	}
 }
 
-func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) {
+func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool {
 	applied := true
 	if o.gateway != nil {
-		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash, issuedAtMS)
+		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash)
 	}
 	if applied && intentionalSuspend && cancelReason != "" {
 		var logger mlog.LoggerIFace
@@ -497,4 +524,5 @@ func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSus
 		}
 		o.cancelTrackedEnvStreams(store.RequestContextWithMaster(request.EmptyContext(logger)), envID, sanitizeRunErrorMessage(cancelReason))
 	}
+	return applied
 }

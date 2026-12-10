@@ -864,7 +864,7 @@ func TestCrossPod_FencedCloseAndHeartbeatTokenRevocation(t *testing.T) {
 	require.True(t, orchA.Gateway().IsConnected(env.Id))
 
 	// A delayed close carrying the old hash1 must NOT disconnect the replacement token2 socket!
-	orchA.HandleRemoteCloseEnvironment(env.Id, false, "", hash1, model.GetMillis())
+	assert.False(t, orchA.HandleRemoteCloseEnvironment(env.Id, false, "", hash1), "fenced close for old token hash must report applied=false")
 	assert.True(t, orchA.Gateway().IsConnected(env.Id), "fenced close for old token hash must not disconnect replacement socket")
 
 	// Now simulate a lost/dropped close during a second token rotation (update DB hash directly).
@@ -872,11 +872,16 @@ func TestCrossPod_FencedCloseAndHeartbeatTokenRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, memStore.RotateEnvironmentTokenHash(rctx, env.Id, hash3, model.GetMillis()))
 
-	// Next runner heartbeat on Pod A enforces DB token hash and immediately retires the revoked socket!
+	// Next runner heartbeat on Pod A enforces DB token hash, closes the revoked socket, AND triggers
+	// normal disconnect recovery (marking the environment degraded rather than silently dropping it).
 	hbEnv, err := NewEnvelope(MsgRunnerHeartbeat, RunnerHeartbeatPayload{EnvironmentID: env.Id})
 	require.NoError(t, err)
 	require.NoError(t, ws2.WriteJSON(hbEnv))
 	require.Eventually(t, func() bool {
-		return !orchA.Gateway().IsConnected(env.Id)
-	}, 2*time.Second, 15*time.Millisecond, "runner heartbeat must retire socket whose authTokenHash was rotated in DB")
+		if orchA.Gateway().IsConnected(env.Id) {
+			return false
+		}
+		curEnv, gErr := memStore.GetEnvironment(rctx, env.Id)
+		return gErr == nil && curEnv != nil && curEnv.Status == model.AgentEnvStatusDegraded
+	}, 2*time.Second, 15*time.Millisecond, "runner heartbeat must close revoked socket and run disconnect recovery")
 }

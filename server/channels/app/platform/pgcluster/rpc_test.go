@@ -1512,7 +1512,8 @@ func TestSendClusterMessageToNodeRollingUpgradeFallbackAndAgentFailClosed(t *tes
 	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
 
 	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
-	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	// Long heartbeat interval on nodeB so clearing its simulated legacy caps on nodeA stays stable during the test.
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(30*time.Second), WithPeerTTL(60*time.Second))
 
 	pluginCh := make(chan *model.ClusterMessage, 4)
 	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {

@@ -226,7 +226,6 @@ type runnerConn struct {
 	envID         string
 	ownerUserID   string
 	authTokenHash string
-	connectedAt   int64
 	ws            *websocket.Conn
 	sendCh        chan outboundMsg
 	doneCh        chan struct{}
@@ -271,8 +270,9 @@ func (c *runnerConn) enqueue(msg outboundMsg) error {
 }
 
 type graceEntry struct {
-	gen   uint64
-	timer *time.Timer
+	gen           uint64
+	authTokenHash string
+	timer         *time.Timer
 }
 
 // runLockEntry is a reference-counted per-(envID, runID) mutex evicted when refs reaches 0.
@@ -504,7 +504,6 @@ func (g *RunnerGateway) ServeRunnerWS(w http.ResponseWriter, r *http.Request) {
 		envID:         env.Id,
 		ownerUserID:   env.OwnerUserId,
 		authTokenHash: env.AuthTokenHash,
-		connectedAt:   model.GetMillis(),
 		ws:            ws,
 		sendCh:        make(chan outboundMsg, runnerSendQueueSize),
 		doneCh:        make(chan struct{}),
@@ -762,19 +761,17 @@ func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID strin
 
 // CloseEnvironment closes any active runner connection for envID.
 func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) {
-	g.CloseEnvironmentFenced(envID, intentionalSuspend, "", 0)
+	g.CloseEnvironmentFenced(envID, intentionalSuspend, "")
 }
 
-// CloseEnvironmentFenced closes the active runner connection for envID only if it matches
-// the caller's fence:
-//   - expectedTokenHash != "": only close a socket authenticated with that exact token hash
-//     (so a delayed close after token rotation never kills a replacement runner using the new token).
-//   - expectedTokenHash == "" && issuedAtMS > 0: only close a socket connected at or before issuedAtMS
-//     (so a delayed suspend/delete close never kills a freshly connected replacement socket).
+// CloseEnvironmentFenced closes the active runner connection (and any pending disconnect grace timer)
+// for envID only if it matches expectedTokenHash (or expectedTokenHash == "" for an unfenced close).
+// This uses credential identity rather than pod wall clocks so a delayed close never kills a
+// replacement runner authenticated with a rotated token or suppresses its disconnect grace timer.
 //
-// Returns true if the close applied (either closed a matching socket or cleared an idle grace timer),
-// or false if a newer/replacement connection fenced out the close.
-func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend bool, expectedTokenHash string, issuedAtMS int64) bool {
+// Returns true if the close applied, or false if a replacement connection or grace timer with a
+// different authTokenHash fenced out the close.
+func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend bool, expectedTokenHash string) bool {
 	g.mu.Lock()
 	conn := g.conns[envID]
 	if conn != nil {
@@ -782,18 +779,18 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 			g.mu.Unlock()
 			return false
 		}
-		if expectedTokenHash == "" && issuedAtMS > 0 && conn.connectedAt > issuedAtMS {
+		delete(g.conns, envID)
+	}
+	if entry, ok := g.graceTimers[envID]; ok {
+		if expectedTokenHash != "" && entry.authTokenHash != "" && entry.authTokenHash != expectedTokenHash {
 			g.mu.Unlock()
 			return false
 		}
-		delete(g.conns, envID)
+		entry.timer.Stop()
+		delete(g.graceTimers, envID)
 	}
 	if intentionalSuspend {
 		g.suspendingEnvs[envID] = struct{}{}
-	}
-	if entry, ok := g.graceTimers[envID]; ok {
-		entry.timer.Stop()
-		delete(g.graceTimers, envID)
 	}
 	g.mu.Unlock()
 
@@ -1143,11 +1140,14 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 	if conn.authTokenHash != "" {
 		if env, getErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); getErr == nil && env != nil {
 			if env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash {
-				g.logger().Warn("Runner auth token rotated; retiring revoked runner connection",
+				g.logger().Warn("Runner auth token rotated; closing revoked runner connection for disconnect recovery",
 					mlog.String("env_id", conn.envID),
 					mlog.String("node_id", g.cfg.NodeID),
 				)
-				g.retireConnIfCurrent(conn)
+				// Close without deleting g.conns first so readPump's deferred handleDisconnect(conn)
+				// runs its generation-checked disconnect recovery (degrading env + grace timer) without
+				// ever touching a newer replacement connection.
+				conn.close()
 				return
 			}
 		}
@@ -1313,7 +1313,7 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	timer := time.AfterFunc(grace, func() {
 		g.onGraceExpired(envID, ownerUserID, expectedGen)
 	})
-	g.graceTimers[envID] = graceEntry{gen: expectedGen, timer: timer}
+	g.graceTimers[envID] = graceEntry{gen: expectedGen, authTokenHash: conn.authTokenHash, timer: timer}
 	g.mu.Unlock()
 
 	if onDisconnect != nil {
@@ -1353,7 +1353,7 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
 }
 
-func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expectedGen uint64) {
+func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expectedGen uint64, authTokenHash string) {
 	retryDelay := g.cfg.DisconnectGracePeriod
 	if retryDelay <= 0 || retryDelay > 5*time.Second {
 		retryDelay = 5 * time.Second
@@ -1376,7 +1376,7 @@ func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expected
 	timer := time.AfterFunc(retryDelay, func() {
 		g.onGraceExpired(envID, ownerUserID, expectedGen)
 	})
-	g.graceTimers[envID] = graceEntry{gen: expectedGen, timer: timer}
+	g.graceTimers[envID] = graceEntry{gen: expectedGen, authTokenHash: authTokenHash, timer: timer}
 }
 
 func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen uint64) {
@@ -1412,18 +1412,18 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	// On transient DB errors, reschedule a bounded retry so cleanup is never abandoned!
 	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, "runner_disconnected", sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
 		g.logger().Warn("Failed to interrupt active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
-		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
 		return
 	}
 	if _, err := g.cfg.Store.ExpireAllPendingRequestsForNode(rctx, envID, g.cfg.NodeID, now); err != nil {
 		g.logger().Warn("Failed to expire pending requests on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
-		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
 		return
 	}
 	cleared, err := g.cfg.Store.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, now)
 	if err != nil {
 		g.logger().Warn("Failed to clear connected node on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
-		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen)
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
 		return
 	}
 	if !cleared {

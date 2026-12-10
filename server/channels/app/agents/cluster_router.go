@@ -84,7 +84,7 @@ type RunnerCommandRouter interface {
 	SteerTurn(ctx context.Context, targetNodeID, envID string, payload ServerSteerTurnPayload) error
 	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
-	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) error
+	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	GetRunStreamSnapshot(ctx context.Context, targetNodeID, runID string) (*RunStreamSnapshot, bool, error)
 
@@ -102,7 +102,7 @@ type LocalRunnerCommandHandler interface {
 	HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
 	HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
-	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64)
+	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
 	HandleRemoteCancelProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID string) error
@@ -137,7 +137,6 @@ type runnerClusterCommandWire struct {
 	IntentionalSuspend bool            `json:"intentional_suspend,omitempty"`
 	CancelReason       string          `json:"cancel_reason,omitempty"`
 	ExpectedTokenHash  string          `json:"expected_token_hash,omitempty"`
-	IssuedAtMS         int64           `json:"issued_at_ms,omitempty"`
 	TimeoutMS          int64           `json:"timeout_ms,omitempty"`
 	DeadlineUnixMS     int64           `json:"deadline_unix_ms,omitempty"`
 	UserID             string          `json:"user_id,omitempty"`
@@ -846,7 +845,7 @@ func (r *ClusterRunnerRouter) GenerateTitle(targetNodeID, envID string, payload 
 	})
 }
 
-func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) error {
+func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error) {
 	timeout := min(r.commandRPCTimeout, defaultCloseEnvironmentRPCTimeout)
 	reply, err := r.callSync(ctx, targetNodeID, timeout, runnerClusterCommandWire{
 		Op:                 routerOpCloseEnvironment,
@@ -854,12 +853,14 @@ func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID
 		IntentionalSuspend: intentionalSuspend,
 		CancelReason:       cancelReason,
 		ExpectedTokenHash:  expectedTokenHash,
-		IssuedAtMS:         issuedAtMS,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
-	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
+	if replyErr := decodeRouterError(reply.ErrCode, reply.ErrMsg); replyErr != nil {
+		return false, replyErr
+	}
+	return reply.Found, nil
 }
 
 // --- Inbound cluster message handlers (non-blocking on cluster fast lane) ---
@@ -981,7 +982,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 				handler.HandleRemoteGenerateTitle(cmd.EnvID, p)
 			}
 		case routerOpCloseEnvironment:
-			handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.IssuedAtMS)
+			_ = handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash)
 		}
 		return
 	}
@@ -1059,7 +1060,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		}
 
 	case routerOpCloseEnvironment:
-		handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.IssuedAtMS)
+		reply.Found = handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash)
 
 	case routerOpStartProviderAuth:
 		var req StartProviderAuthRequest

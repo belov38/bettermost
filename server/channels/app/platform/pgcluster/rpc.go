@@ -362,12 +362,6 @@ func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wir
 		return
 	}
 
-	if fetchedOverflow && ctx.Err() == nil {
-		delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
-		c.deleteOverflowPayload(delCtx, env.RefID)
-		delCancel()
-	}
-
 	msg, err := decodeStoredClusterMessage(plain)
 	if err != nil {
 		c.logWarn("Failed to decode decrypted cluster P2P message payload",
@@ -377,7 +371,15 @@ func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wir
 		)
 		return
 	}
+	// Dispatch before best-effort overflow DELETE so a slow cleanup query cannot delay
+	// latency-sensitive replies (e.g. 500ms live stream snapshot RPCs).
 	c.dispatchClusterMessage(msg)
+
+	if fetchedOverflow && ctx.Err() == nil {
+		delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
+		c.deleteOverflowPayload(delCtx, env.RefID)
+		delCancel()
+	}
 }
 
 // --- ConfigChanged & loop-free reload ---

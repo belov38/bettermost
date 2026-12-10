@@ -148,7 +148,6 @@ type fakeLocalRunnerHandler struct {
 		suspend           bool
 		reason            string
 		expectedTokenHash string
-		issuedAtMS        int64
 	}
 	asyncNotifyCh chan string
 }
@@ -250,16 +249,16 @@ func (f *fakeLocalRunnerHandler) HandleRemoteGenerateTitle(_ string, p ServerGen
 	f.asyncNotifyCh <- routerOpGenerateTitle
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, issuedAtMS int64) {
+func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool {
 	f.mu.Lock()
 	f.closes = append(f.closes, struct {
 		envID             string
 		suspend           bool
 		reason            string
 		expectedTokenHash string
-		issuedAtMS        int64
-	}{envID: envID, suspend: intentionalSuspend, reason: cancelReason, expectedTokenHash: expectedTokenHash, issuedAtMS: issuedAtMS})
+	}{envID: envID, suspend: intentionalSuspend, reason: cancelReason, expectedTokenHash: expectedTokenHash})
 	f.mu.Unlock()
+	return true
 }
 
 func testRouterKey() []byte {
@@ -468,7 +467,9 @@ func TestClusterRunnerRouterFireAndForgetAndSyncSteerCloseCommands(t *testing.T)
 	require.NoError(t, routerB.ProbeProviders("pod-a", "env_1", ServerProbeProvidersPayload{Drivers: []string{"codex"}}))
 	require.NoError(t, routerB.UnloadThread("pod-a", "env_1", ServerUnloadThreadPayload{ThreadID: "t1", DriverKind: model.AgentDriverCodex}))
 	require.NoError(t, routerB.GenerateTitle("pod-a", "env_1", ServerGenerateTitlePayload{ThreadID: "t1", PromptExcerpt: "hello"}))
-	require.NoError(t, routerB.CloseEnvironment(ctx, "pod-a", "env_1", true, "environment_suspended", "tokhash_old", 123456))
+	applied, closeErr := routerB.CloseEnvironment(ctx, "pod-a", "env_1", true, "environment_suspended", "tokhash_old")
+	require.NoError(t, closeErr)
+	assert.True(t, applied)
 
 	received := make(map[string]bool)
 	for range 4 {
@@ -496,7 +497,6 @@ func TestClusterRunnerRouterFireAndForgetAndSyncSteerCloseCommands(t *testing.T)
 	assert.True(t, handlerA.closes[0].suspend)
 	assert.Equal(t, "environment_suspended", handlerA.closes[0].reason)
 	assert.Equal(t, "tokhash_old", handlerA.closes[0].expectedTokenHash)
-	assert.Equal(t, int64(123456), handlerA.closes[0].issuedAtMS)
 	handlerA.mu.Unlock()
 
 	// Sync SteerTurn propagates ErrRunnerQueueFull back to the caller.

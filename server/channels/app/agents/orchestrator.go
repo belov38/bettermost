@@ -3504,8 +3504,25 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		return nil, ErrInvalidRuntimeStatus
 	}
 
+	// Peek RunId so all approval/rejection decisions for the same run (including acceptForSession
+	// sibling approvals) serialize under a shared per-run approval lock while independent runs
+	// remain concurrent. Consistent lock order: lockRequest("run:"+runID) -> lockRequest(reqID),
+	// released before any lockThread acquisition.
+	peekReq, err := o.store.GetRuntimeRequest(masterCtx, reqID)
+	if err != nil {
+		return nil, err
+	}
+	unlockRunApproval := o.lockRequest("run:" + peekReq.RunId)
 	unlockReq := o.lockRequest(reqID)
-	defer unlockReq()
+	locked := true
+	releaseApprovalLocks := func() {
+		if locked {
+			locked = false
+			unlockReq()
+			unlockRunApproval()
+		}
+	}
+	defer releaseApprovalLocks()
 
 	req, err := o.store.GetRuntimeRequest(masterCtx, reqID)
 	if err != nil {
@@ -3567,13 +3584,34 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 	o.projector.HandleRequestResolved(meta, req)
 
 	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
-	// approval request, promote the thread's persisted runtime_mode to full-access (or the
-	// provider's highest autonomous mode) so all subsequent turns run autonomously, and
-	// mark any sibling pending approval requests in the same run resolved in lockstep with
-	// the runner's auto-approval of remaining tool calls.
-	if req.Kind == model.AgentRuntimeRequestKindApproval &&
+	// approval request, mark any sibling pending approval requests in the same run resolved
+	// under the shared per-run approval lock, then promote the thread's persisted runtime_mode
+	// to full-access (or the provider's highest autonomous mode) for subsequent turns.
+	promoteThreadMode := req.Kind == model.AgentRuntimeRequestKindApproval &&
 		status == model.AgentRuntimeRequestStatusApproved &&
-		isAcceptForSessionDecision(response) {
+		isAcceptForSessionDecision(response)
+	if promoteThreadMode {
+		if siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, run.Id); listErr == nil {
+			for _, sibling := range siblingReqs {
+				if sibling == nil || sibling.Id == req.Id ||
+					sibling.Kind != model.AgentRuntimeRequestKindApproval ||
+					sibling.Status != model.AgentRuntimeRequestStatusPending {
+					continue
+				}
+				if sibErr := o.store.ResolveRuntimeRequest(masterCtx, sibling.Id, model.AgentRuntimeRequestStatusApproved, response, now); sibErr == nil {
+					sibling.Status = model.AgentRuntimeRequestStatusApproved
+					sibling.Response = response
+					sibling.ResolvedAt = now
+					o.projector.HandleRequestResolved(meta, sibling)
+				}
+			}
+		}
+	}
+
+	// Release approval locks before acquiring lockThread so lock ordering never inverts.
+	releaseApprovalLocks()
+
+	if promoteThreadMode {
 		unlockThread := o.lockThread(thread.Id)
 		latestThread, getErr := o.store.GetThread(masterCtx, thread.Id)
 		if getErr == nil && latestThread != nil {
@@ -3597,22 +3635,6 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 			}
 		}
 		unlockThread()
-
-		if siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, run.Id); listErr == nil {
-			for _, sibling := range siblingReqs {
-				if sibling == nil || sibling.Id == req.Id ||
-					sibling.Kind != model.AgentRuntimeRequestKindApproval ||
-					sibling.Status != model.AgentRuntimeRequestStatusPending {
-					continue
-				}
-				if sibErr := o.store.ResolveRuntimeRequest(masterCtx, sibling.Id, model.AgentRuntimeRequestStatusApproved, response, now); sibErr == nil {
-					sibling.Status = model.AgentRuntimeRequestStatusApproved
-					sibling.Response = response
-					sibling.ResolvedAt = now
-					o.projector.HandleRequestResolved(meta, sibling)
-				}
-			}
-		}
 	}
 
 	return req, nil
