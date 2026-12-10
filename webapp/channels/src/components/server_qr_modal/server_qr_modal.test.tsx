@@ -116,19 +116,69 @@ describe('ServerQRModal', () => {
         expect(screen.getByTestId('ServerQRModal__downloadPng')).toHaveAttribute('download', 'server-qr-app.png');
     });
 
-    test('surfaces clipboard errors and renders selectable HTML embed snippet on embed copy failure', async () => {
-        writeText.mockRejectedValueOnce(new Error('Clipboard blocked'));
+    test('does not show Copied while a second clipboard write is still pending', async () => {
+        let resolveSecondWrite!: () => void;
+        writeText.
+            mockResolvedValueOnce(undefined).
+            mockImplementationOnce(() => new Promise<void>((resolve) => {
+                resolveSecondWrite = resolve;
+            }));
 
-        renderWithContext(<ServerQRModal/>, makeState('https://chat.example.com', 'Acme Chat'));
+        renderWithContext(<ServerQRModal/>, makeState('https://chat.example.com'));
 
-        await userEvent.click(screen.getByTestId('ServerQRModal__copyEmbed'));
-
+        await userEvent.click(screen.getByTestId('ServerQRModal__copyLink'));
         await waitFor(() => {
-            expect(screen.getByTestId('ServerQRModal__copyError')).toHaveTextContent(/copy it manually/i);
+            expect(screen.getByTestId('ServerQRModal__copyLink')).toHaveTextContent('Copied');
         });
-        expect(screen.getByTestId('ServerQRModal__embedPreview')).toHaveTextContent(
-            '<a href="https://chat.example.com/landing"><img src="https://chat.example.com/api/v4/server_qr" alt="Join Acme Chat" width="200" height="200" /></a>',
-        );
+
+        await userEvent.click(screen.getByLabelText(/Direct app link/));
+        expect(screen.getByTestId('ServerQRModal__copyLink')).toHaveTextContent('Copy link');
+
+        await userEvent.click(screen.getByTestId('ServerQRModal__copyLink'));
+        expect(screen.getByTestId('ServerQRModal__copyLink')).toHaveTextContent('Copy link');
+
+        resolveSecondWrite();
+        await waitFor(() => {
+            expect(screen.getByTestId('ServerQRModal__copyLink')).toHaveTextContent('Copied');
+        });
+    });
+
+    test('surfaces clipboard errors and keeps selectable HTML embed snippet visible until resolved or value changes', async () => {
+        jest.useFakeTimers();
+        const user = userEvent.setup({advanceTimers: jest.advanceTimersByTime});
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText},
+            configurable: true,
+        });
+        writeText.mockRejectedValueOnce(new Error('Clipboard blocked')).mockResolvedValueOnce(undefined);
+
+        try {
+            renderWithContext(<ServerQRModal/>, makeState('https://chat.example.com', 'Acme Chat'));
+
+            await user.click(screen.getByTestId('ServerQRModal__copyEmbed'));
+
+            await waitFor(() => {
+                expect(screen.getByTestId('ServerQRModal__copyError')).toHaveTextContent(/copy it manually/i);
+            });
+            expect(screen.getByTestId('ServerQRModal__embedPreview')).toHaveTextContent(
+                '<a href="https://chat.example.com/landing"><img src="https://chat.example.com/api/v4/server_qr" alt="Join Acme Chat" width="200" height="200" /></a>',
+            );
+
+            // Must stay visible past the 4s copy-confirmation window so the user can select and copy manually.
+            jest.advanceTimersByTime(6000);
+            expect(screen.getByTestId('ServerQRModal__embedPreview')).toBeInTheDocument();
+            expect(screen.getByTestId('ServerQRModal__copyError')).toBeInTheDocument();
+
+            // A subsequent successful copy clears the error and manual snippet.
+            await user.click(screen.getByTestId('ServerQRModal__copyEmbed'));
+            await waitFor(() => {
+                expect(screen.getByTestId('ServerQRModal__copyEmbed')).toHaveTextContent('Copied HTML');
+            });
+            expect(screen.queryByTestId('ServerQRModal__embedPreview')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('ServerQRModal__copyError')).not.toBeInTheDocument();
+        } finally {
+            jest.useRealTimers();
+        }
     });
 
     test('supports Team Invite QR scope, keyboard tab navigation, and ARIA tabpanel semantics', async () => {

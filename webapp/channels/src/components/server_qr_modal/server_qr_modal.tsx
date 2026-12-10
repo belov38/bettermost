@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useCallback, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 
@@ -13,8 +13,6 @@ import {GenericModal} from '@mattermost/components';
 
 import {Client4} from 'mattermost-redux/client';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
-
-import useCopyText from 'components/common/hooks/useCopyText';
 
 import './server_qr_modal.scss';
 
@@ -97,6 +95,88 @@ export function buildServerQREmbedHtml(siteURL: string, mode: ServerQRMode, altT
     return `<a href="${escapeHtmlAttr(href)}"><img src="${escapeHtmlAttr(imgSrc)}" alt="${escapeHtmlAttr(altText)}" width="200" height="200" /></a>`;
 }
 
+const COPY_CONFIRM_TIMEOUT_MS = 4000;
+
+async function writeTextToClipboard(text: string): Promise<boolean> {
+    if (navigator.clipboard) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    const textField = document.createElement('textarea');
+    textField.value = text;
+    textField.style.position = 'fixed';
+    textField.style.opacity = '0';
+    document.body.appendChild(textField);
+    textField.select();
+
+    let success = false;
+    try {
+        success = document.execCommand('copy');
+    } catch {
+        success = false;
+    }
+    textField.remove();
+    return success;
+}
+
+function useScopedCopy(value: string) {
+    const [copiedValue, setCopiedValue] = useState<string | null>(null);
+    const [failedValue, setFailedValue] = useState<string | null>(null);
+    const requestIdRef = useRef(0);
+    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            requestIdRef.current += 1;
+            if (timerRef.current) {
+                clearTimeout(timerRef.current);
+                timerRef.current = null;
+            }
+        };
+    }, []);
+
+    const copy = useCallback(async () => {
+        if (!value) {
+            return;
+        }
+
+        const requestId = ++requestIdRef.current;
+        if (timerRef.current) {
+            clearTimeout(timerRef.current);
+            timerRef.current = null;
+        }
+        setCopiedValue(null);
+
+        const ok = await writeTextToClipboard(value);
+        if (requestId !== requestIdRef.current) {
+            return;
+        }
+
+        if (ok) {
+            setFailedValue(null);
+            setCopiedValue(value);
+            timerRef.current = setTimeout(() => {
+                setCopiedValue((prev) => (prev === value ? null : prev));
+                timerRef.current = null;
+            }, COPY_CONFIRM_TIMEOUT_MS);
+        } else {
+            setCopiedValue(null);
+            setFailedValue(value);
+        }
+    }, [value]);
+
+    return {
+        copied: Boolean(value) && copiedValue === value,
+        failed: Boolean(value) && failedValue === value,
+        copy,
+    };
+}
+
 export default function ServerQRModal({
     onExited,
     onHide,
@@ -153,25 +233,13 @@ export default function ServerQRModal({
         return buildServerQREmbedHtml(siteURL, mode, embedAlt);
     }, [activeScope, siteURL, mode, embedAlt]);
 
-    const copyLink = useCopyText({text: activeLink});
-    const copyEmbed = useCopyText({text: embedHtml});
-    const [copiedLinkValue, setCopiedLinkValue] = useState<string | null>(null);
-    const [copiedEmbedValue, setCopiedEmbedValue] = useState<string | null>(null);
+    const linkCopy = useScopedCopy(activeLink);
+    const embedCopy = useScopedCopy(embedHtml);
 
-    const handleCopyLink = useCallback(() => {
-        setCopiedLinkValue(activeLink);
-        copyLink.onClick();
-    }, [activeLink, copyLink]);
-
-    const handleCopyEmbed = useCallback(() => {
-        setCopiedEmbedValue(embedHtml);
-        copyEmbed.onClick();
-    }, [embedHtml, copyEmbed]);
-
-    const isLinkCopied = copyLink.copiedRecently && copiedLinkValue === activeLink;
-    const isEmbedCopied = copyEmbed.copiedRecently && copiedEmbedValue === embedHtml;
-    const isLinkCopyError = copyLink.copyError && copiedLinkValue === activeLink;
-    const isEmbedCopyError = copyEmbed.copyError && copiedEmbedValue === embedHtml;
+    const isLinkCopied = linkCopy.copied;
+    const isEmbedCopied = embedCopy.copied;
+    const isLinkCopyError = linkCopy.failed;
+    const isEmbedCopyError = embedCopy.failed;
     const hasCopyError = isLinkCopyError || isEmbedCopyError;
 
     const downloadFilename = activeScope === 'team' ? 'team-invite-qr.png' : `server-qr-${mode}.png`;
@@ -410,7 +478,7 @@ export default function ServerQRModal({
                                 <Button
                                     type='button'
                                     emphasis='secondary'
-                                    onClick={handleCopyLink}
+                                    onClick={linkCopy.copy}
                                     disabled={!activeLink}
                                     data-testid='ServerQRModal__copyLink'
                                     leadingIcon={(
@@ -455,7 +523,7 @@ export default function ServerQRModal({
                                     <Button
                                         type='button'
                                         emphasis='secondary'
-                                        onClick={handleCopyEmbed}
+                                        onClick={embedCopy.copy}
                                         disabled={!embedHtml}
                                         data-testid='ServerQRModal__copyEmbed'
                                         leadingIcon={(
