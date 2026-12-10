@@ -107,7 +107,7 @@ describe('HarnessThreadsListView', () => {
             data: makeThread({id: 'th-new', title: 'New Chat', root_post_id: 'root-new'}),
         });
 
-        const {getByTestId, getByText} = renderWithIntlAndTheme(
+        const {getAllByTestId, getByTestId, getByText} = renderWithIntlAndTheme(
             <HarnessThreadsListView initialOpenComposer={true}/>,
         );
 
@@ -117,6 +117,7 @@ describe('HarnessThreadsListView', () => {
         });
 
         expect(getByText('Sales Dashboard Example')).toBeTruthy();
+        expect(getAllByTestId('agent_provider_icon.codex')).toHaveLength(2);
 
         fireEvent.changeText(getByTestId('agent_threads_list.prompt_input'), 'Build a KPI chart');
         fireEvent.press(getByTestId('agent_threads_list.start_chat_button'));

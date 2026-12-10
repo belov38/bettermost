@@ -7,6 +7,7 @@ import {Pressable, Text, View} from 'react-native';
 
 import {fetchAndSwitchToThread} from '@actions/remote/thread';
 import {fetchHarnessThreads} from '@agents/actions/remote/harness';
+import AgentProviderIcon from '@agents/components/agent_provider_icon';
 import {goToAgentThreadsList} from '@agents/screens/navigation';
 import {useHarnessState} from '@agents/store/harness_store';
 import {ROW_HEIGHT} from '@components/channel_item/channel_item';
@@ -102,16 +103,18 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
     threadIcon: {
         color: changeOpacity(theme.sidebarText, 0.56),
     },
-    activeDot: {
-        width: 8,
-        height: 8,
-        borderRadius: 4,
+    statusDot: {
+        position: 'absolute',
+        right: -1,
+        bottom: -1,
+        width: 9,
+        height: 9,
+        borderRadius: 5,
+        borderWidth: 1,
+        borderColor: theme.sidebarBg,
         backgroundColor: theme.onlineIndicator,
     },
     attentionDot: {
-        width: 8,
-        height: 8,
-        borderRadius: 4,
         backgroundColor: theme.awayIndicator,
     },
     threadTitle: {
@@ -284,14 +287,13 @@ const HarnessAgentsSection = () => {
                                     testID={`channel_list.harness_agents.thread.${thread.id}`}
                                 >
                                     <View style={styles.threadIconWrap}>
-                                        {isNeedsInput && <View style={styles.attentionDot}/>}
-                                        {isRunning && <View style={styles.activeDot}/>}
-                                        {!isNeedsInput && !isRunning && (
-                                            <CompassIcon
-                                                name='creation-outline'
-                                                size={18}
-                                                style={styles.threadIcon}
-                                            />
+                                        <AgentProviderIcon
+                                            driverKind={thread.driver_kind}
+                                            size={18}
+                                            color={changeOpacity(theme.sidebarText, 0.72)}
+                                        />
+                                        {(isNeedsInput || isRunning) && (
+                                            <View style={[styles.statusDot, isNeedsInput && styles.attentionDot]}/>
                                         )}
                                     </View>
                                     <Text
