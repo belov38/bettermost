@@ -237,27 +237,29 @@ func (o *Orchestrator) sendSteerTurnToRunner(ctx context.Context, masterCtx requ
 // InterruptTurnSync across pods) so ArchiveThread, DeleteThread, and InterruptThread NEVER
 // expire approvals or archive/delete a thread if the socket closed before the interrupt frame
 // was actually written.
-func (o *Orchestrator) sendInterruptTurnForCancel(masterCtx request.CTX, envID string, payload ServerInterruptTurnPayload) error {
+//
+// Returns attemptedLiveGen == true whenever a live local or remote runner generation was selected
+// for delivery so callers (even in single-node mode) propagate write failures instead of falling
+// back to unilateral offline cancellation while the runner may still be executing (Major #6).
+func (o *Orchestrator) sendInterruptTurnForCancel(masterCtx request.CTX, envID string, payload ServerInterruptTurnPayload) (bool, error) {
 	baseCtx := context.Background()
 	if masterCtx != nil && masterCtx.Context() != nil {
 		baseCtx = masterCtx.Context()
 	}
-	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		connGen := o.gateway.CurrentConnGen(envID)
-		if connGen == 0 {
-			return ErrRunnerNotConnected
+	if o.gateway != nil {
+		if connGen := o.gateway.CurrentConnGen(envID); connGen != 0 {
+			intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
+			defer cancel()
+			_, err := o.gateway.SendCommandSyncForGenWithOutcome(intCtx, envID, connGen, MsgServerInterruptTurn, payload)
+			return true, err
 		}
-		intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
-		defer cancel()
-		_, err := o.gateway.SendCommandSyncForGenWithOutcome(intCtx, envID, connGen, MsgServerInterruptTurn, payload)
-		return err
 	}
 	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
 		intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
 		defer cancel()
-		return o.runnerRouter.InterruptTurnSync(intCtx, target, envID, payload)
+		return true, o.runnerRouter.InterruptTurnSync(intCtx, target, envID, payload)
 	}
-	return ErrRunnerNotConnected
+	return false, ErrRunnerNotConnected
 }
 
 func (o *Orchestrator) sendProbeProvidersToRunner(masterCtx request.CTX, env *model.AgentEnvironment, payload ServerProbeProvidersPayload) error {

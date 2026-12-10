@@ -224,6 +224,14 @@ func (h *harnessAppHost) GetPost(rctx request.CTX, postID string) (*model.Post, 
 	return p, nil
 }
 
+func (h *harnessAppHost) DeletePost(rctx request.CTX, postID string, deleteByID string) error {
+	_, appErr := h.app().DeletePost(rctx, postID, deleteByID)
+	if appErr != nil {
+		return appErr
+	}
+	return nil
+}
+
 func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, message string, props model.StringInterface, _ bool) error {
 	a := h.app()
 	existing, appErr := a.GetSinglePost(rctx, postID, false)

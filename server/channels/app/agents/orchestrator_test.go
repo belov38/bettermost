@@ -170,6 +170,17 @@ func (h *fakeAppHost) UpdateResponsePost(_ request.CTX, postID string, message s
 	return nil
 }
 
+func (f *fakeAppHost) DeletePost(_ request.CTX, postID string, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.posts[postID]
+	if !ok {
+		return store.NewErrNotFound("Post", postID)
+	}
+	p.DeleteAt = model.GetMillis()
+	return nil
+}
+
 func (h *fakeAppHost) GetReplyCount(_ request.CTX, rootPostID string) (int64, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -930,14 +941,37 @@ func (f *faultyHarnessStore) UpdateRunStatus(rctx request.CTX, id string, status
 	return f.memHarnessStore.UpdateRunStatus(rctx, id, status, nativeTurnID, errorCode, errorMessage, usage, completedAt)
 }
 
-func (f *faultyHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+func (f *faultyHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
 	f.fmu.Lock()
 	err := f.updateRunStatusErr
 	f.fmu.Unlock()
 	if err != nil {
 		return false, err
 	}
-	return f.memHarnessStore.UpdateRunStatusFromExpected(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	return f.memHarnessStore.UpdateRunStatusFromExpected(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
+}
+
+func (f *faultyHarnessStore) SaveRuntimeRequestAndReconcileRun(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error) {
+	f.fmu.Lock()
+	err := f.updateRunStatusErr
+	f.fmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.memHarnessStore.SaveRuntimeRequestAndReconcileRun(rctx, req)
+}
+
+func (f *faultyHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
+	f.fmu.Lock()
+	err := f.resolveRequestErr
+	if err == nil {
+		err = f.updateRunStatusErr
+	}
+	f.fmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.memHarnessStore.ExpireRuntimeRequestAndReconcileRun(rctx, runID, requestID, nativeRequestID, resolvedAt)
 }
 
 func (f *faultyHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
@@ -1553,8 +1587,10 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 		pendingRepair, err := st.GetRun(rctx, run.Id)
 		require.NoError(t, err)
 		assert.Equal(t, model.AgentRunStatusInterrupted, pendingRepair.Status)
-		assert.Equal(t, orphanPostPendingErrorCode, pendingRepair.ErrorCode,
+		assert.True(t, pendingRepair.PostRepairPending,
 			"local offline cancel must persist durable post-repair marker on post failure")
+		assert.Equal(t, "user_stopped", pendingRepair.ErrorCode,
+			"clean machine reason must be exposed without internal marker prefix")
 		for _, ev := range host.pub.Events() {
 			assert.NotEqual(t, "cancel", ev.Event.GetData()["control"],
 				"must not emit WS cancel before durable marker clears")
@@ -1567,7 +1603,7 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 		host.mu.Unlock()
 		require.Eventually(t, func() bool {
 			r, gErr := st.GetRun(rctx, run.Id)
-			return gErr == nil && r != nil && r.ErrorCode == "user_stopped"
+			return gErr == nil && r != nil && !r.PostRepairPending && r.ErrorCode == "user_stopped"
 		}, 3*time.Second, 15*time.Millisecond)
 
 		respPost, err := host.GetPost(rctx, run.ResponsePostId)

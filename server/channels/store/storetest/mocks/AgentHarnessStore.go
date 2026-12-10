@@ -1603,27 +1603,83 @@ func (_m *AgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.CTX, runI
 	return r0, r1
 }
 
-// ConfirmRuntimeRequestDeliveryFenced provides a mock function with given fields: rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn
-func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func(ctx context.Context) error) (bool, error) {
-	ret := _m.Called(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
+// ConfirmRuntimeRequestDeliveryFenced provides a mock function with given fields: rctx, opts, deliverFn
+func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, opts model.ConfirmRuntimeRequestDeliveryOptions, deliverFn func(ctx context.Context) error) (*model.RuntimeRequestDeliveryResult, error) {
+	ret := _m.Called(rctx, opts, deliverFn)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ConfirmRuntimeRequestDeliveryFenced")
 	}
 
-	var r0 bool
+	var r0 *model.RuntimeRequestDeliveryResult
 	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func(context.Context) error) (bool, error)); ok {
-		return rf(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
+	if rf, ok := ret.Get(0).(func(request.CTX, model.ConfirmRuntimeRequestDeliveryOptions, func(context.Context) error) (*model.RuntimeRequestDeliveryResult, error)); ok {
+		return rf(rctx, opts, deliverFn)
 	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func(context.Context) error) bool); ok {
-		r0 = rf(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
-	} else {
-		r0 = ret.Get(0).(bool)
+	if rf, ok := ret.Get(0).(func(request.CTX, model.ConfirmRuntimeRequestDeliveryOptions, func(context.Context) error) *model.RuntimeRequestDeliveryResult); ok {
+		r0 = rf(rctx, opts, deliverFn)
+	} else if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.RuntimeRequestDeliveryResult)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func(context.Context) error) error); ok {
-		r1 = rf(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
+	if rf, ok := ret.Get(1).(func(request.CTX, model.ConfirmRuntimeRequestDeliveryOptions, func(context.Context) error) error); ok {
+		r1 = rf(rctx, opts, deliverFn)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// ExpireRuntimeRequestAndReconcileRun provides a mock function with given fields: rctx, runID, requestID, nativeRequestID, resolvedAt
+func (_m *AgentHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
+	ret := _m.Called(rctx, runID, requestID, nativeRequestID, resolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ExpireRuntimeRequestAndReconcileRun")
+	}
+
+	var r0 *model.RuntimeRequestReconcileResult
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) (*model.RuntimeRequestReconcileResult, error)); ok {
+		return rf(rctx, runID, requestID, nativeRequestID, resolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) *model.RuntimeRequestReconcileResult); ok {
+		r0 = rf(rctx, runID, requestID, nativeRequestID, resolvedAt)
+	} else if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.RuntimeRequestReconcileResult)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, int64) error); ok {
+		r1 = rf(rctx, runID, requestID, nativeRequestID, resolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// SaveRuntimeRequestAndReconcileRun provides a mock function with given fields: rctx, req
+func (_m *AgentHarnessStore) SaveRuntimeRequestAndReconcileRun(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error) {
+	ret := _m.Called(rctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveRuntimeRequestAndReconcileRun")
+	}
+
+	var r0 *model.RuntimeRequestReconcileResult
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error)); ok {
+		return rf(rctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.AgentRuntimeRequest) *model.RuntimeRequestReconcileResult); ok {
+		r0 = rf(rctx, req)
+	} else if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.RuntimeRequestReconcileResult)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.AgentRuntimeRequest) error); ok {
+		r1 = rf(rctx, req)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -2388,9 +2444,9 @@ func (_m *AgentHarnessStore) DeleteThreadIfNoUncoveredActiveRuns(rctx request.CT
 	return r0
 }
 
-// UpdateRunStatusFromExpected provides a mock function with given fields: rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt
-func (_m *AgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
-	ret := _m.Called(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+// UpdateRunStatusFromExpected provides a mock function with given fields: rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
 
 	if len(ret) == 0 {
 		panic("no return value specified for UpdateRunStatusFromExpected")
@@ -2398,17 +2454,17 @@ func (_m *AgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id st
 
 	var r0 bool
 	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) (bool, error)); ok {
-		return rf(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) (bool, error)); ok {
+		return rf(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
 	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) bool); ok {
-		r0 = rf(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) bool); ok {
+		r0 = rf(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) error); ok {
-		r1 = rf(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, model.AgentRunStatus, model.AgentRunStatus, string, string, int64) error); ok {
+		r1 = rf(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
 	} else {
 		r1 = ret.Error(1)
 	}

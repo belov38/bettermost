@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -758,22 +759,71 @@ func (t *AgentThread) Clone() *AgentThread {
 	return &cp
 }
 
+const (
+	// AgentRunPostRepairMarkerPrefix encodes the exact terminal interrupt reason inside
+	// agentruns.errorcode while terminal response-post persistence is still pending repair.
+	// Stripped on read in agentRunRow.toModel() so REST/WS clients always observe the clean
+	// machine reason while PostRepairPending tracks pending background repair.
+	AgentRunPostRepairMarkerPrefix   = "__bm_post_repair:"
+	LegacyOrphanPostPendingErrorCode = "runner_disconnected_post_pending"
+)
+
+// EncodePostRepairMarker returns the durable errorcode marker carrying reason for pending post repair.
+func EncodePostRepairMarker(reason string) string {
+	r := strings.TrimSpace(reason)
+	if r == "" {
+		r = "runner_disconnected"
+	}
+	if trimmed, ok := strings.CutPrefix(r, AgentRunPostRepairMarkerPrefix); ok {
+		r = trimmed
+		if r == "" {
+			r = "runner_disconnected"
+		}
+	} else if r == LegacyOrphanPostPendingErrorCode {
+		r = "runner_disconnected"
+	}
+	maxReason := AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix)
+	if len(r) > maxReason {
+		r = r[:maxReason]
+	}
+	return AgentRunPostRepairMarkerPrefix + r
+}
+
+// DecodePostRepairReason strips any internal post-repair marker from rawErrorCode, returning the
+// clean machine reason and whether durable post repair is still pending.
+func DecodePostRepairReason(rawErrorCode string) (string, bool) {
+	if rawErrorCode == LegacyOrphanPostPendingErrorCode {
+		return "runner_disconnected", true
+	}
+	if reason, ok := strings.CutPrefix(rawErrorCode, AgentRunPostRepairMarkerPrefix); ok {
+		if reason == "" {
+			reason = "runner_disconnected"
+		}
+		return reason, true
+	}
+	if rawErrorCode == "__bm_dispatched" {
+		return "", false
+	}
+	return rawErrorCode, false
+}
+
 // AgentRun represents a single turn execution within an AgentThread.
 type AgentRun struct {
-	Id             string          `json:"id"`
-	AgentThreadId  string          `json:"agent_thread_id"`
-	TriggerPostId  string          `json:"trigger_post_id,omitempty"`
-	ResponsePostId string          `json:"response_post_id,omitempty"`
-	NativeTurnId   string          `json:"native_turn_id,omitempty"`
-	DriverKind     AgentDriverKind `json:"driver_kind"`
-	Model          string          `json:"model,omitempty"`
-	Status         AgentRunStatus  `json:"status"`
-	ErrorCode      string          `json:"error_code,omitempty"`
-	ErrorMessage   string          `json:"error_message,omitempty"`
-	Usage          AgentTokenUsage `json:"usage"`
-	StartedAt      int64           `json:"started_at"`
-	CompletedAt    int64           `json:"completed_at"`
-	CreateAt       int64           `json:"create_at"`
+	Id                string          `json:"id"`
+	AgentThreadId     string          `json:"agent_thread_id"`
+	TriggerPostId     string          `json:"trigger_post_id,omitempty"`
+	ResponsePostId    string          `json:"response_post_id,omitempty"`
+	NativeTurnId      string          `json:"native_turn_id,omitempty"`
+	DriverKind        AgentDriverKind `json:"driver_kind"`
+	Model             string          `json:"model,omitempty"`
+	Status            AgentRunStatus  `json:"status"`
+	ErrorCode         string          `json:"error_code,omitempty"`
+	ErrorMessage      string          `json:"error_message,omitempty"`
+	Usage             AgentTokenUsage `json:"usage"`
+	StartedAt         int64           `json:"started_at"`
+	CompletedAt       int64           `json:"completed_at"`
+	CreateAt          int64           `json:"create_at"`
+	PostRepairPending bool            `json:"-"`
 }
 
 func (r *AgentRun) PreSave() {
@@ -910,6 +960,43 @@ const (
 	RuntimeRequestDeliveryPending       = "pending_delivery"
 	RuntimeRequestDeliveryReplayClaimed = "replay_claimed"
 )
+
+// ConfirmRuntimeRequestDeliveryOptions configures an ownership-fenced synchronous runtime
+// request delivery and atomic post-delivery reconciliation transaction.
+type ConfirmRuntimeRequestDeliveryOptions struct {
+	EnvID              string
+	ExpectedNodeID     string
+	RequireNodeMatch   bool
+	ThreadID           string
+	RunID              string
+	RequestID          string
+	ExpectedStatus     AgentRuntimeRequestStatus
+	ExpectedClaimToken string
+	PromoteThreadMode  AgentRuntimeMode
+	PromoteResponse    json.RawMessage
+	ResolvedAt         int64
+	// WriteTimeout bounds the writeCtx passed to deliverFn (defaults to 2s when <= 0).
+	WriteTimeout time.Duration
+}
+
+// RuntimeRequestDeliveryResult captures the transactionally-consistent state committed by
+// ConfirmRuntimeRequestDeliveryFenced so callers update projector/WS with zero post-commit gap.
+type RuntimeRequestDeliveryResult struct {
+	Confirmed        bool
+	RemainingPending []*AgentRuntimeRequest
+	ResolvedSiblings []*AgentRuntimeRequest
+	DerivedRunStatus AgentRunStatus
+	UpdatedThread    *AgentThread
+}
+
+// RuntimeRequestReconcileResult captures the transactionally-consistent state committed by
+// SaveRuntimeRequestAndReconcileRun and ExpireRuntimeRequestAndReconcileRun under AgentRuns FOR UPDATE.
+type RuntimeRequestReconcileResult struct {
+	Request          *AgentRuntimeRequest
+	RemainingPending []*AgentRuntimeRequest
+	DerivedRunStatus AgentRunStatus
+	RunIsTerminal    bool
+}
 
 // AgentRuntimeRequest represents an interactive approval or user-input prompt within an active run.
 type AgentRuntimeRequest struct {

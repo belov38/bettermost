@@ -947,7 +947,8 @@ func mapHarnessError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.runner_not_connected.app_error", nil, "", http.StatusServiceUnavailable)
 	case errors.Is(err, agents.ErrSteerNotSupported):
 		return model.NewAppError(where, "api.agent_harness.steer_not_supported.app_error", nil, "", http.StatusBadRequest)
-	case errors.Is(err, agents.ErrActiveRunsExist):
+	case errors.Is(err, agents.ErrActiveRunsExist),
+		errors.Is(err, store.ErrAgentThreadHasActiveRuns):
 		return model.NewAppError(where, "api.agent_harness.active_runs.app_error", nil, "", http.StatusConflict)
 	case errors.Is(err, agents.ErrNoActiveRun):
 		return model.NewAppError(where, "api.agent_harness.not_found.app_error", nil, "", http.StatusNotFound)

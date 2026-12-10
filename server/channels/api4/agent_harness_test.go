@@ -24,6 +24,7 @@ import (
 	"github.com/mattermost/mattermost/server/v8/channels/app"
 	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
 	"github.com/mattermost/mattermost/server/v8/channels/app/agents/mockrunner"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 func doAuthedJSONRequest(t *testing.T, client *model.Client4, method, path string, body any) (*http.Response, []byte) {
@@ -1428,4 +1429,10 @@ func TestAgentHarnessPeerRoutingUnsupportedErrorMapping(t *testing.T) {
 	require.NotNil(t, authErr)
 	assert.Equal(t, http.StatusServiceUnavailable, authErr.StatusCode)
 	assert.Equal(t, "api.agent_harness.peer_routing_unsupported.app_error", authErr.Id)
+
+	// Minor #10: store.ErrAgentThreadHasActiveRuns must map to HTTP 409 Conflict (not 500).
+	activeErr := mapHarnessError("Api4.archiveHarnessThread", store.ErrAgentThreadHasActiveRuns)
+	require.NotNil(t, activeErr)
+	assert.Equal(t, http.StatusConflict, activeErr.StatusCode)
+	assert.Equal(t, "api.agent_harness.active_runs.app_error", activeErr.Id)
 }

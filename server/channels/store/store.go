@@ -158,7 +158,7 @@ type AgentHarnessStore interface {
 	ListActiveRunsByEnvironment(rctx request.CTX, envID string, includePendingRevoked bool) ([]*model.AgentRun, error)
 	FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error
 	UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error
-	UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error)
+	UpdateRunStatusFromExpected(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error)
 	CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error)
 	InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 	InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
@@ -173,6 +173,8 @@ type AgentHarnessStore interface {
 
 	// RuntimeRequests
 	SaveRuntimeRequest(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.AgentRuntimeRequest, error)
+	SaveRuntimeRequestAndReconcileRun(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error)
+	ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error)
 	GetRuntimeRequest(rctx request.CTX, id string) (*model.AgentRuntimeRequest, error)
 	ListPendingRequestsByThread(rctx request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error)
 	ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error)
@@ -180,7 +182,7 @@ type AgentHarnessStore interface {
 	ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, claimToken string, resolvedAt int64) (bool, error)
 	ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResponse json.RawMessage, expectedResolvedAt int64, expectedClaimToken string, nextClaimToken string, nextResolvedAt int64) (bool, error)
 	MarkRuntimeRequestDelivered(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string) (bool, error)
-	ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func(ctx context.Context) error) (bool, error)
+	ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, opts model.ConfirmRuntimeRequestDeliveryOptions, deliverFn func(ctx context.Context) error) (*model.RuntimeRequestDeliveryResult, error)
 	RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error)
 	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
 	ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error)

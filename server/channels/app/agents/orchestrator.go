@@ -244,11 +244,16 @@ const (
 	MaxAttachmentBytesPerRun  = 200 * 1024 * 1024 // 200 MiB
 	maxTrackedUploadQuotaRuns = 10000
 
-	// orphanPostPendingErrorCode durably marks an orphan-interrupted run in Postgres until its
-	// terminal assistant response post has been persisted, allowing restarts and peer sweeps to
-	// finish finalizing the post without any schema migration.
-	orphanPostPendingErrorCode = "runner_disconnected_post_pending"
+	// orphanPostPendingErrorCode is the legacy bare post-repair marker; new writes encode the
+	// exact machine interrupt reason via model.EncodePostRepairMarker(reason).
+	orphanPostPendingErrorCode = model.LegacyOrphanPostPendingErrorCode
 )
+
+// PostDeleter is optionally implemented by AppHost to delete orphaned placeholder response posts
+// when run admission is definitively rejected (e.g. thread archived or deleted concurrently).
+type PostDeleter interface {
+	DeletePost(rctx request.CTX, postID string, deleteByID string) error
+}
 
 // ScopedTokenChannelChecker is optionally implemented by AppHost to enforce live
 // channel read-access checks during VerifyScopedRunToken.
@@ -461,7 +466,8 @@ type Orchestrator struct {
 	nextReplaySeq           atomic.Uint64                           // orchestrator-wide monotonic sequence for pendingReplayVersion (prevents version-1 ABA)
 	pendingReplayVersion    map[string]uint64                       // runID -> monotonic retry version for undelivered runtime request replay
 	incompleteHelloGen      map[string]uint64                       // envID -> connGen whose runner.hello did not assert active_runs_complete
-	helloCompletedGen       map[string]uint64                       // envID -> connGen whose runner.hello finished registering active/resumed runs
+	helloCompletedGen       map[string]uint64                       // envID -> connGen whose runner.hello finished registering verified active/resumed runs
+	pendingFinalTextByRun   map[string]string                       // runID -> warm un-checkpointed local streamed text captured before local offline cancel
 	queuedRunPrompt         map[string]StartTurnRequest             // runID -> prompt metadata for queued dispatch
 	handoffSeq              uint64                                  // monotonic sequence for thread/env handoff triggers
 	handoffReason           map[string]pendingHandoff               // threadID -> pending handoff reason + target driver + seq
@@ -535,6 +541,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		pendingReplayVersion:    make(map[string]uint64),
 		incompleteHelloGen:      make(map[string]uint64),
 		helloCompletedGen:       make(map[string]uint64),
+		pendingFinalTextByRun:   make(map[string]string),
 		queuedRunPrompt:         make(map[string]StartTurnRequest),
 		handoffReason:           make(map[string]pendingHandoff),
 		envReset:                make(map[string]envResetState),
@@ -2201,7 +2208,7 @@ func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
 			return err
 		}
 
-		err = o.store.DeleteThreadIfNoUncoveredActiveRuns(masterCtx, threadID, now, mapKeysSet(covered), orphanPostPendingErrorCode)
+		err = o.store.DeleteThreadIfNoUncoveredActiveRuns(masterCtx, threadID, now, mapKeysSet(covered), model.EncodePostRepairMarker("thread_deleted"))
 		if errors.Is(err, store.ErrAgentThreadHasActiveRuns) && attempt+1 < maxThreadLifecycleAttempts {
 			unlockThread()
 			continue
@@ -2228,12 +2235,21 @@ func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
 
 // cancelRunLocallyLocked finalizes a server-initiated local interruption for one run.
 // Caller MUST already hold lockThread(thread.Id).
-// Commits the guarded expected-status CAS terminal transition FIRST with the durable post-repair
-// marker (orphanPostPendingErrorCode), captures any warm local projector stream text BEFORE
-// dropping the stream, persists the finalized response post without inserting a new live stream,
-// clears the repair marker via CAS, and publishes WS cancel STRICTLY on a winning marker-clear CAS.
-// On transient post-read or post-write failure, schedules a retry timer and leaves the durable
-// marker intact for automatic recovery across sweeps/restarts without requiring a second stop.
+//
+// Parameters:
+//   - strictExpectedStatus: when non-empty, passed verbatim to UpdateRunStatusFromExpected so a
+//     concurrent status advancement (e.g. provisioning_environment -> running or queued -> running)
+//     aborts with 0 rows updated instead of overwriting the newer status.
+//   - fencedConnGen: when > 0, executes the atomic (helloCompletedGen == connGen && !dispatched)
+//     check + ownership-fenced SQL CAS inside gateway.WithCurrentConnGen(envID, connGen, ...).
+//   - requireNodeMatch: when true, fences the SQL CAS on agentenvironments.connectednodeid == o.nodeID.
+//
+// Commits the guarded terminal transition FIRST (atomically expiring pending requests inside the
+// same Postgres tx and encoding the exact machine reason in the durable post-repair marker),
+// captures any warm local projector text into pendingFinalTextByRun BEFORE committing so BOTH
+// retry timers and background sweeps preserve un-checkpointed output, persists the post without
+// inserting a live stream, clears the marker via CAS, and publishes WS cancel STRICTLY on the
+// winning marker-clear CAS.
 func (o *Orchestrator) cancelRunLocallyLocked(
 	rctx request.CTX,
 	thread *model.AgentThread,
@@ -2241,6 +2257,9 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 	reason string,
 	safeMsg string,
 	now int64,
+	strictExpectedStatus model.AgentRunStatus,
+	fencedConnGen uint64,
+	requireNodeMatch bool,
 ) error {
 	unlockRun := o.lockRun(run.Id)
 	defer unlockRun()
@@ -2255,33 +2274,66 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 		o.untrackRun(thread.EnvironmentId, freshRun.Id, thread, freshRun)
 		return nil
 	}
-	// If the caller entered specifically to cancel a ProvisioningEnvironment run offline in
-	// clustered mode and it concurrently transitioned to queued/running, refuse unilateral cancel.
-	if o.runnerRouter != nil && run.Status == model.AgentRunStatusProvisioningEnvironment && freshRun.Status != model.AgentRunStatusProvisioningEnvironment {
+	expectedStatus := strictExpectedStatus
+	if expectedStatus == "" {
+		expectedStatus = freshRun.Status
+	} else if freshRun.Status != expectedStatus {
 		return ErrRunnerNotConnected
 	}
 
-	// Step 1: Atomically commit terminal status via expected-status CAS WITH the durable
-	// post-repair marker BEFORE writing the response post so a concurrent status advancement
-	// (e.g. provisioning_environment -> running on a peer) aborts cleanly and any transient post
-	// failure recovers automatically via retry timer / periodic sweep without another stop call.
-	expectedStatus := freshRun.Status
-	if o.runnerRouter != nil && run.Status == model.AgentRunStatusProvisioningEnvironment {
-		expectedStatus = model.AgentRunStatusProvisioningEnvironment
+	// Capture warm un-checkpointed local streamed text BEFORE committing the terminal CAS so
+	// BOTH the retry timer AND any winning background sweep preserve displayed output (Major #4).
+	localText, hasLocalStream := o.projector.CaptureStreamText(freshRun.Id)
+	if hasLocalStream && localText != "" {
+		o.setPendingFinalText(freshRun.Id, localText)
 	}
-	updated, casErr := o.store.UpdateRunStatusFromExpected(
-		masterCtx,
-		freshRun.Id,
-		expectedStatus,
-		model.AgentRunStatusInterrupted,
-		orphanPostPendingErrorCode,
-		safeMsg,
-		now,
+
+	repairMarker := model.EncodePostRepairMarker(reason)
+	casFn := func() (bool, error) {
+		if fencedConnGen > 0 {
+			o.mu.Lock()
+			helloReady := o.helloCompletedGen[thread.EnvironmentId] == fencedConnGen
+			dispatched := o.dispatchedRuns[freshRun.Id] >= fencedConnGen
+			o.mu.Unlock()
+			if !helloReady || dispatched {
+				return false, ErrRunnerNotConnected
+			}
+		}
+		envID := ""
+		expectedNode := ""
+		if requireNodeMatch {
+			envID = thread.EnvironmentId
+			expectedNode = o.nodeID
+		}
+		return o.store.UpdateRunStatusFromExpected(
+			masterCtx,
+			freshRun.Id,
+			envID,
+			expectedNode,
+			requireNodeMatch,
+			expectedStatus,
+			model.AgentRunStatusInterrupted,
+			repairMarker,
+			safeMsg,
+			now,
+		)
+	}
+
+	var (
+		updated bool
+		casErr  error
 	)
+	if fencedConnGen > 0 && o.gateway != nil {
+		updated, casErr = o.gateway.WithCurrentConnGen(thread.EnvironmentId, fencedConnGen, casFn)
+	} else {
+		updated, casErr = casFn()
+	}
 	if casErr != nil {
+		o.clearPendingFinalText(freshRun.Id)
 		return casErr
 	}
 	if !updated {
+		o.clearPendingFinalText(freshRun.Id)
 		reloaded, gErr := o.store.GetRun(masterCtx, freshRun.Id)
 		if gErr != nil {
 			return gErr
@@ -2294,13 +2346,7 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 		return ErrRunnerNotConnected
 	}
 
-	// Expire any pending requests immediately after the winning terminal transition.
-	_ = o.expirePendingRequestsForRun(masterCtx, freshRun.Id, now)
-
 	meta := o.projectionMetaForRun(thread, freshRun)
-	// Capture warm un-checkpointed local streamed text BEFORE dropping the local stream so a
-	// single-node / local-owner stop preserves displayed output.
-	localText, hasLocalStream := o.projector.CaptureStreamText(freshRun.Id)
 
 	// Step 2: Inspect authoritative response post and persist terminal metadata WITHOUT creating
 	// a transient live stream.
@@ -2329,8 +2375,8 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 		}
 	}
 	bestText := existingMsg
-	if hasLocalStream && len(localText) > len(bestText) {
-		bestText = localText
+	if captured := o.pendingFinalText(freshRun.Id); len(captured) > len(bestText) {
+		bestText = captured
 	}
 	finalText := bestText
 	if !postMissing && !alreadyFinalized {
@@ -2348,12 +2394,14 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 
 	// Step 3: Clear the durable post-repair marker via CAS and publish WS cancel STRICTLY on the
 	// winning marker-clear transition so overlapping sweep/retry repairs never duplicate events.
-	marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, freshRun.Id, orphanPostPendingErrorCode, reason)
+	marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, freshRun.Id, repairMarker, reason)
 	if finErr != nil {
 		o.host.Logger().Warn("Failed to clear durable post-repair marker after local cancel post persist",
 			mlog.String("run_id", freshRun.Id),
 			mlog.Err(finErr),
 		)
+	} else {
+		o.clearPendingFinalText(freshRun.Id)
 	}
 	if finErr == nil && marked {
 		o.projector.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, finalText)
@@ -2361,6 +2409,36 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 	o.untrackRun(thread.EnvironmentId, freshRun.Id, thread, freshRun)
 	o.gateway.MarkRunTerminal(thread.EnvironmentId, freshRun.Id)
 	return nil
+}
+
+func (o *Orchestrator) setPendingFinalText(runID, text string) {
+	if runID == "" || text == "" {
+		return
+	}
+	o.mu.Lock()
+	if len(text) > len(o.pendingFinalTextByRun[runID]) {
+		o.pendingFinalTextByRun[runID] = text
+	}
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) pendingFinalText(runID string) string {
+	if runID == "" {
+		return ""
+	}
+	o.mu.Lock()
+	text := o.pendingFinalTextByRun[runID]
+	o.mu.Unlock()
+	return text
+}
+
+func (o *Orchestrator) clearPendingFinalText(runID string) {
+	if runID == "" {
+		return
+	}
+	o.mu.Lock()
+	delete(o.pendingFinalTextByRun, runID)
+	o.mu.Unlock()
 }
 
 // cancelThreadRunsOwnerAware routes remote-owned active run cancellations for ArchiveThread and
@@ -2503,10 +2581,7 @@ func (o *Orchestrator) cancelThreadRunsLocalLocked(masterCtx request.CTX, thread
 
 		// ProvisioningEnvironment runs cannot have been dispatched to any runner yet.
 		if run.Status == model.AgentRunStatusProvisioningEnvironment {
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-				return nil, err
-			}
-			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusProvisioningEnvironment, 0, false); err != nil {
 				return nil, err
 			}
 			covered[run.Id] = struct{}{}
@@ -2528,48 +2603,64 @@ func (o *Orchestrator) cancelThreadRunsLocalLocked(masterCtx request.CTX, thread
 				}
 				return nil, ErrRunnerNotConnected
 			}
-			// Positive local owner with authoritative hello dispatch inventory: an undispatched
-			// queued run on THIS socket can be cancelled locally without sending interrupt_turn.
-			// Before hello completes on a newly connected owner, return retryable ErrRunnerNotConnected.
-			if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
-				if !o.isHelloCompletedForCurrentConn(thread.EnvironmentId) {
+			// Positive local owner with authoritative verified hello dispatch inventory: check
+			// helloCompletedGen + !dispatched + ownership-fenced SQL CAS atomically under
+			// WithCurrentConnGen with strict expectedStatus = queued (Major #3).
+			if run.Status == model.AgentRunStatusQueued {
+				connGen := uint64(0)
+				if o.gateway != nil {
+					connGen = o.gateway.CurrentConnGen(thread.EnvironmentId)
+				}
+				if connGen == 0 {
 					return nil, ErrRunnerNotConnected
 				}
-				if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-					return nil, err
+				o.mu.Lock()
+				helloReady := o.helloCompletedGen[thread.EnvironmentId] == connGen
+				dispatched := o.dispatchedRuns[run.Id] >= connGen
+				o.mu.Unlock()
+				if !dispatched {
+					if !helloReady {
+						return nil, ErrRunnerNotConnected
+					}
+					if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusQueued, connGen, true); err != nil {
+						return nil, err
+					}
+					covered[run.Id] = struct{}{}
+					continue
 				}
-				if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			}
+		} else if run.Status == model.AgentRunStatusQueued {
+			fencedGen, canLocal, qErr := o.checkSingleNodeQueuedCancel(thread.EnvironmentId, run.Id)
+			if qErr != nil {
+				return nil, qErr
+			}
+			if canLocal {
+				if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusQueued, fencedGen, false); err != nil {
 					return nil, err
 				}
 				covered[run.Id] = struct{}{}
 				continue
 			}
-		} else if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-				return nil, err
-			}
-			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
-				return nil, err
-			}
-			covered[run.Id] = struct{}{}
-			continue
 		}
 
-		sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
+		attemptedLiveGen, sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
 			RunID:    run.Id,
 			ThreadID: thread.Id,
 			Reason:   reason,
 		})
 		if sendErr != nil {
-			if o.runnerRouter != nil || !errors.Is(sendErr, ErrRunnerNotConnected) {
+			// Even in single-node mode, NEVER fall back to unilateral local cancellation if a live
+			// runner socket generation was selected and the synchronous write failed (Major #6).
+			if o.runnerRouter != nil || attemptedLiveGen || !errors.Is(sendErr, ErrRunnerNotConnected) {
 				return nil, sendErr
 			}
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, "", 0, false); err != nil {
 				return nil, err
 			}
-		}
-		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
-			return nil, err
+		} else {
+			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+				return nil, err
+			}
 		}
 		covered[run.Id] = struct{}{}
 	}
@@ -2590,8 +2681,7 @@ func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID strin
 		freshReq, getErr := o.store.GetRuntimeRequest(masterCtx, req.Id)
 		if getErr != nil {
 			unlockReq()
-			var nf *store.ErrNotFound
-			if errors.As(getErr, &nf) {
+			if _, ok := errors.AsType[*store.ErrNotFound](getErr); ok {
 				continue
 			}
 			return getErr
@@ -2603,9 +2693,9 @@ func (o *Orchestrator) expirePendingRequestsForRun(rctx request.CTX, runID strin
 		resolveErr := o.store.ResolveRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusCancelled, json.RawMessage(`{}`), now)
 		unlockReq()
 		if resolveErr != nil {
-			var conflict *store.ErrConflict
-			var nf *store.ErrNotFound
-			if !errors.As(resolveErr, &conflict) && !errors.As(resolveErr, &nf) {
+			_, isConflict := errors.AsType[*store.ErrConflict](resolveErr)
+			_, isNotFound := errors.AsType[*store.ErrNotFound](resolveErr)
+			if !isConflict && !isNotFound {
 				return resolveErr
 			}
 		}
@@ -3277,6 +3367,27 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	}
 	if err != nil {
 		unlockEnv()
+		// Clean up the newly created placeholder response post on definitive admission rejection
+		// (thread archived or deleted concurrently) so no orphaned queued post remains (Minor #8).
+		if respPost != nil && respPost.Id != "" && (errors.Is(err, store.ErrAgentThreadArchived) || isStoreNotFound(err)) {
+			if deleter, ok := o.host.(PostDeleter); ok {
+				if delErr := deleter.DeletePost(masterCtx, respPost.Id, thread.BotUserId); delErr != nil {
+					_, _ = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, RunProjectionMeta{
+						RunID:          runID,
+						ThreadID:       thread.Id,
+						OwnerUserID:    thread.OwnerUserId,
+						ResponsePostID: respPost.Id,
+					}, model.AgentRunStatusInterrupted, "", sanitizeRunErrorMessage("thread_archived"), "thread_archived")
+				}
+			} else {
+				_, _ = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, RunProjectionMeta{
+					RunID:          runID,
+					ThreadID:       thread.Id,
+					OwnerUserID:    thread.OwnerUserId,
+					ResponsePostID: respPost.Id,
+				}, model.AgentRunStatusInterrupted, "", sanitizeRunErrorMessage("thread_archived"), "thread_archived")
+			}
+		}
 		if errors.Is(err, store.ErrAgentThreadArchived) {
 			return nil, ErrThreadArchived
 		}
@@ -3655,10 +3766,7 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 		// ProvisioningEnvironment runs cannot have been dispatched to any runner yet -> safe to
 		// cancel locally even when offline in clustered mode.
 		if run.Status == model.AgentRunStatusProvisioningEnvironment {
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-				return err
-			}
-			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusProvisioningEnvironment, 0, false); err != nil {
 				return err
 			}
 			continue
@@ -3682,43 +3790,53 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 				// expire pending approvals without positive local ownership.
 				return ErrRunnerNotConnected
 			}
-			if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
-				if !o.isHelloCompletedForCurrentConn(thread.EnvironmentId) {
+			if run.Status == model.AgentRunStatusQueued {
+				connGen := uint64(0)
+				if o.gateway != nil {
+					connGen = o.gateway.CurrentConnGen(thread.EnvironmentId)
+				}
+				if connGen == 0 {
 					return ErrRunnerNotConnected
 				}
-				if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-					return err
+				o.mu.Lock()
+				helloReady := o.helloCompletedGen[thread.EnvironmentId] == connGen
+				dispatched := o.dispatchedRuns[run.Id] >= connGen
+				o.mu.Unlock()
+				if !dispatched {
+					if !helloReady {
+						return ErrRunnerNotConnected
+					}
+					if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusQueued, connGen, true); err != nil {
+						return err
+					}
+					continue
 				}
-				if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			}
+		} else if run.Status == model.AgentRunStatusQueued {
+			fencedGen, canLocal, qErr := o.checkSingleNodeQueuedCancel(thread.EnvironmentId, run.Id)
+			if qErr != nil {
+				return qErr
+			}
+			if canLocal {
+				if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusQueued, fencedGen, false); err != nil {
 					return err
 				}
 				continue
 			}
-		} else if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-				return err
-			}
-			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
-				return err
-			}
-			continue
 		}
 
-		sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
+		attemptedLiveGen, sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
 			RunID:    run.Id,
 			ThreadID: thread.Id,
 			Reason:   reason,
 		})
 		if sendErr != nil {
-			// In clustered mode, never unilaterally finalize an executing run or expire pending
-			// approvals when delivery fails (even if the local socket dropped mid-call).
-			if o.runnerRouter != nil || !errors.Is(sendErr, ErrRunnerNotConnected) {
+			// Never unilaterally finalize an executing run or expire pending approvals when a live
+			// runner socket generation was selected and synchronous delivery failed (Major #6).
+			if o.runnerRouter != nil || attemptedLiveGen || !errors.Is(sendErr, ErrRunnerNotConnected) {
 				return sendErr
 			}
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-				return err
-			}
-			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, "", 0, false); err != nil {
 				return err
 			}
 			continue
@@ -3830,10 +3948,7 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 	// ProvisioningEnvironment runs cannot have been dispatched to a runner -> safe to cancel
 	// locally even when offline in clustered mode.
 	if run.Status == model.AgentRunStatusProvisioningEnvironment {
-		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-			return err
-		}
-		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusProvisioningEnvironment, 0, false); err != nil {
 			return err
 		}
 		releaseThread()
@@ -3861,42 +3976,58 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 			}
 			return ErrRunnerNotConnected
 		}
-		// Positive local owner with authoritative hello dispatch inventory: an undispatched queued
-		// run on THIS socket can be cancelled locally and the next queued turn drained cleanly.
-		// Before hello completes on a newly connected owner, return retryable ErrRunnerNotConnected.
-		if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
-			if !o.isHelloCompletedForCurrentConn(thread.EnvironmentId) {
+		// Positive local owner with authoritative verified hello dispatch inventory: check
+		// helloCompletedGen + !dispatched + ownership-fenced SQL CAS atomically under
+		// WithCurrentConnGen with strict expectedStatus = queued (Major #3).
+		if run.Status == model.AgentRunStatusQueued {
+			connGen := uint64(0)
+			if o.gateway != nil {
+				connGen = o.gateway.CurrentConnGen(thread.EnvironmentId)
+			}
+			if connGen == 0 {
 				return ErrRunnerNotConnected
 			}
-			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-				return err
+			o.mu.Lock()
+			helloReady := o.helloCompletedGen[thread.EnvironmentId] == connGen
+			dispatched := o.dispatchedRuns[run.Id] >= connGen
+			o.mu.Unlock()
+			if !dispatched {
+				if !helloReady {
+					return ErrRunnerNotConnected
+				}
+				if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusQueued, connGen, true); err != nil {
+					return err
+				}
+				releaseThread()
+				if !skipDrain {
+					o.tryDispatchNextQueued(masterCtx, thread.Id)
+				}
+				return nil
 			}
-			if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
+		}
+	} else if run.Status == model.AgentRunStatusQueued {
+		fencedGen, canLocal, qErr := o.checkSingleNodeQueuedCancel(thread.EnvironmentId, run.Id)
+		if qErr != nil {
+			return qErr
+		}
+		if canLocal {
+			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, model.AgentRunStatusQueued, fencedGen, false); err != nil {
 				return err
 			}
 			releaseThread()
-			if !skipDrain {
+			if !skipDrain && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
 				o.tryDispatchNextQueued(masterCtx, thread.Id)
 			}
 			return nil
 		}
-	} else if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
-		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
-			return err
-		}
-		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
-			return err
-		}
-		releaseThread()
-		if !skipDrain && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
-			o.tryDispatchNextQueued(masterCtx, thread.Id)
-		}
-		return nil
 	}
 
 	// Strictly local single-hop synchronous generation-bound interrupt write so we never expire
 	// approvals if the socket closes before writePump finishes writing server.interrupt_turn.
-	var sendErr error
+	var (
+		attemptedLiveGen bool
+		sendErr          error
+	)
 	if o.gateway == nil {
 		sendErr = ErrRunnerNotConnected
 	} else {
@@ -3904,6 +4035,7 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 		if connGen == 0 {
 			sendErr = ErrRunnerNotConnected
 		} else {
+			attemptedLiveGen = true
 			parentCtx := masterCtx.Context()
 			if parentCtx == nil {
 				parentCtx = context.Background()
@@ -3918,15 +4050,12 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 		}
 	}
 	if sendErr != nil {
-		// In clustered mode, never unilaterally expire pending approvals or finalize an executing
-		// run locally if socket delivery fails; wait for owner reconnect or fenced reconciliation.
-		if o.runnerRouter != nil || !errors.Is(sendErr, ErrRunnerNotConnected) {
+		// Never unilaterally expire pending approvals or finalize an executing run locally when a
+		// live runner socket generation was selected and synchronous write failed (Major #6).
+		if o.runnerRouter != nil || attemptedLiveGen || !errors.Is(sendErr, ErrRunnerNotConnected) {
 			return sendErr
 		}
-		if err := o.expirePendingRequestsForRun(masterCtx, run.Id, now); err != nil {
-			return err
-		}
-		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
+		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, "", 0, false); err != nil {
 			return err
 		}
 		releaseThread()
@@ -4291,8 +4420,8 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 			}
 			return nil, ErrRunnerNotConnected
 		}
-		confirmed, deliverCalled, _, sendErr, confirmErr := o.deliverRuntimeRequestFenced(
-			masterCtx, thread.EnvironmentId, connGen, req, status, req.Response, claimToken,
+		deliveryRes, deliverCalled, _, sendErr, confirmErr := o.deliverRuntimeRequestFenced(
+			masterCtx, thread, connGen, req, status, req.Response, claimToken, nextResolvedAt,
 		)
 		if !deliverCalled {
 			if confirmErr != nil {
@@ -4319,7 +4448,7 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 			)
 			return nil, fmt.Errorf("request delivered to runner but failed to confirm delivery marker: %w", confirmErr)
 		}
-		if !confirmed {
+		if deliveryRes == nil || !deliveryRes.Confirmed {
 			o.host.Logger().Warn("Runtime request delivery confirmation matched zero rows after retry write; skipping duplicate side effects",
 				mlog.String("request_id", reqID),
 				mlog.String("run_id", req.RunId),
@@ -4334,9 +4463,7 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		req.ResolvedAt = nextResolvedAt
 		req.DeliveryState = ""
 		req.DeliveryClaimToken = ""
-		if sideErr := o.applyRuntimeRequestDeliveredSideEffects(masterCtx, thread, run, req, nextResolvedAt, releaseApprovalLocks); sideErr != nil {
-			return nil, sideErr
-		}
+		o.applyRuntimeRequestDeliveredSideEffects(thread, run, req, deliveryRes, releaseApprovalLocks)
 		return req, nil
 	}
 
@@ -4400,11 +4527,13 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		return nil, store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+reqID+" status="+string(reloaded.Status))
 	}
 
-	// Hold a short PostgreSQL FOR UPDATE lock on agentenvironments + agentruntimerequests across
-	// the bounded synchronous WebSocket write AND delivery confirmation so another pod cannot claim
-	// ownership and deliver a duplicate decision while our frame is in-flight to the socket.
-	confirmed, deliverCalled, outcome, sendErr, confirmErr := o.deliverRuntimeRequestFenced(
-		masterCtx, thread.EnvironmentId, connGen, req, status, response, claimToken,
+	// Hold a short PostgreSQL FOR UPDATE lock on agentenvironments + agentthreads (optional) +
+	// agentruns + agentruntimerequests across the bounded synchronous WebSocket write AND atomic
+	// delivery confirmation + run status reconciliation + acceptForSession promotion so another pod
+	// cannot take ownership and deliver a duplicate decision while our frame is in-flight, and no
+	// post-commit DB write failure can strand waiting_approval or lose acceptForSession mode.
+	deliveryRes, deliverCalled, outcome, sendErr, confirmErr := o.deliverRuntimeRequestFenced(
+		masterCtx, thread, connGen, req, status, response, claimToken, now,
 	)
 	if !deliverCalled {
 		if confirmErr != nil {
@@ -4431,7 +4560,7 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		)
 		return nil, fmt.Errorf("request delivered to runner but failed to confirm delivery marker: %w", confirmErr)
 	}
-	if !confirmed {
+	if deliveryRes == nil || !deliveryRes.Confirmed {
 		o.host.Logger().Warn("Runtime request delivery confirmation matched zero rows; skipping duplicate side effects",
 			mlog.String("request_id", reqID),
 			mlog.String("run_id", req.RunId),
@@ -4449,33 +4578,69 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 	req.DeliveryState = ""
 	req.DeliveryClaimToken = ""
 
-	if sideErr := o.applyRuntimeRequestDeliveredSideEffects(masterCtx, thread, run, req, now, releaseApprovalLocks); sideErr != nil {
-		return nil, sideErr
-	}
+	o.applyRuntimeRequestDeliveredSideEffects(thread, run, req, deliveryRes, releaseApprovalLocks)
 	return req, nil
 }
 
+func (o *Orchestrator) resolvePromoteThreadModeForApproval(
+	masterCtx request.CTX,
+	thread *model.AgentThread,
+	req *model.AgentRuntimeRequest,
+	status model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+) model.AgentRuntimeMode {
+	if thread == nil || req == nil ||
+		req.Kind != model.AgentRuntimeRequestKindApproval ||
+		status != model.AgentRuntimeRequestStatusApproved ||
+		!isAcceptForSessionDecision(response) {
+		return ""
+	}
+	var prov *model.AgentProviderInstance
+	if thread.ProviderInstanceId != "" && thread.EnvironmentId != "" {
+		if instances, pErr := o.store.ListProviderInstancesByEnv(masterCtx, thread.EnvironmentId); pErr == nil {
+			for _, inst := range instances {
+				if inst != nil && inst.Id == thread.ProviderInstanceId {
+					prov = inst
+					break
+				}
+			}
+		}
+	}
+	return resolveAutonomousModeForProvider(prov)
+}
+
 // deliverRuntimeRequestFenced executes a bounded synchronous WebSocket delivery (waiting until
-// writePump finishes ws.WriteMessage) and marks the request delivered inside a single short
+// writePump finishes ws.WriteMessage) and atomically commits the delivery marker, acceptForSession
+// sibling auto-approvals + thread mode promotion, and reconciled AgentRuns.Status inside a single
 // PostgreSQL FOR UPDATE transaction fenced on agentenvironments.connectednodeid == o.nodeID.
 func (o *Orchestrator) deliverRuntimeRequestFenced(
 	masterCtx request.CTX,
-	envID string,
+	thread *model.AgentThread,
 	connGen uint64,
 	req *model.AgentRuntimeRequest,
 	status model.AgentRuntimeRequestStatus,
 	response json.RawMessage,
 	claimToken string,
-) (confirmed bool, deliverCalled bool, outcome CommandDeliveryOutcome, sendErr error, confirmErr error) {
+	resolvedAt int64,
+) (deliveryRes *model.RuntimeRequestDeliveryResult, deliverCalled bool, outcome CommandDeliveryOutcome, sendErr error, confirmErr error) {
 	outcome = CommandRejectedPreWrite
-	confirmed, confirmErr = o.store.ConfirmRuntimeRequestDeliveryFenced(
+	envID := thread.EnvironmentId
+	opts := model.ConfirmRuntimeRequestDeliveryOptions{
+		EnvID:              envID,
+		ExpectedNodeID:     o.nodeID,
+		RequireNodeMatch:   o.runnerRouter != nil,
+		ThreadID:           thread.Id,
+		RunID:              req.RunId,
+		RequestID:          req.Id,
+		ExpectedStatus:     status,
+		ExpectedClaimToken: claimToken,
+		PromoteThreadMode:  o.resolvePromoteThreadModeForApproval(masterCtx, thread, req, status, response),
+		PromoteResponse:    response,
+		ResolvedAt:         resolvedAt,
+	}
+	deliveryRes, confirmErr = o.store.ConfirmRuntimeRequestDeliveryFenced(
 		masterCtx,
-		envID,
-		o.nodeID,
-		o.runnerRouter != nil,
-		req.Id,
-		status,
-		claimToken,
+		opts,
 		func(writeCtx context.Context) error {
 			deliverCalled = true
 			if o.gateway == nil {
@@ -4499,22 +4664,19 @@ func (o *Orchestrator) deliverRuntimeRequestFenced(
 			return sendErr
 		},
 	)
-	return confirmed, deliverCalled, outcome, sendErr, confirmErr
+	return deliveryRes, deliverCalled, outcome, sendErr, confirmErr
 }
 
-// applyRuntimeRequestDeliveredSideEffects runs post-delivery sibling inspection, durable
-// run-status reconciliation BEFORE updating projector/WS events (never projecting a divergent
-// status when UpdateRunStatus fails), projection (including cold-owner waiting-state hydration),
-// and thread runtime_mode promotion for acceptForSession/acceptAlways.
-// Calls releaseApprovalLocks before acquiring lockThread.
+// applyRuntimeRequestDeliveredSideEffects projects the atomically committed delivery result
+// (including resolved siblings, reconciled waiting/running status, and optional thread runtime_mode
+// promotion) to live streams and WebSocket subscribers without performing any post-commit DB writes.
 func (o *Orchestrator) applyRuntimeRequestDeliveredSideEffects(
-	masterCtx request.CTX,
 	thread *model.AgentThread,
 	run *model.AgentRun,
 	req *model.AgentRuntimeRequest,
-	now int64,
+	deliveryRes *model.RuntimeRequestDeliveryResult,
 	releaseApprovalLocks func(),
-) error {
+) {
 	meta := RunProjectionMeta{
 		RunID:          run.Id,
 		ThreadID:       thread.Id,
@@ -4522,119 +4684,44 @@ func (o *Orchestrator) applyRuntimeRequestDeliveredSideEffects(
 		ResponsePostID: run.ResponsePostId,
 	}
 
-	// Determine whether any sibling request remains pending BEFORE reconciling DB status or
-	// updating the projector so a live waiting state never flickers to "running" while another
-	// pending request exists. When ListRequestsByRun fails, default conservatively to
-	// hasOtherPending = true so waiting state is preserved in both projector and Postgres.
-	promoteThreadMode := req.Kind == model.AgentRuntimeRequestKindApproval &&
-		req.Status == model.AgentRuntimeRequestStatusApproved &&
-		isAcceptForSessionDecision(req.Response)
-	siblingReqs, listErr := o.store.ListRequestsByRun(masterCtx, run.Id)
-	hasOtherPending := listErr != nil
-	if listErr != nil {
-		o.host.Logger().Warn("Failed to list sibling runtime requests after resolution; preserving waiting state",
-			mlog.String("run_id", run.Id),
-			mlog.String("request_id", req.Id),
-			mlog.Err(listErr),
-		)
+	var (
+		resolvedSiblings []*model.AgentRuntimeRequest
+		pendingSiblings  []*model.AgentRuntimeRequest
+		derivedStatus    = run.Status
+		updatedThread    *model.AgentThread
+		runIsTerminal    bool
+	)
+	if deliveryRes != nil {
+		resolvedSiblings = deliveryRes.ResolvedSiblings
+		pendingSiblings = deliveryRes.RemainingPending
+		if deliveryRes.DerivedRunStatus != "" {
+			derivedStatus = deliveryRes.DerivedRunStatus
+		}
+		updatedThread = deliveryRes.UpdatedThread
+		runIsTerminal = deliveryRes.DerivedRunStatus.IsTerminal()
 	}
-	resolvedSiblings := make([]*model.AgentRuntimeRequest, 0)
-	pendingSiblings := make([]*model.AgentRuntimeRequest, 0)
-	if listErr == nil {
-		for _, sibling := range siblingReqs {
-			if sibling == nil || sibling.Id == req.Id || sibling.Status != model.AgentRuntimeRequestStatusPending {
-				continue
+	hasOtherPending := len(pendingSiblings) > 0
+
+	if !runIsTerminal {
+		run.Status = derivedStatus
+		if len(resolvedSiblings) == 0 {
+			o.projector.HandleRequestResolvedWithSiblings(meta, req, hasOtherPending, derivedStatus, pendingSiblings)
+		} else {
+			o.projector.HandleRequestResolvedWithSiblings(meta, req, true, derivedStatus, pendingSiblings)
+			for i, sibling := range resolvedSiblings {
+				isLast := i == len(resolvedSiblings)-1
+				o.projector.HandleRequestResolvedWithSiblings(meta, sibling, hasOtherPending || !isLast, derivedStatus, pendingSiblings)
 			}
-			if promoteThreadMode && sibling.Kind == model.AgentRuntimeRequestKindApproval {
-				if sibErr := o.store.ResolveRuntimeRequest(masterCtx, sibling.Id, model.AgentRuntimeRequestStatusApproved, req.Response, now); sibErr == nil {
-					sibling.Status = model.AgentRuntimeRequestStatusApproved
-					sibling.Response = req.Response
-					sibling.ResolvedAt = now
-					resolvedSiblings = append(resolvedSiblings, sibling)
-					continue
-				}
-			}
-			pendingSiblings = append(pendingSiblings, sibling)
-			hasOtherPending = true
 		}
 	}
 
-	targetWaitStatus := run.Status
-	if listErr == nil && hasOtherPending {
-		targetWaitStatus = deriveWaitingStatusFromPendingSiblings(pendingSiblings, run.Status)
-	}
-
-	// Reconcile durable run status in Postgres BEFORE updating projector or emitting WS events so
-	// a transient UpdateRunStatus failure never leaves projector/WS divergent from Postgres.
-	var desiredRunStatus model.AgentRunStatus
-	if hasOtherPending && listErr == nil && (targetWaitStatus == model.AgentRunStatusWaitingApproval || targetWaitStatus == model.AgentRunStatusWaitingInput) && targetWaitStatus != run.Status {
-		desiredRunStatus = targetWaitStatus
-	} else if !hasOtherPending && (run.Status == model.AgentRunStatusWaitingApproval || run.Status == model.AgentRunStatusWaitingInput) {
-		desiredRunStatus = model.AgentRunStatusRunning
-	}
-	if desiredRunStatus != "" {
-		if updErr := o.store.UpdateRunStatus(masterCtx, run.Id, desiredRunStatus, "", "", "", nil, 0); updErr != nil {
-			if _, ok := errors.AsType[*store.ErrConflict](updErr); ok {
-				if releaseApprovalLocks != nil {
-					releaseApprovalLocks()
-				}
-				return nil
-			}
-			o.host.Logger().Warn("Failed to persist run status after runtime request delivery; skipping divergent projection",
-				mlog.String("run_id", run.Id),
-				mlog.String("request_id", req.Id),
-				mlog.String("desired_status", string(desiredRunStatus)),
-				mlog.Err(updErr),
-			)
-			if releaseApprovalLocks != nil {
-				releaseApprovalLocks()
-			}
-			return fmt.Errorf("reconcile run status after request delivery: %w", updErr)
-		}
-		run.Status = desiredRunStatus
-	}
-
-	if len(resolvedSiblings) == 0 {
-		o.projector.HandleRequestResolvedWithSiblings(meta, req, hasOtherPending, targetWaitStatus, pendingSiblings)
-	} else {
-		o.projector.HandleRequestResolvedWithSiblings(meta, req, true, targetWaitStatus, pendingSiblings)
-		for i, sibling := range resolvedSiblings {
-			isLast := i == len(resolvedSiblings)-1
-			o.projector.HandleRequestResolvedWithSiblings(meta, sibling, hasOtherPending || !isLast, targetWaitStatus, pendingSiblings)
-		}
-	}
-
-	// Release approval locks before acquiring lockThread so lock ordering never inverts.
 	if releaseApprovalLocks != nil {
 		releaseApprovalLocks()
 	}
 
-	if promoteThreadMode {
-		unlockThread := o.lockThread(thread.Id)
-		latestThread, getErr := o.store.GetThread(masterCtx, thread.Id)
-		if getErr == nil && latestThread != nil {
-			var prov *model.AgentProviderInstance
-			if latestThread.ProviderInstanceId != "" && latestThread.EnvironmentId != "" {
-				if instances, pErr := o.store.ListProviderInstancesByEnv(masterCtx, latestThread.EnvironmentId); pErr == nil {
-					for _, inst := range instances {
-						if inst != nil && inst.Id == latestThread.ProviderInstanceId {
-							prov = inst
-							break
-						}
-					}
-				}
-			}
-			targetMode := resolveAutonomousModeForProvider(prov)
-			if latestThread.RuntimeMode != targetMode {
-				latestThread.RuntimeMode = targetMode
-				if updated, updErr := o.store.UpdateThread(masterCtx, latestThread); updErr == nil && updated != nil {
-					o.projector.PublishThreadUpdated(updated.OwnerUserId, updated, "updated")
-				}
-			}
-		}
-		unlockThread()
+	if updatedThread != nil {
+		o.projector.PublishThreadUpdated(updatedThread.OwnerUserId, updatedThread, "updated")
 	}
-	return nil
 }
 
 // RespondToolCallsForPost maps Agents 2.x POST /post/{postId}/tool_call payloads (including Mobile QuestionCard
@@ -4974,9 +5061,9 @@ func (o *Orchestrator) onRunnerReadyWithInfo(_ context.Context, envID string, co
 		helloStartVer[runID] = o.markPendingReplayRetry(runID)
 	}
 	// Mark hello dispatch inventory complete for connGen ONLY AFTER registering all advertised
-	// active runs (and only when the runner asserted active_runs_complete) so a stop arriving on a
-	// newly connected owner before hello finishes NEVER treats a resumed queued run as undispatched.
-	if advertisedActiveRunsComplete && (o.gateway == nil || o.gateway.CurrentConnGen(envID) == connGen) {
+	// active runs AND only when BOTH active_runs_complete AND reconcileEligible succeeded (no
+	// transient GetRun errors dropped an active run during hello validation).
+	if advertisedActiveRunsComplete && reconcileEligible && (o.gateway == nil || o.gateway.CurrentConnGen(envID) == connGen) {
 		o.mu.Lock()
 		if o.helloCompletedGen[envID] < connGen {
 			o.helloCompletedGen[envID] = connGen
@@ -5198,6 +5285,36 @@ func (o *Orchestrator) onRunnerDisconnect(_ context.Context, envID string, connG
 	}
 }
 
+func (o *Orchestrator) checkSingleNodeQueuedCancel(envID, runID string) (fencedGen uint64, canCancelLocally bool, err error) {
+	if o.isRunDispatched(runID) {
+		return 0, false, nil
+	}
+	if o.gateway == nil {
+		return 0, true, nil
+	}
+	connGen := o.gateway.CurrentConnGen(envID)
+	if connGen == 0 {
+		return 0, true, nil
+	}
+	o.mu.Lock()
+	helloReady := o.helloCompletedGen[envID] == connGen
+	incompleteHello := o.incompleteHelloGen[envID] == connGen
+	dispatched := o.dispatchedRuns[runID] >= connGen
+	o.mu.Unlock()
+	if dispatched {
+		return 0, false, nil
+	}
+	if !helloReady && !incompleteHello {
+		// Modern runner connected whose hello inventory is still in progress or had a transient
+		// GetRun error (reconcileEligible == false): never cancel queued run locally without proof.
+		return 0, false, ErrRunnerNotConnected
+	}
+	if helloReady {
+		return connGen, true, nil
+	}
+	return 0, true, nil
+}
+
 func (o *Orchestrator) isIncompleteHelloGen(envID string, connGen uint64) bool {
 	if envID == "" || connGen == 0 {
 		return false
@@ -5412,11 +5529,11 @@ func (o *Orchestrator) replayUndeliveredRequestsForRun(
 			continue
 		}
 
-		// Execute the bounded synchronous socket write AND mark delivered inside a single
-		// PostgreSQL FOR UPDATE transaction fenced on agentenvironments.connectednodeid == o.nodeID
-		// so another pod cannot take ownership and deliver a duplicate frame while our write is in flight.
-		confirmed, deliverCalled, _, sendErr, confirmErr := o.deliverRuntimeRequestFenced(
-			masterCtx, envID, connGen, freshReq, freshReq.Status, freshReq.Response, nextClaimToken,
+		// Execute the bounded synchronous socket write AND atomically commit delivery marker,
+		// sibling approvals/thread mode promotion, and reconciled run status inside a single
+		// PostgreSQL FOR UPDATE transaction fenced on agentenvironments.connectednodeid == o.nodeID.
+		deliveryRes, deliverCalled, _, sendErr, confirmErr := o.deliverRuntimeRequestFenced(
+			masterCtx, th, connGen, freshReq, freshReq.Status, freshReq.Response, nextClaimToken, nextResolvedAt,
 		)
 		if !deliverCalled {
 			if confirmErr != nil {
@@ -5459,7 +5576,7 @@ func (o *Orchestrator) replayUndeliveredRequestsForRun(
 			releaseLocks()
 			continue
 		}
-		if !confirmed {
+		if deliveryRes == nil || !deliveryRes.Confirmed {
 			o.host.Logger().Warn("Runtime request replay delivery confirmation matched zero rows; skipping duplicate side effects",
 				mlog.String("env_id", envID),
 				mlog.String("run_id", run.Id),
@@ -5472,18 +5589,7 @@ func (o *Orchestrator) replayUndeliveredRequestsForRun(
 		freshReq.DeliveryState = ""
 		freshReq.DeliveryClaimToken = ""
 
-		freshRun := run
-		if reloadedRun, rErr := o.store.GetRun(masterCtx, run.Id); rErr == nil && reloadedRun != nil {
-			freshRun = reloadedRun
-		}
-		if sideErr := o.applyRuntimeRequestDeliveredSideEffects(masterCtx, th, freshRun, freshReq, nextResolvedAt, releaseLocks); sideErr != nil {
-			o.host.Logger().Warn("Failed to reconcile run status after replay delivery",
-				mlog.String("env_id", envID),
-				mlog.String("run_id", run.Id),
-				mlog.String("request_id", freshReq.Id),
-				mlog.Err(sideErr),
-			)
-		}
+		o.applyRuntimeRequestDeliveredSideEffects(th, run, freshReq, deliveryRes, releaseLocks)
 		releaseLocks()
 	}
 	if !hadPendingFailure && startVer > 0 {
@@ -5527,7 +5633,7 @@ func (o *Orchestrator) reconcileOrphanedRun(
 			envID,
 			o.nodeID,
 			o.runnerRouter != nil,
-			orphanPostPendingErrorCode,
+			model.EncodePostRepairMarker("runner_disconnected"),
 			safeMsg,
 			now,
 		)
@@ -5602,13 +5708,15 @@ func (o *Orchestrator) reconcileOrphanedRun(
 	} else {
 		o.projector.DropRunStream(run.Id)
 	}
-	marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, orphanPostPendingErrorCode, "runner_disconnected")
+	marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker("runner_disconnected"), "runner_disconnected")
 	if finErr != nil {
 		o.host.Logger().Warn("Failed to clear durable orphan post marker after persisting terminal post",
 			mlog.String("env_id", envID),
 			mlog.String("run_id", run.Id),
 			mlog.Err(finErr),
 		)
+	} else {
+		o.clearPendingFinalText(run.Id)
 	}
 	// Gate terminal WebSocket publication strictly on the winning marker-clear CAS so a concurrent
 	// peer sweep and reconcileOrphanedRun never publish duplicate terminal events.
@@ -5681,10 +5789,11 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 			o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, run, meta, finalReason, safeMsg, fallbackLocalText, nextDelay)
 			return
 		}
-		if freshRun == nil || freshRun.Status != model.AgentRunStatusInterrupted || freshRun.ErrorCode != orphanPostPendingErrorCode {
+		if freshRun == nil || freshRun.Status != model.AgentRunStatusInterrupted || !freshRun.PostRepairPending {
 			// Another repair path (e.g. periodic sweep) already finalized this run; ensure no
-			// stale live projector stream remains.
+			// stale live projector stream or captured local text remains.
 			o.projector.DropRunStream(run.Id)
+			o.clearPendingFinalText(run.Id)
 			o.untrackRun(envID, run.Id, thread, run)
 			unlockRun()
 			unlockThread()
@@ -5722,31 +5831,47 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 				}
 			}
 		}
+		resolvedReason := finalErrorCodeForPendingOrphan(freshRun)
+		if freshRun.ErrorCode == "" && finalReason != "" {
+			resolvedReason = finalReason
+		}
+		resolvedMsg := freshRun.ErrorMessage
+		if resolvedMsg == "" {
+			resolvedMsg = safeMsg
+		}
+		if resolvedMsg == "" {
+			resolvedMsg = sanitizeRunErrorMessage(resolvedReason)
+		}
 		bestText := existingPostMsg
+		if localText := o.pendingFinalText(run.Id); len(localText) > len(bestText) {
+			bestText = localText
+		}
 		if len(fallbackLocalText) > len(bestText) {
 			bestText = fallbackLocalText
 		}
 		finalText := bestText
 		if !alreadyFinalized && !postMissing {
 			var err error
-			finalText, err = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, safeMsg, finalReason)
+			finalText, err = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, resolvedMsg, resolvedReason)
 			if err != nil && !isStoreNotFound(err) {
 				unlockRun()
 				unlockThread()
 				nextDelay := min(delay*2, 2*time.Second)
-				o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, run, meta, finalReason, safeMsg, bestText, nextDelay)
+				o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, run, meta, resolvedReason, resolvedMsg, bestText, nextDelay)
 				return
 			}
 		} else {
 			o.projector.DropRunStream(run.Id)
 		}
-		marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, orphanPostPendingErrorCode, finalReason)
+		marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker(resolvedReason), resolvedReason)
 		if finErr != nil {
 			o.host.Logger().Warn("Failed to clear durable orphan post marker during retry",
 				mlog.String("env_id", envID),
 				mlog.String("run_id", run.Id),
 				mlog.Err(finErr),
 			)
+		} else {
+			o.clearPendingFinalText(run.Id)
 		}
 		if finErr == nil && marked {
 			o.projector.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, finalText)
@@ -5765,6 +5890,9 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 
 func finalErrorCodeForPendingOrphan(run *model.AgentRun) string {
 	if run != nil {
+		if code := strings.TrimSpace(run.ErrorCode); code != "" {
+			return code
+		}
 		switch run.ErrorMessage {
 		case sanitizeRunErrorMessage("user_stopped"):
 			return "user_stopped"
@@ -5841,8 +5969,9 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 				unlockThread()
 				continue
 			}
-			if freshRun == nil || freshRun.Status != model.AgentRunStatusInterrupted || freshRun.ErrorCode != orphanPostPendingErrorCode {
+			if freshRun == nil || freshRun.Status != model.AgentRunStatusInterrupted || !freshRun.PostRepairPending {
 				o.projector.DropRunStream(run.Id)
+				o.clearPendingFinalText(run.Id)
 				o.untrackRun(thread.EnvironmentId, run.Id, thread, run)
 				unlockRun()
 				unlockThread()
@@ -5879,10 +6008,18 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 				}
 			}
 			finalCode := finalErrorCodeForPendingOrphan(freshRun)
-			finalText := existingPostMsg
+			finalErrMsg := freshRun.ErrorMessage
+			if finalErrMsg == "" {
+				finalErrMsg = safeMsg
+			}
+			bestText := existingPostMsg
+			if localText := o.pendingFinalText(run.Id); len(localText) > len(bestText) {
+				bestText = localText
+			}
+			finalText := bestText
 			if !alreadyFinalized && !postMissing {
 				var persistErr error
-				finalText, persistErr = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, existingPostMsg, safeMsg, finalCode)
+				finalText, persistErr = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, finalErrMsg, finalCode)
 				if persistErr != nil && !isStoreNotFound(persistErr) {
 					unlockRun()
 					unlockThread()
@@ -5896,12 +6033,14 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 			} else {
 				o.projector.DropRunStream(run.Id)
 			}
-			marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, orphanPostPendingErrorCode, finalCode)
+			marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker(finalCode), finalCode)
 			if finErr != nil {
 				o.host.Logger().Warn("Failed to clear durable orphan post marker during repair",
 					mlog.String("run_id", run.Id),
 					mlog.Err(finErr),
 				)
+			} else {
+				o.clearPendingFinalText(run.Id)
 			}
 			if finErr == nil && marked {
 				o.projector.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, finalText)
@@ -5944,12 +6083,17 @@ func (o *Orchestrator) repairOrphanPostForDeletedThread(masterCtx request.CTX, r
 	if getErr != nil {
 		return
 	}
-	if freshRun == nil || freshRun.Status != model.AgentRunStatusInterrupted || freshRun.ErrorCode != orphanPostPendingErrorCode {
+	if freshRun == nil || freshRun.Status != model.AgentRunStatusInterrupted || !freshRun.PostRepairPending {
 		o.projector.DropRunStream(run.Id)
+		o.clearPendingFinalText(run.Id)
 		return
 	}
 
 	finalCode := finalErrorCodeForPendingOrphan(freshRun)
+	finalErrMsg := freshRun.ErrorMessage
+	if finalErrMsg == "" {
+		finalErrMsg = safeMsg
+	}
 	if run.ResponsePostId != "" && o.host != nil {
 		post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
 		if postErr != nil {
@@ -5967,7 +6111,11 @@ func (o *Orchestrator) repairOrphanPostForDeletedThread(masterCtx request.CTX, r
 				ThreadID:       run.AgentThreadId,
 				ResponsePostID: run.ResponsePostId,
 			}
-			_, persistErr := o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, post.Message, safeMsg, finalCode)
+			bestText := post.Message
+			if localText := o.pendingFinalText(run.Id); len(localText) > len(bestText) {
+				bestText = localText
+			}
+			_, persistErr := o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, finalErrMsg, finalCode)
 			if persistErr != nil && !isStoreNotFound(persistErr) {
 				o.host.Logger().Warn("Failed to finalize response post for soft-deleted thread during orphan repair; keeping marker",
 					mlog.String("run_id", run.Id),
@@ -5980,7 +6128,9 @@ func (o *Orchestrator) repairOrphanPostForDeletedThread(masterCtx request.CTX, r
 	}
 
 	o.projector.DropRunStream(run.Id)
-	_, _ = o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, orphanPostPendingErrorCode, finalCode)
+	if _, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker(finalCode), finalCode); finErr == nil {
+		o.clearPendingFinalText(run.Id)
+	}
 }
 
 func jsonBytesEqualCanonical(a, b json.RawMessage) bool {
@@ -6081,7 +6231,7 @@ func (o *Orchestrator) onRunnerEvent(ctx context.Context, envID string, evt *Run
 	return o.onRunnerEventWithGen(ctx, envID, connGen, evt, seq)
 }
 
-func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, connGen uint64, evt *RunnerEventPayload, _ int64) error {
+func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, connGen uint64, evt *RunnerEventPayload, seq int64) error {
 	rctx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 
 	switch evt.Kind {
@@ -6313,10 +6463,14 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			return err
 		}
-		savedReq, err := o.store.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		nativeReqID := strings.TrimSpace(data.NativeRequestID)
+		if nativeReqID == "" {
+			nativeReqID = fmt.Sprintf("seq:%s:%d", run.Id, seq)
+		}
+		reconcileRes, err := o.store.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
 			RunId:           run.Id,
 			AgentThreadId:   thread.Id,
-			NativeRequestId: data.NativeRequestID,
+			NativeRequestId: nativeReqID,
 			Kind:            data.Kind,
 			Status:          model.AgentRuntimeRequestStatusPending,
 			Payload:         data.Payload,
@@ -6324,20 +6478,10 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err != nil {
 			return classifyRunnerEventStoreErr("save runtime request", err)
 		}
-		// Only advance run status and project while the saved request is still pending (handles
-		// idempotent reconnect replays after a transient UpdateRunStatus failure).
-		if savedReq.Status == model.AgentRuntimeRequestStatusPending {
-			nextRunStatus := model.AgentRunStatusWaitingApproval
-			if savedReq.Kind == model.AgentRuntimeRequestKindUserInput {
-				nextRunStatus = model.AgentRunStatusWaitingInput
-			}
-			if updErr := o.store.UpdateRunStatus(rctx, run.Id, nextRunStatus, "", "", "", nil, 0); updErr != nil {
-				if _, ok := errors.AsType[*store.ErrConflict](updErr); ok {
-					return nil
-				}
-				return classifyRunnerEventStoreErr("update run status on request opened", updErr)
-			}
-			o.projector.HandleRequestOpened(meta, savedReq)
+		// Only project while the saved request is still pending and the run is still active (handles
+		// concurrent interactive resolution or idempotent reconnect replay without regressing status).
+		if reconcileRes != nil && !reconcileRes.RunIsTerminal && reconcileRes.Request != nil && reconcileRes.Request.Status == model.AgentRuntimeRequestStatusPending {
+			o.projector.HandleRequestOpened(meta, reconcileRes.Request)
 		}
 		return nil
 
@@ -6346,77 +6490,19 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			return err
 		}
-		reqs, err := o.store.ListRequestsByRun(rctx, run.Id)
-		if err != nil {
-			return classifyRunnerEventStoreErr("list requests on expired", err)
-		}
 		now := model.GetMillis()
-		for _, req := range reqs {
-			if !((data.RequestID != "" && req.Id == data.RequestID) ||
-				(data.NativeRequestID != "" && req.NativeRequestId == data.NativeRequestID)) {
-				continue
-			}
-			// Include already-expired matching requests on replay so a prior failure during
-			// sibling lookup or UpdateRunStatus still reconciles durable run status before ACK!
-			if req.Status != model.AgentRuntimeRequestStatusPending && req.Status != model.AgentRuntimeRequestStatusExpired {
-				continue
-			}
-			// Serialize per-requestID against concurrent RespondRuntimeRequest.
-			unlockReq := o.lockRequest(req.Id)
-			freshReq, getErr := o.store.GetRuntimeRequest(rctx, req.Id)
-			if getErr != nil {
-				unlockReq()
-				if isStoreNotFound(getErr) {
-					continue
-				}
-				return classifyRunnerEventStoreErr("get runtime request on expired", getErr)
-			}
-			if freshReq.Status == model.AgentRuntimeRequestStatusPending {
-				resolveErr := o.store.ResolveRuntimeRequest(rctx, req.Id, model.AgentRuntimeRequestStatusExpired, json.RawMessage(`{}`), now)
-				if resolveErr != nil {
-					unlockReq()
-					if _, ok := errors.AsType[*store.ErrConflict](resolveErr); ok || isStoreNotFound(resolveErr) {
-						continue
-					}
-					return classifyRunnerEventStoreErr("resolve runtime request on expired", resolveErr)
-				}
-				freshReq.Status = model.AgentRuntimeRequestStatusExpired
-				freshReq.ResolvedAt = now
-			}
-			unlockReq()
-			if freshReq.Status != model.AgentRuntimeRequestStatusExpired {
-				continue
-			}
-
-			// Reconcile sibling state and durable run status BEFORE updating projector or ACKing;
-			// any transient store error closes with RFC 6455 1013 so reconnect replay completes it.
-			siblingReqs, sibListErr := o.store.ListRequestsByRun(rctx, run.Id)
-			if sibListErr != nil {
-				return classifyRunnerEventStoreErr("list sibling requests on expired", sibListErr)
-			}
-			pendingSiblings := make([]*model.AgentRuntimeRequest, 0)
-			for _, sib := range siblingReqs {
-				if sib != nil && sib.Id != freshReq.Id && sib.Status == model.AgentRuntimeRequestStatusPending {
-					pendingSiblings = append(pendingSiblings, sib)
-				}
-			}
-			hasOtherPending := len(pendingSiblings) > 0
-			targetStatus := run.Status
-			if hasOtherPending {
-				targetStatus = deriveWaitingStatusFromPendingSiblings(pendingSiblings, run.Status)
-			} else if run.Status == model.AgentRunStatusWaitingApproval || run.Status == model.AgentRunStatusWaitingInput {
-				targetStatus = model.AgentRunStatusRunning
-			}
-			if targetStatus != run.Status && (targetStatus == model.AgentRunStatusWaitingApproval || targetStatus == model.AgentRunStatusWaitingInput || targetStatus == model.AgentRunStatusRunning) {
-				if updErr := o.store.UpdateRunStatus(rctx, run.Id, targetStatus, "", "", "", nil, 0); updErr != nil {
-					if _, ok := errors.AsType[*store.ErrConflict](updErr); ok {
-						return nil
-					}
-					return classifyRunnerEventStoreErr("update run status on expired", updErr)
-				}
-				run.Status = targetStatus
-			}
-			o.projector.HandleRequestResolvedWithSiblings(meta, freshReq, hasOtherPending, targetStatus, pendingSiblings)
+		reconcileRes, err := o.store.ExpireRuntimeRequestAndReconcileRun(rctx, run.Id, data.RequestID, data.NativeRequestID, now)
+		if err != nil {
+			return classifyRunnerEventStoreErr("expire runtime request", err)
+		}
+		if reconcileRes != nil && !reconcileRes.RunIsTerminal && reconcileRes.Request != nil && reconcileRes.Request.Status == model.AgentRuntimeRequestStatusExpired {
+			o.projector.HandleRequestResolvedWithSiblings(
+				meta,
+				reconcileRes.Request,
+				len(reconcileRes.RemainingPending) > 0,
+				reconcileRes.DerivedRunStatus,
+				reconcileRes.RemainingPending,
+			)
 		}
 		return nil
 
@@ -6508,28 +6594,6 @@ func classifyRunnerEventStoreErr(op string, err error) error {
 		return err
 	}
 	return fmt.Errorf("%w: %s: %v", ErrTransientRunnerEvent, op, err)
-}
-
-// deriveWaitingStatusFromPendingSiblings returns the authoritative run waiting status given the
-// currently pending runtime requests on a run: WaitingApproval takes precedence if any approval
-// request is pending, else WaitingInput if any user_input request is pending, else fallback.
-func deriveWaitingStatusFromPendingSiblings(pendingSiblings []*model.AgentRuntimeRequest, fallback model.AgentRunStatus) model.AgentRunStatus {
-	hasUserInput := false
-	for _, sib := range pendingSiblings {
-		if sib == nil || sib.Status != model.AgentRuntimeRequestStatusPending {
-			continue
-		}
-		if sib.Kind == model.AgentRuntimeRequestKindApproval {
-			return model.AgentRunStatusWaitingApproval
-		}
-		if sib.Kind == model.AgentRuntimeRequestKindUserInput {
-			hasUserInput = true
-		}
-	}
-	if hasUserInput {
-		return model.AgentRunStatusWaitingInput
-	}
-	return fallback
 }
 
 func (o *Orchestrator) finalizeRun(

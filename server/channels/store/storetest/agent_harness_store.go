@@ -1334,37 +1334,64 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	require.NoError(t, err)
 	require.True(t, okClaim)
 	deliverCalls := 0
-	wrongOwnerConfirmed, err := hs.ConfirmRuntimeRequestDeliveryFenced(rctx, env1, "other-node", true, fencedReq.Id, model.AgentRuntimeRequestStatusApproved, fencedTok, func(_ context.Context) error {
+	wrongOwnerRes, err := hs.ConfirmRuntimeRequestDeliveryFenced(rctx, model.ConfirmRuntimeRequestDeliveryOptions{
+		EnvID:              env1,
+		ExpectedNodeID:     "other-node",
+		RequireNodeMatch:   true,
+		ThreadID:           th1.Id,
+		RunID:              run1ID,
+		RequestID:          fencedReq.Id,
+		ExpectedStatus:     model.AgentRuntimeRequestStatusApproved,
+		ExpectedClaimToken: fencedTok,
+	}, func(_ context.Context) error {
 		deliverCalls++
 		return nil
 	})
 	require.NoError(t, err)
-	assert.False(t, wrongOwnerConfirmed)
+	assert.False(t, wrongOwnerRes.Confirmed)
 	assert.Equal(t, 0, deliverCalls, "ConfirmRuntimeRequestDeliveryFenced must not invoke deliverFn when ownership does not match")
 	// Tight parent context (< 750ms -> remaining write budget < 250ms after 500ms headroom) MUST
 	// abort cleanly BEFORE invoking deliverFn!
 	tightCtx, tightCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer tightCancel()
-	tightConfirmed, tightErr := hs.ConfirmRuntimeRequestDeliveryFenced(rctx.WithContext(tightCtx), env1, envOwnerNode, true, fencedReq.Id, model.AgentRuntimeRequestStatusApproved, fencedTok, func(_ context.Context) error {
+	tightRes, tightErr := hs.ConfirmRuntimeRequestDeliveryFenced(rctx.WithContext(tightCtx), model.ConfirmRuntimeRequestDeliveryOptions{
+		EnvID:              env1,
+		ExpectedNodeID:     envOwnerNode,
+		RequireNodeMatch:   true,
+		ThreadID:           th1.Id,
+		RunID:              run1ID,
+		RequestID:          fencedReq.Id,
+		ExpectedStatus:     model.AgentRuntimeRequestStatusApproved,
+		ExpectedClaimToken: fencedTok,
+	}, func(_ context.Context) error {
 		deliverCalls++
 		return nil
 	})
 	assert.ErrorIs(t, tightErr, context.DeadlineExceeded)
-	assert.False(t, tightConfirmed)
+	assert.Nil(t, tightRes)
 	assert.Equal(t, 0, deliverCalls, "tight tx budget without confirmation headroom must abort before invoking deliverFn")
 
 	var gotWriteDeadline time.Time
 	var hasWriteDeadline bool
-	rightOwnerConfirmed, err := hs.ConfirmRuntimeRequestDeliveryFenced(rctx, env1, envOwnerNode, true, fencedReq.Id, model.AgentRuntimeRequestStatusApproved, fencedTok, func(writeCtx context.Context) error {
+	rightOwnerRes, err := hs.ConfirmRuntimeRequestDeliveryFenced(rctx, model.ConfirmRuntimeRequestDeliveryOptions{
+		EnvID:              env1,
+		ExpectedNodeID:     envOwnerNode,
+		RequireNodeMatch:   true,
+		ThreadID:           th1.Id,
+		RunID:              run1ID,
+		RequestID:          fencedReq.Id,
+		ExpectedStatus:     model.AgentRuntimeRequestStatusApproved,
+		ExpectedClaimToken: fencedTok,
+	}, func(writeCtx context.Context) error {
 		deliverCalls++
 		gotWriteDeadline, hasWriteDeadline = writeCtx.Deadline()
 		return nil
 	})
 	require.NoError(t, err)
-	assert.True(t, rightOwnerConfirmed)
+	assert.True(t, rightOwnerRes.Confirmed)
 	assert.Equal(t, 1, deliverCalls)
-	assert.True(t, hasWriteDeadline && time.Until(gotWriteDeadline) > 0 && time.Until(gotWriteDeadline) <= 2600*time.Millisecond,
-		"deliverFn writeCtx must carry a bounded deadline derived from txCtx with reserved confirmation headroom")
+	assert.True(t, hasWriteDeadline && time.Until(gotWriteDeadline) > 0 && time.Until(gotWriteDeadline) <= 2100*time.Millisecond,
+		"deliverFn writeCtx must carry a bounded write deadline")
 	fencedReqAfter, err := hs.GetRuntimeRequest(rctx, fencedReq.Id)
 	require.NoError(t, err)
 	assert.True(t, fencedReqAfter.IsDelivered())

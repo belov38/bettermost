@@ -698,6 +698,25 @@ func (m *memHarnessStore) SaveRun(_ request.CTX, run *model.AgentRun) (*model.Ag
 	return cp.Clone(), nil
 }
 
+func cloneDecodedRun(run *model.AgentRun) *model.AgentRun {
+	if run == nil {
+		return nil
+	}
+	cp := run.Clone()
+	cp.ErrorCode, cp.PostRepairPending = model.DecodePostRepairReason(cp.ErrorCode)
+	return cp
+}
+
+func isPendingPostRepairCode(raw, filter string) bool {
+	if filter == "" {
+		return false
+	}
+	if filter == model.LegacyOrphanPostPendingErrorCode || filter == model.AgentRunPostRepairMarkerPrefix || strings.HasPrefix(filter, model.AgentRunPostRepairMarkerPrefix) {
+		return raw == model.LegacyOrphanPostPendingErrorCode || strings.HasPrefix(raw, model.AgentRunPostRepairMarkerPrefix)
+	}
+	return raw == filter
+}
+
 func (m *memHarnessStore) GetRun(_ request.CTX, id string) (*model.AgentRun, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -705,7 +724,7 @@ func (m *memHarnessStore) GetRun(_ request.CTX, id string) (*model.AgentRun, err
 	if !ok {
 		return nil, store.NewErrNotFound("AgentRun", id)
 	}
-	return run.Clone(), nil
+	return cloneDecodedRun(run), nil
 }
 
 func (m *memHarnessStore) GetRunByResponsePostID(_ request.CTX, responsePostID string) (*model.AgentRun, error) {
@@ -722,7 +741,7 @@ func (m *memHarnessStore) GetRunByResponsePostID(_ request.CTX, responsePostID s
 	if best == nil {
 		return nil, store.NewErrNotFound("AgentRun", "response_post_id="+responsePostID)
 	}
-	return best.Clone(), nil
+	return cloneDecodedRun(best), nil
 }
 
 func (m *memHarnessStore) ListRunsByThread(_ request.CTX, agentThreadID string, limit int) ([]*model.AgentRun, error) {
@@ -731,7 +750,7 @@ func (m *memHarnessStore) ListRunsByThread(_ request.CTX, agentThreadID string, 
 	out := make([]*model.AgentRun, 0)
 	for _, run := range m.runs {
 		if run.AgentThreadId == agentThreadID {
-			out = append(out, run.Clone())
+			out = append(out, cloneDecodedRun(run))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -849,18 +868,58 @@ func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model
 	return nil
 }
 
-func (m *memHarnessStore) UpdateRunStatusFromExpected(_ request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+func (m *memHarnessStore) UpdateRunStatusFromExpected(
+	_ request.CTX,
+	id string,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	expectedStatus model.AgentRunStatus,
+	status model.AgentRunStatus,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (bool, error) {
+	if requireNodeMatch || (envID != "" && expectedNodeID != "") {
+		emu := m.envTxMutex(envID)
+		emu.Lock()
+		defer emu.Unlock()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if requireNodeMatch || (envID != "" && expectedNodeID != "") {
+		env, envOK := m.envs[envID]
+		if !envOK || env.DeleteAt != 0 {
+			return false, nil
+		}
+		if requireNodeMatch {
+			if expectedNodeID == "" || env.ConnectedNodeId != expectedNodeID {
+				return false, nil
+			}
+		} else if expectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != expectedNodeID {
+			return false, nil
+		}
+	}
 	run, ok := m.runs[id]
 	if !ok || run.Status != expectedStatus {
 		return false, nil
+	}
+	if completedAt <= 0 && status.IsTerminal() {
+		completedAt = model.GetMillis()
 	}
 	run.Status = status
 	run.ErrorCode = errorCode
 	run.ErrorMessage = errorMessage
 	if completedAt > 0 {
 		run.CompletedAt = completedAt
+	}
+	if status.IsTerminal() {
+		for _, req := range m.requests {
+			if req != nil && req.RunId == id && req.Status == model.AgentRuntimeRequestStatusPending {
+				req.Status = model.AgentRuntimeRequestStatusExpired
+				req.ResolvedAt = completedAt
+			}
+		}
 	}
 	return true, nil
 }
@@ -1030,13 +1089,13 @@ func (m *memHarnessStore) ListRunsPendingPostFinalization(_ request.CTX, errorCo
 	}
 	out := make([]*model.AgentRun, 0)
 	for _, run := range m.runs {
-		if run == nil || run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != errorCode {
+		if run == nil || run.Status != model.AgentRunStatusInterrupted || !isPendingPostRepairCode(run.ErrorCode, errorCode) {
 			continue
 		}
 		if afterID != "" && !(run.CompletedAt > afterCompletedAt || (run.CompletedAt == afterCompletedAt && run.Id > afterID)) {
 			continue
 		}
-		out = append(out, run.Clone())
+		out = append(out, cloneDecodedRun(run))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CompletedAt != out[j].CompletedAt {
@@ -1054,7 +1113,7 @@ func (m *memHarnessStore) FinalizeOrphanPostPersisted(_ request.CTX, runID strin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run, ok := m.runs[runID]
-	if !ok || run == nil || run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != fromErrorCode {
+	if !ok || run == nil || run.Status != model.AgentRunStatusInterrupted || !isPendingPostRepairCode(run.ErrorCode, fromErrorCode) {
 		return false, nil
 	}
 	run.ErrorCode = toErrorCode
@@ -1294,78 +1353,241 @@ func (m *memHarnessStore) MarkRuntimeRequestDelivered(_ request.CTX, id string, 
 	return true, nil
 }
 
+func (m *memHarnessStore) reconcileRunWaitingStatusLocked(runID string) ([]*model.AgentRuntimeRequest, model.AgentRunStatus) {
+	run := m.runs[runID]
+	var curStatus model.AgentRunStatus
+	if run != nil {
+		curStatus = run.Status
+	}
+	pending := make([]*model.AgentRuntimeRequest, 0)
+	hasApproval := false
+	hasUserInput := false
+	for _, req := range m.requests {
+		if req != nil && req.RunId == runID && req.Status == model.AgentRuntimeRequestStatusPending {
+			pending = append(pending, req.Clone())
+			if req.Kind == model.AgentRuntimeRequestKindApproval {
+				hasApproval = true
+			} else if req.Kind == model.AgentRuntimeRequestKindUserInput {
+				hasUserInput = true
+			}
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		if pending[i].CreateAt != pending[j].CreateAt {
+			return pending[i].CreateAt < pending[j].CreateAt
+		}
+		return pending[i].Id < pending[j].Id
+	})
+	derived := curStatus
+	switch {
+	case hasApproval:
+		derived = model.AgentRunStatusWaitingApproval
+	case hasUserInput:
+		derived = model.AgentRunStatusWaitingInput
+	case curStatus == model.AgentRunStatusWaitingApproval || curStatus == model.AgentRunStatusWaitingInput:
+		derived = model.AgentRunStatusRunning
+	}
+	if run != nil && derived != curStatus && !curStatus.IsTerminal() {
+		run.Status = derived
+	}
+	return pending, derived
+}
+
+func (m *memHarnessStore) SaveRuntimeRequestAndReconcileRun(_ request.CTX, req *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	th, ok := m.threads[req.AgentThreadId]
+	if !ok || th.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", req.AgentThreadId)
+	}
+	run, runOK := m.runs[req.RunId]
+	if !runOK {
+		return nil, store.NewErrNotFound("AgentRun", req.RunId)
+	}
+	if run.Status.IsTerminal() {
+		return nil, store.NewErrConflict("AgentRuntimeRequest", nil, "run is already "+string(run.Status))
+	}
+	cp := req.Clone()
+	cp.PreSave()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	saved := cp
+	foundExisting := false
+	if cp.NativeRequestId != "" {
+		for _, existing := range m.requests {
+			if existing.RunId == cp.RunId && existing.NativeRequestId == cp.NativeRequestId {
+				saved = existing.Clone()
+				foundExisting = true
+				break
+			}
+		}
+	}
+	if !foundExisting {
+		m.requests[cp.Id] = cp
+		saved = cp.Clone()
+	}
+	pending, derived := m.reconcileRunWaitingStatusLocked(req.RunId)
+	return &model.RuntimeRequestReconcileResult{
+		Request:          saved,
+		RemainingPending: pending,
+		DerivedRunStatus: derived,
+	}, nil
+}
+
+func (m *memHarnessStore) ExpireRuntimeRequestAndReconcileRun(_ request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
+	if runID == "" || (requestID == "" && nativeRequestID == "") {
+		return &model.RuntimeRequestReconcileResult{}, nil
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	run, ok := m.runs[runID]
+	if !ok {
+		return nil, store.NewErrNotFound("AgentRun", runID)
+	}
+	if run.Status.IsTerminal() {
+		return &model.RuntimeRequestReconcileResult{RunIsTerminal: true, DerivedRunStatus: run.Status}, nil
+	}
+	var target *model.AgentRuntimeRequest
+	for _, req := range m.requests {
+		if req == nil || req.RunId != runID {
+			continue
+		}
+		if !((requestID != "" && req.Id == requestID) || (nativeRequestID != "" && req.NativeRequestId == nativeRequestID)) {
+			continue
+		}
+		if req.Status == model.AgentRuntimeRequestStatusPending {
+			req.Status = model.AgentRuntimeRequestStatusExpired
+			req.Response = json.RawMessage(`{}`)
+			req.ResolvedAt = resolvedAt
+			target = req.Clone()
+		} else if req.Status == model.AgentRuntimeRequestStatusExpired && target == nil {
+			target = req.Clone()
+		}
+	}
+	pending, derived := m.reconcileRunWaitingStatusLocked(runID)
+	return &model.RuntimeRequestReconcileResult{
+		Request:          target,
+		RemainingPending: pending,
+		DerivedRunStatus: derived,
+	}, nil
+}
+
 func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	rctx request.CTX,
-	envID string,
-	expectedNodeID string,
-	requireNodeMatch bool,
-	requestID string,
-	expectedStatus model.AgentRuntimeRequestStatus,
-	expectedClaimToken string,
+	opts model.ConfirmRuntimeRequestDeliveryOptions,
 	deliverFn func(ctx context.Context) error,
-) (bool, error) {
-	if envID == "" || requestID == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedClaimToken == "" || deliverFn == nil {
-		return false, nil
+) (*model.RuntimeRequestDeliveryResult, error) {
+	if opts.EnvID == "" || opts.RequestID == "" || !opts.ExpectedStatus.IsValid() || opts.ExpectedStatus == model.AgentRuntimeRequestStatusPending || opts.ExpectedClaimToken == "" || deliverFn == nil {
+		return &model.RuntimeRequestDeliveryResult{}, nil
 	}
 	parentCtx := context.Background()
 	if rctx != nil && rctx.Context() != nil {
 		parentCtx = rctx.Context()
 	}
-	txDeadline := time.Now().Add(3 * time.Second)
-	if parentDL, ok := parentCtx.Deadline(); ok && parentDL.Before(txDeadline) {
-		txDeadline = parentDL
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
 	}
-	txCtx, cancel := context.WithDeadline(context.WithoutCancel(parentCtx), txDeadline)
-	defer cancel()
+	writeTimeout := opts.WriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = 2 * time.Second
+		if parentDL, ok := parentCtx.Deadline(); ok {
+			rem := time.Until(parentDL.Add(-500 * time.Millisecond))
+			if rem < 250*time.Millisecond {
+				return nil, context.DeadlineExceeded
+			}
+			if rem < writeTimeout {
+				writeTimeout = rem
+			}
+		}
+	}
 
-	emu := m.envTxMutex(envID)
+	emu := m.envTxMutex(opts.EnvID)
 	emu.Lock()
 	defer emu.Unlock()
 
 	m.mu.RLock()
-	env, envOK := m.envs[envID]
+	env, envOK := m.envs[opts.EnvID]
 	owned := envOK && env.DeleteAt == 0
 	if owned {
-		if requireNodeMatch {
-			owned = expectedNodeID != "" && env.ConnectedNodeId == expectedNodeID
-		} else if expectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != expectedNodeID {
+		if opts.RequireNodeMatch {
+			owned = opts.ExpectedNodeID != "" && env.ConnectedNodeId == opts.ExpectedNodeID
+		} else if opts.ExpectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != opts.ExpectedNodeID {
 			owned = false
 		}
 	}
-	req, reqOK := m.requests[requestID]
-	matched := owned && reqOK && req != nil && req.Status == expectedStatus && req.DeliveryClaimToken == expectedClaimToken
+	req, reqOK := m.requests[opts.RequestID]
+	matched := owned && reqOK && req != nil && req.Status == opts.ExpectedStatus && req.DeliveryClaimToken == opts.ExpectedClaimToken
+	runID := opts.RunID
+	threadID := opts.ThreadID
+	if matched && req != nil {
+		if runID == "" {
+			runID = req.RunId
+		}
+		if threadID == "" {
+			threadID = req.AgentThreadId
+		}
+	}
 	m.mu.RUnlock()
 
 	if !matched {
-		return false, nil
+		return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 	}
 	if err := parentCtx.Err(); err != nil {
-		return false, err
+		return nil, err
 	}
-	writeDeadline := txDeadline.Add(-500 * time.Millisecond)
-	if time.Until(writeDeadline) < 250*time.Millisecond {
-		return false, context.DeadlineExceeded
-	}
-	writeCtx, writeCancel := context.WithDeadline(parentCtx, writeDeadline)
-	defer writeCancel()
-	_ = txCtx
-
-	if err := deliverFn(writeCtx); err != nil {
-		return false, err
-	}
-	if err := txCtx.Err(); err != nil {
-		return false, err
+	writeCtx, writeCancel := context.WithTimeout(parentCtx, writeTimeout)
+	err := deliverFn(writeCtx)
+	writeCancel()
+	if err != nil {
+		return nil, err
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	req, reqOK = m.requests[requestID]
-	if !reqOK || req == nil || req.Status != expectedStatus || req.DeliveryClaimToken != expectedClaimToken {
-		return false, nil
+	req, reqOK = m.requests[opts.RequestID]
+	if !reqOK || req == nil || req.Status != opts.ExpectedStatus || req.DeliveryClaimToken != opts.ExpectedClaimToken {
+		return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 	}
 	req.DeliveryState = ""
 	req.DeliveryClaimToken = ""
-	return true, nil
+
+	resolvedAt := opts.ResolvedAt
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	var resolvedSiblings []*model.AgentRuntimeRequest
+	var updatedThread *model.AgentThread
+	if opts.PromoteThreadMode != "" && runID != "" {
+		for _, sib := range m.requests {
+			if sib != nil && sib.RunId == runID && sib.Id != opts.RequestID && sib.Status == model.AgentRuntimeRequestStatusPending && sib.Kind == model.AgentRuntimeRequestKindApproval {
+				sib.Status = model.AgentRuntimeRequestStatusApproved
+				sib.Response = append(json.RawMessage(nil), opts.PromoteResponse...)
+				sib.ResolvedAt = resolvedAt
+				resolvedSiblings = append(resolvedSiblings, sib.Clone())
+			}
+		}
+		if th, ok := m.threads[threadID]; ok && th != nil && th.DeleteAt == 0 && th.RuntimeMode != opts.PromoteThreadMode {
+			th.RuntimeMode = opts.PromoteThreadMode
+			th.UpdateAt = resolvedAt
+			updatedThread = th.Clone()
+		}
+	}
+	var remainingPending []*model.AgentRuntimeRequest
+	var derivedStatus model.AgentRunStatus
+	if runID != "" {
+		remainingPending, derivedStatus = m.reconcileRunWaitingStatusLocked(runID)
+	}
+	return &model.RuntimeRequestDeliveryResult{
+		Confirmed:        true,
+		RemainingPending: remainingPending,
+		ResolvedSiblings: resolvedSiblings,
+		DerivedRunStatus: derivedStatus,
+		UpdatedThread:    updatedThread,
+	}, nil
 }
 
 func (m *memHarnessStore) RevertRuntimeRequestToPending(_ request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error) {

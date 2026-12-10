@@ -2135,9 +2135,30 @@ func (s *RetryLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 
 }
 
-func (s *RetryLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func(ctx context.Context) error) (bool, error) {
+func (s *RetryLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, opts model.ConfirmRuntimeRequestDeliveryOptions, deliverFn func(ctx context.Context) error) (*model.RuntimeRequestDeliveryResult, error) {
 	// Never retry blindly because deliverFn performs a side-effecting WebSocket write.
-	return s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
+	return s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, opts, deliverFn)
+}
+
+func (s *RetryLayerAgentHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ExpireRuntimeRequestAndReconcileRun(rctx, runID, requestID, nativeRequestID, resolvedAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
 }
 
 func (s *RetryLayerAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, afterCompletedAt int64, afterID string, limit int) ([]*model.AgentRun, error) {
@@ -2334,6 +2355,27 @@ func (s *RetryLayerAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *
 	tries := 0
 	for {
 		result, err := s.AgentHarnessStore.SaveRuntimeRequest(rctx, req)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) SaveRuntimeRequestAndReconcileRun(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.SaveRuntimeRequestAndReconcileRun(rctx, req)
 		if err == nil {
 			return result, nil
 		}
@@ -2644,11 +2686,11 @@ func (s *RetryLayerAgentHarnessStore) UpdateSchedule(rctx request.CTX, schedule 
 
 }
 
-func (s *RetryLayerAgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+func (s *RetryLayerAgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.UpdateRunStatusFromExpected(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+		result, err := s.AgentHarnessStore.UpdateRunStatusFromExpected(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
 		if err == nil {
 			return result, nil
 		}

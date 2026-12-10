@@ -1796,10 +1796,10 @@ func (s *TimerLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 	return result, err
 }
 
-func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func(ctx context.Context) error) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, opts model.ConfirmRuntimeRequestDeliveryOptions, deliverFn func(ctx context.Context) error) (*model.RuntimeRequestDeliveryResult, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
+	result, err := s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, opts, deliverFn)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {
@@ -1808,6 +1808,22 @@ func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx r
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ExpireRuntimeRequestAndReconcileRun(rctx, runID, requestID, nativeRequestID, resolvedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ExpireRuntimeRequestAndReconcileRun", success, elapsed)
 	}
 	return result, err
 }
@@ -1968,6 +1984,22 @@ func (s *TimerLayerAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SaveRuntimeRequest", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) SaveRuntimeRequestAndReconcileRun(rctx request.CTX, req *model.AgentRuntimeRequest) (*model.RuntimeRequestReconcileResult, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.SaveRuntimeRequestAndReconcileRun(rctx, req)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.SaveRuntimeRequestAndReconcileRun", success, elapsed)
 	}
 	return result, err
 }
@@ -2180,10 +2212,10 @@ func (s *TimerLayerAgentHarnessStore) UpdateRunStatus(rctx request.CTX, id strin
 	return err
 }
 
-func (s *TimerLayerAgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) UpdateRunStatusFromExpected(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.UpdateRunStatusFromExpected(rctx, id, expectedStatus, status, errorCode, errorMessage, completedAt)
+	result, err := s.AgentHarnessStore.UpdateRunStatusFromExpected(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {
