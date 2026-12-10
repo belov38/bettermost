@@ -1256,9 +1256,10 @@ func ProviderAuthErrorToAppError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.provider_auth.session_ended.app_error", nil, err.Error(), http.StatusConflict)
 	case errors.Is(err, ErrProviderAuthCancelFailed):
 		return model.NewAppError(where, "api.agent_harness.provider_auth.cancel_failed.app_error", nil, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, ErrPeerRoutingUnsupported):
+		return model.NewAppError(where, "api.agent_harness.peer_routing_unsupported.app_error", nil, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, ErrProviderAuthNodeMismatch),
-		errors.Is(err, ErrPeerUnavailable),
-		errors.Is(err, ErrPeerRoutingUnsupported):
+		errors.Is(err, ErrPeerUnavailable):
 		return model.NewAppError(where, "api.agent_harness.provider_auth.node_mismatch.app_error", nil, err.Error(), http.StatusServiceUnavailable)
 	default:
 		return model.NewAppError(where, "api.agent_harness.internal.app_error", nil, err.Error(), http.StatusInternalServerError)

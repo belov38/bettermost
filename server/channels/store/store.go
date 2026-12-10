@@ -123,6 +123,7 @@ type AgentHarnessStore interface {
 	UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error
 	UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error
 	UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error)
+	UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error)
 	ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error)
 	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
@@ -169,6 +170,8 @@ type AgentHarnessStore interface {
 	ListPendingRequestsByThread(rctx request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error)
 	ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error)
 	ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error
+	ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error)
+	RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error)
 	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
 	ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error)
 

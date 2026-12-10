@@ -634,6 +634,15 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	require.NoError(t, err)
 	assert.False(t, clearedWrong)
 
+	// UpdateEnvironmentStatusIfNodeAndTokenMatch fences on BOTH connectednodeid and auth_token_hash.
+	tokenMatch, err := hs.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, attachedEnv.Id, nodeTag, attachedEnv.AuthTokenHash, model.AgentEnvStatusReady, model.GetMillis())
+	require.NoError(t, err)
+	assert.True(t, tokenMatch)
+
+	tokenMismatch, err := hs.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, attachedEnv.Id, nodeTag, "wrong_token_hash", model.AgentEnvStatusDegraded, model.GetMillis())
+	require.NoError(t, err)
+	assert.False(t, tokenMismatch, "stale token hash must never update environment status")
+
 	// UpdateEnvironmentStatusIfNodeMatches updates status while preserving connectednodeid.
 	updMatch, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, nodeTag, model.AgentEnvStatusDegraded, 0)
 	require.NoError(t, err)
@@ -1093,6 +1102,54 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	require.NoError(t, err)
 	require.Len(t, pendingAfterResolve, 1)
 	assert.Equal(t, req2.Id, pendingAfterResolve[0].Id)
+
+	// ResolveRuntimeRequestIfEnvNodeMatches fences on connectednodeid and RevertRuntimeRequestToPending resets cleanly.
+	envOwnerNode := "node-owner-" + model.NewId()[:6]
+	_, err = hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		Id:              env1,
+		OwnerUserId:     model.NewId(),
+		Name:            "Fenced Request Test Env",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+		ConnectedNodeId: envOwnerNode,
+	})
+	require.NoError(t, err)
+	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env1, model.AgentEnvStatusReady, envOwnerNode, model.GetMillis()))
+	reqFenced, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           run1ID,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "nat_fenced",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+	})
+	require.NoError(t, err)
+
+	claimedWrong, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, "other-node", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), model.GetMillis())
+	require.NoError(t, err)
+	assert.False(t, claimedWrong, "wrong connectednodeid must not claim pending request")
+
+	fencedResolvedAt := model.GetMillis()
+	claimedRight, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), fencedResolvedAt)
+	require.NoError(t, err)
+	assert.True(t, claimedRight, "matching connectednodeid must atomically claim pending request")
+
+	// Reverting with wrong resolvedAt is a no-op; reverting with exact status+resolvedAt restores pending!
+	revertedWrong, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt+1)
+	require.NoError(t, err)
+	assert.False(t, revertedWrong)
+
+	revertedRight, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt)
+	require.NoError(t, err)
+	assert.True(t, revertedRight)
+
+	reqFencedAfter, err := hs.GetRuntimeRequest(rctx, reqFenced.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusPending, reqFencedAfter.Status)
+	assert.Equal(t, int64(0), reqFencedAfter.ResolvedAt)
+
+	// Re-resolve reqFenced so the pending count below stays identical for existing assertions.
+	require.NoError(t, hs.ResolveRuntimeRequest(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), model.GetMillis()))
 
 	// ExpireAllPendingRequests expires req2 on env1, leaves req1 (approved) and reqOtherEnv (env2) intact
 	expiredAt := model.GetMillis()

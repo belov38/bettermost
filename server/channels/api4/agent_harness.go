@@ -938,9 +938,11 @@ func mapHarnessError(where string, err error) *model.AppError {
 		return model.NewAppError(where, "api.agent_harness.invalid_input.app_error", nil, "", http.StatusBadRequest)
 	}
 	switch {
+	case errors.Is(err, agents.ErrPeerRoutingUnsupported):
+		return model.NewAppError(where, "api.agent_harness.peer_routing_unsupported.app_error", nil, "", http.StatusServiceUnavailable)
 	case errors.Is(err, agents.ErrRunnerNotConnected),
-		errors.Is(err, agents.ErrPeerUnavailable),
-		errors.Is(err, agents.ErrPeerRoutingUnsupported):
+		errors.Is(err, agents.ErrRunnerConnChanged),
+		errors.Is(err, agents.ErrPeerUnavailable):
 		return model.NewAppError(where, "api.agent_harness.runner_not_connected.app_error", nil, "", http.StatusServiceUnavailable)
 	case errors.Is(err, agents.ErrSteerNotSupported):
 		return model.NewAppError(where, "api.agent_harness.steer_not_supported.app_error", nil, "", http.StatusBadRequest)

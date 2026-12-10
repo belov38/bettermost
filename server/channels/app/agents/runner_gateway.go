@@ -1146,12 +1146,20 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 
 	now := model.GetMillis()
 	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+
+	// Serialize heartbeat DB status writes with disconnect/close under the per-environment lifecycle
+	// mutex AND fence the SQL update on both connectednodeid and auth_token_hash so an in-flight
+	// heartbeat can NEVER flip a token-rotated/degraded environment back to ready.
+	emu := g.envMutex(conn.envID)
+	emu.Lock()
 	if !g.isCurrentConn(conn) {
+		emu.Unlock()
 		return
 	}
 	if conn.authTokenHash != "" {
 		if env, getErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); getErr == nil && env != nil {
 			if env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash {
+				emu.Unlock()
 				g.logger().Warn("Runner auth token rotated; closing revoked runner connection for disconnect recovery",
 					mlog.String("env_id", conn.envID),
 					mlog.String("node_id", g.cfg.NodeID),
@@ -1164,12 +1172,34 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 			}
 		}
 	}
-	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, conn.envID, g.cfg.NodeID, model.AgentEnvStatusReady, now)
+	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeAndTokenMatch(
+		rctx,
+		conn.envID,
+		g.cfg.NodeID,
+		conn.authTokenHash,
+		model.AgentEnvStatusReady,
+		now,
+	)
+	emu.Unlock()
+
 	if err != nil {
 		g.logger().Warn("Failed to update environment heartbeat", mlog.String("env_id", conn.envID), mlog.Err(err))
 		return
 	}
 	if !updated {
+		// Distinguish token rotation (close socket so handleDisconnect marks degraded) from
+		// cross-pod ownership takeover (retire connection without degrading the new owner).
+		if conn.authTokenHash != "" {
+			if env, getErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); getErr == nil && env != nil &&
+				env.ConnectedNodeId == g.cfg.NodeID && env.AuthTokenHash != "" && env.AuthTokenHash != conn.authTokenHash {
+				g.logger().Warn("Runner auth token rotated during heartbeat; closing revoked runner connection for disconnect recovery",
+					mlog.String("env_id", conn.envID),
+					mlog.String("node_id", g.cfg.NodeID),
+				)
+				conn.close()
+				return
+			}
+		}
 		g.logger().Warn("Environment ownership lost before runner.heartbeat; retiring stale runner connection",
 			mlog.String("env_id", conn.envID),
 			mlog.String("node_id", g.cfg.NodeID),

@@ -2008,6 +2008,48 @@ func (s *RetryLayerAgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ResolveRuntimeRequestIfEnvNodeMatches(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.RevertRuntimeRequestToPending(rctx, id, expectedStatus, expectedResolvedAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) ResumeScheduleWithAllowedRuntimeModes(rctx request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error) {
 
 	tries := 0
@@ -2328,6 +2370,27 @@ func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx 
 	tries := 0
 	for {
 		result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
 		if err == nil {
 			return result, nil
 		}

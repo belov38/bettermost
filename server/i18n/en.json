@@ -385,6 +385,11 @@
     "description": "API error returned when the requested AI agent environment, thread, run, or runtime request does not exist."
   },
   {
+    "id": "api.agent_harness.peer_routing_unsupported.app_error",
+    "translation": "Personal agent runner is connected to a cluster node that does not support cross-node routing.",
+    "description": "HTTP 503 error returned during a rolling upgrade when a command targets a runner connected to an older cluster node that lacks Slice 1B agent routing capability."
+  },
+  {
     "id": "api.agent_harness.permission.app_error",
     "translation": "You do not have permission to access this agent resource.",
     "description": "API error returned when a user attempts to access or modify another user's private AI agent thread, run, or runtime request."

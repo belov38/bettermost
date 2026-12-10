@@ -1216,6 +1216,9 @@ func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID stri
 	}
 
 	o.closeEnvironmentAcrossCluster(masterCtx, env, false, "")
+	if reloaded, reloadErr := o.store.GetEnvironment(masterCtx, env.Id); reloadErr == nil && reloaded != nil {
+		return reloaded, rawToken, nil
+	}
 	env.AuthTokenHash = tokenHash
 	return env, rawToken, nil
 }
@@ -3190,44 +3193,68 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 		return err
 	}
 
-	// When another live cluster peer owns the runner socket, route each active run's cancellation
+	// When another node owns the runner socket in Postgres, route each active run's cancellation
 	// to the socket owner so it can distinguish unsent queued turns from in-flight dispatched turns
-	// under its thread lock and drain any remaining queued turns cleanly.
+	// under its thread lock. Never fall back to local cancellation when Postgres still names a
+	// remote owner that could not be reached/confirmed (e.g., cold peer missing presence).
 	if o.gateway == nil || !o.gateway.IsConnected(thread.EnvironmentId) {
-		if target := o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId); target != "" {
-			runs, listErr := o.store.ListRunsByThread(masterCtx, threadID, 0)
-			if listErr != nil {
-				return listErr
+		if o.runnerRouter != nil {
+			env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
+			if envErr != nil {
+				return envErr
 			}
-			found := false
-			// Cancel newest queued runs first so cancelling an earlier run never drains a tail
-			// run that InterruptThread is about to cancel.
-			for _, run := range slices.Backward(runs) {
-				if run == nil || !run.Status.IsActive() {
-					continue
+			remoteOwner := ""
+			if env != nil && strings.TrimSpace(env.ConnectedNodeId) != "" && strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+				remoteOwner = strings.TrimSpace(env.ConnectedNodeId)
+			}
+			if remoteOwner != "" {
+				if !o.runnerRouter.IsPeerLive(remoteOwner) {
+					if o.runnerRouter.IsPeerPresent(remoteOwner) {
+						return ErrPeerRoutingUnsupported
+					}
+					return ErrPeerUnavailable
 				}
-				found = true
-				cancelErr := o.runnerRouter.CancelRun(rctx.Context(), target, thread.EnvironmentId, threadID, run.Id, reason)
-				if cancelErr != nil {
-					if errors.Is(cancelErr, ErrNoActiveRun) {
+				runs, listErr := o.store.ListRunsByThread(masterCtx, threadID, 0)
+				if listErr != nil {
+					return listErr
+				}
+				found := false
+				// Cancel newest queued runs first so cancelling an earlier run never drains a tail
+				// run that InterruptThread is about to cancel.
+				for _, run := range slices.Backward(runs) {
+					if run == nil || !run.Status.IsActive() {
 						continue
 					}
-					if errors.Is(cancelErr, ErrRunnerNotConnected) || errors.Is(cancelErr, ErrPeerUnavailable) {
-						if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
-							return localErr
+					found = true
+					cancelErr := o.runnerRouter.CancelRun(rctx.Context(), remoteOwner, thread.EnvironmentId, threadID, run.Id, reason)
+					if cancelErr != nil {
+						if errors.Is(cancelErr, ErrNoActiveRun) {
+							continue
 						}
-						continue
+						if errors.Is(cancelErr, ErrPeerUnavailable) {
+							if freshEnv, gErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); gErr != nil ||
+								(freshEnv != nil && strings.TrimSpace(freshEnv.ConnectedNodeId) == remoteOwner) {
+								return ErrPeerUnavailable
+							}
+							if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
+								return localErr
+							}
+							continue
+						}
+						if errors.Is(cancelErr, ErrRunnerNotConnected) {
+							if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
+								return localErr
+							}
+							continue
+						}
+						return cancelErr
 					}
-					return cancelErr
 				}
+				if !found {
+					return ErrNoActiveRun
+				}
+				return nil
 			}
-			if !found {
-				return ErrNoActiveRun
-			}
-			return nil
-		}
-		if o.resolvePresentPeerForEnv(masterCtx, thread.EnvironmentId) != "" {
-			return ErrPeerRoutingUnsupported
 		}
 	}
 
@@ -3302,17 +3329,37 @@ func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID 
 	// Delegate cancellation to the socket-owning pod so it can atomically distinguish an unsent
 	// queued turn from an in-flight dispatched turn (post-dispatch, pre-run.started) under its
 	// thread lock and drain any queued turn behind it without stranding the queue.
+	// Never fall back to local cancellation while Postgres still names an unconfirmed remote owner.
 	if o.gateway == nil || !o.gateway.IsConnected(thread.EnvironmentId) {
-		if target := o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId); target != "" {
-			cancelErr := o.runnerRouter.CancelRun(rctx.Context(), target, thread.EnvironmentId, thread.Id, run.Id, reason)
-			if cancelErr == nil {
-				return nil
+		if o.runnerRouter != nil {
+			env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
+			if envErr != nil {
+				return envErr
 			}
-			if !errors.Is(cancelErr, ErrRunnerNotConnected) && !errors.Is(cancelErr, ErrPeerUnavailable) {
-				return cancelErr
+			remoteOwner := ""
+			if env != nil && strings.TrimSpace(env.ConnectedNodeId) != "" && strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+				remoteOwner = strings.TrimSpace(env.ConnectedNodeId)
 			}
-		} else if o.resolvePresentPeerForEnv(masterCtx, thread.EnvironmentId) != "" {
-			return ErrPeerRoutingUnsupported
+			if remoteOwner != "" {
+				if !o.runnerRouter.IsPeerLive(remoteOwner) {
+					if o.runnerRouter.IsPeerPresent(remoteOwner) {
+						return ErrPeerRoutingUnsupported
+					}
+					return ErrPeerUnavailable
+				}
+				cancelErr := o.runnerRouter.CancelRun(rctx.Context(), remoteOwner, thread.EnvironmentId, thread.Id, run.Id, reason)
+				if cancelErr == nil {
+					return nil
+				}
+				if errors.Is(cancelErr, ErrPeerUnavailable) {
+					if freshEnv, gErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); gErr != nil ||
+						(freshEnv != nil && strings.TrimSpace(freshEnv.ConnectedNodeId) == remoteOwner) {
+						return ErrPeerUnavailable
+					}
+				} else if !errors.Is(cancelErr, ErrRunnerNotConnected) {
+					return cancelErr
+				}
+			}
 		}
 	}
 
@@ -3415,6 +3462,18 @@ func (o *Orchestrator) SteerThread(rctx request.CTX, threadID string, message st
 		}
 	}
 	if activeRun == nil {
+		// Distinguish a live legacy Slice 1A peer holding an active run from truly having no active run.
+		if (o.gateway == nil || !o.gateway.IsConnected(thread.EnvironmentId)) &&
+			o.resolveLivePeerForEnv(masterCtx, thread.EnvironmentId) == "" &&
+			o.resolvePresentPeerForEnv(masterCtx, thread.EnvironmentId) != "" {
+			for _, r := range runs {
+				if r != nil && (r.Status == model.AgentRunStatusRunning ||
+					r.Status == model.AgentRunStatusWaitingApproval ||
+					r.Status == model.AgentRunStatusWaitingInput) {
+					return ErrPeerRoutingUnsupported
+				}
+			}
+		}
 		return ErrNoActiveRun
 	}
 	return o.sendSteerTurnToRunner(rctx.Context(), masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
@@ -3667,9 +3726,9 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		response = json.RawMessage(`{}`)
 	}
 
-	// Verify local socket connectivity and authoritative DB ownership before claiming the request
-	// in PostgreSQL so an offline runner or stale socket returns ErrRunnerNotConnected without
-	// burning the pending request.
+	// Verify local socket connectivity, active-run generation ownership, and authoritative DB
+	// ownership before claiming the request in PostgreSQL so an offline runner, replacement runner
+	// that never resumed this run, or stale socket rejects cleanly without burning the pending request.
 	if o.gateway == nil {
 		return nil, ErrRunnerNotConnected
 	}
@@ -3677,18 +3736,35 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 	if connGen == 0 {
 		return nil, ErrRunnerNotConnected
 	}
+	dispatchedGen := o.dispatchedGenForRun(thread.EnvironmentId, req.RunId)
+	if dispatchedGen == 0 || dispatchedGen != connGen {
+		return nil, ErrRunnerConnChanged
+	}
 	if env, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); envErr != nil {
 		return nil, envErr
 	} else if env != nil && strings.TrimSpace(env.ConnectedNodeId) != "" && strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
 		return nil, ErrRunnerNotConnected
 	}
 
-	// Atomically claim and commit the decision in PostgreSQL (WHERE id = $1 AND status = 'pending')
+	// Atomically claim the pending request in PostgreSQL fenced on agentenvironments.connectednodeid
 	// BEFORE writing to the runner socket so concurrent approvals across pods during an ownership
 	// handoff can NEVER deliver conflicting decisions to two sockets.
 	now := model.GetMillis()
-	if err := o.store.ResolveRuntimeRequest(masterCtx, reqID, status, response, now); err != nil {
-		return nil, err
+	claimed, claimErr := o.store.ResolveRuntimeRequestIfEnvNodeMatches(
+		masterCtx,
+		reqID,
+		thread.EnvironmentId,
+		o.nodeID,
+		o.runnerRouter != nil,
+		status,
+		response,
+		now,
+	)
+	if claimErr != nil {
+		return nil, claimErr
+	}
+	if !claimed {
+		return nil, ErrRunnerNotConnected
 	}
 	if err := o.gateway.SendCommandSyncForGen(masterCtx.Context(), thread.EnvironmentId, connGen, MsgServerRespondRequest, ServerRespondRequestPayload{
 		RequestID:       req.Id,
@@ -3698,6 +3774,11 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		Status:          status,
 		Response:        response,
 	}); err != nil {
+		// On a definite pre-write rejection (no frame left the socket), revert our exact claim back
+		// to pending so retries succeed and the run never hangs waiting for approval.
+		if errors.Is(err, ErrRunnerQueueFull) || errors.Is(err, ErrRunnerConnChanged) || errors.Is(err, ErrRunnerNotConnected) {
+			_, _ = o.store.RevertRuntimeRequestToPending(masterCtx, reqID, status, now)
+		}
 		return nil, err
 	}
 	req.Status = status
@@ -4073,6 +4154,77 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen ui
 		o.markRunDispatched(runID, connGen)
 	}
 
+	// Reconcile any executing runs (running / waiting_approval / waiting_input) from an older
+	// connection that the newly connected runner omitted from active_runs, so stale DB-active
+	// rows never strand subsequent queued turns behind them.
+	dbActiveRuns, actErr := o.store.ListActiveRunsByEnvironment(masterCtx, envID, true)
+	if actErr != nil {
+		o.host.Logger().Warn("Failed to list persisted active runs on runner.hello",
+			mlog.String("env_id", envID),
+			mlog.Err(actErr),
+		)
+	}
+	reconciledThreads := make([]string, 0)
+	reconciledThreadSet := make(map[string]struct{})
+	for _, run := range dbActiveRuns {
+		if run == nil {
+			continue
+		}
+		if run.Status == model.AgentRunStatusQueued {
+			continue
+		}
+		if _, activeOnRunner := activeRunIDs[run.Id]; activeOnRunner {
+			if th, thErr := o.store.GetThread(masterCtx, run.AgentThreadId); thErr == nil && th != nil && th.EnvironmentId == envID {
+				o.trackRun(envID, RunProjectionMeta{
+					RunID:          run.Id,
+					ThreadID:       th.Id,
+					OwnerUserID:    th.OwnerUserId,
+					ResponsePostID: run.ResponsePostId,
+				})
+			}
+			continue
+		}
+		o.mu.Lock()
+		prevGen := o.dispatchedRuns[run.Id]
+		o.mu.Unlock()
+		if prevGen >= connGen {
+			continue
+		}
+		thread, thErr := o.store.GetThread(masterCtx, run.AgentThreadId)
+		if thErr != nil || thread == nil || thread.EnvironmentId != envID {
+			continue
+		}
+		_ = o.expirePendingRequestsForRun(masterCtx, run.Id, model.GetMillis())
+		if finErr := o.finalizeRun(
+			masterCtx,
+			envID,
+			thread,
+			run,
+			RunProjectionMeta{
+				RunID:          run.Id,
+				ThreadID:       thread.Id,
+				OwnerUserID:    thread.OwnerUserId,
+				ResponsePostID: run.ResponsePostId,
+			},
+			model.AgentRunStatusInterrupted,
+			"runner_disconnected",
+			sanitizeRunErrorMessage("runner_disconnected"),
+			nil,
+			"",
+		); finErr != nil {
+			o.host.Logger().Warn("Failed to finalize orphaned executing run on runner.hello",
+				mlog.String("env_id", envID),
+				mlog.String("run_id", run.Id),
+				mlog.Err(finErr),
+			)
+			continue
+		}
+		if _, seen := reconciledThreadSet[thread.Id]; !seen {
+			reconciledThreadSet[thread.Id] = struct{}{}
+			reconciledThreads = append(reconciledThreads, thread.Id)
+		}
+	}
+
 	candidateOrder := make([]string, 0, len(dbQueuedRuns))
 	candidateSeen := make(map[string]struct{}, len(dbQueuedRuns))
 	dbRunByID := make(map[string]*model.AgentRun, len(dbQueuedRuns))
@@ -4099,8 +4251,12 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen ui
 	}
 	o.mu.Unlock()
 
-	affectedThreads := make([]string, 0)
-	affectedThreadSet := make(map[string]struct{})
+	affectedThreads := make([]string, 0, len(reconciledThreads))
+	affectedThreadSet := make(map[string]struct{}, len(reconciledThreads))
+	for _, threadID := range reconciledThreads {
+		affectedThreadSet[threadID] = struct{}{}
+		affectedThreads = append(affectedThreads, threadID)
+	}
 	staleQueuedRunIDs := make([]string, 0)
 
 	for _, runID := range candidateOrder {

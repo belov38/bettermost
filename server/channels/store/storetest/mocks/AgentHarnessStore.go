@@ -1490,6 +1490,62 @@ func (_m *AgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id string, 
 	return r0
 }
 
+// ResolveRuntimeRequestIfEnvNodeMatches provides a mock function with given fields: rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt
+func (_m *AgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response jsontext.Value, resolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ResolveRuntimeRequestIfEnvNodeMatches")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, model.AgentRuntimeRequestStatus, jsontext.Value, int64) (bool, error)); ok {
+		return rf(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, model.AgentRuntimeRequestStatus, jsontext.Value, int64) bool); ok {
+		r0 = rf(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, model.AgentRuntimeRequestStatus, jsontext.Value, int64) error); ok {
+		r1 = rf(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// RevertRuntimeRequestToPending provides a mock function with given fields: rctx, id, expectedStatus, expectedResolvedAt
+func (_m *AgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, expectedStatus, expectedResolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RevertRuntimeRequestToPending")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentRuntimeRequestStatus, int64) (bool, error)); ok {
+		return rf(rctx, id, expectedStatus, expectedResolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentRuntimeRequestStatus, int64) bool); ok {
+		r0 = rf(rctx, id, expectedStatus, expectedResolvedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, model.AgentRuntimeRequestStatus, int64) error); ok {
+		r1 = rf(rctx, id, expectedStatus, expectedResolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ResumeScheduleWithAllowedRuntimeModes provides a mock function with given fields: rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt
 func (_m *AgentHarnessStore) ResumeScheduleWithAllowedRuntimeModes(rctx request.CTX, id string, ownerUserID string, allowedModes []model.AgentRuntimeMode, nextRunAt int64, updateAt int64) (*model.AgentSchedule, bool, error) {
 	ret := _m.Called(rctx, id, ownerUserID, allowedModes, nextRunAt, updateAt)
@@ -1918,6 +1974,34 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.C
 
 	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
 		r1 = rf(rctx, envID, expectedNodeID, status, heartbeatAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// UpdateEnvironmentStatusIfNodeAndTokenMatch provides a mock function with given fields: rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt
+func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateEnvironmentStatusIfNodeAndTokenMatch")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) (bool, error)); ok {
+		return rf(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) bool); ok {
+		r0 = rf(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
 	} else {
 		r1 = ret.Error(1)
 	}

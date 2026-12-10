@@ -265,6 +265,9 @@ func (o *Orchestrator) sendProbeProvidersToRunner(masterCtx request.CTX, env *mo
 	if target != "" {
 		return o.runnerRouter.ProbeProviders(target, env.Id, payload)
 	}
+	if o.resolvePresentPeerFromEnv(env) != "" || o.resolvePresentPeerForEnv(masterCtx, env.Id) != "" {
+		return ErrPeerRoutingUnsupported
+	}
 	return ErrRunnerNotConnected
 }
 

@@ -1650,3 +1650,177 @@ func TestP2PEncryptedOverflowPreservesPerSenderFIFOOrderAndHasLivePeer(t *testin
 	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2"}, gotOrder,
 		"encrypted overflow message 1 must complete before subsequent inline message 2 from the same sender executes")
 }
+
+// Regression test for Finding 6: a stalled overflow plugin callback on a P2P/plugin worker must
+// not hang Cluster.Shutdown() beyond the configured bounded shutdown timeout.
+func TestP2PStalledPluginHandlerDoesNotHangClusterShutdown(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-stall-stop-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB.listenerCloseWaitTimeout = 250 * time.Millisecond
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(_ *model.ClusterMessage) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	largePayload := bytes.Repeat([]byte("STALLED-PLUGIN-"), 1024) // >15 KB overflow
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "stalled"},
+		Data:  largePayload,
+	}))
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stalled plugin handler to start on nodeB")
+	}
+
+	// Shutdown MUST complete cleanly within the bounded shutdown timeout while handler is still blocked.
+	start := time.Now()
+	nodeB.Shutdown()
+	elapsed := time.Since(start)
+	assert.Less(t, elapsed, 2*time.Second, "Shutdown must stay bounded when a plugin handler is stalled (took %v)", elapsed)
+}
+
+// Regression test for Finding 7: targeted overflow plugin events and subsequent inline/overflow
+// broadcast plugin events from the same sender must execute in strict per-sender FIFO order,
+// while independent cache invalidation / publish traffic continues on the fast lane.
+func TestP2PTargetedOverflowAndBroadcastPluginEventsPreservePerSenderFIFO(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-bcast-fifo-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	var (
+		mu         sync.Mutex
+		order      []string
+		inHandler  atomic.Int32
+		overlap    atomic.Bool
+		firstStart = make(chan struct{})
+		releaseOne = make(chan struct{})
+		doneThird  = make(chan struct{})
+		cacheHit   = make(chan struct{}, 1)
+	)
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		if inHandler.Add(1) > 1 {
+			overlap.Store(true)
+		}
+		defer inHandler.Add(-1)
+
+		seq := msg.Props["seq"]
+		mu.Lock()
+		order = append(order, "start:"+seq)
+		mu.Unlock()
+
+		if seq == "1" {
+			close(firstStart)
+			<-releaseOne
+		}
+
+		mu.Lock()
+		order = append(order, "end:"+seq)
+		mu.Unlock()
+
+		if seq == "3" {
+			close(doneThird)
+		}
+	})
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(_ *model.ClusterMessage) {
+		select {
+		case cacheHit <- struct{}{}:
+		default:
+		}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	largePayload := bytes.Repeat([]byte("MIXED-PLUGIN-FIFO-"), 1024) // >18 KB overflow
+	// 1. Targeted encrypted overflow plugin event (A -> B).
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "1"},
+		Data:  largePayload,
+	}))
+	// 2. Inline broadcast plugin event (A -> all).
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "2"},
+		Data:  []byte("inline-broadcast-second"),
+	})
+	// 3. Overflow broadcast plugin event (A -> all).
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "3"},
+		Data:  largePayload,
+	})
+
+	select {
+	case <-firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for targeted overflow plugin event 1 to start")
+	}
+
+	// Verify fast-lane publish traffic still flows independently while plugin event 1 is blocked.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPublish,
+		Data:  []byte(`{"event":"fast_lane_ok"}`),
+	})
+	select {
+	case <-cacheHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast-lane publish message was blocked by stalled plugin worker")
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	close(releaseOne)
+
+	select {
+	case <-doneThird:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for broadcast plugin event 3 to complete")
+	}
+
+	assert.False(t, overlap.Load(), "targeted and broadcast plugin events from the same sender must never overlap")
+	mu.Lock()
+	gotOrder := append([]string(nil), order...)
+	mu.Unlock()
+	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2", "start:3", "end:3"}, gotOrder,
+		"broadcast plugin events must never overtake an earlier targeted overflow plugin event from the same sender")
+}

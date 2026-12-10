@@ -1412,3 +1412,15 @@ func TestAgentHarnessSchedulesCRUDAndIsolation(t *testing.T) {
 	resp, _ = doAuthedJSONRequest(t, clientA, http.MethodPatch, "/api/v4/harness/schedules/"+created.Id, map[string]any{"title": "Ghost"})
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
+
+func TestAgentHarnessPeerRoutingUnsupportedErrorMapping(t *testing.T) {
+	appErr := mapHarnessError("Api4.test", agents.ErrPeerRoutingUnsupported)
+	require.NotNil(t, appErr)
+	assert.Equal(t, http.StatusServiceUnavailable, appErr.StatusCode)
+	assert.Equal(t, "api.agent_harness.peer_routing_unsupported.app_error", appErr.Id)
+
+	authErr := agents.ProviderAuthErrorToAppError("Api4.test", agents.ErrPeerRoutingUnsupported)
+	require.NotNil(t, authErr)
+	assert.Equal(t, http.StatusServiceUnavailable, authErr.StatusCode)
+	assert.Equal(t, "api.agent_harness.peer_routing_unsupported.app_error", authErr.Id)
+}

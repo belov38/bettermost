@@ -187,7 +187,11 @@ func (m *memHarnessStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, id strin
 	return nil
 }
 
-func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	return m.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, "", status, heartbeatAt)
+}
+
+func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(_ request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if envID == "" || expectedNodeID == "" {
@@ -195,6 +199,9 @@ func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, en
 	}
 	existing, ok := m.envs[envID]
 	if !ok || existing.DeleteAt != 0 || existing.ConnectedNodeId != expectedNodeID {
+		return false, nil
+	}
+	if expectedTokenHash != "" && existing.AuthTokenHash != expectedTokenHash {
 		return false, nil
 	}
 	existing.Status = status
@@ -987,6 +994,56 @@ func (m *memHarnessStore) ResolveRuntimeRequest(_ request.CTX, id string, status
 	}
 	req.ResolvedAt = resolvedAt
 	return nil
+}
+
+func (m *memHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(_ request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	req, ok := m.requests[id]
+	if !ok {
+		return false, store.NewErrNotFound("AgentRuntimeRequest", id)
+	}
+	if req.Status != model.AgentRuntimeRequestStatusPending {
+		return false, store.NewErrConflict("AgentRuntimeRequest", nil, "already resolved")
+	}
+	if envID != "" {
+		env, envOK := m.envs[envID]
+		if !envOK || env.DeleteAt != 0 {
+			return false, nil
+		}
+		if requireNodeMatch {
+			if expectedNodeID == "" || env.ConnectedNodeId != expectedNodeID {
+				return false, nil
+			}
+		} else if expectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != expectedNodeID {
+			return false, nil
+		}
+	}
+	req.Status = status
+	if len(response) > 0 {
+		req.Response = append(json.RawMessage(nil), response...)
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+	req.ResolvedAt = resolvedAt
+	return true, nil
+}
+
+func (m *memHarnessStore) RevertRuntimeRequestToPending(_ request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	req, ok := m.requests[id]
+	if !ok {
+		return false, nil
+	}
+	if req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt {
+		return false, nil
+	}
+	req.Status = model.AgentRuntimeRequestStatusPending
+	req.Response = json.RawMessage(`{}`)
+	req.ResolvedAt = 0
+	return true, nil
 }
 
 func (m *memHarnessStore) ExpireAllPendingRequests(_ request.CTX, envID string, resolvedAt int64) (int64, error) {

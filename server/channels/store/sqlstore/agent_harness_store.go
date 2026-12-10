@@ -609,6 +609,17 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(
 	status model.AgentEnvironmentStatus,
 	heartbeatAt int64,
 ) (bool, error) {
+	return s.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, "", status, heartbeatAt)
+}
+
+func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	expectedTokenHash string,
+	status model.AgentEnvironmentStatus,
+	heartbeatAt int64,
+) (bool, error) {
 	if envID == "" || expectedNodeID == "" {
 		return false, nil
 	}
@@ -624,14 +635,19 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(
 		fields["lastheartbeatat"] = heartbeatAt
 	}
 
+	where := sq.Eq{
+		"id":              envID,
+		"deleteat":        0,
+		"connectednodeid": expectedNodeID,
+	}
+	if expectedTokenHash != "" {
+		where["authtokenhash"] = expectedTokenHash
+	}
+
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(fields).
-		Where(sq.Eq{
-			"id":              envID,
-			"deleteat":        0,
-			"connectednodeid": expectedNodeID,
-		})
+		Where(where)
 
 	res, err := s.GetMaster().ExecBuilder(query)
 	if err != nil {
@@ -639,7 +655,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on UpdateEnvironmentStatusIfNodeMatches")
+		return false, errors.Wrap(err, "failed to read RowsAffected on UpdateEnvironmentStatusIfNodeAndTokenMatch")
 	}
 	return n > 0, nil
 }
@@ -2496,6 +2512,115 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequest(
 	}
 
 	return store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+id+" status="+existingStatus)
+}
+
+func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
+	rctx request.CTX,
+	id string,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	status model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+	resolvedAt int64,
+) (bool, error) {
+	if !status.IsValid() || status == model.AgentRuntimeRequestStatusPending {
+		return false, store.NewErrInvalidInput("AgentRuntimeRequest", "Status", string(status))
+	}
+	if resolvedAt <= 0 {
+		resolvedAt = model.GetMillis()
+	}
+
+	where := sq.And{
+		sq.Eq{
+			"id":     id,
+			"status": string(model.AgentRuntimeRequestStatusPending),
+		},
+	}
+	if envID != "" {
+		if requireNodeMatch {
+			if expectedNodeID == "" {
+				return false, nil
+			}
+			where = append(where, sq.Expr(
+				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND connectednodeid = ?)",
+				envID, expectedNodeID,
+			))
+		} else if expectedNodeID != "" {
+			where = append(where, sq.Expr(
+				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND (connectednodeid = ? OR connectednodeid = ''))",
+				envID, expectedNodeID,
+			))
+		}
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(status)).
+		Set("response", jsonBytesOrDefault(response, "{}")).
+		Set("resolvedat", resolvedAt).
+		Where(where)
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to resolve AgentRuntimeRequest id=%s for env=%s", id, envID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on ResolveRuntimeRequestIfEnvNodeMatches")
+	}
+	if n > 0 {
+		return true, nil
+	}
+
+	// Distinguish not-found, already-resolved conflict, and ownership mismatch (still pending).
+	var existingStatus string
+	checkQuery := s.getQueryBuilder().
+		Select("status").
+		From(agentRuntimeRequestsTable).
+		Where(sq.Eq{"id": id})
+	if err := s.GetMaster().GetBuilder(&existingStatus, checkQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return false, store.NewErrNotFound("AgentRuntimeRequest", id)
+		}
+		return false, errors.Wrapf(err, "failed to check AgentRuntimeRequest existence id=%s", id)
+	}
+	if existingStatus == string(model.AgentRuntimeRequestStatusPending) {
+		return false, nil
+	}
+	return false, store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+id+" status="+existingStatus)
+}
+
+func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(
+	rctx request.CTX,
+	id string,
+	expectedStatus model.AgentRuntimeRequestStatus,
+	expectedResolvedAt int64,
+) (bool, error) {
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 {
+		return false, nil
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusPending)).
+		Set("response", "{}").
+		Set("resolvedat", 0).
+		Where(sq.Eq{
+			"id":         id,
+			"status":     string(expectedStatus),
+			"resolvedat": expectedResolvedAt,
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to revert AgentRuntimeRequest id=%s to pending", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on RevertRuntimeRequestToPending")
+	}
+	return n > 0, nil
 }
 
 func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error) {
