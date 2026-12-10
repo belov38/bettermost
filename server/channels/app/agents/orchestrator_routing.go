@@ -179,19 +179,7 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 
 func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload) (uint64, bool, error) {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		if payload.RunID != "" {
-			marked, markErr := o.store.MarkQueuedRunDispatched(masterCtx, payload.RunID)
-			if markErr != nil {
-				return 0, false, markErr
-			}
-			if !marked {
-				return 0, false, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+payload.RunID)
-			}
-		}
-		gen, outcome, err := o.gateway.SendCommandSyncWithGenOutcome(ctx, envID, MsgServerStartTurn, payload)
-		if err != nil && outcome == CommandRejectedPreWrite && payload.RunID != "" {
-			_, _ = o.store.ClearQueuedRunDispatched(masterCtx, payload.RunID)
-		}
+		gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
 		return gen, false, err
 	}
 	if target := o.resolvePresentPeerForEnv(masterCtx, envID); target != "" {
@@ -510,20 +498,8 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 		}
 	}
 
-	if payload.RunID != "" {
-		marked, markErr := o.store.MarkQueuedRunDispatched(masterCtx, payload.RunID)
-		if markErr != nil {
-			return 0, markErr
-		}
-		if !marked {
-			return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+payload.RunID)
-		}
-	}
-	gen, outcome, err := o.gateway.SendCommandSyncWithGenOutcome(ctx, envID, MsgServerStartTurn, payload)
+	gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
 	if err != nil {
-		if outcome == CommandRejectedPreWrite && payload.RunID != "" {
-			_, _ = o.store.ClearQueuedRunDispatched(masterCtx, payload.RunID)
-		}
 		return 0, err
 	}
 	if run != nil && thread != nil {

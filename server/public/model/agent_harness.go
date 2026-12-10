@@ -28,7 +28,6 @@ const (
 	AgentNativeIdMaxRunes             = 256
 	AgentModelNameMaxRunes            = 128
 	AgentRunErrorCodeMaxRunes         = 128
-	AgentRunQueuedDispatchedSentinel  = "__bm_dispatched"
 	AgentTurnItemTitleMaxRunes        = 512
 	AgentScheduleTitleMaxRunes        = 256
 	AgentSchedulePromptMaxRunes       = 16384
@@ -771,7 +770,6 @@ type AgentRun struct {
 	Status         AgentRunStatus  `json:"status"`
 	ErrorCode      string          `json:"error_code,omitempty"`
 	ErrorMessage   string          `json:"error_message,omitempty"`
-	Dispatched     bool            `json:"-"`
 	Usage          AgentTokenUsage `json:"usage"`
 	StartedAt      int64           `json:"started_at"`
 	CompletedAt    int64           `json:"completed_at"`

@@ -76,6 +76,7 @@ const BARRIER_EVENT_KINDS: ReadonlySet<RunnerEventKind> = new Set([
 ]);
 
 const MAX_SETTLED_RUN_HISTORY = 4_096;
+const MAX_RESPONDED_REQUEST_HISTORY = 4_096;
 
 export class SessionManager {
   private readonly environmentId: string;
@@ -87,6 +88,7 @@ export class SessionManager {
   private readonly cachedSnapshots = new Map<AgentDriverKind, ProviderSnapshot>();
   private readonly activeRuns = new Map<string, ActiveRunEntry>();
   private readonly settledRunIds = new Set<string>();
+  private readonly respondedRequestIds = new Set<string>();
   private readonly loadedThreads = new Map<string, LoadedThreadEntry>();
   private readonly runAttachmentDirs = new Map<string, { readonly threadId: string; readonly dir: string }>();
   private readonly threadAttachmentDirs = new Map<string, Set<string>>();
@@ -560,14 +562,38 @@ export class SessionManager {
           });
           return;
         }
-        await driver.respondRequest({
-          requestId: p.request_id,
-          runId: p.run_id,
-          threadId: p.thread_id,
-          nativeRequestId: p.native_request_id,
-          status: p.status,
-          response: p.response,
-        });
+        const dedupKey = p.request_id ? `${p.run_id}:${p.request_id}` : "";
+        if (dedupKey && this.respondedRequestIds.has(dedupKey)) {
+          this.log?.("info", "Ignoring duplicate server.respond_request", {
+            runId: p.run_id,
+            requestId: p.request_id,
+          });
+          return;
+        }
+        if (dedupKey) {
+          if (this.respondedRequestIds.size >= MAX_RESPONDED_REQUEST_HISTORY) {
+            const oldest = this.respondedRequestIds.values().next().value;
+            if (oldest !== undefined) {
+              this.respondedRequestIds.delete(oldest);
+            }
+          }
+          this.respondedRequestIds.add(dedupKey);
+        }
+        try {
+          await driver.respondRequest({
+            requestId: p.request_id,
+            runId: p.run_id,
+            threadId: p.thread_id,
+            nativeRequestId: p.native_request_id,
+            status: p.status,
+            response: p.response,
+          });
+        } catch (err) {
+          if (dedupKey) {
+            this.respondedRequestIds.delete(dedupKey);
+          }
+          throw err;
+        }
         return;
       }
 

@@ -4,10 +4,12 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -40,12 +42,12 @@ func newMemHarnessStore() *memHarnessStore {
 	return &memHarnessStore{
 		envTxLocks: make(map[string]*sync.Mutex),
 		envs:       make(map[string]*model.AgentEnvironment),
-		providers: make(map[string][]*model.AgentProviderInstance),
-		threads:   make(map[string]*model.AgentThread),
-		runs:      make(map[string]*model.AgentRun),
-		items:     make(map[string][]*model.AgentTurnItem),
-		requests:  make(map[string]*model.AgentRuntimeRequest),
-		schedules: make(map[string]*model.AgentSchedule),
+		providers:  make(map[string][]*model.AgentProviderInstance),
+		threads:    make(map[string]*model.AgentThread),
+		runs:       make(map[string]*model.AgentRun),
+		items:      make(map[string][]*model.AgentTurnItem),
+		requests:   make(map[string]*model.AgentRuntimeRequest),
+		schedules:  make(map[string]*model.AgentSchedule),
 		scheduleClaims: make(map[string]struct {
 			token string
 			at    int64
@@ -759,9 +761,6 @@ func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model
 	run.Status = status
 	run.ErrorCode = errorCode
 	run.ErrorMessage = errorMessage
-	if status != model.AgentRunStatusQueued {
-		run.Dispatched = false
-	}
 	if nativeTurnID != "" {
 		run.NativeTurnId = nativeTurnID
 	}
@@ -928,45 +927,6 @@ func (m *memHarnessStore) InterruptRunIfEnvNodeMatches(_ request.CTX, runID stri
 			req.ResolvedAt = completedAt
 		}
 	}
-	return true, nil
-}
-
-func (m *memHarnessStore) MarkQueuedRunDispatched(_ request.CTX, runID string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	run, ok := m.runs[runID]
-	if !ok || run == nil || run.Status != model.AgentRunStatusQueued {
-		return false, nil
-	}
-	run.Dispatched = true
-	return true, nil
-}
-
-func (m *memHarnessStore) ClearQueuedRunDispatched(_ request.CTX, runID string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	run, ok := m.runs[runID]
-	if !ok || run == nil || run.Status != model.AgentRunStatusQueued || !run.Dispatched {
-		return false, nil
-	}
-	run.Dispatched = false
-	return true, nil
-}
-
-func (m *memHarnessStore) CancelUndispatchedQueuedRun(_ request.CTX, runID string, errorCode string, errorMessage string, completedAt int64) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	run, ok := m.runs[runID]
-	if !ok || run == nil || run.Status != model.AgentRunStatusQueued || run.Dispatched {
-		return false, nil
-	}
-	if completedAt <= 0 {
-		completedAt = model.GetMillis()
-	}
-	run.Status = model.AgentRunStatusInterrupted
-	run.ErrorCode = errorCode
-	run.ErrorMessage = errorMessage
-	run.CompletedAt = completedAt
 	return true, nil
 }
 
@@ -1246,18 +1206,25 @@ func (m *memHarnessStore) MarkRuntimeRequestDelivered(_ request.CTX, id string, 
 }
 
 func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
-	_ request.CTX,
+	rctx request.CTX,
 	envID string,
 	expectedNodeID string,
 	requireNodeMatch bool,
 	requestID string,
 	expectedStatus model.AgentRuntimeRequestStatus,
 	expectedClaimToken string,
-	deliverFn func() error,
+	deliverFn func(ctx context.Context) error,
 ) (bool, error) {
 	if envID == "" || requestID == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedClaimToken == "" || deliverFn == nil {
 		return false, nil
 	}
+	parentCtx := context.Background()
+	if rctx != nil && rctx.Context() != nil {
+		parentCtx = rctx.Context()
+	}
+	txCtx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	defer cancel()
+
 	emu := m.envTxMutex(envID)
 	emu.Lock()
 	defer emu.Unlock()
@@ -1279,7 +1246,15 @@ func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if !matched {
 		return false, nil
 	}
-	if err := deliverFn(); err != nil {
+	txDeadline, _ := txCtx.Deadline()
+	writeDeadline := txDeadline.Add(-500 * time.Millisecond)
+	if time.Until(writeDeadline) < 250*time.Millisecond {
+		return false, context.DeadlineExceeded
+	}
+	writeCtx, writeCancel := context.WithDeadline(txCtx, writeDeadline)
+	defer writeCancel()
+
+	if err := deliverFn(writeCtx); err != nil {
 		return false, err
 	}
 

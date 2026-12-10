@@ -880,30 +880,31 @@ func (p *Projector) HandleRequestResolvedWithSiblings(
 	_, existed := p.streams[meta.RunID]
 	st := p.getOrCreateLocked(meta)
 	if keepWaiting {
-		if !existed || st.status == "" || st.status == model.AgentRunStatusRunning {
-			resolvedWait := waitingStatus
-			if resolvedWait != model.AgentRunStatusWaitingApproval && resolvedWait != model.AgentRunStatusWaitingInput {
-				for _, sib := range pendingSiblings {
-					if sib == nil {
-						continue
-					}
-					if sib.Kind == model.AgentRuntimeRequestKindApproval {
-						resolvedWait = model.AgentRunStatusWaitingApproval
-						break
-					}
-					if sib.Kind == model.AgentRuntimeRequestKindUserInput {
-						resolvedWait = model.AgentRunStatusWaitingInput
-					}
+		resolvedWait := waitingStatus
+		if resolvedWait != model.AgentRunStatusWaitingApproval && resolvedWait != model.AgentRunStatusWaitingInput {
+			for _, sib := range pendingSiblings {
+				if sib == nil {
+					continue
 				}
-			}
-			if resolvedWait != model.AgentRunStatusWaitingApproval && resolvedWait != model.AgentRunStatusWaitingInput {
-				if req.Kind == model.AgentRuntimeRequestKindUserInput {
-					resolvedWait = model.AgentRunStatusWaitingInput
-				} else {
+				if sib.Kind == model.AgentRuntimeRequestKindApproval {
 					resolvedWait = model.AgentRunStatusWaitingApproval
+					break
+				}
+				if sib.Kind == model.AgentRuntimeRequestKindUserInput {
+					resolvedWait = model.AgentRunStatusWaitingInput
 				}
 			}
+		}
+		if resolvedWait == model.AgentRunStatusWaitingApproval || resolvedWait == model.AgentRunStatusWaitingInput {
+			// Always apply the derived remaining waiting status (even on warm streams when a
+			// mixed sibling kind resolved/expired, e.g., user_input expired leaving approval).
 			st.status = resolvedWait
+		} else if !existed || st.status == "" || st.status == model.AgentRunStatusRunning {
+			if req.Kind == model.AgentRuntimeRequestKindUserInput {
+				st.status = model.AgentRunStatusWaitingInput
+			} else {
+				st.status = model.AgentRunStatusWaitingApproval
+			}
 		}
 		for _, sib := range pendingSiblings {
 			if sib == nil {
@@ -1050,6 +1051,53 @@ func (p *Projector) PersistRunTerminal(
 	if len(annotations) > 0 {
 		if raw, err := json.Marshal(annotations); err == nil {
 			props["annotations"] = string(raw)
+		}
+	}
+
+	if p.postUpdater != nil && meta.ResponsePostID != "" {
+		if err := p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, props, true); err != nil {
+			return "", err
+		}
+	}
+
+	return fullText, nil
+}
+
+// FinalizeTerminalPostWithoutLiveStream updates a response post with terminal metadata while
+// preserving authoritative persistedMessage verbatim and NEVER inserting a new entry into
+// p.streams (dropping any pre-existing stale local stream first). Used by orphan/offline repairs
+// so concurrent GetRunStreamSnapshot calls never observe a transient "running" stream during post
+// I/O and stale local stream buffers never overwrite newer persisted post text.
+func (p *Projector) FinalizeTerminalPostWithoutLiveStream(
+	rctx request.CTX,
+	meta RunProjectionMeta,
+	status model.AgentRunStatus,
+	preservedMessage string,
+	safeErrorMessage string,
+	errorCode ...string,
+) (string, error) {
+	p.DropRunStream(meta.RunID)
+
+	fullText := preservedMessage
+	if fullText == "" && status == model.AgentRunStatusFailed && safeErrorMessage != "" {
+		fullText = safeErrorMessage
+	}
+
+	rawErrorCode := ""
+	if len(errorCode) > 0 {
+		rawErrorCode = errorCode[0]
+	}
+
+	props := model.StringInterface{
+		"harness_status": string(status),
+	}
+	if status == model.AgentRunStatusFailed {
+		if safeErrorMessage != "" {
+			props["agent_error"] = safeErrorMessage
+		}
+		if structured := ClassifyAgentFailureWithCode(rawErrorCode, safeErrorMessage, p.nowFn()); structured != nil {
+			props["agent_error_code"] = string(structured.Code)
+			props["agent_error_structured"] = structured.ToPropMap()
 		}
 	}
 

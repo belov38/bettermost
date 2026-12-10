@@ -5,6 +5,7 @@
 package mocks
 
 import (
+	"context"
 	jsontext "encoding/json/jsontext"
 
 	mock "github.com/stretchr/testify/mock"
@@ -1603,7 +1604,7 @@ func (_m *AgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.CTX, runI
 }
 
 // ConfirmRuntimeRequestDeliveryFenced provides a mock function with given fields: rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn
-func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func() error) (bool, error) {
+func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func(ctx context.Context) error) (bool, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
 
 	if len(ret) == 0 {
@@ -1612,101 +1613,17 @@ func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CT
 
 	var r0 bool
 	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func() error) (bool, error)); ok {
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func(context.Context) error) (bool, error)); ok {
 		return rf(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
 	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func() error) bool); ok {
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func(context.Context) error) bool); ok {
 		r0 = rf(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func() error) error); ok {
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, bool, string, model.AgentRuntimeRequestStatus, string, func(context.Context) error) error); ok {
 		r1 = rf(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MarkQueuedRunDispatched provides a mock function with given fields: rctx, runID
-func (_m *AgentHarnessStore) MarkQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
-	ret := _m.Called(rctx, runID)
-
-	if len(ret) == 0 {
-		panic("no return value specified for MarkQueuedRunDispatched")
-	}
-
-	var r0 bool
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string) (bool, error)); ok {
-		return rf(rctx, runID)
-	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string) bool); ok {
-		r0 = rf(rctx, runID)
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-
-	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
-		r1 = rf(rctx, runID)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// ClearQueuedRunDispatched provides a mock function with given fields: rctx, runID
-func (_m *AgentHarnessStore) ClearQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
-	ret := _m.Called(rctx, runID)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ClearQueuedRunDispatched")
-	}
-
-	var r0 bool
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string) (bool, error)); ok {
-		return rf(rctx, runID)
-	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string) bool); ok {
-		r0 = rf(rctx, runID)
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-
-	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
-		r1 = rf(rctx, runID)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// CancelUndispatchedQueuedRun provides a mock function with given fields: rctx, runID, errorCode, errorMessage, completedAt
-func (_m *AgentHarnessStore) CancelUndispatchedQueuedRun(rctx request.CTX, runID string, errorCode string, errorMessage string, completedAt int64) (bool, error) {
-	ret := _m.Called(rctx, runID, errorCode, errorMessage, completedAt)
-
-	if len(ret) == 0 {
-		panic("no return value specified for CancelUndispatchedQueuedRun")
-	}
-
-	var r0 bool
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) (bool, error)); ok {
-		return rf(rctx, runID, errorCode, errorMessage, completedAt)
-	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) bool); ok {
-		r0 = rf(rctx, runID, errorCode, errorMessage, completedAt)
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, int64) error); ok {
-		r1 = rf(rctx, runID, errorCode, errorMessage, completedAt)
 	} else {
 		r1 = ret.Error(1)
 	}

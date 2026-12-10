@@ -7,6 +7,7 @@
 package timerlayer
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 
@@ -1763,7 +1764,7 @@ func (s *TimerLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 	return result, err
 }
 
-func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func() error) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CTX, envID string, expectedNodeID string, requireNodeMatch bool, requestID string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string, deliverFn func(ctx context.Context) error) (bool, error) {
 	start := time.Now()
 
 	result, err := s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, envID, expectedNodeID, requireNodeMatch, requestID, expectedStatus, expectedClaimToken, deliverFn)
@@ -1775,54 +1776,6 @@ func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx r
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced", success, elapsed)
-	}
-	return result, err
-}
-
-func (s *TimerLayerAgentHarnessStore) MarkQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
-	start := time.Now()
-
-	result, err := s.AgentHarnessStore.MarkQueuedRunDispatched(rctx, runID)
-
-	elapsed := float64(time.Since(start)) / float64(time.Second)
-	if s.Root.Metrics != nil {
-		success := "false"
-		if err == nil {
-			success = "true"
-		}
-		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.MarkQueuedRunDispatched", success, elapsed)
-	}
-	return result, err
-}
-
-func (s *TimerLayerAgentHarnessStore) ClearQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
-	start := time.Now()
-
-	result, err := s.AgentHarnessStore.ClearQueuedRunDispatched(rctx, runID)
-
-	elapsed := float64(time.Since(start)) / float64(time.Second)
-	if s.Root.Metrics != nil {
-		success := "false"
-		if err == nil {
-			success = "true"
-		}
-		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClearQueuedRunDispatched", success, elapsed)
-	}
-	return result, err
-}
-
-func (s *TimerLayerAgentHarnessStore) CancelUndispatchedQueuedRun(rctx request.CTX, runID string, errorCode string, errorMessage string, completedAt int64) (bool, error) {
-	start := time.Now()
-
-	result, err := s.AgentHarnessStore.CancelUndispatchedQueuedRun(rctx, runID, errorCode, errorMessage, completedAt)
-
-	elapsed := float64(time.Since(start)) / float64(time.Second)
-	if s.Root.Metrics != nil {
-		success := "false"
-		if err == nil {
-			success = "true"
-		}
-		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.CancelUndispatchedQueuedRun", success, elapsed)
 	}
 	return result, err
 }

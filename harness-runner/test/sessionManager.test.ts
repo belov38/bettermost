@@ -804,4 +804,75 @@ describe("SessionManager", () => {
 
     await sm.shutdown();
   });
+
+  it("deduplicates repeated server.respond_request frames by request_id while allowing retry after driver error", async () => {
+    const codex = new FakeDriver("codex");
+    let respondCalls = 0;
+    let failNext = false;
+    codex.respondRequest = async () => {
+      respondCalls++;
+      if (failNext) {
+        failNext = false;
+        throw new Error("transient driver respond failure");
+      }
+    };
+
+    const sm = new SessionManager({
+      environmentId: "env_dedup",
+      workspaceRoot: process.cwd(),
+      drivers: [codex],
+      deltaFlushMs: 10,
+      sink: {
+        sendRunEvent: () => {},
+        sendRunlessEvent: () => {},
+      },
+    });
+
+    await sm.handleServerFrame({
+      id: "start_dedup",
+      type: "server.start_turn",
+      ts: Date.now(),
+      payload: {
+        run_id: "run_dedup_1",
+        thread_id: "th_dedup_1",
+        driver_kind: "codex",
+        runtime_mode: "approval-required",
+        interaction_mode: "default",
+        prompt: "approval test",
+      },
+    });
+
+    const respondFrame = {
+      id: "resp_1",
+      type: "server.respond_request" as const,
+      ts: Date.now(),
+      payload: {
+        request_id: "req_dup_1",
+        run_id: "run_dedup_1",
+        thread_id: "th_dedup_1",
+        native_request_id: "nat_dup_1",
+        status: "approved" as const,
+        response: { decision: "accept" },
+      },
+    };
+
+    // First delivery invokes driver; second identical delivery (e.g. after ambiguous DB commit) is a no-op.
+    await sm.handleServerFrame(respondFrame);
+    await sm.handleServerFrame({ ...respondFrame, id: "resp_1_retry" });
+    expect(respondCalls).toBe(1);
+
+    // If driver.respondRequest throws, the request_id is NOT cached so a retry succeeds.
+    failNext = true;
+    const req2Frame = {
+      ...respondFrame,
+      id: "resp_2_fail",
+      payload: { ...respondFrame.payload, request_id: "req_dup_2", native_request_id: "nat_dup_2" },
+    };
+    await expect(sm.handleServerFrame(req2Frame)).rejects.toThrow("transient driver respond failure");
+    await sm.handleServerFrame({ ...req2Frame, id: "resp_2_ok" });
+    await sm.handleServerFrame({ ...req2Frame, id: "resp_2_dup" });
+    expect(respondCalls).toBe(3);
+
+    await sm.shutdown();
+  });
 });

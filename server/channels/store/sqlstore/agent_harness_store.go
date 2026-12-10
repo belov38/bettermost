@@ -242,13 +242,6 @@ func (r *agentRunRow) toModel() (*model.AgentRun, error) {
 			return nil, errors.Wrap(err, "failed to unmarshal run usage")
 		}
 	}
-	status := model.AgentRunStatus(r.Status)
-	errCode := r.ErrorCode
-	dispatched := false
-	if status == model.AgentRunStatusQueued && errCode == model.AgentRunQueuedDispatchedSentinel {
-		dispatched = true
-		errCode = ""
-	}
 	return &model.AgentRun{
 		Id:             r.Id,
 		AgentThreadId:  r.AgentThreadId,
@@ -257,10 +250,9 @@ func (r *agentRunRow) toModel() (*model.AgentRun, error) {
 		NativeTurnId:   r.NativeTurnId,
 		DriverKind:     model.AgentDriverKind(r.DriverKind),
 		Model:          r.Model,
-		Status:         status,
-		ErrorCode:      errCode,
+		Status:         model.AgentRunStatus(r.Status),
+		ErrorCode:      r.ErrorCode,
 		ErrorMessage:   r.ErrorMessage,
-		Dispatched:     dispatched,
 		Usage:          usage,
 		StartedAt:      r.StartedAt,
 		CompletedAt:    r.CompletedAt,
@@ -2237,89 +2229,6 @@ func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 	return true, nil
 }
 
-func (s *SqlAgentHarnessStore) MarkQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
-	if runID == "" {
-		return false, nil
-	}
-	query := s.getQueryBuilder().
-		Update(agentRunsTable).
-		Set("errorcode", model.AgentRunQueuedDispatchedSentinel).
-		Where(sq.Eq{
-			"id":     runID,
-			"status": string(model.AgentRunStatusQueued),
-		})
-	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
-	if err != nil {
-		return false, errors.Wrapf(err, "failed to mark queued AgentRun dispatched id=%s", runID)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on MarkQueuedRunDispatched")
-	}
-	return n > 0, nil
-}
-
-func (s *SqlAgentHarnessStore) ClearQueuedRunDispatched(rctx request.CTX, runID string) (bool, error) {
-	if runID == "" {
-		return false, nil
-	}
-	query := s.getQueryBuilder().
-		Update(agentRunsTable).
-		Set("errorcode", "").
-		Where(sq.Eq{
-			"id":        runID,
-			"status":    string(model.AgentRunStatusQueued),
-			"errorcode": model.AgentRunQueuedDispatchedSentinel,
-		})
-	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
-	if err != nil {
-		return false, errors.Wrapf(err, "failed to clear queued AgentRun dispatch marker id=%s", runID)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on ClearQueuedRunDispatched")
-	}
-	return n > 0, nil
-}
-
-func (s *SqlAgentHarnessStore) CancelUndispatchedQueuedRun(rctx request.CTX, runID string, errorCode string, errorMessage string, completedAt int64) (bool, error) {
-	if runID == "" {
-		return false, nil
-	}
-	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
-		return false, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
-	}
-	if completedAt <= 0 {
-		completedAt = model.GetMillis()
-	}
-	query := s.getQueryBuilder().
-		Update(agentRunsTable).
-		SetMap(map[string]any{
-			"status":       string(model.AgentRunStatusInterrupted),
-			"errorcode":    errorCode,
-			"errormessage": errorMessage,
-			"completedat":  completedAt,
-		}).
-		Where(sq.And{
-			sq.Eq{
-				"id":     runID,
-				"status": string(model.AgentRunStatusQueued),
-			},
-			sq.NotEq{
-				"errorcode": model.AgentRunQueuedDispatchedSentinel,
-			},
-		})
-	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
-	if err != nil {
-		return false, errors.Wrapf(err, "failed to cancel undispatched queued AgentRun id=%s", runID)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on CancelUndispatchedQueuedRun")
-	}
-	return n > 0, nil
-}
-
 func (s *SqlAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX, errorCode string, afterCompletedAt int64, afterID string, limit int) ([]*model.AgentRun, error) {
 	if errorCode == "" {
 		return []*model.AgentRun{}, nil
@@ -3065,11 +2974,18 @@ func (s *SqlAgentHarnessStore) MarkRuntimeRequestDelivered(
 	return n > 0, nil
 }
 
+const (
+	fencedDeliveryTxTimeout               = 3 * time.Second
+	fencedDeliveryConfirmHeadroom         = 500 * time.Millisecond
+	fencedDeliveryMinRemainingWriteBudget = 250 * time.Millisecond
+)
+
 // ConfirmRuntimeRequestDeliveryFenced serializes bounded runner socket delivery and delivery-marker
 // confirmation under a short PostgreSQL FOR UPDATE lock on agentenvironments (and the matching
-// agentruntimerequests row). While held, another pod cannot claim environment ownership in Postgres,
-// so a paused pod can never write an approval/replay frame to a superseded socket after another pod
-// has taken over and delivered the decision.
+// agentruntimerequests row). Derives deliverFn's context strictly from txCtx with reserved DB
+// confirmation headroom (and aborts before calling deliverFn if remaining budget is too tight),
+// so the SQL transaction can never roll back and release ownership while a socket write is still
+// eligible to run.
 func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	rctx request.CTX,
 	envID string,
@@ -3078,7 +2994,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	requestID string,
 	expectedStatus model.AgentRuntimeRequestStatus,
 	expectedClaimToken string,
-	deliverFn func() error,
+	deliverFn func(ctx context.Context) error,
 ) (bool, error) {
 	if envID == "" || requestID == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedClaimToken == "" || deliverFn == nil {
 		return false, nil
@@ -3088,7 +3004,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if parentCtx == nil {
 		parentCtx = context.Background()
 	}
-	txCtx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
+	txCtx, cancel := context.WithTimeout(parentCtx, fencedDeliveryTxTimeout)
 	defer cancel()
 
 	tx, err := s.GetMaster().BeginWithContext(txCtx, nil)
@@ -3130,8 +3046,19 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		return false, errors.Wrapf(err, "failed to lock AgentRuntimeRequest for fenced delivery id=%s", requestID)
 	}
 
+	// Reserve headroom for the confirmation UPDATE + COMMIT inside txCtx; if lock acquisition
+	// consumed nearly the entire tx budget, abort cleanly BEFORE invoking deliverFn.
+	txDeadline, _ := txCtx.Deadline()
+	writeDeadline := txDeadline.Add(-fencedDeliveryConfirmHeadroom)
+	if time.Until(writeDeadline) < fencedDeliveryMinRemainingWriteBudget {
+		err = context.DeadlineExceeded
+		return false, err
+	}
+	writeCtx, writeCancel := context.WithDeadline(txCtx, writeDeadline)
+	defer writeCancel()
+
 	// Execute the bounded synchronous socket write while holding the environment row lock.
-	if err = deliverFn(); err != nil {
+	if err = deliverFn(writeCtx); err != nil {
 		return false, err
 	}
 
