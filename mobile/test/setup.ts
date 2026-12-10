@@ -103,6 +103,40 @@ jest.mock('expo-audio', () => {
     };
 });
 
+jest.mock('expo-camera', () => {
+    const React = jest.requireActual('react');
+    const defaultPermission = {
+        granted: true,
+        canAskAgain: true,
+        status: 'granted',
+        expires: 'never',
+    };
+
+    const CameraViewRender = (props: Record<string, unknown>, ref: unknown) => {
+        return React.createElement('CameraView', {...props, ref});
+    };
+    const CameraView = React.forwardRef(CameraViewRender);
+    CameraView.displayName = 'CameraView';
+
+    return {
+        CameraView,
+        PermissionStatus: {
+            GRANTED: 'granted',
+            UNDETERMINED: 'undetermined',
+            DENIED: 'denied',
+        },
+        useCameraPermissions: jest.fn(() => [
+            defaultPermission,
+            jest.fn().mockResolvedValue(defaultPermission),
+            jest.fn().mockResolvedValue(defaultPermission),
+        ]),
+        Camera: {
+            getCameraPermissionsAsync: jest.fn().mockResolvedValue(defaultPermission),
+            requestCameraPermissionsAsync: jest.fn().mockResolvedValue(defaultPermission),
+        },
+    };
+});
+
 jest.mock('expo-web-browser', () => ({
     openAuthSessionAsync: jest.fn().mockResolvedValue(({
         type: 'success',
