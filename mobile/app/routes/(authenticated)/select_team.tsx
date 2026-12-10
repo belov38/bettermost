@@ -3,7 +3,7 @@
 
 import {useIntl} from 'react-intl';
 
-import {Launch, Screens} from '@constants';
+import {DeepLink, Launch, Screens} from '@constants';
 import useDidMount from '@hooks/did_mount';
 import {useNavigationHeader} from '@hooks/navigation_header';
 import {usePropsFromParams} from '@hooks/props_from_params';
@@ -29,7 +29,7 @@ export default function SelectTeamRoute() {
             }
 
             const deepLink = props.extra as DeepLinkWithData | undefined;
-            if (deepLink?.url) {
+            if (deepLink?.type === DeepLink.Server && deepLink.url) {
                 parseAndHandleDeepLink(deepLink.url, intl, Screens.SELECT_TEAM, true).then((result) => {
                     if (result.error && !result.alertShown) {
                         alertInvalidDeepLink(intl);

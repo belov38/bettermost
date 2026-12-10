@@ -363,4 +363,75 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
             },
         }));
     });
+
+    it('should route to unauthenticated server screen on cold-start EMM denial when stored credentials exist only for a disallowed server', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
+        searchUrlSpy.mockImplementation((target: string) => (target === 'disallowed.example.com' ? 'https://disallowed.example.com' : undefined));
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-disallowed'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).not.toHaveBeenCalled();
+        expect(result.route).toBe('/(unauthenticated)/server');
+        expect(result.params.serverUrl).toBeUndefined();
+        expect(result.params.launchType).toBe(Launch.DeepLink);
+        emmSpy.mockRestore();
+    });
+
+    it('should switch to an already-signed-in allowed managed server on cold-start EMM denial when active server is disallowed', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        const alertSpy = jest.spyOn(Alert, 'alert');
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
+        searchUrlSpy.mockImplementation((target: string) => {
+            if (target === 'disallowed.example.com') {
+                return 'https://disallowed.example.com';
+            }
+            if (target === 'https://allowed.example.com') {
+                return 'https://allowed.example.com';
+            }
+            return undefined;
+        });
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-allowed'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).toHaveBeenCalledWith('https://allowed.example.com');
+        expect(alertSpy).toHaveBeenCalled();
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.Normal,
+            serverUrl: 'https://allowed.example.com',
+        }));
+        expect(result.params.extra).toBeUndefined();
+        emmSpy.mockRestore();
+    });
+
+    it('should clear MagicLink launch props after successful sign-in so SelectTeam never replays it', async () => {
+        const token = 'b'.repeat(64);
+        jest.mocked(Linking.getInitialURL).mockResolvedValue(`bettermost://chat.example.com/login/one_time_link?t=${token}`);
+        jest.mocked(handleDeepLink).mockResolvedValue({error: false});
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://chat.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'session-token'} as ServerCredential);
+        jest.mocked(queryMyTeams).mockReturnValue({fetch: jest.fn().mockResolvedValue([])} as unknown as ReturnType<typeof queryMyTeams>);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.route).toBe('/(authenticated)/select_team');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.Normal,
+            coldStart: false,
+            serverUrl: 'https://chat.example.com',
+        }));
+        expect(result.params.extra).toBeUndefined();
+        expect(appEntry).not.toHaveBeenCalled();
+    });
 });

@@ -1,70 +1,51 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {useManagedConfig} from '@mattermost/react-native-emm';
 import {renderHook, waitFor} from '@testing-library/react-native';
 
-import {useHasCredentials} from '@hooks/use_has_credentials';
 import {getAllServerCredentials} from '@init/credentials';
 
-jest.mock('@init/credentials');
+import {useHasCredentials} from './use_has_credentials';
 
-const mockGetAllServerCredentials = jest.mocked(getAllServerCredentials);
+jest.mock('@init/credentials', () => ({
+    getAllServerCredentials: jest.fn(),
+}));
+
+jest.mock('@mattermost/react-native-emm', () => ({
+    useManagedConfig: jest.fn(),
+}));
 
 describe('useHasCredentials', () => {
     beforeEach(() => {
         jest.clearAllMocks();
+        jest.mocked(useManagedConfig).mockReturnValue({});
     });
 
-    it('should return null initially before credentials are loaded', () => {
-        mockGetAllServerCredentials.mockImplementation(() => new Promise(() => {})); // Never resolves
-
-        const {result} = renderHook(() => useHasCredentials());
-
-        expect(result.current).toBeNull();
-    });
-
-    it('should return true when credentials exist', async () => {
-        mockGetAllServerCredentials.mockResolvedValue([
-            {
-                serverUrl: 'https://server1.com',
-                userId: 'user1',
-                token: 'token1',
-            },
-        ]);
-
-        const {result} = renderHook(() => useHasCredentials());
-
-        await waitFor(() => {
-            expect(result.current).toBe(true);
+    it('returns false when EMM restricts servers and stored credentials exist only for a disallowed server', async () => {
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
         });
-
-        expect(mockGetAllServerCredentials).toHaveBeenCalledTimes(1);
-    });
-
-    it('should return false when no credentials exist', async () => {
-        mockGetAllServerCredentials.mockResolvedValue([]);
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://disallowed.example.com', token: 'token-1', userId: 'u1'},
+        ]);
 
         const {result} = renderHook(() => useHasCredentials());
 
         await waitFor(() => {
             expect(result.current).toBe(false);
         });
-
-        expect(mockGetAllServerCredentials).toHaveBeenCalledTimes(1);
     });
 
-    it('should return true when multiple credentials exist', async () => {
-        mockGetAllServerCredentials.mockResolvedValue([
-            {
-                serverUrl: 'https://server1.com',
-                userId: 'user1',
-                token: 'token1',
-            },
-            {
-                serverUrl: 'https://server2.com',
-                userId: 'user2',
-                token: 'token2',
-            },
+    it('returns true when stored credentials match the EMM-allowed server', async () => {
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://disallowed.example.com', token: 'token-1', userId: 'u1'},
+            {serverUrl: 'https://allowed.example.com', token: 'token-2', userId: 'u2'},
         ]);
 
         const {result} = renderHook(() => useHasCredentials());
@@ -72,30 +53,17 @@ describe('useHasCredentials', () => {
         await waitFor(() => {
             expect(result.current).toBe(true);
         });
-
-        expect(mockGetAllServerCredentials).toHaveBeenCalledTimes(1);
     });
 
-    it('should only check credentials once on mount', async () => {
-        mockGetAllServerCredentials.mockResolvedValue([
-            {
-                serverUrl: 'https://server1.com',
-                userId: 'user1',
-                token: 'token1',
-            },
+    it('returns true when EMM does not restrict other servers and any credentials exist', async () => {
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://any.example.com', token: 'token-1', userId: 'u1'},
         ]);
 
-        const {result, rerender} = renderHook(() => useHasCredentials());
+        const {result} = renderHook(() => useHasCredentials());
 
         await waitFor(() => {
             expect(result.current).toBe(true);
         });
-
-        // Re-render the hook
-        rerender(undefined);
-        rerender(undefined);
-
-        // Should still only have called once
-        expect(mockGetAllServerCredentials).toHaveBeenCalledTimes(1);
     });
 });

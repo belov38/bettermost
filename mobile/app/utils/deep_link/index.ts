@@ -551,14 +551,14 @@ export function extractServerUrl(url: string) {
 
     const pattern = new RegExp(
 
-        // Match the domain, IP address, or localhost
-        '^([a-zA-Z0-9.-]+|localhost|\\d{1,3}(?:\\.\\d{1,3}){3})' +
+        // Match the domain, IPv4 address, bracketed IPv6 address, or localhost
+        '^(\\[[0-9a-fA-F:]+\\]|[a-zA-Z0-9.-]+|localhost|\\d{1,3}(?:\\.\\d{1,3}){3})' +
 
         // Match optional port
         '(?::(\\d+))?' +
 
-        // Match path segments
-        '(?:/([a-zA-Z0-9-/_]+))?/?$',
+        // Match path segments (allowing single dots like /tenant.v2; .. traversal was already stripped above)
+        '(?:/([a-zA-Z0-9._/-]+))?/?$',
     );
 
     if (!pattern.test(deepLinkUrl)) {
@@ -573,6 +573,10 @@ export function extractServerUrl(url: string) {
             ...(path ? [path] : []),
             ...(subpath || []),
         ];
+
+        if (segments.some((segment) => /^\.+$/.test(segment))) {
+            return null;
+        }
 
         if (segments.length > 0 && reservedWords.includes(segments[segments.length - 1].toLowerCase())) {
             segments.pop();

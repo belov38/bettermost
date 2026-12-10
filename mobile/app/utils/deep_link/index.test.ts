@@ -126,6 +126,10 @@ describe('extractServerUrl', () => {
         expect(extractServerUrl('chat.example.com/org/login/chat/landing')).toEqual('chat.example.com/org/login/chat');
         expect(extractServerUrl('chat.example.com/org/landing/team')).toEqual('chat.example.com/org/landing/team');
         expect(extractServerUrl('chat.example.com:8443/subpath/landing')).toEqual('chat.example.com:8443/subpath');
+        expect(extractServerUrl('[2001:db8::1]:8065/landing')).toEqual('[2001:db8::1]:8065');
+        expect(extractServerUrl('[2001:db8::1]:8065/tenant.v2/landing')).toEqual('[2001:db8::1]:8065/tenant.v2');
+        expect(extractServerUrl('chat.example.com/tenant.v2/landing')).toEqual('chat.example.com/tenant.v2');
+        expect(extractServerUrl('chat.example.com/./secret')).toEqual(null);
     });
 });
 
@@ -142,6 +146,9 @@ describe('parseDeepLink server onboarding links', () => {
         ['bettermost://chat.example.com/subpath/signup_email', 'chat.example.com/subpath'],
         ['bettermost://chat.example.com', 'chat.example.com'],
         ['bettermost://chat.example.com/subpath', 'chat.example.com/subpath'],
+        ['bettermost://[2001:db8::1]:8065/landing', '[2001:db8::1]:8065'],
+        ['https://[2001:db8::1]:8065/tenant.v2/landing', '[2001:db8::1]:8065/tenant.v2'],
+        ['bettermost://chat.example.com/tenant.v2/landing', 'chat.example.com/tenant.v2'],
     ])('should parse %s as DeepLink.Server with serverUrl %s when asServer is true', (url, expectedServerUrl) => {
         expect(parseDeepLink(url, true)).toEqual({
             type: DeepLink.Server,

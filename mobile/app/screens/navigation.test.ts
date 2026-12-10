@@ -548,14 +548,17 @@ describe('navigation', () => {
     });
 
     describe('popToScreen', () => {
-        it('should dismissTo the resolved screen route and update params', async () => {
+        it('should pass pathname and encoded params directly to router.dismissTo without a separate setParams call', async () => {
             await popToScreen(Screens.SERVER, {serverUrl: 'chat.example.com', isModal: true});
 
-            expect(router.dismissTo).toHaveBeenCalledWith('/(modals)/(add-server)/server');
-            expect(router.setParams).toHaveBeenCalledWith({
-                serverUrl: '"chat.example.com"',
-                isModal: 'true',
+            expect(router.dismissTo).toHaveBeenCalledWith({
+                pathname: '/(modals)/(add-server)/server',
+                params: {
+                    serverUrl: '"chat.example.com"',
+                    isModal: 'true',
+                },
             });
+            expect(router.setParams).not.toHaveBeenCalled();
         });
     });
 });

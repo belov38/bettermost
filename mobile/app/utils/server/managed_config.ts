@@ -58,7 +58,15 @@ function parseServerTarget(rawUrl: string): ParsedServerTarget | null {
         return null;
     }
 
-    const parsed = urlParse(`https://${stripTrailingSlashes(trimmed)}`);
+    const cleaned = stripTrailingSlashes(trimmed);
+    const slashIndex = cleaned.indexOf('/');
+    const authority = slashIndex === -1 ? cleaned : cleaned.slice(0, slashIndex);
+
+    // Extract explicit port before urlParse so default-port normalization for https (:443) or http (:80) never strips it.
+    const explicitPortMatch = authority.match(/^(?:\[[^\]]+\]|[^:]+):(\d+)$/);
+    const explicitPort = explicitPortMatch?.[1] || '';
+
+    const parsed = urlParse(`https://${cleaned}`);
     if (!parsed.hostname) {
         return null;
     }
@@ -66,9 +74,22 @@ function parseServerTarget(rawUrl: string): ParsedServerTarget | null {
     return {
         explicitScheme: undefined,
         hostname: parsed.hostname.toLowerCase(),
-        rawPort: parsed.port || '',
+        rawPort: explicitPort,
         pathname: (parsed.pathname || '').replace(/\/+$/, ''),
     };
+}
+
+/**
+ * Returns a canonical comparison key that lowercases host (and strips default scheme/trailing slash)
+ * while preserving case-sensitive path segments (e.g. /Tenant vs /tenant).
+ */
+export function getServerAttemptKey(rawUrl: string): string {
+    const parsed = parseServerTarget(rawUrl);
+    if (!parsed) {
+        return stripTrailingSlashes(rawUrl.trim());
+    }
+    const hostWithPort = parsed.rawPort ? `${parsed.hostname}:${parsed.rawPort}` : parsed.hostname;
+    return `${hostWithPort}${parsed.pathname}`;
 }
 
 export function isManagedServerRestricted(managedConfig?: ManagedConfig): boolean {

@@ -208,6 +208,12 @@ describe('getServerUrlAfterRedirect', () => {
         expect(result).toEqual({url: 'https://final-url.com'});
     });
 
+    test('should preserve an explicit http scheme on redirect instead of rewriting it back to https', async () => {
+        mockedHead.mockResolvedValue({redirectUrls: ['http://example.com/sub?foo=1#bar']} as ClientResponse);
+        const result = await getServerUrlAfterRedirect('https://example.com', false);
+        expect(result).toEqual({url: 'http://example.com/sub'});
+    });
+
     test('should strip the query string and fragment from a redirect target', async () => {
         mockedHead.mockResolvedValue({redirectUrls: ['https://final-url.com/login?redirect_to=%2F#top']} as ClientResponse);
         const result = await getServerUrlAfterRedirect('https://example.com');

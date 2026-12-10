@@ -214,8 +214,7 @@ export async function popToScreen(screenId: AvailableScreens, passProps: Record<
         if (!route) {
             return;
         }
-        router.dismissTo(route);
-        router.setParams(propsToParams(passProps));
+        router.dismissTo({pathname: route, params: propsToParams(passProps)});
         await new Promise((resolve) => setTimeout(resolve, 250));
     } catch (e) {
         logError('popToScreen: Expo Router navigation failed', e);

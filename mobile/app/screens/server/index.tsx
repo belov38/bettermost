@@ -31,6 +31,7 @@ import {getErrorMessage, preauthSecretInvalidMessage} from '@utils/errors';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {getLoginScreen, loginOptions} from '@utils/server';
 import {
+    getServerAttemptKey,
     isManagedHttpsServer,
     isManagedServerRestricted,
     isServerBlockedByManagedConfig,
@@ -55,9 +56,8 @@ type ConnectOptions = {
     displayName?: string;
     autoDeriveDisplayName?: boolean;
     preauthSecret?: string;
+    disableBaseUrlRetry?: boolean;
 };
-
-const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
 
 const getFallbackDisplayName = (serverUrl: string) => {
     const parsed = urlParse(normalizeServerInputUrl(serverUrl));
@@ -68,12 +68,12 @@ export const resolveAutoDisplayName = async (serverUrl: string, siteName?: strin
     const trimmedSiteName = siteName?.trim() || '';
     const fallbackHost = getFallbackDisplayName(serverUrl);
     const baseName = trimmedSiteName || fallbackHost;
-    const normalizedTarget = normalizeServerUrlForCompare(serverUrl);
+    const normalizedTarget = getServerAttemptKey(serverUrl);
 
     const servers = await getAllServers();
     const takenNames = new Set(
         servers.
-            filter((s) => s.lastActiveAt > 0 && normalizeServerUrlForCompare(s.url) !== normalizedTarget).
+            filter((s) => s.lastActiveAt > 0 && getServerAttemptKey(s.url) !== normalizedTarget).
             map((s) => s.displayName.toLowerCase()),
     );
 
@@ -183,7 +183,7 @@ const Server = ({
                     autoconnect = false;
                     emmBlocked = true;
                     serverUrl = managedConfig!.serverUrl;
-                    const deniedKey = deepLinkServerUrl ? normalizeServerUrlForCompare(deepLinkServerUrl) : '__launch_error__';
+                    const deniedKey = deepLinkServerUrl ? getServerAttemptKey(deepLinkServerUrl) : '__launch_error__';
                     if (lastEmmDeniedUrlRef.current !== deniedKey) {
                         lastEmmDeniedUrlRef.current = deniedKey;
                         Alert.alert('', intl.formatMessage({
@@ -208,10 +208,15 @@ const Server = ({
             serverUrl = defaultServerUrl;
         }
 
-        const nextTargetKey = serverUrl ? normalizeServerUrlForCompare(serverUrl) : null;
+        const nextTargetKey = serverUrl ? getServerAttemptKey(serverUrl) : null;
         const targetChanged = Boolean(nextTargetKey && lastTargetUrlRef.current && lastTargetUrlRef.current !== nextTargetKey);
         if (nextTargetKey) {
             lastTargetUrlRef.current = nextTargetKey;
+        }
+
+        if (targetChanged) {
+            // Invalidate any in-flight connection attempt for the previous server target.
+            cancelActiveAttempt();
         }
 
         if (serverUrl) {
@@ -247,13 +252,14 @@ const Server = ({
         );
 
         if (canAutoConnect && serverUrl) {
-            const autoConnectKey = normalizeServerUrlForCompare(serverUrl);
+            const autoConnectKey = getServerAttemptKey(serverUrl);
             if (lastAutoConnectUrlRef.current !== autoConnectKey) {
                 lastAutoConnectUrlRef.current = autoConnectKey;
                 handleConnect(serverUrl, {
                     displayName: serverName || undefined,
                     autoDeriveDisplayName: isServerDeepLink && !serverName,
                     preauthSecret: '',
+                    disableBaseUrlRetry: isServerDeepLink,
                 });
             }
         }
@@ -413,6 +419,7 @@ const Server = ({
             displayName: effectiveDisplayName || undefined,
             autoDeriveDisplayName,
             preauthSecret: attemptPreauthSecret,
+            disableBaseUrlRetry: options?.disableBaseUrlRetry ?? isServerDeepLink,
         }, attemptId);
     };
 
@@ -577,7 +584,7 @@ const Server = ({
         }
 
         if (data.error) {
-            if (retryWithBaseUrl(headRequest.url, connectOptions, attemptId)) {
+            if (!connectOptions?.disableBaseUrlRetry && retryWithBaseUrl(headRequest.url, connectOptions, attemptId)) {
                 return;
             }
             setButtonDisabled(true);
@@ -587,7 +594,7 @@ const Server = ({
         }
 
         if (!data.config?.DiagnosticId) {
-            if (retryWithBaseUrl(headRequest.url, connectOptions, attemptId)) {
+            if (!connectOptions?.disableBaseUrlRetry && retryWithBaseUrl(headRequest.url, connectOptions, attemptId)) {
                 return;
             }
             setUrlError(formatMessage({
@@ -600,20 +607,22 @@ const Server = ({
 
         if (data.config.MobileJailbreakProtection === 'true') {
             const isJailbroken = await SecurityManager.isDeviceJailbroken(headRequest.url, data.config.SiteName);
-            if (!isAttemptCurrent(attemptId) || isJailbroken) {
-                if (mountedRef.current) {
-                    setConnecting(false);
-                }
+            if (!isAttemptCurrent(attemptId)) {
+                return;
+            }
+            if (isJailbroken) {
+                setConnecting(false);
                 return;
             }
         }
 
         if (data.config.MobileEnableBiometrics === 'true') {
             const biometricsResult = await SecurityManager.authenticateWithBiometrics(headRequest.url, data.config.SiteName);
-            if (!isAttemptCurrent(attemptId) || !biometricsResult) {
-                if (mountedRef.current) {
-                    setConnecting(false);
-                }
+            if (!isAttemptCurrent(attemptId)) {
+                return;
+            }
+            if (!biometricsResult) {
+                setConnecting(false);
                 return;
             }
         }

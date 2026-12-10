@@ -72,4 +72,22 @@ describe('SelectTeamRoute', () => {
         });
         expect(alertInvalidDeepLink).not.toHaveBeenCalled();
     });
+
+    it('does not replay non-Server deep links such as MagicLink on SelectTeamRoute', async () => {
+        jest.mocked(usePropsFromParams).mockReturnValue({
+            launchType: Launch.DeepLink,
+            extra: {
+                type: DeepLink.MagicLink,
+                url: 'bettermost://chat.example.com/login/one_time_link?t=abc',
+                data: {serverUrl: 'chat.example.com', token: 'abc'},
+            },
+        });
+
+        renderWithIntl(<SelectTeamRoute/>);
+
+        await waitFor(() => {
+            expect(parseAndHandleDeepLink).not.toHaveBeenCalled();
+        });
+        expect(alertInvalidDeepLink).not.toHaveBeenCalled();
+    });
 });

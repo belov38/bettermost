@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import Emm from '@mattermost/react-native-emm';
 import {Alert, AppState, DeviceEventEmitter, Linking, Platform} from 'react-native';
 import {Notifications} from 'react-native-notifications';
 
@@ -157,20 +158,33 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                     isServerBlockedByManagedConfig(extra.data!.serverUrl) ||
                     (existingServer && isServerBlockedByManagedConfig(existingServer, undefined, {requireResolvedSchemeMatch: true}))
                 ) {
+                    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
                     const activeServerUrl = await getActiveServerUrl();
-                    const activeAllowed = activeServerUrl && !isServerBlockedByManagedConfig(activeServerUrl, undefined, {requireResolvedSchemeMatch: true});
-                    if (activeAllowed) {
+                    let allowedServerUrl = activeServerUrl && !isServerBlockedByManagedConfig(activeServerUrl, managedConfig, {requireResolvedSchemeMatch: true}) ? activeServerUrl : undefined;
+
+                    if (!allowedServerUrl && managedConfig?.serverUrl) {
+                        const candidate = DatabaseManager.searchUrl(managedConfig.serverUrl);
+                        if (candidate && !isServerBlockedByManagedConfig(candidate, managedConfig, {requireResolvedSchemeMatch: true})) {
+                            const candidateCredentials = await getServerCredentials(candidate);
+                            if (candidateCredentials) {
+                                await DatabaseManager.setActiveServerDatabase(candidate);
+                                allowedServerUrl = candidate;
+                            }
+                        }
+                    }
+
+                    if (allowedServerUrl) {
                         const intl = getIntlShape(DEFAULT_LOCALE);
                         Alert.alert('', intl.formatMessage({
                             id: 'mobile.server_url.deeplink.emm.denied',
                             defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
                         }));
-                        serverUrl = activeServerUrl;
+                        serverUrl = allowedServerUrl;
                         props.extra = undefined;
                         props.launchType = Launch.Normal;
                         props.launchError = false;
                     } else {
-                        // Unauthenticated or no allowed active server: route to Server screen so it shows the EMM-managed server & denial alert.
+                        // Unauthenticated or no allowed server signed in: route to Server screen so it shows the EMM-managed server & denial alert.
                         serverUrl = undefined;
                     }
                 } else if (extra.type === DeepLink.MagicLink && extra.data && 'token' in extra.data) {
@@ -178,6 +192,10 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                     if (result.error) {
                         props.launchError = true;
                     } else {
+                        props.extra = undefined;
+                        props.launchType = Launch.Normal;
+                        props.launchError = false;
+                        props.coldStart = false;
                         serverUrl = await getActiveServerUrl();
                         return determineAuthenticatedRoute({...props, serverUrl});
                     }

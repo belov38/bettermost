@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {useManagedConfig} from '@mattermost/react-native-emm';
+import GenericClient, {type ClientResponse} from '@mattermost/react-native-network-client';
 import React from 'react';
 import {Alert} from 'react-native';
 
@@ -10,6 +11,7 @@ import {fetchConfigAndLicense} from '@actions/remote/systems';
 import {DeepLink, Launch, Preferences, Screens, Sso} from '@constants';
 import DatabaseManager from '@database/manager';
 import {getServerCredentials} from '@init/credentials';
+import SecurityManager from '@managers/security_manager';
 import WebsocketManager from '@managers/websocket_manager';
 import {getActiveServerUrl, getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
 import {navigateToRoot, navigateToScreen} from '@screens/navigation';
@@ -86,6 +88,10 @@ jest.mock('@utils/url', () => ({
 
 jest.mock('@mattermost/react-native-emm', () => ({
     useManagedConfig: jest.fn(),
+}));
+
+jest.mock('@mattermost/react-native-network-client', () => ({
+    head: jest.fn(),
 }));
 
 jest.mock('expo-router', () => ({
@@ -703,5 +709,175 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         expect(getServerUrlAfterRedirect).not.toHaveBeenCalled();
         expect(doPing).not.toHaveBeenCalled();
         expect(navigateToScreen).not.toHaveBeenCalled();
+    });
+
+    it('rejects an HTTPS-to-HTTP redirect downgrade to the same host/path using real getServerUrlAfterRedirect', async () => {
+        const realUrlUtils = jest.requireActual('@utils/url');
+        jest.mocked(getServerUrlAfterRedirect).mockImplementationOnce(realUrlUtils.getServerUrlAfterRedirect);
+        jest.mocked(GenericClient.head).mockResolvedValueOnce({
+            redirectUrls: ['http://allowed.example.com/sub'],
+        } as ClientResponse);
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com/sub',
+            serverName: 'Corp',
+        });
+
+        const {getByText} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://allowed.example.com/sub/landing',
+                    data: {serverUrl: 'allowed.example.com/sub'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByText('This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server')).toBeTruthy();
+        });
+        expect(GenericClient.head).toHaveBeenCalledWith('https://allowed.example.com/sub', {headers: {}});
+        expect(doPing).not.toHaveBeenCalled();
+        expect(navigateToScreen).not.toHaveBeenCalled();
+    });
+
+    it('treats case-distinct tenants (/Tenant vs /tenant) as distinct attempts and cancels the in-flight first tenant', async () => {
+        let resolveFirstHead!: (value: {url: string}) => void;
+        jest.mocked(getServerUrlAfterRedirect).
+            mockImplementationOnce(() => new Promise((resolve) => {
+                resolveFirstHead = resolve;
+            })).
+            mockResolvedValueOnce({url: 'https://chat.example.com/tenant'});
+
+        const {rerender} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/Tenant/landing',
+                    data: {serverUrl: 'chat.example.com/Tenant'},
+                }}
+                launchType={Launch.DeepLink}
+                serverUrl='chat.example.com/Tenant'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        rerender(
+            <Server
+                coldStart={false}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/tenant/landing',
+                    data: {serverUrl: 'chat.example.com/tenant'},
+                }}
+                launchType={Launch.DeepLink}
+                serverUrl='chat.example.com/tenant'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await act(async () => {
+            resolveFirstHead({url: 'https://chat.example.com/Tenant'});
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://chat.example.com/tenant',
+            }));
+        });
+        expect(navigateToScreen).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not strip tenant subpath to parent deployment when DeepLink.Server config fetch fails or lacks DiagnosticId', async () => {
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({url: 'https://chat.example.com/tenant'});
+        jest.mocked(fetchConfigAndLicense).mockResolvedValueOnce({error: new Error('Tenant config failed')});
+
+        const {getByTestId, getByText} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/tenant/landing',
+                    data: {serverUrl: 'chat.example.com/tenant'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByText('Tenant config failed')).toBeTruthy();
+        });
+        expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+        expect(getByTestId('server_form.server_url.input').props.value).toBe('chat.example.com/tenant');
+        expect(navigateToScreen).not.toHaveBeenCalled();
+    });
+
+    it('does not clear a newer attempt loading state when a stale security check resolves', async () => {
+        let resolveStaleJailbreak!: (value: boolean) => void;
+        let resolveSecondHead!: (value: {url: string}) => void;
+
+        jest.mocked(getServerUrlAfterRedirect).
+            mockResolvedValueOnce({url: 'https://first.example.com'}).
+            mockImplementationOnce(() => new Promise((resolve) => {
+                resolveSecondHead = resolve;
+            }));
+        jest.mocked(fetchConfigAndLicense).mockResolvedValueOnce({
+            config: {...baseConfig, MobileJailbreakProtection: 'true'},
+            license: baseLicense,
+        });
+        jest.mocked(SecurityManager.isDeviceJailbroken).mockImplementationOnce(() => new Promise((resolve) => {
+            resolveStaleJailbreak = resolve;
+        }));
+
+        const {getByText, rerender} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://first.example.com/landing',
+                    data: {serverUrl: 'first.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                serverUrl='first.example.com'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(SecurityManager.isDeviceJailbroken).toHaveBeenCalledTimes(1);
+        });
+
+        rerender(
+            <Server
+                coldStart={false}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://second.example.com/landing',
+                    data: {serverUrl: 'second.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                serverUrl='second.example.com'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await act(async () => {
+            resolveStaleJailbreak(true);
+            await Promise.resolve();
+        });
+
+        // Second attempt must still show Connecting (not cleared by stale attempt's security check).
+        expect(getByText('Connecting')).toBeTruthy();
+
+        await act(async () => {
+            resolveSecondHead({url: 'https://second.example.com'});
+            await Promise.resolve();
+        });
     });
 });

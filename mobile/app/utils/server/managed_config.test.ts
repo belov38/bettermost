@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {
+    getServerAttemptKey,
     isManagedHttpsServer,
     isManagedServerRestricted,
     isServerBlockedByManagedConfig,
@@ -36,6 +37,22 @@ describe('managed_config utilities', () => {
             expect(matchesManagedServer('https://corp.example.com', 'https://corp.example.com:8443')).toBe(false);
             expect(matchesManagedServer('https://corp.example.com/TenantA', 'https://corp.example.com/tenanta')).toBe(false);
             expect(matchesManagedServer('https://corp.example.com', 'corp.example.com', {requireResolvedSchemeMatch: true})).toBe(false);
+        });
+
+        it('preserves explicit :443 on scheme-less targets when comparing against http managed servers', () => {
+            expect(matchesManagedServer('http://chat.example.com', 'chat.example.com:443')).toBe(false);
+            expect(matchesManagedServer('http://chat.example.com:443', 'chat.example.com:443')).toBe(true);
+            expect(matchesManagedServer('https://chat.example.com', 'chat.example.com:80')).toBe(false);
+            expect(matchesManagedServer('https://chat.example.com', 'chat.example.com:443')).toBe(true);
+            expect(matchesManagedServer('https://[2001:db8::1]:8443/Sub', '[2001:db8::1]:8443/Sub')).toBe(true);
+        });
+    });
+
+    describe('getServerAttemptKey', () => {
+        it('lowercases host while preserving case-sensitive path segments', () => {
+            expect(getServerAttemptKey('https://Chat.Example.com/Tenant/')).toBe('chat.example.com/Tenant');
+            expect(getServerAttemptKey('chat.example.com/tenant')).toBe('chat.example.com/tenant');
+            expect(getServerAttemptKey('chat.example.com/Tenant')).not.toBe(getServerAttemptKey('chat.example.com/tenant'));
         });
     });
 

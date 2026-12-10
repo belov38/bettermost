@@ -124,19 +124,22 @@ export async function getServerUrlAfterRedirect(serverUrl: string, useHttp = fal
         ...(preauthSecret && isSecureUrl(url)) ? {[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]: preauthSecret} : {},
     };
 
+    let redirectedToExplicitHttp = false;
     try {
         const resp = await GenericClient.head(url, {
             headers,
         });
         if (resp.redirectUrls?.length) {
             url = resp.redirectUrls[resp.redirectUrls.length - 1];
+            redirectedToExplicitHttp = /^http:\/\//i.test(url);
         }
     } catch (error) {
         logDebug('getServerUrlAfterRedirect error', url, error);
         return {error};
     }
 
-    return {url: sanitizeUrl(url, useHttp)};
+    // Preserve an explicit http:// redirect target so callers (e.g. EMM/QR HTTPS checks) can detect downgrades.
+    return {url: sanitizeUrl(url, useHttp || redirectedToExplicitHttp)};
 }
 
 export function stripTrailingSlashes(url = '') {
