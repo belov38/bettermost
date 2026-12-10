@@ -171,9 +171,10 @@ type AgentHarnessStore interface {
 	ListPendingRequestsByThread(rctx request.CTX, agentThreadID string) ([]*model.AgentRuntimeRequest, error)
 	ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error)
 	ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error
-	ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error)
-	ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error)
-	RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error)
+	ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, claimToken string, resolvedAt int64) (bool, error)
+	ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResponse json.RawMessage, expectedResolvedAt int64, expectedClaimToken string, nextClaimToken string, nextResolvedAt int64) (bool, error)
+	MarkRuntimeRequestDelivered(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string) (bool, error)
+	RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error)
 	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
 	ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error)
 

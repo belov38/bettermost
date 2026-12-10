@@ -904,18 +904,43 @@ func (i *AgentTurnItem) Clone() *AgentTurnItem {
 	return &cp
 }
 
+const (
+	// Internal server-side delivery states persisted in agentruntimerequests.response["__bm_delivery"]
+	// and stripped before returning JSON to clients or runners.
+	RuntimeRequestDeliveryPending       = "pending_delivery"
+	RuntimeRequestDeliveryReplayClaimed = "replay_claimed"
+)
+
 // AgentRuntimeRequest represents an interactive approval or user-input prompt within an active run.
 type AgentRuntimeRequest struct {
-	Id              string                    `json:"id"`
-	RunId           string                    `json:"run_id"`
-	AgentThreadId   string                    `json:"agent_thread_id"`
-	NativeRequestId string                    `json:"native_request_id,omitempty"`
-	Kind            AgentRuntimeRequestKind   `json:"kind"`
-	Status          AgentRuntimeRequestStatus `json:"status"`
-	Payload         json.RawMessage           `json:"payload"`
-	Response        json.RawMessage           `json:"response"`
-	CreateAt        int64                     `json:"create_at"`
-	ResolvedAt      int64                     `json:"resolved_at"`
+	Id                 string                    `json:"id"`
+	RunId              string                    `json:"run_id"`
+	AgentThreadId      string                    `json:"agent_thread_id"`
+	NativeRequestId    string                    `json:"native_request_id,omitempty"`
+	Kind               AgentRuntimeRequestKind   `json:"kind"`
+	Status             AgentRuntimeRequestStatus `json:"status"`
+	Payload            json.RawMessage           `json:"payload"`
+	Response           json.RawMessage           `json:"response"`
+	CreateAt           int64                     `json:"create_at"`
+	ResolvedAt         int64                     `json:"resolved_at"`
+	DeliveryState      string                    `json:"-"`
+	DeliveryClaimToken string                    `json:"-"`
+}
+
+func (r *AgentRuntimeRequest) IsDeliveryPending() bool {
+	if r == nil {
+		return false
+	}
+	return r.DeliveryState == RuntimeRequestDeliveryPending || r.DeliveryState == RuntimeRequestDeliveryReplayClaimed
+}
+
+func (r *AgentRuntimeRequest) IsDelivered() bool {
+	if r == nil {
+		return false
+	}
+	return r.Status != AgentRuntimeRequestStatusPending &&
+		r.Status != AgentRuntimeRequestStatusExpired &&
+		r.DeliveryState == ""
 }
 
 func (r *AgentRuntimeRequest) PreSave() {

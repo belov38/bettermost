@@ -1699,10 +1699,10 @@ func (s *TimerLayerAgentHarnessStore) ResolveRuntimeRequest(rctx request.CTX, id
 	return err
 }
 
-func (s *TimerLayerAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, claimToken string, resolvedAt int64) (bool, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.ResolveRuntimeRequestIfEnvNodeMatches(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, resolvedAt)
+	result, err := s.AgentHarnessStore.ResolveRuntimeRequestIfEnvNodeMatches(rctx, id, envID, expectedNodeID, requireNodeMatch, status, response, claimToken, resolvedAt)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {
@@ -1715,10 +1715,10 @@ func (s *TimerLayerAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx
 	return result, err
 }
 
-func (s *TimerLayerAgentHarnessStore) ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResponse json.RawMessage, expectedResolvedAt int64, expectedClaimToken string, nextClaimToken string, nextResolvedAt int64) (bool, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.ClaimResolvedRuntimeRequestReplay(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt)
+	result, err := s.AgentHarnessStore.ClaimResolvedRuntimeRequestReplay(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResponse, expectedResolvedAt, expectedClaimToken, nextClaimToken, nextResolvedAt)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {
@@ -1727,6 +1727,22 @@ func (s *TimerLayerAgentHarnessStore) ClaimResolvedRuntimeRequestReplay(rctx req
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClaimResolvedRuntimeRequestReplay", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) MarkRuntimeRequestDelivered(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.MarkRuntimeRequestDelivered(rctx, id, expectedStatus, expectedClaimToken)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.MarkRuntimeRequestDelivered", success, elapsed)
 	}
 	return result, err
 }
@@ -1747,10 +1763,10 @@ func (s *TimerLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.
 	return result, err
 }
 
-func (s *TimerLayerAgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.RevertRuntimeRequestToPending(rctx, id, expectedStatus, expectedResolvedAt)
+	result, err := s.AgentHarnessStore.RevertRuntimeRequestToPending(rctx, id, expectedStatus, expectedResolvedAt, expectedClaimToken)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {

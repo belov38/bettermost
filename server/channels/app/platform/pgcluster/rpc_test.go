@@ -2162,12 +2162,13 @@ func TestP2PBlockedPluginDoesNotStallOverflowWebSocketPublishAndPreservesFIFO(t 
 	assert.Equal(t, []string{"overflow-1", "inline-2"}, gotOrder,
 		"overflow WebSocket publish must execute immediately and strictly before subsequent inline publish")
 
-	// 3. Also verify a legacy untagged Slice 1A kindRef carrying ClusterEventPublish is NOT blocked
-	// behind the stalled plugin callback!
+	// 3. Finding 8: verify a legacy untagged Slice 1A kindRef carrying ClusterEventPublish is NOT
+	// blocked behind the stalled plugin callback AND a subsequent inline ClusterEventPublish from
+	// the same sender NEVER overtakes it even while PostgreSQL holds the legacy overflow fetch!
 	refID := model.NewId()
 	storedBytes, err := encodeStoredClusterMessage(&storedClusterMessage{
 		Event: model.ClusterEventPublish,
-		Props: map[string]string{"seq": "legacy-ovf"},
+		Props: map[string]string{"seq": "legacy-ovf-1"},
 		Data:  bytes.Repeat([]byte("LEGACY-WS-"), 1500),
 	})
 	require.NoError(t, err)
@@ -2176,6 +2177,28 @@ func TestP2PBlockedPluginDoesNotStallOverflowWebSocketPublishAndPreservesFIFO(t 
 		refID, nodeA.currentClusterName(), nodeA.GetClusterId(), storedBytes, model.GetMillis(),
 	)
 	require.NoError(t, err)
+
+	legacyFetchEntered := make(chan struct{})
+	releaseLegacyFetch := make(chan struct{})
+	var fetchOnce sync.Once
+	nodeB.overflowFetchHook = func(_ context.Context, id string) {
+		if id == refID {
+			fetchOnce.Do(func() { close(legacyFetchEntered) })
+			<-releaseLegacyFetch
+		}
+	}
+	t.Cleanup(func() {
+		select {
+		case <-releaseLegacyFetch:
+		default:
+			close(releaseLegacyFetch)
+		}
+	})
+
+	pubMu.Lock()
+	pubOrder = nil
+	pubMu.Unlock()
+
 	signedLegacy := signTestEnvelope(t, nodeB, nodeA.activeBroadcastCh, &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindRef,
@@ -2186,10 +2209,40 @@ func TestP2PBlockedPluginDoesNotStallOverflowWebSocketPublishAndPreservesFIFO(t 
 	require.NoError(t, err)
 
 	select {
-	case <-legacyPubGot:
+	case <-legacyFetchEntered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("legacy untagged kindRef carrying ClusterEventPublish was blocked behind stalled plugin callback")
 	}
 
+	// Emit a subsequent inline ClusterEventPublish while the legacy untagged overflow fetch is held!
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Props:            map[string]string{"seq": "inline-after-legacy"},
+		Data:             []byte(`{"after_legacy":true}`),
+	})
+	// Give the inline NOTIFY time to arrive at nodeB while legacy fetch is still held.
+	time.Sleep(150 * time.Millisecond)
+	pubMu.Lock()
+	premature := append([]string(nil), pubOrder...)
+	pubMu.Unlock()
+	assert.Empty(t, premature, "inline publish must NOT overtake an earlier legacy untagged overflow publish from the same sender")
+
+	close(releaseLegacyFetch)
+	for i := range 2 {
+		select {
+		case <-pubDone:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for legacy+inline publish #%d", i+1)
+		}
+	}
+	pubMu.Lock()
+	gotLegacyOrder := append([]string(nil), pubOrder...)
+	pubMu.Unlock()
+	assert.Equal(t, []string{"legacy-ovf-1", "inline-after-legacy"}, gotLegacyOrder,
+		"legacy untagged overflow publish must execute strictly before subsequent inline publish while plugin callback stays stalled")
+
+	_ = legacyPubGot
 	close(releasePlugin)
 }

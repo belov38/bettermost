@@ -68,20 +68,27 @@ var (
 	libpqPasswordPattern = regexp.MustCompile(`(?i)\bpassword\s*=\s*(?:'(?:\\.|[^'])*'|[^\s]+)`)
 )
 
+type legacyRefSlot struct {
+	done chan struct{}
+	msg  *model.ClusterMessage // populated only when decoded untagged ref is a plugin event
+}
+
 // wireEnvelope is the UTF-8 JSON envelope transmitted over PostgreSQL NOTIFY.
 type wireEnvelope struct {
-	Version  int                `json:"v"`
-	Kind     string             `json:"k"`
-	SourceID string             `json:"src"`
-	Event    model.ClusterEvent `json:"ev,omitempty"`
-	Props    map[string]string  `json:"p,omitempty"`
-	Data     []byte             `json:"d,omitempty"`
-	RefID    string             `json:"id,omitempty"`
-	ReqID    string             `json:"req,omitempty"`
-	Op       string             `json:"op,omitempty"`
-	Overflow bool               `json:"ovf,omitempty"`
-	Err      string             `json:"err,omitempty"`
-	MAC      string             `json:"mac,omitempty"`
+	Version    int                `json:"v"`
+	Kind       string             `json:"k"`
+	SourceID   string             `json:"src"`
+	Event      model.ClusterEvent `json:"ev,omitempty"`
+	Props      map[string]string  `json:"p,omitempty"`
+	Data       []byte             `json:"d,omitempty"`
+	RefID      string             `json:"id,omitempty"`
+	ReqID      string             `json:"req,omitempty"`
+	Op         string             `json:"op,omitempty"`
+	Overflow   bool               `json:"ovf,omitempty"`
+	Err        string             `json:"err,omitempty"`
+	MAC        string             `json:"mac,omitempty"`
+	legacySlot *legacyRefSlot     `json:"-"`
+	waitSlot   *legacyRefSlot     `json:"-"`
 }
 
 // storedClusterMessage is the JSON body written to clusterevents.payload

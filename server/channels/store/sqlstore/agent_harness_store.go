@@ -304,26 +304,85 @@ type agentRuntimeRequestRow struct {
 	ResolvedAt      int64  `db:"resolvedat"`
 }
 
+const runtimeRequestDeliveryMetaKey = "__bm_delivery"
+
+type runtimeRequestDeliveryMeta struct {
+	State      string          `json:"state"`
+	ClaimToken string          `json:"claim_token"`
+	RawValue   json.RawMessage `json:"raw_value,omitempty"`
+}
+
+func wrapRuntimeRequestResponseWithDelivery(cleanResp json.RawMessage, state, claimToken string) (string, error) {
+	clean := []byte(jsonBytesOrDefault(cleanResp, "{}"))
+	meta := runtimeRequestDeliveryMeta{
+		State:      state,
+		ClaimToken: claimToken,
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(clean, &obj); err == nil && obj != nil {
+		delete(obj, runtimeRequestDeliveryMetaKey)
+		metaBytes, err := json.Marshal(meta)
+		if err != nil {
+			return "", err
+		}
+		obj[runtimeRequestDeliveryMetaKey] = metaBytes
+		encoded, err := json.Marshal(obj)
+		return string(encoded), err
+	}
+	meta.RawValue = json.RawMessage(clean)
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(map[string]json.RawMessage{
+		runtimeRequestDeliveryMetaKey: metaBytes,
+	})
+	return string(encoded), err
+}
+
+func extractRuntimeRequestDelivery(raw []byte) (clean json.RawMessage, state string, claimToken string) {
+	if len(raw) == 0 {
+		return json.RawMessage(`{}`), "", ""
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
+		if metaRaw, ok := obj[runtimeRequestDeliveryMetaKey]; ok {
+			var meta runtimeRequestDeliveryMeta
+			if json.Unmarshal(metaRaw, &meta) == nil {
+				state = meta.State
+				claimToken = meta.ClaimToken
+				if len(meta.RawValue) > 0 {
+					return append(json.RawMessage(nil), meta.RawValue...), state, claimToken
+				}
+			}
+			delete(obj, runtimeRequestDeliveryMetaKey)
+			if stripped, mErr := json.Marshal(obj); mErr == nil {
+				return stripped, state, claimToken
+			}
+		}
+	}
+	return append(json.RawMessage(nil), raw...), "", ""
+}
+
 func (r *agentRuntimeRequestRow) toModel() *model.AgentRuntimeRequest {
 	payload := json.RawMessage(`{}`)
 	if len(r.Payload) > 0 {
 		payload = append(json.RawMessage(nil), r.Payload...)
 	}
-	resp := json.RawMessage(`{}`)
-	if len(r.Response) > 0 {
-		resp = append(json.RawMessage(nil), r.Response...)
-	}
+	resp, deliveryState, claimToken := extractRuntimeRequestDelivery(r.Response)
 	return &model.AgentRuntimeRequest{
-		Id:              r.Id,
-		RunId:           r.RunId,
-		AgentThreadId:   r.AgentThreadId,
-		NativeRequestId: r.NativeRequestId,
-		Kind:            model.AgentRuntimeRequestKind(r.Kind),
-		Status:          model.AgentRuntimeRequestStatus(r.Status),
-		Payload:         payload,
-		Response:        resp,
-		CreateAt:        r.CreateAt,
-		ResolvedAt:      r.ResolvedAt,
+		Id:                 r.Id,
+		RunId:              r.RunId,
+		AgentThreadId:      r.AgentThreadId,
+		NativeRequestId:    r.NativeRequestId,
+		Kind:               model.AgentRuntimeRequestKind(r.Kind),
+		Status:             model.AgentRuntimeRequestStatus(r.Status),
+		Payload:            payload,
+		Response:           resp,
+		CreateAt:           r.CreateAt,
+		ResolvedAt:         r.ResolvedAt,
+		DeliveryState:      deliveryState,
+		DeliveryClaimToken: claimToken,
 	}
 }
 
@@ -2046,6 +2105,39 @@ func (s *SqlAgentHarnessStore) InterruptExecutingRunsForNode(
 	return s.interruptRunsForNode(rctx, envID, expectedNodeID, executingAgentRunStatuses, errorCode, errorMessage, completedAt)
 }
 
+func (s *SqlAgentHarnessStore) lockAndVerifyEnvNodeTx(
+	tx *sqlxTxWrapper,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+) (bool, error) {
+	if envID == "" {
+		return true, nil
+	}
+	if requireNodeMatch && expectedNodeID == "" {
+		return false, nil
+	}
+	var connectedNodeID string
+	lockQuery := s.getQueryBuilder().
+		Select("connectednodeid").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("FOR UPDATE")
+	if err := tx.GetBuilder(&connectedNodeID, lockQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to lock AgentEnvironment id=%s for ownership check", envID)
+	}
+	if requireNodeMatch {
+		return connectedNodeID == expectedNodeID, nil
+	}
+	if expectedNodeID != "" && connectedNodeID != "" && connectedNodeID != expectedNodeID {
+		return false, nil
+	}
+	return true, nil
+}
+
 func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 	rctx request.CTX,
 	runID string,
@@ -2066,30 +2158,24 @@ func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 		completedAt = model.GetMillis()
 	}
 
-	where := sq.And{
-		sq.Eq{
-			"id":     runID,
-			"status": executingAgentRunStatuses,
-		},
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if requireNodeMatch {
-		if expectedNodeID == "" {
-			return false, nil
-		}
-		where = append(where, sq.Expr(
-			"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t JOIN "+agentEnvironmentsTable+" e ON e.id = t.environmentid WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ? AND e.deleteat = 0 AND e.connectednodeid = ?)",
-			envID, expectedNodeID,
-		))
-	} else if expectedNodeID != "" {
-		where = append(where, sq.Expr(
-			"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t JOIN "+agentEnvironmentsTable+" e ON e.id = t.environmentid WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ? AND e.deleteat = 0 AND (e.connectednodeid = ? OR e.connectednodeid = ''))",
-			envID, expectedNodeID,
-		))
-	} else {
-		where = append(where, sq.Expr(
-			"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t JOIN "+agentEnvironmentsTable+" e ON e.id = t.environmentid WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ? AND e.deleteat = 0)",
-			envID,
-		))
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Lock agentenvironments row FIRST (FOR UPDATE) so concurrent ownership transfers serialize
+	// strictly under PostgreSQL Read Committed instead of observing a pre-wait MVCC snapshot.
+	owned, err := s.lockAndVerifyEnvNodeTx(tx, envID, expectedNodeID, requireNodeMatch)
+	if err != nil {
+		return false, err
+	}
+	if !owned {
+		return false, nil
 	}
 
 	query := s.getQueryBuilder().
@@ -2098,9 +2184,18 @@ func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 		Set("errorcode", errorCode).
 		Set("errormessage", errorMessage).
 		Set("completedat", completedAt).
-		Where(where)
+		Where(sq.And{
+			sq.Eq{
+				"id":     runID,
+				"status": executingAgentRunStatuses,
+			},
+			sq.Expr(
+				"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ?)",
+				envID,
+			),
+		})
 
-	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
+	res, err := tx.ExecBuilder(query)
 	if err != nil {
 		return false, errors.Wrapf(err, "failed to interrupt AgentRun id=%s for env=%s", runID, envID)
 	}
@@ -2108,7 +2203,29 @@ func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 	if err != nil {
 		return false, errors.Wrap(err, "failed to read RowsAffected on InterruptRunIfEnvNodeMatches")
 	}
-	return n > 0, nil
+	if n == 0 {
+		return false, nil
+	}
+
+	// Atomically expire any pending runtime requests for this orphaned run inside the same
+	// transaction so pending approvals can never be stranded if the caller crashes or encounters
+	// a subsequent transient store error.
+	expireQuery := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+		Set("resolvedat", completedAt).
+		Where(sq.Eq{
+			"runid":  runID,
+			"status": string(model.AgentRuntimeRequestStatusPending),
+		})
+	if _, err = tx.ExecBuilder(expireQuery); err != nil {
+		return false, errors.Wrapf(err, "failed to expire pending requests for orphaned run id=%s", runID)
+	}
+
+	if err = tx.Commit(); err != nil {
+		return false, errors.Wrap(err, "commit_transaction")
+	}
+	return true, nil
 }
 
 func (s *SqlAgentHarnessStore) interruptRunsForNode(
@@ -2587,6 +2704,7 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
 	requireNodeMatch bool,
 	status model.AgentRuntimeRequestStatus,
 	response json.RawMessage,
+	claimToken string,
 	resolvedAt int64,
 ) (bool, error) {
 	if !status.IsValid() || status == model.AgentRuntimeRequestStatusPending {
@@ -2595,38 +2713,44 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
 	if resolvedAt <= 0 {
 		resolvedAt = model.GetMillis()
 	}
-
-	where := sq.And{
-		sq.Eq{
-			"id":     id,
-			"status": string(model.AgentRuntimeRequestStatusPending),
-		},
+	if claimToken == "" {
+		claimToken = model.NewId()
 	}
-	if envID != "" {
-		if requireNodeMatch {
-			if expectedNodeID == "" {
-				return false, nil
-			}
-			where = append(where, sq.Expr(
-				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND connectednodeid = ?)",
-				envID, expectedNodeID,
-			))
-		} else if expectedNodeID != "" {
-			where = append(where, sq.Expr(
-				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND (connectednodeid = ? OR connectednodeid = ''))",
-				envID, expectedNodeID,
-			))
-		}
+	storedResponse, err := wrapRuntimeRequestResponseWithDelivery(response, model.RuntimeRequestDeliveryPending, claimToken)
+	if err != nil {
+		return false, errors.Wrap(err, "failed to encode delivery metadata for AgentRuntimeRequest")
+	}
+
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Serialize against concurrent ownership transfers via FOR UPDATE on agentenvironments.
+	owned, err := s.lockAndVerifyEnvNodeTx(tx, envID, expectedNodeID, requireNodeMatch)
+	if err != nil {
+		return false, err
+	}
+	if !owned {
+		return false, nil
 	}
 
 	query := s.getQueryBuilder().
 		Update(agentRuntimeRequestsTable).
 		Set("status", string(status)).
-		Set("response", jsonBytesOrDefault(response, "{}")).
+		Set("response", storedResponse).
 		Set("resolvedat", resolvedAt).
-		Where(where)
+		Where(sq.Eq{
+			"id":     id,
+			"status": string(model.AgentRuntimeRequestStatusPending),
+		})
 
-	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
+	res, err := tx.ExecBuilder(query)
 	if err != nil {
 		return false, errors.Wrapf(err, "failed to resolve AgentRuntimeRequest id=%s for env=%s", id, envID)
 	}
@@ -2635,16 +2759,19 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
 		return false, errors.Wrap(err, "failed to read RowsAffected on ResolveRuntimeRequestIfEnvNodeMatches")
 	}
 	if n > 0 {
+		if err = tx.Commit(); err != nil {
+			return false, errors.Wrap(err, "commit_transaction")
+		}
 		return true, nil
 	}
 
-	// Distinguish not-found, already-resolved conflict, and ownership mismatch (still pending).
+	// Distinguish not-found from already-resolved conflict.
 	var existingStatus string
 	checkQuery := s.getQueryBuilder().
 		Select("status").
 		From(agentRuntimeRequestsTable).
 		Where(sq.Eq{"id": id})
-	if err := s.GetMaster().GetBuilderCtx(rctx.Context(), &existingStatus, checkQuery); err != nil {
+	if err = tx.GetBuilder(&existingStatus, checkQuery); err != nil {
 		if err == sql.ErrNoRows {
 			return false, store.NewErrNotFound("AgentRuntimeRequest", id)
 		}
@@ -2663,52 +2790,123 @@ func (s *SqlAgentHarnessStore) ClaimResolvedRuntimeRequestReplay(
 	expectedNodeID string,
 	requireNodeMatch bool,
 	expectedStatus model.AgentRuntimeRequestStatus,
+	expectedResponse json.RawMessage,
 	expectedResolvedAt int64,
+	expectedClaimToken string,
+	nextClaimToken string,
 	nextResolvedAt int64,
 ) (bool, error) {
-	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 {
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 || expectedClaimToken == "" {
 		return false, nil
+	}
+	if nextClaimToken == "" {
+		nextClaimToken = model.NewId()
 	}
 	if nextResolvedAt <= expectedResolvedAt {
 		nextResolvedAt = expectedResolvedAt + 1
 	}
-
-	where := sq.And{
-		sq.Eq{
-			"id":         id,
-			"status":     string(expectedStatus),
-			"resolvedat": expectedResolvedAt,
-		},
-	}
-	if envID != "" {
-		if requireNodeMatch {
-			if expectedNodeID == "" {
-				return false, nil
-			}
-			where = append(where, sq.Expr(
-				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND connectednodeid = ?)",
-				envID, expectedNodeID,
-			))
-		} else if expectedNodeID != "" {
-			where = append(where, sq.Expr(
-				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND (connectednodeid = ? OR connectednodeid = ''))",
-				envID, expectedNodeID,
-			))
-		}
+	expectedClean := jsonBytesOrDefault(expectedResponse, "{}")
+	nextStored, err := wrapRuntimeRequestResponseWithDelivery(json.RawMessage(expectedClean), model.RuntimeRequestDeliveryReplayClaimed, nextClaimToken)
+	if err != nil {
+		return false, errors.Wrap(err, "failed to encode replay delivery metadata for AgentRuntimeRequest")
 	}
 
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	owned, err := s.lockAndVerifyEnvNodeTx(tx, envID, expectedNodeID, requireNodeMatch)
+	if err != nil {
+		return false, err
+	}
+	if !owned {
+		return false, nil
+	}
+
+	// Compare status, resolvedat, non-reusable claim_token, undelivered delivery state, AND exact
+	// canonical response payload (jsonb equality) so same-millisecond ABA (e.g., acceptForSession
+	// rolled back and retried as accept within the same ms) can NEVER match or replay stale payloads.
 	query := s.getQueryBuilder().
 		Update(agentRuntimeRequestsTable).
+		Set("response", nextStored).
 		Set("resolvedat", nextResolvedAt).
-		Where(where)
+		Where(sq.And{
+			sq.Eq{
+				"id":         id,
+				"status":     string(expectedStatus),
+				"resolvedat": expectedResolvedAt,
+			},
+			sq.Expr(
+				"(response->'"+runtimeRequestDeliveryMetaKey+"'->>'state') IN (?, ?)",
+				model.RuntimeRequestDeliveryPending,
+				model.RuntimeRequestDeliveryReplayClaimed,
+			),
+			sq.Expr(
+				"COALESCE(response->'"+runtimeRequestDeliveryMetaKey+"'->>'claim_token', '') = ?",
+				expectedClaimToken,
+			),
+			sq.Expr(
+				"CASE WHEN (response->'"+runtimeRequestDeliveryMetaKey+"'->'raw_value') IS NOT NULL THEN response->'"+runtimeRequestDeliveryMetaKey+"'->'raw_value' ELSE response - '"+runtimeRequestDeliveryMetaKey+"' END = ?::jsonb",
+				expectedClean,
+			),
+		})
 
-	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
+	res, err := tx.ExecBuilder(query)
 	if err != nil {
 		return false, errors.Wrapf(err, "failed to claim replay for AgentRuntimeRequest id=%s env=%s", id, envID)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return false, errors.Wrap(err, "failed to read RowsAffected on ClaimResolvedRuntimeRequestReplay")
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if err = tx.Commit(); err != nil {
+		return false, errors.Wrap(err, "commit_transaction")
+	}
+	return true, nil
+}
+
+func (s *SqlAgentHarnessStore) MarkRuntimeRequestDelivered(
+	rctx request.CTX,
+	id string,
+	expectedStatus model.AgentRuntimeRequestStatus,
+	expectedClaimToken string,
+) (bool, error) {
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedClaimToken == "" {
+		return false, nil
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("response", sq.Expr(
+			"CASE WHEN (response->'"+runtimeRequestDeliveryMetaKey+"'->'raw_value') IS NOT NULL THEN response->'"+runtimeRequestDeliveryMetaKey+"'->'raw_value' ELSE response - '"+runtimeRequestDeliveryMetaKey+"' END",
+		)).
+		Where(sq.And{
+			sq.Eq{
+				"id":     id,
+				"status": string(expectedStatus),
+			},
+			sq.Expr(
+				"COALESCE(response->'"+runtimeRequestDeliveryMetaKey+"'->>'claim_token', '') = ?",
+				expectedClaimToken,
+			),
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to mark AgentRuntimeRequest id=%s delivered", id)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on MarkRuntimeRequestDelivered")
 	}
 	return n > 0, nil
 }
@@ -2718,8 +2916,9 @@ func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(
 	id string,
 	expectedStatus model.AgentRuntimeRequestStatus,
 	expectedResolvedAt int64,
+	expectedClaimToken string,
 ) (bool, error) {
-	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 {
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 || expectedClaimToken == "" {
 		return false, nil
 	}
 
@@ -2728,10 +2927,20 @@ func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(
 		Set("status", string(model.AgentRuntimeRequestStatusPending)).
 		Set("response", "{}").
 		Set("resolvedat", 0).
-		Where(sq.Eq{
-			"id":         id,
-			"status":     string(expectedStatus),
-			"resolvedat": expectedResolvedAt,
+		Where(sq.And{
+			sq.Eq{
+				"id":         id,
+				"status":     string(expectedStatus),
+				"resolvedat": expectedResolvedAt,
+			},
+			sq.Expr(
+				"COALESCE(response->'"+runtimeRequestDeliveryMetaKey+"'->>'state', '') = ?",
+				model.RuntimeRequestDeliveryPending,
+			),
+			sq.Expr(
+				"COALESCE(response->'"+runtimeRequestDeliveryMetaKey+"'->>'claim_token', '') = ?",
+				expectedClaimToken,
+			),
 		})
 
 	res, err := s.GetMaster().ExecBuilder(query)

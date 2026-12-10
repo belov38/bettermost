@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1125,21 +1126,32 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	})
 	require.NoError(t, err)
 
-	claimedWrong, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, "other-node", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), model.GetMillis())
+	claim1Token := model.NewId()
+	claimedWrong, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, "other-node", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`), claim1Token, model.GetMillis())
 	require.NoError(t, err)
 	assert.False(t, claimedWrong, "wrong connectednodeid must not claim pending request")
 
 	fencedResolvedAt := model.GetMillis()
-	claimedRight, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), fencedResolvedAt)
+	claimedRight, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`), claim1Token, fencedResolvedAt)
 	require.NoError(t, err)
 	assert.True(t, claimedRight, "matching connectednodeid must atomically claim pending request")
 
-	// Reverting with wrong resolvedAt is a no-op; reverting with exact status+resolvedAt restores pending!
-	revertedWrong, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt+1)
+	// External GetRuntimeRequest strips internal __bm_delivery metadata from Response while exposing DeliveryState.
+	loadedClaim1, err := hs.GetRuntimeRequest(rctx, reqFenced.Id)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"decision":"acceptForSession"}`, string(loadedClaim1.Response))
+	assert.Equal(t, model.RuntimeRequestDeliveryPending, loadedClaim1.DeliveryState)
+	assert.Equal(t, claim1Token, loadedClaim1.DeliveryClaimToken)
+
+	// Reverting with wrong resolvedAt or wrong claimToken is a no-op; reverting with exact status+resolvedAt+claimToken restores pending!
+	revertedWrong, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt+1, claim1Token)
 	require.NoError(t, err)
 	assert.False(t, revertedWrong)
+	revertedWrongTok, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt, "wrong-tok")
+	require.NoError(t, err)
+	assert.False(t, revertedWrongTok)
 
-	revertedRight, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt)
+	revertedRight, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt, claim1Token)
 	require.NoError(t, err)
 	assert.True(t, revertedRight)
 
@@ -1147,25 +1159,51 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRuntimeRequestStatusPending, reqFencedAfter.Status)
 	assert.Equal(t, int64(0), reqFencedAfter.ResolvedAt)
+	assert.Empty(t, reqFencedAfter.DeliveryState)
 
-	// Re-resolve reqFenced, then verify ClaimResolvedRuntimeRequestReplay fences on node + resolvedAt
-	// and blocks any subsequent stale RevertRuntimeRequestToPending with the earlier resolvedAt.
-	reResolvedAt := model.GetMillis()
-	require.NoError(t, hs.ResolveRuntimeRequest(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), reResolvedAt))
+	// Critical Finding 1 (same-millisecond ABA): re-claim in the EXACT SAME millisecond fencedResolvedAt
+	// with the same status (approved) but a DIFFERENT payload ("accept" vs "acceptForSession").
+	// A stale replay attempt carrying claim1Token + "acceptForSession" MUST match 0 rows!
+	claim2Token := model.NewId()
+	claimed2, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), claim2Token, fencedResolvedAt)
+	require.NoError(t, err)
+	assert.True(t, claimed2)
 
-	replayWrongNode, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, "other-node", true, model.AgentRuntimeRequestStatusApproved, reResolvedAt, reResolvedAt+10)
+	staleABAReplay, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`), fencedResolvedAt, claim1Token, model.NewId(), fencedResolvedAt+10)
+	require.NoError(t, err)
+	assert.False(t, staleABAReplay, "same-ms ABA with stale acceptForSession payload/token must NOT match")
+
+	stalePayloadReplay, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`), fencedResolvedAt, claim2Token, model.NewId(), fencedResolvedAt+10)
+	require.NoError(t, err)
+	assert.False(t, stalePayloadReplay, "mismatched response payload must NOT match even with current claimToken")
+
+	replayWrongNode, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, "other-node", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), fencedResolvedAt, claim2Token, model.NewId(), fencedResolvedAt+10)
 	require.NoError(t, err)
 	assert.False(t, replayWrongNode)
 
-	replayClaimed, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, reResolvedAt, reResolvedAt+10)
+	replayToken := model.NewId()
+	replayClaimed, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), fencedResolvedAt, claim2Token, replayToken, fencedResolvedAt+10)
 	require.NoError(t, err)
 	assert.True(t, replayClaimed)
 
-	staleRevertAfterReplay, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, reResolvedAt)
+	// Stale rollback after replay_claimed must match 0 rows!
+	staleRevertAfterReplay, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, fencedResolvedAt, claim2Token)
 	require.NoError(t, err)
-	assert.False(t, staleRevertAfterReplay, "stale rollback must match 0 rows after replay advanced resolvedAt")
+	assert.False(t, staleRevertAfterReplay, "stale rollback must match 0 rows after replay advanced state")
 
-	// Verify InterruptRunIfEnvNodeMatches fences on connectednodeid and executing run status.
+	// MarkRuntimeRequestDelivered strips __bm_delivery cleanly and marks the request delivered.
+	markedDelivered, err := hs.MarkRuntimeRequestDelivered(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, replayToken)
+	require.NoError(t, err)
+	assert.True(t, markedDelivered)
+
+	loadedDelivered, err := hs.GetRuntimeRequest(rctx, reqFenced.Id)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"decision":"accept"}`, string(loadedDelivered.Response))
+	assert.True(t, loadedDelivered.IsDelivered())
+	assert.False(t, loadedDelivered.IsDeliveryPending())
+
+	// Verify InterruptRunIfEnvNodeMatches fences on connectednodeid (via FOR UPDATE against MVCC
+	// snapshot races!) and atomically expires pending requests in the same transaction.
 	fencedRun, err := hs.SaveRun(rctx, &model.AgentRun{
 		AgentThreadId:  th1.Id,
 		DriverKind:     model.AgentDriverCodex,
@@ -1176,12 +1214,65 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	})
 	require.NoError(t, err)
 	require.NoError(t, hs.UpdateRunStatus(rctx, fencedRun.Id, model.AgentRunStatusRunning, "", "", "", nil, 0))
+	fencedRunPendingReq, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           fencedRun.Id,
+		AgentThreadId:   th1.Id,
+		NativeRequestId: "nat_fenced_run_pending",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+	})
+	require.NoError(t, err)
+
+	// Major Finding 2 (Postgres MVCC FOR UPDATE proof): hold a FOR UPDATE lock on agentenvironments
+	// in an overlapping transaction while updating connectednodeid -> "pod-new", launch
+	// InterruptRunIfEnvNodeMatches expecting envOwnerNode concurrently, then commit the ownership
+	// transfer; InterruptRunIfEnvNodeMatches MUST see "pod-new" and return false (0 rows)!
+	if rawDB := ss.GetInternalMasterDB(); rawDB != nil {
+		tx, txErr := rawDB.Begin()
+		require.NoError(t, txErr)
+		var lockedNode string
+		require.NoError(t, tx.QueryRow("SELECT connectednodeid FROM agentenvironments WHERE id = $1 FOR UPDATE", env1).Scan(&lockedNode))
+		require.Equal(t, envOwnerNode, lockedNode)
+
+		intResCh := make(chan struct {
+			ok  bool
+			err error
+		}, 1)
+		go func() {
+			ok, iErr := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
+			intResCh <- struct {
+				ok  bool
+				err error
+			}{ok: ok, err: iErr}
+		}()
+
+		// Give the concurrent InterruptRunIfEnvNodeMatches goroutine time to block on FOR UPDATE.
+		time.Sleep(80 * time.Millisecond)
+		_, updErr := tx.Exec("UPDATE agentenvironments SET connectednodeid = $1 WHERE id = $2", "pod-new", env1)
+		require.NoError(t, updErr)
+		require.NoError(t, tx.Commit())
+
+		res := <-intResCh
+		require.NoError(t, res.err)
+		assert.False(t, res.ok, "FOR UPDATE ownership check must observe committed handoff to pod-new instead of stale MVCC snapshot")
+
+		stillRunning, gErr := hs.GetRun(rctx, fencedRun.Id)
+		require.NoError(t, gErr)
+		assert.Equal(t, model.AgentRunStatusRunning, stillRunning.Status)
+
+		// Restore envOwnerNode for the remaining assertions below.
+		require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env1, model.AgentEnvStatusReady, envOwnerNode, model.GetMillis()))
+	}
+
 	intWrongNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, "other-node", true, "runner_disconnected", "lost", model.GetMillis())
 	require.NoError(t, err)
 	assert.False(t, intWrongNode)
 	intRightNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
 	require.NoError(t, err)
 	assert.True(t, intRightNode)
+	// Pending request on fencedRun MUST have been atomically expired in the same transaction!
+	expiredInTx, err := hs.GetRuntimeRequest(rctx, fencedRunPendingReq.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, expiredInTx.Status)
 	intAlreadyTerminal, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
 	require.NoError(t, err)
 	assert.False(t, intAlreadyTerminal)

@@ -897,6 +897,13 @@ func (m *memHarnessStore) InterruptRunIfEnvNodeMatches(_ request.CTX, runID stri
 	run.ErrorCode = errorCode
 	run.ErrorMessage = errorMessage
 	run.CompletedAt = completedAt
+	// Atomically expire pending requests for this run inside the same critical section.
+	for _, req := range m.requests {
+		if req != nil && req.RunId == runID && req.Status == model.AgentRuntimeRequestStatusPending {
+			req.Status = model.AgentRuntimeRequestStatusExpired
+			req.ResolvedAt = completedAt
+		}
+	}
 	return true, nil
 }
 
@@ -1036,7 +1043,7 @@ func (m *memHarnessStore) ResolveRuntimeRequest(_ request.CTX, id string, status
 	return nil
 }
 
-func (m *memHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(_ request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error) {
+func (m *memHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(_ request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, claimToken string, resolvedAt int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	req, ok := m.requests[id]
@@ -1062,22 +1069,35 @@ func (m *memHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(_ request.CTX, i
 	req.Status = status
 	if len(response) > 0 {
 		req.Response = append(json.RawMessage(nil), response...)
+	} else {
+		req.Response = json.RawMessage(`{}`)
 	}
 	if resolvedAt <= 0 {
 		resolvedAt = model.GetMillis()
 	}
+	if claimToken == "" {
+		claimToken = model.NewId()
+	}
 	req.ResolvedAt = resolvedAt
+	req.DeliveryState = model.RuntimeRequestDeliveryPending
+	req.DeliveryClaimToken = claimToken
 	return true, nil
 }
 
-func (m *memHarnessStore) ClaimResolvedRuntimeRequestReplay(_ request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error) {
+func (m *memHarnessStore) ClaimResolvedRuntimeRequestReplay(_ request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResponse json.RawMessage, expectedResolvedAt int64, expectedClaimToken string, nextClaimToken string, nextResolvedAt int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 {
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 || expectedClaimToken == "" {
 		return false, nil
 	}
 	req, ok := m.requests[id]
-	if !ok || req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt {
+	if !ok || req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt || req.DeliveryClaimToken != expectedClaimToken {
+		return false, nil
+	}
+	if !req.IsDeliveryPending() {
+		return false, nil
+	}
+	if !jsonBytesEqualCanonical(req.Response, expectedResponse) {
 		return false, nil
 	}
 	if envID != "" {
@@ -1093,26 +1113,48 @@ func (m *memHarnessStore) ClaimResolvedRuntimeRequestReplay(_ request.CTX, id st
 			return false, nil
 		}
 	}
+	if nextClaimToken == "" {
+		nextClaimToken = model.NewId()
+	}
 	if nextResolvedAt <= expectedResolvedAt {
 		nextResolvedAt = expectedResolvedAt + 1
 	}
 	req.ResolvedAt = nextResolvedAt
+	req.DeliveryState = model.RuntimeRequestDeliveryReplayClaimed
+	req.DeliveryClaimToken = nextClaimToken
 	return true, nil
 }
 
-func (m *memHarnessStore) RevertRuntimeRequestToPending(_ request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
+func (m *memHarnessStore) MarkRuntimeRequestDelivered(_ request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedClaimToken string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if id == "" || expectedClaimToken == "" {
+		return false, nil
+	}
+	req, ok := m.requests[id]
+	if !ok || req.Status != expectedStatus || req.DeliveryClaimToken != expectedClaimToken {
+		return false, nil
+	}
+	req.DeliveryState = ""
+	req.DeliveryClaimToken = ""
+	return true, nil
+}
+
+func (m *memHarnessStore) RevertRuntimeRequestToPending(_ request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, expectedClaimToken string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	req, ok := m.requests[id]
 	if !ok {
 		return false, nil
 	}
-	if req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt {
+	if req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt || req.DeliveryState != model.RuntimeRequestDeliveryPending || req.DeliveryClaimToken != expectedClaimToken {
 		return false, nil
 	}
 	req.Status = model.AgentRuntimeRequestStatusPending
 	req.Response = json.RawMessage(`{}`)
 	req.ResolvedAt = 0
+	req.DeliveryState = ""
+	req.DeliveryClaimToken = ""
 	return true, nil
 }
 
