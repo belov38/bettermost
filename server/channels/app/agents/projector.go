@@ -1967,6 +1967,18 @@ func (p *Projector) PublishThreadUpdated(ownerUserID string, thread *model.Agent
 	pub.Publish(evt)
 }
 
+// PublishThreadUpdatedContext emits the Harness extension agent_thread_updated event bounded by ctx
+// so a saturated WebSocket hub can never block an HTTP approval handler (Major #5).
+func (p *Projector) PublishThreadUpdatedContext(ctx context.Context, ownerUserID string, thread *model.AgentThread, action string) error {
+	if p.getPublisher() == nil || ownerUserID == "" || thread == nil {
+		return nil
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentThreadUpdated, "", "", ownerUserID, nil, "")
+	evt.Add("thread", thread)
+	evt.Add("action", action)
+	return p.publishEventContext(ctx, evt)
+}
+
 // PublishConversationUpdatedContext emits the conversation-level resync event bounded by ctx
 // so a still-stalled WebSocket hub cannot hang the caller's HTTP response (CodeRabbit #4874552572).
 func (p *Projector) PublishConversationUpdatedContext(ctx context.Context, ownerUserID, conversationID string) error {

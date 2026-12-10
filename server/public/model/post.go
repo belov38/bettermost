@@ -1608,6 +1608,16 @@ type UpdatePostOptions struct {
 	// "nouser") still attach. Empty keeps the session-user lookup. This
 	// does not change who the edit is attributed to.
 	FileCreatorID string
+
+	// ExpectedUpdateAt, when > 0, makes UpdatePost conditional on the stored
+	// post's UpdateAt matching ExpectedUpdateAt inside a row-locked store
+	// transaction, returning a 409 conflict error if modified concurrently.
+	ExpectedUpdateAt int64
+
+	// RequireNonTerminalHarness, when true, rejects UpdatePost with a 409
+	// conflict error if the stored post's harness_status prop is already a
+	// terminal AgentRunStatus.
+	RequireNonTerminalHarness bool
 }
 
 func DefaultUpdatePostOptions() *UpdatePostOptions {

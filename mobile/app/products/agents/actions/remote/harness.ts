@@ -234,13 +234,14 @@ export async function fetchHarnessThread(
     threadId: string,
 ): Promise<{data?: AgentThreadDetail; error?: string}> {
     try {
+        const fetchStartedSeq = harnessStore.getMutationSeq(serverUrl);
         const client = NetworkManager.getClient(serverUrl);
         const detail = await client.getHarnessThread(threadId);
         if (detail?.thread) {
             harnessStore.upsertThread(serverUrl, detail.thread);
         }
         for (const req of detail?.pending_requests ?? []) {
-            harnessStore.upsertRuntimeRequest(serverUrl, req);
+            harnessStore.upsertRuntimeRequest(serverUrl, req, fetchStartedSeq);
         }
         return {data: detail};
     } catch (error) {
@@ -359,9 +360,10 @@ export async function fetchHarnessRunDetail(
     runId: string,
 ): Promise<{data?: AgentRunDetail; error?: string}> {
     try {
+        const fetchStartedSeq = harnessStore.getMutationSeq(serverUrl);
         const client = NetworkManager.getClient(serverUrl);
         const detail = await client.getHarnessRun(runId);
-        harnessStore.setRunDetail(serverUrl, detail);
+        harnessStore.setRunDetail(serverUrl, detail, fetchStartedSeq);
         return {data: detail};
     } catch (error) {
         logError('[fetchHarnessRunDetail]', error);

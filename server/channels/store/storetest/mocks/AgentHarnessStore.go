@@ -573,34 +573,6 @@ func (_m *AgentHarnessStore) TouchReadyEnvironmentActivity(rctx request.CTX, id 
 	return r0, r1, r2, r3, r4
 }
 
-// UpdateResponsePostIfUnmodified provides a mock function with given fields: rctx, postID, expectedUpdateAt, message, props
-func (_m *AgentHarnessStore) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface) (*model.Post, error) {
-	ret := _m.Called(rctx, postID, expectedUpdateAt, message, props)
-
-	if len(ret) == 0 {
-		panic("no return value specified for UpdateResponsePostIfUnmodified")
-	}
-
-	var r0 *model.Post
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, string, model.StringInterface) (*model.Post, error)); ok {
-		return rf(rctx, postID, expectedUpdateAt, message, props)
-	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, string, model.StringInterface) *model.Post); ok {
-		r0 = rf(rctx, postID, expectedUpdateAt, message, props)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*model.Post)
-		}
-	}
-	if rf, ok := ret.Get(1).(func(request.CTX, string, int64, string, model.StringInterface) error); ok {
-		r1 = rf(rctx, postID, expectedUpdateAt, message, props)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
 // GetActiveProviderAuthAttempt provides a mock function with given fields: rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis
 func (_m *AgentHarnessStore) GetActiveProviderAuthAttempt(rctx request.CTX, ownerUserID string, sessionID string, envID string, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error) {
 	ret := _m.Called(rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis)

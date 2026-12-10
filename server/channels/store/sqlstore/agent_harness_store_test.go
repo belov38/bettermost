@@ -2436,14 +2436,23 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, model.AgentRunStatusRunning, gotActive.Status)
 
-			// Major #1: UpdateResponsePostIfUnmodified succeeds on matching UpdateAt + nonterminal status,
-			// and rejects with *store.ErrConflict on stale UpdateAt or already-terminal harness_status.
-			ch := &model.Channel{TeamId: model.NewId(), DisplayName: "R19", Name: "r19-" + model.NewId(), Type: model.ChannelTypeOpen}
+			// Round 20 Major #8: PostStore.UpdateIfUnmodified succeeds on matching UpdateAt + nonterminal status,
+			// creates an edit-history archive row, bumps root-post UpdateAt, and rejects with *store.ErrConflict
+			// on stale UpdateAt or already-terminal harness_status without creating extra archive rows!
+			ch := &model.Channel{TeamId: model.NewId(), DisplayName: "R20", Name: "r20-" + model.NewId(), Type: model.ChannelTypeOpen}
 			savedCh, err := ss.Channel().Save(rctx, ch, -1)
 			require.NoError(t, err)
+			rootPost, err := ss.Post().Save(rctx, &model.Post{
+				UserId:    ownerID,
+				ChannelId: savedCh.Id,
+				Message:   "root prompt",
+			})
+			require.NoError(t, err)
+			rootUpdateBefore := rootPost.UpdateAt
 			savedPost, err := ss.Post().Save(rctx, &model.Post{
 				UserId:    ownerID,
 				ChannelId: savedCh.Id,
+				RootId:    rootPost.Id,
 				Message:   "prefix",
 				Props:     model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
 			})
@@ -2451,30 +2460,101 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			staleUpdateAt := savedPost.UpdateAt
 
 			// Pod A writes "prefix + tail" and marks interrupted cleanly.
-			winner, err := hs.UpdateResponsePostIfUnmodified(rctx, savedPost.Id, staleUpdateAt, "prefix + tail", model.StringInterface{
-				"harness_status": string(model.AgentRunStatusInterrupted),
-			})
+			newPostA := savedPost.Clone()
+			newPostA.Message = "prefix + tail"
+			newPostA.AddProp("harness_status", string(model.AgentRunStatusInterrupted))
+			winner, err := ss.Post().UpdateIfUnmodified(rctx, newPostA, savedPost, staleUpdateAt, true)
 			require.NoError(t, err)
 			assert.Equal(t, "prefix + tail", winner.Message)
 			assert.Greater(t, winner.UpdateAt, staleUpdateAt)
 
+			// Verify edit-history archive row was created AND root-post UpdateAt was bumped.
+			var historyCount int
+			err = sqlStore.GetMaster().Get(&historyCount, `SELECT COUNT(*) FROM Posts WHERE OriginalId = $1 AND DeleteAt > 0`, savedPost.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 1, historyCount, "UpdateIfUnmodified must archive the pre-edit post version")
+			updatedRoot, err := ss.Post().GetSingle(rctx, rootPost.Id, false)
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, updatedRoot.UpdateAt, rootUpdateBefore, "UpdateIfUnmodified must update root post timestamp")
+
 			// Pod B retries with staleUpdateAt OR even winner.UpdateAt (now terminal) -> MUST fail with ErrConflict!
 			var conflict *store.ErrConflict
-			_, err = hs.UpdateResponsePostIfUnmodified(rctx, savedPost.Id, staleUpdateAt, "prefix", model.StringInterface{
-				"harness_status": string(model.AgentRunStatusInterrupted),
-			})
+			loserStale := savedPost.Clone()
+			loserStale.Message = "prefix"
+			loserStale.AddProp("harness_status", string(model.AgentRunStatusInterrupted))
+			_, err = ss.Post().UpdateIfUnmodified(rctx, loserStale, savedPost, staleUpdateAt, true)
 			require.Error(t, err)
 			require.ErrorAs(t, err, &conflict)
 
-			_, err = hs.UpdateResponsePostIfUnmodified(rctx, savedPost.Id, winner.UpdateAt, "prefix", model.StringInterface{
-				"harness_status": string(model.AgentRunStatusInterrupted),
-			})
+			loserTerminal := winner.Clone()
+			loserTerminal.Message = "prefix"
+			loserTerminal.AddProp("harness_status", string(model.AgentRunStatusInterrupted))
+			_, err = ss.Post().UpdateIfUnmodified(rctx, loserTerminal, winner, winner.UpdateAt, true)
 			require.Error(t, err)
 			require.ErrorAs(t, err, &conflict)
+
+			// Conflicting updates must NOT create extra edit-history rows or overwrite winner.
+			err = sqlStore.GetMaster().Get(&historyCount, `SELECT COUNT(*) FROM Posts WHERE OriginalId = $1 AND DeleteAt > 0`, savedPost.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 1, historyCount, "conflicting UpdateIfUnmodified must not create extra archive rows")
 
 			persisted, err := ss.Post().GetSingle(rctx, savedPost.Id, false)
 			require.NoError(t, err)
 			assert.Equal(t, "prefix + tail", persisted.Message, "competing update must never overwrite finalized post")
+
+			// Round 20 Major #9: deadline-free outer context (context.Background()) + connect_timeout=1
+			// where startup succeeds quickly and checkTSA stalls forever -> MUST abort promptly via dialCtx deadline!
+			_, rewriteStallDSN := parseAndRewritePostgresDSN(t, *sqlStore.settings.DataSource)
+			lnStall, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = lnStall.Close() })
+			stallDone := make(chan struct{})
+			t.Cleanup(func() { close(stallDone) })
+			go func() {
+				nc, aErr := lnStall.Accept()
+				if aErr != nil {
+					return
+				}
+				defer func() { _ = nc.Close() }()
+				var hdr [8]byte
+				if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
+					return
+				}
+				msgLen := int(binary.BigEndian.Uint32(hdr[0:4]))
+				protoCode := binary.BigEndian.Uint32(hdr[4:8])
+				if protoCode == 80877103 {
+					_, _ = nc.Write([]byte{'N'})
+					if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
+						return
+					}
+					msgLen = int(binary.BigEndian.Uint32(hdr[0:4]))
+				}
+				if msgLen > 8 && msgLen < 64*1024 {
+					rem := make([]byte, msgLen-8)
+					if _, rErr := io.ReadFull(nc, rem); rErr != nil {
+						return
+					}
+				}
+				// Startup completes fast, then intentionally NEVER replies to checkTSA query.
+				_, _ = nc.Write([]byte{'R', 0, 0, 0, 8, 0, 0, 0, 0, 'Z', 0, 0, 0, 5, 'I'})
+				<-stallDone
+			}()
+			baseStallDSN := rewriteStallDSN(lnStall.Addr().String())
+			stallDSN := overridePostgresDSNParams(t, baseStallDSN, map[string]string{
+				"sslmode":              "disable",
+				"connect_timeout":      "1",
+				"target_session_attrs": "read-write",
+			})
+			stallConnector, err := newTrackedPQConnector(stallDSN)
+			require.NoError(t, err)
+			stallStart := time.Now()
+			stallConn, stallErr := stallConnector.Connect(context.Background())
+			stallElapsed := time.Since(stallStart)
+			if stallConn != nil {
+				_ = stallConn.Close()
+			}
+			require.Error(t, stallErr, "deadline-free Connect(context.Background()) with connect_timeout=1 must abort stalled checkTSA")
+			assert.Less(t, stallElapsed, 3*time.Second, "stalled checkTSA with connect_timeout=1 must abort promptly, not hang indefinitely")
 
 			// CodeRabbit #4875560059: verify the reverse timeout ordering (connect_timeout=1 shorter than
 			// outer Connect deadline=4s): startup succeeds quickly, pq clears its deadline before checkTSA,
@@ -2554,16 +2634,11 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			}()
 
 			baseRevDSN := rewriteRevDSN(lnRev.Addr().String())
-			var revDSN string
-			if strings.HasPrefix(baseRevDSN, "postgres://") || strings.HasPrefix(baseRevDSN, "postgresql://") {
-				sep := "?"
-				if strings.Contains(baseRevDSN, "?") {
-					sep = "&"
-				}
-				revDSN = baseRevDSN + sep + "sslmode=disable&connect_timeout=1&target_session_attrs=read-write"
-			} else {
-				revDSN = baseRevDSN + " sslmode=disable connect_timeout=1 target_session_attrs=read-write"
-			}
+			revDSN := overridePostgresDSNParams(t, baseRevDSN, map[string]string{
+				"sslmode":              "disable",
+				"connect_timeout":      "1",
+				"target_session_attrs": "read-write",
+			})
 			revConnector, err := newTrackedPQConnector(revDSN)
 			require.NoError(t, err)
 			outerCtx, outerCancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -2630,4 +2705,39 @@ func parseAndRewritePostgresDSN(t *testing.T, dsn string) (string, func(proxyAdd
 		}
 		return strings.Join(out, " ")
 	}
+}
+
+func overridePostgresDSNParams(t *testing.T, dsn string, overrides map[string]string) string {
+	t.Helper()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		require.NoError(t, err)
+		q := u.Query()
+		for k, v := range overrides {
+			q.Set(k, v)
+		}
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	parts := strings.Fields(dsn)
+	seen := make(map[string]bool, len(overrides))
+	out := make([]string, 0, len(parts)+len(overrides))
+	for _, p := range parts {
+		if k, _, ok := strings.Cut(p, "="); ok {
+			if v, replace := overrides[k]; replace {
+				if !seen[k] {
+					out = append(out, k+"="+v)
+					seen[k] = true
+				}
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	for k, v := range overrides {
+		if !seen[k] {
+			out = append(out, k+"="+v)
+		}
+	}
+	return strings.Join(out, " ")
 }

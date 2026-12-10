@@ -1379,27 +1379,6 @@ func (s *RetryLayerAgentHarnessStore) TouchReadyEnvironmentActivity(rctx request
 
 }
 
-func (s *RetryLayerAgentHarnessStore) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface) (*model.Post, error) {
-
-	tries := 0
-	for {
-		result, err := s.AgentHarnessStore.UpdateResponsePostIfUnmodified(rctx, postID, expectedUpdateAt, message, props)
-		if err == nil {
-			return result, nil
-		}
-		if !isRepeatableError(err) {
-			return result, err
-		}
-		tries++
-		if tries >= 3 {
-			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
-			return result, err
-		}
-		timepkg.Sleep(100 * timepkg.Millisecond)
-	}
-
-}
-
 func (s *RetryLayerAgentHarnessStore) GetActiveProviderAuthAttempt(rctx request.CTX, ownerUserID string, sessionID string, envID string, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error) {
 
 	tries := 0
@@ -12493,6 +12472,27 @@ func (s *RetryLayerPostStore) Update(rctx request.CTX, newPost *model.Post, oldP
 	tries := 0
 	for {
 		result, err := s.PostStore.Update(rctx, newPost, oldPost)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerPostStore) UpdateIfUnmodified(rctx request.CTX, newPost *model.Post, oldPost *model.Post, expectedUpdateAt int64, requireNonTerminalHarness bool) (*model.Post, error) {
+
+	tries := 0
+	for {
+		result, err := s.PostStore.UpdateIfUnmodified(rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness)
 		if err == nil {
 			return result, nil
 		}

@@ -1013,10 +1013,6 @@ func (m *memHarnessStore) TransitionPendingRevokedRunsToCode(_ request.CTX, envI
 	return nil
 }
 
-func (m *memHarnessStore) UpdateResponsePostIfUnmodified(_ request.CTX, postID string, _ int64, _ string, _ model.StringInterface) (*model.Post, error) {
-	return nil, store.NewErrNotFound("Post", postID)
-}
-
 func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
 	rmu := m.runTxMutex(id)
 	rmu.Lock()

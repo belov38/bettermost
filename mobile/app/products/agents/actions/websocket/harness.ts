@@ -82,6 +82,7 @@ export async function reconcileHarnessConversation(
     }
 
     try {
+        const fetchStartedSeq = harnessStore.getMutationSeq(serverUrl);
         const client = NetworkManager.getClient(serverUrl);
         const threadDetail = await client.getHarnessThread(conversationId);
         if (threadDetail?.thread) {
@@ -89,7 +90,7 @@ export async function reconcileHarnessConversation(
         }
         for (const req of threadDetail?.pending_requests ?? []) {
             if (req?.id) {
-                harnessStore.upsertRuntimeRequest(serverUrl, req);
+                harnessStore.upsertRuntimeRequest(serverUrl, req, fetchStartedSeq);
             }
             if (req?.run_id) {
                 runIds.add(req.run_id);

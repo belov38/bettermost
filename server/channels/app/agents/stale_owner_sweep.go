@@ -204,6 +204,12 @@ func (o *Orchestrator) runPeriodicStaleOwnerSweep(ctx context.Context, mutex *cl
 	if !o.isEnabled() || o.isClosed() || ctx.Err() != nil {
 		return
 	}
+	// Run pod-local detached-snapshot cache reconciliation on EVERY pod's sweep tick BEFORE
+	// attempting to acquire the global cluster sweep mutex so a pod that loses the global lock
+	// still reclaims lost-ACK snapshots promptly (Minor #11).
+	localCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()).WithContext(ctx))
+	o.reconcileDetachedSnapshots(localCtx, o.detachedSnapshotMinAge())
+
 	if mutex != nil {
 		locked, err := mutex.TryLock()
 		if err != nil {

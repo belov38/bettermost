@@ -257,27 +257,46 @@ func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, mes
 	return nil
 }
 
-// UpdateResponsePostIfUnmodified applies a terminal response-post write conditionally on
-// expectedUpdateAt AND nonterminal harness_status inside a row-locked PostgreSQL transaction
-// so a competing repair sweep holding a stale pre-repair checkpoint can never overwrite an
-// already-repaired or already-finalized post (Major #1).
+// UpdateResponsePostIfUnmodified applies a terminal response-post write through the full
+// App.UpdatePost path (preserving MessageWillBeUpdated hooks, edit-history archiving, root-post
+// revision updates, and post-commit broadcast) with row-locked CAS preconditions on
+// expectedUpdateAt and nonterminal harness_status (Majors #1 & #8).
 func (h *harnessAppHost) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface, _ bool) error {
 	a := h.app()
 	masterCtx := store.RequestContextWithMaster(rctx)
-	updated, err := h.ch.srv.Store().AgentHarness().UpdateResponsePostIfUnmodified(masterCtx, postID, expectedUpdateAt, message, props)
-	if err != nil {
-		if _, ok := errors.AsType[*store.ErrConflict](err); ok {
+	existing, appErr := a.GetSinglePost(masterCtx, postID, false)
+	if appErr != nil {
+		return appErr
+	}
+	if existing.DeleteAt != 0 {
+		return store.NewErrNotFound("Post", postID)
+	}
+	if expectedUpdateAt > 0 && existing.UpdateAt != expectedUpdateAt {
+		return agents.ErrPostUpdateConflict
+	}
+	if statusStr, _ := existing.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
+		return agents.ErrPostUpdateConflict
+	}
+	updated := existing.Clone()
+	// Never overwrite a non-empty persisted response with an empty string (e.g. on replay after stream eviction).
+	if message != "" || existing.Message == "" {
+		updated.Message = message
+	}
+	for k, v := range props {
+		updated.AddProp(k, v)
+	}
+	_, _, appErr = a.UpdatePost(masterCtx, updated, &model.UpdatePostOptions{
+		ExpectedUpdateAt:          expectedUpdateAt,
+		RequireNonTerminalHarness: true,
+	})
+	if appErr != nil {
+		if appErr.StatusCode == http.StatusConflict {
 			return agents.ErrPostUpdateConflict
 		}
-		return err
-	}
-	if updated != nil {
-		rpost := a.PreparePostForClientWithEmbedsAndImages(rctx, updated, &model.PreparePostForClientOpts{IsEditPost: true, IncludePriority: true})
-		rpost.IsFollowing = nil
-		wsMsg := model.NewWebSocketEvent(model.WebsocketEventPostEdited, "", rpost.ChannelId, "", nil, "")
-		a.markPostDeliveryForBroadcast(rctx, wsMsg, rpost)
-		_ = a.publishWebsocketEventForPost(rctx, rpost, wsMsg)
-		a.invalidateCacheForChannelPosts(rpost.ChannelId)
+		if _, ok := errors.AsType[*store.ErrConflict](appErr); ok {
+			return agents.ErrPostUpdateConflict
+		}
+		return appErr
 	}
 	return nil
 }

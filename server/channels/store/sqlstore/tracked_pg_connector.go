@@ -142,15 +142,14 @@ func (d *trackedPQDialer) DialContext(ctx context.Context, network, address stri
 		return nil, err
 	}
 	// Wrap the newly dialed net.Conn in an acquisition deadline guard clamped to the outer
-	// Connect(ctx) deadline (NOT pq's shorter connect_timeout child deadline). During startup,
-	// pq's shorter connect_timeout is still honored via min(t, outerDeadline); when pq calls
-	// SetDeadline(time.Time{}) before checkTSA, acquiringNetConn restores outerDeadline instead
-	// of clearing to infinity or prematurely truncating to connect_timeout (Major #4 / CR #4875560059).
+	// Connect(ctx) deadline when present, and falling back to dialCtx's deadline (connect_timeout)
+	// when the outer Connect(ctx) has NO deadline (e.g. context.Background() during background
+	// pool open) so checkTSA can never hang indefinitely on a silent proxy (Major #9 / CR #4875560059).
 	slot, _ := ctx.Value(trackedNetConnSlotKey{}).(*trackedNetConnSlot)
 	var dl time.Time
 	var hasDL bool
-	if slot != nil {
-		dl, hasDL = slot.outerDeadline, slot.hasOuterDeadline
+	if slot != nil && slot.hasOuterDeadline {
+		dl, hasDL = slot.outerDeadline, true
 	} else {
 		dl, hasDL = ctx.Deadline()
 	}

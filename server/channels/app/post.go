@@ -1039,6 +1039,14 @@ func (a *App) UpdatePost(rctx request.CTX, receivedUpdatedPost *model.Post, upda
 		appErr = model.NewAppError("UpdatePost", "api.post.update_post.permissions_details.app_error", map[string]any{"PostId": receivedUpdatedPost.Id}, "", http.StatusBadRequest)
 		return nil, false, appErr
 	}
+	if updatePostOptions.ExpectedUpdateAt > 0 && oldPost.UpdateAt != updatePostOptions.ExpectedUpdateAt {
+		return nil, false, model.NewAppError("UpdatePost", "app.post.update.conflict.app_error", nil, "", http.StatusConflict).Wrap(store.NewErrConflict("Post", nil, "post updateat modified concurrently"))
+	}
+	if updatePostOptions.RequireNonTerminalHarness {
+		if statusStr, _ := oldPost.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
+			return nil, false, model.NewAppError("UpdatePost", "app.post.update.conflict.app_error", nil, "", http.StatusConflict).Wrap(store.NewErrConflict("Post", nil, "post already finalized"))
+		}
+	}
 
 	if oldPost.Type == model.PostTypeBurnOnRead {
 		return nil, false, model.NewAppError("UpdatePost", "api.post.update_post.burn_on_read.app_error", nil, "", http.StatusBadRequest)
@@ -1195,8 +1203,16 @@ func (a *App) UpdatePost(rctx request.CTX, receivedUpdatedPost *model.Post, upda
 		newPost.Metadata = oldPost.Metadata
 	}
 
-	rpost, nErr := a.Srv().Store().Post().Update(rctx, newPost, oldPost)
+	var rpost *model.Post
+	if updatePostOptions.ExpectedUpdateAt > 0 || updatePostOptions.RequireNonTerminalHarness {
+		rpost, nErr = a.Srv().Store().Post().UpdateIfUnmodified(rctx, newPost, oldPost, updatePostOptions.ExpectedUpdateAt, updatePostOptions.RequireNonTerminalHarness)
+	} else {
+		rpost, nErr = a.Srv().Store().Post().Update(rctx, newPost, oldPost)
+	}
 	if nErr != nil {
+		if _, isConflict := errors.AsType[*store.ErrConflict](nErr); isConflict {
+			return nil, false, model.NewAppError("UpdatePost", "app.post.update.conflict.app_error", nil, "", http.StatusConflict).Wrap(nErr)
+		}
 		switch {
 		case errors.As(nErr, &appErr):
 			return nil, false, appErr

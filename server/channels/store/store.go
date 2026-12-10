@@ -165,7 +165,6 @@ type AgentHarnessStore interface {
 	ListPendingRevokedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error)
 	FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error
 	TransitionPendingRevokedRunsToCode(rctx request.CTX, envID string, runIDs []string, nextErrorCode string) error
-	UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface) (*model.Post, error)
 	UpdateRunStatus(rctx request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error
 	UpdateRunStatusFromExpected(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRunStatus, status model.AgentRunStatus, errorCode string, errorMessage string, completedAt int64) (bool, error)
 	CountActiveRunsByEnv(rctx request.CTX, envID string) (int64, error)
@@ -577,6 +576,7 @@ type PostStore interface {
 	SaveMultiple(rctx request.CTX, posts []*model.Post) ([]*model.Post, int, error)
 	Save(rctx request.CTX, post *model.Post) (*model.Post, error)
 	Update(rctx request.CTX, newPost *model.Post, oldPost *model.Post) (*model.Post, error)
+	UpdateIfUnmodified(rctx request.CTX, newPost *model.Post, oldPost *model.Post, expectedUpdateAt int64, requireNonTerminalHarness bool) (*model.Post, error)
 	Get(rctx request.CTX, id string, opts model.GetPostsOptions, userID string, sanitizeOptions map[string]bool) (*model.PostList, error)
 	GetSingle(rctx request.CTX, id string, inclDeleted bool) (*model.Post, error)
 	Delete(rctx request.CTX, postID string, timestamp int64, deleteByID string) error

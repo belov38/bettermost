@@ -941,7 +941,9 @@ func (g *RunnerGateway) CloseEnvironmentFencedWithRev(envID string, intentionalS
 		if connRev == 0 {
 			connRev = conn.helloStatusRev
 		}
-		if expectedMaxConnRev > 0 && connRev > expectedMaxConnRev {
+		// When expectedMaxConnRev > 0, reject closure both when the current connection has a
+		// newer revision AND when it has no established revision (<= 0, e.g. SQL claim failed) (Major #7).
+		if expectedMaxConnRev > 0 && (connRev <= 0 || connRev > expectedMaxConnRev) {
 			g.mu.Unlock()
 			emu.Unlock()
 			return false
@@ -969,7 +971,7 @@ func (g *RunnerGateway) CloseEnvironmentFencedWithRev(envID string, intentionalS
 			emu.Unlock()
 			return false
 		}
-		if expectedMaxConnRev > 0 && entry.connectStatusRev > expectedMaxConnRev {
+		if expectedMaxConnRev > 0 && (entry.connectStatusRev <= 0 || entry.connectStatusRev > expectedMaxConnRev) {
 			g.mu.Unlock()
 			emu.Unlock()
 			return false
@@ -1781,8 +1783,17 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		if g.suppressedGraceGen[conn.envID] == conn.gen {
 			delete(g.suppressedGraceGen, conn.envID)
 		}
+		wasClosed := g.closed
+		onDisconnect := g.cfg.OnRunnerDisconnect
+		envID := conn.envID
+		removedGen := conn.gen
 		g.mu.Unlock()
 		emu.Unlock()
+		// Whichever path actually removes the connection under envMu owns invoking
+		// OnRunnerDisconnect once (skipping only during permanent Shutdown) (Minor #12).
+		if !wasClosed && onDisconnect != nil {
+			onDisconnect(context.Background(), envID, removedGen)
+		}
 		return
 	}
 

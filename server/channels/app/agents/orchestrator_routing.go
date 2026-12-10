@@ -192,8 +192,12 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 //  3. Otherwise, pre-existing/recovered queued runs require a verified complete hello on curGen.
 //  4. Atomically reserves dispatchedRuns[runID] = curGen BEFORE releasing envMu, and rolls back
 //     the reservation ONLY on a definite CommandRejectedPreWrite error.
-func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID string, payload ServerStartTurnPayload, freshlyAdmittedRemote bool, observedEnvRev int64) (uint64, error) {
+func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID string, payload ServerStartTurnPayload, freshlyAdmittedRemote bool, capturedOwnerNodeID string, observedEnvRev int64) (uint64, error) {
 	if o.gateway == nil {
+		return 0, ErrRunnerNotConnected
+	}
+	capturedOwnerNodeID = strings.TrimSpace(capturedOwnerNodeID)
+	if capturedOwnerNodeID != "" && capturedOwnerNodeID != o.nodeID {
 		return 0, ErrRunnerNotConnected
 	}
 	var (
@@ -266,12 +270,28 @@ func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID str
 	return targetGen, nil
 }
 
-func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool, observedEnvRev int64) (uint64, bool, error) {
-	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, observedEnvRev)
-		return gen, false, err
+func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool, capturedOwnerNodeID string, observedEnvRev int64) (uint64, bool, error) {
+	capturedOwnerNodeID = strings.TrimSpace(capturedOwnerNodeID)
+	// Require exact recipient match against capturedOwnerNodeID: if SaveRun captured ownership
+	// on another pod (capturedOwnerNodeID != o.nodeID), NEVER dispatch locally to a surviving
+	// stale socket on this pod (Major #3).
+	if capturedOwnerNodeID == "" || capturedOwnerNodeID == o.nodeID {
+		if o.gateway != nil && o.gateway.IsConnected(envID) {
+			gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, capturedOwnerNodeID, observedEnvRev)
+			return gen, false, err
+		}
 	}
-	if target := o.resolvePresentPeerForEnv(masterCtx, envID); target != "" {
+	if o.runnerRouter == nil {
+		return 0, false, ErrRunnerNotConnected
+	}
+	target := capturedOwnerNodeID
+	if target == "" || target == o.nodeID {
+		target = o.resolvePresentPeerForEnv(masterCtx, envID)
+	}
+	if target != "" && target != o.nodeID {
+		if !o.runnerRouter.IsPeerPresent(target) {
+			return 0, true, ErrPeerUnavailable
+		}
 		if !o.runnerRouter.IsPeerLive(target) {
 			return 0, true, ErrPeerRoutingUnsupported
 		}
@@ -452,7 +472,10 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 			if expectedTokenHash == "" {
 				expectedTokenHash = strings.TrimSpace(fresh.AuthTokenHash)
 			}
-			if fresh.UpdateAt > expectedMaxConnRev {
+			// Keep the operation's original expectedMaxConnRev ceiling strictly immutable across
+			// owner rediscovery so ownership moving to a replacement socket with a higher revision
+			// can never authorize closing that replacement (Major #7).
+			if expectedMaxConnRev == 0 {
 				expectedMaxConnRev = fresh.UpdateAt
 			}
 		}
@@ -768,7 +791,7 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 		}
 	}
 
-	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, observedEnvRev)
+	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, o.nodeID, observedEnvRev)
 	if err != nil {
 		return 0, err
 	}

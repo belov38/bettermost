@@ -2,6 +2,7 @@
 // See LICENSE.txt for license information.
 
 import {refetchConversation} from '@agents/actions/remote/conversation';
+import {fetchHarnessRunDetail} from '@agents/actions/remote/harness';
 import {isAgentHarnessEnabledForServer} from '@agents/queries/harness';
 import harnessStore from '@agents/store/harness_store';
 import NetworkManager from '@managers/network_manager';
@@ -272,5 +273,107 @@ describe('harness websocket event handlers', () => {
         expect(state.runDetailsByRunId.run1?.requests[0]?.status).toBe('approved');
         expect(state.runtimeRequestsById.req1?.status).toBe('approved');
         expect(state.runtimeRequestsById['req-stale']).toBeUndefined();
+    });
+
+    it('preserves newer WS approval updates and newly opened requests when a delayed resync GET resolves later (Round 20 Major #6)', async () => {
+        jest.mocked(isAgentHarnessEnabledForServer).mockResolvedValue(true);
+
+        const initialReq = {
+            id: 'req1',
+            run_id: 'run1',
+            agent_thread_id: 'th1',
+            kind: 'approval' as const,
+            status: 'pending' as const,
+            create_at: 11,
+            resolved_at: 0,
+        };
+        const baseThread: AgentThreadDetail['thread'] = {
+            id: 'th1',
+            owner_user_id: 'u1',
+            environment_id: 'env1',
+            channel_id: 'ch1',
+            root_post_id: 'p1',
+            bot_user_id: 'bot1',
+            title: 'Live Thread',
+            title_source: 'auto',
+            driver_kind: 'codex',
+            archived_at: 0,
+            create_at: 1,
+            update_at: 20,
+            delete_at: 0,
+        };
+        const baseRun: AgentRunDetail['run'] = {
+            id: 'run1',
+            agent_thread_id: 'th1',
+            driver_kind: 'codex',
+            status: 'running',
+            started_at: 10,
+            completed_at: 0,
+            create_at: 10,
+        };
+
+        harnessStore.setRunDetail(SERVER_URL, 'run1', {
+            run: baseRun,
+            thread: baseThread,
+            items: [],
+            requests: [initialReq],
+        });
+
+        let resolveDelayedGet!: (detail: AgentRunDetail) => void;
+        const delayedGetPromise = new Promise<AgentRunDetail>((resolve) => {
+            resolveDelayedGet = resolve;
+        });
+        const mockClient = {
+            getHarnessRun: jest.fn().mockReturnValue(delayedGetPromise),
+        };
+        jest.mocked(NetworkManager.getClient).mockReturnValue(mockClient as any);
+
+        // Start fetchHarnessRunDetail BEFORE newer WS events arrive.
+        const fetchPromise = fetchHarnessRunDetail(SERVER_URL, 'run1');
+
+        // While GET is in flight:
+        // 1) WS delivers approval resolution for req1
+        handleAgentRuntimeRequestEvent(SERVER_URL, {
+            event: 'agent_runtime_request_resolved',
+            data: {
+                request: {
+                    ...initialReq,
+                    status: 'approved',
+                    resolved_at: 25,
+                },
+            },
+        } as WebSocketMessage<AgentRuntimeRequestEventData>);
+
+        // 2) WS opens a brand new request req2 for the same run
+        handleAgentRuntimeRequestEvent(SERVER_URL, {
+            event: 'agent_runtime_request_opened',
+            data: {
+                request: {
+                    id: 'req2',
+                    run_id: 'run1',
+                    agent_thread_id: 'th1',
+                    kind: 'approval',
+                    status: 'pending',
+                    create_at: 30,
+                    resolved_at: 0,
+                },
+            },
+        } as WebSocketMessage<AgentRuntimeRequestEventData>);
+
+        // Now resolve the stale GET containing only req1: pending (and missing req2).
+        resolveDelayedGet({
+            run: baseRun,
+            thread: baseThread,
+            items: [],
+            requests: [initialReq],
+        });
+        await fetchPromise;
+
+        const state = harnessStore.getState(SERVER_URL);
+        expect(state.runtimeRequestsById.req1?.status).toBe('approved');
+        expect(state.runtimeRequestsById.req2?.status).toBe('pending');
+        const detailRequests = state.runDetailsByRunId.run1?.requests ?? [];
+        expect(detailRequests.find((r) => r.id === 'req1')?.status).toBe('approved');
+        expect(detailRequests.find((r) => r.id === 'req2')?.status).toBe('pending');
     });
 });

@@ -57,6 +57,26 @@ export const INITIAL_AGENT_HARNESS_STATE: AgentHarnessServerState = {
 
 class HarnessStoreSingleton {
     private subjects: Record<string, BehaviorSubject<AgentHarnessServerState>> = {};
+    private mutationSeqByServer: Record<string, number> = {};
+    private requestMutationSeqByServer: Record<string, Record<string, number>> = {};
+
+    getMutationSeq = (serverUrl: string): number => {
+        return this.mutationSeqByServer[serverUrl] ?? 0;
+    };
+
+    private bumpRequestMutationSeq = (serverUrl: string, requestId: string): number => {
+        const next = (this.mutationSeqByServer[serverUrl] ?? 0) + 1;
+        this.mutationSeqByServer[serverUrl] = next;
+        if (!this.requestMutationSeqByServer[serverUrl]) {
+            this.requestMutationSeqByServer[serverUrl] = {};
+        }
+        this.requestMutationSeqByServer[serverUrl][requestId] = next;
+        return next;
+    };
+
+    private getRequestMutationSeq = (serverUrl: string, requestId: string): number => {
+        return this.requestMutationSeqByServer[serverUrl]?.[requestId] ?? 0;
+    };
 
     private getSubject = (serverUrl: string): BehaviorSubject<AgentHarnessServerState> => {
         let subject = this.subjects[serverUrl];
@@ -251,40 +271,77 @@ class HarnessStoreSingleton {
         this.upsertThread(serverUrl, thread);
     };
 
-    setRunDetail = (serverUrl: string, detail: AgentRunDetail): void => {
+    setRunDetail = (serverUrl: string, detail: AgentRunDetail, fetchStartedSeq?: number): void => {
         if (!detail?.run?.id) {
             return;
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
         const nextRequests = {...current.runtimeRequestsById};
-        const freshIds = new Set((detail.requests ?? []).map((req) => req?.id).filter(Boolean));
-        for (const [reqId, existing] of Object.entries(nextRequests)) {
-            if (existing.run_id === detail.run.id && !freshIds.has(reqId)) {
+        const incomingById = new Map<string, AgentRuntimeRequest>();
+        for (const req of detail.requests ?? []) {
+            if (req?.id) {
+                incomingById.set(req.id, req);
+            }
+        }
+
+        // Preserve any request belonging to this run that was mutated via WebSocket or local
+        // decision AFTER fetchStartedSeq so a delayed GET never reverts an approval back to
+        // pending or deletes a newly opened request (Major #6).
+        const mergedRunRequestsById = new Map<string, AgentRuntimeRequest>();
+        for (const [reqId, existing] of Object.entries(current.runtimeRequestsById)) {
+            if (existing.run_id !== detail.run.id) {
+                continue;
+            }
+            const mutatedSeq = this.getRequestMutationSeq(serverUrl, reqId);
+            if (fetchStartedSeq !== undefined && mutatedSeq > fetchStartedSeq) {
+                nextRequests[reqId] = existing;
+                mergedRunRequestsById.set(reqId, existing);
+            } else if (!incomingById.has(reqId)) {
                 delete nextRequests[reqId];
             }
         }
-        for (const req of detail.requests ?? []) {
-            if (req?.id) {
-                nextRequests[req.id] = req;
+        for (const [reqId, incoming] of incomingById.entries()) {
+            const mutatedSeq = this.getRequestMutationSeq(serverUrl, reqId);
+            if (fetchStartedSeq !== undefined && mutatedSeq > fetchStartedSeq && current.runtimeRequestsById[reqId]) {
+                const preserved = current.runtimeRequestsById[reqId];
+                nextRequests[reqId] = preserved;
+                mergedRunRequestsById.set(reqId, preserved);
+            } else {
+                nextRequests[reqId] = incoming;
+                mergedRunRequestsById.set(reqId, incoming);
             }
         }
+
+        const mergedDetail: AgentRunDetail = {
+            ...detail,
+            requests: Array.from(mergedRunRequestsById.values()),
+        };
+
         subject.next({
             ...current,
             runtimeRequestsById: nextRequests,
             runDetailsByRunId: {
                 ...current.runDetailsByRunId,
-                [detail.run.id]: detail,
+                [detail.run.id]: mergedDetail,
             },
         });
     };
 
-    upsertRuntimeRequest = (serverUrl: string, request: AgentRuntimeRequest): void => {
+    upsertRuntimeRequest = (serverUrl: string, request: AgentRuntimeRequest, fetchStartedSeq?: number): void => {
         if (!request?.id) {
             return;
         }
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+        if (fetchStartedSeq === undefined) {
+            this.bumpRequestMutationSeq(serverUrl, request.id);
+        } else {
+            const mutatedSeq = this.getRequestMutationSeq(serverUrl, request.id);
+            if (mutatedSeq > fetchStartedSeq && current.runtimeRequestsById[request.id]) {
+                return;
+            }
+        }
         const nextRequests = {
             ...current.runtimeRequestsById,
             [request.id]: request,
@@ -300,7 +357,7 @@ class HarnessStoreSingleton {
         }
 
         const existingIdx = existingRun.requests.findIndex((r) => r.id === request.id);
-        const updatedRunRequests = existingIdx >= 0 ?existingRun.requests.map((r, i) => (i === existingIdx ? request : r)) :[...existingRun.requests, request];
+        const updatedRunRequests = existingIdx >= 0 ? existingRun.requests.map((r, i) => (i === existingIdx ? request : r)) : [...existingRun.requests, request];
 
         subject.next({
             ...current,
@@ -410,6 +467,8 @@ class HarnessStoreSingleton {
     };
 
     removeServer = (serverUrl: string): void => {
+        delete this.mutationSeqByServer[serverUrl];
+        delete this.requestMutationSeqByServer[serverUrl];
         const subject = this.subjects[serverUrl];
         if (!subject) {
             return;

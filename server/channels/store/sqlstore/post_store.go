@@ -485,6 +485,136 @@ func (s *SqlPostStore) Update(rctx request.CTX, newPost *model.Post, oldPost *mo
 	return newPost, nil
 }
 
+// UpdateIfUnmodified executes the full post-update persistence path (post update, channel
+// LastPostAt bump, root-post UpdateAt revision bump, and edit-history archive row) inside a
+// single row-locked PostgreSQL transaction conditional on expectedUpdateAt (when > 0) and
+// nonterminal harness_status (when requireNonTerminalHarness is true). Returns *store.ErrConflict
+// if the post was modified or finalized concurrently (Major #8).
+func (s *SqlPostStore) UpdateIfUnmodified(
+	rctx request.CTX,
+	newPost *model.Post,
+	oldPost *model.Post,
+	expectedUpdateAt int64,
+	requireNonTerminalHarness bool,
+) (*model.Post, error) {
+	tx, err := s.GetMaster().BeginWithContext(rctx.Context(), nil)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to begin transaction for UpdateIfUnmodified post=%s", newPost.Id)
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	selQuery := s.getQueryBuilder().
+		Select(postSliceColumnsWithName("Posts")...).
+		From("Posts").
+		Where(sq.Eq{"Posts.Id": newPost.Id}).
+		Suffix("FOR UPDATE")
+
+	var cur model.Post
+	if err = tx.GetBuilder(&cur, selQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("Post", newPost.Id)
+		}
+		return nil, errors.Wrapf(err, "failed to lock Post id=%s for UpdateIfUnmodified", newPost.Id)
+	}
+	if cur.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("Post", newPost.Id)
+	}
+	if expectedUpdateAt > 0 && cur.UpdateAt != expectedUpdateAt {
+		return nil, store.NewErrConflict("Post", nil, "post updateat modified concurrently")
+	}
+	if requireNonTerminalHarness {
+		if statusStr, _ := cur.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
+			return nil, store.NewErrConflict("Post", nil, "post already finalized")
+		}
+	}
+
+	now := model.GetMillis()
+	if now <= cur.UpdateAt {
+		now = cur.UpdateAt + 1
+	}
+	newPost.UpdateAt = now
+	newPost.PreCommit()
+
+	maxPostSize := s.GetMaxPostSize()
+	if appErr := newPost.IsValid(maxPostSize); appErr != nil {
+		err = appErr
+		return nil, err
+	}
+	newPost.ValidateProps(rctx.Logger())
+
+	archiveOld := cur.Clone()
+	if oldPost != nil && oldPost.RemoteId != nil {
+		archiveOld.RemoteId = new(*oldPost.RemoteId)
+	}
+	archiveOld.DeleteAt = newPost.UpdateAt
+	archiveOld.UpdateAt = newPost.UpdateAt
+	archiveOld.OriginalId = cur.Id
+	archiveOld.Id = model.NewId()
+	archiveOld.PreCommit()
+
+	updQuery := s.getQueryBuilder().
+		Update("Posts").
+		Set("CreateAt", newPost.CreateAt).
+		Set("UpdateAt", newPost.UpdateAt).
+		Set("EditAt", newPost.EditAt).
+		Set("DeleteAt", newPost.DeleteAt).
+		Set("IsPinned", newPost.IsPinned).
+		Set("UserId", newPost.UserId).
+		Set("ChannelId", newPost.ChannelId).
+		Set("RootId", newPost.RootId).
+		Set("OriginalId", newPost.OriginalId).
+		Set("Message", newPost.Message).
+		Set("Type", newPost.Type).
+		Set("Props", model.StringInterfaceToJSON(newPost.Props)).
+		Set("Hashtags", newPost.Hashtags).
+		Set("Filenames", model.ArrayToJSON(newPost.Filenames)).
+		Set("FileIds", model.ArrayToJSON(newPost.FileIds)).
+		Set("HasReactions", newPost.HasReactions).
+		Set("RemoteId", newPost.RemoteId).
+		Where(sq.Eq{
+			"Id":       newPost.Id,
+			"DeleteAt": 0,
+			"UpdateAt": cur.UpdateAt,
+		})
+
+	res, execErr := tx.ExecBuilder(updQuery)
+	if execErr != nil {
+		err = errors.Wrapf(execErr, "failed to conditionally update Post with id=%s", newPost.Id)
+		return nil, err
+	}
+	affected, raErr := res.RowsAffected()
+	if raErr != nil {
+		err = errors.Wrapf(raErr, "failed to read RowsAffected on UpdateIfUnmodified post=%s", newPost.Id)
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, store.NewErrConflict("Post", nil, "post modified concurrently")
+	}
+
+	if _, err = tx.Exec("UPDATE Channels SET LastPostAt = ? WHERE Id = ? AND LastPostAt < ?", now, newPost.ChannelId, now); err != nil {
+		return nil, errors.Wrap(err, "failed to update lastpostat of channels")
+	}
+
+	if newPost.RootId != "" {
+		if _, err = tx.Exec("UPDATE Posts SET UpdateAt = ? WHERE Id = ? AND UpdateAt < ?", now, newPost.RootId, now); err != nil {
+			return nil, errors.Wrap(err, "failed to update updateAt of posts")
+		}
+	}
+
+	builder := s.getQueryBuilder().
+		Insert("Posts").
+		Columns(postSliceColumns()...).
+		Values(postToSlice(archiveOld)...)
+	if _, err = tx.ExecBuilder(builder); err != nil {
+		return nil, errors.Wrap(err, "failed to insert the old post")
+	}
+
+	if err = tx.Commit(); err != nil {
+		return nil, errors.Wrapf(err, "failed to commit UpdateIfUnmodified post=%s", newPost.Id)
+	}
+	return newPost, nil
+}
+
 func (s *SqlPostStore) OverwriteMultiple(rctx request.CTX, posts []*model.Post) (_ []*model.Post, _ int, err error) {
 	updateAt := model.GetMillis()
 	maxPostSize := s.GetMaxPostSize()

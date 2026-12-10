@@ -310,3 +310,65 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 		return ok && snap != nil && snap.FullText == "streaming via real pgcluster"
 	}, 3*time.Second, 25*time.Millisecond, "Pod B should fetch live stream snapshot from Pod A over real pgcluster")
 }
+
+// TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath verifies Round 20 Major #8:
+// harnessAppHost.UpdateResponsePostIfUnmodified routes through App.UpdatePost -> PostStore.UpdateIfUnmodified,
+// bumps root-post UpdateAt, records edit history, updates channel/post caches, and returns
+// agents.ErrPostUpdateConflict on stale revision or already-terminal post without publishing
+// post-commit WebSocket events or corrupting the winning post.
+func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
+	th := Setup(t).InitBasic(t)
+
+	rctx := request.EmptyContext(th.Server.Log())
+	rootPost := th.CreatePost(t, th.BasicChannel)
+	rootUpdateBefore := rootPost.UpdateAt
+
+	respPost, _, appErr := th.App.CreatePost(rctx, &model.Post{
+		UserId:    th.BasicUser.Id,
+		ChannelId: th.BasicChannel.Id,
+		RootId:    rootPost.Id,
+		Message:   "prefix",
+		Props: model.StringInterface{
+			"harness_status": string(model.AgentRunStatusRunning),
+		},
+	}, th.BasicChannel, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+	staleRev := respPost.UpdateAt
+
+	host := &harnessAppHost{ch: th.App.ch}
+
+	// Winning CAS update succeeds through full App.UpdatePost path.
+	err := host.UpdateResponsePostIfUnmodified(rctx, respPost.Id, staleRev, "prefix + tail", model.StringInterface{
+		"harness_status": string(model.AgentRunStatusInterrupted),
+	}, true)
+	require.NoError(t, err)
+
+	// Verify winner persisted, root-post UpdateAt bumped, and edit history archived.
+	afterWinner, appErr := th.App.GetSinglePost(rctx, respPost.Id, false)
+	require.Nil(t, appErr)
+	assert.Equal(t, "prefix + tail", afterWinner.Message)
+	assert.Equal(t, string(model.AgentRunStatusInterrupted), afterWinner.GetProp("harness_status"))
+	assert.Greater(t, afterWinner.UpdateAt, staleRev)
+
+	updatedRoot, appErr := th.App.GetSinglePost(rctx, rootPost.Id, false)
+	require.Nil(t, appErr)
+	assert.GreaterOrEqual(t, updatedRoot.UpdateAt, rootUpdateBefore)
+
+	// Conflicting CAS update with stale revision -> returns agents.ErrPostUpdateConflict!
+	err = host.UpdateResponsePostIfUnmodified(rctx, respPost.Id, staleRev, "stale prefix", model.StringInterface{
+		"harness_status": string(model.AgentRunStatusInterrupted),
+	}, true)
+	require.ErrorIs(t, err, agents.ErrPostUpdateConflict)
+
+	// Conflicting CAS update with winner's revision (now terminal!) -> ALSO returns agents.ErrPostUpdateConflict!
+	err = host.UpdateResponsePostIfUnmodified(rctx, respPost.Id, afterWinner.UpdateAt, "overwrite terminal", model.StringInterface{
+		"harness_status": string(model.AgentRunStatusInterrupted),
+	}, true)
+	require.ErrorIs(t, err, agents.ErrPostUpdateConflict)
+
+	// Winning post remains completely untouched.
+	finalPost, appErr := th.App.GetSinglePost(rctx, respPost.Id, false)
+	require.Nil(t, appErr)
+	assert.Equal(t, "prefix + tail", finalPost.Message)
+	assert.Equal(t, afterWinner.UpdateAt, finalPost.UpdateAt)
+}

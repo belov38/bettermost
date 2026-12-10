@@ -1664,6 +1664,36 @@ func (_m *PostStore) Update(rctx request.CTX, newPost *model.Post, oldPost *mode
 	return r0, r1
 }
 
+// UpdateIfUnmodified provides a mock function with given fields: rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness
+func (_m *PostStore) UpdateIfUnmodified(rctx request.CTX, newPost *model.Post, oldPost *model.Post, expectedUpdateAt int64, requireNonTerminalHarness bool) (*model.Post, error) {
+	ret := _m.Called(rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateIfUnmodified")
+	}
+
+	var r0 *model.Post
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.Post, *model.Post, int64, bool) (*model.Post, error)); ok {
+		return rf(rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, *model.Post, *model.Post, int64, bool) *model.Post); ok {
+		r0 = rf(rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.Post)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, *model.Post, *model.Post, int64, bool) error); ok {
+		r1 = rf(rctx, newPost, oldPost, expectedUpdateAt, requireNonTerminalHarness)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // NewPostStore creates a new instance of PostStore. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewPostStore(t interface {
