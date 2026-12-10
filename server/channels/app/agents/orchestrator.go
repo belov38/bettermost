@@ -4038,6 +4038,95 @@ func (o *Orchestrator) onRunnerReady(_ context.Context, envID string, connGen ui
 	}
 	o.mu.Unlock()
 
+	// Phase 1b: Reconcile orphaned in-flight runs (running / waiting_approval / waiting_input)
+	// that are no longer executing on the newly connected runner. Only runs when activeRunIDs is
+	// non-nil (the runner explicitly sent an authoritative active_runs list, including []).
+	// This handles runner crashes (SIGKILL / OOMKill / pod restart) that reconnect within
+	// DisconnectGracePeriod without falsely interrupting runs for legacy clients omitting active_runs.
+	if activeRunIDs != nil && o.gateway.CurrentConnGen(envID) == connGen {
+		activeRuns, actErr := o.store.ListActiveRunsByEnvironment(masterCtx, envID, false)
+		if actErr != nil {
+			o.host.Logger().Warn("Failed to list active runs on runner.hello for orphan reconciliation",
+				mlog.String("env_id", envID),
+				mlog.Err(actErr),
+			)
+		} else {
+			for _, run := range activeRuns {
+				if run == nil || run.Status == model.AgentRunStatusQueued || run.Status == model.AgentRunStatusProvisioningEnvironment {
+					continue
+				}
+				if _, activeOnRunner := activeRunIDs[run.Id]; activeOnRunner {
+					// Ensure this pod tracks surviving runs after cross-pod failover.
+					if thread, thErr := o.store.GetThread(masterCtx, run.AgentThreadId); thErr == nil && thread != nil && thread.EnvironmentId == envID {
+						o.trackRun(envID, RunProjectionMeta{
+							RunID:          run.Id,
+							ThreadID:       thread.Id,
+							OwnerUserID:    thread.OwnerUserId,
+							ResponsePostID: run.ResponsePostId,
+						})
+					}
+					continue
+				}
+				// Never interrupt a run freshly dispatched on connGen (or newer) concurrently with onRunnerReady.
+				o.mu.Lock()
+				dispatchedGen := o.dispatchedRuns[run.Id]
+				o.mu.Unlock()
+				if dispatchedGen >= connGen {
+					continue
+				}
+				// Stop if a newer connection has superseded connGen while we were iterating.
+				if o.gateway.CurrentConnGen(envID) != connGen {
+					break
+				}
+				thread, thErr := o.store.GetThread(masterCtx, run.AgentThreadId)
+				if thErr != nil || thread == nil || thread.EnvironmentId != envID {
+					continue
+				}
+
+				now := model.GetMillis()
+				if reqs, rErr := o.store.ListRequestsByRun(masterCtx, run.Id); rErr == nil {
+					for _, req := range reqs {
+						if req != nil && req.Status == model.AgentRuntimeRequestStatusPending {
+							_ = o.store.ResolveRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusExpired, nil, now)
+						}
+					}
+				}
+				_, _ = o.store.CancelRunSecretRequests(masterCtx, run.Id, now)
+
+				o.host.Logger().Warn("Interrupting orphaned active run missing from reconnected runner.hello active_runs",
+					mlog.String("env_id", envID),
+					mlog.String("run_id", run.Id),
+					mlog.String("thread_id", thread.Id),
+					mlog.String("prev_status", string(run.Status)),
+				)
+				meta := RunProjectionMeta{
+					RunID:          run.Id,
+					ThreadID:       thread.Id,
+					OwnerUserID:    thread.OwnerUserId,
+					ResponsePostID: run.ResponsePostId,
+				}
+				if fErr := o.finalizeRun(
+					masterCtx,
+					envID,
+					thread,
+					run,
+					meta,
+					model.AgentRunStatusInterrupted,
+					"runner_disconnected",
+					sanitizeRunErrorMessage("runner_disconnected"),
+					nil,
+					"",
+				); fErr != nil {
+					o.host.Logger().Warn("Failed to finalize orphaned run on runner.hello",
+						mlog.String("env_id", envID),
+						mlog.String("run_id", run.Id),
+						mlog.Err(fErr),
+					)
+				}
+			}
+		}
+	}
+
 	// Phase 2: Now that ALL stale flags for envID are cleared, drain each affected thread once.
 	for _, threadID := range affectedThreads {
 		o.tryDispatchNextQueued(masterCtx, threadID)

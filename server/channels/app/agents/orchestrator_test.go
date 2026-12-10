@@ -25,21 +25,21 @@ import (
 )
 
 type fakeAppHost struct {
-	mu            sync.Mutex
-	cfg           *model.Config
-	logger        mlog.LoggerIFace
-	pub           *fakeEventPublisher
-	bot           *model.Bot
-	channels      map[string]*model.Channel
-	channelAccess map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
-	channelErr    error
-	posts         map[string]*model.Post
-	users         map[string]*model.User
+	mu                     sync.Mutex
+	cfg                    *model.Config
+	logger                 mlog.LoggerIFace
+	pub                    *fakeEventPublisher
+	bot                    *model.Bot
+	channels               map[string]*model.Channel
+	channelAccess          map[string]bool // key: "userID:channelID"; if nil/absent defaults to true when channel exists
+	channelErr             error
+	posts                  map[string]*model.Post
+	users                  map[string]*model.User
 	files                  map[string]*model.FileInfo
 	harnessAccessOverrides map[string]string
 	updatePostErr          error
-	getPostErr    error
-	getPostCalls  int
+	getPostErr             error
+	getPostCalls           int
 }
 
 func newFakeAppHost() *fakeAppHost {
@@ -48,10 +48,10 @@ func newFakeAppHost() *fakeAppHost {
 	cfg.HarnessSettings.Enable = new(true)
 	logger, _ := mlog.NewLogger()
 	return &fakeAppHost{
-		cfg:      cfg,
-		logger:   logger,
-		pub:      &fakeEventPublisher{},
-		channels: make(map[string]*model.Channel),
+		cfg:                    cfg,
+		logger:                 logger,
+		pub:                    &fakeEventPublisher{},
+		channels:               make(map[string]*model.Channel),
 		posts:                  make(map[string]*model.Post),
 		users:                  make(map[string]*model.User),
 		files:                  make(map[string]*model.FileInfo),
@@ -3708,4 +3708,127 @@ func TestOrchestrator_AcceptForSessionPromotesThreadRuntimeMode(t *testing.T) {
 	stillPendingAsk, err := st.GetRuntimeRequest(rctx, userInputReq.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentRuntimeRequestStatusPending, stillPendingAsk.Status)
+}
+
+// Regression test for fast runner crash/restart within DisconnectGracePeriod:
+// when a runner SIGKILLs and reconnects with active_runs omitting an in-flight running run,
+// onRunnerReady must interrupt the orphaned run and expire its pending runtime requests while
+// preserving any active run explicitly reported in runner.hello.active_runs.
+func TestOnRunnerReadyReconcilesOrphanedActiveRuns(t *testing.T) {
+	st := newMemHarnessStore()
+	host := newFakeAppHost()
+	orch := NewOrchestrator(OrchestratorConfig{
+		Store:                 st,
+		Host:                  host,
+		Provisioner:           NewBYOProvisioner(),
+		DisconnectGracePeriod: 15 * time.Second,
+	})
+	defer orch.Shutdown()
+
+	rctx := request.EmptyContext(host.Logger())
+	userID := model.NewId()
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-orphan-reconcile",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	thOrphan, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "orphan-thread",
+	})
+	require.NoError(t, err)
+	orphanPost, err := host.CreatePost(rctx, &model.Post{ChannelId: thOrphan.ChannelId, Message: "working..."})
+	require.NoError(t, err)
+	runOrphan, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  thOrphan.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusRunning,
+		ResponsePostId: orphanPost.Id,
+	})
+	require.NoError(t, err)
+	pendingReq, err := st.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:           runOrphan.Id,
+		AgentThreadId:   thOrphan.Id,
+		NativeRequestId: "req-orphan-1",
+		Kind:            model.AgentRuntimeRequestKindApproval,
+		Status:          model.AgentRuntimeRequestStatusPending,
+		Payload:         json.RawMessage(`{"tool_name":"Bash"}`),
+	})
+	require.NoError(t, err)
+
+	thSurviving, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "surviving-thread",
+	})
+	require.NoError(t, err)
+	runSurviving, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thSurviving.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+
+	ts := httptest.NewServer(http.HandlerFunc(orch.Gateway().ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	// Reconnected runner reports ONLY runSurviving as active; runOrphan was lost in the crash.
+	helloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:   env.Id,
+		RunnerVersion:   "0.1.0",
+		ProtocolVersion: ProtocolVersion,
+		ActiveRuns: []ActiveRunCursor{
+			{RunID: runSurviving.Id, LastSeq: 3, LastAckedSeq: 3},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-reconcile",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPayload,
+	}))
+
+	// Orphaned run must be interrupted and its pending runtime request expired.
+	require.Eventually(t, func() bool {
+		r, gerr := st.GetRun(rctx, runOrphan.Id)
+		return gerr == nil && r.Status == model.AgentRunStatusInterrupted
+	}, 2*time.Second, 10*time.Millisecond)
+
+	gotOrphan, err := st.GetRun(rctx, runOrphan.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, gotOrphan.Status)
+	assert.Equal(t, "runner_disconnected", gotOrphan.ErrorCode)
+
+	gotReq, err := st.GetRuntimeRequest(rctx, pendingReq.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReq.Status)
+
+	// Surviving run reported in active_runs must remain running untouched.
+	gotSurviving, err := st.GetRun(rctx, runSurviving.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, gotSurviving.Status)
 }

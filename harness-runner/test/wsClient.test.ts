@@ -260,7 +260,7 @@ describe("RunnerWsClient", () => {
     );
     const secondHello = server.received.filter((f) => f.type === "runner.hello")[1]!;
     if (secondHello.type === "runner.hello") {
-      expect(secondHello.payload.active_runs).toEqual([{ run_id: "run_1", last_seq: 4 }]);
+      expect(secondHello.payload.active_runs).toEqual([{ run_id: "run_1", last_seq: 4, last_acked_seq: 1 }]);
     }
 
     const beforeReplayCount = server.received.length;
@@ -342,7 +342,7 @@ describe("RunnerWsClient", () => {
     );
     const hello2 = server.received.filter((f) => f.type === "runner.hello")[1]!;
     if (hello2.type === "runner.hello") {
-      expect(hello2.payload.active_runs).toEqual([{ run_id: "run_term", last_seq: 2 }]);
+      expect(hello2.payload.active_runs).toEqual([{ run_id: "run_term", last_seq: 2, last_acked_seq: 1 }]);
     }
 
     const beforeReplay = server.received.length;
@@ -926,5 +926,67 @@ describe("RunnerWsClient", () => {
       .map((f) => String(f.payload.data.delta))
       .join("");
     expect(combined).toBe("ABC");
+  });
+
+  it("reports already-acked non-terminal runs with last_acked_seq in runner.hello across quiet pod failover", async () => {
+    const server = await startMockWsServer();
+    cleanups.push(() => server.close());
+
+    const ackWaiter = makeAckWaiter();
+    const client = new RunnerWsClient({
+      url: server.url,
+      runnerToken: "tok",
+      environmentId: "env_1",
+      runnerVersion: "0.1.0",
+      workspaceRoot: "/workspace",
+      podName: "pod-0",
+      heartbeatMs: 60_000,
+      reconnectBaseMs: 25,
+      reconnectMaxMs: 60,
+      getProviders: async () => [sampleProvider()],
+      getHeartbeatState: () => ({ activeRunIds: ["run_quiet", "run_fresh"], loadedThreadIds: ["th_1"] }),
+      onServerFrame: async () => {},
+      onAck: ackWaiter.onAck,
+    });
+    cleanups.push(() => client.stop());
+
+    client.start();
+    await server.waitForFrames((frames) => frames.some((f) => f.type === "runner.hello"));
+    const hello1 = server.received[0]!;
+    server.sendToLatest({
+      id: "ack_h1",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { ref_id: hello1.id, acked_runs: [] },
+    });
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.ref_id === hello1.id));
+
+    // Send seq 1 and 2 and have the old pod ACK both so buffer.entries becomes empty.
+    client.sendRunEvent({ kind: "run.started", thread_id: "th_1", run_id: "run_quiet", data: {} });
+    client.sendRunEvent({ kind: "text.delta", thread_id: "th_1", run_id: "run_quiet", data: { delta: "hi" } });
+    await server.waitForFrames((frames) => frames.filter((f) => f.type === "runner.event").length === 2);
+
+    server.sendToLatest({
+      id: "ack_2",
+      type: "server.ack",
+      ts: Date.now(),
+      payload: { run_id: "run_quiet", ack_seq: 2 },
+    });
+    await ackWaiter.waitForAck((acks) => acks.some((a) => a.run_id === "run_quiet" && a.ack_seq === 2));
+
+    // Kill pod connection during a quiet pause (e.g. tool sleep) with zero buffered entries.
+    server.connections[0]!.terminate();
+
+    await server.waitForFrames(
+      (frames) => frames.filter((f) => f.type === "runner.hello").length === 2,
+    );
+    const hello2 = server.received.filter((f) => f.type === "runner.hello")[1]!;
+    expect(hello2.type).toBe("runner.hello");
+    if (hello2.type === "runner.hello") {
+      expect(hello2.payload.active_runs).toEqual([
+        { run_id: "run_quiet", last_seq: 2, last_acked_seq: 2 },
+        { run_id: "run_fresh", last_seq: 0 },
+      ]);
+    }
   });
 });

@@ -1190,9 +1190,15 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
+	// Preserve nil vs non-nil activeRunSet so OnRunnerReady can distinguish an authoritative
+	// active_runs inventory (including an explicit empty array after runner restart) from legacy
+	// callers that omit active_runs altogether.
 	nowTime := time.Now()
 	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
-	activeRunSet := make(map[string]struct{}, len(hello.ActiveRuns))
+	var activeRunSet map[string]struct{}
+	if hello.ActiveRuns != nil {
+		activeRunSet = make(map[string]struct{}, len(hello.ActiveRuns))
+	}
 	for _, ar := range hello.ActiveRuns {
 		if ar.RunID == "" {
 			continue
@@ -1213,6 +1219,18 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		if run.Status.IsTerminal() {
 			g.seqs.record(conn.envID, ar.RunID, ar.LastSeq, true, nowTime)
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
+			continue
+		}
+		// On cross-pod failover, the new pod has no local seqTracker history for an already-started run.
+		// Seed seqTracker from the runner's last server-acknowledged seq so subsequent frames continue
+		// seamlessly instead of failing with out_of_order_seq.
+		if ar.LastAckedSeq > 0 && run.Status != model.AgentRunStatusQueued {
+			seedSeq := ar.LastAckedSeq
+			if ar.LastSeq > 0 && seedSeq > ar.LastSeq {
+				seedSeq = ar.LastSeq
+			}
+			g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
+			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: seedSeq})
 			continue
 		}
 		ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: 0})
@@ -1352,6 +1370,14 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 			g.seqs.record(conn.envID, evt.RunID, envMsg.Seq, true, nowTime)
 			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, AckSeq: envMsg.Seq, RefID: envMsg.ID})
 			return
+		}
+
+		// Backwards-compatible cross-pod failover fallback: if this pod has never seen runID before
+		// (e.g. an older runner that did not send last_acked_seq in runner.hello reconnected after
+		// another pod died), and Postgres already shows the run out of queued state, accept this first
+		// event as the continuation cursor while enforcing strict contiguous seq for every frame after.
+		if !found && envMsg.Seq > 1 && run.Status != model.AgentRunStatusQueued {
+			lastAcked = envMsg.Seq - 1
 		}
 
 		// Enforce strict contiguous seq progression so a later frame cannot skip a failed earlier seq.

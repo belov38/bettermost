@@ -136,6 +136,7 @@ export interface WireEnvelope<TType extends string = string, TPayload = unknown>
 export interface ActiveRunRef {
   readonly run_id: string;
   readonly last_seq: number;
+  readonly last_acked_seq?: number;
 }
 
 export interface AckedRunRef {

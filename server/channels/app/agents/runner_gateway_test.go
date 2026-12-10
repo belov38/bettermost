@@ -85,7 +85,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 
 	t.Run("rejects invalid bearer token with localized 401 AppError", func(t *testing.T) {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer invalid-token"},
+			"Authorization":               []string{"Bearer invalid-token"},
 			"X-Bettermost-Environment-Id": []string{env.Id},
 		}
 		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -97,7 +97,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 
 	t.Run("rejects mismatched X-Bettermost-Environment-Id with localized 403 AppError", func(t *testing.T) {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + rawToken},
+			"Authorization":               []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{model.NewId()},
 		}
 		_, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -109,7 +109,7 @@ func TestRunnerGatewayAuth(t *testing.T) {
 
 	t.Run("accepts valid bearer token and matching environment header", func(t *testing.T) {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + rawToken},
+			"Authorization":               []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{env.Id},
 		}
 		conn, resp, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -154,7 +154,7 @@ func TestRunnerGatewayHelloTouchesActivityFromNonReady(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
 
 	hdr := http.Header{
-		"Authorization":              []string{"Bearer " + tok},
+		"Authorization":               []string{"Bearer " + tok},
 		"X-Bettermost-Environment-Id": []string{env.Id},
 	}
 	c, resp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -242,7 +242,7 @@ func TestRunnerGatewayCrossEnvironmentIsolation(t *testing.T) {
 
 	dial := func(tok, envID string) *websocket.Conn {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + tok},
+			"Authorization":               []string{"Bearer " + tok},
 			"X-Bettermost-Environment-Id": []string{envID},
 		}
 		c, _, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -392,7 +392,7 @@ func TestRunnerGatewayContiguousSeqNoSkipOnFailure(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
 
 	hdr := http.Header{
-		"Authorization":              []string{"Bearer " + rawToken},
+		"Authorization":               []string{"Bearer " + rawToken},
 		"X-Bettermost-Environment-Id": []string{env.Id},
 	}
 	c, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -514,7 +514,7 @@ func TestRunnerGatewayHelloSeqDedupAndTerminalReplayAck(t *testing.T) {
 
 	dial := func() *websocket.Conn {
 		hdr := http.Header{
-			"Authorization":              []string{"Bearer " + rawToken},
+			"Authorization":               []string{"Bearer " + rawToken},
 			"X-Bettermost-Environment-Id": []string{env.Id},
 		}
 		c, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -717,7 +717,7 @@ func TestRunnerGatewayDisconnectGraceCleanup(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
 
 	hdr := http.Header{
-		"Authorization":              []string{"Bearer " + rawToken},
+		"Authorization":               []string{"Bearer " + rawToken},
 		"X-Bettermost-Environment-Id": []string{env.Id},
 	}
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
@@ -1315,4 +1315,165 @@ func TestRegisterConnStampsHeartbeat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "node-A", got.ConnectedNodeId)
 	assert.InDelta(t, model.GetMillis(), got.LastHeartbeatAt, 2000, "claim must stamp lastheartbeatat ~ now")
+}
+
+// Regression test for cross-pod mid-turn failover: when pod A dies after ACKing seq 1..5
+// and the runner reconnects to pod B (empty in-memory seqTracker), pod B must seed seqTracker
+// from runner.hello active_runs.last_acked_seq (and fallback cleanly for older runners on non-queued runs)
+// without rejecting subsequent frames with out_of_order_seq, while still enforcing strict ordering afterwards.
+func TestCrossPodFailoverSeqContinuity(t *testing.T) {
+	st := newMemHarnessStore()
+	logger, _ := mlog.NewLogger()
+	rctx := request.EmptyContext(logger)
+
+	rawToken, tokenHash, err := GenerateToken()
+	require.NoError(t, err)
+	userID := model.NewId()
+	env, err := st.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     userID,
+		Name:            "env-failover-seq",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   tokenHash,
+	})
+	require.NoError(t, err)
+
+	thread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   userID,
+		BotUserId:     model.NewId(),
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "failover-thread",
+	})
+	require.NoError(t, err)
+
+	// Two already-running turns (simulating Pod A already processed seq 1..5 and died)
+	// plus one queued turn (must still enforce seq == 1).
+	runSeeded, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	runLegacy, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	runQueued, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: thread.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusQueued,
+	})
+	require.NoError(t, err)
+
+	var seenSeqs []int64
+	var seenMu sync.Mutex
+	gwB := NewRunnerGateway(RunnerGatewayConfig{
+		Store:  st,
+		Logger: logger,
+		NodeID: "node-B",
+		OnEvent: func(_ context.Context, _ string, evt *RunnerEventPayload, seq int64) error {
+			seenMu.Lock()
+			seenSeqs = append(seenSeqs, seq)
+			seenMu.Unlock()
+			return nil
+		},
+	})
+	defer gwB.Shutdown()
+
+	ts := httptest.NewServer(http.HandlerFunc(gwB.ServeRunnerWS))
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http")
+
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+
+	helloPayload, err := json.Marshal(RunnerHelloPayload{
+		EnvironmentID:   env.Id,
+		RunnerVersion:   "0.1.0",
+		ProtocolVersion: ProtocolVersion,
+		ActiveRuns: []ActiveRunCursor{
+			{RunID: runSeeded.Id, LastSeq: 5, LastAckedSeq: 5},
+			{RunID: runLegacy.Id, LastSeq: 4}, // older runner omitting LastAckedSeq
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(Envelope{
+		ID:      "hello-b",
+		Type:    MsgRunnerHello,
+		TS:      model.GetMillis(),
+		Payload: helloPayload,
+	}))
+
+	var helloAckEnv Envelope
+	require.NoError(t, conn.ReadJSON(&helloAckEnv))
+	var helloAck ServerAckPayload
+	require.NoError(t, json.Unmarshal(helloAckEnv.Payload, &helloAck))
+	require.Empty(t, helloAck.Error)
+	ackedByRun := map[string]int64{}
+	for _, a := range helloAck.AckedRuns {
+		ackedByRun[a.RunID] = a.LastAckedSeq
+	}
+	assert.Equal(t, int64(5), ackedByRun[runSeeded.Id], "pod B must seed seqTracker from last_acked_seq")
+	assert.Equal(t, int64(0), ackedByRun[runLegacy.Id])
+
+	sendEventAndReadAck := func(runID string, seq int64) ServerAckPayload {
+		t.Helper()
+		payload, mErr := json.Marshal(RunnerEventPayload{
+			Kind:     EventTextDelta,
+			ThreadID: thread.Id,
+			RunID:    runID,
+			Data:     json.RawMessage(`{"delta":"ok"}`),
+		})
+		require.NoError(t, mErr)
+		require.NoError(t, conn.WriteJSON(Envelope{
+			ID:      model.NewId(),
+			Type:    MsgRunnerEvent,
+			TS:      model.GetMillis(),
+			Seq:     seq,
+			Payload: payload,
+		}))
+		var ackEnv Envelope
+		require.NoError(t, conn.ReadJSON(&ackEnv))
+		var ack ServerAckPayload
+		require.NoError(t, json.Unmarshal(ackEnv.Payload, &ack))
+		return ack
+	}
+
+	// Seeded run accepts seq=6 and seq=7, then strictly rejects out-of-order seq=9!
+	ack6 := sendEventAndReadAck(runSeeded.Id, 6)
+	assert.Empty(t, ack6.Error)
+	assert.Equal(t, int64(6), ack6.AckSeq)
+
+	ack7 := sendEventAndReadAck(runSeeded.Id, 7)
+	assert.Empty(t, ack7.Error)
+	assert.Equal(t, int64(7), ack7.AckSeq)
+
+	ack9 := sendEventAndReadAck(runSeeded.Id, 9)
+	assert.Equal(t, "out_of_order_seq", ack9.Error)
+
+	// Legacy runner without last_acked_seq on an already-running run succeeds on first failover frame (seq=5),
+	// then strictly enforces seq=6 and rejects seq=8.
+	ackLeg5 := sendEventAndReadAck(runLegacy.Id, 5)
+	assert.Empty(t, ackLeg5.Error)
+	assert.Equal(t, int64(5), ackLeg5.AckSeq)
+
+	ackLeg8 := sendEventAndReadAck(runLegacy.Id, 8)
+	assert.Equal(t, "out_of_order_seq", ackLeg8.Error)
+
+	// Queued run must STILL reject seq=2 if seq=1 was never processed.
+	ackQueued2 := sendEventAndReadAck(runQueued.Id, 2)
+	assert.Equal(t, "out_of_order_seq", ackQueued2.Error)
+
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	assert.Equal(t, []int64{6, 7, 5}, seenSeqs)
 }

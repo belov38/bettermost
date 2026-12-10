@@ -91,8 +91,9 @@ func NewEnvelope(msgType MessageType, payload any) (*Envelope, error) {
 // --- Runner -> Server Payloads ---
 
 type ActiveRunCursor struct {
-	RunID   string `json:"run_id"`
-	LastSeq int64  `json:"last_seq"`
+	RunID        string `json:"run_id"`
+	LastSeq      int64  `json:"last_seq"`
+	LastAckedSeq int64  `json:"last_acked_seq,omitempty"`
 }
 
 type RunnerHelloPayload struct {

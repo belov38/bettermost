@@ -479,14 +479,20 @@ export class RunnerWsClient {
       return;
     }
 
-    const activeRuns: ActiveRunRef[] = [];
+    const activeRunIds = new Set<string>(this.options.getHeartbeatState().activeRunIds);
     for (const [runId, buffer] of this.runBuffers) {
-      if (buffer.entries.length > 0) {
-        activeRuns.push({
-          run_id: runId,
-          last_seq: buffer.nextSeq - 1,
-        });
+      if (buffer.entries.length > 0 || !buffer.terminal) {
+        activeRunIds.add(runId);
       }
+    }
+    const activeRuns: ActiveRunRef[] = [];
+    for (const runId of activeRunIds) {
+      const buffer = this.runBuffers.get(runId);
+      activeRuns.push({
+        run_id: runId,
+        last_seq: buffer ? buffer.nextSeq - 1 : 0,
+        ...(buffer && buffer.lastAckedSeq > 0 ? { last_acked_seq: buffer.lastAckedSeq } : {}),
+      });
     }
 
     const helloFrame = makeFrame("runner.hello", {
