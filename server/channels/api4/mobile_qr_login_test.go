@@ -9,8 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image/png"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/web"
 )
 
 const mobileQRTestSiteURL = "https://chat.example.com"
@@ -236,6 +241,91 @@ func TestMobileQRLoginCreateToken(t *testing.T) {
 				CheckForbiddenStatus(t, resp)
 			})
 		}
+	})
+}
+
+func TestMobileQRLoginCreateTokenAudit(t *testing.T) {
+	logFile, err := os.CreateTemp("", "mobile_qr_login_audit.log")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = logFile.Close()
+		_ = os.Remove(logFile.Name())
+	})
+
+	th := SetupWithServerOptionsAndConfig(t, nil, func(cfg *model.Config) {
+		cfg.ExperimentalAuditSettings.FileEnabled = new(true)
+		cfg.ExperimentalAuditSettings.FileName = new(logFile.Name())
+		*cfg.ServiceSettings.EnableMobileQRLogin = true
+		*cfg.ServiceSettings.SiteURL = mobileQRTestSiteURL
+	}).InitBasic(t)
+
+	readAudit := func(t *testing.T) string {
+		t.Helper()
+		require.NoError(t, th.Server.Audit.Flush())
+		require.NoError(t, logFile.Sync())
+		_, seekErr := logFile.Seek(0, 0)
+		require.NoError(t, seekErr)
+		data, readErr := io.ReadAll(logFile)
+		require.NoError(t, readErr)
+		return string(data)
+	}
+	resetAudit := func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, th.Server.Audit.Flush())
+		require.NoError(t, logFile.Truncate(0))
+		_, seekErr := logFile.Seek(0, 0)
+		require.NoError(t, seekErr)
+	}
+
+	t.Run("audits local session 403 rejection without downgrading to 400", func(t *testing.T) {
+		resetAudit(t)
+
+		c := &Context{
+			App:        th.App,
+			AppContext: request.EmptyContext(th.TestLogger).WithSession(&model.Session{Local: true}),
+			Logger:     th.TestLogger,
+			Params:     &web.Params{UserId: model.Me},
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/v4/users/me/mobile_login_token", nil)
+
+		createMobileQRLoginToken(c, rec, req)
+		require.NotNil(t, c.Err)
+		assert.Equal(t, http.StatusForbidden, c.Err.StatusCode)
+		assert.Equal(t, "api.user.mobile_qr_login.session_not_allowed.app_error", c.Err.Id)
+
+		entry := FindAuditEntry(readAudit(t), model.AuditEventCreateMobileQRLoginToken, "")
+		require.NotNil(t, entry, "expected audit record for rejected local-mode attempt")
+		assert.Equal(t, model.AuditStatusFail, entry.Status)
+	})
+
+	t.Run("audits cross-user 403 rejection", func(t *testing.T) {
+		resetAudit(t)
+
+		resp, postErr := th.Client.DoAPIPost(context.Background(), "/users/"+th.BasicUser2.Id+"/mobile_login_token", "")
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		require.Error(t, postErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+		CheckErrorID(t, postErr, "api.user.mobile_qr_login.session_not_allowed.app_error")
+
+		entry := FindAuditEntry(readAudit(t), model.AuditEventCreateMobileQRLoginToken, th.BasicUser.Id)
+		require.NotNil(t, entry, "expected audit record for rejected cross-user attempt")
+		assert.Equal(t, model.AuditStatusFail, entry.Status)
+	})
+
+	t.Run("audits successful token creation", func(t *testing.T) {
+		resetAudit(t)
+
+		_, resp, createErr := th.Client.CreateMobileQRLoginToken(context.Background())
+		require.NoError(t, createErr)
+		CheckOKStatus(t, resp)
+
+		entry := FindAuditEntry(readAudit(t), model.AuditEventCreateMobileQRLoginToken, th.BasicUser.Id)
+		require.NotNil(t, entry, "expected audit record for successful creation")
+		assert.Equal(t, model.AuditStatusSuccess, entry.Status)
 	})
 }
 

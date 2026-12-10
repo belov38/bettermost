@@ -2439,6 +2439,9 @@ func previewMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Reques
 }
 
 func createMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request) {
+	auditRec := c.MakeAuditRecord(model.AuditEventCreateMobileQRLoginToken, model.AuditStatusFail)
+	defer c.LogAuditRec(auditRec)
+
 	session := c.AppContext.Session()
 	if session.Local {
 		c.Err = model.NewAppError("createMobileQRLoginToken", "api.user.mobile_qr_login.session_not_allowed.app_error", nil, "", http.StatusForbidden)
@@ -2454,9 +2457,6 @@ func createMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request
 		c.Err = model.NewAppError("createMobileQRLoginToken", "api.user.mobile_qr_login.session_not_allowed.app_error", nil, "", http.StatusForbidden)
 		return
 	}
-
-	auditRec := c.MakeAuditRecord(model.AuditEventCreateMobileQRLoginToken, model.AuditStatusFail)
-	defer c.LogAuditRec(auditRec)
 
 	token, err := c.App.CreateMobileQRLoginToken(c.AppContext, session)
 	if err != nil {
