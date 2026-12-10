@@ -113,7 +113,13 @@ func (o *Orchestrator) resolveRemoteOwnerForEnv(masterCtx request.CTX, envID str
 		return "", nil
 	}
 	env, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), envID)
-	if err != nil || env == nil {
+	if err != nil {
+		if isStoreNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if env == nil {
 		return "", nil
 	}
 	if env.Status != model.AgentEnvStatusReady {
@@ -135,35 +141,18 @@ func (o *Orchestrator) resolveRemoteOwnerForEnv(masterCtx request.CTX, envID str
 	return "", nil
 }
 
-// resolveLivePeerForSnapshot resolves the owning live peer node even during a short disconnect
-// grace window (Degraded), where the peer's Projector may still hold an active stream snapshot.
-func (o *Orchestrator) resolveLivePeerForSnapshot(masterCtx request.CTX, envID string) string {
-	if envID == "" || o.runnerRouter == nil {
-		return ""
-	}
-	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		return ""
-	}
-	env, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), envID)
-	if err != nil || env == nil {
-		return ""
-	}
-	if env.Status == model.AgentEnvStatusSuspended || env.Status == model.AgentEnvStatusError {
-		return ""
-	}
-	target := strings.TrimSpace(env.ConnectedNodeId)
-	if target == "" || target == o.nodeID || !o.runnerRouter.IsPeerLive(target) {
-		return ""
-	}
-	return target
-}
-
 func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env *model.AgentEnvironment, intentionalSuspend bool, cancelReason string) (bool, error) {
 	if env == nil {
 		return true, nil
 	}
-	expectedTokenHash := strings.TrimSpace(env.AuthTokenHash)
-	expectedMaxEpoch := env.OwnerEpoch
+	return o.closeEnvironmentAcrossClusterWithFence(masterCtx, env, intentionalSuspend, cancelReason, strings.TrimSpace(env.AuthTokenHash), env.OwnerEpoch)
+}
+
+func (o *Orchestrator) closeEnvironmentAcrossClusterWithFence(masterCtx request.CTX, env *model.AgentEnvironment, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxEpoch int64) (bool, error) {
+	if env == nil {
+		return true, nil
+	}
+	expectedTokenHash = strings.TrimSpace(expectedTokenHash)
 
 	localApplied := true
 	if o.gateway != nil {
@@ -174,19 +163,17 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	}
 
 	target := strings.TrimSpace(env.ConnectedNodeId)
-	if target == "" || target == o.nodeID {
-		fresh, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id)
-		if err != nil {
-			if isStoreNotFound(err) {
-				return localApplied, nil
-			}
+	fresh, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id)
+	if err != nil {
+		if !isStoreNotFound(err) {
 			return false, err
 		}
-		if fresh != nil {
-			target = strings.TrimSpace(fresh.ConnectedNodeId)
-			if expectedTokenHash == "" {
-				expectedTokenHash = strings.TrimSpace(fresh.AuthTokenHash)
-			}
+	} else if fresh != nil {
+		if freshNode := strings.TrimSpace(fresh.ConnectedNodeId); freshNode != "" {
+			target = freshNode
+		}
+		if expectedTokenHash == "" {
+			expectedTokenHash = strings.TrimSpace(fresh.AuthTokenHash)
 		}
 	}
 	if target == "" || target == o.nodeID {
@@ -218,17 +205,19 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 }
 
 // GetRunStreamSnapshotWithContext returns the live stream snapshot from the local Projector
-// first, falling back to a bounded cross-pod RPC to the peer owning the run's environment.
+// first (when single-node or confirmed current owner in PostgreSQL), evicting any stale local
+// snapshot if ownership moved, and falling back to a bounded cross-pod RPC to the owning peer.
 func (o *Orchestrator) GetRunStreamSnapshotWithContext(rctx request.CTX, runID string) (*RunStreamSnapshot, bool) {
 	if o == nil || runID == "" {
 		return nil, false
 	}
-	if o.projector != nil {
-		if snap, ok := o.projector.GetRunStreamSnapshot(runID); ok && snap != nil {
-			return snap, true
+	if o.runnerRouter == nil {
+		if o.projector == nil {
+			return nil, false
 		}
+		return o.projector.GetRunStreamSnapshot(runID)
 	}
-	if o.runnerRouter == nil || o.store == nil {
+	if o.store == nil {
 		return nil, false
 	}
 	baseCtx := context.Background()
@@ -240,7 +229,13 @@ func (o *Orchestrator) GetRunStreamSnapshotWithContext(rctx request.CTX, runID s
 
 	masterCtx := o.remoteMasterCtx(snapCtx)
 	run, err := o.store.GetRun(masterCtx, runID)
-	if err != nil || run == nil || !run.Status.IsActive() {
+	if err != nil {
+		return nil, false
+	}
+	if run == nil || !run.Status.IsActive() {
+		if o.projector != nil {
+			o.projector.EvictRuns([]string{runID})
+		}
 		return nil, false
 	}
 	thread, err := o.store.GetThread(masterCtx, run.AgentThreadId)
@@ -254,12 +249,13 @@ func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx
 	if o == nil || runID == "" {
 		return nil, false
 	}
-	if o.projector != nil {
-		if snap, ok := o.projector.GetRunStreamSnapshot(runID); ok && snap != nil {
-			return snap, true
+	if o.runnerRouter == nil {
+		if o.projector == nil {
+			return nil, false
 		}
+		return o.projector.GetRunStreamSnapshot(runID)
 	}
-	if o.runnerRouter == nil || envID == "" {
+	if envID == "" || o.store == nil {
 		return nil, false
 	}
 	if ctx == nil {
@@ -272,17 +268,33 @@ func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx
 	if masterCtx != nil {
 		boundedMasterCtx = store.RequestContextWithMaster(masterCtx.WithContext(snapCtx))
 	}
-	target := o.resolveLivePeerForSnapshot(boundedMasterCtx, envID)
-	if target == "" || snapCtx.Err() != nil {
+	env, err := o.store.GetEnvironment(boundedMasterCtx, envID)
+	if err != nil || env == nil {
 		return nil, false
 	}
-	snap, ok, err := o.runnerRouter.GetRunStreamSnapshot(snapCtx, target, runID)
+	owner := strings.TrimSpace(env.ConnectedNodeId)
+	if owner == o.nodeID {
+		if o.projector == nil {
+			return nil, false
+		}
+		return o.projector.GetRunStreamSnapshot(runID)
+	}
+	if o.projector != nil {
+		o.projector.EvictRuns([]string{runID})
+	}
+	if env.Status == model.AgentEnvStatusSuspended || env.Status == model.AgentEnvStatusError {
+		return nil, false
+	}
+	if owner == "" || !o.runnerRouter.IsPeerLive(owner) || snapCtx.Err() != nil {
+		return nil, false
+	}
+	snap, ok, err := o.runnerRouter.GetRunStreamSnapshot(snapCtx, owner, runID)
 	if err != nil {
 		if o.host != nil && o.host.Logger() != nil {
 			o.host.Logger().Debug("Cross-pod live stream snapshot RPC failed; falling back to persisted checkpoint",
 				mlog.String("run_id", runID),
 				mlog.String("env_id", envID),
-				mlog.String("target_node_id", target),
+				mlog.String("target_node_id", owner),
 				mlog.Err(err),
 			)
 		}
@@ -291,39 +303,110 @@ func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx
 	return snap, ok && snap != nil
 }
 
+// verifyRemoteHandlerOwnership confirms this pod still matches the authoritative PostgreSQL
+// owner (and local owner_epoch when connected) before executing a forwarded single-writer mutation.
+func (o *Orchestrator) verifyRemoteHandlerOwnership(masterCtx request.CTX, envID string) error {
+	if envID == "" {
+		return ErrPeerUnavailable
+	}
+	env, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), envID)
+	if err != nil {
+		return err
+	}
+	if env == nil || strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+		return ErrPeerUnavailable
+	}
+	if o.gateway != nil {
+		if localEpoch, connected := o.gateway.LocalOwnerEpoch(envID); connected && localEpoch > 0 && env.OwnerEpoch > 0 && localEpoch != env.OwnerEpoch {
+			return ErrPeerUnavailable
+		}
+	}
+	return nil
+}
+
+func (o *Orchestrator) verifyRemoteHandlerOwnershipForThread(masterCtx request.CTX, threadID string) error {
+	thread, err := o.store.GetThread(store.RequestContextWithMaster(masterCtx), threadID)
+	if err != nil {
+		return err
+	}
+	if thread == nil {
+		return ErrPeerUnavailable
+	}
+	return o.verifyRemoteHandlerOwnership(masterCtx, thread.EnvironmentId)
+}
+
 // --- LocalRunnerCommandHandler implementation (strictly single-hop local execution) ---
 
 func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, threadID string, req StartTurnRequest) (*model.AgentRun, error) {
-	return o.startTurnLocal(o.remoteMasterCtx(ctx), threadID, req)
+	masterCtx := o.remoteMasterCtx(ctx)
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, threadID); err != nil {
+		return nil, err
+	}
+	return o.startTurnLocal(masterCtx, threadID, req)
 }
 
 func (o *Orchestrator) HandleRemoteRespondRuntimeRequest(ctx context.Context, reqID string, status model.AgentRuntimeRequestStatus, response json.RawMessage) (*model.AgentRuntimeRequest, error) {
-	return o.respondRuntimeRequestLocal(o.remoteMasterCtx(ctx), reqID, status, response)
+	masterCtx := o.remoteMasterCtx(ctx)
+	rtReq, err := o.store.GetRuntimeRequest(masterCtx, reqID)
+	if err != nil {
+		return nil, err
+	}
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, rtReq.AgentThreadId); err != nil {
+		return nil, err
+	}
+	return o.respondRuntimeRequestLocal(masterCtx, reqID, status, response)
 }
 
 func (o *Orchestrator) HandleRemoteInterruptThread(ctx context.Context, threadID, reason string) error {
-	return o.interruptThreadLocal(o.remoteMasterCtx(ctx), threadID, reason)
+	masterCtx := o.remoteMasterCtx(ctx)
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, threadID); err != nil {
+		return err
+	}
+	return o.interruptThreadLocal(masterCtx, threadID, reason)
 }
 
 func (o *Orchestrator) HandleRemoteInterruptByResponsePost(ctx context.Context, responsePostID string) error {
-	return o.interruptByResponsePostLocal(o.remoteMasterCtx(ctx), responsePostID)
+	masterCtx := o.remoteMasterCtx(ctx)
+	run, err := o.store.GetRunByResponsePostID(masterCtx, responsePostID)
+	if err != nil {
+		return err
+	}
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, run.AgentThreadId); err != nil {
+		return err
+	}
+	return o.interruptByResponsePostLocal(masterCtx, responsePostID)
 }
 
 func (o *Orchestrator) HandleRemoteSteerThread(ctx context.Context, threadID, message string) error {
-	return o.steerThreadLocal(o.remoteMasterCtx(ctx), threadID, message)
+	masterCtx := o.remoteMasterCtx(ctx)
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, threadID); err != nil {
+		return err
+	}
+	return o.steerThreadLocal(masterCtx, threadID, message)
 }
 
 func (o *Orchestrator) HandleRemoteArchiveThread(ctx context.Context, threadID string) (*model.AgentThread, error) {
-	return o.archiveThreadLocal(o.remoteMasterCtx(ctx), threadID)
+	masterCtx := o.remoteMasterCtx(ctx)
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, threadID); err != nil {
+		return nil, err
+	}
+	return o.archiveThreadLocal(masterCtx, threadID)
 }
 
 func (o *Orchestrator) HandleRemoteDeleteThread(ctx context.Context, threadID string) error {
-	return o.deleteThreadLocal(o.remoteMasterCtx(ctx), threadID)
+	masterCtx := o.remoteMasterCtx(ctx)
+	if err := o.verifyRemoteHandlerOwnershipForThread(masterCtx, threadID); err != nil {
+		return err
+	}
+	return o.deleteThreadLocal(masterCtx, threadID)
 }
 
 func (o *Orchestrator) HandleRemoteProbeProviders(ctx context.Context, envID string, drivers []string) error {
 	if o.gateway == nil {
 		return ErrRunnerNotConnected
+	}
+	if err := o.verifyRemoteHandlerOwnership(o.remoteMasterCtx(ctx), envID); err != nil {
+		return err
 	}
 	return o.gateway.SendCommandSync(ctx, envID, MsgServerProbeProviders, ServerProbeProvidersPayload{Drivers: drivers})
 }
@@ -333,17 +416,21 @@ func (o *Orchestrator) HandleRemoteCloseEnvironment(ctx context.Context, envID s
 		return false
 	}
 	masterCtx := o.remoteMasterCtx(ctx)
-	if intentionalSuspend && cancelReason != "" && o.gateway != nil && o.gateway.MatchesFence(envID, expectedTokenHash, expectedMaxOwnerEpoch) {
-		if env, err := o.store.GetEnvironment(masterCtx, envID); err == nil && env != nil {
-			deliveredIDs, _ := o.interruptConnectedRunsForEnv(masterCtx, env, cancelReason)
-			if cancelReason == "access_revoked" && len(deliveredIDs) > 0 {
-				_ = o.store.FinalizePendingRevokedRuns(masterCtx, envID, deliveredIDs)
-			}
-		}
-	}
 	applied := true
 	if o.gateway != nil {
-		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash, expectedMaxOwnerEpoch)
+		if matchedGen := o.gateway.MatchingConnGen(envID, expectedTokenHash, expectedMaxOwnerEpoch); matchedGen != 0 {
+			if intentionalSuspend && cancelReason != "" {
+				if env, err := o.store.GetEnvironment(masterCtx, envID); err == nil && env != nil {
+					deliveredIDs, _ := o.interruptConnectedRunsForEnvGen(masterCtx, env, matchedGen, cancelReason)
+					if cancelReason == "access_revoked" && len(deliveredIDs) > 0 {
+						_ = o.store.FinalizePendingRevokedRuns(masterCtx, envID, deliveredIDs)
+					}
+				}
+			}
+			applied = o.gateway.CloseEnvironmentForGen(envID, matchedGen, intentionalSuspend)
+		} else {
+			applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash, expectedMaxOwnerEpoch)
+		}
 	}
 	if applied && intentionalSuspend && cancelReason != "" {
 		o.cancelTrackedEnvStreams(masterCtx, envID, sanitizeRunErrorMessage(cancelReason))
@@ -352,7 +439,11 @@ func (o *Orchestrator) HandleRemoteCloseEnvironment(ctx context.Context, envID s
 }
 
 func (o *Orchestrator) HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error) {
-	return o.startProviderAuthLocal(o.remoteMasterCtx(ctx), userID, sessionID, envID, providerID, req)
+	masterCtx := o.remoteMasterCtx(ctx)
+	if err := o.verifyRemoteHandlerOwnership(masterCtx, envID); err != nil {
+		return nil, err
+	}
+	return o.startProviderAuthLocal(masterCtx, userID, sessionID, envID, providerID, req)
 }
 
 func (o *Orchestrator) HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error {

@@ -536,3 +536,90 @@ func TestClusterRouting_SingleNodeUnchangedWhenRouterNil(t *testing.T) {
 	err = orch.ProbeProviders(rctx, owner, nil)
 	require.ErrorIs(t, err, ErrRunnerNotConnected)
 }
+
+func TestClusterRouting_HardeningInvariants(t *testing.T) {
+	h := newTwoPodHarness(t, 5*time.Second)
+	connA := h.connectRunnerTo(h.wsSrvA, h.token, false)
+
+	// Start a live run on Pod A and stream partial text into Pod A's Projector.
+	th, _, err := h.podA.CreateThread(h.rctx, h.owner, CreateThreadRequest{
+		Title:      "hardening",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := h.podA.StartTurn(h.rctx, th.Id, StartTurnRequest{Prompt: "live work"})
+	require.NoError(t, err)
+	_ = readRunnerEnvelope(t, connA)
+	sendRunnerEvent(t, connA, 1, RunnerEventPayload{RunID: run.Id, ThreadID: th.Id, Kind: EventRunStarted})
+	d1, _ := json.Marshal(TextDeltaData{Delta: "stale text on pod A"})
+	sendRunnerEvent(t, connA, 2, RunnerEventPayload{RunID: run.Id, ThreadID: th.Id, Kind: EventTextDelta, Data: d1})
+
+	// Confirm Pod A holds the live stream snapshot.
+	snapA, ok := h.podA.GetRunStreamSnapshotWithContext(h.rctx, run.Id)
+	require.True(t, ok)
+	require.Equal(t, "stale text on pod A", snapA.FullText)
+
+	// 1. Discovery lag on Pod B: Pod A is temporarily absent from discovery, yet Postgres names pod-a.
+	// InterruptThread / ArchiveThread / DeleteThread MUST return ErrPeerUnavailable and NEVER cancel run.
+	h.bus.mu.Lock()
+	savedPodA := h.bus.nodes["pod-a"]
+	delete(h.bus.nodes, "pod-a")
+	h.bus.mu.Unlock()
+
+	require.ErrorIs(t, h.podB.InterruptThread(h.rctx, th.Id, "user_stopped"), ErrPeerUnavailable)
+	_, err = h.podB.ArchiveThread(h.rctx, th.Id)
+	require.ErrorIs(t, err, ErrPeerUnavailable)
+	require.ErrorIs(t, h.podB.DeleteThread(h.rctx, th.Id), ErrPeerUnavailable)
+
+	stillRunning, err := h.store.GetRun(h.rctx, run.Id)
+	require.NoError(t, err)
+	require.Equal(t, model.AgentRunStatusRunning, stillRunning.Status)
+
+	h.bus.mu.Lock()
+	h.bus.nodes["pod-a"] = savedPodA
+	h.bus.mu.Unlock()
+
+	// 2. Ownership transfers to Pod B while an interrupt RPC is delivered to former owner Pod A.
+	// Pod A MUST reject the stale forwarded interrupt with ErrPeerUnavailable and NOT cancel the run.
+	connB := h.connectRunnerTo(h.wsSrvB, h.token, false)
+	defer connB.Close()
+
+	require.ErrorIs(t, h.podA.HandleRemoteInterruptThread(context.Background(), th.Id, "stale_in_flight"), ErrPeerUnavailable)
+	stillRunning, err = h.store.GetRun(h.rctx, run.Id)
+	require.NoError(t, err)
+	require.Equal(t, model.AgentRunStatusRunning, stillRunning.Status)
+
+	// 3. Stale stream snapshot on former owner Pod A MUST be evicted and NOT served after failover.
+	snapAfterFailover, ok := h.podA.GetRunStreamSnapshotWithContext(h.rctx, run.Id)
+	assert.False(t, ok, "former owner must not serve stale local snapshot after failover")
+	assert.Nil(t, snapAfterFailover)
+	_, stillCachedLocally := h.podA.Projector().GetRunStreamSnapshot(run.Id)
+	assert.False(t, stillCachedLocally, "stale local stream buffer must be evicted")
+
+	// Clean up old connA socket.
+	_ = connA.Close()
+
+	// 4. Token rotation after epoch bump: rotate token from Pod A while runner is on Pod B.
+	// RotateEnvironmentToken MUST bump owner_epoch, close Pod B's revoked-token socket,
+	// and reject any subsequent ClaimEnvironmentOwnership with the old token hash.
+	oldHash := h.env.AuthTokenHash
+	envBeforeRotate, err := h.store.GetEnvironment(h.rctx, h.env.Id)
+	require.NoError(t, err)
+	epochBeforeRotate := envBeforeRotate.OwnerEpoch
+
+	_, newToken, err := h.podA.RotateEnvironmentToken(h.rctx, h.owner)
+	require.NoError(t, err)
+	require.NotEmpty(t, newToken)
+
+	envAfterRotate, err := h.store.GetEnvironment(h.rctx, h.env.Id)
+	require.NoError(t, err)
+	assert.Greater(t, envAfterRotate.OwnerEpoch, epochBeforeRotate, "token rotation must bump owner_epoch")
+	require.Eventually(t, func() bool {
+		return !h.podB.Gateway().IsConnected(h.env.Id)
+	}, 2*time.Second, 20*time.Millisecond, "revoked old-token socket on Pod B must be closed")
+
+	// Old token hash claim must be rejected by ClaimEnvironmentOwnership.
+	_, err = h.store.ClaimEnvironmentOwnership(h.rctx, h.env.Id, "pod-a", oldHash, model.AgentEnvStatusReady, model.GetMillis())
+	require.Error(t, err, "claim with revoked token hash must fail")
+	assert.True(t, isStoreNotFound(err))
+}

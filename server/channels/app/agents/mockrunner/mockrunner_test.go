@@ -80,10 +80,10 @@ func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status mode
 	return nil
 }
 
-func (s *stubStore) ClaimEnvironmentOwnership(_ request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, hb int64) (int64, error) {
+func (s *stubStore) ClaimEnvironmentOwnership(_ request.CTX, envID string, nodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, hb int64) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.env == nil || s.env.Id != envID {
+	if s.env == nil || s.env.Id != envID || (expectedTokenHash != "" && s.env.AuthTokenHash != expectedTokenHash) {
 		return 0, store.NewErrNotFound("AgentEnvironment", envID)
 	}
 	s.env.Status = status

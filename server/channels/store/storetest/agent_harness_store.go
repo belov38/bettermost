@@ -1714,10 +1714,15 @@ func testAgentHarnessOwnerEpochFencing(t *testing.T, rctx request.CTX, ss store.
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), env.OwnerEpoch)
 
-	// Claim 1 on node-a bumps epoch to 1.
-	epoch1, err := hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-a", model.AgentEnvStatusWaking, now)
+	// Claim 1 on node-a with matching token hash bumps epoch to 1.
+	epoch1, err := hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-a", env.AuthTokenHash, model.AgentEnvStatusWaking, now)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), epoch1)
+
+	// Claim with a mismatched/stale token hash is rejected without bumping epoch.
+	var nfErr *store.ErrNotFound
+	_, err = hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-stale", "sha256-wrong", model.AgentEnvStatusReady, now+5)
+	require.ErrorAs(t, err, &nfErr)
 
 	// Matching (node-a, epoch 1) status update succeeds.
 	ok, err := hs.UpdateEnvironmentStatusIfOwnerMatches(rctx, env.Id, "node-a", epoch1, model.AgentEnvStatusReady, now+10)
@@ -1725,7 +1730,7 @@ func testAgentHarnessOwnerEpochFencing(t *testing.T, rctx request.CTX, ss store.
 	assert.True(t, ok)
 
 	// Claim 2 on node-b bumps epoch to 2.
-	epoch2, err := hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-b", model.AgentEnvStatusReady, now+20)
+	epoch2, err := hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-b", env.AuthTokenHash, model.AgentEnvStatusReady, now+20)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), epoch2)
 
@@ -1797,4 +1802,16 @@ func testAgentHarnessOwnerEpochFencing(t *testing.T, rctx request.CTX, ss store.
 	expired, err = hs.ExpireEnvironmentGraceIfOwnerMatches(rctx, env.Id, "node-b", epoch2, "runner_disconnected", "disconnected", now+50)
 	require.NoError(t, err)
 	assert.False(t, expired)
+
+	// Rotating the token bumps owner_epoch and rejects claims presenting the old token hash.
+	oldHash := env.AuthTokenHash
+	newHash := model.NewId() + "-rotated"
+	require.NoError(t, hs.RotateEnvironmentTokenHash(rctx, env.Id, newHash, now+60))
+	gotEnv, err = hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), gotEnv.OwnerEpoch)
+	assert.Equal(t, newHash, gotEnv.AuthTokenHash)
+
+	_, err = hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-a", oldHash, model.AgentEnvStatusReady, now+70)
+	require.ErrorAs(t, err, &nfErr, "claim with rotated-out token hash must fail with ErrNotFound")
 }

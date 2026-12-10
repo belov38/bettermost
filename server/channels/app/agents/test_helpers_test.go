@@ -151,6 +151,7 @@ func (m *memHarnessStore) RotateEnvironmentTokenHash(_ request.CTX, envID string
 		return store.NewErrNotFound("AgentEnvironment", envID)
 	}
 	existing.AuthTokenHash = newTokenHash
+	existing.OwnerEpoch++
 	if updateAt > existing.UpdateAt {
 		existing.UpdateAt = updateAt
 	}
@@ -187,14 +188,14 @@ func (m *memHarnessStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, id strin
 	return nil
 }
 
-func (m *memHarnessStore) ClaimEnvironmentOwnership(_ request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+func (m *memHarnessStore) ClaimEnvironmentOwnership(_ request.CTX, envID string, nodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if envID == "" || nodeID == "" {
 		return 0, store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", nodeID)
 	}
 	existing, ok := m.envs[envID]
-	if !ok || existing.DeleteAt != 0 {
+	if !ok || existing.DeleteAt != 0 || (expectedTokenHash != "" && existing.AuthTokenHash != expectedTokenHash) {
 		return 0, store.NewErrNotFound("AgentEnvironment", envID)
 	}
 	now := model.GetMillis()

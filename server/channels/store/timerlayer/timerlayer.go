@@ -915,10 +915,10 @@ func (s *TimerLayerAgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, i
 	return result, err
 }
 
-func (s *TimerLayerAgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+func (s *TimerLayerAgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.ClaimEnvironmentOwnership(rctx, envID, nodeID, status, heartbeatAt)
+	result, err := s.AgentHarnessStore.ClaimEnvironmentOwnership(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {

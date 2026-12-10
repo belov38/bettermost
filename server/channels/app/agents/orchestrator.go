@@ -565,6 +565,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		OnEvent:                orch.onRunnerEvent,
 		OnProviderAuthProgress: orch.onRunnerProviderAuthProgress,
 		OnDisconnectExpired:    orch.onDisconnectExpired,
+		OnOwnershipLost:        orch.onRunnerOwnershipLost,
 	})
 	orch.gateway = gw
 
@@ -1213,7 +1214,19 @@ func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID stri
 		}
 	}
 
-	_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, false, "")
+	// Fence rotation close strictly by the revoked credential hash (with epoch=0) so a
+	// reconnect with the old token that bumped owner_epoch right before rotation is still
+	// closed, while any runner already authenticated with the new tokenHash is never touched.
+	fenceEpoch := int64(0)
+	if oldHash == "" {
+		fenceEpoch = env.OwnerEpoch
+	}
+	if _, closeErr := o.closeEnvironmentAcrossClusterWithFence(masterCtx, env, false, "", oldHash, fenceEpoch); closeErr != nil {
+		o.host.Logger().Warn("Failed to close previous runner connection after token rotation; bumped owner_epoch will self-retire stale socket",
+			mlog.String("env_id", env.Id),
+			mlog.Err(closeErr),
+		)
+	}
 	env.AuthTokenHash = tokenHash
 	return env, rawToken, nil
 }
@@ -1387,6 +1400,10 @@ func (o *Orchestrator) SuspendEnvironment(rctx request.CTX, ownerUserID string, 
 // It returns ONLY the run IDs whose socket write succeeded plus any lookup or delivery errors
 // so callers never finalize undelivered runs.
 func (o *Orchestrator) interruptConnectedRunsForEnv(masterCtx request.CTX, env *model.AgentEnvironment, reason string) ([]string, error) {
+	return o.interruptConnectedRunsForEnvGen(masterCtx, env, 0, reason)
+}
+
+func (o *Orchestrator) interruptConnectedRunsForEnvGen(masterCtx request.CTX, env *model.AgentEnvironment, expectedGen uint64, reason string) ([]string, error) {
 	if o.gateway == nil || env == nil {
 		return nil, nil
 	}
@@ -1435,11 +1452,18 @@ func (o *Orchestrator) interruptConnectedRunsForEnv(masterCtx request.CTX, env *
 	delivered := make([]string, 0, len(targets))
 	var deliveryErr error
 	for _, tgt := range targets {
-		if err := o.gateway.SendCommandSync(interruptCtx, env.Id, MsgServerInterruptTurn, ServerInterruptTurnPayload{
+		payload := ServerInterruptTurnPayload{
 			ThreadID: tgt.threadID,
 			RunID:    tgt.runID,
 			Reason:   reason,
-		}); err != nil {
+		}
+		var err error
+		if expectedGen > 0 {
+			err = o.gateway.SendCommandSyncForGen(interruptCtx, env.Id, expectedGen, MsgServerInterruptTurn, payload)
+		} else {
+			err = o.gateway.SendCommandSync(interruptCtx, env.Id, MsgServerInterruptTurn, payload)
+		}
+		if err != nil {
 			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("interrupt run %s: %w", tgt.runID, err))
 			if !errors.Is(err, ErrRunnerNotConnected) {
 				o.host.Logger().Debug("Interrupt_turn before runner disconnect did not complete",
@@ -2045,7 +2069,7 @@ func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.
 		if err != nil {
 			return nil, err
 		}
-		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, true)
 		if routeErr != nil {
 			return nil, routeErr
 		}
@@ -2113,7 +2137,7 @@ func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
 		if err != nil {
 			return err
 		}
-		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, true)
 		if routeErr != nil {
 			return routeErr
 		}
@@ -3198,7 +3222,7 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 		if err != nil {
 			return err
 		}
-		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, true)
 		if routeErr != nil {
 			return routeErr
 		}
@@ -3271,7 +3295,7 @@ func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID 
 		if err != nil {
 			return err
 		}
-		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, true)
 		if routeErr != nil {
 			return routeErr
 		}
@@ -5145,6 +5169,38 @@ func (o *Orchestrator) cancelTrackedEnvStreams(rctx request.CTX, envID string, r
 	}
 
 	o.projector.CancelRuns(rctx, metas, reason)
+}
+
+// onRunnerOwnershipLost drops local run-tracking and stream-buffer state for envID when
+// PostgreSQL indicates another node/epoch now owns the environment, without mutating posts
+// or emitting terminal cancel events (the new owner drives the run).
+func (o *Orchestrator) onRunnerOwnershipLost(envID string) {
+	if envID == "" {
+		return
+	}
+	o.mu.Lock()
+	set := o.activeEnvRuns[envID]
+	clearedIDs := make([]string, 0, len(set))
+	for id := range set {
+		clearedIDs = append(clearedIDs, id)
+		delete(o.activeRunMeta, id)
+		delete(o.dispatchedRuns, id)
+		delete(o.queuedRunPrompt, id)
+		delete(o.dispatchedHandoff, id)
+		delete(o.runUploadQuotas, id)
+	}
+	delete(o.activeEnvRuns, envID)
+	onUntracked := o.onRunUntracked
+	o.mu.Unlock()
+
+	if onUntracked != nil {
+		for _, id := range clearedIDs {
+			onUntracked(id)
+		}
+	}
+	if o.projector != nil && len(clearedIDs) > 0 {
+		o.projector.EvictRuns(clearedIDs)
+	}
 }
 
 // sanitizeRunErrorMessage maps machine error codes to safe, generic user-facing strings

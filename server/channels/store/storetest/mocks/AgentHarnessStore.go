@@ -131,9 +131,9 @@ func (_m *AgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string,
 	return r0, r1
 }
 
-// ClaimEnvironmentOwnership provides a mock function with given fields: rctx, envID, nodeID, status, heartbeatAt
-func (_m *AgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
-	ret := _m.Called(rctx, envID, nodeID, status, heartbeatAt)
+// ClaimEnvironmentOwnership provides a mock function with given fields: rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt
+func (_m *AgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+	ret := _m.Called(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ClaimEnvironmentOwnership")
@@ -141,17 +141,17 @@ func (_m *AgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID s
 
 	var r0 int64
 	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) (int64, error)); ok {
-		return rf(rctx, envID, nodeID, status, heartbeatAt)
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) (int64, error)); ok {
+		return rf(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
 	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) int64); ok {
-		r0 = rf(rctx, envID, nodeID, status, heartbeatAt)
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) int64); ok {
+		r0 = rf(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
 	} else {
 		r0 = ret.Get(0).(int64)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
-		r1 = rf(rctx, envID, nodeID, status, heartbeatAt)
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+		r1 = rf(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
 	} else {
 		r1 = ret.Error(1)
 	}

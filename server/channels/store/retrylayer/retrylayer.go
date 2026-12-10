@@ -979,11 +979,11 @@ func (s *RetryLayerAgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, i
 
 }
 
-func (s *RetryLayerAgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+func (s *RetryLayerAgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
 
 	tries := 0
 	for {
-		result, err := s.AgentHarnessStore.ClaimEnvironmentOwnership(rctx, envID, nodeID, status, heartbeatAt)
+		result, err := s.AgentHarnessStore.ClaimEnvironmentOwnership(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
 		if err == nil {
 			return result, nil
 		}

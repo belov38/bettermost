@@ -426,10 +426,26 @@ func (s *SqlAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.Agen
 	return env, nil
 }
 
+func (s *SqlAgentHarnessStore) getBuilderCtx(rctx request.CTX, dest any, builder sq.Sqlizer) error {
+	query, args, err := builder.ToSql()
+	if err != nil {
+		return err
+	}
+	baseCtx := rctx.Context()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	db := s.DBXFromContext(baseCtx)
+	query = db.db.Rebind(query)
+	ctx, cancel := context.WithTimeout(baseCtx, db.queryTimeout)
+	defer cancel()
+	return db.checkErr(db.db.GetContext(ctx, dest, query, args...))
+}
+
 func (s *SqlAgentHarnessStore) GetEnvironment(rctx request.CTX, id string) (*model.AgentEnvironment, error) {
 	query := s.envSelectBuilder().Where(sq.Eq{"id": id, "deleteat": 0})
 	var row agentEnvironmentRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	if err := s.getBuilderCtx(rctx, &row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentEnvironment", id)
 		}
@@ -522,6 +538,7 @@ func (s *SqlAgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envI
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		Set("authtokenhash", newTokenHash).
+		Set("ownerepoch", sq.Expr("ownerepoch + 1")).
 		Set("updateat", sq.Expr("GREATEST(updateat, ?)", updateAt)).
 		Where(sq.Eq{"id": envID, "deleteat": 0})
 
@@ -698,6 +715,7 @@ func (s *SqlAgentHarnessStore) ClaimEnvironmentOwnership(
 	rctx request.CTX,
 	envID string,
 	nodeID string,
+	expectedTokenHash string,
 	status model.AgentEnvironmentStatus,
 	heartbeatAt int64,
 ) (int64, error) {
@@ -715,6 +733,11 @@ func (s *SqlAgentHarnessStore) ClaimEnvironmentOwnership(
 		heartbeatAt = now
 	}
 
+	where := sq.Eq{"id": envID, "deleteat": 0}
+	if expectedTokenHash != "" {
+		where["authtokenhash"] = expectedTokenHash
+	}
+
 	sqlStr, args, err := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
@@ -724,7 +747,7 @@ func (s *SqlAgentHarnessStore) ClaimEnvironmentOwnership(
 			"lastheartbeatat": sq.Expr("GREATEST(lastheartbeatat, ?)", heartbeatAt),
 			"updateat":        sq.Expr("GREATEST(updateat, ?)", now),
 		}).
-		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Where(where).
 		Suffix("RETURNING ownerepoch").
 		ToSql()
 	if err != nil {
@@ -1487,7 +1510,7 @@ func (s *SqlAgentHarnessStore) SaveThread(rctx request.CTX, thread *model.AgentT
 func (s *SqlAgentHarnessStore) GetThread(rctx request.CTX, id string) (*model.AgentThread, error) {
 	query := s.threadSelectBuilder().Where(sq.Eq{"id": id, "deleteat": 0})
 	var row agentThreadRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	if err := s.getBuilderCtx(rctx, &row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentThread", id)
 		}
@@ -1896,7 +1919,7 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 func (s *SqlAgentHarnessStore) GetRun(rctx request.CTX, id string) (*model.AgentRun, error) {
 	query := s.runSelectBuilder().Where(sq.Eq{"id": id})
 	var row agentRunRow
-	if err := s.DBXFromContext(rctx.Context()).GetBuilder(&row, query); err != nil {
+	if err := s.getBuilderCtx(rctx, &row, query); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("AgentRun", id)
 		}

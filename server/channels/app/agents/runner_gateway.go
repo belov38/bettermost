@@ -72,6 +72,7 @@ type RunnerGatewayConfig struct {
 	OnEvent                func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
 	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
 	OnDisconnectExpired    func(ctx context.Context, envID string)
+	OnOwnershipLost        func(envID string)
 }
 
 type envRunKey struct {
@@ -525,7 +526,16 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 	emu.Lock()
 	defer emu.Unlock()
 
-	var prev *runnerConn
+	nextStatus := currentStatus
+	if !nextStatus.IsValid() || nextStatus == model.AgentEnvStatusDegraded || nextStatus == model.AgentEnvStatusSuspended {
+		nextStatus = model.AgentEnvStatusWaking
+	}
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+
+	var (
+		prev         *runnerConn
+		claimedEpoch int64
+	)
 	for {
 		g.mu.Lock()
 		if g.closed || (g.cfg.IsEnabled != nil && !g.cfg.IsEnabled()) {
@@ -535,8 +545,24 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 		policyEpoch := g.accessSweepEpoch
 		g.mu.Unlock()
 
-		if g.cfg.IsUserAllowed != nil && !g.cfg.IsUserAllowed(store.RequestContextWithMaster(request.EmptyContext(g.logger())), conn.ownerUserID) {
+		if g.cfg.IsUserAllowed != nil && !g.cfg.IsUserAllowed(rctx, conn.ownerUserID) {
 			return false
+		}
+
+		// Claim node ownership BEFORE publishing conn or retiring any predecessor,
+		// fenced on the authenticated token hash so a rotated/stale token cannot claim ownership
+		// and a DB claim failure never admits an unfenced epoch-0 connection.
+		if claimedEpoch == 0 {
+			epoch, err := g.cfg.Store.ClaimEnvironmentOwnership(rctx, conn.envID, g.cfg.NodeID, conn.authTokenHash, nextStatus, model.GetMillis())
+			if err != nil {
+				g.logger().Warn("Failed to claim environment node ownership on runner connect; rejecting connection",
+					mlog.String("env_id", conn.envID),
+					mlog.Err(err),
+				)
+				return false
+			}
+			claimedEpoch = epoch
+			conn.ownerEpoch.Store(epoch)
 		}
 
 		g.mu.Lock()
@@ -569,20 +595,6 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 			g.cfg.OnRunnerDisconnect(context.Background(), prev.envID, prev.gen)
 		}
 		prev.close()
-	}
-
-	// Claim node ownership immediately on WebSocket registration with a monotonic owner_epoch
-	// so any stale disconnect, heartbeat, or grace timer on this or another HA node is fenced
-	// right away (before runner.hello even arrives).
-	nextStatus := currentStatus
-	if !nextStatus.IsValid() || nextStatus == model.AgentEnvStatusDegraded || nextStatus == model.AgentEnvStatusSuspended {
-		nextStatus = model.AgentEnvStatusWaking
-	}
-	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
-	if epoch, err := g.cfg.Store.ClaimEnvironmentOwnership(rctx, conn.envID, g.cfg.NodeID, nextStatus, model.GetMillis()); err != nil {
-		g.logger().Warn("Failed to claim environment node ownership on runner connect", mlog.String("env_id", conn.envID), mlog.Err(err))
-	} else {
-		conn.ownerEpoch.Store(epoch)
 	}
 	return true
 }
@@ -762,22 +774,68 @@ func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID strin
 	}
 }
 
-// MatchesFence reports whether the currently connected local runner for envID (if any)
-// matches the caller's token hash and owner_epoch ceiling.
-func (g *RunnerGateway) MatchesFence(envID string, expectedTokenHash string, expectedMaxOwnerEpoch int64) bool {
+// LocalOwnerEpoch returns the claimed owner_epoch for the active local runner connection
+// of envID, along with whether a local connection is currently registered.
+func (g *RunnerGateway) LocalOwnerEpoch(envID string) (int64, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	conn := g.conns[envID]
 	if conn == nil {
-		return false
+		return 0, false
+	}
+	return conn.ownerEpoch.Load(), true
+}
+
+// MatchingConnGen returns the current local connection generation for envID if its
+// credential hash and owner_epoch satisfy the caller's fence, or 0 if no connection
+// exists or a newer connection / rotated token fenced it out.
+func (g *RunnerGateway) MatchingConnGen(envID string, expectedTokenHash string, expectedMaxOwnerEpoch int64) uint64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	conn := g.conns[envID]
+	if conn == nil {
+		return 0
 	}
 	if expectedTokenHash != "" && conn.authTokenHash != "" && conn.authTokenHash != expectedTokenHash {
-		return false
+		return 0
 	}
 	if expectedMaxOwnerEpoch > 0 {
 		if curEpoch := conn.ownerEpoch.Load(); curEpoch > expectedMaxOwnerEpoch {
-			return false
+			return 0
 		}
+	}
+	return conn.gen
+}
+
+// CloseEnvironmentForGen closes the active local runner connection for envID only if its
+// generation still matches expectedGen. Returns false if a replacement connection already took over.
+func (g *RunnerGateway) CloseEnvironmentForGen(envID string, expectedGen uint64, intentionalSuspend bool) bool {
+	if expectedGen == 0 {
+		return false
+	}
+	g.mu.Lock()
+	conn := g.conns[envID]
+	if conn != nil && conn.gen != expectedGen {
+		g.mu.Unlock()
+		return false
+	}
+	if intentionalSuspend {
+		g.suspendingEnvs[envID] = struct{}{}
+	}
+	if entry, ok := g.graceTimers[envID]; ok && entry.gen == expectedGen {
+		entry.timer.Stop()
+		delete(g.graceTimers, envID)
+	}
+	if conn != nil {
+		delete(g.conns, envID)
+	}
+	g.mu.Unlock()
+
+	if conn != nil {
+		if g.cfg.OnRunnerDisconnect != nil {
+			g.cfg.OnRunnerDisconnect(context.Background(), conn.envID, conn.gen)
+		}
+		conn.close()
 	}
 	return true
 }
@@ -1061,6 +1119,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 		)
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "environment ownership lost"})
 		g.retireConnIfCurrent(conn)
+		g.notifyOwnershipLost(conn.envID)
 		return
 	}
 	// Reset idle timer when an environment first connects or transitions into ready from a non-ready state
@@ -1189,6 +1248,7 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 			mlog.String("node_id", g.cfg.NodeID),
 		)
 		g.retireConnIfCurrent(conn)
+		g.notifyOwnershipLost(conn.envID)
 		return
 	}
 
@@ -1376,13 +1436,15 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	if err != nil {
 		g.logger().Warn("Failed to transition disconnected environment to degraded", mlog.String("env_id", envID), mlog.Err(err))
 	} else if !updated {
-		// Another HA node already owns this environment: cancel our grace timer and do not emit stale degraded status.
+		// Another HA node already owns this environment: cancel our grace timer, evict stale local streams,
+		// and do not emit stale degraded status.
 		g.mu.Lock()
 		if entry, ok := g.graceTimers[envID]; ok && entry.gen == expectedGen {
 			entry.timer.Stop()
 			delete(g.graceTimers, envID)
 		}
 		g.mu.Unlock()
+		g.notifyOwnershipLost(envID)
 		return
 	}
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
@@ -1478,7 +1540,8 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 		}
 	}
 	if !cleared {
-		// Another HA node or newer reconnect already claimed this environment.
+		// Another HA node or newer reconnect already claimed this environment: evict stale local streams.
+		g.notifyOwnershipLost(envID)
 		return
 	}
 
@@ -1489,6 +1552,15 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	}
 
 	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+}
+
+func (g *RunnerGateway) notifyOwnershipLost(envID string) {
+	g.mu.Lock()
+	cb := g.cfg.OnOwnershipLost
+	g.mu.Unlock()
+	if cb != nil {
+		cb(envID)
+	}
 }
 
 func (g *RunnerGateway) publishEnvironmentStatus(
