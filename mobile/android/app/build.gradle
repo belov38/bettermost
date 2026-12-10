@@ -122,7 +122,7 @@ android {
         applicationId "org.bettermost.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 845
+        versionCode((findProperty('BETTERMOST_ANDROID_VERSION_CODE') ?: '845').toString().toInteger())
         versionName "0.2.1"
         testBuildType System.getProperty('testBuildType', 'debug')
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
