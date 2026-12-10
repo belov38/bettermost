@@ -807,7 +807,20 @@ func (p *Projector) HandleItemUpsert(meta RunProjectionMeta, item *model.AgentTu
 }
 
 func (p *Projector) HandleRequestOpened(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
-	if req == nil {
+	p.HandleRequestOpenedWithStatus(meta, req, "", nil)
+}
+
+// HandleRequestOpenedWithStatus projects a newly opened runtime request using the transactionally
+// committed run status and pending sibling set so opening a user_input request while an approval
+// or plan_review request is already pending never downgrades live status from waiting_approval to
+// waiting_input (Major #4).
+func (p *Projector) HandleRequestOpenedWithStatus(
+	meta RunProjectionMeta,
+	req *model.AgentRuntimeRequest,
+	derivedStatus model.AgentRunStatus,
+	pendingSiblings []*model.AgentRuntimeRequest,
+) {
+	if req == nil || req.Status != model.AgentRuntimeRequestStatusPending {
 		return
 	}
 
@@ -820,10 +833,23 @@ func (p *Projector) HandleRequestOpened(meta RunProjectionMeta, req *model.Agent
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
-	if req.Kind == model.AgentRuntimeRequestKindUserInput {
-		st.status = model.AgentRunStatusWaitingInput
-	} else {
-		st.status = model.AgentRunStatusWaitingApproval
+	switch derivedStatus {
+	case model.AgentRunStatusWaitingApproval, model.AgentRunStatusWaitingInput:
+		st.status = derivedStatus
+	default:
+		if req.Kind == model.AgentRuntimeRequestKindUserInput {
+			st.status = model.AgentRunStatusWaitingInput
+		} else {
+			st.status = model.AgentRunStatusWaitingApproval
+		}
+	}
+	for _, sib := range pendingSiblings {
+		if sib == nil || sib.Id == req.Id || sib.Status != model.AgentRuntimeRequestStatusPending {
+			continue
+		}
+		for _, tc := range runtimeRequestToToolCalls(sib) {
+			upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
+		}
 	}
 	for _, tc := range tcs {
 		upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
@@ -886,7 +912,7 @@ func (p *Projector) HandleRequestResolvedWithSiblings(
 				if sib == nil {
 					continue
 				}
-				if sib.Kind == model.AgentRuntimeRequestKindApproval {
+				if sib.Kind == model.AgentRuntimeRequestKindApproval || sib.Kind == model.AgentRuntimeRequestKindPlanReview {
 					resolvedWait = model.AgentRunStatusWaitingApproval
 					break
 				}

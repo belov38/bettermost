@@ -668,6 +668,40 @@ type AgentThreadListOptions struct {
 	PerPage  int
 }
 
+// AgentThreadPatch specifies an explicit subset of AgentThread columns to update so concurrent
+// unrelated edits (e.g. title or token usage updates) never overwrite RuntimeMode promoted by
+// acceptForSession or other independent fields.
+type AgentThreadPatch struct {
+	Title              *string
+	TitleSource        *AgentTitleSource
+	DriverKind         *AgentDriverKind
+	ProviderInstanceId *string
+	NativeThreadId     *string
+	Model              *string
+	ReasoningEffort    *string
+	RuntimeMode        *AgentRuntimeMode
+	InteractionMode    *AgentInteractionMode
+	Cwd                *string
+	TokenUsage         *AgentTokenUsage
+}
+
+func (p *AgentThreadPatch) HasChanges() bool {
+	if p == nil {
+		return false
+	}
+	return p.Title != nil ||
+		p.TitleSource != nil ||
+		p.DriverKind != nil ||
+		p.ProviderInstanceId != nil ||
+		p.NativeThreadId != nil ||
+		p.Model != nil ||
+		p.ReasoningEffort != nil ||
+		p.RuntimeMode != nil ||
+		p.InteractionMode != nil ||
+		p.Cwd != nil ||
+		p.TokenUsage != nil
+}
+
 func (t *AgentThread) PreSave() {
 	if t.Id == "" {
 		t.Id = NewId()
@@ -790,15 +824,14 @@ func EncodePostRepairMarker(reason string) string {
 }
 
 // DecodePostRepairReason strips any internal post-repair marker from rawErrorCode, returning the
-// clean machine reason and whether durable post repair is still pending.
+// clean machine reason and whether durable post repair is still pending. For the legacy bare marker
+// (LegacyOrphanPostPendingErrorCode), returns ("", true) so callers can still inspect ErrorMessage
+// (e.g., "Thread was deleted" -> "thread_deleted") before falling back to "runner_disconnected".
 func DecodePostRepairReason(rawErrorCode string) (string, bool) {
 	if rawErrorCode == LegacyOrphanPostPendingErrorCode {
-		return "runner_disconnected", true
+		return "", true
 	}
 	if reason, ok := strings.CutPrefix(rawErrorCode, AgentRunPostRepairMarkerPrefix); ok {
-		if reason == "" {
-			reason = "runner_disconnected"
-		}
 		return reason, true
 	}
 	if rawErrorCode == "__bm_dispatched" {
@@ -824,6 +857,7 @@ type AgentRun struct {
 	CompletedAt       int64           `json:"completed_at"`
 	CreateAt          int64           `json:"create_at"`
 	PostRepairPending bool            `json:"-"`
+	PostRepairRawCode string          `json:"-"`
 }
 
 func (r *AgentRun) PreSave() {

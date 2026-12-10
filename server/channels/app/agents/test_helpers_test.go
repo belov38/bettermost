@@ -568,6 +568,58 @@ func (m *memHarnessStore) UpdateThread(_ request.CTX, thread *model.AgentThread)
 	return cp.Clone(), nil
 }
 
+func (m *memHarnessStore) PatchThread(_ request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.threads[id]
+	if !ok || existing.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("AgentThread", id)
+	}
+	if patch == nil || !patch.HasChanges() {
+		return existing.Clone(), nil
+	}
+	cp := existing.Clone()
+	if patch.Title != nil {
+		cp.Title = *patch.Title
+	}
+	if patch.TitleSource != nil {
+		cp.TitleSource = *patch.TitleSource
+	}
+	if patch.DriverKind != nil {
+		cp.DriverKind = *patch.DriverKind
+	}
+	if patch.ProviderInstanceId != nil {
+		cp.ProviderInstanceId = *patch.ProviderInstanceId
+	}
+	if patch.NativeThreadId != nil {
+		cp.NativeThreadId = *patch.NativeThreadId
+	}
+	if patch.Model != nil {
+		cp.Model = *patch.Model
+	}
+	if patch.ReasoningEffort != nil {
+		cp.ReasoningEffort = *patch.ReasoningEffort
+	}
+	if patch.RuntimeMode != nil {
+		cp.RuntimeMode = *patch.RuntimeMode
+	}
+	if patch.InteractionMode != nil {
+		cp.InteractionMode = *patch.InteractionMode
+	}
+	if patch.Cwd != nil {
+		cp.Cwd = *patch.Cwd
+	}
+	if patch.TokenUsage != nil {
+		cp.TokenUsage = *patch.TokenUsage
+	}
+	cp.PreUpdate()
+	if err := cp.IsValid(); err != nil {
+		return nil, err
+	}
+	m.threads[cp.Id] = cp
+	return cp.Clone(), nil
+}
+
 func (m *memHarnessStore) SetThreadArchived(_ request.CTX, id string, archivedAt int64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -703,7 +755,13 @@ func cloneDecodedRun(run *model.AgentRun) *model.AgentRun {
 		return nil
 	}
 	cp := run.Clone()
-	cp.ErrorCode, cp.PostRepairPending = model.DecodePostRepairReason(cp.ErrorCode)
+	rawCode := cp.ErrorCode
+	cp.ErrorCode, cp.PostRepairPending = model.DecodePostRepairReason(rawCode)
+	if cp.PostRepairPending {
+		cp.PostRepairRawCode = rawCode
+	} else {
+		cp.PostRepairRawCode = ""
+	}
 	return cp
 }
 
@@ -915,8 +973,11 @@ func (m *memHarnessStore) UpdateRunStatusFromExpected(
 	}
 	if status.IsTerminal() {
 		for _, req := range m.requests {
-			if req != nil && req.RunId == id && req.Status == model.AgentRuntimeRequestStatusPending {
+			if req != nil && req.RunId == id && (req.Status == model.AgentRuntimeRequestStatusPending || req.IsDeliveryPending()) {
 				req.Status = model.AgentRuntimeRequestStatusExpired
+				req.Response = json.RawMessage(`{}`)
+				req.DeliveryState = ""
+				req.DeliveryClaimToken = ""
 				req.ResolvedAt = completedAt
 			}
 		}
@@ -1068,10 +1129,13 @@ func (m *memHarnessStore) InterruptRunIfEnvNodeMatches(_ request.CTX, runID stri
 	run.ErrorCode = errorCode
 	run.ErrorMessage = errorMessage
 	run.CompletedAt = completedAt
-	// Atomically expire pending requests for this run inside the same critical section.
+	// Atomically expire BOTH pending AND undelivered claimed requests for this run inside the same critical section.
 	for _, req := range m.requests {
-		if req != nil && req.RunId == runID && req.Status == model.AgentRuntimeRequestStatusPending {
+		if req != nil && req.RunId == runID && (req.Status == model.AgentRuntimeRequestStatusPending || req.IsDeliveryPending()) {
 			req.Status = model.AgentRuntimeRequestStatusExpired
+			req.Response = json.RawMessage(`{}`)
+			req.DeliveryState = ""
+			req.DeliveryClaimToken = ""
 			req.ResolvedAt = completedAt
 		}
 	}
@@ -1113,7 +1177,7 @@ func (m *memHarnessStore) FinalizeOrphanPostPersisted(_ request.CTX, runID strin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run, ok := m.runs[runID]
-	if !ok || run == nil || run.Status != model.AgentRunStatusInterrupted || !isPendingPostRepairCode(run.ErrorCode, fromErrorCode) {
+	if !ok || run == nil || run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != fromErrorCode {
 		return false, nil
 	}
 	run.ErrorCode = toErrorCode
@@ -1365,7 +1429,7 @@ func (m *memHarnessStore) reconcileRunWaitingStatusLocked(runID string) ([]*mode
 	for _, req := range m.requests {
 		if req != nil && req.RunId == runID && req.Status == model.AgentRuntimeRequestStatusPending {
 			pending = append(pending, req.Clone())
-			if req.Kind == model.AgentRuntimeRequestKindApproval {
+			if req.Kind == model.AgentRuntimeRequestKindApproval || req.Kind == model.AgentRuntimeRequestKindPlanReview {
 				hasApproval = true
 			} else if req.Kind == model.AgentRuntimeRequestKindUserInput {
 				hasUserInput = true
@@ -1536,6 +1600,27 @@ func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if !matched {
 		return &model.RuntimeRequestDeliveryResult{Confirmed: false}, nil
 	}
+	// If the parent run is already terminal, NEVER invoke deliverFn or promote thread mode;
+	// retire/expire the undelivered claim atomically instead (Major #3).
+	if runID != "" {
+		m.mu.Lock()
+		if r := m.runs[runID]; r != nil && r.Status.IsTerminal() {
+			if reqCur := m.requests[opts.RequestID]; reqCur != nil && reqCur.Status == opts.ExpectedStatus && reqCur.DeliveryClaimToken == opts.ExpectedClaimToken {
+				reqCur.Status = model.AgentRuntimeRequestStatusExpired
+				reqCur.Response = json.RawMessage(`{}`)
+				reqCur.DeliveryState = ""
+				reqCur.DeliveryClaimToken = ""
+				reqCur.ResolvedAt = model.GetMillis()
+			}
+			termStatus := r.Status
+			m.mu.Unlock()
+			return &model.RuntimeRequestDeliveryResult{
+				Confirmed:        false,
+				DerivedRunStatus: termStatus,
+			}, nil
+		}
+		m.mu.Unlock()
+	}
 	if err := parentCtx.Err(); err != nil {
 		return nil, err
 	}
@@ -1600,11 +1685,20 @@ func (m *memHarnessStore) RevertRuntimeRequestToPending(_ request.CTX, id string
 	if req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt || req.DeliveryState != model.RuntimeRequestDeliveryPending || req.DeliveryClaimToken != expectedClaimToken {
 		return false, nil
 	}
+	if run := m.runs[req.RunId]; run != nil && run.Status.IsTerminal() {
+		req.Status = model.AgentRuntimeRequestStatusExpired
+		req.Response = json.RawMessage(`{}`)
+		req.ResolvedAt = model.GetMillis()
+		req.DeliveryState = ""
+		req.DeliveryClaimToken = ""
+		return false, nil
+	}
 	req.Status = model.AgentRuntimeRequestStatusPending
 	req.Response = json.RawMessage(`{}`)
 	req.ResolvedAt = 0
 	req.DeliveryState = ""
 	req.DeliveryClaimToken = ""
+	m.reconcileRunWaitingStatusLocked(req.RunId)
 	return true, nil
 }
 

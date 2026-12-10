@@ -192,6 +192,32 @@ func (w *sqlxDBWrapper) BeginWithContext(ctx context.Context, opts *sql.TxOption
 	return tw, nil
 }
 
+// BeginBounded acquires a dedicated pool connection bounded by acquireCtx (so exhausted DB pools
+// fail fast rather than hanging indefinitely), then opens the SQL transaction on that connection
+// using txCtx (allowing callers to control transaction lifetime and commit timeouts independently
+// of connection acquisition and per-statement query timeouts). The caller MUST invoke closeConn
+// after the transaction has committed or rolled back.
+func (w *sqlxDBWrapper) BeginBounded(acquireCtx context.Context, txCtx context.Context, opts *sql.TxOptions) (*sqlxTxWrapper, func(), error) {
+	if acquireCtx == nil {
+		acquireCtx = context.Background()
+	}
+	if txCtx == nil {
+		txCtx = context.Background()
+	}
+	conn, err := w.db.Connx(acquireCtx)
+	if err != nil {
+		return nil, nil, w.checkErr(err)
+	}
+	tx, err := conn.BeginTxx(txCtx, opts)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, w.checkErr(err)
+	}
+	tw := newSqlxTxWrapper(tx, w.queryTimeout, w.trace, w)
+	tw.ctx = txCtx
+	return tw, func() { _ = conn.Close() }, nil
+}
+
 func (w *sqlxDBWrapper) Get(dest any, query string, args ...any) error {
 	return w.GetContext(context.Background(), dest, query, args...)
 }

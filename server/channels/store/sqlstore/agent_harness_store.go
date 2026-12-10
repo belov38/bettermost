@@ -243,6 +243,10 @@ func (r *agentRunRow) toModel() (*model.AgentRun, error) {
 		}
 	}
 	errorCode, postRepairPending := model.DecodePostRepairReason(r.ErrorCode)
+	rawRepairCode := ""
+	if postRepairPending {
+		rawRepairCode = r.ErrorCode
+	}
 	return &model.AgentRun{
 		Id:                r.Id,
 		AgentThreadId:     r.AgentThreadId,
@@ -259,6 +263,7 @@ func (r *agentRunRow) toModel() (*model.AgentRun, error) {
 		CompletedAt:       r.CompletedAt,
 		CreateAt:          r.CreateAt,
 		PostRepairPending: postRepairPending,
+		PostRepairRawCode: rawRepairCode,
 	}, nil
 }
 
@@ -1587,6 +1592,110 @@ func (s *SqlAgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.Agen
 	return row.toModel()
 }
 
+// PatchThread updates ONLY the explicitly populated columns on AgentThread so concurrent
+// unrelated edits (e.g., title, native thread ID, or token usage updates) never clobber
+// RuntimeMode promoted by acceptForSession or other independent fields (Major #2).
+func (s *SqlAgentHarnessStore) PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+	if !model.IsValidId(id) {
+		return nil, store.NewErrInvalidInput("AgentThread", "id", id)
+	}
+	if patch == nil || !patch.HasChanges() {
+		return s.GetThread(rctx, id)
+	}
+
+	updates := make(map[string]any, 12)
+	if patch.Title != nil {
+		if utf8.RuneCountInString(*patch.Title) > model.AgentThreadTitleMaxRunes {
+			return nil, store.NewErrInvalidInput("AgentThread", "title", *patch.Title)
+		}
+		updates["title"] = *patch.Title
+	}
+	if patch.TitleSource != nil {
+		if !patch.TitleSource.IsValid() {
+			return nil, store.NewErrInvalidInput("AgentThread", "title_source", string(*patch.TitleSource))
+		}
+		updates["titlesource"] = string(*patch.TitleSource)
+	}
+	if patch.DriverKind != nil {
+		if !patch.DriverKind.IsValid() {
+			return nil, store.NewErrInvalidInput("AgentThread", "driver_kind", string(*patch.DriverKind))
+		}
+		updates["driverkind"] = string(*patch.DriverKind)
+	}
+	if patch.ProviderInstanceId != nil {
+		if *patch.ProviderInstanceId != "" && !model.IsValidId(*patch.ProviderInstanceId) {
+			return nil, store.NewErrInvalidInput("AgentThread", "provider_instance_id", *patch.ProviderInstanceId)
+		}
+		updates["providerinstanceid"] = *patch.ProviderInstanceId
+	}
+	if patch.NativeThreadId != nil {
+		if utf8.RuneCountInString(*patch.NativeThreadId) > model.AgentNativeIdMaxRunes {
+			return nil, store.NewErrInvalidInput("AgentThread", "native_thread_id", *patch.NativeThreadId)
+		}
+		updates["nativethreadid"] = *patch.NativeThreadId
+	}
+	if patch.Model != nil {
+		if utf8.RuneCountInString(*patch.Model) > model.AgentModelNameMaxRunes {
+			return nil, store.NewErrInvalidInput("AgentThread", "model", *patch.Model)
+		}
+		updates["model"] = *patch.Model
+	}
+	if patch.ReasoningEffort != nil {
+		if !model.IsValidAgentReasoningEffort(*patch.ReasoningEffort) {
+			return nil, store.NewErrInvalidInput("AgentThread", "reasoning_effort", *patch.ReasoningEffort)
+		}
+		updates["reasoningeffort"] = *patch.ReasoningEffort
+	}
+	if patch.RuntimeMode != nil {
+		if !patch.RuntimeMode.IsValid() {
+			return nil, store.NewErrInvalidInput("AgentThread", "runtime_mode", string(*patch.RuntimeMode))
+		}
+		updates["runtimemode"] = string(*patch.RuntimeMode)
+	}
+	if patch.InteractionMode != nil {
+		if !patch.InteractionMode.IsValid() {
+			return nil, store.NewErrInvalidInput("AgentThread", "interaction_mode", string(*patch.InteractionMode))
+		}
+		updates["interactionmode"] = string(*patch.InteractionMode)
+	}
+	if patch.Cwd != nil {
+		if utf8.RuneCountInString(*patch.Cwd) > model.AgentThreadCwdMaxRunes {
+			return nil, store.NewErrInvalidInput("AgentThread", "cwd", *patch.Cwd)
+		}
+		updates["cwd"] = *patch.Cwd
+	}
+	if patch.TokenUsage != nil {
+		usageJSON, err := json.Marshal(*patch.TokenUsage)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to marshal thread token usage")
+		}
+		updates["tokenusage"] = string(usageJSON)
+	}
+	updates["updateat"] = model.GetMillis()
+
+	sqlStr, args, err := s.getQueryBuilder().
+		Update(agentThreadsTable).
+		SetMap(updates).
+		Where(sq.Eq{"id": id, "deleteat": 0}).
+		Suffix(`RETURNING id, owneruserid, environmentid, channelid, rootpostid, botuserid,
+			title, titlesource, driverkind, providerinstanceid, nativethreadid, model, reasoningeffort,
+			runtimemode, interactionmode, cwd, tokenusage, archivedat, createat, updateat, deleteat`).
+		ToSql()
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to build PatchThread sql")
+	}
+
+	var row agentThreadRow
+	if err := s.GetMaster().Get(&row, sqlStr, args...); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("AgentThread", id)
+		}
+		return nil, errors.Wrapf(err, "failed to patch AgentThread id=%s", id)
+	}
+
+	return row.toModel()
+}
+
 func (s *SqlAgentHarnessStore) SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error {
 	query := s.getQueryBuilder().
 		Update(agentThreadsTable).
@@ -1881,42 +1990,11 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	// Coordinate with ArchiveThread / DeleteThread by taking a row share lock on the live parent
-	// thread (rejecting archived or deleted threads under the lock), and coordinate with
-	// ClaimIdleEnvironmentForSuspend across HA nodes by taking a row share lock on the parent env.
-	lockThreadQuery := s.getQueryBuilder().
-		Select("id", "environmentid", "archivedat").
-		From(agentThreadsTable).
-		Where(sq.Eq{"id": run.AgentThreadId, "deleteat": 0}).
-		Suffix("FOR SHARE")
-	var lockedThread struct {
-		Id            string `db:"id"`
-		EnvironmentId string `db:"environmentid"`
-		ArchivedAt    int64  `db:"archivedat"`
-	}
-	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
-		if err == sql.ErrNoRows {
-			err = store.NewErrNotFound("AgentThread", run.AgentThreadId)
-			return nil, err
-		}
-		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRun", run.AgentThreadId)
-	}
-	if lockedThread.ArchivedAt != 0 {
-		err = store.ErrAgentThreadArchived
+	// Enforce global canonical lock order: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE)
+	// -> AgentRuns, eliminating any lock-ordering cycle with ConfirmRuntimeRequestDeliveryFenced
+	// (AgentEnvironments FOR UPDATE -> AgentThreads FOR UPDATE) (Major #1).
+	if _, err = s.lockEnvAndThreadShareTx(tx, run.AgentThreadId, true, "SaveRun"); err != nil {
 		return nil, err
-	}
-
-	if lockedThread.EnvironmentId != "" {
-		lockEnvQuery := s.getQueryBuilder().
-			Select("id").
-			From(agentEnvironmentsTable).
-			Where(sq.Eq{"id": lockedThread.EnvironmentId, "deleteat": 0}).
-			Suffix("FOR SHARE")
-		var lockedEnvID string
-		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
-			err = errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on SaveRun", lockedThread.EnvironmentId)
-			return nil, err
-		}
 	}
 
 	query := s.getQueryBuilder().
@@ -2274,20 +2352,24 @@ func (s *SqlAgentHarnessStore) UpdateRunStatusFromExpected(
 		return false, nil
 	}
 
-	// Atomically expire any pending runtime requests on this run in the SAME transaction whenever
-	// the run transitions to a terminal status so a crash can never leave pending requests on a
-	// terminal run (Major #5).
+	// Atomically expire BOTH pending AND undelivered claimed runtime requests on this run in the
+	// SAME transaction whenever the run transitions to a terminal status so a crash or concurrent
+	// cancellation can never leave pending or replay-claimed requests on a terminal run (Major #3 & #5).
 	if status.IsTerminal() {
 		expireQuery := s.getQueryBuilder().
 			Update(agentRuntimeRequestsTable).
 			Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+			Set("response", "{}").
 			Set("resolvedat", completedAt).
-			Where(sq.Eq{
-				"runid":  id,
-				"status": string(model.AgentRuntimeRequestStatusPending),
+			Where(sq.And{
+				sq.Eq{"runid": id},
+				sq.Or{
+					sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)},
+					sq.Expr("COALESCE(response->'" + runtimeRequestDeliveryMetaKey + "'->>'state', '') <> ''"),
+				},
 			})
 		if _, err = tx.ExecBuilder(expireQuery); err != nil {
-			return false, errors.Wrapf(err, "failed to expire pending requests for terminal run=%s", id)
+			return false, errors.Wrapf(err, "failed to expire pending/undelivered requests for terminal run=%s", id)
 		}
 	}
 
@@ -2406,6 +2488,63 @@ func (s *SqlAgentHarnessStore) lockAndVerifyEnvNodeTx(
 	return true, nil
 }
 
+// lockEnvAndThreadShareTx enforces the global canonical PostgreSQL lock hierarchy:
+// AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE) -> AgentRuns -> AgentRuntimeRequests.
+// It resolves the thread's EnvironmentId first, locks AgentEnvironments FOR SHARE, then locks
+// AgentThreads FOR SHARE and revalidates EnvironmentId under lock (Major #1).
+func (s *SqlAgentHarnessStore) lockEnvAndThreadShareTx(tx *sqlxTxWrapper, threadID string, requireUnarchived bool, opName string) (string, error) {
+	if threadID == "" {
+		return "", store.NewErrNotFound("AgentThread", threadID)
+	}
+	var envID string
+	lookupQuery := s.getQueryBuilder().
+		Select("environmentid").
+		From(agentThreadsTable).
+		Where(sq.Eq{"id": threadID, "deleteat": 0})
+	if err := tx.GetBuilder(&envID, lookupQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return "", store.NewErrNotFound("AgentThread", threadID)
+		}
+		return "", errors.Wrapf(err, "failed to look up AgentThread environment id=%s on %s", threadID, opName)
+	}
+
+	if envID != "" {
+		lockEnvQuery := s.getQueryBuilder().
+			Select("id").
+			From(agentEnvironmentsTable).
+			Where(sq.Eq{"id": envID, "deleteat": 0}).
+			Suffix("FOR SHARE")
+		var lockedEnvID string
+		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
+			return "", errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on %s", envID, opName)
+		}
+	}
+
+	lockThreadQuery := s.getQueryBuilder().
+		Select("id", "environmentid", "archivedat").
+		From(agentThreadsTable).
+		Where(sq.Eq{"id": threadID, "deleteat": 0}).
+		Suffix("FOR SHARE")
+	var lockedThread struct {
+		Id            string `db:"id"`
+		EnvironmentId string `db:"environmentid"`
+		ArchivedAt    int64  `db:"archivedat"`
+	}
+	if err := tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return "", store.NewErrNotFound("AgentThread", threadID)
+		}
+		return "", errors.Wrapf(err, "failed to lock parent AgentThread id=%s on %s", threadID, opName)
+	}
+	if lockedThread.EnvironmentId != envID {
+		return "", store.NewErrConflict("AgentThread", errors.New("thread environment changed concurrently"), "id="+threadID)
+	}
+	if requireUnarchived && lockedThread.ArchivedAt != 0 {
+		return "", store.ErrAgentThreadArchived
+	}
+	return lockedThread.EnvironmentId, nil
+}
+
 func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 	rctx request.CTX,
 	runID string,
@@ -2475,19 +2614,23 @@ func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
 		return false, nil
 	}
 
-	// Atomically expire any pending runtime requests for this orphaned run inside the same
-	// transaction so pending approvals can never be stranded if the caller crashes or encounters
-	// a subsequent transient store error.
+	// Atomically expire BOTH pending AND undelivered claimed runtime requests for this orphaned
+	// run inside the same transaction so pending/replay-claimed approvals can never be stranded on
+	// a terminal run (Major #3).
 	expireQuery := s.getQueryBuilder().
 		Update(agentRuntimeRequestsTable).
 		Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+		Set("response", "{}").
 		Set("resolvedat", completedAt).
-		Where(sq.Eq{
-			"runid":  runID,
-			"status": string(model.AgentRuntimeRequestStatusPending),
+		Where(sq.And{
+			sq.Eq{"runid": runID},
+			sq.Or{
+				sq.Eq{"status": string(model.AgentRuntimeRequestStatusPending)},
+				sq.Expr("COALESCE(response->'" + runtimeRequestDeliveryMetaKey + "'->>'state', '') <> ''"),
+			},
 		})
 	if _, err = tx.ExecBuilder(expireQuery); err != nil {
-		return false, errors.Wrapf(err, "failed to expire pending requests for orphaned run id=%s", runID)
+		return false, errors.Wrapf(err, "failed to expire pending/undelivered requests for orphaned run id=%s", runID)
 	}
 
 	if err = tx.Commit(); err != nil {
@@ -2505,7 +2648,14 @@ func (s *SqlAgentHarnessStore) ListRunsPendingPostFinalization(rctx request.CTX,
 	}
 	var codeFilter sq.Sqlizer
 	if errorCode == model.LegacyOrphanPostPendingErrorCode || errorCode == model.AgentRunPostRepairMarkerPrefix || strings.HasPrefix(errorCode, model.AgentRunPostRepairMarkerPrefix) {
-		codeFilter = sq.Expr("(errorcode = ? OR errorcode LIKE ?)", model.LegacyOrphanPostPendingErrorCode, model.AgentRunPostRepairMarkerPrefix+"%")
+		// Use left(errorcode, len) = prefix instead of LIKE so '_' in '__bm_post_repair:' is
+		// NEVER treated as a SQL single-character wildcard (Minor #9).
+		codeFilter = sq.Expr(
+			"(errorcode = ? OR left(errorcode, ?) = ?)",
+			model.LegacyOrphanPostPendingErrorCode,
+			len(model.AgentRunPostRepairMarkerPrefix),
+			model.AgentRunPostRepairMarkerPrefix,
+		)
 	} else {
 		codeFilter = sq.Eq{"errorcode": errorCode}
 	}
@@ -2543,21 +2693,14 @@ func (s *SqlAgentHarnessStore) FinalizeOrphanPostPersisted(rctx request.CTX, run
 	if utf8.RuneCountInString(toErrorCode) > model.AgentRunErrorCodeMaxRunes {
 		return false, store.NewErrInvalidInput("AgentRun", "ErrorCode", toErrorCode)
 	}
-	var codeFilter sq.Sqlizer
-	if fromErrorCode == model.LegacyOrphanPostPendingErrorCode || fromErrorCode == model.AgentRunPostRepairMarkerPrefix || strings.HasPrefix(fromErrorCode, model.AgentRunPostRepairMarkerPrefix) {
-		codeFilter = sq.Expr("(errorcode = ? OR errorcode LIKE ?)", model.LegacyOrphanPostPendingErrorCode, model.AgentRunPostRepairMarkerPrefix+"%")
-	} else {
-		codeFilter = sq.Eq{"errorcode": fromErrorCode}
-	}
+	// Exact raw marker equality CAS (no LIKE wildcard matching) (Minor #9).
 	query := s.getQueryBuilder().
 		Update(agentRunsTable).
 		Set("errorcode", toErrorCode).
-		Where(sq.And{
-			sq.Eq{
-				"id":     runID,
-				"status": string(model.AgentRunStatusInterrupted),
-			},
-			codeFilter,
+		Where(sq.Eq{
+			"id":        runID,
+			"status":    string(model.AgentRunStatusInterrupted),
+			"errorcode": fromErrorCode,
 		})
 	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
 	if err != nil {
@@ -2819,38 +2962,10 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	// Coordinate with DeleteThread by taking a row share lock on the live parent thread,
-	// and coordinate with ReclaimStaleEnvironment by taking a row share lock on the live
-	// parent environment (matching SaveRun's lock order) before checking run activity and
-	// inserting the pending request.
-	lockThreadQuery := s.getQueryBuilder().
-		Select("id", "environmentid").
-		From(agentThreadsTable).
-		Where(sq.Eq{"id": req.AgentThreadId, "deleteat": 0}).
-		Suffix("FOR SHARE")
-	var lockedThread struct {
-		Id            string `db:"id"`
-		EnvironmentId string `db:"environmentid"`
-	}
-	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
-		if err == sql.ErrNoRows {
-			err = store.NewErrNotFound("AgentThread", req.AgentThreadId)
-			return nil, err
-		}
-		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRuntimeRequest", req.AgentThreadId)
-	}
-
-	if lockedThread.EnvironmentId != "" {
-		lockEnvQuery := s.getQueryBuilder().
-			Select("id").
-			From(agentEnvironmentsTable).
-			Where(sq.Eq{"id": lockedThread.EnvironmentId, "deleteat": 0}).
-			Suffix("FOR SHARE")
-		var lockedEnvID string
-		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
-			err = errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on SaveRuntimeRequest", lockedThread.EnvironmentId)
-			return nil, err
-		}
+	// Enforce global canonical lock order: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE)
+	// before checking run activity and inserting the pending request (Major #1).
+	if _, err = s.lockEnvAndThreadShareTx(tx, req.AgentThreadId, false, "SaveRuntimeRequest"); err != nil {
+		return nil, err
 	}
 
 	// Reject pending requests for runs that have already terminated (e.g. interrupted by
@@ -2961,7 +3076,7 @@ func (s *SqlAgentHarnessStore) reconcileRunWaitingStatusTx(
 	for i := range pendingRows {
 		m := pendingRows[i].toModel()
 		pendingReqs = append(pendingReqs, m)
-		if m.Kind == model.AgentRuntimeRequestKindApproval {
+		if m.Kind == model.AgentRuntimeRequestKindApproval || m.Kind == model.AgentRuntimeRequestKindPlanReview {
 			hasApproval = true
 		} else if m.Kind == model.AgentRuntimeRequestKindUserInput {
 			hasUserInput = true
@@ -3011,19 +3126,10 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequestAndReconcileRun(rctx request.CT
 	}
 	defer finalizeTransactionX(tx, &err)
 
-	// Strict lock hierarchy: AgentThreads (FOR SHARE) -> AgentRuns (FOR UPDATE) -> AgentRuntimeRequests.
-	lockThreadQuery := s.getQueryBuilder().
-		Select("id").
-		From(agentThreadsTable).
-		Where(sq.Eq{"id": req.AgentThreadId, "deleteat": 0}).
-		Suffix("FOR SHARE")
-	var lockedThreadID string
-	if err = tx.GetBuilder(&lockedThreadID, lockThreadQuery); err != nil {
-		if err == sql.ErrNoRows {
-			err = store.NewErrNotFound("AgentThread", req.AgentThreadId)
-			return nil, err
-		}
-		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRuntimeRequestAndReconcileRun", req.AgentThreadId)
+	// Strict global lock hierarchy: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE) ->
+	// AgentRuns (FOR UPDATE) -> AgentRuntimeRequests (Major #1).
+	if _, err = s.lockEnvAndThreadShareTx(tx, req.AgentThreadId, false, "SaveRuntimeRequestAndReconcileRun"); err != nil {
+		return nil, err
 	}
 
 	var rawRunStatus string
@@ -3573,13 +3679,23 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		}
 	}
 
-	// Phase 0: Open the fenced SQL transaction with a no-deadline context so database/sql never
-	// rolls back asynchronously while deliverFn is writing to the socket.
-	tx, err := s.GetMaster().BeginWithContext(context.Background(), nil)
+	// Phase 0: Acquire a dedicated master connection bounded by acquireCtx (fails fast on
+	// exhausted DB pool or caller cancel), then open the SQL transaction with a fence-owned
+	// cancellable context with NO timer so Go's database/sql NEVER rolls back asynchronously
+	// while deliverFn is executing, while tx.Commit() is explicitly bounded by commitTimer (Major #6).
+	acquireCtx, acquireCancel := context.WithTimeout(parentCtx, fencedDeliveryLockTimeout)
+	txCtx, txCancel := context.WithCancel(context.Background())
+	tx, closeConn, err := s.GetMaster().BeginBounded(acquireCtx, txCtx, nil)
+	acquireCancel()
 	if err != nil {
+		txCancel()
 		return nil, errors.Wrap(err, "begin_transaction")
 	}
-	defer finalizeTransactionX(tx, &err)
+	defer func() {
+		finalizeTransactionX(tx, &err)
+		txCancel()
+		closeConn()
+	}()
 
 	// Phase 1: Bounded lock acquisition in strict order:
 	// AgentEnvironments -> AgentThreads (optional) -> AgentRuns -> AgentRuntimeRequests.
@@ -3683,6 +3799,43 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	}
 	lockCancel()
 	tx.ctx = nil
+
+	// If the parent AgentRun is ALREADY terminal, NEVER invoke deliverFn and NEVER promote
+	// RuntimeMode; retire/expire the undelivered claim atomically under lock instead (Major #3).
+	if curRunStatus.IsTerminal() {
+		retireCtx, retireCancel := context.WithTimeout(context.Background(), fencedDeliveryConfirmTimeout)
+		defer retireCancel()
+		tx.ctx = retireCtx
+		retireQuery := s.getQueryBuilder().
+			Update(agentRuntimeRequestsTable).
+			Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+			Set("response", "{}").
+			Set("resolvedat", model.GetMillis()).
+			Where(sq.And{
+				sq.Eq{
+					"id":     opts.RequestID,
+					"status": string(opts.ExpectedStatus),
+				},
+				sq.Expr(
+					"COALESCE(response->'"+runtimeRequestDeliveryMetaKey+"'->>'claim_token', '') = ?",
+					opts.ExpectedClaimToken,
+				),
+			})
+		if _, err = tx.ExecBuilder(retireQuery); err != nil {
+			return nil, errors.Wrapf(err, "failed to retire undelivered AgentRuntimeRequest id=%s on terminal run", opts.RequestID)
+		}
+		commitTimer := time.AfterFunc(fencedDeliveryConfirmTimeout, txCancel)
+		commitErr := tx.Commit()
+		commitTimer.Stop()
+		if commitErr != nil {
+			err = errors.Wrap(commitErr, "commit_transaction")
+			return nil, err
+		}
+		return &model.RuntimeRequestDeliveryResult{
+			Confirmed:        false,
+			DerivedRunStatus: curRunStatus,
+		}, nil
+	}
 
 	// Re-check caller cancellation & remaining budget after lock acquisition BEFORE invoking deliverFn.
 	if err = parentCtx.Err(); err != nil {
@@ -3828,8 +3981,12 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		}
 	}
 
-	if err = tx.Commit(); err != nil {
-		return nil, errors.Wrap(err, "commit_transaction")
+	commitTimer := time.AfterFunc(fencedDeliveryConfirmTimeout, txCancel)
+	commitErr := tx.Commit()
+	commitTimer.Stop()
+	if commitErr != nil {
+		err = errors.Wrap(commitErr, "commit_transaction")
+		return nil, err
 	}
 	return &model.RuntimeRequestDeliveryResult{
 		Confirmed:        true,
@@ -3840,6 +3997,10 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	}, nil
 }
 
+// RevertRuntimeRequestToPending atomically reverts an undelivered pending_delivery claim back to
+// pending and reconciles AgentRuns.Status under AgentRuns FOR UPDATE -> AgentRuntimeRequests FOR UPDATE.
+// If the parent run is already terminal, it retires/expires the undelivered claim instead of
+// resurrecting a pending request on a terminal run (Major #3).
 func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(
 	rctx request.CTX,
 	id string,
@@ -3851,11 +4012,51 @@ func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(
 		return false, nil
 	}
 
-	query := s.getQueryBuilder().
-		Update(agentRuntimeRequestsTable).
-		Set("status", string(model.AgentRuntimeRequestStatusPending)).
-		Set("response", "{}").
-		Set("resolvedat", 0).
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var runID string
+	lookupQuery := s.getQueryBuilder().
+		Select("runid").
+		From(agentRuntimeRequestsTable).
+		Where(sq.Eq{"id": id})
+	if err = tx.GetBuilder(&runID, lookupQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = nil
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to look up runid for AgentRuntimeRequest id=%s on revert", id)
+	}
+
+	var rawRunStatus string
+	hasRun := false
+	if runID != "" {
+		lockRunQuery := s.getQueryBuilder().
+			Select("status").
+			From(agentRunsTable).
+			Where(sq.Eq{"id": runID}).
+			Suffix("FOR UPDATE")
+		if rErr := tx.GetBuilder(&rawRunStatus, lockRunQuery); rErr != nil {
+			if rErr != sql.ErrNoRows {
+				err = errors.Wrapf(rErr, "failed to lock AgentRun id=%s on RevertRuntimeRequestToPending", runID)
+				return false, err
+			}
+		} else {
+			hasRun = true
+		}
+	}
+	curRunStatus := model.AgentRunStatus(rawRunStatus)
+
+	lockReqQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentRuntimeRequestsTable).
 		Where(sq.And{
 			sq.Eq{
 				"id":         id,
@@ -3870,17 +4071,52 @@ func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(
 				"COALESCE(response->'"+runtimeRequestDeliveryMetaKey+"'->>'claim_token', '') = ?",
 				expectedClaimToken,
 			),
-		})
+		}).
+		Suffix("FOR UPDATE")
+	var matchedID string
+	if err = tx.GetBuilder(&matchedID, lockReqQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = nil
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to lock AgentRuntimeRequest id=%s on revert", id)
+	}
 
-	res, err := s.GetMaster().ExecBuilder(query)
-	if err != nil {
+	if hasRun && curRunStatus.IsTerminal() {
+		retireQuery := s.getQueryBuilder().
+			Update(agentRuntimeRequestsTable).
+			Set("status", string(model.AgentRuntimeRequestStatusExpired)).
+			Set("response", "{}").
+			Set("resolvedat", model.GetMillis()).
+			Where(sq.Eq{"id": id})
+		if _, err = tx.ExecBuilder(retireQuery); err != nil {
+			return false, errors.Wrapf(err, "failed to retire undelivered AgentRuntimeRequest id=%s on terminal run", id)
+		}
+		if err = tx.Commit(); err != nil {
+			return false, errors.Wrap(err, "commit_transaction")
+		}
+		return false, nil
+	}
+
+	revertQuery := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("status", string(model.AgentRuntimeRequestStatusPending)).
+		Set("response", "{}").
+		Set("resolvedat", 0).
+		Where(sq.Eq{"id": id})
+	if _, err = tx.ExecBuilder(revertQuery); err != nil {
 		return false, errors.Wrapf(err, "failed to revert AgentRuntimeRequest id=%s to pending", id)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on RevertRuntimeRequestToPending")
+
+	if hasRun {
+		if _, _, err = s.reconcileRunWaitingStatusTx(tx, runID, curRunStatus); err != nil {
+			return false, err
+		}
 	}
-	return n > 0, nil
+	if err = tx.Commit(); err != nil {
+		return false, errors.Wrap(err, "commit_transaction")
+	}
+	return true, nil
 }
 
 func (s *SqlAgentHarnessStore) ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error) {

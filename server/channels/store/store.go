@@ -144,6 +144,7 @@ type AgentHarnessStore interface {
 	GetThreadByRootPostID(rctx request.CTX, rootPostID string) (*model.AgentThread, error)
 	ListThreadsByOwner(rctx request.CTX, ownerUserID string, opts model.AgentThreadListOptions) ([]*model.AgentThread, error)
 	UpdateThread(rctx request.CTX, thread *model.AgentThread) (*model.AgentThread, error)
+	PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error)
 	SetThreadArchived(rctx request.CTX, id string, archivedAt int64) error
 	ArchiveThreadIfNoUncoveredActiveRuns(rctx request.CTX, id string, archivedAt int64, coveredRunIDs []string) error
 	DeleteThread(rctx request.CTX, id string, deleteAt int64) error

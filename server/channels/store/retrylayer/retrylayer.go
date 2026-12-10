@@ -2728,6 +2728,27 @@ func (s *RetryLayerAgentHarnessStore) UpdateThread(rctx request.CTX, thread *mod
 
 }
 
+func (s *RetryLayerAgentHarnessStore) PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.PatchThread(rctx, id, patch)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
 
 	tries := 0

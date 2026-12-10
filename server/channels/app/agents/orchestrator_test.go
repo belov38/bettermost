@@ -1004,6 +1004,16 @@ func (f *faultyHarnessStore) UpdateThread(rctx request.CTX, thread *model.AgentT
 	return f.memHarnessStore.UpdateThread(rctx, thread)
 }
 
+func (f *faultyHarnessStore) PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+	f.fmu.Lock()
+	err := f.updateThreadErr
+	f.fmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.memHarnessStore.PatchThread(rctx, id, patch)
+}
+
 func TestOrchestratorReviewRound2Regressions(t *testing.T) {
 	t.Run("finalization persists post, item, and thread BEFORE UpdateRunStatus commit and recovers idempotently on replay", func(t *testing.T) {
 		st := &faultyHarnessStore{memHarnessStore: newMemHarnessStore()}
@@ -1771,6 +1781,16 @@ func (w *failingAgentStoreWrapper) UpdateThread(rctx request.CTX, thread *model.
 		return nil, err
 	}
 	return w.memHarnessStore.UpdateThread(rctx, thread)
+}
+
+func (w *failingAgentStoreWrapper) PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+	w.mu.Lock()
+	err := w.updateThreadFailError
+	w.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return w.memHarnessStore.PatchThread(rctx, id, patch)
 }
 
 func TestOrchestratorReviewRound4Regressions(t *testing.T) {

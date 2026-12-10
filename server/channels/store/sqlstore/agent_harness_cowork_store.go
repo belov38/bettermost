@@ -199,39 +199,10 @@ func (s *SqlAgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run 
 		return nil, errors.Wrapf(err, "failed to verify schedule claim schedule_id=%s", scheduleID)
 	}
 
-	lockThreadQuery := s.getQueryBuilder().
-		Select("id", "environmentid", "archivedat").
-		From(agentThreadsTable).
-		Where(sq.Eq{"id": run.AgentThreadId, "deleteat": 0}).
-		Suffix("FOR SHARE")
-	var lockedThread struct {
-		Id            string `db:"id"`
-		EnvironmentId string `db:"environmentid"`
-		ArchivedAt    int64  `db:"archivedat"`
-	}
-	if err = tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
-		if err == sql.ErrNoRows {
-			err = store.NewErrNotFound("AgentThread", run.AgentThreadId)
-			return nil, err
-		}
-		return nil, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on SaveRunIfScheduleClaimHeld", run.AgentThreadId)
-	}
-	if lockedThread.ArchivedAt != 0 {
-		err = store.ErrAgentThreadArchived
+	// Enforce global canonical lock order: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE)
+	// -> AgentRuns so scheduled turn admission can never deadlock with ConfirmRuntimeRequestDeliveryFenced (Major #1).
+	if _, err = s.lockEnvAndThreadShareTx(tx, run.AgentThreadId, true, "SaveRunIfScheduleClaimHeld"); err != nil {
 		return nil, err
-	}
-
-	if lockedThread.EnvironmentId != "" {
-		lockEnvQuery := s.getQueryBuilder().
-			Select("id").
-			From(agentEnvironmentsTable).
-			Where(sq.Eq{"id": lockedThread.EnvironmentId, "deleteat": 0}).
-			Suffix("FOR SHARE")
-		var lockedEnvID string
-		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
-			err = errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on SaveRunIfScheduleClaimHeld", lockedThread.EnvironmentId)
-			return nil, err
-		}
 	}
 
 	insertQuery := s.getQueryBuilder().

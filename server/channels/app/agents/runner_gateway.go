@@ -459,6 +459,25 @@ func (g *RunnerGateway) WithCurrentConnGen(envID string, expectedGen uint64, fn 
 	return fn()
 }
 
+// WithEnvConnGen runs fn under the per-environment lifecycle lock passing envID's current
+// connection generation (0 if disconnected). Serializes disconnected/connected checks,
+// hello/event dispatch registration, and SQL CAS transitions with registerConn on the same pod (Major #5).
+func (g *RunnerGateway) WithEnvConnGen(envID string, fn func(curGen uint64) (bool, error)) (bool, error) {
+	emu := g.envMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	g.mu.Lock()
+	var curGen uint64
+	if !g.closed {
+		if cur := g.conns[envID]; cur != nil {
+			curGen = cur.gen
+		}
+	}
+	g.mu.Unlock()
+	return fn(curGen)
+}
+
 // MarkRunTerminal moves a server-terminated run's cursor into the terminal replay window.
 func (g *RunnerGateway) MarkRunTerminal(envID, runID string) {
 	g.seqs.markTerminal(envID, runID, time.Now())

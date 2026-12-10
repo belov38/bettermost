@@ -1952,11 +1952,15 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 		return nil, err
 	}
 
+	var storePatch model.AgentThreadPatch
 	if patch.Title != nil {
 		trimmed := strings.TrimSpace(*patch.Title)
 		if trimmed != "" {
 			thread.Title = trimmed
 			thread.TitleSource = model.AgentTitleSourceUser
+			titleSrc := model.AgentTitleSourceUser
+			storePatch.Title = &trimmed
+			storePatch.TitleSource = &titleSrc
 		}
 	}
 	providerChanged := false
@@ -1988,11 +1992,21 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 				driverSwitched = true
 			}
 		}
+		dk := thread.DriverKind
+		provID := thread.ProviderInstanceId
+		storePatch.DriverKind = &dk
+		storePatch.ProviderInstanceId = &provID
+		if driverSwitched {
+			emptyNative := ""
+			storePatch.NativeThreadId = &emptyNative
+		}
 	}
 	modelChanged := false
 	if patch.Model != nil && *patch.Model != thread.Model {
 		thread.Model = *patch.Model
 		modelChanged = true
+		m := thread.Model
+		storePatch.Model = &m
 	}
 	if patch.ReasoningEffort != nil {
 		trimmedEffort := strings.TrimSpace(*patch.ReasoningEffort)
@@ -2000,15 +2014,25 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 			return nil, store.NewErrInvalidInput("AgentThread", "reasoning_effort", trimmedEffort)
 		}
 		thread.ReasoningEffort = trimmedEffort
+		storePatch.ReasoningEffort = &trimmedEffort
 	}
 	if driverSwitched || modelChanged || patch.ProviderInstanceID != nil || patch.ReasoningEffort != nil {
+		prevEffort := thread.ReasoningEffort
 		o.reconcileThreadReasoningEffort(masterCtx, thread)
+		if thread.ReasoningEffort != prevEffort || driverSwitched {
+			eff := thread.ReasoningEffort
+			storePatch.ReasoningEffort = &eff
+		}
 	}
 	if patch.RuntimeMode != nil && *patch.RuntimeMode != "" {
 		thread.RuntimeMode = *patch.RuntimeMode
+		rm := thread.RuntimeMode
+		storePatch.RuntimeMode = &rm
 	}
 	if patch.InteractionMode != nil && *patch.InteractionMode != "" {
 		thread.InteractionMode = *patch.InteractionMode
+		im := thread.InteractionMode
+		storePatch.InteractionMode = &im
 	}
 	if patch.Cwd != nil {
 		requestedCwd := strings.TrimSpace(*patch.Cwd)
@@ -2023,7 +2047,9 @@ func (o *Orchestrator) UpdateThread(rctx request.CTX, threadID string, patch Upd
 		}
 	}
 
-	updated, err := o.store.UpdateThread(masterCtx, thread)
+	// Update ONLY explicitly patched columns via PatchThread so an unrelated edit (e.g. title)
+	// never clobbers RuntimeMode concurrently promoted by acceptForSession (Major #2).
+	updated, err := o.store.PatchThread(masterCtx, threadID, &storePatch)
 	if err != nil {
 		return nil, err
 	}
@@ -2289,8 +2315,26 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 	}
 
 	repairMarker := model.EncodePostRepairMarker(reason)
-	casFn := func() (bool, error) {
-		if fencedConnGen > 0 {
+	runCAS := func(curGen uint64, hasEnvLock bool) (bool, error) {
+		if strictExpectedStatus == model.AgentRunStatusQueued && hasEnvLock {
+			if fencedConnGen == 0 {
+				// Disconnected queued cancel: abort if a replacement runner registered concurrently!
+				if curGen != 0 {
+					return false, ErrRunnerNotConnected
+				}
+			} else {
+				if curGen != fencedConnGen {
+					return false, ErrRunnerNotConnected
+				}
+				o.mu.Lock()
+				helloReady := o.helloCompletedGen[thread.EnvironmentId] == fencedConnGen
+				dispatched := o.dispatchedRuns[freshRun.Id] >= fencedConnGen
+				o.mu.Unlock()
+				if !helloReady || dispatched {
+					return false, ErrRunnerNotConnected
+				}
+			}
+		} else if fencedConnGen > 0 {
 			o.mu.Lock()
 			helloReady := o.helloCompletedGen[thread.EnvironmentId] == fencedConnGen
 			dispatched := o.dispatchedRuns[freshRun.Id] >= fencedConnGen
@@ -2323,20 +2367,32 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 		updated bool
 		casErr  error
 	)
-	if fencedConnGen > 0 && o.gateway != nil {
-		updated, casErr = o.gateway.WithCurrentConnGen(thread.EnvironmentId, fencedConnGen, casFn)
+	if o.gateway != nil && (fencedConnGen > 0 || strictExpectedStatus == model.AgentRunStatusQueued) {
+		// Hold the per-environment lifecycle mutex across BOTH disconnected and connected queued
+		// checks all the way through UpdateRunStatusFromExpected so a concurrent registerConn,
+		// runner.hello, or runner event cannot interleave before the SQL CAS commits (Major #5).
+		updated, casErr = o.gateway.WithEnvConnGen(thread.EnvironmentId, func(curGen uint64) (bool, error) {
+			return runCAS(curGen, true)
+		})
 	} else {
-		updated, casErr = casFn()
+		updated, casErr = runCAS(0, false)
 	}
 	if casErr != nil {
-		o.clearPendingFinalText(freshRun.Id)
+		// Never blindly discard pendingFinalTextByRun on an indeterminate commit error: Postgres may
+		// have committed the terminal transition + repair marker before the connection dropped.
+		// Retain the captured suffix unless master DB confirms no repair marker is pending (Major #7).
+		if reloaded, gErr := o.store.GetRun(masterCtx, freshRun.Id); gErr == nil && reloaded != nil && !reloaded.PostRepairPending {
+			o.clearPendingFinalText(freshRun.Id)
+		}
 		return casErr
 	}
 	if !updated {
-		o.clearPendingFinalText(freshRun.Id)
 		reloaded, gErr := o.store.GetRun(masterCtx, freshRun.Id)
 		if gErr != nil {
 			return gErr
+		}
+		if reloaded == nil || !reloaded.PostRepairPending {
+			o.clearPendingFinalText(freshRun.Id)
 		}
 		if reloaded == nil || !reloaded.Status.IsActive() {
 			o.projector.DropRunStream(freshRun.Id)
@@ -3235,7 +3291,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 
 	// Compute candidate per-turn overrides in memory and validate provider eligibility BEFORE persisting.
 	candidate := thread.Clone()
-	threadDirty := false
+	var turnPatch model.AgentThreadPatch
 	driverSwitched := false
 	modelChanged := false
 	if req.DriverKind != "" && req.DriverKind != candidate.DriverKind {
@@ -3250,10 +3306,17 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 		} else {
 			candidate.ProviderInstanceId = ""
 		}
+		dk := candidate.DriverKind
+		emptyNative := ""
+		provID := candidate.ProviderInstanceId
+		turnPatch.DriverKind = &dk
+		turnPatch.NativeThreadId = &emptyNative
+		turnPatch.ProviderInstanceId = &provID
 		driverSwitched = true
-		threadDirty = true
 		if trimmedEffort == "" && candidate.ReasoningEffort != "" {
 			candidate.ReasoningEffort = ""
+			emptyEffort := ""
+			turnPatch.ReasoningEffort = &emptyEffort
 		}
 	} else {
 		if _, provErr := o.validateProviderForSelection(masterCtx, candidate.EnvironmentId, candidate.ProviderInstanceId, candidate.DriverKind, true); provErr != nil {
@@ -3262,30 +3325,35 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	}
 	if req.Model != "" && req.Model != candidate.Model {
 		candidate.Model = req.Model
+		m := candidate.Model
+		turnPatch.Model = &m
 		modelChanged = true
-		threadDirty = true
 	}
 	if trimmedEffort != "" && trimmedEffort != candidate.ReasoningEffort {
 		candidate.ReasoningEffort = trimmedEffort
-		threadDirty = true
+		eff := candidate.ReasoningEffort
+		turnPatch.ReasoningEffort = &eff
 	}
 	if driverSwitched || modelChanged || trimmedEffort != "" {
 		prevEffort := candidate.ReasoningEffort
 		o.reconcileThreadReasoningEffort(masterCtx, candidate)
 		if candidate.ReasoningEffort != prevEffort {
-			threadDirty = true
+			eff := candidate.ReasoningEffort
+			turnPatch.ReasoningEffort = &eff
 		}
 	}
 	if req.RuntimeMode != "" && req.RuntimeMode != candidate.RuntimeMode {
 		candidate.RuntimeMode = req.RuntimeMode
-		threadDirty = true
+		rm := candidate.RuntimeMode
+		turnPatch.RuntimeMode = &rm
 	}
 	if req.InteractionMode != "" && req.InteractionMode != candidate.InteractionMode {
 		candidate.InteractionMode = req.InteractionMode
-		threadDirty = true
+		im := candidate.InteractionMode
+		turnPatch.InteractionMode = &im
 	}
-	if threadDirty {
-		updated, updErr := o.store.UpdateThread(masterCtx, candidate)
+	if turnPatch.HasChanges() {
+		updated, updErr := o.store.PatchThread(masterCtx, thread.Id, &turnPatch)
 		if updErr != nil {
 			return nil, updErr
 		}
@@ -3581,9 +3649,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 			envRoot := strings.TrimSpace(env.WorkspaceRoot)
 			if !isManagedProvisionerKind(env.ProvisionerKind) && envRoot != "" && envRoot != "/workspace" {
 				effectiveCwd = envRoot
-				repaired := thread.Clone()
-				repaired.Cwd = envRoot
-				if updatedThread, updErr := o.store.UpdateThread(store.RequestContextWithMaster(rctx), repaired); updErr == nil && updatedThread != nil {
+				if updatedThread, updErr := o.store.PatchThread(store.RequestContextWithMaster(rctx), thread.Id, &model.AgentThreadPatch{Cwd: &envRoot}); updErr == nil && updatedThread != nil {
 					thread = updatedThread
 					o.projector.PublishThreadUpdated(updatedThread.OwnerUserId, updatedThread, "updated")
 				}
@@ -5037,38 +5103,41 @@ func (o *Orchestrator) onRunnerReadyWithInfo(_ context.Context, envID string, co
 		)
 	}
 
-	// Track runner's advertised capability separately from reconcileEligible so a transient GetRun
-	// error suppresses orphan reconciliation WITHOUT granting a modern runner the legacy approval path.
-	// Guard against an older delayed hello overwriting a newer connection's fallback state.
-	if o.gateway == nil || o.gateway.CurrentConnGen(envID) == connGen {
+	// Register ALL advertised active runs in dispatchedRuns FIRST, and ONLY THEN update
+	// incompleteHelloGen / helloCompletedGen atomically under the per-environment lifecycle mutex
+	// (matching registerConn and queued cancel) so a concurrent stop can NEVER observe
+	// incompleteHelloGen or helloCompletedGen before activeRunIDs are recorded (Major #5).
+	helloStartVer := make(map[string]uint64, len(activeRunIDs))
+	registerHelloState := func(curGen uint64) (bool, error) {
+		if o.gateway != nil && curGen != connGen {
+			return false, nil
+		}
 		o.mu.Lock()
+		for runID := range activeRunIDs {
+			if prev, ok := o.dispatchedRuns[runID]; !ok || connGen > prev {
+				o.dispatchedRuns[runID] = connGen
+			}
+			next := o.nextReplaySeq.Add(1)
+			o.pendingReplayVersion[runID] = next
+			helloStartVer[runID] = next
+		}
 		if advertisedActiveRunsComplete {
 			if cur, ok := o.incompleteHelloGen[envID]; ok && cur <= connGen {
 				delete(o.incompleteHelloGen, envID)
+			}
+			if reconcileEligible && o.helloCompletedGen[envID] < connGen {
+				o.helloCompletedGen[envID] = connGen
 			}
 		} else if o.incompleteHelloGen[envID] < connGen {
 			o.incompleteHelloGen[envID] = connGen
 		}
 		o.mu.Unlock()
+		return true, nil
 	}
-
-	// Mark all runs explicitly reported by runner.hello.active_runs at connGen AND arm a monotonic
-	// pending-replay retry version BEFORE querying Postgres so a transient ListActiveRunsByEnvironment
-	// or GetThread failure on hello never strands an undelivered decision on subsequent heartbeats.
-	helloStartVer := make(map[string]uint64, len(activeRunIDs))
-	for runID := range activeRunIDs {
-		o.markRunDispatched(runID, connGen)
-		helloStartVer[runID] = o.markPendingReplayRetry(runID)
-	}
-	// Mark hello dispatch inventory complete for connGen ONLY AFTER registering all advertised
-	// active runs AND only when BOTH active_runs_complete AND reconcileEligible succeeded (no
-	// transient GetRun errors dropped an active run during hello validation).
-	if advertisedActiveRunsComplete && reconcileEligible && (o.gateway == nil || o.gateway.CurrentConnGen(envID) == connGen) {
-		o.mu.Lock()
-		if o.helloCompletedGen[envID] < connGen {
-			o.helloCompletedGen[envID] = connGen
-		}
-		o.mu.Unlock()
+	if o.gateway != nil {
+		_, _ = o.gateway.WithEnvConnGen(envID, registerHelloState)
+	} else {
+		_, _ = registerHelloState(connGen)
 	}
 
 	// Track resumed active runs, replay any per-request undelivered decisions (even if a sibling
@@ -5298,21 +5367,18 @@ func (o *Orchestrator) checkSingleNodeQueuedCancel(envID, runID string) (fencedG
 	}
 	o.mu.Lock()
 	helloReady := o.helloCompletedGen[envID] == connGen
-	incompleteHello := o.incompleteHelloGen[envID] == connGen
 	dispatched := o.dispatchedRuns[runID] >= connGen
 	o.mu.Unlock()
 	if dispatched {
 		return 0, false, nil
 	}
-	if !helloReady && !incompleteHello {
-		// Modern runner connected whose hello inventory is still in progress or had a transient
-		// GetRun error (reconcileEligible == false): never cancel queued run locally without proof.
+	if !helloReady {
+		// Any connected runner whose hello inventory is incomplete or unverified (including legacy
+		// runners without active_runs_complete or transient GetRun failure during hello) must NEVER
+		// allow a DB-only local queued cancel without proof the runner did not resume it (Major #5).
 		return 0, false, ErrRunnerNotConnected
 	}
-	if helloReady {
-		return connGen, true, nil
-	}
-	return 0, true, nil
+	return connGen, true, nil
 }
 
 func (o *Orchestrator) isIncompleteHelloGen(envID string, connGen uint64) bool {
@@ -5427,7 +5493,7 @@ func (o *Orchestrator) onRunnerHeartbeatWithGen(_ context.Context, envID string,
 			return
 		}
 		if !alreadyDispatched {
-			o.markRunDispatched(run.Id, connGen)
+			o.markRunDispatchedForEnv(envID, run.Id, connGen)
 			o.trackRun(envID, RunProjectionMeta{
 				RunID:          run.Id,
 				ThreadID:       th.Id,
@@ -5863,7 +5929,11 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 		} else {
 			o.projector.DropRunStream(run.Id)
 		}
-		marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker(resolvedReason), resolvedReason)
+		rawFromCode := freshRun.PostRepairRawCode
+		if rawFromCode == "" {
+			rawFromCode = model.EncodePostRepairMarker(resolvedReason)
+		}
+		marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, rawFromCode, resolvedReason)
 		if finErr != nil {
 			o.host.Logger().Warn("Failed to clear durable orphan post marker during retry",
 				mlog.String("env_id", envID),
@@ -6033,7 +6103,11 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 			} else {
 				o.projector.DropRunStream(run.Id)
 			}
-			marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker(finalCode), finalCode)
+			rawFromCode := freshRun.PostRepairRawCode
+			if rawFromCode == "" {
+				rawFromCode = model.EncodePostRepairMarker(finalCode)
+			}
+			marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, rawFromCode, finalCode)
 			if finErr != nil {
 				o.host.Logger().Warn("Failed to clear durable orphan post marker during repair",
 					mlog.String("run_id", run.Id),
@@ -6128,7 +6202,11 @@ func (o *Orchestrator) repairOrphanPostForDeletedThread(masterCtx request.CTX, r
 	}
 
 	o.projector.DropRunStream(run.Id)
-	if _, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, model.EncodePostRepairMarker(finalCode), finalCode); finErr == nil {
+	rawFromCode := freshRun.PostRepairRawCode
+	if rawFromCode == "" {
+		rawFromCode = model.EncodePostRepairMarker(finalCode)
+	}
+	if _, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, rawFromCode, finalCode); finErr == nil {
 		o.clearPendingFinalText(run.Id)
 	}
 }
@@ -6277,9 +6355,12 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if thread.TitleSource != model.AgentTitleSourceFallback {
 			return nil
 		}
-		thread.Title = truncateRunes(title, model.AgentThreadTitleMaxRunes)
-		thread.TitleSource = model.AgentTitleSourceAuto
-		updated, err := o.store.UpdateThread(rctx, thread)
+		newTitle := truncateRunes(title, model.AgentThreadTitleMaxRunes)
+		newTitleSource := model.AgentTitleSourceAuto
+		updated, err := o.store.PatchThread(rctx, thread.Id, &model.AgentThreadPatch{
+			Title:       &newTitle,
+			TitleSource: &newTitleSource,
+		})
 		if err != nil {
 			return err
 		}
@@ -6330,8 +6411,10 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		}
 		// Never let an older driver's run overwrite NativeThreadId after a thread switched drivers.
 		if freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != evt.NativeThreadID {
-			freshThread.NativeThreadId = evt.NativeThreadID
-			updated, updErr := o.store.UpdateThread(rctx, freshThread)
+			nativeID := evt.NativeThreadID
+			updated, updErr := o.store.PatchThread(rctx, freshThread.Id, &model.AgentThreadPatch{
+				NativeThreadId: &nativeID,
+			})
 			if updErr != nil {
 				unlockThread()
 				return classifyRunnerEventStoreErr("update native thread id", updErr)
@@ -6375,8 +6458,10 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 			return classifyRunnerEventStoreErr("get thread on run started", fErr)
 		}
 		if startData.SessionLost && evt.NativeThreadID == "" && freshThread.DriverKind == run.DriverKind && freshThread.NativeThreadId != "" {
-			freshThread.NativeThreadId = ""
-			updated, updErr := o.store.UpdateThread(rctx, freshThread)
+			emptyNative := ""
+			updated, updErr := o.store.PatchThread(rctx, freshThread.Id, &model.AgentThreadPatch{
+				NativeThreadId: &emptyNative,
+			})
 			if updErr != nil {
 				unlockThread()
 				return classifyRunnerEventStoreErr("clear native thread on run started", updErr)
@@ -6463,10 +6548,18 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			return err
 		}
-		nativeReqID := strings.TrimSpace(data.NativeRequestID)
+		// Preserve supplied nonempty native_request_id verbatim (do not trim whitespace); apply
+		// deterministic seq fallback ONLY when NativeRequestID is truly empty (Minor #10).
+		nativeReqID := data.NativeRequestID
 		if nativeReqID == "" {
 			nativeReqID = fmt.Sprintf("seq:%s:%d", run.Id, seq)
 		}
+		// Serialize per-run request commit + projection with interactive resolution and replay
+		// under lockRequest("run:"+runID) so a delayed request.opened can NEVER project after a
+		// newer committed approval/expiry (Major #4).
+		unlockRunReq := o.lockRequest("run:" + run.Id)
+		defer unlockRunReq()
+
 		reconcileRes, err := o.store.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
 			RunId:           run.Id,
 			AgentThreadId:   thread.Id,
@@ -6478,10 +6571,10 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err != nil {
 			return classifyRunnerEventStoreErr("save runtime request", err)
 		}
-		// Only project while the saved request is still pending and the run is still active (handles
-		// concurrent interactive resolution or idempotent reconnect replay without regressing status).
+		// Project strictly from the committed request, remaining pending siblings, and derived run
+		// status so opening user_input alongside pending approval keeps waiting_approval (Major #4).
 		if reconcileRes != nil && !reconcileRes.RunIsTerminal && reconcileRes.Request != nil && reconcileRes.Request.Status == model.AgentRuntimeRequestStatusPending {
-			o.projector.HandleRequestOpened(meta, reconcileRes.Request)
+			o.projector.HandleRequestOpenedWithStatus(meta, reconcileRes.Request, reconcileRes.DerivedRunStatus, reconcileRes.RemainingPending)
 		}
 		return nil
 
@@ -6490,6 +6583,9 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			return err
 		}
+		unlockRunReq := o.lockRequest("run:" + run.Id)
+		defer unlockRunReq()
+
 		now := model.GetMillis()
 		reconcileRes, err := o.store.ExpireRuntimeRequestAndReconcileRun(rctx, run.Id, data.RequestID, data.NativeRequestID, now)
 		if err != nil {
@@ -6551,8 +6647,10 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 			}
 			sameDriver := freshThread.DriverKind == run.DriverKind
 			if sameDriver && freshThread.NativeThreadId != "" {
-				freshThread.NativeThreadId = ""
-				updated, updErr := o.store.UpdateThread(rctx, freshThread)
+				emptyNative := ""
+				updated, updErr := o.store.PatchThread(rctx, freshThread.Id, &model.AgentThreadPatch{
+					NativeThreadId: &emptyNative,
+				})
 				if updErr != nil {
 					unlockThread()
 					return classifyRunnerEventStoreErr("clear native thread on run failed", updErr)
@@ -6700,9 +6798,9 @@ func (o *Orchestrator) finalizeRun(
 		total.CachedInputTokens += usage.CachedInputTokens
 		total.ReasoningTokens += usage.ReasoningTokens
 		total.TotalTokens += usage.TotalTokens
-		freshThread.TokenUsage = total
-
-		updatedThread, updErr := o.store.UpdateThread(masterCtx, freshThread)
+		updatedThread, updErr := o.store.PatchThread(masterCtx, freshThread.Id, &model.AgentThreadPatch{
+			TokenUsage: &total,
+		})
 		if updErr != nil {
 			unlockRun()
 			unlockThread()
@@ -7308,14 +7406,20 @@ func (o *Orchestrator) markRunDispatched(runID string, connGen uint64) {
 	o.mu.Unlock()
 }
 
-// markRunDispatchedForEnv records a dispatch generation only if the environment has not already
-// moved to a newer runner connection generation, preventing a late write on an old socket from
-// blocking reconnect drain on the new socket.
+// markRunDispatchedForEnv records a dispatch generation serialized under the per-environment
+// lifecycle mutex ONLY if the environment has not already moved to a newer runner connection
+// generation, preventing a late write on an old socket from blocking reconnect drain or racing
+// with a queued stop CAS (Major #5).
 func (o *Orchestrator) markRunDispatchedForEnv(envID, runID string, connGen uint64) {
 	if envID != "" && o.gateway != nil {
-		if curGen := o.gateway.CurrentConnGen(envID); curGen > connGen {
-			return
-		}
+		_, _ = o.gateway.WithEnvConnGen(envID, func(curGen uint64) (bool, error) {
+			if curGen > connGen {
+				return false, nil
+			}
+			o.markRunDispatched(runID, connGen)
+			return true, nil
+		})
+		return
 	}
 	o.markRunDispatched(runID, connGen)
 }

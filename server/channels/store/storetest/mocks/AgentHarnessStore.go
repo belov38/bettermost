@@ -2360,6 +2360,36 @@ func (_m *AgentHarnessStore) UpdateThread(rctx request.CTX, thread *model.AgentT
 	return r0, r1
 }
 
+// PatchThread provides a mock function with given fields: rctx, id, patch
+func (_m *AgentHarnessStore) PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+	ret := _m.Called(rctx, id, patch)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PatchThread")
+	}
+
+	var r0 *model.AgentThread
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, *model.AgentThreadPatch) (*model.AgentThread, error)); ok {
+		return rf(rctx, id, patch)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, *model.AgentThreadPatch) *model.AgentThread); ok {
+		r0 = rf(rctx, id, patch)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentThread)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, *model.AgentThreadPatch) error); ok {
+		r1 = rf(rctx, id, patch)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // UpsertProviderInstancesForEnv provides a mock function with given fields: rctx, envID, instances
 func (_m *AgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
 	ret := _m.Called(rctx, envID, instances)

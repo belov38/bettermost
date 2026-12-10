@@ -8363,36 +8363,53 @@ func TestCrossPod_Round9CodexFindings(t *testing.T) {
 				})
 				_ = waitForFrameType(t, frames, MsgServerAck)
 
-				// Replace the live connection's send channel with a zero-buffer unconsumed channel and
-				// close its done channel mid-enqueue (after ArchiveThread/DeleteThread sees connected
-				// socket!) so SendCommandSyncForGen fails with ErrRunnerNotConnected during the write!
+				// Replace the live connection with a synchronized writer that receives the actual
+				// server.interrupt_turn frame off sendCh and fails the write mid-flight with
+				// ErrRunnerNotConnected (NOT ErrRunnerQueueFull!) so we test true mid-write drop (Minor #8).
 				orch.Gateway().mu.Lock()
 				origConn := orch.Gateway().conns[env.Id]
-				require.NotNil(t, origConn)
-				blockedDone := make(chan struct{})
-				blockedConn := &runnerConn{
-					envID:  origConn.envID,
-					gen:    origConn.gen,
-					ws:     origConn.ws,
-					sendCh: make(chan outboundMsg), // unbuffered, no reader -> blocks until doneCh closes
-					doneCh: blockedDone,
-				}
-				orch.Gateway().conns[env.Id] = blockedConn
 				orch.Gateway().mu.Unlock()
+				require.NotNil(t, origConn)
 				defer func() {
 					orch.Gateway().mu.Lock()
 					orch.Gateway().conns[env.Id] = origConn
 					orch.Gateway().mu.Unlock()
 				}()
 
-				// Close blockedDone shortly after ArchiveThread enters SendCommandSyncForGen!
-				go func() {
-					time.Sleep(40 * time.Millisecond)
-					close(blockedDone)
-				}()
+				installMidWriteDisconnect := func() <-chan struct{} {
+					sendCh := make(chan outboundMsg, 1)
+					doneCh := make(chan struct{})
+					sawInterrupt := make(chan struct{})
+					orch.Gateway().conns[env.Id] = &runnerConn{
+						envID:  origConn.envID,
+						gen:    origConn.gen,
+						ws:     origConn.ws,
+						sendCh: sendCh,
+						doneCh: doneCh,
+					}
+					go func() {
+						msg := <-sendCh
+						var envFrame Envelope
+						if json.Unmarshal(msg.data, &envFrame) == nil && envFrame.Type == MsgServerInterruptTurn {
+							close(sawInterrupt)
+						}
+						// Simulate socket dying mid-write while writePump is flushing the frame!
+						close(doneCh)
+						if msg.done != nil {
+							msg.done <- ErrRunnerNotConnected
+						}
+					}()
+					return sawInterrupt
+				}
+
+				orch.Gateway().mu.Lock()
+				sawArchInterrupt := installMidWriteDisconnect()
+				orch.Gateway().mu.Unlock()
 
 				_, archErr := orch.ArchiveThread(rctx, th.Id)
-				require.Error(t, archErr, "ArchiveThread must fail when runner socket drops mid-write (%s)", name)
+				<-sawArchInterrupt
+				require.ErrorIs(t, archErr, ErrRunnerNotConnected,
+					"ArchiveThread must return ErrRunnerNotConnected when runner socket drops mid-write (%s)", name)
 
 				// Thread MUST stay unarchived, run MUST stay active, pending request MUST remain usable!
 				thAfterArch, err := baseStore.GetThread(rctx, th.Id)
@@ -8407,25 +8424,15 @@ func TestCrossPod_Round9CodexFindings(t *testing.T) {
 				assert.Equal(t, model.AgentRuntimeRequestStatusPending, reqsAfterArch[0].Status,
 					"pending request must remain usable after failed ArchiveThread (%s)", name)
 
-				// Same exact mid-write disconnect test for DeleteThread!
-				blockedDone2 := make(chan struct{})
-				blockedConn2 := &runnerConn{
-					envID:  origConn.envID,
-					gen:    origConn.gen,
-					ws:     origConn.ws,
-					sendCh: make(chan outboundMsg),
-					doneCh: blockedDone2,
-				}
+				// Same exact synchronized mid-write disconnect test for DeleteThread!
 				orch.Gateway().mu.Lock()
-				orch.Gateway().conns[env.Id] = blockedConn2
+				sawDelInterrupt := installMidWriteDisconnect()
 				orch.Gateway().mu.Unlock()
-				go func() {
-					time.Sleep(40 * time.Millisecond)
-					close(blockedDone2)
-				}()
 
 				delErr := orch.DeleteThread(rctx, th.Id)
-				require.Error(t, delErr, "DeleteThread must fail when runner socket drops mid-write (%s)", name)
+				<-sawDelInterrupt
+				require.ErrorIs(t, delErr, ErrRunnerNotConnected,
+					"DeleteThread must return ErrRunnerNotConnected when runner socket drops mid-write (%s)", name)
 				thAfterDel, err := baseStore.GetThread(rctx, th.Id)
 				require.NoError(t, err)
 				assert.Zero(t, thAfterDel.DeleteAt, "DeleteThread must not delete after mid-write disconnect (%s)", name)
@@ -8498,4 +8505,474 @@ func (a *archiveOnSaveRunStore) SaveRun(rctx request.CTX, run *model.AgentRun) (
 		_ = a.memHarnessStore.SetThreadArchived(rctx, a.targetThreadID, model.GetMillis())
 	}
 	return a.memHarnessStore.SaveRun(rctx, run)
+}
+
+type indeterminateCommitStore struct {
+	*memHarnessStore
+	targetRunID string
+	failOnce    atomic.Bool
+}
+
+func (s *indeterminateCommitStore) UpdateRunStatusFromExpected(
+	rctx request.CTX,
+	id string,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	expectedStatus model.AgentRunStatus,
+	status model.AgentRunStatus,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (bool, error) {
+	ok, err := s.memHarnessStore.UpdateRunStatusFromExpected(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, status, errorCode, errorMessage, completedAt)
+	if err == nil && ok && id == s.targetRunID && s.failOnce.CompareAndSwap(true, false) {
+		return false, errors.New("connection reset by peer after Postgres commit")
+	}
+	return ok, err
+}
+
+func TestCrossPod_Round10CodexFindings(t *testing.T) {
+	t.Run("Major2_title_edit_reading_before_acceptForSession_does_not_clobber_RuntimeMode", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		hookStore := &hookedHarnessStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "M2 Title Edit Env",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+		ws, frames := connectMockAuthRunner(t, orch, env, rawToken, testCrossPodProviders())
+		defer func() { _ = ws.Close() }()
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind:    model.AgentDriverCodex,
+			RuntimeMode:   model.AgentRuntimeModeApprovalRequired,
+			InitialPrompt: "Ask before running",
+		})
+		require.NoError(t, err)
+		_ = waitForFrameType(t, frames, MsgServerStartTurn)
+		sendRunnerEventFrame(t, ws, 1, RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+		sendRunnerEventFrame(t, ws, 2, RunnerEventPayload{
+			Kind: EventRequestOpened, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"m2_req","kind":"approval","payload":{"command":"ls"}}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+		reqs, err := baseStore.ListRequestsByRun(rctx, run.Id)
+		require.NoError(t, err)
+		require.Len(t, reqs, 1)
+
+		// Pause title UpdateThread right AFTER reading the thread (seeing approval-required!),
+		// let acceptForSession commit full-access, then let the title edit complete!
+		enteredGetThread := make(chan struct{})
+		releaseGetThread := make(chan struct{})
+		var hookedOnce atomic.Bool
+		hookStore.mu.Lock()
+		hookStore.onGetThread = func(id string) {
+			if id == th.Id && hookedOnce.CompareAndSwap(false, true) {
+				close(enteredGetThread)
+				<-releaseGetThread
+			}
+		}
+		hookStore.mu.Unlock()
+
+		titleDone := make(chan error, 1)
+		newTitle := "User Renamed Thread"
+		go func() {
+			_, uErr := orch.UpdateThread(rctx, th.Id, UpdateThreadRequest{Title: &newTitle})
+			titleDone <- uErr
+		}()
+
+		<-enteredGetThread
+		_, respErr := orch.RespondRuntimeRequest(rctx, reqs[0].Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`))
+		require.NoError(t, respErr)
+		_ = waitForFrameType(t, frames, MsgServerRespondRequest)
+
+		close(releaseGetThread)
+		require.NoError(t, <-titleDone)
+
+		finalThread, err := baseStore.GetThread(rctx, th.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "User Renamed Thread", finalThread.Title)
+		assert.Equal(t, model.AgentRuntimeModeFullAccess, finalThread.RuntimeMode,
+			"unrelated title edit must NEVER clobber RuntimeMode promoted by acceptForSession")
+	})
+
+	t.Run("Major4_serialized_request_projection_plus_user_input_and_plan_review", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		hookStore := &hookedHarnessStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "M4 Projection Env",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+		ws, frames := connectMockAuthRunner(t, orch, env, rawToken, testCrossPodProviders())
+		defer func() { _ = ws.Close() }()
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind: model.AgentDriverCodex, InitialPrompt: "Mixed requests and projection order",
+		})
+		require.NoError(t, err)
+		_ = waitForFrameType(t, frames, MsgServerStartTurn)
+		sendRunnerEventFrame(t, ws, 1, RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+
+		// (a) Barrier right after SaveRuntimeRequestAndReconcileRun commits (while EventRequestOpened
+		// still holds lockRequest("run:"+runID)): start an interactive RespondRuntimeRequest once
+		// the request row is committed, then release EventRequestOpened -> interactive approval MUST
+		// project AFTER request.opened so final snapshot is strictly running (never reopened)!
+		openCommitted := make(chan string, 1)
+		releaseOpen := make(chan struct{})
+		var intercepted atomic.Bool
+		hookStore.mu.Lock()
+		hookStore.onSaveRuntimeRequestAndReconcile = func(req *model.AgentRuntimeRequest) error {
+			if req != nil && req.NativeRequestId == "m4_race_open" && intercepted.CompareAndSwap(false, true) {
+				// Let the store commit first, then pause before returning to EventRequestOpened!
+				// (We signal a goroutine after a tiny delay or pre-commit via inner store — here
+				// pause BEFORE returning and check that RespondRuntimeRequest blocks on lockRequest!)
+				openCommitted <- req.NativeRequestId
+				<-releaseOpen
+			}
+			return nil
+		}
+		hookStore.mu.Unlock()
+
+		openDone := make(chan error, 1)
+		go func() {
+			openDone <- orch.onRunnerEventWithGen(context.Background(), env.Id, orch.Gateway().CurrentConnGen(env.Id), &RunnerEventPayload{
+				Kind: EventRequestOpened, ThreadID: th.Id, RunID: run.Id,
+				Data: json.RawMessage(`{"native_request_id":"m4_race_open","kind":"approval","payload":{"command":"ls"}}`),
+			}, 2)
+		}()
+		<-openCommitted
+		// Pre-save the request row in baseStore so RespondRuntimeRequest can look it up and attempt
+		// to acquire lockRequest("run:"+runID) while EventRequestOpened is paused!
+		preSaved, err := baseStore.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+			RunId: run.Id, AgentThreadId: th.Id, NativeRequestId: "m4_race_open",
+			Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+			Payload: json.RawMessage(`{"command":"ls"}`),
+		})
+		require.NoError(t, err)
+
+		approveDone := make(chan error, 1)
+		go func() {
+			_, aErr := orch.RespondRuntimeRequest(rctx, preSaved.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`))
+			approveDone <- aErr
+		}()
+
+		// Give RespondRuntimeRequest a moment to block on lockRequest("run:"+runID), then release EventRequestOpened!
+		select {
+		case aErr := <-approveDone:
+			t.Fatalf("RespondRuntimeRequest must serialize with in-flight EventRequestOpened under lockRequest(run), finished early: %v", aErr)
+		case <-time.After(60 * time.Millisecond):
+		}
+		close(releaseOpen)
+		require.NoError(t, <-openDone)
+		require.NoError(t, <-approveDone)
+		_ = waitForFrameType(t, frames, MsgServerRespondRequest)
+
+		snapAfterRace, ok := orch.GetRunStreamSnapshot(run.Id)
+		require.True(t, ok)
+		assert.Equal(t, model.AgentRunStatusRunning, snapAfterRace.Status)
+		for _, tc := range snapAfterRace.ToolCalls {
+			assert.NotEqual(t, ToolCallStatusPending, tc.Status, "delayed request.opened must never leave tool call pending after approval")
+		}
+
+		// (b) Opening user_input alongside pending approval keeps waiting_approval in BOTH DB and projector!
+		// (Use seq=2..6 on ws since part (a) invoked onRunnerEventWithGen directly without advancing gateway seq.)
+		sendRunnerEventFrame(t, ws, 2, RunnerEventPayload{
+			Kind: EventRequestOpened, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"m4_app","kind":"approval","payload":{"command":"make"}}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+		sendRunnerEventFrame(t, ws, 3, RunnerEventPayload{
+			Kind: EventRequestOpened, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"m4_ui","kind":"user_input","payload":{"questions":[{"id":"q1","question":"Pick?"}]}}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+
+		runMixed, err := baseStore.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusWaitingApproval, runMixed.Status)
+		snapMixed, ok := orch.GetRunStreamSnapshot(run.Id)
+		require.True(t, ok)
+		assert.Equal(t, model.AgentRunStatusWaitingApproval, snapMixed.Status,
+			"opening user_input alongside pending approval must project waiting_approval matching SQL")
+
+		// Expire both -> running, then open standalone plan_review -> waiting_approval in BOTH DB and projector!
+		sendRunnerEventFrame(t, ws, 4, RunnerEventPayload{
+			Kind: EventRequestExpired, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"m4_app"}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+		sendRunnerEventFrame(t, ws, 5, RunnerEventPayload{
+			Kind: EventRequestExpired, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"m4_ui"}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+		sendRunnerEventFrame(t, ws, 6, RunnerEventPayload{
+			Kind: EventRequestOpened, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"native_request_id":"m4_plan","kind":"plan_review","payload":{"plan":"step 1"}}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+
+		runPlan, err := baseStore.GetRun(rctx, run.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusWaitingApproval, runPlan.Status)
+		snapPlan, ok := orch.GetRunStreamSnapshot(run.Id)
+		require.True(t, ok)
+		assert.Equal(t, model.AgentRunStatusWaitingApproval, snapPlan.Status,
+			"standalone plan_review must project waiting_approval matching SQL")
+	})
+
+	t.Run("Major5_legacy_incomplete_hello_and_disconnected_queued_stop_race", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: baseStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "M5 Queued Guard Env",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+
+		// Pre-create a queued run and connect a LEGACY runner (active_runs_complete: false) that
+		// omits it from active_runs -> connected runner without verified helloCompletedGen MUST NOT
+		// allow a DB-only local queued cancel!
+		th, err := baseStore.SaveThread(rctx, &model.AgentThread{
+			Id: model.NewId(), OwnerUserId: ownerID, EnvironmentId: env.Id,
+			ChannelId: model.NewId(), RootPostId: model.NewId(), BotUserId: model.NewId(),
+			DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		postID := model.NewId()
+		host.mu.Lock()
+		host.posts[postID] = &model.Post{Id: postID, ChannelId: th.ChannelId, UserId: th.BotUserId}
+		host.mu.Unlock()
+		queuedRun, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			Id: model.NewId(), AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusQueued, TriggerPostId: model.NewId(), ResponsePostId: postID,
+		})
+		require.NoError(t, err)
+
+		wsLegacy, _ := connectMockAuthRunnerWithActiveRuns(t, orch, env, rawToken, testCrossPodProviders(), nil, false)
+		defer func() { _ = wsLegacy.Close() }()
+		require.Eventually(t, func() bool {
+			gen := orch.Gateway().CurrentConnGen(env.Id)
+			return gen > 0 && orch.isIncompleteHelloGen(env.Id, gen)
+		}, 2*time.Second, 15*time.Millisecond)
+
+		err = orch.InterruptByResponsePost(rctx, postID)
+		assert.ErrorIs(t, err, ErrRunnerNotConnected,
+			"connected legacy runner with incomplete hello must NOT permit DB-only local queued cancel")
+		stillQueued, err := baseStore.GetRun(rctx, queuedRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, stillQueued.Status)
+
+		// Part B: Disconnect -> simulate a replacement runner registering concurrently right as
+		// cancelRunLocallyLocked runs under WithEnvConnGen -> once registered, disconnected queued
+		// cancel (fencedConnGen == 0) sees curGen > 0 under envMu and aborts cleanly!
+		_ = wsLegacy.Close()
+		require.Eventually(t, func() bool { return !orch.Gateway().IsConnected(env.Id) }, 2*time.Second, 15*time.Millisecond)
+
+		wsRep, _ := connectMockAuthRunnerWithActiveRuns(t, orch, env, rawToken, testCrossPodProviders(), []ActiveRunCursor{{RunID: queuedRun.Id}}, true)
+		defer func() { _ = wsRep.Close() }()
+		require.Eventually(t, func() bool { return orch.isHelloCompletedForCurrentConn(env.Id) }, 2*time.Second, 15*time.Millisecond)
+
+		// Calling cancelRunLocallyLocked with fencedConnGen=0 (stale disconnected observation) MUST
+		// see curGen > 0 under WithEnvConnGen and abort with ErrRunnerNotConnected!
+		staleCancelErr := orch.cancelRunLocallyLocked(store.RequestContextWithMaster(rctx), th, queuedRun, "user_stopped", "Stopped", model.GetMillis(), model.AgentRunStatusQueued, 0, false)
+		assert.ErrorIs(t, staleCancelErr, ErrRunnerNotConnected,
+			"stale disconnected queued cancel must abort under WithEnvConnGen once replacement registered")
+		afterStale, err := baseStore.GetRun(rctx, queuedRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusQueued, afterStale.Status)
+	})
+
+	t.Run("Major7_indeterminate_terminal_commit_error_retains_local_suffix_for_sweep", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		indetStore := &indeterminateCommitStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: indetStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		th, run, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind: model.AgentDriverCodex, InitialPrompt: "Indeterminate commit suffix",
+		})
+		require.NoError(t, err)
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: th.Id, RunID: run.Id, Data: json.RawMessage(`{}`),
+		}, 1))
+		require.NoError(t, orch.onRunnerEvent(context.Background(), env.Id, &RunnerEventPayload{
+			Kind: EventTextDelta, ThreadID: th.Id, RunID: run.Id,
+			Data: json.RawMessage(`{"delta":"Checkpointed prefix + uncheckpointed critical tail"}`),
+		}, 2))
+		host.mu.Lock()
+		host.posts[run.ResponsePostId].Message = "Checkpointed prefix"
+		host.mu.Unlock()
+
+		// Configure UpdateRunStatusFromExpected to commit the terminal run + repair marker in DB
+		// AND return a synthetic connection-reset error (indeterminate commit acknowledgment)!
+		indetStore.targetRunID = run.Id
+		indetStore.failOnce.Store(true)
+
+		cancelErr := orch.InterruptByResponsePost(rctx, run.ResponsePostId)
+		require.Error(t, cancelErr)
+
+		// Captured local suffix MUST still be retained because DB has PostRepairPending == true!
+		assert.Equal(t, "Checkpointed prefix + uncheckpointed critical tail", orch.pendingFinalText(run.Id),
+			"Major #7: indeterminate commit error must retain pendingFinalText when repair marker is persisted")
+
+		// Next periodic sweep finalizes the post and preserves the exact un-checkpointed tail!
+		orch.repairPendingOrphanPosts(store.RequestContextWithMaster(rctx))
+		repairedPost, err := host.GetPost(rctx, run.ResponsePostId)
+		require.NoError(t, err)
+		assert.Equal(t, "interrupted", repairedPost.GetProp("harness_status"))
+		assert.Equal(t, "Checkpointed prefix + uncheckpointed critical tail", repairedPost.Message)
+		assert.Empty(t, orch.pendingFinalText(run.Id), "pendingFinalText cleared once sweep clears repair marker")
+	})
+
+	t.Run("Minor9_and_Minor10_legacy_bare_marker_fallback_and_verbatim_native_request_id", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		host := newFakeAppHost()
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: baseStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "M9/10 Env",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+
+		// Minor #9: Legacy bare runner_disconnected_post_pending row with ErrorMessage "Thread was deleted"
+		// recovers final ErrorCode "thread_deleted" (NOT "runner_disconnected")!
+		thDel, err := baseStore.SaveThread(rctx, &model.AgentThread{
+			Id: model.NewId(), OwnerUserId: ownerID, EnvironmentId: env.Id,
+			ChannelId: model.NewId(), RootPostId: model.NewId(), BotUserId: model.NewId(),
+			DriverKind: model.AgentDriverCodex, DeleteAt: model.GetMillis(),
+		})
+		require.NoError(t, err)
+		delPostID := model.NewId()
+		host.mu.Lock()
+		host.posts[delPostID] = &model.Post{Id: delPostID, ChannelId: thDel.ChannelId, UserId: thDel.BotUserId, Message: "partial"}
+		host.mu.Unlock()
+		legacyDelRun, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			Id: model.NewId(), AgentThreadId: thDel.Id, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusInterrupted, ErrorCode: model.LegacyOrphanPostPendingErrorCode,
+			ErrorMessage: "Thread was deleted", ResponsePostId: delPostID, CompletedAt: 500,
+		})
+		require.NoError(t, err)
+
+		orch.repairPendingOrphanPosts(store.RequestContextWithMaster(rctx))
+		repairedLegacy, err := baseStore.GetRun(rctx, legacyDelRun.Id)
+		require.NoError(t, err)
+		assert.False(t, repairedLegacy.PostRepairPending)
+		assert.Equal(t, "thread_deleted", repairedLegacy.ErrorCode,
+			"Minor #9: legacy bare repair marker must still inspect ErrorMessage to recover thread_deleted")
+
+		// Minor #10: Supplied nonempty native_request_id with leading/trailing whitespace is preserved
+		// verbatim across request.opened, RespondRuntimeRequest, and request.expired!
+		ws, frames := connectMockAuthRunner(t, orch, env, rawToken, testCrossPodProviders())
+		defer func() { _ = ws.Close() }()
+		thLive, runLive, err := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+			DriverKind: model.AgentDriverCodex, InitialPrompt: "Whitespace native_request_id",
+		})
+		require.NoError(t, err)
+		_ = waitForFrameType(t, frames, MsgServerStartTurn)
+		sendRunnerEventFrame(t, ws, 1, RunnerEventPayload{
+			Kind: EventRunStarted, ThreadID: thLive.Id, RunID: runLive.Id, Data: json.RawMessage(`{}`),
+		})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+
+		wsID1 := "  nat_with_spaces_1  "
+		wsID2 := "  nat_with_spaces_2  "
+		open1Data, _ := json.Marshal(RequestOpenedData{NativeRequestID: wsID1, Kind: model.AgentRuntimeRequestKindApproval, Payload: json.RawMessage(`{"command":"echo 1"}`)})
+		open2Data, _ := json.Marshal(RequestOpenedData{NativeRequestID: wsID2, Kind: model.AgentRuntimeRequestKindApproval, Payload: json.RawMessage(`{"command":"echo 2"}`)})
+		sendRunnerEventFrame(t, ws, 2, RunnerEventPayload{Kind: EventRequestOpened, ThreadID: thLive.Id, RunID: runLive.Id, Data: open1Data})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+		sendRunnerEventFrame(t, ws, 3, RunnerEventPayload{Kind: EventRequestOpened, ThreadID: thLive.Id, RunID: runLive.Id, Data: open2Data})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+
+		reqs, err := baseStore.ListRequestsByRun(rctx, runLive.Id)
+		require.NoError(t, err)
+		require.Len(t, reqs, 2)
+		var rWS1, rWS2 *model.AgentRuntimeRequest
+		for _, r := range reqs {
+			if r.NativeRequestId == wsID1 {
+				rWS1 = r
+			} else if r.NativeRequestId == wsID2 {
+				rWS2 = r
+			}
+		}
+		require.NotNil(t, rWS1, "whitespace native_request_id 1 must be stored verbatim")
+		require.NotNil(t, rWS2, "whitespace native_request_id 2 must be stored verbatim")
+
+		// Respond to wsID1 -> runner receives exact verbatim NativeRequestID!
+		_, err = orch.RespondRuntimeRequest(rctx, rWS1.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`))
+		require.NoError(t, err)
+		respFrame := waitForFrameType(t, frames, MsgServerRespondRequest)
+		var respPayload ServerRespondRequestPayload
+		require.NoError(t, json.Unmarshal(respFrame.Payload, &respPayload))
+		assert.Equal(t, wsID1, respPayload.NativeRequestID)
+
+		// Expire wsID2 by verbatim native_request_id -> matches and transitions run back to running!
+		exp2Data, _ := json.Marshal(RequestExpiredData{NativeRequestID: wsID2})
+		sendRunnerEventFrame(t, ws, 4, RunnerEventPayload{Kind: EventRequestExpired, ThreadID: thLive.Id, RunID: runLive.Id, Data: exp2Data})
+		_ = waitForFrameType(t, frames, MsgServerAck)
+
+		gotWS2, err := baseStore.GetRuntimeRequest(rctx, rWS2.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotWS2.Status)
+		runLiveAfter, err := baseStore.GetRun(rctx, runLive.Id)
+		require.NoError(t, err)
+		assert.Equal(t, model.AgentRunStatusRunning, runLiveAfter.Status)
+	})
 }

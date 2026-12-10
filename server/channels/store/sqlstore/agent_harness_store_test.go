@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -859,6 +860,460 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			assert.Equal(t, model.AgentRunStatusInterrupted, afterDel.Status)
 			assert.True(t, afterDel.PostRepairPending)
 			assert.Equal(t, "thread_deleted", afterDel.ErrorCode)
+			assert.Equal(t, delMarker, afterDel.PostRepairRawCode)
+		})
+
+		t.Run("round10_major1_save_run_and_confirm_delivery_acceptForSession_no_deadlock", func(t *testing.T) {
+			// Major #1: Concurrent SaveRun (AgentEnvironments FOR SHARE -> AgentThreads FOR SHARE)
+			// and ConfirmRuntimeRequestDeliveryFenced with acceptForSession (AgentEnvironments
+			// FOR UPDATE -> AgentThreads FOR UPDATE) share ONE canonical lock order -> ZERO deadlocks!
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Lock Order No Deadlock Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+				RuntimeMode:   model.AgentRuntimeModeApprovalRequired,
+			})
+			require.NoError(t, err)
+			activeRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+
+			for iter := range 12 {
+				now := model.GetMillis()
+				req, rErr := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+					RunId: activeRun.Id, AgentThreadId: th.Id,
+					NativeRequestId: "nat_dl_" + model.NewId(),
+					Kind:            model.AgentRuntimeRequestKindApproval,
+					Status:          model.AgentRuntimeRequestStatusPending,
+					Payload:         json.RawMessage(`{}`),
+				})
+				require.NoError(t, rErr)
+				tok := model.NewId()
+				resp := json.RawMessage(`{"decision":"acceptForSession"}`)
+				claimed, cErr := hs.ResolveRuntimeRequestIfEnvNodeMatches(
+					rctx, req.Id, env.Id, "pod-a", true,
+					model.AgentRuntimeRequestStatusApproved, resp, tok, now,
+				)
+				require.NoError(t, cErr)
+				require.True(t, claimed)
+
+				startGate := make(chan struct{})
+				var wg sync.WaitGroup
+				errCh := make(chan error, 3)
+
+				wg.Go(func() {
+					<-startGate
+					_, confirmErr := hs.ConfirmRuntimeRequestDeliveryFenced(
+						rctx,
+						model.ConfirmRuntimeRequestDeliveryOptions{
+							EnvID: env.Id, ExpectedNodeID: "pod-a", RequireNodeMatch: true,
+							ThreadID: th.Id, RunID: activeRun.Id, RequestID: req.Id,
+							ExpectedStatus: model.AgentRuntimeRequestStatusApproved, ExpectedClaimToken: tok,
+							PromoteThreadMode: model.AgentRuntimeModeFullAccess, PromoteResponse: resp, ResolvedAt: now,
+						},
+						func(context.Context) error {
+							time.Sleep(5 * time.Millisecond)
+							return nil
+						},
+					)
+					if confirmErr != nil {
+						errCh <- confirmErr
+					}
+				})
+
+				for range 2 {
+					wg.Go(func() {
+						<-startGate
+						_, saveErr := hs.SaveRun(rctx, &model.AgentRun{
+							AgentThreadId: th.Id,
+							DriverKind:    model.AgentDriverCodex,
+							Status:        model.AgentRunStatusQueued,
+						})
+						if saveErr != nil {
+							errCh <- saveErr
+						}
+					})
+				}
+
+				close(startGate)
+				wg.Wait()
+				close(errCh)
+				for e := range errCh {
+					require.NoError(t, e, "iteration %d hit deadlock or store error", iter)
+				}
+			}
+		})
+
+		t.Run("round10_major2_patch_thread_preserves_promoted_runtime_mode", func(t *testing.T) {
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "PatchThread Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+				Title:         "Initial Title",
+				RuntimeMode:   model.AgentRuntimeModeApprovalRequired,
+			})
+			require.NoError(t, err)
+
+			// Promote RuntimeMode to full-access.
+			fullMode := model.AgentRuntimeModeFullAccess
+			_, err = hs.PatchThread(rctx, th.Id, &model.AgentThreadPatch{RuntimeMode: &fullMode})
+			require.NoError(t, err)
+
+			// Apply a title-only patch -> RuntimeMode MUST remain full-access!
+			newTitle := "Renamed Title"
+			userSrc := model.AgentTitleSourceUser
+			patched, err := hs.PatchThread(rctx, th.Id, &model.AgentThreadPatch{
+				Title:       &newTitle,
+				TitleSource: &userSrc,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "Renamed Title", patched.Title)
+			assert.Equal(t, model.AgentTitleSourceUser, patched.TitleSource)
+			assert.Equal(t, model.AgentRuntimeModeFullAccess, patched.RuntimeMode)
+		})
+
+		t.Run("round10_major3_and_major4_revert_terminal_confirm_claimed_expiry_and_plan_review", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Major3/4 PG Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+				RuntimeMode:   model.AgentRuntimeModeApprovalRequired,
+			})
+			require.NoError(t, err)
+
+			// (a) Rollback after sibling expiry restores pending AND reconciles AgentRuns.Status back to waiting_approval!
+			run1, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			openA, err := hs.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
+				RunId: run1.Id, AgentThreadId: th.Id, NativeRequestId: "nat_m3_a",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			openB, err := hs.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
+				RunId: run1.Id, AgentThreadId: th.Id, NativeRequestId: "nat_m3_b",
+				Kind: model.AgentRuntimeRequestKindUserInput, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusWaitingApproval, openB.DerivedRunStatus, "approval must take precedence over user_input")
+
+			tokA := model.NewId()
+			claimedA, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(
+				rctx, openA.Request.Id, env.Id, "pod-a", true,
+				model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tokA, now,
+			)
+			require.NoError(t, err)
+			require.True(t, claimedA)
+
+			// Sibling B expires while A is claimed -> run transitions to running!
+			expB, err := hs.ExpireRuntimeRequestAndReconcileRun(rctx, run1.Id, openB.Request.Id, "nat_m3_b", now)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusRunning, expB.DerivedRunStatus)
+
+			// Now A's pre-write delivery fails and rolls back -> A returns to pending AND run1 reconciles back to waiting_approval!
+			revertedA, err := hs.RevertRuntimeRequestToPending(rctx, openA.Request.Id, model.AgentRuntimeRequestStatusApproved, now, tokA)
+			require.NoError(t, err)
+			assert.True(t, revertedA)
+			run1AfterRevert, err := hs.GetRun(rctx, run1.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusWaitingApproval, run1AfterRevert.Status,
+				"reverting claimed approval after sibling expiry must reconcile run status back to waiting_approval")
+
+			// (b) Terminal UpdateRunStatusFromExpected expires BOTH pending AND undelivered claimed requests,
+			// AND reverting a claimed request after run cancellation retires it instead of resurrecting pending!
+			run2, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			req2Pend, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId: run2.Id, AgentThreadId: th.Id, NativeRequestId: "nat_m3_2p",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			req2Claimed, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId: run2.Id, AgentThreadId: th.Id, NativeRequestId: "nat_m3_2c",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			tok2 := model.NewId()
+			ok2, err := hs.ResolveRuntimeRequestIfEnvNodeMatches(
+				rctx, req2Claimed.Id, env.Id, "pod-a", true,
+				model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok2, now,
+			)
+			require.NoError(t, err)
+			require.True(t, ok2)
+			updated2, err := hs.UpdateRunStatusFromExpected(rctx, run2.Id, env.Id, "pod-a", true, model.AgentRunStatusWaitingApproval, model.AgentRunStatusInterrupted, "user_stopped", "Stopped", now)
+			require.NoError(t, err)
+			require.True(t, updated2)
+			got2P, _ := hs.GetRuntimeRequest(rctx, req2Pend.Id)
+			got2C, _ := hs.GetRuntimeRequest(rctx, req2Claimed.Id)
+			assert.Equal(t, model.AgentRuntimeRequestStatusExpired, got2P.Status)
+			assert.Equal(t, model.AgentRuntimeRequestStatusExpired, got2C.Status, "terminal cancel must also expire undelivered claimed requests")
+			assert.Empty(t, got2C.DeliveryState)
+
+			// (c) Direct RevertRuntimeRequestToPending AND ConfirmRuntimeRequestDeliveryFenced on an already-terminal run:
+			run3, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			req3Rev, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId: run3.Id, AgentThreadId: th.Id, NativeRequestId: "nat_m3_3r",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			req3Conf, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId: run3.Id, AgentThreadId: th.Id, NativeRequestId: "nat_m3_3c",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			tok3R, tok3C := model.NewId(), model.NewId()
+			_, err = hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, req3Rev.Id, env.Id, "pod-a", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok3R, now)
+			require.NoError(t, err)
+			_, err = hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, req3Conf.Id, env.Id, "pod-a", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"acceptForSession"}`), tok3C, now)
+			require.NoError(t, err)
+			// Mark run3 terminal via UpdateRunStatus (simulating runner.completed/interrupted racing with in-flight claim).
+			require.NoError(t, hs.UpdateRunStatus(rctx, run3.Id, model.AgentRunStatusInterrupted, "", "user_stopped", "Stopped", nil, now))
+
+			// Revert on terminal run3 MUST retire/expire instead of resurrecting pending!
+			reverted3, err := hs.RevertRuntimeRequestToPending(rctx, req3Rev.Id, model.AgentRuntimeRequestStatusApproved, now, tok3R)
+			require.NoError(t, err)
+			assert.False(t, reverted3, "revert on terminal run must NOT restore pending")
+			got3R, err := hs.GetRuntimeRequest(rctx, req3Rev.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRuntimeRequestStatusExpired, got3R.Status)
+			assert.Empty(t, got3R.DeliveryState)
+
+			// ConfirmRuntimeRequestDeliveryFenced on terminal run3 MUST NOT call deliverFn or promote RuntimeMode!
+			deliverCalled3 := false
+			res3, err := hs.ConfirmRuntimeRequestDeliveryFenced(
+				rctx,
+				model.ConfirmRuntimeRequestDeliveryOptions{
+					EnvID: env.Id, ExpectedNodeID: "pod-a", RequireNodeMatch: true,
+					ThreadID: th.Id, RunID: run3.Id, RequestID: req3Conf.Id,
+					ExpectedStatus: model.AgentRuntimeRequestStatusApproved, ExpectedClaimToken: tok3C,
+					PromoteThreadMode: model.AgentRuntimeModeFullAccess,
+					PromoteResponse:   json.RawMessage(`{"decision":"acceptForSession"}`),
+					ResolvedAt:        now,
+				},
+				func(context.Context) error {
+					deliverCalled3 = true
+					return nil
+				},
+			)
+			require.NoError(t, err)
+			assert.False(t, deliverCalled3, "ConfirmRuntimeRequestDeliveryFenced on terminal run must NEVER call deliverFn")
+			assert.False(t, res3.Confirmed)
+			thAfter3, err := hs.GetThread(rctx, th.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRuntimeModeApprovalRequired, thAfter3.RuntimeMode, "terminal run confirm must NOT promote RuntimeMode")
+			got3C, err := hs.GetRuntimeRequest(rctx, req3Conf.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRuntimeRequestStatusExpired, got3C.Status)
+			assert.Empty(t, got3C.DeliveryState)
+
+			// (d) Major #4: Standalone plan_review derives waiting_approval in SQL!
+			runPlan, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			planRes, err := hs.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
+				RunId: runPlan.Id, AgentThreadId: th.Id, NativeRequestId: "nat_plan_1",
+				Kind: model.AgentRuntimeRequestKindPlanReview, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusWaitingApproval, planRes.DerivedRunStatus,
+				"standalone plan_review request must derive waiting_approval in SQL")
+		})
+
+		t.Run("round10_major6_confirm_delivery_fence_fails_fast_on_exhausted_pool", func(t *testing.T) {
+			// Major #6: When the master DB pool is exhausted, ConfirmRuntimeRequestDeliveryFenced
+			// fails fast within the bounded acquisition timeout instead of hanging indefinitely!
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Pool Exhaustion Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			run, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			req, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId: run.Id, AgentThreadId: th.Id, NativeRequestId: "nat_pool_exh",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			tok := model.NewId()
+			_, err = hs.ResolveRuntimeRequestIfEnvNodeMatches(rctx, req.Id, env.Id, "pod-a", true, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok, now)
+			require.NoError(t, err)
+
+			// Exhaust master pool with MaxOpenConns=1 and hold the lone connection open!
+			masterDB := sqlStore.GetMaster().DB().DB
+			prevMaxOpen := masterDB.Stats().MaxOpenConnections
+			masterDB.SetMaxOpenConns(1)
+			defer masterDB.SetMaxOpenConns(prevMaxOpen)
+
+			heldConn, err := masterDB.Conn(context.Background())
+			require.NoError(t, err)
+			defer func() { _ = heldConn.Close() }()
+
+			start := time.Now()
+			poolCtx, poolCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer poolCancel()
+			_, poolErr := hs.ConfirmRuntimeRequestDeliveryFenced(
+				rctx.WithContext(poolCtx),
+				model.ConfirmRuntimeRequestDeliveryOptions{
+					EnvID: env.Id, ExpectedNodeID: "pod-a", RequireNodeMatch: true,
+					ThreadID: th.Id, RunID: run.Id, RequestID: req.Id,
+					ExpectedStatus: model.AgentRuntimeRequestStatusApproved, ExpectedClaimToken: tok,
+					ResolvedAt:   now,
+					WriteTimeout: 500 * time.Millisecond,
+				},
+				func(context.Context) error { return nil },
+			)
+			elapsed := time.Since(start)
+			require.Error(t, poolErr)
+			assert.ErrorIs(t, poolErr, context.DeadlineExceeded)
+			assert.Less(t, elapsed, 1500*time.Millisecond, "pool acquisition must fail fast instead of hanging")
+		})
+
+		t.Run("round10_minor9_exact_marker_equality_and_legacy_bare_marker", func(t *testing.T) {
+			// Minor #9: No LIKE '_' wildcard matching in list/finalize, and legacy bare marker
+			// preserves empty decoded reason so callers can inspect ErrorMessage!
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Minor9 Exact Marker Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+
+			// Run with a lookalike code where '_' in LIKE would have wrongly matched!
+			lookalikeRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusInterrupted, ErrorCode: "XXbmXpostXrepair:fake",
+				CompletedAt: 100,
+			})
+			require.NoError(t, err)
+
+			realMarker := model.EncodePostRepairMarker("user_interrupted")
+			realRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusInterrupted, ErrorCode: realMarker,
+				CompletedAt: 101,
+			})
+			require.NoError(t, err)
+
+			legacyRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusInterrupted, ErrorCode: model.LegacyOrphanPostPendingErrorCode,
+				ErrorMessage: "Thread was deleted",
+				CompletedAt:  102,
+			})
+			require.NoError(t, err)
+
+			pendingList, err := hs.ListRunsPendingPostFinalization(rctx, model.LegacyOrphanPostPendingErrorCode, 0, "", 100)
+			require.NoError(t, err)
+			foundIDs := make(map[string]*model.AgentRun, len(pendingList))
+			for _, r := range pendingList {
+				foundIDs[r.Id] = r
+			}
+			assert.NotContains(t, foundIDs, lookalikeRun.Id, "lookalike code must NOT match via SQL LIKE '_' wildcard")
+			require.Contains(t, foundIDs, realRun.Id)
+			assert.Equal(t, "user_interrupted", foundIDs[realRun.Id].ErrorCode)
+			assert.Equal(t, realMarker, foundIDs[realRun.Id].PostRepairRawCode)
+			require.Contains(t, foundIDs, legacyRun.Id)
+			assert.Empty(t, foundIDs[legacyRun.Id].ErrorCode, "legacy bare marker must decode empty reason so ErrorMessage fallback applies")
+			assert.Equal(t, model.LegacyOrphanPostPendingErrorCode, foundIDs[legacyRun.Id].PostRepairRawCode)
+
+			// Exact equality CAS rejects mismatched raw marker and succeeds only with exact raw marker!
+			wrongClear, err := hs.FinalizeOrphanPostPersisted(rctx, realRun.Id, model.LegacyOrphanPostPendingErrorCode, "user_interrupted")
+			require.NoError(t, err)
+			assert.False(t, wrongClear, "FinalizeOrphanPostPersisted must require exact raw marker equality")
+			rightClear, err := hs.FinalizeOrphanPostPersisted(rctx, realRun.Id, realMarker, "user_interrupted")
+			require.NoError(t, err)
+			assert.True(t, rightClear)
+			legacyClear, err := hs.FinalizeOrphanPostPersisted(rctx, legacyRun.Id, model.LegacyOrphanPostPendingErrorCode, "thread_deleted")
+			require.NoError(t, err)
+			assert.True(t, legacyClear)
 		})
 	})
 }

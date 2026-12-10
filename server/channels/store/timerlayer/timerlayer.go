@@ -2260,6 +2260,22 @@ func (s *TimerLayerAgentHarnessStore) UpdateThread(rctx request.CTX, thread *mod
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) PatchThread(rctx request.CTX, id string, patch *model.AgentThreadPatch) (*model.AgentThread, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.PatchThread(rctx, id, patch)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.PatchThread", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
 	start := time.Now()
 
