@@ -45,10 +45,12 @@ export type ExpoRouterLaunchResult = {
 
 const initialNotificationTypes = [PushNotification.NOTIFICATION_TYPE.MESSAGE, PushNotification.NOTIFICATION_TYPE.SESSION];
 
-async function getAllowedStoredServerUrl(managedConfig?: ManagedConfig, preferredServerUrl?: string): Promise<string | undefined> {
+async function getAllowedStoredServerUrl(preferredServerUrl?: string): Promise<string | undefined> {
     const credentials = await getAllServerCredentials();
+    const activeDbServerUrl = await DatabaseManager.getActiveServerUrl();
+    const liveManagedConfig = Emm.getManagedConfig<ManagedConfig>();
     const allowedCredentials = credentials.filter(
-        (credential) => !isServerBlockedByManagedConfig(credential.serverUrl, managedConfig, {requireResolvedSchemeMatch: true}),
+        (credential) => !isServerBlockedByManagedConfig(credential.serverUrl, liveManagedConfig, {requireResolvedSchemeMatch: true}),
     );
 
     let chosen: string | undefined;
@@ -58,8 +60,16 @@ async function getAllowedStoredServerUrl(managedConfig?: ManagedConfig, preferre
         chosen = allowedCredentials[0].serverUrl;
     }
 
-    if (chosen && chosen !== preferredServerUrl) {
+    if (!chosen) {
+        return undefined;
+    }
+
+    if (chosen !== activeDbServerUrl) {
         await DatabaseManager.setActiveServerDatabase(chosen);
+        const postActivateManagedConfig = Emm.getManagedConfig<ManagedConfig>();
+        if (isServerBlockedByManagedConfig(chosen, postActivateManagedConfig, {requireResolvedSchemeMatch: true})) {
+            return undefined;
+        }
     }
 
     return chosen;
@@ -178,9 +188,8 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                     isServerBlockedByManagedConfig(extra.data!.serverUrl) ||
                     (existingServer && isServerBlockedByManagedConfig(existingServer, undefined, {requireResolvedSchemeMatch: true}))
                 ) {
-                    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
                     const activeServerUrl = await getActiveServerUrl();
-                    const allowedServerUrl = await getAllowedStoredServerUrl(managedConfig, activeServerUrl);
+                    const allowedServerUrl = await getAllowedStoredServerUrl(activeServerUrl);
 
                     if (allowedServerUrl) {
                         const intl = getIntlShape(DEFAULT_LOCALE);
@@ -221,9 +230,8 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                         props.extra = undefined;
                         props.launchType = Launch.Normal;
                     } else {
-                        const managedConfig = Emm.getManagedConfig<ManagedConfig>();
                         const activeServerUrl = await getActiveServerUrl();
-                        serverUrl = await getAllowedStoredServerUrl(managedConfig, activeServerUrl);
+                        serverUrl = await getAllowedStoredServerUrl(activeServerUrl);
                     }
                 }
             }
@@ -279,7 +287,10 @@ export async function determineRouteFromLaunchProps(props: LaunchProps): Promise
     const onboardingViewed = LocalConfig.ShowOnboarding ? await getOnboardingViewed() : true;
     const theme = getDefaultThemeByAppearance();
 
-    if (LocalConfig.ShowOnboarding && !onboardingViewed) {
+    const isServerOnboardingDeepLink = props.launchType === Launch.DeepLink &&
+        (props.extra as DeepLinkWithData | undefined)?.type === DeepLink.Server;
+
+    if (LocalConfig.ShowOnboarding && !onboardingViewed && !isServerOnboardingDeepLink) {
         return {
             route: '/(unauthenticated)/onboarding',
             params: {

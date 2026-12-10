@@ -7,10 +7,11 @@ import {Notifications} from 'react-native-notifications';
 
 import {switchToChannelById} from '@actions/remote/channel';
 import {appEntry} from '@actions/remote/entry';
+import LocalConfig from '@assets/config.json';
 import {DeepLink, Launch, Sso} from '@constants';
 import DatabaseManager from '@database/manager';
 import {getActiveServerUrl, getAllServerCredentials, getServerCredentials} from '@init/credentials';
-import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer} from '@queries/app/global';
+import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer, getOnboardingViewed} from '@queries/app/global';
 import {getActiveServer, getAllServers, getServer} from '@queries/app/servers';
 import {getThemeForCurrentTeam} from '@queries/servers/preference';
 import {queryMyTeams} from '@queries/servers/team';
@@ -326,6 +327,7 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         const alertSpy = jest.spyOn(Alert, 'alert');
         jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
         searchUrlSpy.mockReturnValue('https://disallowed.example.com');
+        const activeDbSpy = jest.spyOn(DatabaseManager, 'getActiveServerUrl').mockResolvedValue('https://allowed.example.com');
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://allowed.example.com');
         jest.mocked(getAllServerCredentials).mockResolvedValue([
             {serverUrl: 'https://allowed.example.com', token: 'token-allowed', userId: 'u1'},
@@ -333,20 +335,24 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         ]);
         jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-allowed'} as ServerCredential);
 
-        const result = await determineInitialExpoRoute();
+        try {
+            const result = await determineInitialExpoRoute();
 
-        expect(setActiveSpy).not.toHaveBeenCalled();
-        expect(alertSpy).toHaveBeenCalledWith(
-            '',
-            'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
-        );
-        expect(result.route).toBe('/(authenticated)/(home)');
-        expect(result.params).toEqual(expect.objectContaining({
-            launchType: Launch.Normal,
-            serverUrl: 'https://allowed.example.com',
-        }));
-        expect(result.params.extra).toBeUndefined();
-        emmSpy.mockRestore();
+            expect(setActiveSpy).not.toHaveBeenCalled();
+            expect(alertSpy).toHaveBeenCalledWith(
+                '',
+                'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            );
+            expect(result.route).toBe('/(authenticated)/(home)');
+            expect(result.params).toEqual(expect.objectContaining({
+                launchType: Launch.Normal,
+                serverUrl: 'https://allowed.example.com',
+            }));
+            expect(result.params.extra).toBeUndefined();
+        } finally {
+            activeDbSpy.mockRestore();
+            emmSpy.mockRestore();
+        }
     });
 
     it('should preserve DeepLink.Server launch props when active account has zero teams and routes to select_team', async () => {
@@ -471,5 +477,89 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         }));
         expect(result.params.extra).toBeUndefined();
         expect(appEntry).not.toHaveBeenCalled();
+    });
+
+    it('should re-read live EMM policy after credential and activation reads so a newly disallowed server is rejected', async () => {
+        let managedConfig: ManagedConfig = {
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        };
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockImplementation(() => managedConfig);
+        const activeDbSpy = jest.spyOn(DatabaseManager, 'getActiveServerUrl').mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
+        searchUrlSpy.mockReturnValue('https://disallowed.example.com');
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://allowed.example.com', token: 'token-allowed', userId: 'u2'},
+        ]);
+        setActiveSpy.mockImplementationOnce(async () => {
+            // Policy tightens while database activation is in flight.
+            managedConfig = {
+                allowOtherServers: 'false',
+                serverUrl: 'https://new-managed.example.com',
+            };
+        });
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).toHaveBeenCalledWith('https://allowed.example.com');
+        expect(result.route).toBe('/(unauthenticated)/server');
+        expect(result.params.serverUrl).toBeUndefined();
+        activeDbSpy.mockRestore();
+        emmSpy.mockRestore();
+    });
+
+    it('should activate the database when preferredServerUrl came from keychain fallback and DatabaseManager has no active server', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        const activeDbSpy = jest.spyOn(DatabaseManager, 'getActiveServerUrl').mockResolvedValue(undefined);
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
+        searchUrlSpy.mockReturnValue(undefined);
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://allowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://allowed.example.com', token: 'token-allowed', userId: 'u2'},
+        ]);
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-allowed'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).toHaveBeenCalledWith('https://allowed.example.com');
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params.serverUrl).toBe('https://allowed.example.com');
+        activeDbSpy.mockRestore();
+        emmSpy.mockRestore();
+    });
+
+    it('should route an allowed DeepLink.Server with no qualifying credentials straight to /(unauthenticated)/server even when onboarding is unviewed', async () => {
+        const prevShowOnboarding = LocalConfig.ShowOnboarding;
+        (LocalConfig as {ShowOnboarding: boolean}).ShowOnboarding = true;
+        jest.mocked(getOnboardingViewed).mockResolvedValue(false);
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://allowed.example.com/landing');
+        searchUrlSpy.mockReturnValue(undefined);
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://disallowed.example.com', token: 'token-disallowed', userId: 'u1'},
+        ]);
+
+        try {
+            const result = await determineInitialExpoRoute();
+
+            expect(result.route).toBe('/(unauthenticated)/server');
+            expect(result.params.launchType).toBe(Launch.DeepLink);
+            expect(result.params.serverUrl).toBeUndefined();
+            expect(result.params.extra).toEqual(expect.objectContaining({
+                type: DeepLink.Server,
+                data: {serverUrl: 'allowed.example.com'},
+            }));
+        } finally {
+            (LocalConfig as {ShowOnboarding: boolean}).ShowOnboarding = prevShowOnboarding;
+            emmSpy.mockRestore();
+        }
     });
 });
