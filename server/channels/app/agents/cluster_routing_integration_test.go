@@ -6091,9 +6091,18 @@ func TestCrossPod_Round6CodexFindings(t *testing.T) {
 		ws2, _ := connectMockAuthRunnerWithActiveRuns(t, orch, env, rawToken, testCrossPodProviders(), nil, true)
 		defer func() { _ = ws2.Close() }()
 
+		// Wait until BOTH the durable pending marker is persisted AND the retry timer is armed
+		// before clearing failAllUpdates so the initial post write cannot race ahead and skip
+		// scheduling the retry timer.
 		require.Eventually(t, func() bool {
 			r, gErr := memStore.GetRun(rctx, run1.Id)
-			return gErr == nil && r != nil && r.Status == model.AgentRunStatusInterrupted && r.ErrorCode == orphanPostPendingErrorCode
+			if gErr != nil || r == nil || r.Status != model.AgentRunStatusInterrupted || r.ErrorCode != orphanPostPendingErrorCode {
+				return false
+			}
+			orch.mu.Lock()
+			_, armed := orch.drainTimers["orphan_post:"+run1.Id]
+			orch.mu.Unlock()
+			return armed
 		}, 2*time.Second, 15*time.Millisecond)
 
 		// Even before repair succeeds, no stale live snapshot may exist for the terminal run!

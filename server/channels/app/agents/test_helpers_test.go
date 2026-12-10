@@ -1353,6 +1353,9 @@ func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	if err := deliverFn(writeCtx); err != nil {
 		return false, err
 	}
+	if err := txCtx.Err(); err != nil {
+		return false, err
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -896,9 +896,12 @@ func (p *Projector) HandleRequestResolvedWithSiblings(
 			}
 		}
 		if resolvedWait == model.AgentRunStatusWaitingApproval || resolvedWait == model.AgentRunStatusWaitingInput {
-			// Always apply the derived remaining waiting status (even on warm streams when a
-			// mixed sibling kind resolved/expired, e.g., user_input expired leaving approval).
-			st.status = resolvedWait
+			// Apply derived remaining waiting status on cold streams and whenever sibling lookup
+			// succeeded (len(pendingSiblings) > 0), while preserving a warm stream's current
+			// waiting status if sibling lookup failed so a stale captured run.Status cannot regress it.
+			if !existed || len(pendingSiblings) > 0 || (st.status != model.AgentRunStatusWaitingApproval && st.status != model.AgentRunStatusWaitingInput) {
+				st.status = resolvedWait
+			}
 		} else if !existed || st.status == "" || st.status == model.AgentRunStatusRunning {
 			if req.Kind == model.AgentRuntimeRequestKindUserInput {
 				st.status = model.AgentRunStatusWaitingInput
