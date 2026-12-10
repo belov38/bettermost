@@ -516,7 +516,7 @@ func (o *Orchestrator) HandleRemoteInterruptTurnSync(ctx context.Context, envID 
 	return o.gateway.SendCommandSync(ctx, envID, MsgServerInterruptTurn, payload)
 }
 
-func (o *Orchestrator) HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string) error {
+func (o *Orchestrator) HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error {
 	if o.gateway == nil || !o.gateway.IsConnected(envID) {
 		return ErrRunnerNotConnected
 	}
@@ -525,7 +525,18 @@ func (o *Orchestrator) HandleRemoteCancelRun(ctx context.Context, envID, threadI
 		logger = o.host.Logger()
 	}
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
-	return o.cancelSingleRunLocal(masterCtx, threadID, runID, reason)
+	// Re-verify authoritative DB ownership before sending to our local socket so a stale socket
+	// after ownership moved to another pod returns ErrPeerUnavailable rather than writing locally.
+	if o.store != nil {
+		env, envErr := o.store.GetEnvironment(masterCtx, envID)
+		if envErr != nil {
+			return envErr
+		}
+		if env != nil && strings.TrimSpace(env.ConnectedNodeId) != "" && strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+			return ErrPeerUnavailable
+		}
+	}
+	return o.cancelSingleRunLocal(masterCtx, threadID, runID, reason, skipDrain)
 }
 
 func (o *Orchestrator) HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error) {

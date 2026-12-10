@@ -184,7 +184,7 @@ type fakeLocalRunnerHandler struct {
 	steerTurnFn          func(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
 	respondRequestFn     func(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	interruptTurnSyncFn  func(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
-	cancelRunFn          func(ctx context.Context, envID, threadID, runID, reason string) error
+	cancelRunFn          func(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error
 	startProviderAuthFn  func(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	submitProviderAuthFn func(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
 	cancelProviderAuthFn func(ctx context.Context, envID string, expectedGen uint64, attemptID string) error
@@ -246,9 +246,9 @@ func (f *fakeLocalRunnerHandler) HandleRemoteInterruptTurnSync(ctx context.Conte
 	return nil
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string) error {
+func (f *fakeLocalRunnerHandler) HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error {
 	if f.cancelRunFn != nil {
-		return f.cancelRunFn(ctx, envID, threadID, runID, reason)
+		return f.cancelRunFn(ctx, envID, threadID, runID, reason, skipDrain)
 	}
 	return nil
 }

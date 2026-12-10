@@ -599,7 +599,11 @@ func (o *Orchestrator) GetRunStreamSnapshotWithContext(rctx request.CTX, runID s
 	if snapCtx.Err() != nil {
 		return nil, false
 	}
-	return o.getRunStreamSnapshotForEnv(snapCtx, masterCtx, thread.EnvironmentId, runID)
+	snap, ok := o.getRunStreamSnapshotForEnv(snapCtx, masterCtx, thread.EnvironmentId, runID)
+	if !ok || snap == nil || snapCtx.Err() != nil {
+		return nil, false
+	}
+	return snap, true
 }
 
 // AccumulatedText returns the current accumulated streaming text for a run, if tracked.

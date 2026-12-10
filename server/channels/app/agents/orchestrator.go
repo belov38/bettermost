@@ -3226,23 +3226,23 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 						continue
 					}
 					found = true
-					cancelErr := o.runnerRouter.CancelRun(rctx.Context(), remoteOwner, thread.EnvironmentId, threadID, run.Id, reason)
+					cancelErr := o.runnerRouter.CancelRun(rctx.Context(), remoteOwner, thread.EnvironmentId, threadID, run.Id, reason, true)
 					if cancelErr != nil {
 						if errors.Is(cancelErr, ErrNoActiveRun) {
 							continue
 						}
 						if errors.Is(cancelErr, ErrPeerUnavailable) {
 							if freshEnv, gErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); gErr != nil ||
-								(freshEnv != nil && strings.TrimSpace(freshEnv.ConnectedNodeId) == remoteOwner) {
+								(freshEnv != nil && strings.TrimSpace(freshEnv.ConnectedNodeId) != "" && strings.TrimSpace(freshEnv.ConnectedNodeId) != o.nodeID) {
 								return ErrPeerUnavailable
 							}
-							if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
+							if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason, true); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
 								return localErr
 							}
 							continue
 						}
 						if errors.Is(cancelErr, ErrRunnerNotConnected) {
-							if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
+							if localErr := o.cancelSingleRunLocal(masterCtx, threadID, run.Id, reason, true); localErr != nil && !errors.Is(localErr, ErrNoActiveRun) {
 								return localErr
 							}
 							continue
@@ -3347,13 +3347,13 @@ func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID 
 					}
 					return ErrPeerUnavailable
 				}
-				cancelErr := o.runnerRouter.CancelRun(rctx.Context(), remoteOwner, thread.EnvironmentId, thread.Id, run.Id, reason)
+				cancelErr := o.runnerRouter.CancelRun(rctx.Context(), remoteOwner, thread.EnvironmentId, thread.Id, run.Id, reason, false)
 				if cancelErr == nil {
 					return nil
 				}
 				if errors.Is(cancelErr, ErrPeerUnavailable) {
 					if freshEnv, gErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId); gErr != nil ||
-						(freshEnv != nil && strings.TrimSpace(freshEnv.ConnectedNodeId) == remoteOwner) {
+						(freshEnv != nil && strings.TrimSpace(freshEnv.ConnectedNodeId) != "" && strings.TrimSpace(freshEnv.ConnectedNodeId) != o.nodeID) {
 						return ErrPeerUnavailable
 					}
 				} else if !errors.Is(cancelErr, ErrRunnerNotConnected) {
@@ -3363,10 +3363,10 @@ func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID 
 		}
 	}
 
-	return o.cancelSingleRunLocal(masterCtx, run.AgentThreadId, run.Id, reason)
+	return o.cancelSingleRunLocal(masterCtx, run.AgentThreadId, run.Id, reason, false)
 }
 
-func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, runID, reason string) error {
+func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, runID, reason string, skipDrain bool) error {
 	unlockThread := o.lockThread(threadID)
 	threadLocked := true
 	releaseThread := func() {
@@ -3400,13 +3400,14 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 	}
 
 	// If this specific run was queued and never sent to the runner, cancel locally without
-	// interrupting the runner, and drain the next queued turn if this node owns the socket.
+	// interrupting the runner, and drain the next queued turn if this node owns the socket
+	// (unless skipDrain is set for a thread-wide stop).
 	if !o.isRunDispatched(run.Id) && run.Status == model.AgentRunStatusQueued {
 		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now); err != nil {
 			return err
 		}
 		releaseThread()
-		if o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
+		if !skipDrain && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
 			o.tryDispatchNextQueued(masterCtx, thread.Id)
 		}
 		return nil
@@ -3434,7 +3435,7 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 			return err
 		}
 		releaseThread()
-		if o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
+		if !skipDrain && o.gateway != nil && o.gateway.IsConnected(thread.EnvironmentId) {
 			o.tryDispatchNextQueued(masterCtx, thread.Id)
 		}
 	}

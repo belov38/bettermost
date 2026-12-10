@@ -147,6 +147,7 @@ type Cluster struct {
 	helloWakeCh    chan struct{}
 	rpcSem         chan struct{}
 	rpcReplySem    chan struct{}
+	p2pCleanupSem  chan struct{}
 
 	pendingMu sync.Mutex
 	pending   map[string]*pendingRPC
@@ -192,6 +193,7 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		handlers:                 make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
 		rpcSem:                   make(chan struct{}, defaultRPCLaneConcurrency),
 		rpcReplySem:              make(chan struct{}, defaultRPCReplyConcurrency),
+		p2pCleanupSem:            make(chan struct{}, defaultRPCReplyConcurrency),
 		pending:                  make(map[string]*pendingRPC),
 		peers:                    make(map[string]peerEntry),
 	}

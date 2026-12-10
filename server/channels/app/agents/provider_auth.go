@@ -1494,10 +1494,10 @@ func (o *Orchestrator) SubmitProviderAuthCallback(
 					// confirms the runner has actually left boundNodeID.
 					masterCtx := store.RequestContextWithMaster(rctx)
 					freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
-					if getErr != nil {
+					if getErr != nil && !isStoreNotFound(getErr) {
 						return nil, getErr
 					}
-					if freshEnv == nil || freshEnv.ConnectedNodeId == "" || freshEnv.ConnectedNodeId != boundNodeID {
+					if isStoreNotFound(getErr) || freshEnv == nil || freshEnv.ConnectedNodeId == "" || freshEnv.ConnectedNodeId != boundNodeID {
 						o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
 						return nil, ErrProviderAuthSessionEnd
 					}
@@ -1569,10 +1569,10 @@ func (o *Orchestrator) CancelProviderAuthAttempt(
 			if errors.Is(sendErr, ErrPeerUnavailable) || errors.Is(sendErr, ErrPeerRoutingUnsupported) {
 				masterCtx := store.RequestContextWithMaster(rctx)
 				freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
-				if getErr != nil {
+				if getErr != nil && !isStoreNotFound(getErr) {
 					return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, getErr)
 				}
-				if freshEnv != nil && freshEnv.ConnectedNodeId == boundNodeID {
+				if !isStoreNotFound(getErr) && freshEnv != nil && freshEnv.ConnectedNodeId == boundNodeID {
 					return nil, fmt.Errorf("%w: %w", ErrProviderAuthCancelFailed, sendErr)
 				}
 				return o.providerAuth.commitCanceledForSession(userID, sessionID, env.Id, provider.Id, attemptID)

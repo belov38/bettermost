@@ -107,7 +107,7 @@ type RunnerCommandRouter interface {
 	SteerTurn(ctx context.Context, targetNodeID, envID string, payload ServerSteerTurnPayload) error
 	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
-	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string) error
+	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string, skipDrain bool) error
 	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	GetRunStreamSnapshot(ctx context.Context, targetNodeID, runID string) (*RunStreamSnapshot, bool, error)
@@ -126,7 +126,7 @@ type LocalRunnerCommandHandler interface {
 	HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
 	HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
-	HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string) error
+	HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error
 	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
@@ -161,6 +161,7 @@ type runnerClusterCommandWire struct {
 	RunID              string          `json:"run_id,omitempty"`
 	ExpectedGen        uint64          `json:"expected_gen,omitempty"`
 	IntentionalSuspend bool            `json:"intentional_suspend,omitempty"`
+	NoDrain            bool            `json:"no_drain,omitempty"`
 	CancelReason       string          `json:"cancel_reason,omitempty"`
 	ExpectedTokenHash  string          `json:"expected_token_hash,omitempty"`
 	TimeoutMS          int64           `json:"timeout_ms,omitempty"`
@@ -775,13 +776,14 @@ func (r *ClusterRunnerRouter) InterruptTurnSync(ctx context.Context, targetNodeI
 	return decodeRouterError(reply.ErrCode, reply.ErrMsg)
 }
 
-func (r *ClusterRunnerRouter) CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string) error {
+func (r *ClusterRunnerRouter) CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string, skipDrain bool) error {
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:           routerOpCancelRun,
 		EnvID:        envID,
 		ThreadID:     threadID,
 		RunID:        runID,
 		CancelReason: reason,
+		NoDrain:      skipDrain,
 	})
 	if err != nil {
 		return err
@@ -819,9 +821,10 @@ func (r *ClusterRunnerRouter) StartProviderAuth(ctx context.Context, targetNodeI
 func (r *ClusterRunnerRouter) SubmitProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID, callbackURL string) error {
 	if !r.IsPeerLive(targetNodeID) {
 		if r.IsPeerPresent(targetNodeID) {
-			// Target is a live pre-Slice-1B peer during a rolling upgrade; never report ErrRunnerNotConnected
-			// which would falsely expire a live auth attempt running on that older peer.
-			return ErrProviderAuthNodeMismatch
+			// Target is a live pre-Slice-1B peer during a rolling upgrade; return ErrPeerRoutingUnsupported
+			// so the caller checks authoritative DB ownership (reconciling moved runners while preserving
+			// live attempts still bound to the legacy peer).
+			return ErrPeerRoutingUnsupported
 		}
 		// Peer is not in local discovery yet (e.g. cold start or partition); return retryable ErrPeerUnavailable
 		// so the caller checks authoritative DB ownership instead of blindly expiring a live attempt.
@@ -843,9 +846,9 @@ func (r *ClusterRunnerRouter) SubmitProviderAuth(ctx context.Context, targetNode
 func (r *ClusterRunnerRouter) CancelProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID string) error {
 	if !r.IsPeerLive(targetNodeID) {
 		if r.IsPeerPresent(targetNodeID) {
-			// Target is a live pre-Slice-1B peer during a rolling upgrade; refuse cancellation rather than
-			// returning ErrRunnerNotConnected (which would commit canceled while the runner is still live).
-			return ErrProviderAuthNodeMismatch
+			// Target is a live pre-Slice-1B peer during a rolling upgrade; return ErrPeerRoutingUnsupported
+			// so the caller checks authoritative DB ownership before deciding whether to cancel.
+			return ErrPeerRoutingUnsupported
 		}
 		return ErrPeerUnavailable
 	}
@@ -1158,7 +1161,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		}
 
 	case routerOpCancelRun:
-		execErr = handler.HandleRemoteCancelRun(execCtx, cmd.EnvID, cmd.ThreadID, cmd.RunID, cmd.CancelReason)
+		execErr = handler.HandleRemoteCancelRun(execCtx, cmd.EnvID, cmd.ThreadID, cmd.RunID, cmd.CancelReason, cmd.NoDrain)
 
 	case routerOpCloseEnvironment:
 		reply.Found = handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash)

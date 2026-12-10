@@ -1382,7 +1382,9 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, 0)
 	if err != nil {
 		g.logger().Warn("Failed to transition disconnected environment to degraded", mlog.String("env_id", envID), mlog.Err(err))
-	} else if !updated {
+		return
+	}
+	if !updated {
 		// Another HA node already owns this environment: cancel our grace timer and do not emit stale degraded status.
 		g.mu.Lock()
 		if entry, ok := g.graceTimers[envID]; ok && entry.gen == expectedGen {

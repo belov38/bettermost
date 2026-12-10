@@ -350,9 +350,9 @@ func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wir
 	// latency-sensitive replies or subsequent P2P messages from this sender.
 	c.dispatchClusterMessage(msg)
 
-	if fetchedOverflow && ctx.Err() == nil {
+	if fetchedOverflow && ctx.Err() == nil && c.p2pCleanupSem != nil {
 		select {
-		case c.rpcReplySem <- struct{}{}:
+		case c.p2pCleanupSem <- struct{}{}:
 			refID := env.RefID
 			rpcWG := c.rpcWG
 			if rpcWG != nil {
@@ -362,7 +362,7 @@ func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wir
 				if rpcWG != nil {
 					defer rpcWG.Done()
 				}
-				defer func() { <-c.rpcReplySem }()
+				defer func() { <-c.p2pCleanupSem }()
 				delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
 				defer delCancel()
 				c.deleteOverflowPayload(delCtx, refID)

@@ -1605,6 +1605,9 @@ func TestP2PEncryptedOverflowPreservesPerSenderFIFOOrderAndHasLivePeer(t *testin
 	t.Cleanup(nodeA.StopInterNodeCommunication)
 	nodeB.StartInterNodeCommunication()
 	t.Cleanup(nodeB.StopInterNodeCommunication)
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseOne) }) }
+	t.Cleanup(releaseFirst)
 	waitForPeerCount(t, nodeA, 1)
 	waitForPeerCount(t, nodeB, 1)
 
@@ -1635,7 +1638,7 @@ func TestP2PEncryptedOverflowPreservesPerSenderFIFOOrderAndHasLivePeer(t *testin
 
 	// Hold message 1 open long enough that message 2's inline NOTIFY has already arrived on nodeB.
 	time.Sleep(150 * time.Millisecond)
-	close(releaseOne)
+	releaseFirst()
 
 	select {
 	case <-doneSecond:
@@ -1768,6 +1771,9 @@ func TestP2PTargetedOverflowAndBroadcastPluginEventsPreservePerSenderFIFO(t *tes
 	t.Cleanup(nodeA.StopInterNodeCommunication)
 	nodeB.StartInterNodeCommunication()
 	t.Cleanup(nodeB.StopInterNodeCommunication)
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseOne) }) }
+	t.Cleanup(releaseFirst)
 	waitForPeerCount(t, nodeA, 1)
 	waitForPeerCount(t, nodeB, 1)
 
@@ -1809,7 +1815,7 @@ func TestP2PTargetedOverflowAndBroadcastPluginEventsPreservePerSenderFIFO(t *tes
 	}
 
 	time.Sleep(150 * time.Millisecond)
-	close(releaseOne)
+	releaseFirst()
 
 	select {
 	case <-doneThird:

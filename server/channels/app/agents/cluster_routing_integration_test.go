@@ -1891,10 +1891,13 @@ func TestCrossPod_PausedHeartbeatCannotUndoTokenRotationDegraded(t *testing.T) {
 // slowContextStore wraps memHarnessStore and sleeps on GetRun while honoring rctx.Context().
 type slowContextStore struct {
 	*memHarnessStore
-	delay time.Duration
+	delay    time.Duration
+	called   atomic.Bool
+	canceled atomic.Bool
 }
 
 func (s *slowContextStore) GetRun(rctx request.CTX, id string) (*model.AgentRun, error) {
+	s.called.Store(true)
 	ctx := rctx.Context()
 	if ctx == nil {
 		ctx = context.Background()
@@ -1903,6 +1906,7 @@ func (s *slowContextStore) GetRun(rctx request.CTX, id string) (*model.AgentRun,
 	case <-time.After(s.delay):
 		return s.memHarnessStore.GetRun(rctx, id)
 	case <-ctx.Done():
+		s.canceled.Store(true)
 		return nil, ctx.Err()
 	}
 }
@@ -1942,6 +1946,8 @@ func TestCrossPod_StreamSnapshotBudgetBoundsSlowDatabaseLookup(t *testing.T) {
 
 	assert.False(t, ok)
 	assert.Nil(t, snap)
+	assert.True(t, slowStore.called.Load(), "stream snapshot miss must invoke GetRun")
+	assert.True(t, slowStore.canceled.Load(), "slow GetRun must observe context cancellation from the snapshot budget")
 	assert.Less(t, elapsed, 600*time.Millisecond,
 		"stream snapshot miss must cancel slow DB lookup within the 150ms snapshot budget (took %v)", elapsed)
 }
