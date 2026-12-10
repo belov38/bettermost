@@ -7,7 +7,7 @@ import SQLiteAdapter from '@nozbe/watermelondb/adapters/sqlite';
 import logger from '@nozbe/watermelondb/utils/common/logger';
 import {nativeApplicationVersion, nativeBuildVersion} from 'expo-application';
 import {Directory, File, Paths} from 'expo-file-system';
-import {DeviceEventEmitter, Platform} from 'react-native';
+import {DeviceEventEmitter, NativeModules, Platform} from 'react-native';
 
 import {AiBotModel, AiThreadModel} from '@agents/database/models';
 import {Events} from '@constants';
@@ -29,7 +29,7 @@ import {serverSchema} from '@database/schema/server';
 import {beforeUpgrade} from '@helpers/database/upgrade';
 import {removePreauthSecret} from '@init/credentials';
 import {PlaybookRunModel, PlaybookChecklistModel, PlaybookChecklistItemModel, PlaybookRunPropertyFieldModel, PlaybookRunPropertyValueModel} from '@playbooks/database/models';
-import {getActiveServer, getServer, getServerByIdentifier} from '@queries/app/servers';
+import {getActiveServer, getServer, getServerByIdentifier, getServerStrict} from '@queries/app/servers';
 import {deleteFile} from '@utils/file';
 import {logDebug, logError} from '@utils/log';
 import {deleteIOSDatabase, getIOSAppGroupDetails, renameIOSDatabase} from '@utils/mattermost_managed';
@@ -42,9 +42,81 @@ import type {PersistenceFlag} from '@typings/database/models/app/servers';
 const {SERVERS} = MM_TABLES.APP;
 const APP_DATABASE = 'app';
 
+type ExpectedServerDatabaseTarget = {
+    expectedDatabase: Database;
+    expectedLifecycleEpoch: number;
+};
+
 class DatabaseManagerSingleton {
     public appDatabase?: AppDatabase;
     public serverDatabases: ServerDatabases = {};
+    private serverRemovedListeners: Set<(serverUrl: string, lifecycleEpoch: number) => void> = new Set();
+    private serverLifecycleEpochs: Map<string, number> = new Map();
+    private serverDatabaseLifecycleChains: Map<string, Promise<void>> = new Map();
+
+    public getServerLifecycleEpoch = (serverUrl: string): number => {
+        return this.serverLifecycleEpochs.get(serverUrl) ?? 0;
+    };
+
+    private enqueueServerDatabaseLifecycleOp = async <T>(
+        serverUrl: string,
+        op: () => Promise<T>,
+    ): Promise<T> => {
+        const previous = this.serverDatabaseLifecycleChains.get(serverUrl);
+        let release!: () => void;
+        const tail = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        this.serverDatabaseLifecycleChains.set(serverUrl, tail);
+        try {
+            if (previous) {
+                await previous.catch(() => undefined);
+            }
+            return await op();
+        } finally {
+            if (this.serverDatabaseLifecycleChains.get(serverUrl) === tail) {
+                this.serverDatabaseLifecycleChains.delete(serverUrl);
+            }
+            release();
+        }
+    };
+
+    private isExpectedDatabaseTargetCurrent = (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): boolean => {
+        if (!expectedTarget) {
+            return true;
+        }
+        return this.serverDatabases[serverUrl]?.database === expectedTarget.expectedDatabase &&
+            this.getServerLifecycleEpoch(serverUrl) === expectedTarget.expectedLifecycleEpoch;
+    };
+
+    public onServerRemoved = (listener: (serverUrl: string, lifecycleEpoch: number) => void) => {
+        this.serverRemovedListeners.add(listener);
+        return () => {
+            this.serverRemovedListeners.delete(listener);
+        };
+    };
+
+    private notifyServerRemoved = (serverUrl: string) => {
+        const nextEpoch = (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1;
+        this.serverLifecycleEpochs.set(serverUrl, nextEpoch);
+
+        let handled = false;
+        for (const listener of this.serverRemovedListeners) {
+            try {
+                listener(serverUrl, nextEpoch);
+                handled = true;
+            } catch {
+                // Best-effort cleanup hook
+            }
+        }
+        if (!handled && Platform.OS === 'android') {
+            try {
+                NativeModules.BettermostPushProvider?.clearConfirmedServerDeviceToken?.(serverUrl, nextEpoch);
+            } catch {
+                // Best-effort native cleanup before push_provider subscribes (e.g. cold-start logout)
+            }
+        }
+    };
     private readonly appModels: Models;
     private readonly databaseDirectory: string | null;
     private readonly serverModels: Models;
@@ -144,52 +216,69 @@ class DatabaseManagerSingleton {
         const {dbName, displayName, identifier, serverUrl} = config;
 
         if (serverUrl) {
-            try {
-                const databaseName = urlSafeBase64Encode(serverUrl);
-                const databaseFilePath = this.getDatabaseFilePath(databaseName);
-                const migrations = ServerDatabaseMigrations;
-                const modelClasses = this.serverModels;
-                const schema = serverSchema;
+            // Advance the per-server lifecycle epoch synchronously before queuing so an
+            // in-flight guarded teardown that has not yet committed aborts immediately.
+            const nextEpoch = (this.serverLifecycleEpochs.get(serverUrl) ?? 0) + 1;
+            this.serverLifecycleEpochs.set(serverUrl, nextEpoch);
 
-                const server = await getServer(serverUrl);
-                const zpm = server?.persistenceFlag === 'zero-persistence';
+            let created: ServerDatabase | undefined;
+            let createError: unknown;
+            let hasCreateError = false;
+            await this.enqueueServerDatabaseLifecycleOp(serverUrl, async () => {
+                try {
+                    const databaseName = urlSafeBase64Encode(serverUrl);
+                    const databaseFilePath = this.getDatabaseFilePath(databaseName);
+                    const migrations = ServerDatabaseMigrations;
+                    const modelClasses = this.serverModels;
+                    const schema = serverSchema;
 
-                if (zpm) {
-                    try {
-                        await this.deleteServerDatabaseFiles(serverUrl);
-                    } catch {
-                        logDebug('createServerDatabase: no stale SQLite file to delete', serverUrl);
+                    const server = await getServer(serverUrl);
+                    const zpm = server?.persistenceFlag === 'zero-persistence';
+
+                    if (zpm) {
+                        try {
+                            await this.deleteServerDatabaseFiles(serverUrl);
+                        } catch {
+                            logDebug('createServerDatabase: no stale SQLite file to delete', serverUrl);
+                        }
                     }
+
+                    // WatermelonDB's own in-memory form; bare `:memory:` doesn't survive its reset/VACUUM path.
+                    const memoryDbName = `file:zpm_${databaseName}?mode=memory&cache=shared`;
+                    const adapter = new SQLiteAdapter({
+                        dbName: zpm ? memoryDbName : databaseFilePath,
+                        migrationEvents: this.buildMigrationCallbacks(databaseName, serverUrl),
+                        migrations,
+                        jsi: true,
+                        schema,
+                    });
+
+                    // Registers the new server connection into the DEFAULT database
+                    await this.addServerToAppDatabase({
+                        databaseFilePath: zpm ? '' : databaseFilePath,
+                        displayName: displayName || dbName,
+                        identifier,
+                        serverUrl,
+                    });
+
+                    const database = new Database({adapter, modelClasses});
+                    const operator = new ServerDataOperator(database);
+                    const serverDatabase = {database, operator};
+
+                    this.serverDatabases[serverUrl] = serverDatabase;
+                    created = serverDatabase;
+                } catch (e) {
+                    createError = e;
+                    hasCreateError = true;
                 }
+            });
 
-                // WatermelonDB's own in-memory form; bare `:memory:` doesn't survive its reset/VACUUM path.
-                const memoryDbName = `file:zpm_${databaseName}?mode=memory&cache=shared`;
-                const adapter = new SQLiteAdapter({
-                    dbName: zpm ? memoryDbName : databaseFilePath,
-                    migrationEvents: this.buildMigrationCallbacks(databaseName, serverUrl),
-                    migrations,
-                    jsi: true,
-                    schema,
-                });
-
-                // Registers the new server connection into the DEFAULT database
-                await this.addServerToAppDatabase({
-                    databaseFilePath: zpm ? '' : databaseFilePath,
-                    displayName: displayName || dbName,
-                    identifier,
-                    serverUrl,
-                });
-
-                const database = new Database({adapter, modelClasses});
-                const operator = new ServerDataOperator(database);
-                const serverDatabase = {database, operator};
-
-                this.serverDatabases[serverUrl] = serverDatabase;
-
-                return serverDatabase;
-            } catch (e) {
-                logError('Error initializing database', e);
-                const recovered = await attemptServerDatabaseRecovery(serverUrl, e, 'createServerDatabase', {resync: false});
+            if (created) {
+                return created;
+            }
+            if (hasCreateError) {
+                logError('Error initializing database', createError);
+                const recovered = await attemptServerDatabaseRecovery(serverUrl, createError, 'createServerDatabase', {resync: false});
                 if (recovered) {
                     return this.serverDatabases[serverUrl];
                 }
@@ -435,52 +524,109 @@ class DatabaseManagerSingleton {
         }
     };
 
+    private removeServerDatabase = async (
+        serverUrl: string,
+        removeServer: boolean,
+        expectedTarget?: ExpectedServerDatabaseTarget,
+    ): Promise<boolean> => {
+        const database = this.appDatabase?.database;
+        if (!database) {
+            if (expectedTarget) {
+                throw new Error('App database not found');
+            }
+            return true;
+        }
+
+        if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+            return false;
+        }
+
+        const clearServerRecord = (record: ServersModel) => {
+            record.lastActiveAt = 0;
+            record.identifier = '';
+        };
+
+        // Serialize create and remove operations per serverUrl via one FIFO queue
+        // so A -> C -> B never lets C open a path concurrently with B's cleanup.
+        let committedTransition = false;
+        let epochAfterNotify = -1;
+        const executed = await this.enqueueServerDatabaseLifecycleOp(serverUrl, async () => {
+            if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                return false;
+            }
+
+            // Guarded teardown uses strict lookup so SQLite/access errors surface
+            // as cleanup failures instead of looking like an already-removed row.
+            const server = expectedTarget ? await getServerStrict(serverUrl) : await getServer(serverUrl);
+            if (!server) {
+                return true;
+            }
+
+            if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                return false;
+            }
+
+            await database.write(async () => {
+                if (!this.isExpectedDatabaseTargetCurrent(serverUrl, expectedTarget)) {
+                    return;
+                }
+                if (removeServer) {
+                    await server.destroyPermanently();
+                } else {
+                    await server.update(clearServerRecord);
+                }
+                committedTransition = true;
+            });
+            if (!committedTransition) {
+                return false;
+            }
+
+            if (!expectedTarget || this.serverDatabases[serverUrl]?.database === expectedTarget.expectedDatabase) {
+                delete this.serverDatabases[serverUrl];
+            }
+            this.notifyServerRemoved(serverUrl);
+            epochAfterNotify = this.getServerLifecycleEpoch(serverUrl);
+
+            await this.deleteServerDatabaseFiles(serverUrl);
+
+            if (removeServer) {
+                await removePreauthSecret(serverUrl);
+            }
+            return true;
+        });
+
+        if (!executed) {
+            return false;
+        }
+
+        if (expectedTarget && committedTransition) {
+            const expectedPostNotifyEpoch = expectedTarget.expectedLifecycleEpoch + 1;
+            if (epochAfterNotify !== expectedPostNotifyEpoch || this.getServerLifecycleEpoch(serverUrl) !== expectedPostNotifyEpoch) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
     /**
     * deleteServerDatabase: Removes the *.db file from the App-Group directory for iOS or the files directory on Android.
     * Also, it sets the last_active_at to '0' entry in the 'servers' table from the APP database
     * @param  {string} serverUrl
-    * @returns {Promise<void>}
+    * @returns {Promise<boolean>}
     */
-    public deleteServerDatabase = async (serverUrl: string): Promise<void> => {
-        const database = this.appDatabase?.database;
-        if (database) {
-            const server = await getServer(serverUrl);
-            if (server) {
-                await database.write(async () => {
-                    await server.update((record) => {
-                        record.lastActiveAt = 0;
-                        record.identifier = '';
-                    });
-                });
-
-                delete this.serverDatabases[serverUrl];
-                await this.deleteServerDatabaseFiles(serverUrl);
-            }
-        }
+    public deleteServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
+        return this.removeServerDatabase(serverUrl, false, expectedTarget);
     };
 
     /**
     * destroyServerDatabase: Removes the *.db file from the App-Group directory for iOS or the files directory on Android.
     * Also, removes the entry in the 'servers' table from the APP database
     * @param  {string} serverUrl
-    * @returns {Promise<void>}
+    * @returns {Promise<boolean>}
     */
-    public destroyServerDatabase = async (serverUrl: string): Promise<void> => {
-        const database = this.appDatabase?.database;
-        if (database) {
-            const server = await getServer(serverUrl);
-            if (server) {
-                database.write(async () => {
-                    await server.destroyPermanently();
-                });
-
-                delete this.serverDatabases[serverUrl];
-                this.deleteServerDatabaseFiles(serverUrl);
-
-                // Remove pre-auth secret when server is destroyed
-                await removePreauthSecret(serverUrl);
-            }
-        }
+    public destroyServerDatabase = async (serverUrl: string, expectedTarget?: ExpectedServerDatabaseTarget): Promise<boolean> => {
+        return this.removeServerDatabase(serverUrl, true, expectedTarget);
     };
 
     /**

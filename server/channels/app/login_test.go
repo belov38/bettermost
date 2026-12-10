@@ -402,6 +402,20 @@ func TestDoLoginVoIPDeviceId(t *testing.T) {
 		assertExpiryHours(t, session, mobileHours)
 	})
 
+	t.Run("DeviceId-only login accepts huawei_rn-v2 token", func(t *testing.T) {
+		token := model.PushNotifyHuaweiReactNative + "-v2:huawei-standard-token"
+		session, err := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
+			DeviceId: token,
+		})
+		require.Nil(t, err)
+		require.NotNil(t, session)
+
+		assert.Equal(t, token, session.DeviceId)
+		assert.Empty(t, session.VoIPDeviceId)
+		assert.Equal(t, "true", session.Props[model.UserAuthServiceIsMobile])
+		assertExpiryHours(t, session, mobileHours)
+	})
+
 	t.Run("VoIPDeviceId-only login produces a mobile session with the VoIP token", func(t *testing.T) {
 		token := "apple_rn:voiphappy"
 		session, err := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
@@ -438,6 +452,38 @@ func TestDoLoginVoIPDeviceId(t *testing.T) {
 
 		session, err := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
 			VoIPDeviceId: "android_rn:abcdef0123",
+		})
+
+		require.NotNil(t, err)
+		require.Nil(t, session)
+		assert.Equal(t, "api.user.attach_device_id.invalid_voip_device_id.app_error", err.Id)
+		assert.Equal(t, before, sessionCount(t))
+	})
+
+	t.Run("accepts rustore_rn-v2 token in the standard DeviceId slot and rejects it in VoIP", func(t *testing.T) {
+		session, err := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
+			DeviceId: model.PushNotifyRuStoreReactNative + "-v2:rustore-token-123",
+		})
+
+		require.Nil(t, err)
+		require.NotNil(t, session)
+		assert.Equal(t, model.PushNotifyRuStoreReactNative+"-v2:rustore-token-123", session.DeviceId)
+
+		before := sessionCount(t)
+		voipSession, voipErr := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
+			VoIPDeviceId: model.PushNotifyRuStoreReactNative + "-v2:rustore-token-123",
+		})
+		require.NotNil(t, voipErr)
+		require.Nil(t, voipSession)
+		assert.Equal(t, "api.user.attach_device_id.invalid_voip_device_id.app_error", voipErr.Id)
+		assert.Equal(t, before, sessionCount(t))
+	})
+
+	t.Run("rejects huawei_rn-v2 token in the VoIP slot (iOS-only allowlist)", func(t *testing.T) {
+		before := sessionCount(t)
+
+		session, err := th.App.DoLogin(th.Context, w, r, th.BasicUser, model.LoginOptions{
+			VoIPDeviceId: model.PushNotifyHuaweiReactNative + "-v2:abcdef0123",
 		})
 
 		require.NotNil(t, err)

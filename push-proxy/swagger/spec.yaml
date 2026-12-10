@@ -76,8 +76,12 @@ components:
           enum:
           - apple
           - android
+          - huawei
+          - rustore
           - apple_rn
           - android_rn
+          - huawei_rn
+          - rustore_rn
         server_id:
           type: string
           description: "id of the server"
@@ -158,8 +162,12 @@ components:
           enum:
           - apple
           - android
+          - huawei
+          - rustore
           - apple_rn
           - android_rn
+          - huawei_rn
+          - rustore_rn
         type:
           type: string
           description: "type of the message"

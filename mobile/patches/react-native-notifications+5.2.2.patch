@@ -53,10 +53,18 @@ index 24cd226..3aa1728 100644
  
  </manifest>
 diff --git a/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsModule.java b/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsModule.java
-index 90969b2..3420045 100644
+index 90969b2..4802ff8 100644
 --- a/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsModule.java
 +++ b/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsModule.java
-@@ -63,7 +63,7 @@ public class RNNotificationsModule extends ReactContextBaseJavaModule implements
+@@ -27,6 +27,7 @@ import com.wix.reactnativenotifications.core.notification.PushNotificationProps;
+ import com.wix.reactnativenotifications.core.notificationdrawer.IPushNotificationsDrawer;
+ import com.wix.reactnativenotifications.core.notificationdrawer.PushNotificationsDrawer;
+ import com.wix.reactnativenotifications.fcm.FcmInstanceIdRefreshHandlerService;
++import com.wix.reactnativenotifications.fcm.INotificationsFcmApplication;
+ 
+ import static com.wix.reactnativenotifications.Defs.LOGTAG;
+ 
+@@ -63,7 +64,7 @@ public class RNNotificationsModule extends ReactContextBaseJavaModule implements
      @Override
      public void onNewIntent(Intent intent) {
          if (NotificationIntentAdapter.canHandleIntent(intent)) {
@@ -65,7 +73,7 @@ index 90969b2..3420045 100644
              final IPushNotification notification = PushNotification.get(getReactApplicationContext().getApplicationContext(), notificationData);
              if (notification != null) {
                  notification.onOpened();
-@@ -102,7 +102,12 @@ public class RNNotificationsModule extends ReactContextBaseJavaModule implements
+@@ -102,7 +103,12 @@ public class RNNotificationsModule extends ReactContextBaseJavaModule implements
          if(BuildConfig.DEBUG) Log.d(LOGTAG, "Native method invocation: postLocalNotification");
          final Bundle notificationProps = Arguments.toBundle(notificationPropsMap);
          final IPushNotification pushNotification = PushNotification.get(getReactApplicationContext().getApplicationContext(), notificationProps);
@@ -79,6 +87,17 @@ index 90969b2..3420045 100644
      }
  
      @ReactMethod
+@@ -144,6 +150,10 @@ public class RNNotificationsModule extends ReactContextBaseJavaModule implements
+ 
+     protected void startFcmIntentService(String extraFlag) {
+         final Context appContext = getReactApplicationContext().getApplicationContext();
++        if (appContext instanceof INotificationsFcmApplication &&
++                ((INotificationsFcmApplication) appContext).getFcmToken(appContext) == null) {
++            return;
++        }
+         final Intent tokenFetchIntent = new Intent(appContext, FcmInstanceIdRefreshHandlerService.class);
+         tokenFetchIntent.putExtra(extraFlag, true);
+         FcmInstanceIdRefreshHandlerService.enqueueWork(appContext, tokenFetchIntent);
 diff --git a/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsPackage.java b/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsPackage.java
 index 5b7f15f..9381794 100644
 --- a/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/RNNotificationsPackage.java
@@ -137,7 +156,7 @@ index 1e7e871..a30532f 100644
  
 diff --git a/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/core/helpers/ScheduleNotificationHelper.java b/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/core/helpers/ScheduleNotificationHelper.java
 new file mode 100644
-index 0000000..3b8818e
+index 0000000..78c1da8
 --- /dev/null
 +++ b/node_modules/react-native-notifications/lib/android/app/src/main/java/com/wix/reactnativenotifications/core/helpers/ScheduleNotificationHelper.java
 @@ -0,0 +1,89 @@
@@ -543,7 +562,7 @@ diff --git a/node_modules/react-native-notifications/lib/ios/RNNotificationCente
 index afd5c73..6036dda 100644
 --- a/node_modules/react-native-notifications/lib/ios/RNNotificationCenter.m
 +++ b/node_modules/react-native-notifications/lib/ios/RNNotificationCenter.m
-@@ -87,7 +87,7 @@
+@@ -87,7 +87,7 @@ - (void)getDeliveredNotifications:(RCTResponseSenderBlock)callback {
          for (UNNotification *notification in notifications) {
              [formattedNotifications addObject:[RCTConvert UNNotificationPayload:notification]];
          }
@@ -570,7 +589,7 @@ index 5c8dd0b..1c7e575 100644
      return self;
  }
  
-@@ -31,6 +33,15 @@
+@@ -31,6 +33,15 @@ - (void)didReceiveForegroundNotification:(UNNotification *)notification withComp
  - (void)didReceiveNotificationResponse:(UNNotificationResponse *)response completionHandler:(void (^)(void))completionHandler {
      [_store setActionCompletionHandler:completionHandler withCompletionKey:response.notification.request.identifier];
      [RNEventEmitter sendEvent:RNNotificationOpened body:[RNNotificationParser parseNotificationResponse:response]];
@@ -586,7 +605,7 @@ index 5c8dd0b..1c7e575 100644
  }
  
  - (void)didReceiveBackgroundNotification:(NSDictionary *)userInfo withCompletionHandler:(void (^)(UIBackgroundFetchResult))completionHandler {
-@@ -38,7 +49,7 @@
+@@ -38,7 +49,7 @@ - (void)didReceiveBackgroundNotification:(NSDictionary *)userInfo withCompletion
          NSString *uuid = [[NSUUID UUID] UUIDString];
          __block BOOL completionHandlerCalled = NO;
          dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);

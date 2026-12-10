@@ -49,6 +49,8 @@ export const convertToNotificationData = (notification: Notification, tapped = t
             version: payload.version,
             isCRTEnabled: typeof payload.is_crt_enabled === 'string' ? payload.is_crt_enabled === 'true' : Boolean(payload.is_crt_enabled),
             data: payload.data,
+            ...(payload.signature ? {signature: payload.signature} : {}),
+            ...(typeof payload.bettermost_verified_session_user_id === 'string' && payload.bettermost_verified_session_user_id ? {verified_session_user_id: payload.bettermost_verified_session_user_id} : {}),
         },
         userInteraction: tapped,
         foreground: false,

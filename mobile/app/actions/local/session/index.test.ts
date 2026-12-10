@@ -8,12 +8,12 @@ import {removePushDisabledInServerAcknowledged, removePushSigningKey} from '@act
 import {pruneAuditQueueOnSessionEnd} from '@actions/local/ephemeral_mode/audit_queue';
 import DatabaseManager from '@database/manager';
 import {resetMomentLocale} from '@i18n';
-import {getAllServerCredentials, removeServerCredentials} from '@init/credentials';
+import {getAllServerCredentials, getServerCredentialEpoch, getServerCredentials, removeServerCredentials} from '@init/credentials';
 import PushNotifications from '@init/push_notifications';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
 import {getDeviceToken} from '@queries/app/global';
-import {getExpiredSession} from '@queries/servers/system';
+import {getCurrentUserId, getExpiredSession} from '@queries/servers/system';
 import {getCurrentUser} from '@queries/servers/user';
 import {deleteFileCache, deleteFileCacheByDir} from '@utils/file';
 import {clearCookiesForServer, getCSRFFromCookie, urlSafeBase64Encode} from '@utils/security';
@@ -37,6 +37,7 @@ jest.mock('@actions/local/ephemeral_mode/audit_queue');
 jest.mock('@database/manager', () => ({
     getServerDatabaseAndOperator: jest.fn(),
     getActiveServerDatabase: jest.fn(),
+    getServerLifecycleEpoch: jest.fn(() => 0),
     destroyServerDatabase: jest.fn(),
     deleteServerDatabase: jest.fn(),
     serverDatabases: {},
@@ -381,6 +382,108 @@ describe('session actions', () => {
             expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
 
             // Note: destroyServerDatabase internally calls removePreauthSecret
+        });
+
+        it('should abort recipient-bound terminateSession if account B signs in after removeServerCredentials during audit/websocket awaits', async () => {
+            const dbA = {id: 'db-A'} as unknown as Database;
+            const dbB = {id: 'db-B'} as unknown as Database;
+            (DatabaseManager.serverDatabases as ServerDatabases) = {
+                [mockServerUrl]: {database: dbA, operator: mockOperator as unknown as ServerDataOperator},
+            };
+
+            let activeUserId = 'user-A';
+            let activeToken: string | null = 'token-A';
+            let lifecycleEpoch = 3;
+            let credentialEpoch = 5;
+
+            jest.mocked(getCurrentUserId).mockImplementation(async () => activeUserId);
+            jest.mocked(DatabaseManager.getServerLifecycleEpoch).mockImplementation(() => lifecycleEpoch);
+            jest.mocked(getServerCredentialEpoch).mockImplementation(() => credentialEpoch);
+            jest.mocked(getServerCredentials).mockImplementation(async () => (activeToken ? {serverUrl: mockServerUrl, userId: activeToken, token: activeToken} : null));
+            jest.mocked(removeServerCredentials).mockImplementation(async () => {
+                activeToken = null;
+                return true;
+            });
+            jest.mocked(pruneAuditQueueOnSessionEnd).mockImplementationOnce(async () => {
+                // Concurrent login B starts after A's credentials were cleared.
+                credentialEpoch = 6;
+                activeToken = 'token-B';
+                lifecycleEpoch = 4;
+                (DatabaseManager.serverDatabases as ServerDatabases)[mockServerUrl] = {
+                    database: dbB,
+                    operator: mockOperator as unknown as ServerDataOperator,
+                };
+                activeUserId = ''; // DB transition before handleSystem writes user-B
+            });
+
+            const result = await terminateSession(mockServerUrl, false, {
+                expectedUserId: 'user-A',
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: 3,
+                expectedCredentialEpoch: 5,
+                expectedCredentialToken: 'token-A',
+            });
+
+            expect(result).toEqual({aborted: true});
+            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl, 5);
+            expect(WebsocketManager.invalidateClient).not.toHaveBeenCalled();
+            expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
+            expect(clearCookiesForServer).not.toHaveBeenCalled();
+            expect(deleteFileCache).not.toHaveBeenCalled();
+        });
+
+        it('should abort recipient-bound terminateSession immediately when removeServerCredentials rejects a stale credential epoch', async () => {
+            const dbA = {id: 'db-A'} as unknown as Database;
+            (DatabaseManager.serverDatabases as ServerDatabases) = {
+                [mockServerUrl]: {database: dbA, operator: mockOperator as unknown as ServerDataOperator},
+            };
+
+            jest.mocked(getCurrentUserId).mockResolvedValue('user-A');
+            jest.mocked(DatabaseManager.getServerLifecycleEpoch).mockReturnValue(2);
+            jest.mocked(getServerCredentialEpoch).mockReturnValue(7);
+            jest.mocked(getServerCredentials).mockResolvedValue({serverUrl: mockServerUrl, userId: 'token-A', token: 'token-A'});
+            jest.mocked(removeServerCredentials).mockResolvedValueOnce(false);
+
+            const result = await terminateSession(mockServerUrl, false, {
+                expectedUserId: 'user-A',
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: 2,
+                expectedCredentialEpoch: 7,
+                expectedCredentialToken: 'token-A',
+            });
+
+            expect(result).toEqual({aborted: true});
+            expect(removeServerCredentials).toHaveBeenCalledWith(mockServerUrl, 7);
+            expect(pruneAuditQueueOnSessionEnd).not.toHaveBeenCalled();
+            expect(DatabaseManager.deleteServerDatabase).not.toHaveBeenCalled();
+        });
+
+        it('should abort recipient-bound terminateSession if DatabaseManager.deleteServerDatabase aborts on concurrent DB replacement', async () => {
+            const dbA = {id: 'db-A'} as unknown as Database;
+            (DatabaseManager.serverDatabases as ServerDatabases) = {
+                [mockServerUrl]: {database: dbA, operator: mockOperator as unknown as ServerDataOperator},
+            };
+
+            jest.mocked(getCurrentUserId).mockResolvedValue('user-A');
+            jest.mocked(DatabaseManager.getServerLifecycleEpoch).mockReturnValue(2);
+            jest.mocked(getServerCredentialEpoch).mockReturnValue(2);
+            jest.mocked(getServerCredentials).mockResolvedValue(null);
+            jest.mocked(DatabaseManager.deleteServerDatabase).mockResolvedValueOnce(false);
+
+            const result = await terminateSession(mockServerUrl, false, {
+                expectedUserId: 'user-A',
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: 2,
+                expectedCredentialEpoch: 2,
+            });
+
+            expect(result).toEqual({aborted: true});
+            expect(DatabaseManager.deleteServerDatabase).toHaveBeenCalledWith(mockServerUrl, {
+                expectedDatabase: dbA,
+                expectedLifecycleEpoch: 2,
+            });
+            expect(clearCookiesForServer).not.toHaveBeenCalled();
+            expect(deleteFileCache).not.toHaveBeenCalled();
         });
     });
 });

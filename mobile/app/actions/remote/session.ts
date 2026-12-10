@@ -10,6 +10,16 @@ import {Database, Events} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import {HTTP_UNAUTHORIZED} from '@constants/network';
 import DatabaseManager from '@database/manager';
+import {
+    clearAndroidDeferredPushSync,
+    rotateAndroidServerSessionEpoch,
+} from '@init/android_push_provider';
+import {noteLivePreauthSecretHeader} from '@init/credentials';
+import {
+    getDeviceTokenForLogin,
+    resetServerSessionSyncConfirmation,
+    syncSessionPropsForServer,
+} from '@init/push_provider';
 import IntuneManager from '@managers/intune_manager';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
@@ -28,6 +38,7 @@ import {getCSRFFromCookie} from '@utils/security';
 import {getServerUrlAfterRedirect} from '@utils/url';
 
 import {loginEntry} from './entry';
+import {cancelForegroundPushReconciliation} from './entry/common';
 
 import type {Client} from '@client/rest';
 import type {LoginArgs} from '@typings/database/database';
@@ -127,12 +138,13 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
     try {
         const client = NetworkManager.getClient(serverUrl);
         deviceToken = await getDeviceToken();
+        const loginDeviceToken = getDeviceTokenForLogin(deviceToken);
         const voipDeviceToken = await getVoIPDeviceToken();
         user = await client.login(
             loginId,
             password,
             mfaToken,
-            deviceToken,
+            loginDeviceToken,
             voipDeviceToken,
             ldapOnly,
         );
@@ -163,7 +175,13 @@ export const login = async (serverUrl: string, {ldapOnly = false, loginId, mfaTo
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
+        resetServerSessionSyncConfirmation(serverUrl);
+        await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
+        await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         const {error} = await loginEntry({serverUrl});
+        if (deviceToken && !getDeviceTokenForLogin(deviceToken)) {
+            await syncSessionPropsForServer(serverUrl, {force: false});
+        }
         await DatabaseManager.setActiveServerDatabase(serverUrl);
         EphemeralStore.clearPendingPreauthSecret(serverUrl);
         return {error, failed: false};
@@ -231,6 +249,8 @@ export const logout = async (
         }
     }
 
+    cancelForegroundPushReconciliation(serverUrl);
+    rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
     WebsocketManager.getClient(serverUrl)?.close(true);
     if (!skipEvents) {
         DeviceEventEmitter.emit(Events.SERVER_LOGOUT, {serverUrl, removeServer});
@@ -320,6 +340,9 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrl);
+        resetServerSessionSyncConfirmation(serverUrl);
+        await rotateAndroidServerSessionEpoch(serverUrl).catch(() => undefined);
+        await clearAndroidDeferredPushSync(serverUrl).catch(() => undefined);
         const {error} = await loginEntry({serverUrl});
         await DatabaseManager.setActiveServerDatabase(serverUrl, {
             skipMAMEnrollmentCheck: skipChecks,
@@ -335,6 +358,13 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
 export const ssoLogin = async (serverUrl: string, serverDisplayName: string, serverIdentifier: string, bearerToken: string, csrfToken: string, preauthSecret?: string): Promise<LoginActionResponse> => {
     const client = NetworkManager.getClient(serverUrl);
 
+    if (preauthSecret) {
+        try {
+            await noteLivePreauthSecretHeader(serverUrl, true);
+        } catch (error) {
+            return {error, failed: true};
+        }
+    }
     client.setClientCredentials(bearerToken, preauthSecret);
     client.setCSRFToken(csrfToken);
 
@@ -346,6 +376,13 @@ export const ssoLoginWithCodeExchange = async (serverUrl: string, serverDisplayN
     const client = NetworkManager.getClient(serverUrl);
     const {token, csrf} = await client.exchangeSsoLoginCode(loginCode, samlChallenge.codeVerifier, samlChallenge.state);
 
+    if (preauthSecret) {
+        try {
+            await noteLivePreauthSecretHeader(serverUrl, true);
+        } catch (error) {
+            return {error, failed: true};
+        }
+    }
     client.setClientCredentials(token, preauthSecret);
     client.setCSRFToken(csrf);
 
@@ -362,12 +399,13 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
         // Step 2: POST accessToken to /oauth/intune to exchange for session token
         const client = NetworkManager.getClient(serverUrl);
         const deviceToken = await getDeviceToken();
+        const loginDeviceToken = getDeviceTokenForLogin(deviceToken);
         const voipDeviceToken = await getVoIPDeviceToken();
         let csrfToken: string;
         let userData: UserProfile | undefined;
 
         try {
-            userData = await client.loginByIntune(accessToken, deviceToken, voipDeviceToken);
+            userData = await client.loginByIntune(accessToken, loginDeviceToken, voipDeviceToken);
             csrfToken = await getCSRFFromCookie(serverUrl);
         } catch (error) {
             if (isErrorWithStatusCode(error)) {
@@ -376,7 +414,7 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
                         // Token expired/invalid - try refreshing
                         logDebug('nativeEntraLogin: Token expired, retrying');
                         const refreshedTokens = await IntuneManager.login(serverUrl, [intuneScope]);
-                        userData = await client.loginByIntune(refreshedTokens.accessToken, deviceToken, voipDeviceToken);
+                        userData = await client.loginByIntune(refreshedTokens.accessToken, loginDeviceToken, voipDeviceToken);
                         csrfToken = await getCSRFFromCookie(serverUrl);
                         break;
                     }
@@ -396,6 +434,9 @@ export const nativeEntraLogin = async (serverUrl: string, serverDisplayName: str
 
         // Step 3: Complete SSO login flow (sets up database, etc.)
         const result = await completeSSOLogin(serverUrl, serverDisplayName, serverIdentifier, client, userData, true);
+        if (result && !result.failed && deviceToken && !loginDeviceToken) {
+            await syncSessionPropsForServer(serverUrl, {force: false});
+        }
 
         // Step 4: Enroll in MAM if not already enrolled (if 412 was not triggered)
         if (result && !result.failed) {
@@ -446,14 +487,16 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
         return {error: 'App database not found', failed: true};
     }
 
+    let magicDeviceId = '';
     try {
         const client = await NetworkManager.createClient(serverUrlToUse, undefined);
         const config = await client.getClientConfigOld();
-        const deviceId = await getDeviceToken();
+        magicDeviceId = await getDeviceToken();
+        const loginDeviceId = getDeviceTokenForLogin(magicDeviceId);
         const voipDeviceId = await getVoIPDeviceToken();
         const serverDisplayName = config.SiteName;
 
-        const user = await client.loginByMagicLinkLogin(token, deviceId, voipDeviceId);
+        const user = await client.loginByMagicLinkLogin(token, loginDeviceId, voipDeviceId);
 
         const server = await DatabaseManager.createServerDatabase({
             config: {
@@ -493,7 +536,13 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
 
     try {
         await addPushProxyVerificationStateFromLogin(serverUrlToUse);
+        resetServerSessionSyncConfirmation(serverUrlToUse);
+        await rotateAndroidServerSessionEpoch(serverUrlToUse).catch(() => undefined);
+        await clearAndroidDeferredPushSync(serverUrlToUse).catch(() => undefined);
         const {error} = await loginEntry({serverUrl: serverUrlToUse});
+        if (magicDeviceId && !getDeviceTokenForLogin(magicDeviceId)) {
+            await syncSessionPropsForServer(serverUrlToUse, {force: false});
+        }
         await DatabaseManager.setActiveServerDatabase(serverUrlToUse);
         return {error, failed: false};
     } catch (error) {

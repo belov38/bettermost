@@ -6,7 +6,7 @@ import {DeviceEventEmitter, Platform} from 'react-native';
 
 import {CollectNetworkMetrics} from '@assets/config.json';
 import {Events} from '@constants';
-import {setPreauthSecret, setServerCredentials} from '@init/credentials';
+import {noteLivePreauthSecretHeader, setPreauthSecret, setServerCredentials} from '@init/credentials';
 import NetworkPerformanceManager from '@managers/network_performance_manager';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {NetworkRequestMetrics} from '@managers/performance_metrics_manager/constant';
@@ -83,6 +83,12 @@ export default class ClientTracking {
         // Undefined means leave the in-memory header alone (token-only refresh must not drop it).
         // Clear the header with setPreauthSecretHeader(''); clear storage with removePreauthSecret.
         // The secret is still persisted below, but it is only sent over TLS.
+        if (preauthSecret) {
+            // Record live preauth state and revoke native background eligibility BEFORE yielding.
+            noteLivePreauthSecretHeader(this.apiClient.baseUrl, true).catch((e) => {
+                logWarning('ClientTracking.setClientCredentials: failed to revoke Android background eligibility', getFullErrorMessage(e));
+            });
+        }
         if (preauthSecret && isSecureUrl(this.apiClient.baseUrl)) {
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = preauthSecret;
         }
@@ -111,17 +117,29 @@ export default class ClientTracking {
      * URLSession that still has requests in flight aborts the process from CFNetwork with
      * "Task created in a session that has been invalidated".
      */
-    setPreauthSecretHeader(preauthSecret: string) {
+    async setPreauthSecretHeader(preauthSecret: string) {
         const headerValue = isSecureUrl(this.apiClient.baseUrl) ? preauthSecret : '';
+
         if (headerValue) {
+            // Require durable native background eligibility revocation BEFORE enabling
+            // a client-only preauth header on supported Android (retryable/user-safe failure
+            // if revocation fails; no-worker platforms resolve true immediately).
+            await noteLivePreauthSecretHeader(this.apiClient.baseUrl, true);
             this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET] = headerValue;
-        } else {
-            delete this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET];
+            return this.apiClient.addHeaders({
+                [ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]: headerValue,
+            });
         }
 
-        return this.apiClient.addHeaders({
+        // Clearing/rolling back: clear the live native client header FIRST; only mark
+        // live preauth inactive after addHeaders succeeds so a failed rollback never
+        // re-enables background sync while the native client still carries the secret.
+        const result = await this.apiClient.addHeaders({
             [ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]: headerValue,
         });
+        delete this.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET];
+        await noteLivePreauthSecretHeader(this.apiClient.baseUrl, false).catch(() => undefined);
+        return result;
     }
 
     setCSRFToken(csrfToken: string) {

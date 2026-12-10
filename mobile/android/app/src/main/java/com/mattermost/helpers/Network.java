@@ -40,6 +40,11 @@ public class Network {
         clientModule.post(baseUrl, endpoint, options, promise);
     }
 
+    public static void put(String baseUrl, String endpoint, ReadableMap options, Promise promise) {
+        createClientIfNeeded(baseUrl);
+        clientModule.put(baseUrl, endpoint, options, promise);
+    }
+
     public static Response getSync(String baseUrl, String endpoint, ReadableMap options) {
         createClientIfNeeded(baseUrl);
         return clientModule.getSync(baseUrl, endpoint, options);
@@ -48,6 +53,11 @@ public class Network {
     public static Response postSync(String baseUrl, String endpoint, ReadableMap options) {
         createClientIfNeeded(baseUrl);
         return clientModule.postSync(baseUrl, endpoint, options);
+    }
+
+    public static Response putSync(String baseUrl, String endpoint, ReadableMap options) {
+        createClientIfNeeded(baseUrl);
+        return clientModule.putSync(baseUrl, endpoint, options);
     }
 
     private static void createClientOptions() {

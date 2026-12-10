@@ -312,6 +312,8 @@ var standardDevicePlatforms = []string{
 	PushNotifyAppleReactNative,
 	PushNotifyAppleReactNative + "beta",
 	PushNotifyAndroidReactNative,
+	PushNotifyHuaweiReactNative,
+	PushNotifyRuStoreReactNative,
 	PushNotifyAppleOxide,
 	PushNotifyAndroidOxide,
 }

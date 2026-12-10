@@ -13,3 +13,10 @@
 -keep class io.jsonwebtoken.** { *; }
 -keepnames class io.jsonwebtoken.* { *; }
 -keepnames interface io.jsonwebtoken.* { *; }
+
+# Huawei HMS Push Kit (no-op when HMS SDK is not included in the build)
+-keepattributes *Annotation*,Exceptions,Signature,SourceFile,LineNumberTable
+-keep class com.huawei.hianalytics.** { *; }
+-keep class com.huawei.updatesdk.** { *; }
+-keep class com.huawei.hms.** { *; }
+-keep class com.huawei.agconnect.** { *; }

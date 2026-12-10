@@ -161,3 +161,5 @@ detox/maestro/*.png
 
 # Firebase config is per deployment. Copy google-services.json.example and fill in your own project.
 android/app/google-services.json
+# Huawei AppGallery Connect config is per deployment. Copy agconnect-services.json.example and fill in your own project.
+android/app/agconnect-services.json

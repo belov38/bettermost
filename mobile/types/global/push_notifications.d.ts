@@ -34,6 +34,7 @@ interface NotificationData {
     sender_name?: string;
     server_id?: string;
     signature?: string;
+    verified_session_user_id?: string;
     server_url?: string;
     team_id?: string;
     type: string;

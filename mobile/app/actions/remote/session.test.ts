@@ -10,6 +10,7 @@ import {GLOBAL_IDENTIFIERS, SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
 import WebsocketManager from '@managers/websocket_manager';
+import {getDeviceToken} from '@queries/app/global';
 import TestHelper from '@test/test_helper';
 import {logWarning} from '@utils/log';
 
@@ -55,6 +56,7 @@ const mockClient = {
     sendPasswordResetEmail: jest.fn(() => ({status: 200})),
     getMe: jest.fn(() => user1),
     logout: jest.fn(),
+    setExtraSessionProps: jest.fn().mockResolvedValue({}),
 };
 
 const mockWebsocketClient = {
@@ -227,6 +229,89 @@ describe('Session Actions', () => {
             expect(result).toBeDefined();
             expect(result.error).toBeDefined();
             expect(result.failed).toBe(false);
+        });
+
+        it('login - omits rustore_rn-v2 from pre-auth login for older server compatibility and attaches post-login', async () => {
+            jest.mocked(getDeviceToken).mockResolvedValue('rustore_rn-v2:vendor-tok-1');
+            mockClient.setExtraSessionProps.mockRejectedValueOnce({
+                status_code: 400,
+                server_error_id: 'api.user.attach_device_id.invalid_device_id.app_error',
+            });
+
+            const result = await login(serverUrl, {config: {DiagnosticId: 'diagnosticid'}} as LoginArgs);
+
+            expect(result.failed).toBe(false);
+            expect(result.error).toBeUndefined();
+            expect(mockClient.login).toHaveBeenCalledWith(
+                undefined,
+                undefined,
+                undefined,
+                '',
+                'apple_rn-v2:voip-token',
+                false,
+            );
+            expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                'rustore_rn-v2:vendor-tok-1',
+                expect.any(Boolean),
+                expect.anything(),
+                'apple_rn-v2:voip-token',
+                undefined,
+            );
+            jest.mocked(getDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
+        });
+
+        it('login - preserves legacy android_rn-v2 device token in pre-auth login', async () => {
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('android_rn-v2:fcm-tok-1');
+
+            const result = await login(serverUrl, {config: {DiagnosticId: 'diagnosticid'}} as LoginArgs);
+
+            expect(result.failed).toBe(false);
+            expect(mockClient.login).toHaveBeenCalledWith(
+                undefined,
+                undefined,
+                undefined,
+                'android_rn-v2:fcm-tok-1',
+                'apple_rn-v2:voip-token',
+                false,
+            );
+        });
+
+        it('login - rotates Android session epoch BEFORE loginEntry / first-connect sync', async () => {
+            const {NativeModules} = require('react-native');
+            const PerformanceMetricsManager = require('@managers/performance_metrics_manager').default;
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+            const order: string[] = [];
+
+            const loginEntryMarkerSpy = jest.spyOn(PerformanceMetricsManager, 'skipLoadMetric').mockImplementation(() => {
+                order.push('loginEntry');
+            });
+
+            try {
+                Platform.OS = 'android';
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    rotateServerSessionEpoch: jest.fn(async () => {
+                        order.push('rotateServerSessionEpoch');
+                        return 2;
+                    }),
+                    clearDeferredSyncForServer: jest.fn(async () => {
+                        order.push('clearDeferredSyncForServer');
+                        return true;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                const result = await login(serverUrl, {config: {DiagnosticId: 'diagnosticid'}} as LoginArgs);
+                expect(result.failed).toBe(false);
+                expect(order).toEqual(['rotateServerSessionEpoch', 'clearDeferredSyncForServer', 'loginEntry']);
+            } finally {
+                loginEntryMarkerSpy.mockRestore();
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
         });
 
         it('cancelSessionNotification - handle not found database', async () => {
@@ -663,6 +748,131 @@ describe('Session Actions', () => {
 
             expect(result.failed).toBe(true);
             expect(result.error).toEqual(error);
+        });
+
+        it('should omit rustore_rn-v2 from pre-auth Intune login and attach post-login', async () => {
+            jest.mocked(getDeviceToken).mockResolvedValue('rustore_rn-v2:vendor-intune-tok');
+            mockClient.setExtraSessionProps.mockResolvedValueOnce({});
+
+            const result = await nativeEntraLogin(serverUrl, serverDisplayName, serverIdentifier, intuneScope);
+
+            expect(result.failed).toBe(false);
+            expect(mockClient.loginByIntune).toHaveBeenCalledWith(
+                mockTokens.accessToken,
+                '',
+                'apple_rn-v2:voip-token',
+            );
+            expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                'rustore_rn-v2:vendor-intune-tok',
+                expect.any(Boolean),
+                expect.anything(),
+                'apple_rn-v2:voip-token',
+                undefined,
+            );
+            jest.mocked(getDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
+        });
+
+        it('should omit huawei_rn device token on pre-auth login so older servers do not reject sign-in with HTTP 400', async () => {
+            const {getDeviceToken: getGlobalDeviceToken} = require('@queries/app/global');
+            jest.mocked(getGlobalDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token-123');
+
+            const intuneResult = await nativeEntraLogin(serverUrl, serverDisplayName, serverIdentifier, intuneScope);
+            expect(intuneResult.failed).toBe(false);
+            expect(mockClient.loginByIntune).toHaveBeenCalledWith(
+                mockTokens.accessToken,
+                '',
+                'apple_rn-v2:voip-token',
+            );
+
+            // Password / LDAP login against an older server that rejects huawei_rn in DoLogin.
+            jest.mocked(getGlobalDeviceToken).mockResolvedValueOnce('huawei_rn-v2:hms-token-123');
+            (mockClient.login as jest.Mock).mockImplementationOnce((_loginId: string, _password: string, _mfa: string, deviceId: string) => {
+                if (deviceId.startsWith('huawei_rn')) {
+                    const err = Object.assign(new Error('invalid device id'), {
+                        status_code: 400,
+                        server_error_id: 'api.user.attach_device_id.invalid_device_id.app_error',
+                    });
+                    return Promise.reject(err);
+                }
+                return Promise.resolve(user1);
+            });
+            const loginResult = await login(serverUrl, {
+                loginId: 'user1',
+                password: 'password',
+                config: {DiagnosticId: 'diag-1'} as ClientConfig,
+                license: {},
+                serverDisplayName,
+            });
+            expect(loginResult.failed).toBe(false);
+            expect(mockClient.login).toHaveBeenCalledWith(
+                'user1',
+                'password',
+                undefined,
+                '',
+                'apple_rn-v2:voip-token',
+                false,
+            );
+        });
+
+        it('should coalesce post-login vendor PUT with loginEntry first-connect so only one PUT is sent', async () => {
+            const credentialsMod = require('@init/credentials');
+            const {setExtraSessionProps} = require('./entry/common');
+            const {getDeviceToken: getGlobalDeviceToken} = require('@queries/app/global');
+            jest.mocked(getGlobalDeviceToken).mockResolvedValue('rustore_rn-v2:vendor-single-put');
+            mockClient.setExtraSessionProps.mockClear();
+            mockClient.setExtraSessionProps.mockResolvedValue({});
+
+            const credsSpy = jest.spyOn(credentialsMod, 'getServerCredentials').mockResolvedValue({
+                serverUrl,
+                userId: user1.id,
+                token: 'session-token',
+            });
+            const createWsSpy = jest.spyOn(WebsocketManager, 'createClient').mockResolvedValue(undefined as any);
+
+            // Simulate production loginEntry -> WebsocketManager.initializeClient -> handleFirstConnect -> setExtraSessionProps.
+            const initSpy = jest.spyOn(WebsocketManager, 'initializeClient').mockImplementation(async (url: string, label?: RequestGroupLabel) => {
+                setExtraSessionProps(url, label);
+            });
+
+            try {
+                const loginResult = await login(serverUrl, {
+                    loginId: 'user1',
+                    password: 'password',
+                    config: {DiagnosticId: 'diag-1'} as ClientConfig,
+                    license: {},
+                    serverDisplayName,
+                });
+                expect(loginResult.failed).toBe(false);
+                expect(initSpy).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                    'rustore_rn-v2:vendor-single-put',
+                    expect.any(Boolean),
+                    expect.anything(),
+                    'apple_rn-v2:voip-token',
+                    'Login',
+                );
+
+                // Same coalescing guarantee for nativeEntraLogin (Intune) with vendor token.
+                mockClient.setExtraSessionProps.mockClear();
+                initSpy.mockClear();
+                const intuneResult = await nativeEntraLogin(serverUrl, serverDisplayName, serverIdentifier, intuneScope);
+                expect(intuneResult.failed).toBe(false);
+                expect(initSpy).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+                expect(mockClient.setExtraSessionProps).toHaveBeenCalledWith(
+                    'rustore_rn-v2:vendor-single-put',
+                    expect.any(Boolean),
+                    expect.anything(),
+                    'apple_rn-v2:voip-token',
+                    'Login',
+                );
+            } finally {
+                credsSpy.mockRestore();
+                createWsSpy.mockRestore();
+                initSpy.mockRestore();
+                jest.mocked(getGlobalDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
+            }
         });
     });
 });
