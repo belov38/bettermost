@@ -76,19 +76,29 @@ The manifest ships with `replicas: 1` and `strategy: Recreate` because the data 
 - Use the S3 (or compatible) file store instead of local files.
 - Remove the RWO PVC mounts (or use a ReadWriteMany volume for plugins).
 - Switch the strategy to `RollingUpdate`.
-- Slice 1A (Redis `ClusterInterface`) is required for cross-pod WebSocket events and config reload. Until it lands, each pod has its own config and does not receive other pods' WebSocket events.
+- Enable the PostgreSQL-only `ClusterInterface` (`MM_CLUSTERSETTINGS_ENABLE=true`) and DB-backed config (`MM_CONFIG=postgres://...`) for cross-pod WebSocket events, cache invalidation, and config reload (see below).
+
+## PostgreSQL-only HA (`ClusterInterface`)
+
+Multi-replica clustering runs entirely over PostgreSQL—no Redis, gossip ports, or external broker required. It is portable across any standard Kubernetes distribution (EKS, GKE, AKS, kubeadm, OpenShift, k3s, kind) and any standard PostgreSQL deployment (AWS RDS, Aurora, Google Cloud SQL, Azure Flexible Server, CloudNativePG, Zalando, Bitnami, or self-hosted).
+
+- **Enabling HA:** Set `MM_CLUSTERSETTINGS_ENABLE=true` (requires PostgreSQL: `MM_SQLSETTINGS_DRIVERNAME=postgres`), optionally set `MM_CLUSTERSETTINGS_CLUSTERNAME` to isolate clusters sharing a database (defaults to `"default"`), and give every pod a unique `NodeID` via `POD_NAME` (`metadata.name`) or `MM_CLUSTERSETTINGS_NODEID`.
+- **PgBouncer / RDS Proxy (transaction pooling):** `LISTEN/NOTIFY` and PostgreSQL session advisory locks require a session-mode connection to the primary. If `SqlSettings.DataSource` goes through a transaction pooler, set `MM_CLUSTERSETTINGS_LISTENERDATASOURCE` (`ClusterSettings.ListenerDataSource`) to a direct session-mode primary PostgreSQL DSN. When unset, it falls back to `SqlSettings.DataSource`.
+- **Cross-pod config reload:** Use DB-backed configuration (`MM_CONFIG=postgres://...`) so config updates persist centrally and propagate reloads across all pods.
+- **Primary failover and cache healing:** Overflow payloads are stored in `clusterevents`, an `UNLOGGED` table (zero WAL overhead, primary-only, automatically truncated by PostgreSQL on primary crash or failover). Whenever a pod's listener reconnects, it automatically flushes local caches (`InvalidateAllCachesSkipSend`) so nodes do not serve stale data.
 
 ## Leaderless HA status
 
-Bettermost has no `ClusterInterface` yet, so `IsLeader()` returns true on every pod. "Leader-gated" below therefore means the task runs on **every** pod when `replicas > 1`.
+With `MM_CLUSTERSETTINGS_ENABLE=true`, the cluster event bus, cache invalidation, job schedulers (Phase 0), and Kubernetes AI agent recovery (Slice 0.5) are **leaderless**. For legacy leader-gated callers, `IsLeader()` is backed by a single-holder PostgreSQL session advisory lock on the listener DSN (scoped by `ClusterName`), failing over automatically if the holder's session drops. (When `MM_CLUSTERSETTINGS_ENABLE=false`, no `ClusterInterface` is registered and `IsLeader()` returns `true` on every pod.)
 
 | Component | Status with replicas > 1 |
 |---|---|
-| Push notification server / license config sync | Leaderless: runs on every pod (idempotent, config is per pod). |
+| Cluster event bus & cache invalidation | Leaderless: every pod uses PostgreSQL `LISTEN/NOTIFY` + `clusterevents`; listener reconnects flush local caches (`InvalidateAllCachesSkipSend`). |
+| Push notification server / license config sync | Leaderless: runs on every pod (idempotent; shared via DB-backed config). |
 | Split feature-flag sync | Leaderless: runs on every pod with `SplitKey` set (idempotent, saves only on change). |
-| Jobs schedulers and recurring cluster tasks | DB-coordinated (Phase 0). |
-| Runner stale-owner reclaim | DB-coordinated: any pod, row-locked sweep. |
-| Docker idle reaper | Leader-gated, runs on every pod. The Docker provisioner is single-host only; HA is Kubernetes-only (the K8s path is already leaderless). |
-| `scheduledPostTask` | Leader-gated, runs on every pod. Needs DB occurrence uniqueness before it is safe to run concurrently. |
-| `persistTransitionallyPrepackagedPlugins` | Leader-gated, runs on every pod. |
-| Shared channels, remote cluster | Leader-gated; unsupported with `replicas > 1`. |
+| Jobs schedulers and recurring cluster tasks | Leaderless: DB-coordinated (Phase 0). |
+| K8s AI agent recovery & runner stale-owner reclaim | Leaderless: DB-coordinated (Slice 0.5); any pod reclaims stale runner ownership via row-locked sweep. |
+| Docker idle reaper | Leader-gated via PostgreSQL session advisory lock (`IsLeader()`). The Docker provisioner is single-host only; HA is Kubernetes-only. |
+| `scheduledPostTask` | Leader-gated via PostgreSQL session advisory lock (`IsLeader()`). |
+| `persistTransitionallyPrepackagedPlugins` | Leader-gated via PostgreSQL session advisory lock (`IsLeader()`). |
+| `remotecluster` / `sharedchannel` | Leader-gated via PostgreSQL session advisory lock (`IsLeader()`). |
