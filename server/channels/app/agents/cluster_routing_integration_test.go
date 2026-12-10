@@ -3956,6 +3956,48 @@ func TestCrossPod_HelloTransientGetRunErrorSuppressesOrphanReconciliation(t *tes
 		}
 	case <-time.After(100 * time.Millisecond):
 	}
+
+	// CodeRabbit Major: once the store recovers after a transient hello lookup error on a modern
+	// connection, freshly admitted turns (both local and remote freshlyAdmitted=true) MUST still
+	// dispatch without wedging the connection or enabling legacy approval fallback.
+	_, freshLocalRun, freshErr := orch.CreateThread(rctx, ownerID, CreateThreadRequest{
+		DriverKind: model.AgentDriverCodex, InitialPrompt: "fresh local turn after transient hello lookup",
+	})
+	require.NoError(t, freshErr)
+	freshLocalFrame := waitForFrameType(t, frames2, MsgServerStartTurn)
+	var freshLocalPayload ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(freshLocalFrame.Payload, &freshLocalPayload))
+	assert.Equal(t, freshLocalRun.Id, freshLocalPayload.RunID,
+		"fresh local turn must dispatch cleanly after transient hello GetRun lookup recovers")
+
+	remoteThread, err := baseStore.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   ownerID,
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	remoteRun, err := baseStore.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  remoteThread.Id,
+		ResponsePostId: model.NewId(),
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusQueued,
+	})
+	require.NoError(t, err)
+	remoteGen, remoteErr := orch.HandleRemoteStartTurnWithAdmission(rctx.Context(), env.Id, ServerStartTurnPayload{
+		ThreadID: remoteThread.Id,
+		RunID:    remoteRun.Id,
+		Prompt:   "fresh remote turn after transient hello lookup",
+	}, true)
+	require.NoError(t, remoteErr)
+	require.NotZero(t, remoteGen)
+	freshRemoteFrame := waitForFrameType(t, frames2, MsgServerStartTurn)
+	var freshRemotePayload ServerStartTurnPayload
+	require.NoError(t, json.Unmarshal(freshRemoteFrame.Payload, &freshRemotePayload))
+	assert.Equal(t, remoteRun.Id, freshRemotePayload.RunID,
+		"fresh cross-pod turn must dispatch cleanly after transient hello GetRun lookup recovers")
 }
 
 // Regression test for Finding 5:

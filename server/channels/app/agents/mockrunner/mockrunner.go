@@ -229,12 +229,26 @@ func (r *MockRunner) SteeredMessages() []string {
 }
 
 // SimulateDisconnectAndReplayLast drops the WSS connection, reconnects with active_runs reporting
-// the last seq for runID, and replays that last frame (simulating a dropped ACK).
+// all active turns (including the last seq for runID), and replays that last frame (simulating a dropped ACK).
 func (r *MockRunner) SimulateDisconnectAndReplayLast(ctx context.Context, runID string) error {
 	r.mu.Lock()
 	oldConn := r.conn
 	lastEnv, hasFrame := r.lastFrame[runID]
 	lastSeq := r.runSeq[runID]
+	active := make([]agents.ActiveRunCursor, 0, len(r.activeRuns)+1)
+	includedTarget := false
+	for activeRunID := range r.activeRuns {
+		active = append(active, agents.ActiveRunCursor{
+			RunID:   activeRunID,
+			LastSeq: r.runSeq[activeRunID],
+		})
+		if activeRunID == runID {
+			includedTarget = true
+		}
+	}
+	if !includedTarget {
+		active = append(active, agents.ActiveRunCursor{RunID: runID, LastSeq: lastSeq})
+	}
 	r.mu.Unlock()
 
 	if !hasFrame {
@@ -244,7 +258,6 @@ func (r *MockRunner) SimulateDisconnectAndReplayLast(ctx context.Context, runID 
 		_ = oldConn.Close()
 	}
 
-	active := []agents.ActiveRunCursor{{RunID: runID, LastSeq: lastSeq}}
 	if err := r.connectWithActiveRuns(ctx, active); err != nil {
 		return err
 	}

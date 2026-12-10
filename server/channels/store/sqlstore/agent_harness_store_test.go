@@ -1843,6 +1843,9 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			// Pod B's InterruptAllActiveRuns MUST block on Postgres row lock until Pod A finishes fn and commits!
 			insideFn := make(chan struct{})
 			releaseFn := make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseFn) }) }
+			t.Cleanup(release)
 			var orderMu sync.Mutex
 			var order []string
 
@@ -1866,7 +1869,13 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 				}
 				fenceDone <- nil
 			}()
-			<-insideFn
+			select {
+			case <-insideFn:
+			case fErr := <-fenceDone:
+				t.Fatalf("ExecuteFencedForEnvAndRun exited before entering callback: %v", fErr)
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for ExecuteFencedForEnvAndRun to enter callback")
+			}
 
 			suspendDone := make(chan error, 1)
 			go func() {
@@ -1877,14 +1886,28 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 				suspendDone <- iErr
 			}()
 
-			// Confirm Pod B's InterruptAllActiveRuns is genuinely blocked on Postgres row lock!
+			// Confirm directly in PostgreSQL pg_stat_activity that InterruptAllActiveRuns is waiting
+			// specifically on the AgentEnvironments FOR UPDATE lock (independent of any AgentRuns row lock)!
+			require.Eventually(t, func() bool {
+				var waitingCount int
+				qErr := sqlStore.GetMaster().Get(&waitingCount, `
+					SELECT COUNT(*)
+					FROM pg_stat_activity
+					WHERE datname = current_database()
+					  AND wait_event_type = 'Lock'
+					  AND query ILIKE '%AgentEnvironments%'
+					  AND query ILIKE '%FOR UPDATE%'
+				`)
+				return qErr == nil && waitingCount > 0
+			}, 2*time.Second, 15*time.Millisecond, "InterruptAllActiveRuns must block on AgentEnvironments FOR UPDATE before touching AgentRuns")
+
 			select {
 			case iErr := <-suspendDone:
 				t.Fatalf("InterruptAllActiveRuns completed BEFORE ExecuteFencedForEnvAndRun released row lock (err=%v)", iErr)
-			case <-time.After(120 * time.Millisecond):
+			default:
 			}
 
-			close(releaseFn)
+			release()
 			require.NoError(t, <-fenceDone)
 			require.NoError(t, <-suspendDone)
 

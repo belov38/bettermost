@@ -22,6 +22,7 @@ type memHarnessStore struct {
 	mu             sync.RWMutex
 	envTxMu        sync.Mutex
 	envTxLocks     map[string]*sync.Mutex
+	runTxLocks     map[string]*sync.Mutex
 	envs           map[string]*model.AgentEnvironment
 	providers      map[string][]*model.AgentProviderInstance
 	threads        map[string]*model.AgentThread
@@ -172,6 +173,20 @@ func (m *memHarnessStore) envTxMutex(envID string) *sync.Mutex {
 	if mu == nil {
 		mu = &sync.Mutex{}
 		m.envTxLocks[envID] = mu
+	}
+	return mu
+}
+
+func (m *memHarnessStore) runTxMutex(runID string) *sync.Mutex {
+	m.envTxMu.Lock()
+	defer m.envTxMu.Unlock()
+	if m.runTxLocks == nil {
+		m.runTxLocks = make(map[string]*sync.Mutex)
+	}
+	mu := m.runTxLocks[runID]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		m.runTxLocks[runID] = mu
 	}
 	return mu
 }
@@ -911,6 +926,9 @@ func (m *memHarnessStore) FinalizePendingRevokedRuns(_ request.CTX, envID string
 }
 
 func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {
+	rmu := m.runTxMutex(id)
+	rmu.Lock()
+	defer rmu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	run, ok := m.runs[id]
@@ -955,6 +973,9 @@ func (m *memHarnessStore) UpdateRunStatusFromExpected(
 		emu.Lock()
 		defer emu.Unlock()
 	}
+	rmu := m.runTxMutex(id)
+	rmu.Lock()
+	defer rmu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if requireNodeMatch || (envID != "" && expectedNodeID != "") {
@@ -1667,6 +1688,9 @@ func (m *memHarnessStore) ExecuteFencedForEnvAndRun(
 	emu := m.envTxMutex(envID)
 	emu.Lock()
 	defer emu.Unlock()
+	rmu := m.runTxMutex(runID)
+	rmu.Lock()
+	defer rmu.Unlock()
 
 	m.mu.RLock()
 	env, envOK := m.envs[envID]

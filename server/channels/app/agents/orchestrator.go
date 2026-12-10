@@ -468,6 +468,7 @@ type Orchestrator struct {
 	pendingReplayVersion    map[string]uint64                       // runID -> monotonic retry version for undelivered runtime request replay
 	incompleteHelloGen      map[string]uint64                       // envID -> connGen whose runner.hello did not assert active_runs_complete
 	helloCompletedGen       map[string]uint64                       // envID -> connGen whose runner.hello finished registering verified active/resumed runs
+	helloAcceptedGen        map[string]uint64                       // envID -> latest connGen whose runner.hello handshake completed (allows freshly admitted turns without enabling legacy behavior)
 	pendingFinalTextByRun   map[string]string                       // runID -> warm un-checkpointed local streamed text captured before local offline cancel
 	pendingRepairSnapshots  map[string]*DetachedRunSnapshot         // runID -> full detached warm snapshot (text + hydration/flush origin + reasoning/toolCalls/annotations) for retry repair
 	queuedRunPrompt         map[string]StartTurnRequest             // runID -> prompt metadata for queued dispatch
@@ -545,6 +546,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		pendingReplayVersion:    make(map[string]uint64),
 		incompleteHelloGen:      make(map[string]uint64),
 		helloCompletedGen:       make(map[string]uint64),
+		helloAcceptedGen:        make(map[string]uint64),
 		pendingFinalTextByRun:   make(map[string]string),
 		pendingRepairSnapshots:  make(map[string]*DetachedRunSnapshot),
 		queuedRunPrompt:         make(map[string]StartTurnRequest),
@@ -3581,7 +3583,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	if o.gateway != nil {
 		if curGen := o.gateway.CurrentConnGen(thread.EnvironmentId); curGen > 0 {
 			o.mu.Lock()
-			if o.helloCompletedGen[thread.EnvironmentId] == curGen || o.incompleteHelloGen[thread.EnvironmentId] == curGen {
+			if o.helloAcceptedGen[thread.EnvironmentId] == curGen || o.helloCompletedGen[thread.EnvironmentId] == curGen || o.incompleteHelloGen[thread.EnvironmentId] == curGen {
 				o.admittedOnGen[run.Id] = curGen
 			}
 			o.mu.Unlock()
@@ -5359,6 +5361,9 @@ func (o *Orchestrator) onRunnerReadyWithInfo(_ context.Context, envID string, co
 			next := o.nextReplaySeq.Add(1)
 			o.pendingReplayVersion[runID] = next
 			helloStartVer[runID] = next
+		}
+		if o.helloAcceptedGen[envID] < connGen {
+			o.helloAcceptedGen[envID] = connGen
 		}
 		if advertisedActiveRunsComplete {
 			if cur, ok := o.incompleteHelloGen[envID]; ok && cur <= connGen {

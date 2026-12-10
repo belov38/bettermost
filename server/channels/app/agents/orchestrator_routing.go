@@ -212,9 +212,9 @@ func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID str
 		}
 
 		verifiedHello := o.helloCompletedGen[envID] == curGen
-		legacyHelloReady := o.incompleteHelloGen[envID] == curGen
+		helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
 		locallyAdmitted := payload.RunID != "" && o.admittedOnGen[payload.RunID] == curGen
-		if freshlyAdmittedRemote && legacyHelloReady && payload.RunID != "" {
+		if freshlyAdmittedRemote && helloAccepted && payload.RunID != "" {
 			o.admittedOnGen[payload.RunID] = curGen
 			locallyAdmitted = true
 		}
