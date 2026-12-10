@@ -8031,7 +8031,14 @@ func (o *Orchestrator) scheduleRemoteAdmissionRetry(threadID, runID string, dela
 		var triggerPost *model.Post
 		prompt := queuedReq.Prompt
 		if run.TriggerPostId != "" && o.host != nil {
-			if p, pErr := o.host.GetPost(masterCtx, run.TriggerPostId); pErr == nil && p != nil {
+			p, pErr := o.host.GetPost(masterCtx, run.TriggerPostId)
+			if pErr != nil && !isStoreNotFound(pErr) {
+				// Retry transient trigger-post reads before building the payload so attachment-only
+				// turns are never dispatched without their authorized trigger post (CR #4875560034).
+				o.scheduleRemoteAdmissionRetry(threadID, runID, nextDelay)
+				return
+			}
+			if pErr == nil && p != nil {
 				triggerPost = p
 				if prompt == "" {
 					prompt = p.Message

@@ -2475,6 +2475,104 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			persisted, err := ss.Post().GetSingle(rctx, savedPost.Id, false)
 			require.NoError(t, err)
 			assert.Equal(t, "prefix + tail", persisted.Message, "competing update must never overwrite finalized post")
+
+			// CodeRabbit #4875560059: verify the reverse timeout ordering (connect_timeout=1 shorter than
+			// outer Connect deadline=4s): startup succeeds quickly, pq clears its deadline before checkTSA,
+			// and checkTSA completes after 1.3s (> connect_timeout=1s, < outer 4s) without prematurely timing out!
+			_, rewriteRevDSN := parseAndRewritePostgresDSN(t, *sqlStore.settings.DataSource)
+			lnRev, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = lnRev.Close() })
+			go func() {
+				nc, aErr := lnRev.Accept()
+				if aErr != nil {
+					return
+				}
+				defer func() { _ = nc.Close() }()
+				var hdr [8]byte
+				if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
+					return
+				}
+				msgLen := int(binary.BigEndian.Uint32(hdr[0:4]))
+				protoCode := binary.BigEndian.Uint32(hdr[4:8])
+				if protoCode == 80877103 {
+					_, _ = nc.Write([]byte{'N'})
+					if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
+						return
+					}
+					msgLen = int(binary.BigEndian.Uint32(hdr[0:4]))
+				}
+				if msgLen > 8 && msgLen < 64*1024 {
+					rem := make([]byte, msgLen-8)
+					if _, rErr := io.ReadFull(nc, rem); rErr != nil {
+						return
+					}
+				}
+				// Startup completes fast (without default_transaction_read_only so pq runs checkTSA).
+				_, _ = nc.Write([]byte{'R', 0, 0, 0, 8, 0, 0, 0, 0, 'Z', 0, 0, 0, 5, 'I'})
+				// Answer pq's checkTSA simple queries ("show transaction_read_only", "select pg_catalog.pg_is_in_recovery()").
+				// Delay the first query reply to 1.25s (> connect_timeout=1s, < outer deadline=4s).
+				qBuf := make([]byte, 512)
+				first := true
+				for {
+					n, rErr := nc.Read(qBuf)
+					if rErr != nil || n == 0 || qBuf[0] == 'X' {
+						return
+					}
+					if first {
+						first = false
+						time.Sleep(1250 * time.Millisecond)
+					}
+					val := []byte("off")
+					if strings.Contains(string(qBuf[:n]), "pg_is_in_recovery") {
+						val = []byte("f")
+					}
+					rowDescBody := []byte{
+						0, 1,
+						'c', 'o', 'l', 0,
+						0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, 0,
+					}
+					rowDesc := make([]byte, 5+len(rowDescBody))
+					rowDesc[0] = 'T'
+					binary.BigEndian.PutUint32(rowDesc[1:5], uint32(4+len(rowDescBody)))
+					copy(rowDesc[5:], rowDescBody)
+
+					dataRow := make([]byte, 5+2+4+len(val))
+					dataRow[0] = 'D'
+					binary.BigEndian.PutUint32(dataRow[1:5], uint32(4+2+4+len(val)))
+					binary.BigEndian.PutUint16(dataRow[5:7], 1)
+					binary.BigEndian.PutUint32(dataRow[7:11], uint32(len(val)))
+					copy(dataRow[11:], val)
+
+					cmdDone := []byte{'C', 0, 0, 0, 9, 'S', 'H', 'O', 'W', 0}
+					ready := []byte{'Z', 0, 0, 0, 5, 'I'}
+					_, _ = nc.Write(rowDesc)
+					_, _ = nc.Write(dataRow)
+					_, _ = nc.Write(cmdDone)
+					_, _ = nc.Write(ready)
+				}
+			}()
+
+			baseRevDSN := rewriteRevDSN(lnRev.Addr().String())
+			var revDSN string
+			if strings.HasPrefix(baseRevDSN, "postgres://") || strings.HasPrefix(baseRevDSN, "postgresql://") {
+				sep := "?"
+				if strings.Contains(baseRevDSN, "?") {
+					sep = "&"
+				}
+				revDSN = baseRevDSN + sep + "sslmode=disable&connect_timeout=1&target_session_attrs=read-write"
+			} else {
+				revDSN = baseRevDSN + " sslmode=disable connect_timeout=1 target_session_attrs=read-write"
+			}
+			revConnector, err := newTrackedPQConnector(revDSN)
+			require.NoError(t, err)
+			outerCtx, outerCancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer outerCancel()
+			conn, connErr := revConnector.Connect(outerCtx)
+			require.NoError(t, connErr, "checkTSA taking 1.25s (> connect_timeout=1s, < outer 4s) must succeed using outer Connect deadline")
+			if conn != nil {
+				_ = conn.Close()
+			}
 		})
 	})
 }

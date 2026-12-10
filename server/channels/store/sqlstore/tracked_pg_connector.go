@@ -81,9 +81,11 @@ func (c *acquiringNetConn) finishAcquire() {
 }
 
 type trackedNetConnSlot struct {
-	mu      sync.Mutex
-	ac      *acquiringNetConn
-	aborted bool
+	mu               sync.Mutex
+	ac               *acquiringNetConn
+	aborted          bool
+	outerDeadline    time.Time
+	hasOuterDeadline bool
 }
 
 func (s *trackedNetConnSlot) set(ac *acquiringNetConn) bool {
@@ -139,14 +141,21 @@ func (d *trackedPQDialer) DialContext(ctx context.Context, network, address stri
 	if err != nil {
 		return nil, err
 	}
-	// Wrap the newly dialed net.Conn in an un-clearable acquisition deadline guard BEFORE pq runs
-	// TLS handshake, PostgreSQL startup/auth, and target_session_attrs (SHOW transaction_read_only)
-	// checks. Even when connect_timeout causes pq/conn.go to call SetDeadline(time.Time{}) after
-	// startup and before checkTSA, acquiringNetConn clamps the deadline so cold acquisition can
-	// never exceed BeginBounded's lockCtx budget (Major #4).
-	dl, hasDL := ctx.Deadline()
+	// Wrap the newly dialed net.Conn in an acquisition deadline guard clamped to the outer
+	// Connect(ctx) deadline (NOT pq's shorter connect_timeout child deadline). During startup,
+	// pq's shorter connect_timeout is still honored via min(t, outerDeadline); when pq calls
+	// SetDeadline(time.Time{}) before checkTSA, acquiringNetConn restores outerDeadline instead
+	// of clearing to infinity or prematurely truncating to connect_timeout (Major #4 / CR #4875560059).
+	slot, _ := ctx.Value(trackedNetConnSlotKey{}).(*trackedNetConnSlot)
+	var dl time.Time
+	var hasDL bool
+	if slot != nil {
+		dl, hasDL = slot.outerDeadline, slot.hasOuterDeadline
+	} else {
+		dl, hasDL = ctx.Deadline()
+	}
 	ac := newAcquiringNetConn(nc, dl, hasDL)
-	if slot, ok := ctx.Value(trackedNetConnSlotKey{}).(*trackedNetConnSlot); ok && slot != nil {
+	if slot != nil {
 		if !slot.set(ac) {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
@@ -178,7 +187,11 @@ func (c *trackedPQConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	slot := &trackedNetConnSlot{}
+	outerDL, hasOuterDL := ctx.Deadline()
+	slot := &trackedNetConnSlot{
+		outerDeadline:    outerDL,
+		hasOuterDeadline: hasOuterDL,
+	}
 	// Interrupt an in-flight TLS/PostgreSQL startup/checkTSA handshake immediately on ctx.Done()
 	// by closing the underlying socket (even if pq cleared its own deadline before checkTSA).
 	stopCancel := context.AfterFunc(ctx, func() {
