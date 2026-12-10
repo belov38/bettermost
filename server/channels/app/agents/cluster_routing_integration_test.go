@@ -16094,14 +16094,27 @@ func TestCrossPod_Round22CodexFindings(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, model.AgentRunStatusQueued, r2.Status)
 
-		// Keep R1 active past the first generic drain; owner-pinned pendingRemoteAdmission retry
-		// MUST stamp Pod B's admittedOnGen[r2] cleanly!
+		// Wait for BOTH deterministic completion barriers while R1 is STILL active (Minor #6):
+		// 1. Pod A's owner-pinned pendingRemoteAdmission retry stamps Pod B's admittedOnGen[r2], AND
+		// 2. Pod A's 50ms generic drain timer actually fires, executes ListRunsByThread, and returns
+		//    (proven by drainTimers[th.Id] == nil + acquiring/releasing lockThread(th.Id) + listCalls >= 4).
 		require.Eventually(t, func() bool {
 			orchB.mu.Lock()
 			gen := orchB.admittedOnGen[r2.Id]
 			orchB.mu.Unlock()
-			return gen > 0
-		}, 3*time.Second, 15*time.Millisecond, "post-save recheck failure must still register owner-pinned admission retry delivering R2 admission to Pod B")
+			orchA.mu.Lock()
+			_, drainStillScheduled := orchA.drainTimers[th.Id]
+			_, admissionStillPending := orchA.pendingRemoteAdmission[r2.Id]
+			orchA.mu.Unlock()
+			return gen > 0 && !admissionStillPending && !drainStillScheduled && listCalls.Load() >= 4
+		}, 3*time.Second, 15*time.Millisecond, "both owner-pinned admission retry and first generic drain must run while R1 is still active")
+		// Acquire and release Pod A's thread lock to prove tryDispatchNextQueuedWithDelay has fully returned.
+		unlockA := orchA.lockThread(th.Id)
+		unlockA()
+		// Confirm R1 is still active and Pod B has NOT prematurely dispatched R2.
+		r1Check, err := baseStore.GetRun(rctx, r1.Id)
+		require.NoError(t, err)
+		require.Equal(t, model.AgentRunStatusRunning, r1Check.Status)
 
 		// Now complete R1 -> Pod B drains and dispatches R2 on its incomplete socket!
 		compData, err := json.Marshal(RunCompletedData{FinalText: "R1 complete"})
@@ -16191,5 +16204,206 @@ func TestCrossPod_Round22CodexFindings(t *testing.T) {
 		assert.False(t, hasOwner, "bulk cancellation must clear admittedOwnerByRun")
 		assert.False(t, hasRev, "bulk cancellation must clear admittedEnvRevByRun")
 		assert.False(t, hasPending, "bulk cancellation must clear pendingRemoteAdmission")
+	})
+}
+
+// TestCrossPod_Round23CodexFindings provides deterministic regression coverage for the
+// cluster/orchestrator findings from Codex Re-check v23:
+//   - Major #1: queued drain (tryDispatchNextQueuedWithDelay) and immediate local dispatch
+//     both route clustered local server.start_turn writes through the shared
+//     ExecuteFencedForEnvAndRun helper so ownership transfer AFTER master GetEnvironment
+//     still prevents Pod A's surviving verified socket from writing server.start_turn!
+//   - Major #2: HandleRemoteStartTurnWithAdmission fences (a) busy-thread threadHandoff
+//     mutation, (b) non-fresh busy-thread acknowledgement, (c) already-dispatched run
+//     acknowledgement, and (d) already-active run acknowledgement under ExecuteFencedForEnvAndRun
+//     so takeover to Pod C always rejects with ErrRunnerNotConnected and never mutates Pod B state!
+func TestCrossPod_Round23CodexFindings(t *testing.T) {
+	t.Run("Major1_queued_drain_fences_local_start_turn_write_against_ownership_transfer", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		hookStore := &round22HookStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		bus := newInMemoryClusterBus()
+		tA := bus.addNode("pod-a")
+		routerA := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: tA, KeyFn: testRouterKey, ClusterNameFn: func() string { return "r23-m1" }, Logger: host.Logger(),
+		})
+		t.Cleanup(routerA.Close)
+		orchA := NewOrchestrator(OrchestratorConfig{
+			Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), RunnerRouter: routerA, NodeID: "pod-a",
+		})
+		t.Cleanup(orchA.Shutdown)
+		routerA.BindLocalHandler(orchA)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R23 M1 Drain Fence",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+
+		// Connect a VERIFIED local socket on Pod A -> DB owner is "pod-a".
+		wsA, framesA := connectMockAuthRunner(t, orchA, env, rawToken, testCrossPodProviders())
+		defer func() { _ = wsA.Close() }()
+
+		th, err := baseStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		rQ, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusQueued,
+		})
+		require.NoError(t, err)
+
+		orchA.mu.Lock()
+		orchA.queuedRunPrompt[rQ.Id] = StartTurnRequest{Prompt: "must not write after takeover"}
+		orchA.mu.Unlock()
+
+		// Deterministic barrier: Pod A's queued drain reads env.ConnectedNodeId == "pod-a" from
+		// master GetEnvironment, builds the start_turn payload, and enters sendLocalStartTurnFenced.
+		// Right BEFORE ExecuteFencedForEnvAndRun acquires the row lock, transfer DB ownership to
+		// "pod-b" while wsA remains alive and verified on Pod A!
+		transferredCh := make(chan struct{})
+		var transferOnce atomic.Bool
+		transferOnce.Store(true)
+		hookStore.onBeforeFnc = func(envID, runID string) {
+			if envID == env.Id && runID == rQ.Id && transferOnce.CompareAndSwap(true, false) {
+				_ = baseStore.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-b", model.GetMillis())
+				close(transferredCh)
+			}
+		}
+
+		orchA.scheduleQueuedDrain(th.Id, 5*time.Millisecond)
+
+		select {
+		case <-transferredCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("queued drain did not reach ExecuteFencedForEnvAndRun")
+		}
+
+		// Acquire/release thread lock so drain finishes cleanly before assertions.
+		unlock := orchA.lockThread(th.Id)
+		unlock()
+
+		// Pod A's surviving verified socket MUST NEVER receive server.start_turn!
+		select {
+		case fA := <-framesA:
+			if fA.Type == MsgServerStartTurn {
+				t.Fatalf("Pod A must NOT write server.start_turn during queued drain after ownership transferred to Pod B: %s", string(fA.Payload))
+			}
+		case <-time.After(150 * time.Millisecond):
+		}
+		assert.False(t, orchA.isRunDispatched(rQ.Id), "fenced-out queued drain must NOT mark run as dispatched on Pod A")
+	})
+
+	t.Run("Major2_receiver_fences_busy_handoff_nonfresh_busy_and_already_dispatched_paths", func(t *testing.T) {
+		baseStore := newMemHarnessStore()
+		hookStore := &round22HookStore{memHarnessStore: baseStore}
+		host := newFakeAppHost()
+		orchB := NewOrchestrator(OrchestratorConfig{
+			Store: hookStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-b",
+		})
+		t.Cleanup(orchB.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		rawToken, hash, err := GenerateToken()
+		require.NoError(t, err)
+		env, err := baseStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+			Id: model.NewId(), OwnerUserId: ownerID, Name: "R23 M2 Receiver Fence",
+			ProvisionerKind: model.AgentProvisionerExternal, Status: model.AgentEnvStatusProvisioning,
+			AuthTokenHash: hash, WorkspaceRoot: "/workspace",
+		})
+		require.NoError(t, err)
+		wsB, framesB := connectMockAuthRunnerWithActiveRuns(t, orchB, env, rawToken, testCrossPodProviders(), nil, false)
+		defer func() { _ = wsB.Close() }()
+		genB := orchB.Gateway().CurrentConnGen(env.Id)
+		require.NotZero(t, genB)
+		freshEnv, err := baseStore.GetEnvironment(rctx, env.Id)
+		require.NoError(t, err)
+
+		th, err := baseStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		rActive, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+		rQueued, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusQueued,
+		})
+		require.NoError(t, err)
+
+		handoffPayload := &ContextHandoff{Reason: HandoffTriggerDriverSwitch, Summary: "stale handoff"}
+
+		// Transfer ownership to Pod C while Pod B's socket stays connected at genB!
+		require.NoError(t, baseStore.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-c", model.GetMillis()))
+
+		// (a) Rejected freshlyAdmitted busy-thread RPC MUST NOT mutate handoffReason or admittedOnGen!
+		_, err = orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+			RunID: rQueued.Id, ThreadID: th.Id, DriverKind: model.AgentDriverCodex,
+			Prompt: "busy fresh rejected", Handoff: handoffPayload,
+		}, true, freshEnv.UpdateAt)
+		require.ErrorIs(t, err, ErrRunnerNotConnected)
+		orchB.mu.Lock()
+		_, hasHandoff := orchB.handoffReason[th.Id]
+		_, hasAdmitted := orchB.admittedOnGen[rQueued.Id]
+		orchB.mu.Unlock()
+		assert.False(t, hasHandoff, "rejected busy-thread RPC must NOT mutate handoffReason")
+		assert.False(t, hasAdmitted, "rejected busy-thread RPC must NOT stamp admittedOnGen")
+
+		// (b) Non-fresh busy-thread RPC (freshlyAdmitted=false) after takeover to Pod C MUST be rejected!
+		_, err = orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+			RunID: rQueued.Id, ThreadID: th.Id, DriverKind: model.AgentDriverCodex,
+			Prompt: "busy non-fresh rejected", Handoff: handoffPayload,
+		}, false, freshEnv.UpdateAt)
+		require.ErrorIs(t, err, ErrRunnerNotConnected, "non-fresh busy-thread RPC after takeover to Pod C must return ErrRunnerNotConnected")
+		orchB.mu.Lock()
+		_, hasHandoff = orchB.handoffReason[th.Id]
+		orchB.mu.Unlock()
+		assert.False(t, hasHandoff, "rejected non-fresh busy-thread RPC must NOT mutate handoffReason")
+
+		// (c) Already-active run RPC after takeover to Pod C MUST be rejected (NOT acknowledged)!
+		_, err = orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+			RunID: rActive.Id, ThreadID: th.Id, DriverKind: model.AgentDriverCodex,
+			Prompt: "already active rejected after takeover",
+		}, false, freshEnv.UpdateAt)
+		require.ErrorIs(t, err, ErrRunnerNotConnected, "already-active run RPC after takeover to Pod C must return ErrRunnerNotConnected")
+
+		// (d) Already-dispatched run RPC (dispatchedRuns[runID] == genB) after takeover to Pod C MUST be rejected!
+		thIdle, err := baseStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: model.NewId(), BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+		})
+		require.NoError(t, err)
+		rDisp, err := baseStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: thIdle.Id, ResponsePostId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusQueued,
+		})
+		require.NoError(t, err)
+		orchB.markRunDispatched(rDisp.Id, genB)
+
+		_, err = orchB.HandleRemoteStartTurnWithAdmission(context.Background(), env.Id, ServerStartTurnPayload{
+			RunID: rDisp.Id, ThreadID: thIdle.Id, DriverKind: model.AgentDriverCodex,
+			Prompt: "already dispatched rejected after takeover",
+		}, false, freshEnv.UpdateAt)
+		require.ErrorIs(t, err, ErrRunnerNotConnected, "already-dispatched run RPC after takeover to Pod C must return ErrRunnerNotConnected")
+
+		select {
+		case fB := <-framesB:
+			if fB.Type == MsgServerStartTurn {
+				t.Fatalf("superseded Pod B socket must NEVER receive server.start_turn: %s", string(fB.Payload))
+			}
+		case <-time.After(120 * time.Millisecond):
+		}
 	})
 }

@@ -455,6 +455,7 @@ type sqlxTxWrapper struct {
 	dbw          *sqlxDBWrapper
 	ctx          context.Context
 	trackedConn  *trackedDriverConn
+	committed    bool
 }
 
 func newSqlxTxWrapper(tx *sqlx.Tx, timeout time.Duration, trace bool, dbw *sqlxDBWrapper) *sqlxTxWrapper {
@@ -475,7 +476,11 @@ func (w *sqlxTxWrapper) queryContext() (context.Context, context.CancelFunc) {
 }
 
 func (w *sqlxTxWrapper) Commit() error {
-	return w.tx.Commit()
+	if err := w.tx.Commit(); err != nil {
+		return err
+	}
+	w.committed = true
+	return nil
 }
 
 // SetTransportDeadline enforces a real TCP net.Conn deadline on the transaction's dedicated
@@ -544,6 +549,7 @@ func (w *sqlxTxWrapper) CommitWithAbsoluteDeadline(deadline time.Time, txCancel 
 		}
 		return err
 	}
+	w.committed = true
 	if w.trackedConn != nil {
 		w.trackedConn.clearNetDeadline()
 	}
@@ -552,9 +558,22 @@ func (w *sqlxTxWrapper) CommitWithAbsoluteDeadline(deadline time.Time, txCancel 
 
 func (w *sqlxTxWrapper) Rollback() error {
 	if w.trackedConn != nil {
+		if w.committed {
+			return w.tx.Rollback()
+		}
+		if w.ctx != nil && w.ctx.Err() != nil {
+			// Context already cancelled: database/sql's async awaitDone goroutine may already
+			// hold the driver conn mutex waiting on a stalled ROLLBACK reply; poison and close
+			// the socket immediately instead of clearing the deadline (Major #4).
+			w.trackedConn.poisonAndClose()
+			return w.tx.Rollback()
+		}
 		w.trackedConn.setNetDeadline(time.Now().Add(2 * time.Second))
 		err := w.tx.Rollback()
-		if err != nil && err != sql.ErrTxDone {
+		if err != nil {
+			// On an uncommitted transaction, ANY rollback error (including sql.ErrTxDone from
+			// database/sql's async cancellation rollback) must poison and close the connection
+			// instead of clearing its deadline (Major #4).
 			w.trackedConn.poisonAndClose()
 		} else {
 			w.trackedConn.clearNetDeadline()
@@ -565,17 +584,25 @@ func (w *sqlxTxWrapper) Rollback() error {
 }
 
 // RollbackWithAbsoluteDeadline enforces deadline across ROLLBACK on a tracked connection,
-// immediately poisoning and closing the connection if deadline has already expired or rollback fails.
+// immediately poisoning and closing the connection if deadline has already expired, the tx
+// context is already cancelled, or rollback fails (including sql.ErrTxDone) (Major #4).
 func (w *sqlxTxWrapper) RollbackWithAbsoluteDeadline(deadline time.Time) error {
 	if w.trackedConn != nil {
+		if w.committed {
+			return w.tx.Rollback()
+		}
 		if time.Until(deadline) <= 0 {
 			w.trackedConn.poisonAndClose()
 			_ = w.tx.Rollback()
 			return context.DeadlineExceeded
 		}
+		if w.ctx != nil && w.ctx.Err() != nil {
+			w.trackedConn.poisonAndClose()
+			return w.tx.Rollback()
+		}
 		w.trackedConn.setNetDeadline(deadline)
 		err := w.tx.Rollback()
-		if err != nil && err != sql.ErrTxDone {
+		if err != nil {
 			w.trackedConn.poisonAndClose()
 		} else {
 			w.trackedConn.clearNetDeadline()

@@ -271,6 +271,93 @@ func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID str
 	return targetGen, nil
 }
 
+// sendLocalStartTurnFenced is the shared clustered local start_turn helper used by BOTH
+// local clustered dispatch (StartTurn / tryDispatchNextQueuedWithDelay) and remote receiver
+// dispatch (HandleRemoteStartTurnWithAdmission). It holds ExecuteFencedForEnvAndRun
+// (AgentEnvironments FOR UPDATE + AgentRuns FOR UPDATE, requiring exact non-empty
+// ConnectedNodeId == o.nodeID) through the generation-pinned gateway write so an ownership
+// transfer to another pod can NEVER race with local start_turn dispatch (Majors #1 & #2).
+// Strict canonical lock order: lockThread -> SQL (ExecuteFencedForEnvAndRun) -> g.mu -> o.mu
+// (NEVER acquires envMu while holding SQL!).
+func (o *Orchestrator) sendLocalStartTurnFenced(
+	ctx context.Context,
+	masterCtx request.CTX,
+	envID string,
+	payload ServerStartTurnPayload,
+	freshlyAdmitted bool,
+	observedEnvRev int64,
+) (uint64, error) {
+	if o.gateway == nil {
+		return 0, ErrRunnerNotConnected
+	}
+	if o.store == nil || payload.RunID == "" {
+		return o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, o.nodeID, observedEnvRev)
+	}
+	var gen uint64
+	fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, payload.RunID, o.nodeID, true, func(fenceCtx context.Context) error {
+		curGen, helloRev := o.gateway.CurrentConnGenAndRev(envID)
+		if curGen == 0 {
+			return ErrRunnerNotConnected
+		}
+		o.mu.Lock()
+		prevGen := o.dispatchedRuns[payload.RunID]
+		if prevGen == curGen {
+			gen = curGen
+			o.mu.Unlock()
+			return nil
+		}
+		verifiedHello := o.helloCompletedGen[envID] == curGen
+		helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
+		locallyAdmitted := o.admittedOnGen[payload.RunID] == curGen
+		if freshlyAdmitted && helloAccepted && prevGen == 0 {
+			if verifiedHello || (observedEnvRev > 0 && helloRev > 0 && observedEnvRev >= helloRev) {
+				o.admittedOnGen[payload.RunID] = curGen
+				locallyAdmitted = true
+			} else if !verifiedHello && observedEnvRev > 0 && helloRev > 0 && observedEnvRev < helloRev {
+				o.mu.Unlock()
+				return ErrRunnerConnChanged
+			}
+		}
+		if !verifiedHello && !locallyAdmitted {
+			o.mu.Unlock()
+			return ErrRunnerNotConnected
+		}
+		o.dispatchedRuns[payload.RunID] = curGen
+		o.mu.Unlock()
+
+		// Clamp write context to the earlier of fenceCtx and caller ctx so neither outlives the fence.
+		writeCtx := fenceCtx
+		var cancelWrite context.CancelFunc
+		if callerDL, hasCallerDL := ctx.Deadline(); hasCallerDL {
+			writeCtx, cancelWrite = context.WithDeadline(fenceCtx, callerDL)
+			defer cancelWrite()
+		}
+		outcome, sendErr := o.gateway.SendCommandSyncForGenWithOutcome(writeCtx, envID, curGen, MsgServerStartTurn, payload)
+		if sendErr != nil {
+			if outcome == CommandRejectedPreWrite {
+				o.mu.Lock()
+				if o.dispatchedRuns[payload.RunID] == curGen {
+					delete(o.dispatchedRuns, payload.RunID)
+				}
+				o.mu.Unlock()
+			}
+			if errors.Is(sendErr, ErrRunnerConnChanged) {
+				return ErrRunnerNotConnected
+			}
+			return sendErr
+		}
+		gen = curGen
+		return nil
+	})
+	if fenceErr != nil {
+		return 0, fenceErr
+	}
+	if !fenced {
+		return 0, ErrRunnerNotConnected
+	}
+	return gen, nil
+}
+
 func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool, capturedOwnerNodeID string, observedEnvRev int64) (uint64, bool, error) {
 	capturedOwnerNodeID = strings.TrimSpace(capturedOwnerNodeID)
 	// Require exact recipient match against capturedOwnerNodeID: if SaveRun captured ownership
@@ -278,6 +365,10 @@ func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx requ
 	// stale socket on this pod (Major #3).
 	if capturedOwnerNodeID == "" || capturedOwnerNodeID == o.nodeID {
 		if o.gateway != nil && o.gateway.IsConnected(envID) {
+			if o.runnerRouter != nil && o.store != nil && payload.RunID != "" {
+				gen, err := o.sendLocalStartTurnFenced(ctx, masterCtx, envID, payload, freshlyAdmitted, observedEnvRev)
+				return gen, false, err
+			}
 			gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted, capturedOwnerNodeID, observedEnvRev)
 			return gen, false, err
 		}
@@ -679,17 +770,38 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 		defer unlockThread()
 	}
 
-	if o.isRunDispatchedOnConn(envID, payload.RunID) {
-		if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
-			return gen, nil
-		}
-	}
-
 	var logger mlog.LoggerIFace
 	if o.host != nil {
 		logger = o.host.Logger()
 	}
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
+
+	// Helper to acknowledge an already-active run ONLY while verifying exact ownership under
+	// ExecuteFencedForEnvAndRun so takeover to Pod C is never falsely acknowledged (Major #2).
+	ackActiveRunFenced := func(runID string) (uint64, error) {
+		if o.store == nil || runID == "" {
+			if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
+				return gen, nil
+			}
+			return 0, ErrRunnerNotConnected
+		}
+		var ackGen uint64
+		fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, runID, o.nodeID, true, func(_ context.Context) error {
+			curGen, _ := o.gateway.CurrentConnGenAndRev(envID)
+			if curGen == 0 {
+				return ErrRunnerNotConnected
+			}
+			ackGen = curGen
+			return nil
+		})
+		if fenceErr != nil {
+			return 0, fenceErr
+		}
+		if !fenced || ackGen == 0 {
+			return 0, ErrRunnerNotConnected
+		}
+		return ackGen, nil
+	}
 
 	var run *model.AgentRun
 	var thread *model.AgentThread
@@ -705,9 +817,7 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 			run = r
 			if r.Status != model.AgentRunStatusQueued {
 				if r.Status.IsActive() {
-					if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
-						return gen, nil
-					}
+					return ackActiveRunFenced(r.Id)
 				}
 				return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
 			}
@@ -738,9 +848,7 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 					foundTarget = true
 					if r.Status != model.AgentRunStatusQueued {
 						if r.Status.IsActive() {
-							if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
-								return gen, nil
-							}
+							return ackActiveRunFenced(r.Id)
 						}
 						return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
 					}
@@ -750,19 +858,13 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 					r.Status == model.AgentRunStatusWaitingApproval ||
 					r.Status == model.AgentRunStatusWaitingInput ||
 					(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(envID, r.Id)) {
-					// Another run is already executing or in-flight on this thread; transfer any explicit
-					// handoff intent to this socket-owning pod, bind fresh remote admission to our
-					// current socket generation BEFORE deferring (so drain on a legacy incomplete
-					// socket succeeds once the active run completes, Major #3), and leave payload.RunID
-					// queued in Postgres so finalizeRun -> tryDispatchNextQueued drains it in order.
-					if payload.Handoff != nil && payload.Handoff.Reason != "" {
-						o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
-					}
-					if freshlyAdmitted && payload.RunID != "" && o.gateway != nil {
+					// Another run is already executing or in-flight on this thread.
+					// Execute ALL ownership-dependent acknowledgements, fresh admission stamps,
+					// and thread handoff mutations STRICTLY INSIDE ExecuteFencedForEnvAndRun
+					// requiring exact non-empty ConnectedNodeId == o.nodeID so a rejected RPC
+					// after takeover to Pod C NEVER mutates handoff or returns false success (Majors #1 & #2).
+					if freshlyAdmitted && payload.RunID != "" {
 						// Lock order: lockThread -> envMu (WithEnvConnGenAndRev) -> SQL (ExecuteFencedForEnvAndRun) -> o.mu.
-						// Require exact non-empty owner match (ConnectedNodeId == o.nodeID) serialized under
-						// AgentEnvironments FOR UPDATE so ownership transfer to Pod C or cleared ownership ("")
-						// can NEVER race with deferred admission (Major #1).
 						_, admitErr := o.gateway.WithEnvConnGenAndRev(envID, func(curGen uint64, helloRev int64) (bool, error) {
 							if curGen == 0 {
 								return false, ErrRunnerNotConnected
@@ -780,6 +882,9 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 							}
 							if o.store != nil {
 								fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, payload.RunID, o.nodeID, true, func(_ context.Context) error {
+									if payload.Handoff != nil && payload.Handoff.Reason != "" {
+										o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
+									}
 									o.mu.Lock()
 									defer o.mu.Unlock()
 									if o.dispatchedRuns[payload.RunID] == 0 {
@@ -795,6 +900,9 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 								}
 								return true, nil
 							}
+							if payload.Handoff != nil && payload.Handoff.Reason != "" {
+								o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
+							}
 							o.mu.Lock()
 							defer o.mu.Unlock()
 							if o.dispatchedRuns[payload.RunID] == 0 {
@@ -806,19 +914,28 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 							return 0, admitErr
 						}
 					} else if o.store != nil {
-						// Even without a fresh admission stamp, verify exact non-empty ownership before
-						// acknowledging a busy-thread deferred turn so Pod A does not drop its retry on
-						// a superseded owner (Major #1).
-						env, envErr := o.store.GetEnvironment(masterCtx, envID)
-						if envErr != nil {
-							if isStoreNotFound(envErr) {
-								return 0, ErrRunnerNotConnected
-							}
-							return 0, envErr
+						fenceRunID := payload.RunID
+						if fenceRunID == "" {
+							fenceRunID = r.Id
 						}
-						if env == nil || env.DeleteAt != 0 || strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+						fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, fenceRunID, o.nodeID, true, func(_ context.Context) error {
+							curGen, _ := o.gateway.CurrentConnGenAndRev(envID)
+							if curGen == 0 {
+								return ErrRunnerNotConnected
+							}
+							if payload.Handoff != nil && payload.Handoff.Reason != "" {
+								o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
+							}
+							return nil
+						})
+						if fenceErr != nil {
+							return 0, fenceErr
+						}
+						if !fenced {
 							return 0, ErrRunnerNotConnected
 						}
+					} else if payload.Handoff != nil && payload.Handoff.Reason != "" {
+						o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
 					}
 					return 0, nil
 				}
@@ -829,80 +946,16 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 		}
 	}
 
-	// Serialize immediate remote start_turn dispatch with ownership transfer under the bounded
-	// AgentEnvironments FOR UPDATE + AgentRuns FOR UPDATE row lock, requiring an exact non-empty
-	// owner match (ConnectedNodeId == o.nodeID, rejecting "" and any other pod) so Pod C cannot
-	// take ownership concurrently with Pod B writing server.start_turn (Major #1).
-	// Lock order: lockThread -> SQL (ExecuteFencedForEnvAndRun) -> g.mu -> o.mu (NEVER acquires envMu under SQL!).
+	// Route immediate dispatch (including already-dispatched idempotency checks!) through the
+	// shared ownership-fenced local send helper (Majors #1 & #2).
 	var (
 		gen uint64
 		err error
 	)
-	if o.store != nil && payload.RunID != "" && o.gateway != nil {
-		masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()).WithContext(ctx))
-		fenced, fenceErr := o.store.ExecuteFencedForEnvAndRun(masterCtx, envID, payload.RunID, o.nodeID, true, func(fenceCtx context.Context) error {
-			curGen, helloRev := o.gateway.CurrentConnGenAndRev(envID)
-			if curGen == 0 {
-				return ErrRunnerNotConnected
-			}
-			o.mu.Lock()
-			prevGen := o.dispatchedRuns[payload.RunID]
-			if prevGen == curGen {
-				gen = curGen
-				o.mu.Unlock()
-				return nil
-			}
-			verifiedHello := o.helloCompletedGen[envID] == curGen
-			helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
-			locallyAdmitted := o.admittedOnGen[payload.RunID] == curGen
-			if freshlyAdmitted && helloAccepted && prevGen == 0 {
-				if verifiedHello || (observedEnvRev > 0 && helloRev > 0 && observedEnvRev >= helloRev) {
-					o.admittedOnGen[payload.RunID] = curGen
-					locallyAdmitted = true
-				} else if !verifiedHello && observedEnvRev > 0 && helloRev > 0 && observedEnvRev < helloRev {
-					o.mu.Unlock()
-					return ErrRunnerConnChanged
-				}
-			}
-			if !verifiedHello && !locallyAdmitted {
-				o.mu.Unlock()
-				return ErrRunnerNotConnected
-			}
-			o.dispatchedRuns[payload.RunID] = curGen
-			o.mu.Unlock()
-
-			// Clamp write context to the earlier of fenceCtx and caller ctx so neither outlives the fence.
-			writeCtx := fenceCtx
-			var cancelWrite context.CancelFunc
-			if callerDL, hasCallerDL := ctx.Deadline(); hasCallerDL {
-				writeCtx, cancelWrite = context.WithDeadline(fenceCtx, callerDL)
-				defer cancelWrite()
-			}
-			outcome, sendErr := o.gateway.SendCommandSyncForGenWithOutcome(writeCtx, envID, curGen, MsgServerStartTurn, payload)
-			if sendErr != nil {
-				if outcome == CommandRejectedPreWrite {
-					o.mu.Lock()
-					if o.dispatchedRuns[payload.RunID] == curGen {
-						delete(o.dispatchedRuns, payload.RunID)
-					}
-					o.mu.Unlock()
-				}
-				if errors.Is(sendErr, ErrRunnerConnChanged) {
-					return ErrRunnerNotConnected
-				}
-				return sendErr
-			}
-			gen = curGen
-			return nil
-		})
-		if fenceErr != nil {
-			err = fenceErr
-		} else if !fenced {
-			err = ErrRunnerNotConnected
-		}
+	if o.store != nil && payload.RunID != "" {
+		gen, err = o.sendLocalStartTurnFenced(ctx, masterCtx, envID, payload, freshlyAdmitted, observedEnvRev)
 	} else {
 		if o.store != nil {
-			masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()).WithContext(ctx))
 			env, envErr := o.store.GetEnvironment(masterCtx, envID)
 			if envErr != nil {
 				if isStoreNotFound(envErr) {

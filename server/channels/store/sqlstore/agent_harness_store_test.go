@@ -2858,6 +2858,271 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.Error(t, updErr, "UpdateIfUnmodified must fail when BEGIN reply is withheld")
 			assert.Less(t, elapsed, 3*time.Second, "UpdateIfUnmodified must clamp longer caller deadline to QueryTimeout (1s) and abort stalled BEGIN promptly")
 		})
+
+		t.Run("Round23_Major4_UpdateIfUnmodified_early_caller_cancel_with_stalled_ROLLBACK_does_not_hang", func(t *testing.T) {
+			dsn := model.SafeDereference(sqlStore.settings.DataSource)
+			require.NotEmpty(t, dsn)
+			targetHostPort, rewriteDSN := parseAndRewritePostgresDSN(t, dsn)
+
+			var armRollbackSuppress atomic.Bool
+			forUpdateSeenCh := make(chan struct{}, 1)
+			rollbackSeenCh := make(chan struct{}, 1)
+			releaseProxy := make(chan struct{})
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			var proxyWG sync.WaitGroup
+			t.Cleanup(func() {
+				close(releaseProxy)
+				_ = ln.Close()
+				proxyWG.Wait()
+			})
+
+			proxyWG.Go(func() {
+				for {
+					clientConn, aErr := ln.Accept()
+					if aErr != nil {
+						return
+					}
+					proxyWG.Go(func() {
+						defer clientConn.Close()
+						serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
+						if dialErr != nil {
+							return
+						}
+						defer serverConn.Close()
+
+						var suppressReply atomic.Bool
+						proxyWG.Go(func() {
+							buf := make([]byte, 4096)
+							for {
+								n, rErr := serverConn.Read(buf)
+								if n > 0 && !suppressReply.Load() {
+									if _, wErr := clientConn.Write(buf[:n]); wErr != nil {
+										return
+									}
+								}
+								if rErr != nil {
+									if !suppressReply.Load() {
+										_ = clientConn.Close()
+									}
+									return
+								}
+							}
+						})
+
+						// Forward startup packet(s).
+						var hdr4 [4]byte
+						for {
+							if _, rErr := io.ReadFull(clientConn, hdr4[:]); rErr != nil {
+								return
+							}
+							pktLen := int(binary.BigEndian.Uint32(hdr4[:]))
+							if pktLen < 4 || pktLen > 1<<20 {
+								return
+							}
+							body := make([]byte, pktLen-4)
+							if _, rErr := io.ReadFull(clientConn, body); rErr != nil {
+								return
+							}
+							if _, wErr := serverConn.Write(append(hdr4[:], body...)); wErr != nil {
+								return
+							}
+							if pktLen == 8 && binary.BigEndian.Uint32(body) == 80877103 {
+								continue
+							}
+							break
+						}
+
+						// Forward framed frontend messages; signal on FOR UPDATE and withhold reply on ROLLBACK.
+						var msgHdr [5]byte
+						for {
+							if _, rErr := io.ReadFull(clientConn, msgHdr[:]); rErr != nil {
+								return
+							}
+							msgType := msgHdr[0]
+							msgLen := int(binary.BigEndian.Uint32(msgHdr[1:5]))
+							if msgLen < 4 || msgLen > 4<<20 {
+								return
+							}
+							payload := make([]byte, msgLen-4)
+							if _, rErr := io.ReadFull(clientConn, payload); rErr != nil {
+								return
+							}
+							upper := bytes.ToUpper(payload)
+							if (msgType == 'Q' || msgType == 'P') && bytes.Contains(upper, []byte("FOR UPDATE")) {
+								select {
+								case forUpdateSeenCh <- struct{}{}:
+								default:
+								}
+							}
+							if armRollbackSuppress.Load() && (msgType == 'Q' || msgType == 'P') && bytes.Contains(upper, []byte("ROLLBACK")) {
+								suppressReply.Store(true)
+								select {
+								case rollbackSeenCh <- struct{}{}:
+								default:
+								}
+								_, _ = serverConn.Write(append(msgHdr[:], payload...))
+								<-releaseProxy
+								return
+							}
+							if _, wErr := serverConn.Write(append(msgHdr[:], payload...)); wErr != nil {
+								return
+							}
+						}
+					})
+				}
+			})
+
+			proxyDSN := rewriteDSN(ln.Addr().String())
+			proxySettings := *sqlStore.settings
+			proxySettings.DataSource = &proxyDSN
+			proxySettings.DataSourceReplicas = []string{}
+			proxySettings.DataSourceSearchReplicas = []string{}
+			proxySettings.MaxOpenConns = model.NewPointer(2)
+			proxySettings.MaxIdleConns = model.NewPointer(1)
+			proxySettings.QueryTimeout = model.NewPointer(5)
+
+			proxyStore, err := New(proxySettings, rctx.Logger(), nil)
+			require.NoError(t, err)
+			t.Cleanup(proxyStore.Close)
+
+			ownerID := model.NewId()
+			ch := &model.Channel{TeamId: model.NewId(), DisplayName: "R23 M4", Name: "r23-m4-" + model.NewId(), Type: model.ChannelTypeOpen}
+			savedCh, err := proxyStore.Channel().Save(rctx, ch, -1)
+			require.NoError(t, err)
+			savedPost, err := proxyStore.Post().Save(rctx, &model.Post{
+				UserId:    ownerID,
+				ChannelId: savedCh.Id,
+				Message:   "prefix",
+				Props:     model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+			})
+			require.NoError(t, err)
+
+			// (a) Deterministic sql.ErrTxDone test: start an in-flight rollback on detTx (just like
+			// database/sql's async awaitDone goroutine) that sends ROLLBACK and blocks on the proxy's
+			// withheld reply while holding tx.dc.Lock(), THEN invoke RollbackWithAbsoluteDeadline with
+			// a still-future deadline (and non-cancelled ctx!) followed by closeConn().
+			// RollbackWithAbsoluteDeadline MUST observe sql.ErrTxDone AND poison/close the socket
+			// instead of clearing its TCP deadline and hanging closeConn()!
+			armRollbackSuppress.Store(true)
+			detCtx, detCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer detCancel()
+			detTx, detCloseConn, detErr := proxyStore.GetMaster().BeginBounded(detCtx, detCtx, nil)
+			require.NoError(t, detErr)
+			detTx.SetTransportDeadline(time.Now().Add(5 * time.Second))
+			inFlightRollbackDone := make(chan error, 1)
+			go func() {
+				inFlightRollbackDone <- detTx.tx.Rollback()
+			}()
+			select {
+			case <-rollbackSeenCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("proxy did not observe in-flight ROLLBACK")
+			}
+			rbStart := time.Now()
+			rbErr := detTx.RollbackWithAbsoluteDeadline(time.Now().Add(5 * time.Second))
+			detCloseConn()
+			assert.ErrorIs(t, rbErr, sql.ErrTxDone, "RollbackWithAbsoluteDeadline must observe sql.ErrTxDone when another goroutine already claimed rollback")
+			assert.Less(t, time.Since(rbStart), 2*time.Second, "RollbackWithAbsoluteDeadline + closeConn must return promptly after sql.ErrTxDone with withheld ROLLBACK reply")
+			select {
+			case inFlightErr := <-inFlightRollbackDone:
+				require.Error(t, inFlightErr, "in-flight ROLLBACK goroutine must unblock with error after poisonAndClose")
+			case <-time.After(2 * time.Second):
+				t.Fatal("in-flight ROLLBACK goroutine did not unblock after poisonAndClose")
+			}
+
+			// (b) End-to-end UpdateIfUnmodified early caller cancel while blocked on FOR UPDATE
+			// with withheld ROLLBACK replies.
+			holderTx, err := sqlStore.GetMaster().Begin()
+			require.NoError(t, err)
+			defer func() { _ = holderTx.Rollback() }()
+			var lockedID string
+			require.NoError(t, holderTx.Get(&lockedID, "SELECT Id FROM Posts WHERE Id = $1 FOR UPDATE", savedPost.Id))
+
+			callerCtx, callerCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer callerCancel()
+
+			newPost := savedPost.Clone()
+			newPost.Message = "prefix + tail"
+			newPost.AddProp("harness_status", string(model.AgentRunStatusInterrupted))
+
+			doneCh := make(chan error, 1)
+			go func() {
+				_, uErr := proxyStore.Post().UpdateIfUnmodified(rctx.WithContext(callerCtx), newPost, savedPost, savedPost.UpdateAt, true)
+				doneCh <- uErr
+			}()
+
+			// Wait until UpdateIfUnmodified's FOR UPDATE is in flight, then cancel early!
+			select {
+			case <-forUpdateSeenCh:
+			case <-time.After(3 * time.Second):
+				t.Fatal("proxy did not observe FOR UPDATE from UpdateIfUnmodified")
+			}
+			time.Sleep(40 * time.Millisecond)
+			cancelStart := time.Now()
+			callerCancel()
+
+			select {
+			case updErr := <-doneCh:
+				require.Error(t, updErr, "cancelled UpdateIfUnmodified must return an error")
+				assert.Less(t, time.Since(cancelStart), 2*time.Second,
+					"UpdateIfUnmodified must poison/close the connection and return promptly when ROLLBACK reply is withheld after early caller cancel")
+			case <-time.After(4 * time.Second):
+				t.Fatal("UpdateIfUnmodified hung during uncommitted rollback cleanup / closeConn after early caller cancel")
+			}
+		})
+
+		t.Run("Round23_Major5_UpdateIfUnmodified_cold_maxPostSize_succeeds_with_MaxOpenConns_1", func(t *testing.T) {
+			dsn := model.SafeDereference(sqlStore.settings.DataSource)
+			require.NotEmpty(t, dsn)
+
+			// Seed a post via the outer sqlStore so coldStore's maxPostSizeCached remains completely cold (0).
+			ownerID := model.NewId()
+			ch := &model.Channel{TeamId: model.NewId(), DisplayName: "R23 M5", Name: "r23-m5-" + model.NewId(), Type: model.ChannelTypeOpen}
+			savedCh, err := sqlStore.Channel().Save(rctx, ch, -1)
+			require.NoError(t, err)
+			savedPost, err := sqlStore.Post().Save(rctx, &model.Post{
+				UserId:    ownerID,
+				ChannelId: savedCh.Id,
+				Message:   "cold prefix",
+				Props:     model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+			})
+			require.NoError(t, err)
+
+			// Open a fresh SqlStore with zero replicas, let New() finish schema checks, then clamp
+			// MaxOpenConns=1 so any second pool checkout while holding tx would immediately self-deadlock!
+			coldSettings := *sqlStore.settings
+			coldSettings.DataSource = &dsn
+			coldSettings.DataSourceReplicas = []string{}
+			coldSettings.DataSourceSearchReplicas = []string{}
+			coldSettings.MaxOpenConns = model.NewPointer(2)
+			coldSettings.MaxIdleConns = model.NewPointer(1)
+			coldSettings.QueryTimeout = model.NewPointer(3)
+
+			coldStore, err := New(coldSettings, rctx.Logger(), nil)
+			require.NoError(t, err)
+			t.Cleanup(coldStore.Close)
+			coldStore.GetMaster().DB().SetMaxOpenConns(1)
+			coldStore.GetMaster().DB().SetMaxIdleConns(1)
+
+			coldPostStore, ok := coldStore.Post().(*SqlPostStore)
+			require.True(t, ok, "expected *SqlPostStore")
+			require.Zero(t, coldPostStore.maxPostSizeCached.Load(), "maxPostSizeCached must start cold (0)")
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			newPost := savedPost.Clone()
+			newPost.Message = "cold prefix + tail"
+			newPost.AddProp("harness_status", string(model.AgentRunStatusInterrupted))
+
+			start := time.Now()
+			updated, err := coldStore.Post().UpdateIfUnmodified(rctx.WithContext(ctx), newPost, savedPost, savedPost.UpdateAt, true)
+			require.NoError(t, err, "UpdateIfUnmodified must compute cold maxPostSize inside tx without deadlocking a MaxOpenConns=1 pool")
+			assert.Less(t, time.Since(start), 2*time.Second)
+			assert.Equal(t, "cold prefix + tail", updated.Message)
+			assert.Greater(t, coldPostStore.maxPostSizeCached.Load(), int64(0), "successful in-tx maxPostSize query must populate cache")
+		})
 	})
 }
 

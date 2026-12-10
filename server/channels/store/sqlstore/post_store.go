@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pkg/errors"
@@ -64,8 +65,7 @@ func appendMembershipSystemPostsExcludeCondition(query sq.SelectBuilder, tableAl
 type SqlPostStore struct {
 	*SqlStore
 	metrics           einterfaces.MetricsInterface
-	maxPostSizeOnce   sync.Once
-	maxPostSizeCached int
+	maxPostSizeCached atomic.Int64
 
 	// postsQuery is a starting point for queries that return one or more Posts.
 	postsQuery sq.SelectBuilder
@@ -175,9 +175,8 @@ func postSliceCoalesceQuery() string {
 
 func newSqlPostStore(sqlStore *SqlStore, metrics einterfaces.MetricsInterface) store.PostStore {
 	s := &SqlPostStore{
-		SqlStore:          sqlStore,
-		metrics:           metrics,
-		maxPostSizeCached: model.PostMessageMaxRunesV1,
+		SqlStore: sqlStore,
+		metrics:  metrics,
 	}
 
 	s.postsQuery = s.getQueryBuilder().
@@ -565,7 +564,10 @@ func (s *SqlPostStore) UpdateIfUnmodified(
 	newPost.UpdateAt = now
 	newPost.PreCommit()
 
-	maxPostSize := s.GetMaxPostSize()
+	maxPostSize, err := s.getMaxPostSizeInTx(tx)
+	if err != nil {
+		return nil, err
+	}
 	if appErr := newPost.IsValid(maxPostSize); appErr != nil {
 		err = appErr
 		return nil, err
@@ -3079,20 +3081,22 @@ func (s *SqlPostStore) GetOldest() (*model.Post, error) {
 	return &post, nil
 }
 
+const maxPostSizeQuery = `
+	SELECT
+		COALESCE(character_maximum_length, 0)
+	FROM
+		information_schema.columns
+	WHERE
+		table_name = 'posts'
+	AND	column_name = 'message'
+`
+
 func (s *SqlPostStore) determineMaxPostSize() int {
 	var maxPostSizeBytes int32
 
 	// The Post.Message column in Postgres has historically been VARCHAR(4000), but
 	// may be manually enlarged to support longer posts.
-	if err := s.GetReplica().Get(&maxPostSizeBytes, `
-		SELECT
-			COALESCE(character_maximum_length, 0)
-		FROM
-			information_schema.columns
-		WHERE
-			table_name = 'posts'
-		AND	column_name = 'message'
-	`); err != nil {
+	if err := s.GetReplica().Get(&maxPostSizeBytes, maxPostSizeQuery); err != nil {
 		mlog.Warn("Unable to determine the maximum supported post size", mlog.Err(err))
 	}
 
@@ -3106,10 +3110,28 @@ func (s *SqlPostStore) determineMaxPostSize() int {
 
 // GetMaxPostSize returns the maximum number of runes that may be stored in a post.
 func (s *SqlPostStore) GetMaxPostSize() int {
-	s.maxPostSizeOnce.Do(func() {
-		s.maxPostSizeCached = s.determineMaxPostSize()
-	})
-	return s.maxPostSizeCached
+	if cached := s.maxPostSizeCached.Load(); cached > 0 {
+		return int(cached)
+	}
+	maxPostSize := s.determineMaxPostSize()
+	s.maxPostSizeCached.Store(int64(maxPostSize))
+	return maxPostSize
+}
+
+// getMaxPostSizeInTx returns the cached max post size or queries information_schema.columns
+// directly on tx so bounded transactions (including MaxOpenConns=1 pools) never open a second
+// unbounded pool connection while holding the Posts row lock (Major #5).
+func (s *SqlPostStore) getMaxPostSizeInTx(tx *sqlxTxWrapper) (int, error) {
+	if cached := s.maxPostSizeCached.Load(); cached > 0 {
+		return int(cached), nil
+	}
+	var maxPostSizeBytes int32
+	if err := tx.Get(&maxPostSizeBytes, maxPostSizeQuery); err != nil {
+		return 0, errors.Wrap(err, "failed to determine maximum post size in transaction")
+	}
+	maxPostSize := max(int(maxPostSizeBytes)/4, model.PostMessageMaxRunesV2)
+	s.maxPostSizeCached.Store(int64(maxPostSize))
+	return maxPostSize, nil
 }
 
 func (s *SqlPostStore) GetPostAuthorIDsForTeam(teamName string, includeArchivedChannels bool) ([]string, error) {

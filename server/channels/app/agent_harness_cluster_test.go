@@ -518,3 +518,310 @@ func TestAgentHarness_UpdateResponsePostIfUnmodifiedAppPath(t *testing.T) {
 		assert.Equal(t, string(model.AgentRunStatusRunning), stored.GetProp("harness_status"))
 	})
 }
+
+// TestAgentHarnessDisplayFilteringWithMessagesWillBeConsumed verifies Round 23 Major #3:
+//   - GetConversation applies MessagesWillBeConsumed display hooks to BOTH live stream snapshots
+//     AND persisted AgentTurnItemKindText items (and honors shortened/cleared redactions).
+//   - GetAIThreads honors a root post intentionally cleared to "" by MessagesWillBeConsumed
+//     instead of falling back to an unredacted thread.Title.
+func TestAgentHarnessDisplayFilteringWithMessagesWillBeConsumed(t *testing.T) {
+	sqlSettings := mainHelper.GetSQLSettings()
+	if sqlSettings == nil || model.SafeDereference(sqlSettings.DriverName) != model.DatabaseDriverPostgres {
+		t.Skip("requires PostgreSQL test database")
+	}
+	masterDB := mainHelper.GetSQLStore().GetMaster().DB().DB
+	require.NotNil(t, masterDB)
+	dsn := model.SafeDereference(sqlSettings.DataSource)
+	require.NotEmpty(t, dsn)
+
+	clusterName := "agent-display-filter-" + model.NewId()[:8]
+	th := SetupConfig(t, func(cfg *model.Config) {
+		cfg.ClusterSettings.Enable = new(false)
+		cfg.ClusterSettings.NodeId = new("pg-filter-" + model.NewId()[:8])
+		cfg.ClusterSettings.ClusterName = new(clusterName)
+		cfg.SqlSettings.DataSource = new(dsn)
+		cfg.HarnessSettings.Enable = new(true)
+	}).InitBasic(t)
+	ps := th.Server.Platform()
+
+	var mockAPI plugintest.API
+	mockAPI.On("LoadPluginConfiguration", mock.Anything).Return(nil)
+	tearDown, _, _ := SetAppEnvironmentWithPlugins(t, []string{`
+		package main
+
+		import (
+			"strings"
+
+			"github.com/mattermost/mattermost/server/public/model"
+			"github.com/mattermost/mattermost/server/public/plugin"
+		)
+
+		type RedactPlugin struct {
+			plugin.MattermostPlugin
+		}
+
+		func (p *RedactPlugin) MessagesWillBeConsumed(posts []*model.Post) []*model.Post {
+			for _, post := range posts {
+				if strings.Contains(post.Message, "CLEAR_ALL") {
+					post.Message = ""
+					continue
+				}
+				post.Message = strings.ReplaceAll(post.Message, "TOP_SECRET", "[REDACTED]")
+			}
+			return posts
+		}
+
+		func main() {
+			plugin.ClientMain(&RedactPlugin{})
+		}
+	`}, th.App, func(*model.Manifest) plugin.API { return &mockAPI })
+	t.Cleanup(tearDown)
+
+	key := ps.AsymmetricSigningKey()
+	require.NotNil(t, key)
+	sum := sha256.Sum256(key.D.Bytes())
+	authKey := sum[:]
+
+	cluster := pgcluster.NewWithHost(&testPGClusterHost{ps: ps, db: masterDB, authKey: authKey},
+		pgcluster.WithHeartbeatInterval(100*time.Millisecond),
+		pgcluster.WithPeerTTL(5*time.Second),
+	)
+	router := agents.NewClusterRunnerRouter(agents.ClusterRunnerRouterConfig{
+		Transport:             cluster,
+		KeyFn:                 func() []byte { return authKey },
+		ClusterNameFn:         func() string { return clusterName },
+		Logger:                ps.Log(),
+		CommandRPCTimeout:     5 * time.Second,
+		StreamSnapshotTimeout: 500 * time.Millisecond,
+	})
+	t.Cleanup(router.Close)
+	cluster.RegisterClusterMessageHandler(agents.ClusterEventAgentRunnerCommand, router.HandleClusterCommand)
+	cluster.RegisterClusterMessageHandler(agents.ClusterEventAgentRunnerReply, router.HandleClusterReply)
+	cluster.StartInterNodeCommunication()
+	t.Cleanup(cluster.StopInterNodeCommunication)
+
+	sharedSigner := agents.NewScopedTokenSigner(th.Server.Store().System(), agents.DefaultScopedRunTokenTTL)
+	orch := agents.NewOrchestrator(agents.OrchestratorConfig{
+		Store:              th.Server.Store().AgentHarness(),
+		SystemStore:        th.Server.Store().System(),
+		TokenSigner:        sharedSigner,
+		Host:               &harnessAppHost{ch: th.App.Channels()},
+		Provisioner:        agents.NewBYOProvisioner(),
+		RunnerRouter:       router,
+		ProviderAuthRouter: router,
+		NodeID:             ps.NodeID(),
+	})
+	router.BindLocalHandler(orch)
+	t.Cleanup(orch.Shutdown)
+
+	user := th.CreateUser(t)
+	rctx := request.EmptyContext(ps.Log())
+	env, rawToken, err := orch.EnsureUserEnvironment(rctx, user.Id)
+	require.NoError(t, err)
+
+	// Connect mock runner so we can drive a real live streaming snapshot in orch.Projector().
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		orch.Gateway().ServeRunnerWS(w, r)
+	}))
+	t.Cleanup(wsSrv.Close)
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(wsSrv.URL, "http"), http.Header{
+		"Authorization":               []string{"Bearer " + rawToken},
+		"X-Bettermost-Environment-Id": []string{env.Id},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	helloEnv, err := agents.NewEnvelope(agents.MsgRunnerHello, agents.RunnerHelloPayload{
+		EnvironmentID:      env.Id,
+		RunnerVersion:      "0.2.0",
+		ProtocolVersion:    agents.ProtocolVersion,
+		WorkspaceRoot:      "/workspace",
+		ActiveRunsComplete: true,
+		Providers: []*model.AgentProviderInstance{
+			{
+				DriverKind:  model.AgentDriverCodex,
+				InstanceKey: "default",
+				DisplayName: "Codex",
+				Enabled:     true,
+				Status:      "ready",
+				AuthStatus:  model.AgentAuthStatusAuthenticated,
+				Capabilities: model.ProviderCapabilities{
+					SupportsSteer:     true,
+					SupportsInterrupt: true,
+				},
+				Models: []model.AgentProviderModel{
+					{ID: "gpt-5-codex", DisplayName: "GPT-5 Codex", IsDefault: true},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, ws.WriteJSON(helloEnv))
+
+	frames := make(chan agents.Envelope, 32)
+	go func() {
+		defer close(frames)
+		for {
+			var f agents.Envelope
+			if readErr := ws.ReadJSON(&f); readErr != nil {
+				return
+			}
+			frames <- f
+		}
+	}()
+	require.Eventually(t, func() bool {
+		return orch.Gateway().IsConnected(env.Id)
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// 1. Live streaming snapshot in GetConversation: redacts "TOP_SECRET" AND honors "CLEAR_ALL" -> "".
+	threadLive, runLive, err := orch.CreateThread(rctx, user.Id, agents.CreateThreadRequest{
+		DriverKind:    model.AgentDriverCodex,
+		InitialPrompt: "Show live answer",
+	})
+	require.NoError(t, err)
+
+	// Wait for server.start_turn.
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case f, ok := <-frames:
+			require.True(t, ok, "runner socket closed before start_turn")
+			if f.Type == agents.MsgServerStartTurn {
+				goto startedLive
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for server.start_turn")
+		}
+	}
+startedLive:
+	sendEvt := func(seq int64, kind agents.RunnerEventKind, data any) {
+		rawData, mErr := json.Marshal(data)
+		require.NoError(t, mErr)
+		rawEvt, mErr := json.Marshal(agents.RunnerEventPayload{
+			Kind:     kind,
+			ThreadID: threadLive.Id,
+			RunID:    runLive.Id,
+			Data:     rawData,
+		})
+		require.NoError(t, mErr)
+		require.NoError(t, ws.WriteJSON(agents.Envelope{
+			ID: model.NewId(), Type: agents.MsgRunnerEvent, TS: model.GetMillis(), Seq: seq, Payload: rawEvt,
+		}))
+	}
+	sendEvt(1, agents.EventRunStarted, map[string]any{})
+	sendEvt(2, agents.EventTextDelta, agents.TextDeltaData{Delta: "live prefix TOP_SECRET live tail"})
+
+	require.Eventually(t, func() bool {
+		conv, gErr := orch.GetConversation(rctx, threadLive.Id)
+		return gErr == nil && len(conv.Rounds) == 1 && conv.Rounds[0].Text != ""
+	}, 5*time.Second, 20*time.Millisecond)
+
+	convLive, err := orch.GetConversation(rctx, threadLive.Id)
+	require.NoError(t, err)
+	require.Len(t, convLive.Rounds, 1)
+	assert.Equal(t, "live prefix [REDACTED] live tail", convLive.Rounds[0].Text,
+		"live projector snapshot in GetConversation must pass through MessagesWillBeConsumed")
+	assert.NotContains(t, convLive.Rounds[0].Text, "TOP_SECRET")
+
+	// Append CLEAR_ALL to live snapshot -> plugin clears post.Message to "" -> GetConversation honors "".
+	sendEvt(3, agents.EventTextDelta, agents.TextDeltaData{Delta: " CLEAR_ALL"})
+	require.Eventually(t, func() bool {
+		conv, gErr := orch.GetConversation(rctx, threadLive.Id)
+		return gErr == nil && len(conv.Rounds) == 1 && conv.Rounds[0].Text == ""
+	}, 5*time.Second, 20*time.Millisecond, "live snapshot cleared to empty by MessagesWillBeConsumed must be honored in GetConversation")
+
+	// 2. Persisted AgentTurnItemKindText items in GetConversation (both partial redaction and clear-to-empty).
+	st := th.Server.Store().AgentHarness()
+	respPostRedacted, _, appErr := th.App.CreatePost(rctx, &model.Post{
+		UserId:    th.BasicUser.Id,
+		ChannelId: th.BasicChannel.Id,
+		Message:   "persisted TOP_SECRET answer",
+		Type:      model.PostTypeLLMBot,
+	}, th.BasicChannel, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+	runItemRedacted, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  threadLive.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusCompleted,
+		ResponsePostId: respPostRedacted.Id,
+		CompletedAt:    model.GetMillis(),
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        runItemRedacted.Id,
+		NativeItemId: "txt_redacted",
+		Ordinal:      1,
+		Kind:         model.AgentTurnItemKindText,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Payload:      json.RawMessage(`{"text":"item TOP_SECRET answer"}`),
+	})
+	require.NoError(t, err)
+
+	respPostCleared, _, appErr := th.App.CreatePost(rctx, &model.Post{
+		UserId:    th.BasicUser.Id,
+		ChannelId: th.BasicChannel.Id,
+		Message:   "fallback text",
+		Type:      model.PostTypeLLMBot,
+	}, th.BasicChannel, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+	runItemCleared, err := st.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  threadLive.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Status:         model.AgentRunStatusCompleted,
+		ResponsePostId: respPostCleared.Id,
+		CompletedAt:    model.GetMillis(),
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertTurnItem(rctx, &model.AgentTurnItem{
+		RunId:        runItemCleared.Id,
+		NativeItemId: "txt_cleared",
+		Ordinal:      1,
+		Kind:         model.AgentTurnItemKindText,
+		Status:       model.AgentTurnItemStatusCompleted,
+		Payload:      json.RawMessage(`{"text":"CLEAR_ALL secret text item"}`),
+	})
+	require.NoError(t, err)
+
+	convItems, err := orch.GetConversation(rctx, threadLive.Id)
+	require.NoError(t, err)
+	byRunID := make(map[string]agents.ConversationRound, len(convItems.Rounds))
+	for _, r := range convItems.Rounds {
+		byRunID[r.ID] = r
+	}
+	assert.Equal(t, "item [REDACTED] answer", byRunID[runItemRedacted.Id].Text,
+		"persisted AgentTurnItemKindText must pass through MessagesWillBeConsumed")
+	assert.NotContains(t, byRunID[runItemRedacted.Id].Text, "TOP_SECRET")
+	assert.Equal(t, "", byRunID[runItemCleared.Id].Text,
+		"persisted AgentTurnItemKindText cleared to empty by MessagesWillBeConsumed must not leak or fall back to post text")
+
+	// 3. GetAIThreads: root post cleared to "" by MessagesWillBeConsumed must NOT fall back to unredacted thread.Title!
+	clearedRootPost, _, appErr := th.App.CreatePost(rctx, &model.Post{
+		UserId:    user.Id,
+		ChannelId: th.BasicChannel.Id,
+		Message:   "CLEAR_ALL confidential user prompt",
+	}, th.BasicChannel, model.CreatePostFlags{})
+	require.Nil(t, appErr)
+	clearedThread, err := st.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   user.Id,
+		EnvironmentId: env.Id,
+		ChannelId:     th.BasicChannel.Id,
+		RootPostId:    clearedRootPost.Id,
+		BotUserId:     th.BasicUser.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Title:         "unredacted-derived-title",
+	})
+	require.NoError(t, err)
+
+	aiThreads, err := orch.GetAIThreads(rctx, user.Id)
+	require.NoError(t, err)
+	var foundCleared *agents.RawAIThread
+	for i := range aiThreads {
+		if aiThreads[i].ID == clearedThread.Id {
+			foundCleared = &aiThreads[i]
+			break
+		}
+	}
+	require.NotNil(t, foundCleared, "expected cleared thread in GetAIThreads result")
+	assert.Equal(t, "", foundCleared.Message, "GetAIThreads must honor root post cleared to empty instead of falling back to thread.Title")
+	assert.Equal(t, "", foundCleared.Title, "GetAIThreads must not leak unredacted thread.Title when root post was cleared by MessagesWillBeConsumed")
+}

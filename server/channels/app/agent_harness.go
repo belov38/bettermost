@@ -243,6 +243,18 @@ func (h *harnessAppHost) GetPostMasterRaw(rctx request.CTX, postID string) (*mod
 	return p, nil
 }
 
+// FilterPostForDisplay applies MessagesWillBeConsumed display hooks to a cloned post without
+// reading from the store, used to redact live stream snapshots, persisted text turn items,
+// and thread titles before returning them to clients (Major #3).
+func (h *harnessAppHost) FilterPostForDisplay(rctx request.CTX, post *model.Post) *model.Post {
+	if post == nil {
+		return nil
+	}
+	cp := post.Clone()
+	h.app().applyPostWillBeConsumedHook(rctx, &cp)
+	return cp
+}
+
 func (h *harnessAppHost) DeletePost(rctx request.CTX, postID string, deleteByID string) error {
 	_, appErr := h.app().DeletePost(rctx, postID, deleteByID)
 	if appErr != nil {

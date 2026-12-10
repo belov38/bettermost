@@ -183,6 +183,13 @@ type RawPostReader interface {
 	GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error)
 }
 
+// DisplayPostFilter is optionally implemented by Host/PostReader to apply MessagesWillBeConsumed
+// display hooks to candidate post text (live stream snapshots, persisted text turn items, and
+// thread titles) without reading from the store (Major #3).
+type DisplayPostFilter interface {
+	FilterPostForDisplay(rctx request.CTX, post *model.Post) *model.Post
+}
+
 // RunProjectionMeta identifies the post and owner associated with an active run stream.
 type RunProjectionMeta struct {
 	RunID          string
