@@ -492,8 +492,7 @@ const resolveServerUrl = async (serverUrl: string): Promise<{url: string} | {err
 };
 
 export const magicLinkLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse> => {
-    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
-    if (isServerBlockedByManagedConfig(serverUrl, managedConfig)) {
+    if (isServerBlockedByManagedConfig(serverUrl, Emm.getManagedConfig<ManagedConfig>())) {
         return {error: new Error('Blocked by EMM managed configuration'), failed: true};
     }
 
@@ -503,7 +502,8 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     }
     const serverUrlToUse = resolved.url;
 
-    if (isServerBlockedByManagedConfig(serverUrlToUse, managedConfig, {requireResolvedSchemeMatch: true})) {
+    // Re-read live managed config after network resolution in case EMM policy tightened mid-request.
+    if (isServerBlockedByManagedConfig(serverUrlToUse, Emm.getManagedConfig<ManagedConfig>(), {requireResolvedSchemeMatch: true})) {
         return {error: new Error('Blocked by EMM managed configuration'), failed: true};
     }
 
@@ -584,8 +584,7 @@ const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string
 };
 
 export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {emmDenied: true} | {error: unknown}> => {
-    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
-    if (isServerBlockedByManagedConfig(serverUrl, managedConfig)) {
+    if (isServerBlockedByManagedConfig(serverUrl, Emm.getManagedConfig<ManagedConfig>())) {
         return {emmDenied: true};
     }
 
@@ -594,7 +593,8 @@ export const getMobileQrLoginPreview = async (serverUrl: string, token: string):
         return {error: resolved.error};
     }
 
-    if (isServerBlockedByManagedConfig(resolved.url, managedConfig, {requireResolvedSchemeMatch: true})) {
+    // Re-read live managed config after network resolution in case EMM policy tightened mid-request.
+    if (isServerBlockedByManagedConfig(resolved.url, Emm.getManagedConfig<ManagedConfig>(), {requireResolvedSchemeMatch: true})) {
         return {emmDenied: true};
     }
 
@@ -631,8 +631,7 @@ const runSerializedMobileQrForResolvedServer = <T>(resolvedServerUrl: string, ta
 };
 
 export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; emmDenied?: boolean; redeemAttempted?: boolean}> => {
-    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
-    if (isServerBlockedByManagedConfig(serverUrl, managedConfig)) {
+    if (isServerBlockedByManagedConfig(serverUrl, Emm.getManagedConfig<ManagedConfig>())) {
         return {emmDenied: true, failed: true, redeemAttempted: false};
     }
 
@@ -642,11 +641,16 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
     }
     const serverUrlToUse = resolved.url;
 
-    if (isServerBlockedByManagedConfig(serverUrlToUse, managedConfig, {requireResolvedSchemeMatch: true})) {
+    // Re-read live managed config after network resolution in case EMM policy tightened mid-request.
+    if (isServerBlockedByManagedConfig(serverUrlToUse, Emm.getManagedConfig<ManagedConfig>(), {requireResolvedSchemeMatch: true})) {
         return {emmDenied: true, failed: true, redeemAttempted: false};
     }
 
     return runSerializedMobileQrForResolvedServer(serverUrlToUse, async () => {
+        if (isServerBlockedByManagedConfig(serverUrlToUse, Emm.getManagedConfig<ManagedConfig>(), {requireResolvedSchemeMatch: true})) {
+            return {emmDenied: true, failed: true, redeemAttempted: false};
+        }
+
         // Re-check after URL resolution and queue entry in case another sign-in completed while resolving redirects.
         const existingServerUrl = DatabaseManager.searchUrl(serverUrlToUse);
         if (existingServerUrl) {

@@ -1047,6 +1047,60 @@ describe('Session Actions', () => {
                 emmSpy.mockRestore();
             }
         });
+
+        it('should re-read live EMM config after resolveServerUrl and reject magicLinkLogin if policy tightened mid-request', async () => {
+            let currentManagedConfig: ManagedConfig = {};
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockImplementation(() => currentManagedConfig);
+            jest.mocked(getServerUrlAfterRedirect).mockImplementationOnce(async () => {
+                currentManagedConfig = {
+                    allowOtherServers: 'false',
+                    serverUrl: 'https://allowed.example.com',
+                };
+                return {url: 'https://other.example.com'};
+            });
+
+            try {
+                const result = await magicLinkLogin('other.example.com', magicToken);
+
+                expect(result.failed).toBe(true);
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+                expect(mockClient.loginByMagicLinkLogin).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
+
+        it('should re-read live EMM config after resolveMobileQrServerUrl and reject preview/login if policy tightened mid-request', async () => {
+            let currentManagedConfig: ManagedConfig = {};
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockImplementation(() => currentManagedConfig);
+            jest.mocked(getServerUrlAfterRedirect).mockImplementationOnce(async () => {
+                currentManagedConfig = {
+                    allowOtherServers: 'false',
+                    serverUrl: 'https://allowed.example.com',
+                };
+                return {url: 'https://other.example.com'};
+            });
+
+            try {
+                const previewResult = await getMobileQrLoginPreview('other.example.com', magicToken);
+                expect(previewResult).toEqual({emmDenied: true});
+
+                currentManagedConfig = {};
+                jest.mocked(getServerUrlAfterRedirect).mockImplementationOnce(async () => {
+                    currentManagedConfig = {
+                        allowOtherServers: 'false',
+                        serverUrl: 'https://allowed.example.com',
+                    };
+                    return {url: 'https://other.example.com'};
+                });
+
+                const loginResult = await mobileQrLogin('other.example.com', magicToken);
+                expect(loginResult).toEqual({emmDenied: true, failed: true, redeemAttempted: false});
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
     });
 
     describe('getMobileQrLoginPreview', () => {

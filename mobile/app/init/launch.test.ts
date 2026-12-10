@@ -327,6 +327,10 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
         searchUrlSpy.mockReturnValue('https://disallowed.example.com');
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://allowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://allowed.example.com', token: 'token-allowed', userId: 'u1'},
+            {serverUrl: 'https://disallowed.example.com', token: 'token-disallowed', userId: 'u2'},
+        ]);
         jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-allowed'} as ServerCredential);
 
         const result = await determineInitialExpoRoute();
@@ -349,6 +353,9 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://new.example.com/landing');
         searchUrlSpy.mockReturnValue(undefined);
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://existing.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://existing.example.com', token: 'token-existing', userId: 'u1'},
+        ]);
         jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-existing'} as ServerCredential);
         jest.mocked(queryMyTeams).mockReturnValue({fetch: jest.fn().mockResolvedValue([])} as unknown as ReturnType<typeof queryMyTeams>);
 
@@ -364,6 +371,36 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
                 data: {serverUrl: 'new.example.com'},
             },
         }));
+    });
+
+    it('should route directly to unauthenticated server screen for an allowed onboarding link when only a disallowed server is active', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://allowed.example.com/landing');
+        searchUrlSpy.mockReturnValue(undefined);
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://disallowed.example.com', token: 'token-disallowed', userId: 'u1'},
+        ]);
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-disallowed'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).not.toHaveBeenCalled();
+        expect(appEntry).not.toHaveBeenCalled();
+        expect(result.route).toBe('/(unauthenticated)/server');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.DeepLink,
+            serverUrl: undefined,
+            extra: {
+                type: DeepLink.Server,
+                url: 'bettermost://allowed.example.com/landing',
+                data: {serverUrl: 'allowed.example.com'},
+            },
+        }));
+        emmSpy.mockRestore();
     });
 
     it('should route to unauthenticated server screen on cold-start EMM denial when stored credentials exist only for a disallowed server', async () => {

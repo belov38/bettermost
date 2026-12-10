@@ -80,20 +80,32 @@ function parseServerTarget(rawUrl: string): ParsedServerTarget | null {
 }
 
 /**
- * Returns a canonical comparison key that includes the explicit (or effective managed) scheme
- * and lowercased host/port while preserving case-sensitive path segments (e.g. /Tenant vs /tenant).
- * Including the scheme ensures an EMM HTTP <-> HTTPS policy update produces a distinct key and
- * invalidates any pending attempt started under the previous scheme.
+ * Returns a canonical comparison key that includes the explicit (or effective managed) scheme,
+ * lowercased host/port, case-sensitive path segments (e.g. /Tenant vs /tenant), and whether
+ * EMM restriction is active. Including scheme and EMM restriction state ensures an HTTP <-> HTTPS
+ * or allowOtherServers 'true' -> 'false' update produces a distinct key and invalidates pending work.
  */
 export function getServerAttemptKey(rawUrl: string, managedConfig?: ManagedConfig): string {
     const parsed = parseServerTarget(rawUrl);
-    if (!parsed) {
-        return stripTrailingSlashes(rawUrl.trim());
+    const baseKey = parsed ? (() => {
+        const managedParsed = managedConfig?.serverUrl ? parseServerTarget(managedConfig.serverUrl) : null;
+        const scheme = parsed.explicitScheme ?? managedParsed?.explicitScheme ?? 'https';
+        const effectivePort = parsed.rawPort || (scheme === 'http' ? '80' : '443');
+        return `${scheme}://${parsed.hostname}:${effectivePort}${parsed.pathname}`;
+    })() : stripTrailingSlashes(rawUrl.trim());
+
+    if (isManagedServerRestricted(managedConfig)) {
+        const managedTarget = parseServerTarget(managedConfig!.serverUrl!);
+        let managedScope = managedConfig!.serverUrl!.trim();
+        if (managedTarget) {
+            const managedScheme = managedTarget.explicitScheme ?? 'https';
+            const managedPort = managedTarget.rawPort || (managedScheme === 'http' ? '80' : '443');
+            managedScope = `${managedScheme}://${managedTarget.hostname}:${managedPort}${managedTarget.pathname}`;
+        }
+        return `restricted:${managedScope}|${baseKey}`;
     }
-    const managedParsed = managedConfig?.serverUrl ? parseServerTarget(managedConfig.serverUrl) : null;
-    const scheme = parsed.explicitScheme ?? managedParsed?.explicitScheme ?? 'https';
-    const effectivePort = parsed.rawPort || (scheme === 'http' ? '80' : '443');
-    return `${scheme}://${parsed.hostname}:${effectivePort}${parsed.pathname}`;
+
+    return `unrestricted|${baseKey}`;
 }
 
 export function isManagedServerRestricted(managedConfig?: ManagedConfig): boolean {

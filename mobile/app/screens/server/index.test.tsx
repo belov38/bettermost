@@ -943,4 +943,69 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         });
         expect(navigateToScreen).toHaveBeenCalledTimes(1);
     });
+
+    it('cancels an in-flight permissive attempt and restarts under strict EMM when allowOtherServers tightens true -> false', async () => {
+        let resolvePermissiveHead!: (value: {url: string}) => void;
+        jest.mocked(getServerUrlAfterRedirect).
+            mockImplementationOnce(() => new Promise((resolve) => {
+                resolvePermissiveHead = resolve;
+            })).
+            mockResolvedValueOnce({url: 'https://chat.example.com'});
+
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'true',
+            serverUrl: 'https://chat.example.com',
+            serverName: 'Corp',
+        });
+
+        const {rerender} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/landing',
+                    data: {serverUrl: 'chat.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+        });
+
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://chat.example.com',
+            serverName: 'Corp',
+        });
+
+        rerender(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/landing',
+                    data: {serverUrl: 'chat.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await act(async () => {
+            // Even if the stale permissive attempt redirected to another host, it must be ignored.
+            resolvePermissiveHead({url: 'https://redirected-other.example.com'});
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://chat.example.com',
+            }));
+        });
+        expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(2);
+        expect(navigateToScreen).toHaveBeenCalledTimes(1);
+    });
 });

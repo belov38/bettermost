@@ -45,6 +45,26 @@ export type ExpoRouterLaunchResult = {
 
 const initialNotificationTypes = [PushNotification.NOTIFICATION_TYPE.MESSAGE, PushNotification.NOTIFICATION_TYPE.SESSION];
 
+async function getAllowedStoredServerUrl(managedConfig?: ManagedConfig, preferredServerUrl?: string): Promise<string | undefined> {
+    const credentials = await getAllServerCredentials();
+    const allowedCredentials = credentials.filter(
+        (credential) => !isServerBlockedByManagedConfig(credential.serverUrl, managedConfig, {requireResolvedSchemeMatch: true}),
+    );
+
+    let chosen: string | undefined;
+    if (preferredServerUrl && allowedCredentials.some((credential) => credential.serverUrl === preferredServerUrl)) {
+        chosen = preferredServerUrl;
+    } else if (allowedCredentials.length > 0) {
+        chosen = allowedCredentials[0].serverUrl;
+    }
+
+    if (chosen && chosen !== preferredServerUrl) {
+        await DatabaseManager.setActiveServerDatabase(chosen);
+    }
+
+    return chosen;
+}
+
 /**
  * Determine initial route for Expo Router based on app launch conditions
  */
@@ -160,18 +180,7 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                 ) {
                     const managedConfig = Emm.getManagedConfig<ManagedConfig>();
                     const activeServerUrl = await getActiveServerUrl();
-                    let allowedServerUrl = activeServerUrl && !isServerBlockedByManagedConfig(activeServerUrl, managedConfig, {requireResolvedSchemeMatch: true}) ? activeServerUrl : undefined;
-
-                    if (!allowedServerUrl) {
-                        const credentials = await getAllServerCredentials();
-                        const allowedCredential = credentials.find(
-                            (credential) => !isServerBlockedByManagedConfig(credential.serverUrl, managedConfig, {requireResolvedSchemeMatch: true}),
-                        );
-                        if (allowedCredential) {
-                            await DatabaseManager.setActiveServerDatabase(allowedCredential.serverUrl);
-                            allowedServerUrl = allowedCredential.serverUrl;
-                        }
-                    }
+                    const allowedServerUrl = await getAllowedStoredServerUrl(managedConfig, activeServerUrl);
 
                     if (allowedServerUrl) {
                         const intl = getIntlShape(DEFAULT_LOCALE);
@@ -212,7 +221,9 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                         props.extra = undefined;
                         props.launchType = Launch.Normal;
                     } else {
-                        serverUrl = await getActiveServerUrl();
+                        const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+                        const activeServerUrl = await getActiveServerUrl();
+                        serverUrl = await getAllowedStoredServerUrl(managedConfig, activeServerUrl);
                     }
                 }
             }
