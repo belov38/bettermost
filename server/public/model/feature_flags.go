@@ -227,6 +227,14 @@ type FeatureFlags struct {
 	// already linked keep their link, and their values stay sync-locked and
 	// untouched.
 	OpenIdAttributeSync bool
+
+	// FEATURE_FLAG_REMOVAL: WebSocketFrameLimits - Remove this kill switch once
+	// the bound on websocket request frames is proven in production (MM-72315).
+	// When on, a websocket request whose nesting depth or value count exceeds the
+	// limits for its connection is rejected before it is decoded, msgpack
+	// extension values are rejected, and frames from unauthenticated connections
+	// are not passed to plugins.
+	WebSocketFrameLimits bool
 }
 
 func (f *FeatureFlags) SetDefaults() {
@@ -314,6 +322,8 @@ func (f *FeatureFlags) SetDefaults() {
 	f.EnableBrotliCompression = false
 
 	f.OpenIdAttributeSync = true
+
+	f.WebSocketFrameLimits = true
 }
 
 // isValid rejects feature flag combinations that are no longer supported.
