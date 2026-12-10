@@ -3,7 +3,7 @@
 
 import {useManagedConfig} from '@mattermost/react-native-emm';
 import {useNavigation} from 'expo-router';
-import React, {useCallback, useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {defineMessage, useIntl} from 'react-intl';
 import {Alert, BackHandler, View} from 'react-native';
 import {KeyboardAwareScrollView} from 'react-native-keyboard-controller';
@@ -15,13 +15,14 @@ import {fetchConfigAndLicense} from '@actions/remote/systems';
 import LocalConfig from '@assets/config.json';
 import AppVersion from '@components/app_version';
 import {Launch, DeepLink} from '@constants';
+import DatabaseManager from '@database/manager';
 import useDidMount from '@hooks/did_mount';
 import {useScreenTransitionAnimation} from '@hooks/screen_transition_animation';
 import {getServerCredentials} from '@init/credentials';
 import PushNotifications from '@init/push_notifications';
 import NetworkManager from '@managers/network_manager';
 import SecurityManager from '@managers/security_manager';
-import {getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
+import {getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
 import Background from '@screens/background';
 import {navigateBack, navigateToScreen} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
@@ -29,7 +30,7 @@ import {getErrorMessage, preauthSecretInvalidMessage} from '@utils/errors';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {getLoginScreen, loginOptions} from '@utils/server';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
-import {getServerUrlAfterRedirect, isValidUrl, sanitizeUrl} from '@utils/url';
+import {getServerUrlAfterRedirect, isValidUrl, removeProtocol, sanitizeUrl, stripTrailingSlashes} from '@utils/url';
 
 import ServerForm from './form';
 import ServerHeader from './header';
@@ -42,7 +43,51 @@ interface ServerProps extends LaunchProps {
     theme: Theme;
 }
 
+type ConnectOptions = {
+    displayName?: string;
+    autoDeriveDisplayName?: boolean;
+};
+
 let cancelPing: undefined | (() => void);
+
+const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
+
+const getFallbackDisplayName = (serverUrl: string) => {
+    const parsed = urlParse(serverUrl);
+    return parsed.hostname || removeProtocol(stripTrailingSlashes(serverUrl));
+};
+
+export const resolveAutoDisplayName = async (serverUrl: string, siteName?: string): Promise<string> => {
+    const trimmedSiteName = siteName?.trim() || '';
+    const fallbackHost = getFallbackDisplayName(serverUrl);
+    const baseName = trimmedSiteName || fallbackHost;
+    const normalizedTarget = normalizeServerUrlForCompare(serverUrl);
+
+    const servers = await getAllServers();
+    const takenNames = new Set(
+        servers.
+            filter((s) => s.lastActiveAt > 0 && normalizeServerUrlForCompare(s.url) !== normalizedTarget).
+            map((s) => s.displayName.toLowerCase()),
+    );
+
+    if (!takenNames.has(baseName.toLowerCase())) {
+        return baseName;
+    }
+
+    if (fallbackHost && baseName.toLowerCase() !== fallbackHost.toLowerCase()) {
+        const withHost = `${baseName} (${fallbackHost})`;
+        if (!takenNames.has(withHost.toLowerCase())) {
+            return withHost;
+        }
+    }
+
+    let suffix = 2;
+    while (takenNames.has(`${baseName} (${suffix})`.toLowerCase())) {
+        suffix += 1;
+    }
+
+    return `${baseName} (${suffix})`;
+};
 
 const defaultServerUrlMessage = defineMessage({
     id: 'mobile.server_url.empty',
@@ -94,6 +139,10 @@ const Server = ({
     const {formatMessage} = intl;
     const disableServerUrl = Boolean(managedConfig?.allowOtherServers === 'false' && managedConfig?.serverUrl);
     const additionalServer = launchType === Launch.AddServerFromDeepLink || launchType === Launch.AddServer;
+    const lastAutoConnectUrlRef = useRef<string | null>(null);
+    const lastEmmDeniedUrlRef = useRef<string | null>(null);
+    const deepLinkServerUrl = (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) ? (extra as DeepLinkWithData | undefined)?.data?.serverUrl : undefined;
+    const isServerDeepLink = (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) && extra?.type === DeepLink.Server && Boolean(deepLinkServerUrl);
 
     const animatedStyles = useScreenTransitionAnimation(animated);
 
@@ -101,16 +150,28 @@ const Server = ({
         let serverName: string | undefined = defaultDisplayName || managedConfig?.serverName || LocalConfig.DefaultServerName;
         let serverUrl: string | undefined = defaultServerUrl || managedConfig?.serverUrl || LocalConfig.DefaultServerUrl;
         let autoconnect = managedConfig?.allowOtherServers === 'false' || LocalConfig.AutoSelectServerUrl;
+        let emmBlocked = false;
 
         if (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) {
-            const deepLinkServerUrl = (extra as DeepLinkWithData).data?.serverUrl;
-            if (managedConfig.serverUrl) {
-                autoconnect = (managedConfig.allowOtherServers === 'false' && managedConfig.serverUrl === deepLinkServerUrl);
-                if (managedConfig.serverUrl !== deepLinkServerUrl || launchError) {
-                    Alert.alert('', intl.formatMessage({
-                        id: 'mobile.server_url.deeplink.emm.denied',
-                        defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
-                    }));
+            if (managedConfig?.serverUrl) {
+                const matchesManagedServer = Boolean(
+                    deepLinkServerUrl &&
+                    normalizeServerUrlForCompare(managedConfig.serverUrl) === normalizeServerUrlForCompare(deepLinkServerUrl),
+                );
+                if (!matchesManagedServer || launchError) {
+                    autoconnect = false;
+                    emmBlocked = true;
+                    const deniedKey = deepLinkServerUrl ? normalizeServerUrlForCompare(deepLinkServerUrl) : '__launch_error__';
+                    if (lastEmmDeniedUrlRef.current !== deniedKey) {
+                        lastEmmDeniedUrlRef.current = deniedKey;
+                        Alert.alert('', intl.formatMessage({
+                            id: 'mobile.server_url.deeplink.emm.denied',
+                            defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                        }));
+                    }
+                } else {
+                    serverUrl = managedConfig.serverUrl;
+                    autoconnect = managedConfig.allowOtherServers === 'false' || isServerDeepLink;
                 }
             } else {
                 autoconnect = true;
@@ -124,28 +185,44 @@ const Server = ({
         if (serverUrl) {
             // If a server Url is set by the managed or local configuration, use it.
             setUrl(serverUrl);
+            setUrlError(undefined);
+            setPreauthSecretError(undefined);
         }
 
         if (serverName) {
             setDisplayName(serverName);
         }
 
-        if (serverUrl && serverName && autoconnect) {
-            // If no other servers are allowed or the local config for AutoSelectServerUrl is set, attempt to connect
-            handleConnect(managedConfig?.serverUrl || LocalConfig.DefaultServerUrl);
+        const canAutoConnect = Boolean(
+            !emmBlocked &&
+            serverUrl &&
+            autoconnect &&
+            (serverName || isServerDeepLink) &&
+            !DatabaseManager.searchUrl(serverUrl),
+        );
+
+        if (canAutoConnect && serverUrl) {
+            const autoConnectKey = normalizeServerUrlForCompare(serverUrl);
+            if (lastAutoConnectUrlRef.current !== autoConnectKey) {
+                lastAutoConnectUrlRef.current = autoConnectKey;
+                handleConnect(serverUrl, {
+                    displayName: serverName || undefined,
+                    autoDeriveDisplayName: isServerDeepLink && !serverName,
+                });
+            }
         }
 
         // We only want to handle connect when a smaller set of variables change
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [managedConfig?.allowOtherServers, managedConfig?.serverUrl, managedConfig?.serverName, defaultServerUrl]);
+    }, [managedConfig?.allowOtherServers, managedConfig?.serverUrl, managedConfig?.serverName, defaultServerUrl, deepLinkServerUrl, launchType, launchError, isServerDeepLink]);
 
     useEffect(() => {
-        if (url && displayName && !urlError && !preauthSecretError) {
+        if (url && (displayName || isServerDeepLink) && !urlError && !preauthSecretError) {
             setButtonDisabled(false);
         } else {
             setButtonDisabled(true);
         }
-    }, [url, displayName, urlError, preauthSecretError]);
+    }, [url, displayName, isServerDeepLink, urlError, preauthSecretError]);
 
     useEffect(() => {
         const unsubscribe = navigation.addListener('beforeRemove', (e) => {
@@ -181,12 +258,14 @@ const Server = ({
         return () => {
             backHandler.remove();
             clearTimeout(registerTimeout);
+            cancelPing?.();
         };
     });
 
-    const displayLogin = (serverUrl: string, config: ClientConfig, license: ClientLicense) => {
+    const displayLogin = (serverUrl: string, config: ClientConfig, license: ClientLicense, resolvedDisplayName?: string) => {
         const {enabledSSOs, hasLoginForm, ssoOptions} = loginOptions(config, license);
         const {screen, ssoType} = getLoginScreen(enabledSSOs, hasLoginForm);
+        const serverDisplayName = resolvedDisplayName || displayName;
         const trimmedSecret = preauthSecret.trim();
         if (trimmedSecret) {
             // Not persisted until a session exists — keep out of Expo Router params.
@@ -201,7 +280,7 @@ const Server = ({
             launchError,
             launchType,
             license,
-            serverDisplayName: displayName,
+            serverDisplayName,
             serverUrl,
             ssoOptions,
             ssoType,
@@ -219,19 +298,25 @@ const Server = ({
         setConnecting(false);
         setButtonDisabled(false);
         setUrl(serverUrl);
+        if (resolvedDisplayName) {
+            setDisplayName(resolvedDisplayName);
+        }
     };
 
-    const handleConnect = async (manualUrl?: string) => {
-        if (buttonDisabled && !manualUrl) {
+    const handleConnect = async (manualUrl?: string, options?: ConnectOptions) => {
+        const isProgrammaticConnect = typeof manualUrl === 'string';
+        if (buttonDisabled && !isProgrammaticConnect) {
             return;
         }
 
         if (connecting && cancelPing) {
             cancelPing();
-            return;
+            if (!isProgrammaticConnect) {
+                return;
+            }
         }
 
-        const serverUrl = typeof manualUrl === 'string' ? manualUrl : url;
+        const serverUrl = isProgrammaticConnect ? manualUrl : url;
         if (!serverUrl || serverUrl.trim() === '') {
             setUrlError(formatMessage(defaultServerUrlMessage));
             return;
@@ -249,19 +334,27 @@ const Server = ({
             setUrlError(undefined);
         }
 
-        const server = await getServerByDisplayName(displayName);
-        const credentials = await getServerCredentials(serverUrl);
-        if (server && server.lastActiveAt > 0 && credentials?.token) {
-            setButtonDisabled(true);
-            setDisplayNameError(formatMessage({
-                id: 'mobile.server_name.exists',
-                defaultMessage: 'You are using this name for another server.',
-            }));
-            setConnecting(false);
-            return;
+        const effectiveDisplayName = options?.displayName ?? displayName;
+        const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || (!effectiveDisplayName.trim() && isServerDeepLink));
+
+        if (!autoDeriveDisplayName) {
+            const server = await getServerByDisplayName(effectiveDisplayName);
+            const credentials = await getServerCredentials(serverUrl);
+            if (server && server.lastActiveAt > 0 && credentials?.token) {
+                setButtonDisabled(true);
+                setDisplayNameError(formatMessage({
+                    id: 'mobile.server_name.exists',
+                    defaultMessage: 'You are using this name for another server.',
+                }));
+                setConnecting(false);
+                return;
+            }
         }
 
-        pingServer(serverUrl);
+        pingServer(serverUrl, true, {
+            displayName: effectiveDisplayName || undefined,
+            autoDeriveDisplayName,
+        });
     };
 
     const handleDisplayNameTextChanged = useCallback((text: string) => {
@@ -300,15 +393,15 @@ const Server = ({
 
     // If the URL has a path (e.g. a pasted channel URL), retry with the last path
     // segment stripped so we fall back to the server's base URL.
-    const retryWithBaseUrl = (currentUrl: string) => {
+    const retryWithBaseUrl = (currentUrl: string, connectOptions?: ConnectOptions) => {
         if (urlParse(currentUrl).pathname === '/') {
             return false;
         }
-        pingServer(currentUrl.substring(0, currentUrl.lastIndexOf('/')));
+        pingServer(currentUrl.substring(0, currentUrl.lastIndexOf('/')), true, connectOptions);
         return true;
     };
 
-    const pingServer = async (pingUrl: string, retryWithHttp = true) => {
+    const pingServer = async (pingUrl: string, retryWithHttp = true, connectOptions?: ConnectOptions) => {
         let canceled = false;
         setConnecting(true);
         cancelPing = () => {
@@ -318,11 +411,15 @@ const Server = ({
         };
 
         const headRequest = await getServerUrlAfterRedirect(pingUrl, !retryWithHttp, preauthSecret.trim() || undefined);
+        if (canceled) {
+            return;
+        }
+
         if (!headRequest.url) {
             cancelPing();
             if (retryWithHttp) {
                 const nurl = pingUrl.replace('https:', 'http:');
-                pingServer(nurl, false);
+                pingServer(nurl, false, connectOptions);
             } else {
                 setUrlError(getErrorMessage(headRequest.error, intl));
                 setButtonDisabled(true);
@@ -330,6 +427,21 @@ const Server = ({
             }
             return;
         }
+
+        if (
+            managedConfig?.allowOtherServers === 'false' &&
+            managedConfig?.serverUrl &&
+            normalizeServerUrlForCompare(headRequest.url) !== normalizeServerUrlForCompare(managedConfig.serverUrl)
+        ) {
+            setUrlError(intl.formatMessage({
+                id: 'mobile.server_url.deeplink.emm.denied',
+                defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            }));
+            setButtonDisabled(true);
+            setConnecting(false);
+            return;
+        }
+
         const result = await doPing(
             headRequest.url,
             true, // verifyPushProxy
@@ -370,7 +482,7 @@ const Server = ({
         }
 
         if (data.error) {
-            if (retryWithBaseUrl(headRequest.url)) {
+            if (retryWithBaseUrl(headRequest.url, connectOptions)) {
                 return;
             }
             setButtonDisabled(true);
@@ -380,7 +492,7 @@ const Server = ({
         }
 
         if (!data.config?.DiagnosticId) {
-            if (retryWithBaseUrl(headRequest.url)) {
+            if (retryWithBaseUrl(headRequest.url, connectOptions)) {
                 return;
             }
             setUrlError(formatMessage({
@@ -393,7 +505,7 @@ const Server = ({
 
         if (data.config.MobileJailbreakProtection === 'true') {
             const isJailbroken = await SecurityManager.isDeviceJailbroken(headRequest.url, data.config.SiteName);
-            if (isJailbroken) {
+            if (canceled || isJailbroken) {
                 setConnecting(false);
                 return;
             }
@@ -401,7 +513,7 @@ const Server = ({
 
         if (data.config.MobileEnableBiometrics === 'true') {
             const biometricsResult = await SecurityManager.authenticateWithBiometrics(headRequest.url, data.config.SiteName);
-            if (!biometricsResult) {
+            if (canceled || !biometricsResult) {
                 setConnecting(false);
                 return;
             }
@@ -409,10 +521,13 @@ const Server = ({
 
         const server = await getServerByIdentifier(data.config.DiagnosticId);
         const credentials = await getServerCredentials(headRequest.url);
-        setConnecting(false);
+        if (canceled) {
+            return;
+        }
 
         if (server && server.lastActiveAt > 0 && credentials?.token) {
             setButtonDisabled(true);
+            setConnecting(false);
             setUrlError(formatMessage({
                 id: 'mobile.server_identifier.exists',
                 defaultMessage: 'You are already connected to this server.',
@@ -420,7 +535,13 @@ const Server = ({
             return;
         }
 
-        displayLogin(headRequest.url, data.config!, data.license!);
+        const resolvedDisplayName = connectOptions?.autoDeriveDisplayName ? await resolveAutoDisplayName(headRequest.url, data.config.SiteName) : (connectOptions?.displayName || displayName);
+        if (canceled) {
+            return;
+        }
+
+        setConnecting(false);
+        displayLogin(headRequest.url, data.config!, data.license!, resolvedDisplayName);
 
         // Fire the push-proxy verification alert AFTER the RNN transition to
         // LoginScreen has FULLY settled. We use setTimeout (not

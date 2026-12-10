@@ -222,3 +222,96 @@ describe('determineInitialExpoRoute with a mobile QR login deep link', () => {
         expect(appEntry).toHaveBeenCalledWith('https://chat.example.com', undefined);
     });
 });
+
+describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
+    let searchUrlSpy: jest.SpyInstance;
+    let setActiveSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        jest.mocked(getActiveServer).mockResolvedValue(undefined);
+        jest.mocked(getAllServers).mockResolvedValue([]);
+        jest.mocked(getServer).mockResolvedValue(undefined);
+        jest.mocked(getLastViewedTeamIdAndServer).mockResolvedValue(undefined);
+        jest.mocked(getThemeForCurrentTeam).mockResolvedValue(undefined);
+        searchUrlSpy = jest.spyOn(DatabaseManager, 'searchUrl').mockReturnValue(undefined);
+        setActiveSpy = jest.spyOn(DatabaseManager, 'setActiveServerDatabase').mockResolvedValue(undefined);
+        DatabaseManager.getServerDatabaseAndOperator = jest.fn().mockReturnValue({database: {}, operator: {}});
+        jest.mocked(queryMyTeams).mockReturnValue({fetch: jest.fn().mockResolvedValue([{id: 'team1'}])} as unknown as ReturnType<typeof queryMyTeams>);
+    });
+
+    afterEach(() => {
+        searchUrlSpy.mockRestore();
+        setActiveSpy.mockRestore();
+    });
+
+    it('should route to unauthenticated server screen with parsed landing deep link when no server is signed in', async () => {
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://chat.example.com/subpath/landing');
+        jest.mocked(getActiveServerUrl).mockResolvedValue('');
+        jest.mocked(getServerCredentials).mockResolvedValue(null);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.route).toBe('/(unauthenticated)/server');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.DeepLink,
+            coldStart: true,
+            extra: {
+                type: DeepLink.Server,
+                url: 'bettermost://chat.example.com/subpath/landing',
+                data: {serverUrl: 'chat.example.com/subpath'},
+            },
+        }));
+    });
+
+    it('should strip signup_user_complete from cold-start Server deep link', async () => {
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://chat.example.com/signup_user_complete/?id=abc123');
+        jest.mocked(getActiveServerUrl).mockResolvedValue('');
+        jest.mocked(getServerCredentials).mockResolvedValue(null);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.route).toBe('/(unauthenticated)/server');
+        expect(result.params.extra).toEqual({
+            type: DeepLink.Server,
+            url: 'bettermost://chat.example.com/signup_user_complete/?id=abc123',
+            data: {serverUrl: 'chat.example.com'},
+        });
+    });
+
+    it('should cleanly switch to an already-added inactive server on cold start without opening Add Server', async () => {
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://chat.example.com/landing');
+        searchUrlSpy.mockReturnValue('https://chat.example.com');
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://other.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-b'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).toHaveBeenCalledWith('https://chat.example.com');
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.Normal,
+            serverUrl: 'https://chat.example.com',
+            coldStart: true,
+        }));
+        expect(result.params.extra).toBeUndefined();
+    });
+
+    it('should open an already-active server directly on cold start without calling setActiveServerDatabase', async () => {
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://chat.example.com/landing');
+        searchUrlSpy.mockReturnValue('https://chat.example.com');
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://chat.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-a'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).not.toHaveBeenCalled();
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.Normal,
+            serverUrl: 'https://chat.example.com',
+            coldStart: true,
+        }));
+        expect(result.params.extra).toBeUndefined();
+    });
+});

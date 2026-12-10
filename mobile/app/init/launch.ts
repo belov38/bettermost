@@ -161,7 +161,13 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                 } else if (!serverUrl && extra.type !== DeepLink.Server) {
                     props.launchError = true;
                 } else if (extra.type === DeepLink.Server) {
-                    if (removeProtocol(serverUrl) === extra.data?.serverUrl) {
+                    const normalizedExisting = serverUrl ? removeProtocol(serverUrl).replace(/\/+$/, '').toLowerCase() : '';
+                    const normalizedDeepLink = extra.data?.serverUrl ? removeProtocol(extra.data.serverUrl).replace(/\/+$/, '').toLowerCase() : '';
+                    if (serverUrl && normalizedExisting === normalizedDeepLink) {
+                        const activeServerUrl = await getActiveServerUrl();
+                        if (activeServerUrl !== serverUrl) {
+                            await DatabaseManager.setActiveServerDatabase(serverUrl);
+                        }
                         props.extra = undefined;
                         props.launchType = Launch.Normal;
                     } else {
