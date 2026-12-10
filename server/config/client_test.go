@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -851,6 +852,22 @@ func TestGetClientConfig(t *testing.T) {
 				_, ok := configMap[absentField]
 				assert.False(t, ok, fmt.Sprintf("config should not contain %v", absentField))
 			}
+		})
+	}
+}
+
+func TestGenerateClientConfigEnableMobileQRLogin(t *testing.T) {
+	defaultConfig := &model.Config{}
+	defaultConfig.SetDefaults()
+	assert.Equal(t, "true", GenerateClientConfig(defaultConfig, "", nil)["EnableMobileQRLogin"])
+
+	for name, enabled := range map[string]bool{"disabled": false, "enabled": true} {
+		t.Run(name, func(t *testing.T) {
+			config := &model.Config{}
+			config.SetDefaults()
+			*config.ServiceSettings.EnableMobileQRLogin = enabled
+
+			assert.Equal(t, strconv.FormatBool(enabled), GenerateClientConfig(config, "", nil)["EnableMobileQRLogin"])
 		})
 	}
 }
