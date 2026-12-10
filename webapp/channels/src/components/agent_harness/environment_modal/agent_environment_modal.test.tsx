@@ -88,7 +88,7 @@ describe('components/agent_harness/AgentEnvironmentModal (Agent Settings)', () =
             mockResolvedValueOnce({keys: ['OPENAI_API_KEY']}).
             mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY']}).
             mockResolvedValueOnce({keys: ['ANTHROPIC_API_KEY']});
-        const wakeSpy = jest.spyOn(Client4, 'wakeHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'waking'});
+        const wakeSpy = jest.spyOn(Client4, 'wakeHarnessEnvironment').mockResolvedValue({...sampleEnv, status: 'waking', update_at: sampleEnv.update_at + 1});
 
         renderWithContext(<AgentEnvironmentModal onExited={jest.fn()}/>);
 

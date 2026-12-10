@@ -50,7 +50,7 @@ describe('harness websocket event handlers', () => {
 
         await handleAgentEnvironmentStatusUpdated(SERVER_URL, {
             event: 'agent_environment_status_updated',
-            data: {environment_id: 'env1', status: 'ready', last_heartbeat_at: 500},
+            data: {environment_id: 'env1', status: 'ready', status_revision: baseEnv.update_at + 1, last_heartbeat_at: 500},
         } as WebSocketMessage<AgentEnvironmentStatusUpdatedEventData>);
 
         await handleAgentThreadUpdated(SERVER_URL, {
@@ -101,7 +101,7 @@ describe('harness websocket event handlers', () => {
 
         await handleAgentEnvironmentStatusUpdated(SERVER_URL, {
             event: 'agent_environment_status_updated',
-            data: {environment_id: 'env1', status: 'ready', last_heartbeat_at: 500},
+            data: {environment_id: 'env1', status: 'ready', status_revision: baseEnv.update_at + 1, last_heartbeat_at: 500},
         } as WebSocketMessage<AgentEnvironmentStatusUpdatedEventData>);
 
         await handleAgentThreadUpdated(SERVER_URL, {

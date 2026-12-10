@@ -153,9 +153,9 @@ describe('AgentEnvironmentScreen', () => {
             harnessStore.setThreads(SERVER_URL, list);
             return {data: list};
         });
-        jest.mocked(wakeHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'ready'}});
-        jest.mocked(suspendHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'suspended'}});
-        jest.mocked(recreateHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'provisioning'}});
+        jest.mocked(wakeHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'ready', update_at: sampleEnv.update_at + 1}});
+        jest.mocked(suspendHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'suspended', update_at: sampleEnv.update_at + 2}});
+        jest.mocked(recreateHarnessEnvironment).mockResolvedValue({data: {...sampleEnv, status: 'provisioning', update_at: sampleEnv.update_at + 3}});
         jest.mocked(deleteHarnessEnvironment).mockResolvedValue({data: true});
         jest.mocked(syncHarnessSecrets).mockResolvedValue({data: ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY']});
         jest.mocked(probeHarnessProviders).mockResolvedValue({data: true});
