@@ -687,8 +687,14 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 		usedEncoded := len(baseRaw)
 		for _, f := range ordered {
 			name := filepath.Join(hostname, f.Filename)
-			// Base64 size of Body + JSON key/quotes/comma overhead.
-			estEncoded := ((len(f.Body)+2)/3)*4 + len(name) + 64
+			nameJSON, mErr := json.Marshal(name)
+			if mErr != nil {
+				omitted = append(omitted, fmt.Sprintf("%s (%d bytes)", f.Filename, len(f.Body)))
+				continue
+			}
+			// Exact JSON overhead per FileData element: {"Filename":<nameJSON>,"Body":"<b64>"},
+			// plus a conservative 40-byte margin for array/wrapper punctuation.
+			estEncoded := ((len(f.Body)+2)/3)*4 + len(nameJSON) + 40
 			if usedEncoded+estEncoded > payloadCap {
 				omitted = append(omitted, fmt.Sprintf("%s (%d bytes)", f.Filename, len(f.Body)))
 				continue
@@ -717,7 +723,18 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 			if rawWithWarn, mErr := json.Marshal(withWarn); mErr == nil && len(rawWithWarn) <= payloadCap {
 				return rawWithWarn, ""
 			}
-			// If the full warning pushes over the tight cap, keep the valid files intact rather than dropping them.
+			// If the warning file pushes over the tight cap, keep all valid files intact and
+			// report the omission via res.Err (if it fits) so callers still observe truncation.
+			omitNotice := fmt.Sprintf("omitted %d oversized support packet file(s) due to cluster wire budget", len(omitted))
+			withErr := res
+			if withErr.Err == "" {
+				withErr.Err = omitNotice
+			} else {
+				withErr.Err = withErr.Err + "; " + omitNotice
+			}
+			if rawWithErr, mErr := json.Marshal(withErr); mErr == nil && len(rawWithErr) <= payloadCap {
+				return rawWithErr, ""
+			}
 		}
 
 		raw, err := json.Marshal(res)

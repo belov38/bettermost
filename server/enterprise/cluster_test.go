@@ -106,14 +106,25 @@ func makeEnterpriseTestPostgresSqlSettings(t *testing.T) *model.SqlSettings {
 			// Provision a temporary DB directly so MM_SQLSETTINGS_DATASOURCE credentials
 			// are never exported to TEST_DATABASE_POSTGRESQL_DSN and logged verbatim.
 			dsnURL, err := url.Parse(overrideDSN)
-			require.NoError(t, err, "failed to parse PostgreSQL test DSN")
+			if err != nil {
+				// Never print overrideDSN or raw *url.Error, which embeds DSN credentials.
+				t.Fatal("failed to parse PostgreSQL test DSN (credentials redacted)")
+			}
+
+			// Strip query-level database overrides so lib/pq always connects to the temp DB.
+			q := dsnURL.Query()
+			q.Del("database")
+			q.Del("dbname")
+			cleanQuery := q.Encode()
 
 			rootURL := *dsnURL
 			rootURL.Path = "postgres"
+			rootURL.RawQuery = cleanQuery
 
 			dbName := "db" + strings.ToLower(model.NewId())
 			targetURL := *dsnURL
 			targetURL.Path = dbName
+			targetURL.RawQuery = cleanQuery
 
 			rootDB, err := sql.Open("postgres", rootURL.String())
 			require.NoError(t, err)

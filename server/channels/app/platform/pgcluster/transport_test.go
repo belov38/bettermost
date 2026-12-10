@@ -288,14 +288,25 @@ func createTempTestPostgresDB(t *testing.T, baseDSN string) string {
 	t.Helper()
 
 	dsnURL, err := url.Parse(baseDSN)
-	require.NoError(t, err, "failed to parse PostgreSQL test DSN")
+	if err != nil {
+		// Never print baseDSN or raw *url.Error, which embeds DSN credentials.
+		t.Fatal("failed to parse PostgreSQL test DSN (credentials redacted)")
+	}
+
+	// Strip query-level database overrides so lib/pq always uses the URL path.
+	q := dsnURL.Query()
+	q.Del("database")
+	q.Del("dbname")
+	cleanQuery := q.Encode()
 
 	rootURL := *dsnURL
 	rootURL.Path = "postgres"
+	rootURL.RawQuery = cleanQuery
 
 	dbName := "db" + strings.ToLower(model.NewId())
 	targetURL := *dsnURL
 	targetURL.Path = dbName
+	targetURL.RawQuery = cleanQuery
 
 	rootDB, err := sql.Open("postgres", rootURL.String())
 	require.NoError(t, err)

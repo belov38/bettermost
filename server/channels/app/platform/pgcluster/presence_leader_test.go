@@ -874,15 +874,19 @@ func TestSoftLeaderBlackholedSocketDropsLeadershipAndBoundsShutdown(t *testing.T
 		connMu.Unlock()
 	}
 
-	t.Cleanup(func() {
-		close(proxyStop)
-		_ = ln.Close()
-		connMu.Lock()
-		for _, c := range openConns {
-			_ = c.Close()
-		}
-		connMu.Unlock()
-	})
+	var closeProxyOnce sync.Once
+	closeProxy := func() {
+		closeProxyOnce.Do(func() {
+			close(proxyStop)
+			_ = ln.Close()
+			connMu.Lock()
+			for _, c := range openConns {
+				_ = c.Close()
+			}
+			connMu.Unlock()
+		})
+	}
+	t.Cleanup(closeProxy)
 
 	forwardUntilBlackhole := func(dst, src net.Conn) {
 		buf := make([]byte, 4096)
@@ -989,6 +993,7 @@ func TestSoftLeaderBlackholedSocketDropsLeadershipAndBoundsShutdown(t *testing.T
 	case <-stopDone:
 	case <-time.After(1500 * time.Millisecond):
 		blackhole.Store(false)
+		closeProxy()
 		t.Fatal("StopInterNodeCommunication hung past 1500ms deadline while leader socket was blackholed")
 	}
 	stopElapsed := time.Since(stopStart)

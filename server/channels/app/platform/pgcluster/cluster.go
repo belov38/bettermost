@@ -878,13 +878,20 @@ func (c *Cluster) outboundWorker(
 	}
 
 	for {
-		// Run due recovery writes promptly even when outboundCh stays continuously busy.
+		// Run due recovery writes and unblocked wakeups promptly even when outboundCh stays continuously busy.
 		select {
 		case <-retryCh:
 			retryTimer = nil
 			retryCh = nil
 			flushPendingRecovery()
 		default:
+		}
+		if retryTimer == nil {
+			select {
+			case <-invAllWakeCh:
+				flushPendingRecovery()
+			default:
+			}
 		}
 
 		// Prioritize draining FIFO items in strict enqueue order.
