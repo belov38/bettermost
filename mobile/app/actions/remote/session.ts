@@ -14,7 +14,7 @@ import {
     clearAndroidDeferredPushSync,
     rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
-import {noteLivePreauthSecretHeader, setServerCredentials} from '@init/credentials';
+import {noteLivePreauthSecretHeader, removeServerCredentials, setServerCredentials} from '@init/credentials';
 import {
     getDeviceTokenForLogin,
     resetServerSessionSyncConfirmation,
@@ -601,6 +601,7 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
     let user: UserProfile;
     let deviceId = '';
     let redeemAttempted = false;
+    let credentialsStored = false;
     try {
         client = await NetworkManager.createClient(serverUrlToUse, undefined);
         config = await client.getClientConfigOld();
@@ -610,6 +611,7 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
 
         redeemAttempted = true;
         const {token: sessionToken, csrf} = await client.loginByMobileQrToken(token, loginDeviceId, voipDeviceId);
+        credentialsStored = true;
         client.setClientCredentials(sessionToken, undefined);
         await setServerCredentials(serverUrlToUse, sessionToken);
         client.setCSRFToken(csrf);
@@ -630,11 +632,18 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
         }
     } catch (error) {
         logDebug('error on mobileQrLogin', getFullErrorMessage(error));
+        if (credentialsStored) {
+            await removeServerCredentials(serverUrlToUse).catch(() => undefined);
+        }
         return {error, failed: true, redeemAttempted};
     }
 
     const result = await completeSSOLogin(serverUrlToUse, config.SiteName, config.DiagnosticId, client, user);
-    if (!result.failed && deviceId && !getDeviceTokenForLogin(deviceId)) {
+    if (result.failed) {
+        await removeServerCredentials(serverUrlToUse).catch(() => undefined);
+        return {...result, redeemAttempted};
+    }
+    if (deviceId && !getDeviceTokenForLogin(deviceId)) {
         await syncSessionPropsForServer(serverUrlToUse, {force: false});
     }
     return {...result, redeemAttempted};

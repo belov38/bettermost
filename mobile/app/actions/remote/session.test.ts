@@ -614,6 +614,7 @@ describe('Session Actions', () => {
         const pushProviderMod = require('@init/push_provider');
         let createClientSpy: jest.SpyInstance;
         let setCredsSpy: jest.SpyInstance;
+        let removeCredsSpy: jest.SpyInstance;
 
         beforeEach(async () => {
             jest.clearAllMocks();
@@ -622,6 +623,7 @@ describe('Session Actions', () => {
             jest.mocked(getDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
             createClientSpy = jest.spyOn(NetworkManager, 'createClient').mockResolvedValue(mockClient as never);
             setCredsSpy = jest.spyOn(credentialsMod, 'setServerCredentials').mockResolvedValue(undefined);
+            removeCredsSpy = jest.spyOn(credentialsMod, 'removeServerCredentials').mockResolvedValue(true);
             mockClient.getClientConfigOld.mockReturnValue({SiteName: 'QR Server', DiagnosticId: 'qr-diagnostic-id'});
             mockClient.loginByMobileQrToken.mockReset().mockResolvedValue({token: 'session-token', csrf: 'csrf-token'});
             mockClient.getMe.mockReturnValue(user1);
@@ -630,6 +632,7 @@ describe('Session Actions', () => {
         afterEach(async () => {
             createClientSpy?.mockRestore();
             setCredsSpy?.mockRestore();
+            removeCredsSpy?.mockRestore();
             await DatabaseManager.destroyServerDatabase(resolvedServerUrl);
         });
 
@@ -643,6 +646,7 @@ describe('Session Actions', () => {
             expect(mockClient.loginByMobileQrToken).toHaveBeenCalledWith(qrToken, 'apple_rn-v2:standard-token', 'apple_rn-v2:voip-token');
             expect(mockClient.setClientCredentials).toHaveBeenCalledWith('session-token', undefined);
             expect(setCredsSpy).toHaveBeenCalledWith(resolvedServerUrl, 'session-token');
+            expect(removeCredsSpy).not.toHaveBeenCalled();
             expect(mockClient.setCSRFToken).toHaveBeenCalledWith('csrf-token');
 
             const serverDatabase = DatabaseManager.serverDatabases[resolvedServerUrl];
@@ -734,6 +738,7 @@ describe('Session Actions', () => {
 
             expect(result).toEqual({error, failed: true, redeemAttempted: false});
             expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            expect(removeCredsSpy).not.toHaveBeenCalled();
         });
 
         it('should return failed true and redeemAttempted false when getClientConfigOld fails before loginByMobileQrToken', async () => {
@@ -745,6 +750,7 @@ describe('Session Actions', () => {
             expect(result).toEqual({error, failed: true, redeemAttempted: false});
             expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
             expect(setCredsSpy).not.toHaveBeenCalled();
+            expect(removeCredsSpy).not.toHaveBeenCalled();
             expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
         });
 
@@ -757,8 +763,37 @@ describe('Session Actions', () => {
             expect(result).toEqual({error, failed: true, redeemAttempted: true});
             expect(mockClient.setClientCredentials).not.toHaveBeenCalled();
             expect(setCredsSpy).not.toHaveBeenCalled();
+            expect(removeCredsSpy).not.toHaveBeenCalled();
             expect(mockClient.setCSRFToken).not.toHaveBeenCalled();
             expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+        });
+
+        it('should remove persisted credentials when getMe fails after redeeming the token', async () => {
+            const error = new Error('getMe failed');
+            mockClient.getMe.mockImplementationOnce(() => Promise.reject(error) as never);
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error, failed: true, redeemAttempted: true});
+            expect(setCredsSpy).toHaveBeenCalledWith(resolvedServerUrl, 'session-token');
+            expect(removeCredsSpy).toHaveBeenCalledWith(resolvedServerUrl);
+            expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+        });
+
+        it('should remove persisted credentials when completeSSOLogin fails during database creation', async () => {
+            const dbError = new Error('createServerDatabase failed');
+            const createDbSpy = jest.spyOn(DatabaseManager, 'createServerDatabase').mockRejectedValueOnce(dbError);
+
+            try {
+                const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+                expect(result).toEqual({error: dbError, failed: true, redeemAttempted: true});
+                expect(setCredsSpy).toHaveBeenCalledWith(resolvedServerUrl, 'session-token');
+                expect(removeCredsSpy).toHaveBeenCalledWith(resolvedServerUrl);
+                expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+            } finally {
+                createDbSpy.mockRestore();
+            }
         });
     });
 
