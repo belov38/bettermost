@@ -283,7 +283,7 @@ func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
 		return false
 	}
 	selfID := r.selfNodeID()
-	if nodeID == selfID {
+	if selfID == "" || nodeID == selfID {
 		return false
 	}
 	infos, err := r.transport.GetClusterInfos()
@@ -317,6 +317,9 @@ func runnerRouterAAD(clusterName string, event model.ClusterEvent, targetNodeID 
 }
 
 func (r *ClusterRunnerRouter) sealEnvelope(event model.ClusterEvent, targetNodeID string, payload any) ([]byte, error) {
+	if strings.TrimSpace(targetNodeID) == "" {
+		return nil, errors.New("runner router target node ID is empty")
+	}
 	if r.keyFn == nil {
 		return nil, errors.New("runner router encryption key provider is nil")
 	}
@@ -351,6 +354,10 @@ func (r *ClusterRunnerRouter) sealEnvelope(event model.ClusterEvent, targetNodeI
 }
 
 func (r *ClusterRunnerRouter) openEnvelope(event model.ClusterEvent, ciphertext []byte, out any) error {
+	selfID := r.selfNodeID()
+	if selfID == "" {
+		return errors.New("runner router local node ID is empty")
+	}
 	if r.keyFn == nil {
 		return errors.New("runner router encryption key provider is nil")
 	}
@@ -374,7 +381,7 @@ func (r *ClusterRunnerRouter) openEnvelope(event model.ClusterEvent, ciphertext 
 	if len(ciphertext) < nonceSize+gcm.Overhead() {
 		return errors.New("encrypted runner router payload too short")
 	}
-	aad := runnerRouterAAD(clusterName, event, r.selfNodeID())
+	aad := runnerRouterAAD(clusterName, event, selfID)
 	plain, err := gcm.Open(nil, ciphertext[:nonceSize], ciphertext[nonceSize:], aad)
 	if err != nil {
 		return fmt.Errorf("decrypt runner router envelope: %w", err)
@@ -560,7 +567,7 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 	}()
 
 	if err := r.sendEncrypted(ClusterEventAgentRunnerCommand, targetNodeID, &cmd); err != nil {
-		if !r.IsPeerLive(targetNodeID) {
+		if !errors.Is(err, ErrRunnerNotConnected) && !r.IsPeerLive(targetNodeID) {
 			return zero, fmt.Errorf("%w: %v", ErrRunnerNotConnected, err)
 		}
 		return zero, err
@@ -590,7 +597,10 @@ func (r *ClusterRunnerRouter) sendAsync(targetNodeID string, cmd runnerClusterCo
 	cmd.Version = runnerRouterWireVersion
 	cmd.SourceNodeID = r.selfNodeID()
 	if err := r.sendEncrypted(ClusterEventAgentRunnerCommand, targetNodeID, &cmd); err != nil {
-		return fmt.Errorf("%w: %v", ErrRunnerNotConnected, err)
+		if !errors.Is(err, ErrRunnerNotConnected) && !r.IsPeerLive(targetNodeID) {
+			return fmt.Errorf("%w: %v", ErrRunnerNotConnected, err)
+		}
+		return err
 	}
 	return nil
 }
@@ -602,6 +612,7 @@ func (r *ClusterRunnerRouter) StartTurn(ctx context.Context, targetNodeID, envID
 	if err != nil {
 		return 0, fmt.Errorf("marshal start_turn payload: %w", err)
 	}
+	defer clear(raw)
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:      routerOpStartTurn,
 		EnvID:   envID,
@@ -861,6 +872,8 @@ func (r *ClusterRunnerRouter) HandleClusterReply(msg *model.ClusterMessage) {
 }
 
 func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire) {
+	defer clear(cmd.Payload)
+
 	handler := r.localHandler()
 	if handler == nil {
 		if cmd.ReqID != "" {
@@ -876,19 +889,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		return
 	}
 
-	budget := r.commandRPCTimeout
-	if cmd.TimeoutMS > 0 {
-		b := time.Duration(cmd.TimeoutMS) * time.Millisecond
-		if b < maxRemoteCommandBudget {
-			budget = b
-		} else {
-			budget = maxRemoteCommandBudget
-		}
-	}
-	execCtx, cancel := context.WithTimeout(r.runCtx, budget)
-	defer cancel()
-
-	// Fire-and-forget commands (no reply).
+	// Fire-and-forget commands (no reply, no timer needed).
 	if cmd.ReqID == "" {
 		switch cmd.Op {
 		case routerOpSteerTurn:
@@ -921,6 +922,18 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		}
 		return
 	}
+
+	budget := r.commandRPCTimeout
+	if cmd.TimeoutMS > 0 {
+		maxMS := maxRemoteCommandBudget.Milliseconds()
+		if cmd.TimeoutMS >= maxMS {
+			budget = maxRemoteCommandBudget
+		} else {
+			budget = time.Duration(cmd.TimeoutMS) * time.Millisecond
+		}
+	}
+	execCtx, cancel := context.WithTimeout(r.runCtx, budget)
+	defer cancel()
 
 	// Sync RPC commands (strictly single-hop local execution + encrypted reply).
 	reply := runnerClusterReplyWire{

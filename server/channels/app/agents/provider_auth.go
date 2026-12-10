@@ -1296,37 +1296,104 @@ func (o *Orchestrator) StartProviderAuth(
 	userID, sessionID, providerID string,
 	req StartProviderAuthRequest,
 ) (*ProviderAuthAttemptView, error) {
-	if !req.Method.IsValid() || strings.TrimSpace(sessionID) == "" {
-		return nil, ErrProviderAuthInvalidReq
-	}
-	if req.Method == model.ProviderAuthMethodAPIKey && strings.TrimSpace(req.APIKey) == "" {
-		return nil, ErrProviderAuthInvalidReq
-	}
-	if req.Method == model.ProviderAuthMethodUpstreamAPIKey && (strings.TrimSpace(req.UpstreamID) == "" || strings.TrimSpace(req.APIKey) == "") {
-		return nil, ErrProviderAuthInvalidReq
+	if err := validateStartProviderAuthRequest(sessionID, req); err != nil {
+		return nil, err
 	}
 
-	env, provider, err := o.resolveOwnedProvider(rctx, userID, providerID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, provider, err := o.resolveOwnedProvider(masterCtx, userID, providerID)
 	if err != nil {
 		return nil, err
 	}
-	if !provider.Enabled {
-		return nil, ErrProviderAuthDisabled
-	}
-	if provider.DriverKind == model.AgentDriverOpenCode && req.Method == model.ProviderAuthMethodSignOut && strings.TrimSpace(req.UpstreamID) == "" {
-		return nil, ErrProviderAuthInvalidReq
-	}
-	if !providerSupportsAuthMethod(provider, req.Method) {
-		return nil, ErrProviderAuthUnsupported
+	if err := validateProviderForAuthStart(provider, req); err != nil {
+		return nil, err
 	}
 
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Local fast-path when the runner is connected to this pod.
+	if connGen := o.gateway.CurrentConnGen(env.Id); connGen != 0 {
+		return o.reserveAndSendProviderAuthStartLocal(ctx, userID, sessionID, env.Id, connGen, provider, req)
+	}
+
+	// Cross-pod routing when the runner is connected to a live remote peer.
+	if target := o.resolveLivePeerFromEnv(env); target != "" {
+		return o.runnerRouter.StartProviderAuth(ctx, target, userID, sessionID, env.Id, provider.Id, req)
+	}
+
+	return nil, ErrRunnerNotConnected
+}
+
+// startProviderAuthLocal executes StartProviderAuth strictly on the local pod without re-routing
+// (single-hop invariant for inbound ClusterRunnerRouter RPCs).
+func (o *Orchestrator) startProviderAuthLocal(
+	rctx request.CTX,
+	userID, sessionID, envID, providerID string,
+	req StartProviderAuthRequest,
+) (*ProviderAuthAttemptView, error) {
+	if err := validateStartProviderAuthRequest(sessionID, req); err != nil {
+		return nil, err
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, provider, err := o.resolveOwnedProvider(masterCtx, userID, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if envID != "" && env.Id != envID {
+		return nil, ErrProviderAuthNotFound
+	}
+	if err := validateProviderForAuthStart(provider, req); err != nil {
+		return nil, err
+	}
 	connGen := o.gateway.CurrentConnGen(env.Id)
 	if connGen == 0 {
 		return nil, ErrRunnerNotConnected
 	}
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return o.reserveAndSendProviderAuthStartLocal(ctx, userID, sessionID, env.Id, connGen, provider, req)
+}
 
+func validateStartProviderAuthRequest(sessionID string, req StartProviderAuthRequest) error {
+	if !req.Method.IsValid() || strings.TrimSpace(sessionID) == "" {
+		return ErrProviderAuthInvalidReq
+	}
+	if req.Method == model.ProviderAuthMethodAPIKey && strings.TrimSpace(req.APIKey) == "" {
+		return ErrProviderAuthInvalidReq
+	}
+	if req.Method == model.ProviderAuthMethodUpstreamAPIKey && (strings.TrimSpace(req.UpstreamID) == "" || strings.TrimSpace(req.APIKey) == "") {
+		return ErrProviderAuthInvalidReq
+	}
+	return nil
+}
+
+func validateProviderForAuthStart(provider *model.AgentProviderInstance, req StartProviderAuthRequest) error {
+	if !provider.Enabled {
+		return ErrProviderAuthDisabled
+	}
+	if provider.DriverKind == model.AgentDriverOpenCode && req.Method == model.ProviderAuthMethodSignOut && strings.TrimSpace(req.UpstreamID) == "" {
+		return ErrProviderAuthInvalidReq
+	}
+	if !providerSupportsAuthMethod(provider, req.Method) {
+		return ErrProviderAuthUnsupported
+	}
+	return nil
+}
+
+func (o *Orchestrator) reserveAndSendProviderAuthStartLocal(
+	ctx context.Context,
+	userID, sessionID, envID string,
+	connGen uint64,
+	provider *model.AgentProviderInstance,
+	req StartProviderAuthRequest,
+) (*ProviderAuthAttemptView, error) {
 	// Bind the exact connection generation BEFORE sending so no replacement runner can receive or spoof this attempt (P1-3).
-	rec, err := o.providerAuth.reserveAttempt(userID, sessionID, env.Id, connGen, provider, req.Method, providerAuthDefaultTTLSeconds)
+	rec, err := o.providerAuth.reserveAttempt(userID, sessionID, envID, connGen, provider, req.Method, providerAuthDefaultTTLSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -1341,11 +1408,7 @@ func (o *Orchestrator) StartProviderAuth(
 		TTLSeconds:  providerAuthDefaultTTLSeconds,
 	}
 
-	ctx := rctx.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if sendErr := o.gateway.SendCommandSyncForGen(ctx, env.Id, connGen, MsgServerProviderAuthStart, payload); sendErr != nil {
+	if sendErr := o.gateway.SendCommandSyncForGen(ctx, envID, connGen, MsgServerProviderAuthStart, payload); sendErr != nil {
 		o.providerAuth.abortReserved(rec.attemptID)
 		return nil, sendErr
 	}

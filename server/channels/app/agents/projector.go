@@ -5,6 +5,7 @@ package agents
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -15,7 +16,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
+	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 const (
@@ -537,12 +540,48 @@ func (p *Projector) GetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool
 	}, true
 }
 
-// GetRunStreamSnapshot exposes the projector's active run stream snapshot through Orchestrator.
+// GetRunStreamSnapshot exposes the projector's active run stream snapshot through Orchestrator,
+// transparently fetching from the remote cluster peer holding the runner when not present locally.
 func (o *Orchestrator) GetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool) {
-	if o == nil || o.projector == nil {
+	if o == nil {
 		return nil, false
 	}
-	return o.projector.GetRunStreamSnapshot(runID)
+	var logger mlog.LoggerIFace
+	if o.host != nil {
+		logger = o.host.Logger()
+	}
+	return o.GetRunStreamSnapshotWithContext(request.EmptyContext(logger), runID)
+}
+
+// GetRunStreamSnapshotWithContext returns the live streaming snapshot for an active run,
+// checking the local projector first and falling back to a bounded cross-pod RPC when clustered.
+func (o *Orchestrator) GetRunStreamSnapshotWithContext(rctx request.CTX, runID string) (*RunStreamSnapshot, bool) {
+	if o == nil || runID == "" {
+		return nil, false
+	}
+	if o.projector != nil {
+		if snap, ok := o.projector.GetRunStreamSnapshot(runID); ok && snap != nil {
+			return snap, true
+		}
+	}
+	if o.runnerRouter == nil || o.store == nil {
+		return nil, false
+	}
+
+	ctx := context.Background()
+	if rctx != nil && rctx.Context() != nil {
+		ctx = rctx.Context()
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	run, err := o.store.GetRun(masterCtx, runID)
+	if err != nil || run == nil || !run.Status.IsActive() {
+		return nil, false
+	}
+	thread, err := o.store.GetThread(masterCtx, run.AgentThreadId)
+	if err != nil || thread == nil {
+		return nil, false
+	}
+	return o.getRunStreamSnapshotForEnv(ctx, masterCtx, thread.EnvironmentId, runID)
 }
 
 // AccumulatedText returns the current accumulated streaming text for a run, if tracked.

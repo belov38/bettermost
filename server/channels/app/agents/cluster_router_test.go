@@ -550,7 +550,6 @@ func TestClusterRunnerRouterInboundConcurrencyIsolation(t *testing.T) {
 	_, _, _, _, routerB := setupTwoNodeRouters(t, handlerA)
 
 	unblock := make(chan struct{})
-	defer close(unblock)
 	slowStarted := make(chan struct{})
 
 	handlerA.startTurnFn = func(ctx context.Context, _ string, p ServerStartTurnPayload) (uint64, error) {
@@ -578,4 +577,7 @@ func TestClusterRunnerRouterInboundConcurrencyIsolation(t *testing.T) {
 	gen, err := routerB.StartTurn(context.Background(), "pod-a", "env_1", ServerStartTurnPayload{RunID: "fast"})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), gen)
+
+	close(unblock)
+	require.NoError(t, <-slowDone)
 }

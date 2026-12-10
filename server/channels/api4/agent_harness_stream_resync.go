@@ -47,7 +47,7 @@ func getHarnessRunStreamSnapshot(c *Context, w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	snapshot, ok := c.App.AgentHarness().GetRunStreamSnapshot(runID)
+	snapshot, ok := c.App.AgentHarness().GetRunStreamSnapshotWithContext(c.AppContext, runID)
 	if !ok || snapshot == nil {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusNoContent)
