@@ -33,18 +33,22 @@ type testPGClusterHost struct {
 	authKey []byte
 }
 
-func (h *testPGClusterHost) MasterDB() *sql.DB                        { return h.db }
-func (h *testPGClusterHost) NodeID() string                           { return h.ps.NodeID() }
-func (h *testPGClusterHost) Config() *model.Config                    { return h.ps.Config() }
-func (h *testPGClusterHost) Store() store.Store                       { return h.ps.Store }
-func (h *testPGClusterHost) Log() mlog.LoggerIFace                    { return h.ps.Log() }
-func (h *testPGClusterHost) InvalidateAllCachesSkipSend() *model.AppError { return h.ps.InvalidateAllCachesSkipSend() }
-func (h *testPGClusterHost) ReloadConfig() error                      { return h.ps.ReloadConfig() }
+func (h *testPGClusterHost) MasterDB() *sql.DB     { return h.db }
+func (h *testPGClusterHost) NodeID() string        { return h.ps.NodeID() }
+func (h *testPGClusterHost) Config() *model.Config { return h.ps.Config() }
+func (h *testPGClusterHost) Store() store.Store    { return h.ps.Store }
+func (h *testPGClusterHost) Log() mlog.LoggerIFace { return h.ps.Log() }
+func (h *testPGClusterHost) InvalidateAllCachesSkipSend() *model.AppError {
+	return h.ps.InvalidateAllCachesSkipSend()
+}
+func (h *testPGClusterHost) ReloadConfig() error { return h.ps.ReloadConfig() }
 func (h *testPGClusterHost) GetWSQueues(userID, connectionID string, seqNum int64) (*model.WSQueues, error) {
 	return h.ps.GetWSQueues(userID, connectionID, seqNum)
 }
-func (h *testPGClusterHost) WebConnCountForUser(userID string) int { return h.ps.WebConnCountForUser(userID) }
-func (h *testPGClusterHost) TotalWebsocketConnections() int        { return h.ps.TotalWebsocketConnections() }
+func (h *testPGClusterHost) WebConnCountForUser(userID string) int {
+	return h.ps.WebConnCountForUser(userID)
+}
+func (h *testPGClusterHost) TotalWebsocketConnections() int { return h.ps.TotalWebsocketConnections() }
 func (h *testPGClusterHost) GetPluginStatuses() (model.PluginStatuses, *model.AppError) {
 	return h.ps.GetPluginStatuses()
 }
@@ -60,9 +64,11 @@ func (h *testPGClusterHost) GenerateSupportPacket(rctx request.CTX, options *mod
 func (h *testPGClusterHost) DatabaseTypeAndSchemaVersion() (string, string, error) {
 	return h.ps.DatabaseTypeAndSchemaVersion()
 }
-func (h *testPGClusterHost) ClientConfigHash() string               { return h.ps.ClientConfigHash() }
-func (h *testPGClusterHost) ClusterAuthKey() []byte                 { return h.authKey }
-func (h *testPGClusterHost) InvokeClusterLeaderChangedListeners()   { h.ps.InvokeClusterLeaderChangedListeners() }
+func (h *testPGClusterHost) ClientConfigHash() string { return h.ps.ClientConfigHash() }
+func (h *testPGClusterHost) ClusterAuthKey() []byte   { return h.authKey }
+func (h *testPGClusterHost) InvokeClusterLeaderChangedListeners() {
+	h.ps.InvokeClusterLeaderChangedListeners()
+}
 
 func TestAgentHarnessRouterNilWhenClusterDisabled(t *testing.T) {
 	mainHelper.Parallel(t)

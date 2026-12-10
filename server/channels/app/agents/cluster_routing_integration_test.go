@@ -393,6 +393,16 @@ func TestCrossPod_TurnSteerApprovalInterruptAndLiveStreamSnapshot(t *testing.T) 
 	assert.Equal(t, pendingReq.Id, respPayload.RequestID)
 	assert.Equal(t, "nat_req_1", respPayload.NativeRequestID)
 
+	// Non-owning Pod B must NOT create a phantom stream entry in its local Projector;
+	// Pod B's GetRunStreamSnapshotWithContext must continue fetching Pod A's authoritative stream!
+	localPhantom, hasPhantom := orchB.Projector().GetRunStreamSnapshot(run.Id)
+	assert.False(t, hasPhantom, "Pod B must not create a phantom projector stream on remote RespondRuntimeRequest")
+	assert.Nil(t, localPhantom)
+	afterApproveSnap, ok := orchB.GetRunStreamSnapshotWithContext(rctx, run.Id)
+	require.True(t, ok)
+	assert.Equal(t, "Live stream chunk from Pod A", afterApproveSnap.FullText)
+	assert.Equal(t, model.AgentRunStatusRunning, afterApproveSnap.Status)
+
 	// Cross-pod InterruptThread from Pod B reaches runner on Pod A.
 	require.NoError(t, orchB.InterruptThread(rctx, thread.Id, "user_stopped"))
 	intFrame := waitForFrameType(t, frames, MsgServerInterruptTurn)
@@ -400,6 +410,79 @@ func TestCrossPod_TurnSteerApprovalInterruptAndLiveStreamSnapshot(t *testing.T) 
 	require.NoError(t, json.Unmarshal(intFrame.Payload, &intPayload))
 	assert.Equal(t, run.Id, intPayload.RunID)
 	assert.Equal(t, "user_stopped", intPayload.Reason)
+
+	// Complete/interrupt run on Pod A -> Pod B's GetRunStreamSnapshotWithContext must return (nil, false).
+	sendRunnerEventFrame(t, ws, 5, RunnerEventPayload{
+		Kind:     EventRunInterrupted,
+		ThreadID: thread.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"reason":"user_stopped"}`),
+	})
+	require.Eventually(t, func() bool {
+		s, found := orchB.GetRunStreamSnapshotWithContext(rctx, run.Id)
+		return !found && s == nil
+	}, 2*time.Second, 15*time.Millisecond)
+}
+
+func TestCrossPod_DegradedGraceWindowDoesNotMisrouteCommandsButAllowsSnapshot(t *testing.T) {
+	memStore, host, _, _, _, orchA, orchB, _, _ := setupTwoPodOrchestrators(t, model.AgentProvisionerExternal)
+	rctx := request.EmptyContext(host.Logger())
+	ownerID := model.NewId()
+
+	rawToken, hash, err := GenerateToken()
+	require.NoError(t, err)
+	env, err := memStore.SaveEnvironment(rctx, &model.AgentEnvironment{
+		Id:              model.NewId(),
+		OwnerUserId:     ownerID,
+		Name:            "Grace Workspace",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   hash,
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+
+	ws, frames := connectMockAuthRunner(t, orchA, env, rawToken, testCrossPodProviders())
+	defer func() { _ = ws.Close() }()
+
+	thread, _, err := orchB.CreateThread(rctx, ownerID, CreateThreadRequest{
+		Title:      "Grace Thread",
+		DriverKind: model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := orchB.StartTurn(rctx, thread.Id, StartTurnRequest{Prompt: "grace prompt"})
+	require.NoError(t, err)
+	_ = waitForFrameType(t, frames, MsgServerStartTurn)
+
+	sendRunnerEventFrame(t, ws, 1, RunnerEventPayload{
+		Kind:     EventRunStarted,
+		ThreadID: thread.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{}`),
+	})
+	sendRunnerEventFrame(t, ws, 2, RunnerEventPayload{
+		Kind:     EventTextDelta,
+		ThreadID: thread.Id,
+		RunID:    run.Id,
+		Data:     json.RawMessage(`{"delta":"text before brief disconnect"}`),
+	})
+	require.Eventually(t, func() bool {
+		_, ok := orchA.Projector().GetRunStreamSnapshot(run.Id)
+		return ok
+	}, 2*time.Second, 15*time.Millisecond)
+
+	// Simulate runner disconnect grace period: Status=Degraded while ConnectedNodeId still points to pod-a.
+	require.NoError(t, memStore.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusDegraded, "pod-a", model.GetMillis()))
+
+	// SteerThread must NOT silently succeed while env is Degraded.
+	err = orchB.SteerThread(rctx, thread.Id, "should not silently drop")
+	assert.Error(t, err)
+
+	// Snapshot lookup STILL succeeds during the grace period while Pod A holds the projector stream.
+	snap, ok := orchB.GetRunStreamSnapshotWithContext(rctx, run.Id)
+	require.True(t, ok)
+	require.NotNil(t, snap)
+	assert.Equal(t, "text before brief disconnect", snap.FullText)
 }
 
 func TestCrossPod_PeerAwareWakeScheduleFireAndForgetAndCloseEnvironment(t *testing.T) {

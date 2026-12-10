@@ -522,7 +522,10 @@ func (r *ClusterRunnerRouter) sendEncrypted(event model.ClusterEvent, targetNode
 
 func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string, defaultTimeout time.Duration, cmd runnerClusterCommandWire) (runnerClusterReplyWire, error) {
 	var zero runnerClusterReplyWire
-	if r.closed.Load() || r.runCtx.Err() != nil || r.transport == nil {
+	if r.closed.Load() || r.runCtx.Err() != nil {
+		return zero, context.Canceled
+	}
+	if r.transport == nil {
 		return zero, ErrRunnerNotConnected
 	}
 	targetNodeID = strings.TrimSpace(targetNodeID)
@@ -544,11 +547,7 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 	cmd.ReqID = reqID
 	cmd.SourceNodeID = r.selfNodeID()
 	if dl, ok := rpcCtx.Deadline(); ok {
-		rem := time.Until(dl).Milliseconds()
-		if rem < 1 {
-			rem = 1
-		}
-		cmd.TimeoutMS = rem
+		cmd.TimeoutMS = max(time.Until(dl).Milliseconds(), 1)
 	}
 
 	p := &pendingRunnerRPC{
@@ -582,7 +581,7 @@ func (r *ClusterRunnerRouter) callSync(ctx context.Context, targetNodeID string,
 		}
 		return zero, fmt.Errorf("%w: %w", ErrRunnerWriteTimeout, context.DeadlineExceeded)
 	case <-r.runCtx.Done():
-		return zero, ErrRunnerNotConnected
+		return zero, context.Canceled
 	}
 }
 

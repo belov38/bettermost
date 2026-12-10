@@ -2200,7 +2200,7 @@ func (o *Orchestrator) cancelThreadRunsLocked(rctx request.CTX, thread *model.Ag
 			continue
 		}
 
-		sendErr := o.sendInterruptTurnAsyncToRunner(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
+		sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
 			RunID:    run.Id,
 			ThreadID: thread.Id,
 			Reason:   reason,
@@ -2765,11 +2765,11 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Auto-steer ONLY when a run is actively executing on the runner, the provider supports steering,
 	// and the request carries a text prompt with no file attachments (file-bearing requests must queue a turn).
 	if executingRun != nil && len(req.FileIDs) == 0 && strings.TrimSpace(req.Prompt) != "" && o.providerSupportsSteer(masterCtx, thread) {
-		if err := o.sendSteerTurnToRunner(masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
+		if steerErr := o.sendSteerTurnToRunner(masterCtx, thread.EnvironmentId, ServerSteerTurnPayload{
 			RunID:    executingRun.Id,
 			ThreadID: thread.Id,
 			Message:  req.Prompt,
-		}); err == nil {
+		}); steerErr == nil {
 			_ = o.store.TouchEnvironmentActivity(masterCtx, thread.EnvironmentId, model.GetMillis())
 			return executingRun, nil
 		}
@@ -3190,7 +3190,7 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 			continue
 		}
 
-		sendErr := o.sendInterruptTurnAsyncToRunner(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
+		sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
 			RunID:    run.Id,
 			ThreadID: thread.Id,
 			Reason:   reason,
@@ -3253,7 +3253,7 @@ func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID 
 		return nil
 	}
 
-	sendErr := o.sendInterruptTurnAsyncToRunner(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
+	sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
 		RunID:    run.Id,
 		ThreadID: thread.Id,
 		Reason:   reason,
@@ -3444,14 +3444,15 @@ func (o *Orchestrator) RespondRuntimeRequest(
 	}
 
 	// Synchronously confirm WebSocket WriteMessage delivery BEFORE marking resolved in Postgres.
-	if err := o.sendRespondRequestToRunner(rctx.Context(), masterCtx, thread.EnvironmentId, ServerRespondRequestPayload{
+	remoteRespond, err := o.sendRespondRequestToRunner(rctx.Context(), masterCtx, thread.EnvironmentId, ServerRespondRequestPayload{
 		RequestID:       req.Id,
 		RunID:           req.RunId,
 		ThreadID:        req.AgentThreadId,
 		NativeRequestID: req.NativeRequestId,
 		Status:          status,
 		Response:        response,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -3473,7 +3474,13 @@ func (o *Orchestrator) RespondRuntimeRequest(
 		OwnerUserID:    thread.OwnerUserId,
 		ResponsePostID: run.ResponsePostId,
 	}
-	o.projector.HandleRequestResolved(meta, req)
+	if remoteRespond {
+		// Non-owning pod must NOT create a phantom entry in its local Projector.streams map;
+		// Pod A already updated its live stream state in HandleRemoteRespondRequest.
+		o.projector.PublishRequestResolvedEvent(meta, req)
+	} else {
+		o.projector.HandleRequestResolved(meta, req)
+	}
 
 	// When the owner clicks "Allow for this thread" (acceptForSession / acceptAlways) on an
 	// approval request, promote the thread's persisted runtime_mode to full-access (or the
@@ -3518,7 +3525,11 @@ func (o *Orchestrator) RespondRuntimeRequest(
 					sibling.Status = model.AgentRuntimeRequestStatusApproved
 					sibling.Response = response
 					sibling.ResolvedAt = now
-					o.projector.HandleRequestResolved(meta, sibling)
+					if remoteRespond {
+						o.projector.PublishRequestResolvedEvent(meta, sibling)
+					} else {
+						o.projector.HandleRequestResolved(meta, sibling)
+					}
 				}
 			}
 		}
@@ -3771,7 +3782,7 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 				postMessages[run.ResponsePostId] = p.Message
 			}
 		}
-		if run.Status.IsActive() {
+		if run.Status.IsActive() && run.Status != model.AgentRunStatusQueued {
 			if snap, ok := o.getRunStreamSnapshotForEnv(rctx.Context(), store.RequestContextWithMaster(rctx), thread.EnvironmentId, run.Id); ok && snap != nil {
 				if snap.FullText != "" && run.ResponsePostId != "" && len(snap.FullText) > len(postMessages[run.ResponsePostId]) {
 					postMessages[run.ResponsePostId] = snap.FullText
@@ -4528,6 +4539,9 @@ func (o *Orchestrator) tryDispatchNextQueuedWithDelay(rctx request.CTX, threadID
 			r.Status == model.AgentRunStatusWaitingApproval ||
 			r.Status == model.AgentRunStatusWaitingInput ||
 			(r.Status == model.AgentRunStatusQueued && o.isRunDispatchedOnConn(thread.EnvironmentId, r.Id)) {
+			if !o.gateway.IsConnected(thread.EnvironmentId) && r.Status != model.AgentRunStatusQueued {
+				o.releaseRemoteRunTracking(thread.EnvironmentId, r.Id)
+			}
 			return // Another run is already executing or in-flight to the current runner connection.
 		}
 	}

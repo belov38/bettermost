@@ -6,12 +6,15 @@ package agents
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
+
+const remoteCancelInterruptTimeout = 2 * time.Second
 
 var _ LocalRunnerCommandHandler = (*Orchestrator)(nil)
 
@@ -47,11 +50,39 @@ func (o *Orchestrator) resolveLivePeerFromEnv(env *model.AgentEnvironment) strin
 	if o.gateway != nil && o.gateway.IsConnected(env.Id) {
 		return ""
 	}
+	// Do not treat an environment in disconnect-grace (degraded), suspended, error, or provisioning
+	// state as having a live remote runner socket.
+	if env.Status != model.AgentEnvStatusReady {
+		return ""
+	}
 	target := strings.TrimSpace(env.ConnectedNodeId)
 	if target == "" || target == o.nodeID {
 		return ""
 	}
 	if !o.runnerRouter.IsPeerLive(target) {
+		return ""
+	}
+	return target
+}
+
+// resolveLivePeerForSnapshot resolves the owning live peer node even during a short disconnect grace
+// window (Degraded), where the peer's Projector may still hold an active stream snapshot.
+func (o *Orchestrator) resolveLivePeerForSnapshot(masterCtx request.CTX, envID string) string {
+	if envID == "" || o.runnerRouter == nil {
+		return ""
+	}
+	if o.gateway != nil && o.gateway.IsConnected(envID) {
+		return ""
+	}
+	env, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), envID)
+	if err != nil || env == nil {
+		return ""
+	}
+	if env.Status == model.AgentEnvStatusSuspended || env.Status == model.AgentEnvStatusError {
+		return ""
+	}
+	target := strings.TrimSpace(env.ConnectedNodeId)
+	if target == "" || target == o.nodeID || !o.runnerRouter.IsPeerLive(target) {
 		return ""
 	}
 	return target
@@ -126,14 +157,14 @@ func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx requ
 	return 0, false, ErrRunnerNotConnected
 }
 
-func (o *Orchestrator) sendRespondRequestToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerRespondRequestPayload) error {
+func (o *Orchestrator) sendRespondRequestToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerRespondRequestPayload) (bool, error) {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		return o.gateway.SendCommandSync(ctx, envID, MsgServerRespondRequest, payload)
+		return false, o.gateway.SendCommandSync(ctx, envID, MsgServerRespondRequest, payload)
 	}
 	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
-		return o.runnerRouter.RespondRequest(ctx, target, envID, payload)
+		return true, o.runnerRouter.RespondRequest(ctx, target, envID, payload)
 	}
-	return ErrRunnerNotConnected
+	return false, ErrRunnerNotConnected
 }
 
 func (o *Orchestrator) sendInterruptTurnSyncToRunner(ctx context.Context, masterCtx request.CTX, env *model.AgentEnvironment, payload ServerInterruptTurnPayload) error {
@@ -163,12 +194,21 @@ func (o *Orchestrator) sendSteerTurnToRunner(masterCtx request.CTX, envID string
 	return ErrRunnerNotConnected
 }
 
-func (o *Orchestrator) sendInterruptTurnAsyncToRunner(masterCtx request.CTX, envID string, payload ServerInterruptTurnPayload) error {
+// sendInterruptTurnForCancel delivers server.interrupt_turn when stopping/archiving/deleting a run.
+// Local calls stay fire-and-forget; cross-pod calls use InterruptTurnSync with a short bounded timeout
+// so callers accurately know whether delivery failed and must fall back to cancelRunLocallyLocked.
+func (o *Orchestrator) sendInterruptTurnForCancel(masterCtx request.CTX, envID string, payload ServerInterruptTurnPayload) error {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
 		return o.gateway.SendCommand(envID, MsgServerInterruptTurn, payload)
 	}
 	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
-		return o.runnerRouter.InterruptTurnAsync(target, envID, payload)
+		baseCtx := context.Background()
+		if masterCtx != nil && masterCtx.Context() != nil {
+			baseCtx = masterCtx.Context()
+		}
+		intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
+		defer cancel()
+		return o.runnerRouter.InterruptTurnSync(intCtx, target, envID, payload)
 	}
 	return ErrRunnerNotConnected
 }
@@ -247,7 +287,7 @@ func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx
 	if o.runnerRouter == nil || envID == "" {
 		return nil, false
 	}
-	target := o.resolveLivePeerForEnv(masterCtx, envID)
+	target := o.resolveLivePeerForSnapshot(masterCtx, envID)
 	if target == "" {
 		return nil, false
 	}
@@ -272,9 +312,57 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 	if o.gateway == nil {
 		return 0, ErrRunnerNotConnected
 	}
+	if payload.ThreadID != "" {
+		unlockThread := o.lockThread(payload.ThreadID)
+		defer unlockThread()
+	}
+
+	if o.isRunDispatchedOnConn(envID, payload.RunID) {
+		if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
+			return gen, nil
+		}
+	}
+
+	var run *model.AgentRun
+	var thread *model.AgentThread
+	if o.store != nil && payload.RunID != "" {
+		var logger mlog.LoggerIFace
+		if o.host != nil {
+			logger = o.host.Logger()
+		}
+		masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
+		if r, err := o.store.GetRun(masterCtx, payload.RunID); err == nil && r != nil {
+			run = r
+			if r.Status != model.AgentRunStatusQueued {
+				if r.Status.IsActive() {
+					if gen := o.gateway.CurrentConnGen(envID); gen > 0 {
+						return gen, nil
+					}
+				}
+				return 0, store.NewErrConflict("AgentRun", nil, "run is no longer queued: "+r.Id)
+			}
+			if th, thErr := o.store.GetThread(masterCtx, r.AgentThreadId); thErr == nil {
+				thread = th
+			}
+		}
+	}
+
 	gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
 	if err != nil {
 		return 0, err
+	}
+	if run != nil && thread != nil {
+		o.trackRun(envID, RunProjectionMeta{
+			RunID:          run.Id,
+			ThreadID:       thread.Id,
+			OwnerUserID:    thread.OwnerUserId,
+			ResponsePostID: run.ResponsePostId,
+		})
+	} else {
+		o.trackRun(envID, RunProjectionMeta{
+			RunID:    payload.RunID,
+			ThreadID: payload.ThreadID,
+		})
 	}
 	o.markRunDispatchedForEnv(envID, payload.RunID, gen)
 	return gen, nil
@@ -284,7 +372,35 @@ func (o *Orchestrator) HandleRemoteRespondRequest(ctx context.Context, envID str
 	if o.gateway == nil {
 		return ErrRunnerNotConnected
 	}
-	return o.gateway.SendCommandSync(ctx, envID, MsgServerRespondRequest, payload)
+	if err := o.gateway.SendCommandSync(ctx, envID, MsgServerRespondRequest, payload); err != nil {
+		return err
+	}
+	// Update Pod A's local projector stream status/tool-calls in place if tracked, keeping authoritative seq.
+	if o.projector != nil && payload.RunID != "" {
+		req := &model.AgentRuntimeRequest{
+			Id:              payload.RequestID,
+			RunId:           payload.RunID,
+			AgentThreadId:   payload.ThreadID,
+			NativeRequestId: payload.NativeRequestID,
+			Status:          payload.Status,
+			Response:        payload.Response,
+		}
+		if o.store != nil && payload.RequestID != "" {
+			var logger mlog.LoggerIFace
+			if o.host != nil {
+				logger = o.host.Logger()
+			}
+			masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger)).WithContext(ctx)
+			if storedReq, err := o.store.GetRuntimeRequest(masterCtx, payload.RequestID); err == nil && storedReq != nil {
+				cp := *storedReq
+				cp.Status = payload.Status
+				cp.Response = payload.Response
+				req = &cp
+			}
+		}
+		o.projector.MarkRequestResolvedIfTracked(req)
+	}
+	return nil
 }
 
 func (o *Orchestrator) HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error {

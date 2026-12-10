@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -102,9 +103,7 @@ func (n *inMemoryClusterNode) SendClusterMessageToNode(targetNodeID string, msg 
 	}
 	if len(msg.Props) > 0 {
 		cloned.Props = make(map[string]string, len(msg.Props))
-		for k, v := range msg.Props {
-			cloned.Props[k] = v
-		}
+		maps.Copy(cloned.Props, msg.Props)
 	}
 	n.bus.captured = append(n.bus.captured, cloned)
 	drop := n.bus.dropNext
@@ -137,13 +136,13 @@ type fakeLocalRunnerHandler struct {
 	cancelProviderAuthFn func(ctx context.Context, envID string, expectedGen uint64, attemptID string) error
 	streamSnapshotFn     func(runID string) (*RunStreamSnapshot, bool)
 
-	mu            sync.Mutex
-	steers        []ServerSteerTurnPayload
-	interrupts    []ServerInterruptTurnPayload
-	probes        []ServerProbeProvidersPayload
-	unloads       []ServerUnloadThreadPayload
-	titles        []ServerGenerateTitlePayload
-	closes        []struct {
+	mu         sync.Mutex
+	steers     []ServerSteerTurnPayload
+	interrupts []ServerInterruptTurnPayload
+	probes     []ServerProbeProvidersPayload
+	unloads    []ServerUnloadThreadPayload
+	titles     []ServerGenerateTitlePayload
+	closes     []struct {
 		envID   string
 		suspend bool
 		reason  string

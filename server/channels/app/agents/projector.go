@@ -24,12 +24,12 @@ import (
 const (
 	defaultPostCheckpointInterval = 2500 * time.Millisecond
 
-	maxProjectedToolCallsBytes    = 64 * 1024
-	maxProjectedToolArgBytes      = 4 * 1024
-	maxProjectedToolArgStrBytes   = 256
-	maxProjectedToolResultBytes   = 2048
-	maxProjectedToolDescBytes     = 512
-	maxProjectedHTMLMetaStrBytes  = 512
+	maxProjectedToolCallsBytes   = 64 * 1024
+	maxProjectedToolArgBytes     = 4 * 1024
+	maxProjectedToolArgStrBytes  = 256
+	maxProjectedToolResultBytes  = 2048
+	maxProjectedToolDescBytes    = 512
+	maxProjectedHTMLMetaStrBytes = 512
 )
 
 // AgentsToolCallStatus mirrors mobile/app/products/agents/types/index.ts ToolCallStatus.
@@ -145,14 +145,14 @@ type UserInputQuestionOption struct {
 
 // UserInputQuestion represents one question in a Codex/runner user_input request.opened payload.
 type UserInputQuestion struct {
-	ID              string                    `json:"id"`
-	Header          string                    `json:"header,omitempty"`
-	Question        string                    `json:"question"`
-	Options         []UserInputQuestionOption `json:"options,omitempty"`
-	MultiSelect     bool                      `json:"multi_select,omitempty"`
-	MultiSelectAlt  bool                      `json:"multiSelect,omitempty"`
-	IsOther         *bool                     `json:"isOther,omitempty"`
-	AllowFreeForm   *bool                     `json:"allow_free_form,omitempty"`
+	ID             string                    `json:"id"`
+	Header         string                    `json:"header,omitempty"`
+	Question       string                    `json:"question"`
+	Options        []UserInputQuestionOption `json:"options,omitempty"`
+	MultiSelect    bool                      `json:"multi_select,omitempty"`
+	MultiSelectAlt bool                      `json:"multiSelect,omitempty"`
+	IsOther        *bool                     `json:"isOther,omitempty"`
+	AllowFreeForm  *bool                     `json:"allow_free_form,omitempty"`
 }
 
 // PostUpdater persists periodic checkpoints and terminal updates to assistant custom_llmbot posts.
@@ -568,9 +568,17 @@ func (o *Orchestrator) GetRunStreamSnapshotWithContext(rctx request.CTX, runID s
 		return nil, false
 	}
 
-	ctx := context.Background()
-	if rctx != nil && rctx.Context() != nil {
-		ctx = rctx.Context()
+	if rctx == nil {
+		var logger mlog.LoggerIFace
+		if o.host != nil {
+			logger = o.host.Logger()
+		}
+		rctx = request.EmptyContext(logger)
+	}
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+		rctx = rctx.WithContext(ctx)
 	}
 	masterCtx := store.RequestContextWithMaster(rctx)
 	run, err := o.store.GetRun(masterCtx, runID)
@@ -831,11 +839,7 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 		return
 	}
 
-	if p.publisher != nil && meta.OwnerUserID != "" {
-		evt := model.NewWebSocketEvent(model.WebsocketEventAgentRuntimeRequestResolved, "", "", meta.OwnerUserID, nil, "")
-		evt.Add("request", req)
-		p.publisher.Publish(evt)
-	}
+	p.PublishRequestResolvedEvent(meta, req)
 
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
@@ -849,6 +853,49 @@ func (p *Projector) HandleRequestResolved(meta RunProjectionMeta, req *model.Age
 	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
 	p.mu.Unlock()
 
+	p.publishRequestResolvedStreamUpdates(meta, seq, toolCallsJSON)
+}
+
+// PublishRequestResolvedEvent publishes the runtime_request_resolved WebSocket event
+// without mutating or creating any local in-memory stream entry (used by non-owning HA pods).
+func (p *Projector) PublishRequestResolvedEvent(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
+	if p == nil || req == nil {
+		return
+	}
+	if p.publisher != nil && meta.OwnerUserID != "" {
+		evt := model.NewWebSocketEvent(model.WebsocketEventAgentRuntimeRequestResolved, "", "", meta.OwnerUserID, nil, "")
+		evt.Add("request", req)
+		p.publisher.Publish(evt)
+	}
+}
+
+// MarkRequestResolvedIfTracked updates an existing active local stream's status and tool-call state
+// when a runtime request is resolved via another cluster node. No-op if runID is not tracked locally.
+func (p *Projector) MarkRequestResolvedIfTracked(req *model.AgentRuntimeRequest) {
+	if p == nil || req == nil || req.RunId == "" {
+		return
+	}
+	tcs := runtimeRequestToToolCalls(req)
+	p.mu.Lock()
+	st, ok := p.streams[req.RunId]
+	if !ok || st == nil || st.finalized {
+		p.mu.Unlock()
+		return
+	}
+	meta := st.meta
+	st.status = model.AgentRunStatusRunning
+	for _, tc := range tcs {
+		upsertToolCallLocked(st, sanitizeToolCallForProjection(tc))
+	}
+	st.seq++
+	seq := st.seq
+	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
+	p.mu.Unlock()
+
+	p.publishRequestResolvedStreamUpdates(meta, seq, toolCallsJSON)
+}
+
+func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, seq int64, toolCallsJSON []byte) {
 	toolPayload := map[string]any{
 		"post_id":   meta.ResponsePostID,
 		"control":   "tool_call",
