@@ -38,6 +38,7 @@ type fakeAppHost struct {
 	files                  map[string]*model.FileInfo
 	harnessAccessOverrides map[string]string
 	updatePostErr          error
+	onUpdatePost           func(postID string, message string, props model.StringInterface) error
 	getPostErr             error
 	getPostCalls           int
 }
@@ -155,6 +156,11 @@ func (h *fakeAppHost) UpdateResponsePost(_ request.CTX, postID string, message s
 	defer h.mu.Unlock()
 	if h.updatePostErr != nil {
 		return h.updatePostErr
+	}
+	if h.onUpdatePost != nil {
+		if err := h.onUpdatePost(postID, message, props); err != nil {
+			return err
+		}
 	}
 	p, ok := h.posts[postID]
 	if !ok {
@@ -1586,11 +1592,17 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 			RunID: run.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: run.ResponsePostId,
 		}, "uncheckpointed local streamed output")
 
-		// Inject transient post update failure -> InterruptByResponsePost commits interrupted WITH
-		// the durable post-repair marker, emits ZERO WS cancel yet, and schedules auto-retry!
+		// Inject transient failure specifically on the terminalization post update (after the
+		// pre-CAS content flush succeeds) -> InterruptByResponsePost commits interrupted WITH the
+		// durable post-repair marker, emits ZERO WS cancel yet, and schedules auto-retry!
 		host.pub.Reset()
 		host.mu.Lock()
-		host.updatePostErr = errors.New("post write failed")
+		host.onUpdatePost = func(_ string, _ string, props model.StringInterface) error {
+			if props != nil && props["harness_status"] == string(model.AgentRunStatusInterrupted) {
+				return errors.New("post write failed")
+			}
+			return nil
+		}
 		host.mu.Unlock()
 		require.NoError(t, orch.InterruptByResponsePost(rctx, run.ResponsePostId))
 
@@ -1609,7 +1621,7 @@ func TestOrchestratorReviewRound3Regressions(t *testing.T) {
 		// Clear transient post failure -> retry timer recovers AUTOMATICALLY without a second stop
 		// call, preserving the un-checkpointed warm local text and emitting strictly 1 WS cancel!
 		host.mu.Lock()
-		host.updatePostErr = nil
+		host.onUpdatePost = nil
 		host.mu.Unlock()
 		require.Eventually(t, func() bool {
 			r, gErr := st.GetRun(rctx, run.Id)

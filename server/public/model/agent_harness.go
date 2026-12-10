@@ -1011,6 +1011,8 @@ type ConfirmRuntimeRequestDeliveryOptions struct {
 	ResolvedAt         int64
 	// WriteTimeout bounds the writeCtx passed to deliverFn (defaults to 2s when <= 0).
 	WriteTimeout time.Duration
+	// CommitTimeout bounds the post-write SQL confirmation and COMMIT transport deadline (defaults to 2s when <= 0).
+	CommitTimeout time.Duration
 }
 
 // RuntimeRequestDeliveryResult captures the transactionally-consistent state committed by

@@ -2515,7 +2515,10 @@ func (s *SqlAgentHarnessStore) lockEnvAndThreadShareTx(tx *sqlxTxWrapper, thread
 			Where(sq.Eq{"id": envID, "deleteat": 0}).
 			Suffix("FOR SHARE")
 		var lockedEnvID string
-		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil && envErr != sql.ErrNoRows {
+		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil {
+			if envErr == sql.ErrNoRows {
+				return "", store.NewErrNotFound("AgentEnvironment", envID)
+			}
 			return "", errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on %s", envID, opName)
 		}
 	}
@@ -3679,6 +3682,11 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		}
 	}
 
+	commitTimeout := opts.CommitTimeout
+	if commitTimeout <= 0 {
+		commitTimeout = fencedDeliveryConfirmTimeout
+	}
+
 	// Phase 0: Acquire a dedicated master connection bounded by acquireCtx (fails fast on
 	// exhausted DB pool or caller cancel), then open the SQL transaction with a fence-owned
 	// cancellable context with NO timer so Go's database/sql NEVER rolls back asynchronously
@@ -3803,7 +3811,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 	// If the parent AgentRun is ALREADY terminal, NEVER invoke deliverFn and NEVER promote
 	// RuntimeMode; retire/expire the undelivered claim atomically under lock instead (Major #3).
 	if curRunStatus.IsTerminal() {
-		retireCtx, retireCancel := context.WithTimeout(context.Background(), fencedDeliveryConfirmTimeout)
+		retireCtx, retireCancel := context.WithTimeout(context.Background(), commitTimeout)
 		defer retireCancel()
 		tx.ctx = retireCtx
 		retireQuery := s.getQueryBuilder().
@@ -3824,10 +3832,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		if _, err = tx.ExecBuilder(retireQuery); err != nil {
 			return nil, errors.Wrapf(err, "failed to retire undelivered AgentRuntimeRequest id=%s on terminal run", opts.RequestID)
 		}
-		commitTimer := time.AfterFunc(fencedDeliveryConfirmTimeout, txCancel)
-		commitErr := tx.Commit()
-		commitTimer.Stop()
-		if commitErr != nil {
+		if commitErr := tx.CommitWithDeadline(commitTimeout, txCancel); commitErr != nil {
 			err = errors.Wrap(commitErr, "commit_transaction")
 			return nil, err
 		}
@@ -3865,7 +3870,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 
 	// Phase 3: Atomic confirmation + sibling promotion + AgentRuns status reconciliation +
 	// optional AgentThreads runtime_mode promotion + Commit under a detached confirmation timeout.
-	confirmCtx, confirmCancel := context.WithTimeout(context.Background(), fencedDeliveryConfirmTimeout)
+	confirmCtx, confirmCancel := context.WithTimeout(context.Background(), commitTimeout)
 	defer confirmCancel()
 	tx.ctx = confirmCtx
 
@@ -3981,10 +3986,7 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		}
 	}
 
-	commitTimer := time.AfterFunc(fencedDeliveryConfirmTimeout, txCancel)
-	commitErr := tx.Commit()
-	commitTimer.Stop()
-	if commitErr != nil {
+	if commitErr := tx.CommitWithDeadline(commitTimeout, txCancel); commitErr != nil {
 		err = errors.Wrap(commitErr, "commit_transaction")
 		return nil, err
 	}

@@ -193,10 +193,10 @@ func (w *sqlxDBWrapper) BeginWithContext(ctx context.Context, opts *sql.TxOption
 }
 
 // BeginBounded acquires a dedicated pool connection bounded by acquireCtx (so exhausted DB pools
-// fail fast rather than hanging indefinitely), then opens the SQL transaction on that connection
-// using txCtx (allowing callers to control transaction lifetime and commit timeouts independently
-// of connection acquisition and per-statement query timeouts). The caller MUST invoke closeConn
-// after the transaction has committed or rolled back.
+// fail fast rather than hanging indefinitely), enforces a real TCP transport deadline across BEGIN
+// on the underlying net.Conn (clearing it immediately after BEGIN so deliverFn owns the fence with
+// zero async rollback), and attaches the tracked driver connection so CommitWithDeadline and
+// RollbackWithDeadline enforce real transport deadlines and discard poisoned connections (Major #3).
 func (w *sqlxDBWrapper) BeginBounded(acquireCtx context.Context, txCtx context.Context, opts *sql.TxOptions) (*sqlxTxWrapper, func(), error) {
 	if acquireCtx == nil {
 		acquireCtx = context.Background()
@@ -208,13 +208,34 @@ func (w *sqlxDBWrapper) BeginBounded(acquireCtx context.Context, txCtx context.C
 	if err != nil {
 		return nil, nil, w.checkErr(err)
 	}
+	var tracked *trackedDriverConn
+	_ = conn.Raw(func(driverConn any) error {
+		if tc, ok := driverConn.(*trackedDriverConn); ok {
+			tracked = tc
+		}
+		return nil
+	})
+	if tracked != nil {
+		beginDeadline, hasDL := acquireCtx.Deadline()
+		if !hasDL {
+			beginDeadline = time.Now().Add(w.queryTimeout)
+		}
+		tracked.setNetDeadline(beginDeadline)
+	}
 	tx, err := conn.BeginTxx(txCtx, opts)
 	if err != nil {
+		if tracked != nil {
+			tracked.poisonAndClose()
+		}
 		_ = conn.Close()
 		return nil, nil, w.checkErr(err)
 	}
+	if tracked != nil {
+		tracked.clearNetDeadline()
+	}
 	tw := newSqlxTxWrapper(tx, w.queryTimeout, w.trace, w)
 	tw.ctx = txCtx
+	tw.trackedConn = tracked
 	return tw, func() { _ = conn.Close() }, nil
 }
 
@@ -435,6 +456,7 @@ type sqlxTxWrapper struct {
 	trace        bool
 	dbw          *sqlxDBWrapper
 	ctx          context.Context
+	trackedConn  *trackedDriverConn
 }
 
 func newSqlxTxWrapper(tx *sqlx.Tx, timeout time.Duration, trace bool, dbw *sqlxDBWrapper) *sqlxTxWrapper {
@@ -458,7 +480,47 @@ func (w *sqlxTxWrapper) Commit() error {
 	return w.tx.Commit()
 }
 
+// CommitWithDeadline enforces a real TCP net.Conn deadline across COMMIT (plus txCancel as
+// defense-in-depth). On any commit error (including a withheld TCP response timing out), it
+// poisons and closes the underlying connection so it is NEVER returned dirty to the pool (Major #3).
+func (w *sqlxTxWrapper) CommitWithDeadline(timeout time.Duration, txCancel context.CancelFunc) error {
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	if w.trackedConn != nil {
+		w.trackedConn.setNetDeadline(time.Now().Add(timeout))
+	}
+	var timer *time.Timer
+	if txCancel != nil {
+		timer = time.AfterFunc(timeout, txCancel)
+	}
+	err := w.tx.Commit()
+	if timer != nil {
+		timer.Stop()
+	}
+	if err != nil {
+		if w.trackedConn != nil {
+			w.trackedConn.poisonAndClose()
+		}
+		return err
+	}
+	if w.trackedConn != nil {
+		w.trackedConn.clearNetDeadline()
+	}
+	return nil
+}
+
 func (w *sqlxTxWrapper) Rollback() error {
+	if w.trackedConn != nil {
+		w.trackedConn.setNetDeadline(time.Now().Add(2 * time.Second))
+		err := w.tx.Rollback()
+		if err != nil && err != sql.ErrTxDone {
+			w.trackedConn.poisonAndClose()
+		} else {
+			w.trackedConn.clearNetDeadline()
+		}
+		return err
+	}
 	return w.tx.Rollback()
 }
 

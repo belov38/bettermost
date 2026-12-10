@@ -339,7 +339,15 @@ func (ss *SqlStore) Logger() mlog.LoggerIFace {
 func (ss *SqlStore) initConnection() error {
 	dataSource := *ss.settings.DataSource
 
-	handle, err := sqlUtils.SetupConnection(ss.Logger(), "master", dataSource, ss.settings, DBPingAttempts)
+	var (
+		handle *sql.DB
+		err    error
+	)
+	if ss.DriverName() == model.DatabaseDriverPostgres {
+		handle, err = openTrackedPostgresMasterDB(ss.Logger(), dataSource, ss.settings, DBPingAttempts)
+	} else {
+		handle, err = sqlUtils.SetupConnection(ss.Logger(), "master", dataSource, ss.settings, DBPingAttempts)
+	}
 	if err != nil {
 		return err
 	}

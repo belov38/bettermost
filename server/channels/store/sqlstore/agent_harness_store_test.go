@@ -4,13 +4,20 @@
 package sqlstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/url"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	sq "github.com/mattermost/squirrel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1315,5 +1322,346 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, legacyClear)
 		})
+
+		t.Run("round11_major3_withheld_commit_proxy_times_out_and_discards_poisoned_conn", func(t *testing.T) {
+			if sqlStore.DriverName() != model.DatabaseDriverPostgres {
+				t.Skip("TCP proxy commit-deadline test requires PostgreSQL")
+			}
+
+			origDSN := *sqlStore.settings.DataSource
+			targetHostPort, rewriteDSN := parseAndRewritePostgresDSN(t, origDSN)
+
+			var withholdCommit atomic.Bool
+			var sawCommit atomic.Bool
+			releaseProxy := make(chan struct{})
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			var proxyWG sync.WaitGroup
+			t.Cleanup(func() {
+				close(releaseProxy)
+				_ = ln.Close()
+				proxyWG.Wait()
+			})
+
+			proxyWG.Go(func() {
+				for {
+					clientConn, acceptErr := ln.Accept()
+					if acceptErr != nil {
+						return
+					}
+					cc := clientConn
+					proxyWG.Go(func() {
+						defer cc.Close()
+						serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
+						if dialErr != nil {
+							return
+						}
+						defer serverConn.Close()
+
+						// Server -> Client transparent copy
+						go func() {
+							_, _ = io.Copy(cc, serverConn)
+							_ = cc.Close()
+						}()
+
+						// Client -> Server copy; intercept PostgreSQL simple-query COMMIT when armed
+						// and hold the TCP connection open without forwarding or replying!
+						buf := make([]byte, 4096)
+						for {
+							n, readErr := cc.Read(buf)
+							if n > 0 {
+								chunk := buf[:n]
+								if withholdCommit.Load() && bytes.Contains(chunk, []byte("COMMIT\x00")) {
+									sawCommit.Store(true)
+									// Hold the socket open without forwarding COMMIT until the
+									// client times out and closes its connection (or test exits).
+									drain := make([]byte, 64)
+									readDone := make(chan struct{})
+									go func() {
+										defer close(readDone)
+										for {
+											if _, rErr := cc.Read(drain); rErr != nil {
+												return
+											}
+										}
+									}()
+									select {
+									case <-readDone:
+									case <-releaseProxy:
+									}
+									return
+								}
+								if _, wErr := serverConn.Write(chunk); wErr != nil {
+									return
+								}
+							}
+							if readErr != nil {
+								return
+							}
+						}
+					})
+				}
+			})
+
+			proxiedDSN := rewriteDSN(ln.Addr().String())
+			proxiedSettings := *sqlStore.settings
+			proxiedSettings.DataSource = &proxiedDSN
+			maxOpen := 4
+			maxIdle := 2
+			proxiedSettings.MaxOpenConns = &maxOpen
+			proxiedSettings.MaxIdleConns = &maxIdle
+			proxiedRawDB, err := openTrackedPostgresMasterDB(sqlStore.logger, proxiedDSN, &proxiedSettings, 1)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = proxiedRawDB.Close() })
+
+			proxiedSqlStore := &SqlStore{
+				masterX: newSqlxDBWrapper(
+					sqlx.NewDb(proxiedRawDB, sqlStore.DriverName()),
+					time.Duration(*sqlStore.settings.QueryTimeout)*time.Second,
+					*sqlStore.settings.Trace,
+				),
+				settings:       &proxiedSettings,
+				logger:         sqlStore.logger,
+				lockedToMaster: true,
+			}
+			proxiedHS := &SqlAgentHarnessStore{SqlStore: proxiedSqlStore}
+
+			now := model.GetMillis()
+			env, err := proxiedHS.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Round11 Proxy Commit Timeout Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				LastHeartbeatAt: now,
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := proxiedHS.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			run, err := proxiedHS.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			req, err := proxiedHS.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId:           run.Id,
+				AgentThreadId:   th.Id,
+				NativeRequestId: "nat_proxy_commit_" + model.NewId(),
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Status:          model.AgentRuntimeRequestStatusPending,
+				Payload:         json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+			tok := model.NewId()
+			claimed, err := proxiedHS.ResolveRuntimeRequestIfEnvNodeMatches(
+				rctx, req.Id, env.Id, "pod-a", true,
+				model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok, now,
+			)
+			require.NoError(t, err)
+			require.True(t, claimed)
+
+			// Arm the TCP proxy to withhold COMMIT, then run ConfirmRuntimeRequestDeliveryFenced
+			// with a tight CommitTimeout. Real net.Conn.SetDeadline MUST abort COMMIT promptly
+			// instead of hanging indefinitely, and poison/close the broken connection!
+			withholdCommit.Store(true)
+			start := time.Now()
+			_, commitErr := proxiedHS.ConfirmRuntimeRequestDeliveryFenced(
+				rctx,
+				model.ConfirmRuntimeRequestDeliveryOptions{
+					EnvID:              env.Id,
+					ExpectedNodeID:     "pod-a",
+					RequireNodeMatch:   true,
+					ThreadID:           th.Id,
+					RunID:              run.Id,
+					RequestID:          req.Id,
+					ExpectedStatus:     model.AgentRuntimeRequestStatusApproved,
+					ExpectedClaimToken: tok,
+					ResolvedAt:         now,
+					CommitTimeout:      250 * time.Millisecond,
+				},
+				func(context.Context) error { return nil },
+			)
+			elapsed := time.Since(start)
+			withholdCommit.Store(false)
+
+			require.True(t, sawCommit.Load(), "TCP proxy must have intercepted the PostgreSQL COMMIT message")
+			require.Error(t, commitErr, "withheld COMMIT must fail with a transport deadline error")
+			assert.Less(t, elapsed, 2*time.Second, "CommitWithDeadline must bound stalled COMMIT promptly via net.Conn.SetDeadline")
+
+			// Verify the poisoned connection was discarded from the pool and a fresh pooled
+			// connection serves subsequent queries cleanly!
+			gotEnv, err := proxiedHS.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err, "pool must discard poisoned connection and serve subsequent queries cleanly")
+			assert.Equal(t, env.Id, gotEnv.Id)
+		})
+
+		t.Run("round11_major5_deleted_environment_rejects_run_and_request_admission", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "Round11 Deleted Env Guard",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				LastHeartbeatAt: now,
+				AuthTokenHash:   "h-" + model.NewId(),
+				WorkspaceRoot:   "/workspace",
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+
+			// Seed one active run before soft-deleting the environment so we can also assert
+			// request admission rejects deleted environments.
+			existingRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+
+			// Soft-delete the parent environment!
+			require.NoError(t, hs.DeleteEnvironment(rctx, env.Id, model.GetMillis()))
+
+			// SaveRun on a thread whose parent environment was soft-deleted MUST return ErrNotFound!
+			_, saveRunErr := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusQueued,
+			})
+			var notFoundErr *store.ErrNotFound
+			require.ErrorAs(t, saveRunErr, &notFoundErr, "SaveRun must reject threads whose parent environment is deleted")
+			assert.Contains(t, notFoundErr.Error(), "AgentEnvironment")
+
+			// SaveRunIfScheduleClaimHeld MUST also reject threads whose parent environment is deleted!
+			schedClaimToken := model.NewId()
+			sched, err := hs.SaveSchedule(rctx, &model.AgentSchedule{
+				UserId:          env.OwnerUserId,
+				BotUserId:       th.BotUserId,
+				Title:           "Deleted env schedule",
+				Prompt:          "Should fail admission",
+				IntervalSeconds: 3600,
+				NextRunAt:       now + 3600_000,
+				Driver:          model.AgentDriverCodex,
+				RuntimeMode:     model.AgentRuntimeModeAuto,
+				Enabled:         true,
+			})
+			require.NoError(t, err)
+			_, err = sqlStore.GetMaster().ExecBuilder(sqlStore.getQueryBuilder().
+				Update(agentSchedulesTable).
+				Set("lastrunclaimtoken", schedClaimToken).
+				Where(sq.Eq{"id": sched.Id}))
+			require.NoError(t, err)
+			_, schedSaveErr := hs.SaveRunIfScheduleClaimHeld(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusQueued,
+			}, sched.Id, schedClaimToken)
+			require.ErrorAs(t, schedSaveErr, &notFoundErr, "SaveRunIfScheduleClaimHeld must reject deleted parent environment")
+			assert.Contains(t, notFoundErr.Error(), "AgentEnvironment")
+
+			// SaveRuntimeRequest and SaveRuntimeRequestAndReconcileRun MUST also reject deleted environments!
+			_, saveReqErr := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId:           existingRun.Id,
+				AgentThreadId:   th.Id,
+				NativeRequestId: "del_env_req_1",
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Status:          model.AgentRuntimeRequestStatusPending,
+				Payload:         json.RawMessage(`{}`),
+			})
+			require.ErrorAs(t, saveReqErr, &notFoundErr, "SaveRuntimeRequest must reject deleted parent environment")
+			assert.Contains(t, notFoundErr.Error(), "AgentEnvironment")
+
+			_, reconcileReqErr := hs.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
+				RunId:           existingRun.Id,
+				AgentThreadId:   th.Id,
+				NativeRequestId: "del_env_req_2",
+				Kind:            model.AgentRuntimeRequestKindApproval,
+				Status:          model.AgentRuntimeRequestStatusPending,
+				Payload:         json.RawMessage(`{}`),
+			})
+			require.ErrorAs(t, reconcileReqErr, &notFoundErr, "SaveRuntimeRequestAndReconcileRun must reject deleted parent environment")
+			assert.Contains(t, notFoundErr.Error(), "AgentEnvironment")
+
+			// Confirm zero extra runs or requests were persisted after DeleteEnvironment!
+			runs, err := hs.ListRunsByThread(rctx, th.Id, 0)
+			require.NoError(t, err)
+			assert.Len(t, runs, 1)
+			reqs, err := hs.ListRequestsByRun(rctx, existingRun.Id)
+			require.NoError(t, err)
+			assert.Empty(t, reqs)
+		})
 	})
+}
+
+func parseAndRewritePostgresDSN(t *testing.T, dsn string) (string, func(proxyAddr string) string) {
+	t.Helper()
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		require.NoError(t, err)
+		host := u.Hostname()
+		port := u.Port()
+		if port == "" {
+			port = "5432"
+		}
+		target := net.JoinHostPort(host, port)
+		return target, func(proxyAddr string) string {
+			uCopy := *u
+			uCopy.Host = proxyAddr
+			return uCopy.String()
+		}
+	}
+	// Key=value DSN fallback
+	host := "127.0.0.1"
+	port := "5432"
+	parts := strings.Fields(dsn)
+	for _, p := range parts {
+		if v, ok := strings.CutPrefix(p, "host="); ok {
+			host = v
+		} else if v, ok := strings.CutPrefix(p, "port="); ok {
+			port = v
+		}
+	}
+	target := net.JoinHostPort(host, port)
+	return target, func(proxyAddr string) string {
+		ph, pp, err := net.SplitHostPort(proxyAddr)
+		require.NoError(t, err)
+		out := make([]string, 0, len(parts)+2)
+		hasHost, hasPort := false, false
+		for _, p := range parts {
+			if strings.HasPrefix(p, "host=") {
+				out = append(out, "host="+ph)
+				hasHost = true
+			} else if strings.HasPrefix(p, "port=") {
+				out = append(out, "port="+pp)
+				hasPort = true
+			} else {
+				out = append(out, p)
+			}
+		}
+		if !hasHost {
+			out = append(out, "host="+ph)
+		}
+		if !hasPort {
+			out = append(out, "port="+pp)
+		}
+		return strings.Join(out, " ")
+	}
 }

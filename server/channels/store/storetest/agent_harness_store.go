@@ -434,7 +434,16 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	hs := ss.AgentHarness()
 	ownerID := model.NewId()
 	otherOwnerID := model.NewId()
-	envID := model.NewId()
+	envRec, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     ownerID,
+		Name:            "Threads Test Env",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	envID := envRec.Id
 	channelID := model.NewId()
 	botID := model.NewId()
 
@@ -730,8 +739,26 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 
 func testAgentHarnessRuns(t *testing.T, rctx request.CTX, ss store.Store) {
 	hs := ss.AgentHarness()
-	env1 := model.NewId()
-	env2 := model.NewId()
+	envRec1, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "Runs Test Env 1",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	envRec2, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "Runs Test Env 2",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	env1 := envRec1.Id
+	env2 := envRec2.Id
 
 	th1, err := hs.SaveThread(rctx, &model.AgentThread{
 		OwnerUserId:   model.NewId(),
@@ -998,8 +1025,26 @@ func testAgentHarnessTurnItems(t *testing.T, rctx request.CTX, ss store.Store) {
 
 func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.Store) {
 	hs := ss.AgentHarness()
-	env1 := model.NewId()
-	env2 := model.NewId()
+	envReq1, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "RuntimeReq Test Env 1",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	envReq2, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "RuntimeReq Test Env 2",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	env1 := envReq1.Id
+	env2 := envReq2.Id
 
 	th1, err := hs.SaveThread(rctx, &model.AgentThread{
 		OwnerUserId:   model.NewId(),
@@ -1107,17 +1152,6 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 
 	// ResolveRuntimeRequestIfEnvNodeMatches fences on connectednodeid and RevertRuntimeRequestToPending resets cleanly.
 	envOwnerNode := "node-owner-" + model.NewId()[:6]
-	_, err = hs.SaveEnvironment(rctx, &model.AgentEnvironment{
-		Id:              env1,
-		OwnerUserId:     model.NewId(),
-		Name:            "Fenced Request Test Env",
-		ProvisionerKind: model.AgentProvisionerExternal,
-		Status:          model.AgentEnvStatusReady,
-		AuthTokenHash:   "hash_" + model.NewId(),
-		WorkspaceRoot:   "/workspace",
-		ConnectedNodeId: envOwnerNode,
-	})
-	require.NoError(t, err)
 	require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env1, model.AgentEnvStatusReady, envOwnerNode, model.GetMillis()))
 	reqFenced, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
 		RunId:           run1ID,
@@ -1526,7 +1560,16 @@ func testAgentHarnessProviderAuthAttempts(t *testing.T, rctx request.CTX, ss sto
 	hs := ss.AgentHarness()
 	ownerID := model.NewId()
 	sessionID := model.NewId()
-	envID := model.NewId()
+	envRec, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     ownerID,
+		Name:            "Threads Test Env",
+		ProvisionerKind: model.AgentProvisionerExternal,
+		Status:          model.AgentEnvStatusReady,
+		AuthTokenHash:   "hash_" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	envID := envRec.Id
 	providerID := model.NewId()
 	now := model.GetMillis()
 

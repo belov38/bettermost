@@ -2307,11 +2307,29 @@ func (o *Orchestrator) cancelRunLocallyLocked(
 		return ErrRunnerNotConnected
 	}
 
-	// Capture warm un-checkpointed local streamed text BEFORE committing the terminal CAS so
-	// BOTH the retry timer AND any winning background sweep preserve displayed output (Major #4).
+	// Capture warm un-checkpointed local streamed text BEFORE committing the terminal CAS and
+	// flush any un-checkpointed suffix to shared Posts.Message (props == nil so active/streaming
+	// props stay untouched) so even an indeterminate CAS commit error, pod crash, or a DIFFERENT
+	// pod winning repairPendingOrphanPosts preserves the exact full streamed output (Major #4).
 	localText, hasLocalStream := o.projector.CaptureStreamText(freshRun.Id)
 	if hasLocalStream && localText != "" {
 		o.setPendingFinalText(freshRun.Id, localText)
+		if freshRun.ResponsePostId != "" && o.host != nil {
+			post, postErr := o.host.GetPost(masterCtx, freshRun.ResponsePostId)
+			if postErr != nil && !isStoreNotFound(postErr) {
+				o.clearPendingFinalText(freshRun.Id)
+				return postErr
+			}
+			if post != nil && post.DeleteAt == 0 && len(localText) > len(post.Message) {
+				statusStr, _ := post.GetProp("harness_status").(string)
+				if !model.AgentRunStatus(statusStr).IsTerminal() {
+					if flushErr := o.host.UpdateResponsePost(masterCtx, freshRun.ResponsePostId, localText, nil, false); flushErr != nil && !isStoreNotFound(flushErr) {
+						o.clearPendingFinalText(freshRun.Id)
+						return flushErr
+					}
+				}
+			}
+		}
 	}
 
 	repairMarker := model.EncodePostRepairMarker(reason)
@@ -2644,6 +2662,7 @@ func (o *Orchestrator) cancelThreadRunsLocalLocked(masterCtx request.CTX, thread
 			continue
 		}
 
+		requireLiveInterrupt := false
 		if o.runnerRouter != nil {
 			curEnv, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
 			if envErr != nil {
@@ -2697,6 +2716,10 @@ func (o *Orchestrator) cancelThreadRunsLocalLocked(masterCtx request.CTX, thread
 				covered[run.Id] = struct{}{}
 				continue
 			}
+			// Dispatched queued run (or otherwise ineligible for local offline cancel): must deliver
+			// a live interrupt to the runner and NEVER fall back to unilateral local cancellation
+			// if the socket disappears before generation selection (Major #1).
+			requireLiveInterrupt = true
 		}
 
 		attemptedLiveGen, sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
@@ -2706,8 +2729,9 @@ func (o *Orchestrator) cancelThreadRunsLocalLocked(masterCtx request.CTX, thread
 		})
 		if sendErr != nil {
 			// Even in single-node mode, NEVER fall back to unilateral local cancellation if a live
-			// runner socket generation was selected and the synchronous write failed (Major #6).
-			if o.runnerRouter != nil || attemptedLiveGen || !errors.Is(sendErr, ErrRunnerNotConnected) {
+			// runner socket generation was selected (or a dispatched queued run required a live
+			// interrupt) and synchronous delivery failed (Major #1 / #6).
+			if o.runnerRouter != nil || attemptedLiveGen || requireLiveInterrupt || !errors.Is(sendErr, ErrRunnerNotConnected) {
 				return nil, sendErr
 			}
 			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, "", 0, false); err != nil {
@@ -3838,6 +3862,7 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 			continue
 		}
 
+		requireLiveInterrupt := false
 		if o.runnerRouter != nil {
 			curEnv, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
 			if envErr != nil {
@@ -3889,6 +3914,9 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 				}
 				continue
 			}
+			// Dispatched queued run: must deliver a live interrupt and NEVER fall back to local
+			// offline cancellation if the socket disappears before generation selection (Major #1).
+			requireLiveInterrupt = true
 		}
 
 		attemptedLiveGen, sendErr := o.sendInterruptTurnForCancel(masterCtx, thread.EnvironmentId, ServerInterruptTurnPayload{
@@ -3897,9 +3925,9 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 			Reason:   reason,
 		})
 		if sendErr != nil {
-			// Never unilaterally finalize an executing run or expire pending approvals when a live
-			// runner socket generation was selected and synchronous delivery failed (Major #6).
-			if o.runnerRouter != nil || attemptedLiveGen || !errors.Is(sendErr, ErrRunnerNotConnected) {
+			// Never unilaterally finalize an executing/dispatched run or expire pending approvals
+			// when a live runner socket generation was selected or required (Major #1 / #6).
+			if o.runnerRouter != nil || attemptedLiveGen || requireLiveInterrupt || !errors.Is(sendErr, ErrRunnerNotConnected) {
 				return sendErr
 			}
 			if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, "", 0, false); err != nil {
@@ -4027,6 +4055,7 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 	// Require strictly positive local ownership (connectednodeid == o.nodeID) before acting on any
 	// queued/executing run when cluster routing is active. If connectednodeid is another pod or
 	// empty, return a retryable error rather than finalizing locally or expiring approvals.
+	requireLiveInterrupt := false
 	if o.runnerRouter != nil {
 		curEnv, envErr := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
 		if envErr != nil {
@@ -4086,6 +4115,9 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 			}
 			return nil
 		}
+		// Dispatched queued run: must deliver a live interrupt and NEVER fall back to local
+		// offline cancellation if the socket disappears before generation selection (Major #1).
+		requireLiveInterrupt = true
 	}
 
 	// Strictly local single-hop synchronous generation-bound interrupt write so we never expire
@@ -4116,9 +4148,9 @@ func (o *Orchestrator) cancelSingleRunLocal(masterCtx request.CTX, threadID, run
 		}
 	}
 	if sendErr != nil {
-		// Never unilaterally expire pending approvals or finalize an executing run locally when a
-		// live runner socket generation was selected and synchronous write failed (Major #6).
-		if o.runnerRouter != nil || attemptedLiveGen || !errors.Is(sendErr, ErrRunnerNotConnected) {
+		// Never unilaterally expire pending approvals or finalize an executing/dispatched run
+		// locally when a live runner socket generation was selected or required (Major #1 / #6).
+		if o.runnerRouter != nil || attemptedLiveGen || requireLiveInterrupt || !errors.Is(sendErr, ErrRunnerNotConnected) {
 			return sendErr
 		}
 		if err := o.cancelRunLocallyLocked(masterCtx, thread, run, reason, safeMsg, now, "", 0, false); err != nil {
@@ -4379,15 +4411,15 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		return nil, ErrInvalidRuntimeStatus
 	}
 
-	// Peek RunId so all approval/rejection decisions for the same run (including acceptForSession
-	// sibling approvals) serialize under a shared per-run approval lock while independent runs
-	// remain concurrent. Consistent lock order: lockRequest("run:"+runID) -> lockRequest(reqID),
-	// released before any lockThread acquisition.
+	// Peek RunId so all approval/rejection decisions, request.opened/request.expired projections,
+	// replay deliveries, and terminal run finalizations for the same run serialize under the
+	// shared per-run lock o.lockRun(runID) while independent runs remain concurrent. Strict lock
+	// order: lockThread -> lockEnv -> lockRun -> lockRequest(reqID) -> o.mu (Major #2).
 	peekReq, err := o.store.GetRuntimeRequest(masterCtx, reqID)
 	if err != nil {
 		return nil, err
 	}
-	unlockRunApproval := o.lockRequest("run:" + peekReq.RunId)
+	unlockRunApproval := o.lockRun(peekReq.RunId)
 	unlockReq := o.lockRequest(reqID)
 	locked := true
 	releaseApprovalLocks := func() {
@@ -5552,7 +5584,7 @@ func (o *Orchestrator) replayUndeliveredRequestsForRun(
 		if o.gateway.CurrentConnGen(envID) != connGen {
 			return
 		}
-		unlockRunApproval := o.lockRequest("run:" + run.Id)
+		unlockRunApproval := o.lockRun(run.Id)
 		unlockReq := o.lockRequest(candidate.Id)
 		locked := true
 		releaseLocks := func() {
@@ -6559,10 +6591,10 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if nativeReqID == "" {
 			nativeReqID = fmt.Sprintf("seq:%s:%d", run.Id, seq)
 		}
-		// Serialize per-run request commit + projection with interactive resolution and replay
-		// under lockRequest("run:"+runID) so a delayed request.opened can NEVER project after a
-		// newer committed approval/expiry (Major #4).
-		unlockRunReq := o.lockRequest("run:" + run.Id)
+		// Serialize per-run request commit + projection with interactive resolution, replay, and
+		// terminal run finalization under o.lockRun(run.Id) so a delayed request.opened can NEVER
+		// project after a newer committed approval/expiry or terminal end/cancel (Major #2 / #4).
+		unlockRunReq := o.lockRun(run.Id)
 		defer unlockRunReq()
 
 		reconcileRes, err := o.store.SaveRuntimeRequestAndReconcileRun(rctx, &model.AgentRuntimeRequest{
@@ -6588,7 +6620,7 @@ func (o *Orchestrator) onRunnerEventWithGen(_ context.Context, envID string, con
 		if err := json.Unmarshal(evt.Data, &data); err != nil {
 			return err
 		}
-		unlockRunReq := o.lockRequest("run:" + run.Id)
+		unlockRunReq := o.lockRun(run.Id)
 		defer unlockRunReq()
 
 		now := model.GetMillis()
