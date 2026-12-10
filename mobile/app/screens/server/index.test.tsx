@@ -880,4 +880,67 @@ describe('Server screen DeepLink.Server auto-connect', () => {
             await Promise.resolve();
         });
     });
+
+    it('cancels a pending HTTP attempt and restarts over HTTPS when EMM updates managed server scheme from http to https', async () => {
+        let resolveHttpHead!: (value: {url: string}) => void;
+        jest.mocked(getServerUrlAfterRedirect).
+            mockImplementationOnce(() => new Promise((resolve) => {
+                resolveHttpHead = resolve;
+            })).
+            mockResolvedValueOnce({url: 'https://chat.example.com'});
+
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'http://chat.example.com',
+            serverName: 'Corp',
+        });
+
+        const {rerender} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/landing',
+                    data: {serverUrl: 'chat.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith('http://chat.example.com', false, undefined);
+        });
+
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://chat.example.com',
+            serverName: 'Corp',
+        });
+
+        rerender(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://chat.example.com/landing',
+                    data: {serverUrl: 'chat.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await act(async () => {
+            resolveHttpHead({url: 'http://chat.example.com'});
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://chat.example.com',
+            }));
+        });
+        expect(navigateToScreen).toHaveBeenCalledTimes(1);
+    });
 });

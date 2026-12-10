@@ -49,10 +49,18 @@ describe('managed_config utilities', () => {
     });
 
     describe('getServerAttemptKey', () => {
-        it('lowercases host while preserving case-sensitive path segments', () => {
-            expect(getServerAttemptKey('https://Chat.Example.com/Tenant/')).toBe('chat.example.com/Tenant');
-            expect(getServerAttemptKey('chat.example.com/tenant')).toBe('chat.example.com/tenant');
+        it('includes scheme, lowercases host, and preserves case-sensitive path segments', () => {
+            expect(getServerAttemptKey('https://Chat.Example.com/Tenant/')).toBe('https://chat.example.com:443/Tenant');
+            expect(getServerAttemptKey('chat.example.com/tenant')).toBe('https://chat.example.com:443/tenant');
             expect(getServerAttemptKey('chat.example.com/Tenant')).not.toBe(getServerAttemptKey('chat.example.com/tenant'));
+        });
+
+        it('produces distinct keys when scheme changes between http and https (including via managedConfig)', () => {
+            expect(getServerAttemptKey('http://chat.example.com')).toBe('http://chat.example.com:80');
+            expect(getServerAttemptKey('https://chat.example.com')).toBe('https://chat.example.com:443');
+            expect(getServerAttemptKey('http://chat.example.com')).not.toBe(getServerAttemptKey('https://chat.example.com'));
+            expect(getServerAttemptKey('chat.example.com', {serverUrl: 'http://chat.example.com'})).toBe('http://chat.example.com:80');
+            expect(getServerAttemptKey('chat.example.com', {serverUrl: 'https://chat.example.com'})).toBe('https://chat.example.com:443');
         });
     });
 

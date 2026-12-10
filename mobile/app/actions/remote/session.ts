@@ -37,7 +37,8 @@ import {scheduleExpiredNotification} from '@utils/notification';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {type SAMLChallenge} from '@utils/saml_challenge';
 import {getCSRFFromCookie} from '@utils/security';
-import {getServerUrlAfterRedirect, removeProtocol} from '@utils/url';
+import {isManagedHttpsServer, isServerBlockedByManagedConfig} from '@utils/server/managed_config';
+import {getServerUrlAfterRedirect} from '@utils/url';
 
 import {loginEntry} from './entry';
 import {cancelForegroundPushReconciliation} from './entry/common';
@@ -476,6 +477,10 @@ export const getUserLoginType = async (serverUrl: string, loginId: string) => {
 const resolveServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
     const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl);
     if (httpsHeadRequest.error || !httpsHeadRequest.url) {
+        if (isManagedHttpsServer(Emm.getManagedConfig<ManagedConfig>())) {
+            return {error: httpsHeadRequest.error || new Error('HTTPS is required by EMM managed configuration')};
+        }
+
         // Retry with HTTP
         const httpHeadRequest = await getServerUrlAfterRedirect(serverUrl, true);
         if (httpHeadRequest.error || !httpHeadRequest.url) {
@@ -487,11 +492,20 @@ const resolveServerUrl = async (serverUrl: string): Promise<{url: string} | {err
 };
 
 export const magicLinkLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse> => {
+    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+    if (isServerBlockedByManagedConfig(serverUrl, managedConfig)) {
+        return {error: new Error('Blocked by EMM managed configuration'), failed: true};
+    }
+
     const resolved = await resolveServerUrl(serverUrl);
     if ('error' in resolved) {
         return {error: resolved.error, failed: true};
     }
     const serverUrlToUse = resolved.url;
+
+    if (isServerBlockedByManagedConfig(serverUrlToUse, managedConfig, {requireResolvedSchemeMatch: true})) {
+        return {error: new Error('Blocked by EMM managed configuration'), failed: true};
+    }
 
     const database = DatabaseManager.appDatabase?.database;
     if (!database) {
@@ -561,16 +575,6 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     }
 };
 
-const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
-
-const isServerBlockedByManagedConfig = (targetUrl: string): boolean => {
-    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
-    if (managedConfig?.allowOtherServers !== 'false' || !managedConfig?.serverUrl) {
-        return false;
-    }
-    return normalizeServerUrlForCompare(managedConfig.serverUrl) !== normalizeServerUrlForCompare(targetUrl);
-};
-
 const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
     const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl, false);
     if (httpsHeadRequest.error || !httpsHeadRequest.url || !httpsHeadRequest.url.toLowerCase().startsWith('https://')) {
@@ -580,7 +584,8 @@ const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string
 };
 
 export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {emmDenied: true} | {error: unknown}> => {
-    if (isServerBlockedByManagedConfig(serverUrl)) {
+    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+    if (isServerBlockedByManagedConfig(serverUrl, managedConfig)) {
         return {emmDenied: true};
     }
 
@@ -589,7 +594,7 @@ export const getMobileQrLoginPreview = async (serverUrl: string, token: string):
         return {error: resolved.error};
     }
 
-    if (isServerBlockedByManagedConfig(resolved.url)) {
+    if (isServerBlockedByManagedConfig(resolved.url, managedConfig, {requireResolvedSchemeMatch: true})) {
         return {emmDenied: true};
     }
 
@@ -626,7 +631,8 @@ const runSerializedMobileQrForResolvedServer = <T>(resolvedServerUrl: string, ta
 };
 
 export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; emmDenied?: boolean; redeemAttempted?: boolean}> => {
-    if (isServerBlockedByManagedConfig(serverUrl)) {
+    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+    if (isServerBlockedByManagedConfig(serverUrl, managedConfig)) {
         return {emmDenied: true, failed: true, redeemAttempted: false};
     }
 
@@ -636,7 +642,7 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
     }
     const serverUrlToUse = resolved.url;
 
-    if (isServerBlockedByManagedConfig(serverUrlToUse)) {
+    if (isServerBlockedByManagedConfig(serverUrlToUse, managedConfig, {requireResolvedSchemeMatch: true})) {
         return {emmDenied: true, failed: true, redeemAttempted: false};
     }
 

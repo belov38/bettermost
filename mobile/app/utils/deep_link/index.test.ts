@@ -130,6 +130,8 @@ describe('extractServerUrl', () => {
         expect(extractServerUrl('[2001:db8::1]:8065/tenant.v2/landing')).toEqual('[2001:db8::1]:8065/tenant.v2');
         expect(extractServerUrl('chat.example.com/tenant.v2/landing')).toEqual('chat.example.com/tenant.v2');
         expect(extractServerUrl('chat.example.com/./secret')).toEqual(null);
+        expect(extractServerUrl('chat.example.com/a/../b')).toEqual(null);
+        expect(extractServerUrl('chat.example.com/../landing')).toEqual(null);
     });
 });
 
@@ -160,6 +162,17 @@ describe('parseDeepLink server onboarding links', () => {
     it('should return invalid for server landing links when asServer is false', () => {
         const url = 'https://chat.example.com/landing';
         expect(parseDeepLink(url, false)).toEqual({
+            type: DeepLink.Invalid,
+            url,
+        });
+    });
+
+    it.each([
+        'bettermost://chat.example.com/a/../b',
+        'bettermost://chat.example.com/../landing',
+        'bettermost://chat.example.com/%2e%2e/landing',
+    ])('should reject literal path traversal in %s as DeepLink.Invalid', (url) => {
+        expect(parseDeepLink(url, true)).toEqual({
             type: DeepLink.Invalid,
             url,
         });

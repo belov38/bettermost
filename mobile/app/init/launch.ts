@@ -15,7 +15,7 @@ import {PostTypes} from '@constants/post';
 import {getDefaultThemeByAppearance} from '@context/theme';
 import DatabaseManager from '@database/manager';
 import {DEFAULT_LOCALE} from '@i18n';
-import {getActiveServerUrl, getServerCredentials} from '@init/credentials';
+import {getActiveServerUrl, getAllServerCredentials, getServerCredentials} from '@init/credentials';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer, getLastViewedThreadIdAndServer, getOnboardingViewed} from '@queries/app/global';
 import {getActiveServer, getAllServers, getServer} from '@queries/app/servers';
@@ -162,14 +162,14 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                     const activeServerUrl = await getActiveServerUrl();
                     let allowedServerUrl = activeServerUrl && !isServerBlockedByManagedConfig(activeServerUrl, managedConfig, {requireResolvedSchemeMatch: true}) ? activeServerUrl : undefined;
 
-                    if (!allowedServerUrl && managedConfig?.serverUrl) {
-                        const candidate = DatabaseManager.searchUrl(managedConfig.serverUrl);
-                        if (candidate && !isServerBlockedByManagedConfig(candidate, managedConfig, {requireResolvedSchemeMatch: true})) {
-                            const candidateCredentials = await getServerCredentials(candidate);
-                            if (candidateCredentials) {
-                                await DatabaseManager.setActiveServerDatabase(candidate);
-                                allowedServerUrl = candidate;
-                            }
+                    if (!allowedServerUrl) {
+                        const credentials = await getAllServerCredentials();
+                        const allowedCredential = credentials.find(
+                            (credential) => !isServerBlockedByManagedConfig(credential.serverUrl, managedConfig, {requireResolvedSchemeMatch: true}),
+                        );
+                        if (allowedCredential) {
+                            await DatabaseManager.setActiveServerDatabase(allowedCredential.serverUrl);
+                            allowedServerUrl = allowedCredential.serverUrl;
                         }
                     }
 

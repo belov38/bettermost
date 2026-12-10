@@ -183,7 +183,7 @@ const Server = ({
                     autoconnect = false;
                     emmBlocked = true;
                     serverUrl = managedConfig!.serverUrl;
-                    const deniedKey = deepLinkServerUrl ? getServerAttemptKey(deepLinkServerUrl) : '__launch_error__';
+                    const deniedKey = deepLinkServerUrl ? getServerAttemptKey(deepLinkServerUrl, managedConfig) : '__launch_error__';
                     if (lastEmmDeniedUrlRef.current !== deniedKey) {
                         lastEmmDeniedUrlRef.current = deniedKey;
                         Alert.alert('', intl.formatMessage({
@@ -208,7 +208,7 @@ const Server = ({
             serverUrl = defaultServerUrl;
         }
 
-        const nextTargetKey = serverUrl ? getServerAttemptKey(serverUrl) : null;
+        const nextTargetKey = serverUrl ? getServerAttemptKey(serverUrl, managedConfig) : null;
         const targetChanged = Boolean(nextTargetKey && lastTargetUrlRef.current && lastTargetUrlRef.current !== nextTargetKey);
         if (nextTargetKey) {
             lastTargetUrlRef.current = nextTargetKey;
@@ -252,7 +252,7 @@ const Server = ({
         );
 
         if (canAutoConnect && serverUrl) {
-            const autoConnectKey = getServerAttemptKey(serverUrl);
+            const autoConnectKey = getServerAttemptKey(serverUrl, managedConfig);
             if (lastAutoConnectUrlRef.current !== autoConnectKey) {
                 lastAutoConnectUrlRef.current = autoConnectKey;
                 handleConnect(serverUrl, {

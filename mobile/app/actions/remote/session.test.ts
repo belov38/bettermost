@@ -25,6 +25,7 @@ import {
     getMobileQrLoginPreview,
     login,
     logout,
+    magicLinkLogin,
     mobileQrLogin,
     nativeEntraLogin,
     scheduleSessionNotification,
@@ -55,6 +56,7 @@ const throwFunc = () => {
 const mockClient = {
     login: jest.fn(() => user1),
     loginByIntune: jest.fn().mockResolvedValue(user1),
+    loginByMagicLinkLogin: jest.fn(),
     loginByMobileQrToken: jest.fn(),
     getMobileQrLoginPreview: jest.fn(),
     setCSRFToken: jest.fn(),
@@ -989,6 +991,58 @@ describe('Session Actions', () => {
                 expect(result).toEqual({emmDenied: true, failed: true, redeemAttempted: false});
                 expect(NetworkManager.createClient).not.toHaveBeenCalled();
                 expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
+    });
+
+    describe('magicLinkLogin EMM enforcement', () => {
+        const magicToken = 'm'.repeat(64);
+        let createClientSpy: jest.SpyInstance;
+
+        beforeEach(() => {
+            jest.clearAllMocks();
+            createClientSpy = jest.spyOn(NetworkManager, 'createClient').mockResolvedValue(mockClient as never);
+        });
+
+        afterEach(() => {
+            createClientSpy?.mockRestore();
+        });
+
+        it('should reject an HTTPS-to-HTTP redirect downgrade under a managed HTTPS policy before creating a client', async () => {
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://allowed.example.com',
+            } as ManagedConfig);
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'http://allowed.example.com'});
+
+            try {
+                const result = await magicLinkLogin('allowed.example.com', magicToken);
+
+                expect(result.failed).toBe(true);
+                expect(result.error).toBeInstanceOf(Error);
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+                expect(mockClient.loginByMagicLinkLogin).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
+
+        it('should not fall back to HTTP on TLS error under a managed HTTPS policy', async () => {
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://allowed.example.com',
+            } as ManagedConfig);
+            const tlsError = new Error('TLS failure');
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({error: tlsError});
+
+            try {
+                const result = await magicLinkLogin('allowed.example.com', magicToken);
+
+                expect(result).toEqual({error: tlsError, failed: true});
+                expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
             } finally {
                 emmSpy.mockRestore();
             }

@@ -80,16 +80,20 @@ function parseServerTarget(rawUrl: string): ParsedServerTarget | null {
 }
 
 /**
- * Returns a canonical comparison key that lowercases host (and strips default scheme/trailing slash)
- * while preserving case-sensitive path segments (e.g. /Tenant vs /tenant).
+ * Returns a canonical comparison key that includes the explicit (or effective managed) scheme
+ * and lowercased host/port while preserving case-sensitive path segments (e.g. /Tenant vs /tenant).
+ * Including the scheme ensures an EMM HTTP <-> HTTPS policy update produces a distinct key and
+ * invalidates any pending attempt started under the previous scheme.
  */
-export function getServerAttemptKey(rawUrl: string): string {
+export function getServerAttemptKey(rawUrl: string, managedConfig?: ManagedConfig): string {
     const parsed = parseServerTarget(rawUrl);
     if (!parsed) {
         return stripTrailingSlashes(rawUrl.trim());
     }
-    const hostWithPort = parsed.rawPort ? `${parsed.hostname}:${parsed.rawPort}` : parsed.hostname;
-    return `${hostWithPort}${parsed.pathname}`;
+    const managedParsed = managedConfig?.serverUrl ? parseServerTarget(managedConfig.serverUrl) : null;
+    const scheme = parsed.explicitScheme ?? managedParsed?.explicitScheme ?? 'https';
+    const effectivePort = parsed.rawPort || (scheme === 'http' ? '80' : '443');
+    return `${scheme}://${parsed.hostname}:${effectivePort}${parsed.pathname}`;
 }
 
 export function isManagedServerRestricted(managedConfig?: ManagedConfig): boolean {

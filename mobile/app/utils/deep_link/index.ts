@@ -547,7 +547,16 @@ export const matchServerDeepLink = match<ServerPathParams>(':serverUrl/{:path}{/
 const reservedWords = ['login', 'signup', 'signup_user_complete', 'signup_email', 'landing', 'admin_console'];
 
 export function extractServerUrl(url: string) {
-    const deepLinkUrl = decodeURIComponent(url).replace(/\.{2,}/g, '').replace(/\/+/g, '/');
+    const decoded = decodeURIComponent(url);
+    const slashIndex = decoded.indexOf('/');
+    if (slashIndex !== -1) {
+        const rawPathSegments = decoded.slice(slashIndex + 1).split('/');
+        if (rawPathSegments.some((segment) => segment === '.' || segment === '..')) {
+            return null;
+        }
+    }
+
+    const deepLinkUrl = decoded.replace(/\.{2,}/g, '').replace(/\/+/g, '/');
 
     const pattern = new RegExp(
 

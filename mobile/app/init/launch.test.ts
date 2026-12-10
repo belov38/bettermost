@@ -9,7 +9,7 @@ import {switchToChannelById} from '@actions/remote/channel';
 import {appEntry} from '@actions/remote/entry';
 import {DeepLink, Launch, Sso} from '@constants';
 import DatabaseManager from '@database/manager';
-import {getActiveServerUrl, getServerCredentials} from '@init/credentials';
+import {getActiveServerUrl, getAllServerCredentials, getServerCredentials} from '@init/credentials';
 import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer} from '@queries/app/global';
 import {getActiveServer, getAllServers, getServer} from '@queries/app/servers';
 import {getThemeForCurrentTeam} from '@queries/servers/preference';
@@ -140,6 +140,7 @@ describe('determineInitialExpoRoute with a mobile QR login deep link', () => {
         jest.clearAllMocks();
         jest.mocked(Linking.getInitialURL).mockResolvedValue(qrUrl);
         jest.mocked(getActiveServer).mockResolvedValue(undefined);
+        jest.mocked(getAllServerCredentials).mockResolvedValue([]);
         jest.mocked(getAllServers).mockResolvedValue([]);
         jest.mocked(getServer).mockResolvedValue(undefined);
         jest.mocked(getLastViewedTeamIdAndServer).mockResolvedValue(undefined);
@@ -231,6 +232,7 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         jest.mocked(getActiveServer).mockResolvedValue(undefined);
+        jest.mocked(getAllServerCredentials).mockResolvedValue([]);
         jest.mocked(getAllServers).mockResolvedValue([]);
         jest.mocked(getServer).mockResolvedValue(undefined);
         jest.mocked(getLastViewedTeamIdAndServer).mockResolvedValue(undefined);
@@ -372,6 +374,9 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
         searchUrlSpy.mockImplementation((target: string) => (target === 'disallowed.example.com' ? 'https://disallowed.example.com' : undefined));
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://disallowed.example.com', token: 'token-disallowed', userId: 'u1'},
+        ]);
         jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-disallowed'} as ServerCredential);
 
         const result = await determineInitialExpoRoute();
@@ -383,23 +388,19 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
         emmSpy.mockRestore();
     });
 
-    it('should switch to an already-signed-in allowed managed server on cold-start EMM denial when active server is disallowed', async () => {
+    it('should switch to an already-signed-in allowed managed server even when managed serverUrl has a trailing slash and active server is disallowed', async () => {
         const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
             allowOtherServers: 'false',
-            serverUrl: 'https://allowed.example.com',
+            serverUrl: 'https://Allowed.Example.com/',
         });
         const alertSpy = jest.spyOn(Alert, 'alert');
         jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
-        searchUrlSpy.mockImplementation((target: string) => {
-            if (target === 'disallowed.example.com') {
-                return 'https://disallowed.example.com';
-            }
-            if (target === 'https://allowed.example.com') {
-                return 'https://allowed.example.com';
-            }
-            return undefined;
-        });
+        searchUrlSpy.mockImplementation((target: string) => (target === 'disallowed.example.com' ? 'https://disallowed.example.com' : undefined));
         jest.mocked(getActiveServerUrl).mockResolvedValue('https://disallowed.example.com');
+        jest.mocked(getAllServerCredentials).mockResolvedValue([
+            {serverUrl: 'https://disallowed.example.com', token: 'token-disallowed', userId: 'u1'},
+            {serverUrl: 'https://allowed.example.com', token: 'token-allowed', userId: 'u2'},
+        ]);
         jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-allowed'} as ServerCredential);
 
         const result = await determineInitialExpoRoute();
