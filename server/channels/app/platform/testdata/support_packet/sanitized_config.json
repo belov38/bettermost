@@ -803,6 +803,7 @@
         "HealthDashboard": false,
         "EnableBrotliCompression": false,
         "OpenIdAttributeSync": false,
-        "WebSocketFrameLimits": false
+        "WebSocketFrameLimits": false,
+        "ContentTypeHeaderLimit": false
     }
 }
