@@ -1768,10 +1768,6 @@ type LogSettings struct {
 	ConsoleLevel           *string         `access:"environment_logging,write_restrictable,cloud_restrictable"`
 	ConsoleJson            *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"`
 	EnableColor            *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"` // telemetry: none
-	EnableFile             *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"`
-	FileLevel              *string         `access:"environment_logging,write_restrictable,cloud_restrictable"`
-	FileJson               *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"`
-	FileLocation           *string         `access:"environment_logging,write_restrictable,cloud_restrictable"`
 	EnableWebhookDebugging *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"`
 	EnableDiagnostics      *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"` // telemetry: none
 	EnableSentry           *bool           `access:"environment_logging,write_restrictable,cloud_restrictable"` // telemetry: none
@@ -1788,10 +1784,6 @@ func NewLogSettings() *LogSettings {
 func (s *LogSettings) isValid() *AppError {
 	if *s.EnableConsole && !isValidLogLevelName(*s.ConsoleLevel) {
 		return NewAppError("LogSettings.isValid", "model.config.is_valid.log_level.app_error", map[string]any{"Setting": "LogSettings.ConsoleLevel", "Value": *s.ConsoleLevel}, "", http.StatusBadRequest)
-	}
-
-	if *s.EnableFile && !isValidLogLevelName(*s.FileLevel) {
-		return NewAppError("LogSettings.isValid", "model.config.is_valid.log_level.app_error", map[string]any{"Setting": "LogSettings.FileLevel", "Value": *s.FileLevel}, "", http.StatusBadRequest)
 	}
 
 	if *s.MaxFieldSize < 0 {
@@ -1828,23 +1820,11 @@ func (s *LogSettings) SetDefaults() {
 	}
 
 	if s.ConsoleLevel == nil {
-		s.ConsoleLevel = new("DEBUG")
+		s.ConsoleLevel = new("INFO")
 	}
 
 	if s.EnableColor == nil {
 		s.EnableColor = new(false)
-	}
-
-	if s.EnableFile == nil {
-		s.EnableFile = new(true)
-	}
-
-	if s.FileLevel == nil {
-		s.FileLevel = new("INFO")
-	}
-
-	if s.FileLocation == nil {
-		s.FileLocation = new("")
 	}
 
 	if s.EnableWebhookDebugging == nil {
@@ -1861,10 +1841,6 @@ func (s *LogSettings) SetDefaults() {
 
 	if s.ConsoleJson == nil {
 		s.ConsoleJson = new(true)
-	}
-
-	if s.FileJson == nil {
-		s.FileJson = new(true)
 	}
 
 	if utils.IsEmptyJSON(s.AdvancedLoggingJSON) {

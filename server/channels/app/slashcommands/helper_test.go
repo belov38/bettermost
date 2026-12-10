@@ -75,7 +75,7 @@ func setupTestHelper(dbStore store.Store, enterprise bool, includeCacheLayer boo
 
 	testLogger, err := mlog.NewLogger()
 	require.NoError(tb, err)
-	logCfg, err := config.MloggerConfigFromLoggerConfig(&memoryConfig.LogSettings, nil, config.GetLogFileLocation)
+	logCfg, err := config.MloggerConfigFromLoggerConfig(&memoryConfig.LogSettings, nil)
 	require.NoError(tb, err)
 	errCfg := testLogger.ConfigureTargets(logCfg, nil)
 	require.NoError(tb, errCfg, "failed to configure test logger")

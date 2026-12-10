@@ -292,27 +292,20 @@ func checkEndpoint(t *testing.T, client *http.Client, url string) error {
 
 func TestPanicLog(t *testing.T) {
 	mainHelper.Parallel(t)
-	// Creating a temp dir for log
-	tmpDir, err := os.MkdirTemp("", "mlog-test")
-	require.NoError(t, err, "cannot create tmp dir for log file")
-	defer func() {
-		err2 := os.RemoveAll(tmpDir)
-		assert.NoError(t, err2)
-	}()
-
-	// Creating logger to log to console and temp file
+	// Creating logger to log to console and in-memory buffer
 	logger, _ := mlog.NewLogger()
 
 	logSettings := model.NewLogSettings()
 	logSettings.EnableConsole = new(true)
 	logSettings.ConsoleJson = new(true)
-	logSettings.EnableFile = new(true)
-	logSettings.FileLocation = &tmpDir
-	logSettings.FileLevel = &mlog.LvlInfo.Name
+	logSettings.ConsoleLevel = &mlog.LvlInfo.Name
 
-	logCfg, err := config.MloggerConfigFromLoggerConfig(logSettings, nil, config.GetLogFileLocation)
+	logCfg, err := config.MloggerConfigFromLoggerConfig(logSettings, nil)
 	require.NoError(t, err)
 	err = logger.ConfigureTargets(logCfg, nil)
+	require.NoError(t, err)
+	logBuf := &mlog.Buffer{}
+	err = mlog.AddWriterTarget(logger, logBuf, true, mlog.StdAll...)
 	require.NoError(t, err)
 	logger.LockConfiguration()
 
@@ -362,13 +355,7 @@ func TestPanicLog(t *testing.T) {
 	panicLogged := false
 	infoLogged := false
 
-	logFile, err := os.Open(config.GetLogFileLocation(tmpDir))
-	require.NoError(t, err, "cannot open log file")
-
-	_, err = logFile.Seek(0, 0)
-	require.NoError(t, err)
-
-	scanner := bufio.NewScanner(logFile)
+	scanner := bufio.NewScanner(strings.NewReader(logBuf.String()))
 	for scanner.Scan() {
 		if !infoLogged && strings.Contains(scanner.Text(), "inside panic handler") {
 			infoLogged = true

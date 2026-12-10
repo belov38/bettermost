@@ -21,98 +21,17 @@ import (
 )
 
 func TestGetMattermostLog(t *testing.T) {
-	t.Skip("Skipped due to flakiness — tracked in https://mattermost.atlassian.net/browse/MM-70639")
 	mainHelper.Parallel(t)
 
 	th := Setup(t)
 
-	// disable mattermost log file setting in config so we should get an warning
-	th.Service.UpdateConfig(func(cfg *model.Config) {
-		*cfg.LogSettings.EnableFile = false
-	})
+	th.Service.Log().Info("ring buffer log test message")
 
 	fileData, err := th.Service.GetLogFile(th.Context)
-	assert.Nil(t, fileData)
-	assert.ErrorContains(t, err, "Unable to retrieve mattermost logs because LogSettings.EnableFile is set to false")
-
-	dir, err := os.MkdirTemp("", "")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		// MM-62438: Disable file target before cleaning up
-		// to avoid a race between removing the directory and the file
-		// getting written again.
-		th.Service.UpdateConfig(func(cfg *model.Config) {
-			*cfg.LogSettings.EnableFile = false
-		})
-		th.Service.Logger().Flush()
-
-		err = os.RemoveAll(dir)
-		assert.NoError(t, err)
-	})
-
-	// Override log root path to allow log file reads from our temp directory
-	th.Service.SetLogRootPathOverride(dir)
-
-	// Enable log file but point to an empty directory to get an error trying to read the file.
-	// FileLevel "fatal" stops the file target from ever creating mattermost.log, which would
-	// otherwise defeat the missing-file assertion below (MM-70639).
-	th.Service.UpdateConfig(func(cfg *model.Config) {
-		*cfg.LogSettings.EnableFile = true
-		*cfg.LogSettings.FileLocation = dir
-		*cfg.LogSettings.FileLevel = "fatal"
-	})
-
-	logLocation := config.GetLogFileLocation(dir)
-
-	// There is no mattermost.log file yet, so this fails
-	fileData, err = th.Service.GetLogFile(th.Context)
-	assert.Nil(t, fileData)
-	assert.ErrorContains(t, err, "failed read mattermost log file at path "+logLocation)
-
-	// Happy path where we get a log file and no warning
-	d1 := []byte("hello\ngo\n")
-	err = os.WriteFile(logLocation, d1, 0777)
-	require.NoError(t, err)
-
-	fileData, err = th.Service.GetLogFile(th.Context)
 	require.NoError(t, err)
 	require.NotNil(t, fileData)
-	assert.Equal(t, "mattermost.log", fileData.Filename)
-	assert.Positive(t, len(fileData.Body))
-
-	// Test path validation: FileLocation outside MM_LOG_PATH should be blocked
-	t.Run("path validation prevents reading files outside log directory", func(t *testing.T) {
-		// Create a directory outside the allowed log root
-		outsideDir, err := os.MkdirTemp("", "outside")
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			// MM-62438: stop the file target before removing temp dirs.
-			th.Service.UpdateConfig(func(cfg *model.Config) {
-				*cfg.LogSettings.EnableFile = false
-				*cfg.LogSettings.FileLocation = dir
-			})
-			th.Service.Logger().Flush()
-			err = os.RemoveAll(outsideDir)
-			require.NoError(t, err)
-		})
-
-		// Create a file that would be read if validation fails
-		outsideLogLocation := config.GetLogFileLocation(outsideDir)
-		err = os.WriteFile(outsideLogLocation, []byte("secret data"), 0644)
-		require.NoError(t, err)
-
-		// Set FileLocation to the outside directory (log root override is still 'dir')
-		th.Service.UpdateConfig(func(cfg *model.Config) {
-			*cfg.LogSettings.FileLocation = outsideDir
-		})
-		th.Service.Logger().Flush()
-
-		// Should be blocked by path validation
-		fileData, err = th.Service.GetLogFile(th.Context)
-		assert.Nil(t, fileData)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "outside allowed logging directory")
-	})
+	assert.Equal(t, config.LogFilename, fileData.Filename)
+	assert.Contains(t, string(fileData.Body), "ring buffer log test message")
 }
 
 // Covers PlatformService.validateLogFilePath (used by GetLogFile) without enabling
@@ -146,57 +65,6 @@ func TestValidateLogFilePathWithRootOverride(t *testing.T) {
 		err = ps.validateLogFilePath(outsideFile)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "outside logging root")
-	})
-}
-
-func TestGetLogsSkipSendPathValidation(t *testing.T) {
-	mainHelper.Parallel(t)
-
-	th := Setup(t)
-
-	t.Run("path validation prevents reading files outside log directory", func(t *testing.T) {
-		// Create a directory to use as the allowed log root
-		logDir, err := os.MkdirTemp("", "logs")
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			err = os.RemoveAll(logDir)
-			require.NoError(t, err)
-		})
-
-		// Override log root path to restrict log file access to logDir
-		th.Service.SetLogRootPathOverride(logDir)
-
-		// Create a directory outside the allowed log root
-		outsideDir, err := os.MkdirTemp("", "outside")
-		require.NoError(t, err)
-		t.Cleanup(func() {
-			// The file target must be gone first or a late record recreates mattermost.log mid-RemoveAll (MM-70918).
-			th.Service.UpdateConfig(func(cfg *model.Config) {
-				*cfg.LogSettings.EnableFile = false
-			})
-			th.Service.Logger().Flush()
-			err = os.RemoveAll(outsideDir)
-			require.NoError(t, err)
-		})
-
-		// Create a log file outside the allowed root that should not be readable
-		outsideLogLocation := config.GetLogFileLocation(outsideDir)
-		err = os.WriteFile(outsideLogLocation, []byte("secret data\n"), 0644)
-		require.NoError(t, err)
-
-		// Point FileLocation to the outside directory. FileLevel "fatal" keeps the file target
-		// from writing into outsideDir; GetLogsSkipSend does not consult it.
-		th.Service.UpdateConfig(func(cfg *model.Config) {
-			*cfg.LogSettings.EnableFile = true
-			*cfg.LogSettings.FileLocation = outsideDir
-			*cfg.LogSettings.FileLevel = "fatal"
-		})
-
-		// Should be blocked by path validation
-		lines, appErr := th.Service.GetLogsSkipSend(th.Context, 0, 10, &model.LogFilter{})
-		assert.Nil(t, lines)
-		require.NotNil(t, appErr)
-		assert.Equal(t, "api.admin.file_read_error", appErr.Id)
 	})
 }
 
@@ -444,7 +312,10 @@ func newLogPathTestService(t testing.TB, root string, mutate func(*model.Config)
 	_, _, err := configStore.Set(cfg)
 	require.NoError(t, err)
 
-	ps := &PlatformService{configStore: configStore}
+	ps := &PlatformService{
+		configStore: configStore,
+		logRing:     newLogRing(logRingMaxLines, logRingMaxBytes, logRingMaxLineBytes),
+	}
 	ps.SetLogRootPathOverride(root)
 
 	return ps
@@ -462,7 +333,6 @@ func TestInitLoggingLogPathEnforcement(t *testing.T) {
 
 	withOutOfRootTarget := func(enforce bool) func(*model.Config) {
 		return func(cfg *model.Config) {
-			*cfg.LogSettings.EnableFile = false
 			*cfg.LogSettings.EnableConsole = false
 			cfg.LogSettings.AdvancedLoggingJSON = json.RawMessage(`{"evil": {"type": "file", "format": "json", "levels": [{"id": 2, "name": "error"}], "options": {"filename": "` + outsideFile + `"}}}`)
 			cfg.FeatureFlags.EnforceLogPathRoot = enforce
@@ -489,7 +359,6 @@ func TestInitLoggingLogPathEnforcement(t *testing.T) {
 		require.NoError(t, os.RemoveAll(inRootFile))
 
 		ps := newLogPathTestService(t, root, func(cfg *model.Config) {
-			*cfg.LogSettings.EnableFile = false
 			*cfg.LogSettings.EnableConsole = false
 			cfg.LogSettings.AdvancedLoggingJSON = json.RawMessage(`{"good": {"type": "file", "format": "json", "levels": [{"id": 2, "name": "error"}], "options": {"filename": "` + inRootFile + `"}}}`)
 			cfg.FeatureFlags.EnforceLogPathRoot = true
@@ -524,8 +393,6 @@ func TestInitLoggingLogPathEnforcement(t *testing.T) {
 
 	t.Run("flag on with all paths inside the root succeeds", func(t *testing.T) {
 		ps := newLogPathTestService(t, root, func(cfg *model.Config) {
-			*cfg.LogSettings.EnableFile = true
-			*cfg.LogSettings.FileLocation = root
 			*cfg.LogSettings.EnableConsole = false
 			cfg.LogSettings.AdvancedLoggingJSON = json.RawMessage(`{"good": {"type": "file", "format": "json", "levels": [{"id": 2, "name": "error"}], "options": {"filename": "` + path.Join(root, "adv.log") + `"}}}`)
 			cfg.FeatureFlags.EnforceLogPathRoot = true
@@ -536,7 +403,6 @@ func TestInitLoggingLogPathEnforcement(t *testing.T) {
 
 	t.Run("flag on rejects an out-of-root audit path", func(t *testing.T) {
 		ps := newLogPathTestService(t, root, func(cfg *model.Config) {
-			*cfg.LogSettings.EnableFile = false
 			*cfg.LogSettings.EnableConsole = false
 			*cfg.ExperimentalAuditSettings.FileEnabled = true
 			*cfg.ExperimentalAuditSettings.FileName = path.Join(outside, "audit.log")
@@ -704,18 +570,12 @@ func TestIsLogFilteredByFields(t *testing.T) {
 }
 
 func TestGetLogsSkipSendFields(t *testing.T) {
-	root := t.TempDir()
-	ps := newLogPathTestService(t, root, func(cfg *model.Config) {
-		*cfg.LogSettings.EnableFile = true
-		*cfg.LogSettings.FileLocation = root
-	})
-	ps.SetLogger(mlog.CreateConsoleTestLogger(t))
+	ps := newGetLogsTestService(t, nil)
 
 	// Written by the real encoder, so the raw check is tested against what it writes
-	buffer := &mlog.Buffer{}
 	logger, err := mlog.NewLogger()
 	require.NoError(t, err)
-	require.NoError(t, mlog.AddWriterTarget(logger, buffer, true, mlog.LvlInfo, mlog.LvlError))
+	require.NoError(t, mlog.AddWriterTarget(logger, ps.logRing, true, mlog.LvlInfo, mlog.LvlError))
 	for i := range 9 {
 		pluginLogger := logger.With(mlog.String("plugin_id", []string{"github", "mattermost-ai", "jira"}[i%3]))
 		if i%2 == 0 {
@@ -726,7 +586,6 @@ func TestGetLogsSkipSendFields(t *testing.T) {
 	}
 	logger.Info("Server started", mlog.Int("seq", 9))
 	require.NoError(t, logger.Shutdown())
-	require.NoError(t, os.WriteFile(config.GetLogFileLocation(root), []byte(buffer.String()), 0600))
 
 	query := func(filter *model.LogFilter) []int {
 		lines, appErr := ps.GetLogsSkipSend(request.TestContext(t), 0, 10, filter)
@@ -751,13 +610,6 @@ func TestGetLogsSkipSendFields(t *testing.T) {
 }
 
 func TestGetLogsSkipSendSearch(t *testing.T) {
-	root := t.TempDir()
-	ps := newLogPathTestService(t, root, func(cfg *model.Config) {
-		*cfg.LogSettings.EnableFile = true
-		*cfg.LogSettings.FileLocation = root
-	})
-	ps.SetLogger(mlog.CreateConsoleTestLogger(t))
-
 	var content bytes.Buffer
 	for i := range 10 {
 		msg := "routine work"
@@ -768,7 +620,7 @@ func TestGetLogsSkipSendSearch(t *testing.T) {
 	}
 	// Not JSON, so the API would drop it rather than return it as a match
 	content.WriteString("plain websocket line\n")
-	require.NoError(t, os.WriteFile(config.GetLogFileLocation(root), content.Bytes(), 0600))
+	ps := newGetLogsTestService(t, content.Bytes())
 
 	lines, appErr := ps.GetLogsSkipSend(request.TestContext(t), 0, 10, &model.LogFilter{Search: "WEBSOCKET"})
 	require.Nil(t, appErr)

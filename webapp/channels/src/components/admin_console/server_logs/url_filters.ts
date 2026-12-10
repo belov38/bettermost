@@ -148,7 +148,6 @@ export function canViewServerLogs(config: DeepPartial<AdminConfig>, consoleAcces
     return Boolean(consoleAccess?.read?.[RESOURCE_KEYS.REPORTING.SERVER_LOGS]) && !config.ExperimentalSettings?.RestrictSystemAdmin;
 }
 
-// Plain text logs have no fields to filter on, so a link to one plugin's entries would open the whole log
 export function canViewPluginLogs(config: DeepPartial<AdminConfig>, consoleAccess?: ConsoleAccess): boolean {
-    return canViewServerLogs(config, consoleAccess) && config.LogSettings?.FileJson !== false;
+    return canViewServerLogs(config, consoleAccess);
 }

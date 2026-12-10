@@ -238,8 +238,6 @@ func TestSaveConfigLogPathEnforcement(t *testing.T) {
 		ps.SetLogRootPathOverride(root)
 
 		cfg := configStore.Get().Clone()
-		*cfg.LogSettings.EnableFile = true
-		*cfg.LogSettings.FileLocation = root
 		cfg.LogSettings.AdvancedLoggingJSON = nil
 		cfg.FeatureFlags.EnforceLogPathRoot = enforce
 
@@ -280,17 +278,6 @@ func TestSaveConfigLogPathEnforcement(t *testing.T) {
 		cfg := ps.Config().Clone()
 		*cfg.ExperimentalAuditSettings.FileEnabled = true
 		*cfg.ExperimentalAuditSettings.FileName = filepath.Join(outside, "audit.log")
-
-		_, _, appErr := ps.SaveConfig(cfg, false)
-		require.NotNil(t, appErr)
-		assert.Equal(t, "app.save_config.log_path_outside_root.app_error", appErr.Id)
-	})
-
-	t.Run("flag on rejects an out-of-root file location", func(t *testing.T) {
-		ps := setup(t, true)
-
-		cfg := ps.Config().Clone()
-		*cfg.LogSettings.FileLocation = outside
 
 		_, _, appErr := ps.SaveConfig(cfg, false)
 		require.NotNil(t, appErr)
@@ -454,8 +441,6 @@ func TestSaveConfigAdvancedLoggingCert(t *testing.T) {
 		ps.SetLogRootPathOverride(root)
 
 		cfg := configStore.Get().Clone()
-		*cfg.LogSettings.EnableFile = true
-		*cfg.LogSettings.FileLocation = root
 		cfg.LogSettings.AdvancedLoggingJSON = nil
 		cfg.ExperimentalAuditSettings.AdvancedLoggingJSON = nil
 		cfg.FeatureFlags.EnforceLogPathRoot = false

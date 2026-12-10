@@ -36,7 +36,6 @@ import (
 	"github.com/mattermost/mattermost/server/v8"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 	"github.com/mattermost/mattermost/server/v8/channels/testlib"
-	"github.com/mattermost/mattermost/server/v8/config"
 	emocks "github.com/mattermost/mattermost/server/v8/einterfaces/mocks"
 	semocks "github.com/mattermost/mattermost/server/v8/platform/services/searchengine/mocks"
 	fmocks "github.com/mattermost/mattermost/server/v8/platform/shared/filestore/mocks"
@@ -114,21 +113,10 @@ func TestGenerateSupportPacket(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	// Override log root path to allow log file reads from our temp directory
+	// Override log root path to allow advanced log file reads from our temp directory
 	th.Service.SetLogRootPathOverride(dir)
 
-	th.Service.UpdateConfig(func(cfg *model.Config) {
-		*cfg.LogSettings.FileLocation = dir
-	})
-
-	logLocation := config.GetLogFileLocation(dir)
-
-	genMockLogFiles := func() {
-		d1 := []byte("hello\ngo\n")
-		genErr := os.WriteFile(logLocation, d1, 0600)
-		require.NoError(t, genErr)
-	}
-	genMockLogFiles()
+	th.Service.Log().Info("hello")
 
 	getFileNames := func(t *testing.T, fileDatas []model.FileData) []string {
 		var rFileNames []string
@@ -186,22 +174,6 @@ func TestGenerateSupportPacket(t *testing.T) {
 		assert.NotContains(t, rFileNames, "cpu.prof")
 		expectedWithoutCPU := []string{"diagnostics.yaml", "sanitized_config.json", "heap.prof", "goroutines", "mattermost.log"}
 		assert.ElementsMatch(t, expectedWithoutCPU, rFileNames)
-	})
-
-	t.Run("remove the log files and ensure that an error is returned", func(t *testing.T) {
-		err = os.Remove(logLocation)
-		require.NoError(t, err)
-		t.Cleanup(genMockLogFiles)
-
-		fileDatas, err = th.Service.GenerateSupportPacket(th.Context, &model.SupportPacketOptions{
-			CPUProfileDuration: shortCPUProfileDuration,
-			IncludeLogs:        true,
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "failed read mattermost log file")
-		rFileNames := getFileNames(t, fileDatas)
-
-		assert.ElementsMatch(t, expectedFileNames, rFileNames)
 	})
 
 	t.Run("with advanced logs", func(t *testing.T) {

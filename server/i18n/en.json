@@ -16201,33 +16201,18 @@
   },
   {
     "id": "health.rule.log_debug_prod.message",
-    "translation": "LogSettings.FileLevel is {{.level}}. Debug-level file logging grows log files quickly, and the extra detail can include request payloads. This is fine while troubleshooting, but not ideal as a steady-state production setting.",
-    "description": "Health dashboard finding detail when the file log level is debug or trace; {{.level}} is the configured level. 'LogSettings.FileLevel' is a config setting path and should not be translated."
+    "translation": "LogSettings.ConsoleLevel is {{.level}}. Debug-level logging produces high log volume, and the extra detail can include request payloads. This is fine while troubleshooting, but not ideal as a steady-state production setting.",
+    "description": "Health dashboard finding detail when the log level is debug or trace; {{.level}} is the configured level. 'LogSettings.ConsoleLevel' is a config setting path and should not be translated."
   },
   {
     "id": "health.rule.log_debug_prod.remediation",
-    "translation": "If you are not actively troubleshooting, set LogSettings.FileLevel to INFO to reduce log volume.",
-    "description": "Health dashboard fix-it step for a debug or trace file log level; 'LogSettings.FileLevel' is a config setting path and 'INFO' is a setting value; do not translate them."
+    "translation": "If you are not actively troubleshooting, set LogSettings.ConsoleLevel to INFO to reduce log volume.",
+    "description": "Health dashboard fix-it step for a debug or trace log level; 'LogSettings.ConsoleLevel' is a config setting path and 'INFO' is a setting value; do not translate them."
   },
   {
     "id": "health.rule.log_debug_prod.title",
-    "translation": "File logging at debug or trace level",
-    "description": "Health dashboard finding title when the server writes its log file at the very verbose debug or trace level."
-  },
-  {
-    "id": "health.rule.log_file_off.message",
-    "translation": "LogSettings.EnableFile is false, so the server writes no log file. Support Packets then contain no server logs, even if an external collector captures stdout or journald, and troubleshooting with Bettermost Support takes longer.",
-    "description": "Health dashboard finding detail when file logging is turned off; 'LogSettings.EnableFile' is a config setting path, 'stdout' and 'journald' are log destinations, and a 'sidecar' is a helper container; do not translate them."
-  },
-  {
-    "id": "health.rule.log_file_off.remediation",
-    "translation": "Set LogSettings.EnableFile to true. This works alongside console logging, so an existing log collector keeps working.",
-    "description": "Health dashboard fix-it step for disabled file logging; 'LogSettings.EnableFile' is a config setting path and should not be translated."
-  },
-  {
-    "id": "health.rule.log_file_off.title",
-    "translation": "File logging disabled",
-    "description": "Health dashboard finding title when the server does not write a log file."
+    "translation": "Logging at debug or trace level",
+    "description": "Health dashboard finding title when the server logs at the very verbose debug or trace level."
   },
   {
     "id": "health.rule.log_webhook_payloads.message",
@@ -19087,7 +19072,7 @@
   {
     "id": "model.config.is_valid.log_level.app_error",
     "translation": "Invalid log level {{.Value}} for {{.Setting}}.",
-    "description": "Configuration validation error for an unknown log level. {{.Value}} is the value entered; {{.Setting}} is the config setting name (LogSettings.ConsoleLevel or LogSettings.FileLevel); neither is translated."
+    "description": "Configuration validation error for an unknown log level. {{.Value}} is the value entered; {{.Setting}} is the config setting name (LogSettings.ConsoleLevel); neither is translated."
   },
   {
     "id": "model.config.is_valid.login_attempts.app_error",

@@ -347,7 +347,7 @@ export default class CommercialSupportModal extends React.PureComponent<Props, S
                                 message={
                                     <FormattedMessage
                                         id='commercial_support_modal.warning.banner'
-                                        defaultMessage='Before downloading the Support Packet, set <strong>Output Logs to File</strong> to <strong>true</strong> and set <strong>File Log Level</strong> to <strong>DEBUG</strong> <debugLink>here</debugLink>.'
+                                        defaultMessage='Before downloading the Support Packet, set <strong>Console Log Level</strong> to <strong>DEBUG</strong> <debugLink>here</debugLink>.'
                                         values={{
                                             strong: (chunks) => <strong key='strong'>{chunks}</strong>,
                                             debugLink: (chunks) => (

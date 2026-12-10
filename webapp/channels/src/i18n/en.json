@@ -9736,7 +9736,7 @@
     "description": "Setting label for a JSON text area on the Environment > Logging admin page; ends with a colon."
   },
   "admin.log.consoleDescription": {
-    "defaultMessage": "Typically set to false in production. Developers may set this field to true to output log messages to console based on the console level option. If true, server writes messages to the standard output stream (stdout). Changing this setting requires a server restart before taking effect.",
+    "defaultMessage": "When true, server writes log messages to the standard output stream (stdout) based on the console level option. Changing this setting requires a server restart before taking effect.",
     "description": "Admin console help text under the Output logs to console toggle on the Logging page; stdout is a literal technical term."
   },
   "admin.log.consoleJsonTitle": {
@@ -9788,7 +9788,7 @@
     "description": "Admin console help text under a JSON log output toggle on the Logging page."
   },
   "admin.log.levelDescription": {
-    "defaultMessage": "This setting determines the level of detail at which log events are written to the console. ERROR: Outputs only error messages. INFO: Outputs error messages and information around startup and initialization. DEBUG: Prints high detail for developers working on debugging issues.",
+    "defaultMessage": "This setting determines the level of detail at which log events are written to the console and kept in memory. ERROR: Outputs only error messages. INFO: Outputs error messages and information around startup and initialization. DEBUG: Prints high detail for developers working on debugging issues.",
     "description": "Admin console help text under the Console Log Level dropdown; ERROR, INFO, and DEBUG are literal log level values and must not be translated."
   },
   "admin.log.levelOptions.DEBUG": {
@@ -22908,7 +22908,7 @@
     "description": "Label of the optional checkbox in the Commercial Support modal that adds the server log files to the Support Packet download."
   },
   "commercial_support_modal.warning.banner": {
-    "defaultMessage": "Before downloading the Support Packet, set <strong>Output Logs to File</strong> to <strong>true</strong> and set <strong>File Log Level</strong> to <strong>DEBUG</strong> <debugLink>here</debugLink>.",
+    "defaultMessage": "Before downloading the Support Packet, set <strong>Console Log Level</strong> to <strong>DEBUG</strong> <debugLink>here</debugLink>.",
     "description": "Dismissible info banner in the Commercial Support modal; <strong> tags mark setting names and <debugLink> wraps a link to the System Console logging page."
   },
   "commercial_support.download_support_packet": {

@@ -42,10 +42,6 @@
         "EnableConsole": true,
         "ConsoleLevel": "INFO",
         "ConsoleJson": true,
-        "EnableFile": true,
-        "FileLevel": "INFO",
-        "FileJson": true,
-        "FileLocation": "",
         "EnableWebhookDebugging": false
     },
     "FileSettings": {

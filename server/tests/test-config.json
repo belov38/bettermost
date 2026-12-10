@@ -101,10 +101,6 @@
         "EnableConsole": true,
         "ConsoleLevel": "DEBUG",
         "ConsoleJson": true,
-        "EnableFile": true,
-        "FileLevel": "INFO",
-        "FileJson": true,
-        "FileLocation": "",
         "EnableWebhookDebugging": true,
         "EnableDiagnostics": true
     },

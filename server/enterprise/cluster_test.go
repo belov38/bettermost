@@ -45,7 +45,6 @@ func newMockBackedPlatformService(t *testing.T, mutateCfg func(cfg *model.Config
 	*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
 	*cfg.LogSettings.EnableSentry = false
 	*cfg.LogSettings.EnableConsole = false
-	*cfg.LogSettings.EnableFile = false
 	*cfg.ServiceSettings.ListenAddress = "localhost:0"
 	*cfg.EmailSettings.EnableEmailBatching = false
 	if mutateCfg != nil {
@@ -188,7 +187,6 @@ func newPostgresPlatformService(t *testing.T, sqlSettings *model.SqlSettings, cl
 	*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
 	*cfg.LogSettings.EnableSentry = false
 	*cfg.LogSettings.EnableConsole = false
-	*cfg.LogSettings.EnableFile = false
 	*cfg.AnnouncementSettings.AdminNoticesEnabled = false
 	*cfg.AnnouncementSettings.UserNoticesEnabled = false
 	*cfg.ServiceSettings.ListenAddress = "localhost:0"

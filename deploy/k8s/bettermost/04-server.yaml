@@ -135,9 +135,6 @@ spec:
             - name: data
               mountPath: /mattermost/client/plugins
               subPath: client-plugins
-            - name: data
-              mountPath: /mattermost/logs
-              subPath: logs
       volumes:
         - name: data
           persistentVolumeClaim:

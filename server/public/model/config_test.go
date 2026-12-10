@@ -3094,6 +3094,25 @@ func TestLdapSettingsIsValid(t *testing.T) {
 	}
 }
 
+func TestLogSettingsIgnoresRemovedFileSettings(t *testing.T) {
+	t.Parallel()
+
+	// A config.json written before file logging was removed still loads.
+	legacy := []byte(`{"LogSettings": {"EnableConsole": true, "ConsoleLevel": "INFO", "EnableFile": true, "FileLevel": "BOGUS", "FileJson": false, "FileLocation": "/var/log/mattermost"}}`)
+
+	var cfg Config
+	require.NoError(t, json.Unmarshal(legacy, &cfg))
+	cfg.SetDefaults()
+
+	assert.Equal(t, "INFO", *cfg.LogSettings.ConsoleLevel)
+	assert.Nil(t, cfg.LogSettings.isValid())
+
+	out, err := json.Marshal(cfg.LogSettings)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), `"EnableFile"`)
+	assert.NotContains(t, string(out), `"FileLocation"`)
+}
+
 func TestLogSettingsIsValid(t *testing.T) {
 	t.Parallel()
 
@@ -3258,23 +3277,10 @@ func TestLogSettingsIsValid(t *testing.T) {
 			},
 			ExpectError: true,
 		},
-		"invalid file level": {
-			LogSettings: LogSettings{
-				FileLevel: new("verbose"),
-			},
-			ExpectError: true,
-		},
 		"invalid console level with console disabled": {
 			LogSettings: LogSettings{
 				EnableConsole: new(false),
 				ConsoleLevel:  new("verbose"),
-			},
-			ExpectError: false,
-		},
-		"invalid file level with file disabled": {
-			LogSettings: LogSettings{
-				EnableFile: new(false),
-				FileLevel:  new("verbose"),
 			},
 			ExpectError: false,
 		},

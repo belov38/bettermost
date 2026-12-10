@@ -10,17 +10,15 @@ import (
 	"github.com/mattermost/mattermost/server/v8/platform/shared/healthcheck"
 )
 
-func fileLog(enabled bool, level string) func(*model.Config) {
+func consoleLevel(level *string) func(*model.Config) {
 	return func(cfg *model.Config) {
-		cfg.LogSettings.EnableFile = new(enabled)
-		cfg.LogSettings.FileLevel = new(level)
+		cfg.LogSettings.ConsoleLevel = level
 	}
 }
 
-func TestLoggingRules(t *testing.T) {
+func TestLogDebugProd(t *testing.T) {
 	t.Parallel()
 
-	rules := []healthcheck.Rule{logDebugProd, logFileOff}
 	debugFiring := func(level string) want {
 		return firing("health.rule.log_debug_prod.message", map[string]string{"level": level})
 	}
@@ -28,66 +26,24 @@ func TestLoggingRules(t *testing.T) {
 	testCases := []struct {
 		name     string
 		snapshot *healthcheck.Snapshot
-		want     map[string]want
+		want     want
 	}{
-		{
-			name:     "config section absent",
-			snapshot: &healthcheck.Snapshot{},
-			want:     map[string]want{"LOG_DEBUG_PROD": configUnknown, "LOG_FILE_OFF": configUnknown},
-		},
-		{
-			name:     "defaults",
-			snapshot: configSnapshot(nil),
-			want:     map[string]want{"LOG_DEBUG_PROD": resolved, "LOG_FILE_OFF": resolved},
-		},
-		{
-			name:     "file level DEBUG",
-			snapshot: configSnapshot(fileLog(true, "DEBUG")),
-			want:     map[string]want{"LOG_DEBUG_PROD": debugFiring("DEBUG"), "LOG_FILE_OFF": resolved},
-		},
-		{
-			name:     "file level debug",
-			snapshot: configSnapshot(fileLog(true, "debug")),
-			want:     map[string]want{"LOG_DEBUG_PROD": debugFiring("debug"), "LOG_FILE_OFF": resolved},
-		},
-		{
-			name:     "file level trace",
-			snapshot: configSnapshot(fileLog(true, "trace")),
-			want:     map[string]want{"LOG_DEBUG_PROD": debugFiring("trace"), "LOG_FILE_OFF": resolved},
-		},
-		{
-			name:     "file level INFO",
-			snapshot: configSnapshot(fileLog(true, "INFO")),
-			want:     map[string]want{"LOG_DEBUG_PROD": resolved, "LOG_FILE_OFF": resolved},
-		},
-		{
-			name:     "file logging off with DEBUG",
-			snapshot: configSnapshot(fileLog(false, "DEBUG")),
-			want: map[string]want{
-				"LOG_DEBUG_PROD": resolved,
-				"LOG_FILE_OFF":   firing("health.rule.log_file_off.message", nil),
-			},
-		},
-		{
-			name: "file logging flag unreadable",
-			snapshot: configSnapshot(func(cfg *model.Config) {
-				cfg.LogSettings.EnableFile = nil
-			}),
-			want: map[string]want{"LOG_DEBUG_PROD": configUnknown, "LOG_FILE_OFF": configUnknown},
-		},
-		{
-			name: "file level unreadable",
-			snapshot: configSnapshot(func(cfg *model.Config) {
-				cfg.LogSettings.FileLevel = nil
-			}),
-			want: map[string]want{"LOG_DEBUG_PROD": configUnknown, "LOG_FILE_OFF": resolved},
-		},
+		{"config section absent", &healthcheck.Snapshot{}, configUnknown},
+		{"defaults", configSnapshot(nil), resolved},
+		{"console level debug", configSnapshot(consoleLevel(new("debug"))), debugFiring("debug")},
+		{"console level trace", configSnapshot(consoleLevel(new("trace"))), debugFiring("trace")},
+		{"console level INFO", configSnapshot(consoleLevel(new("INFO"))), resolved},
+		{"console off still keeps the level in memory", configSnapshot(func(cfg *model.Config) {
+			cfg.LogSettings.EnableConsole = new(false)
+			cfg.LogSettings.ConsoleLevel = new("DEBUG")
+		}), debugFiring("DEBUG")},
+		{"console level unreadable", configSnapshot(consoleLevel(nil)), configUnknown},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assertRules(t, rules, tc.snapshot, tc.want)
+			assertResult(t, tc.want, logDebugProd.Eval(tc.snapshot))
 		})
 	}
 }

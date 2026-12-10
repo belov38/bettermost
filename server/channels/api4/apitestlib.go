@@ -113,13 +113,6 @@ func setupTestHelperWithBackingStore(tb testing.TB, backingStore config.BackingS
 	// Check for environment variable override for console log level (useful for debugging tests)
 	consoleLevel := cmp.Or(os.Getenv("MM_LOGSETTINGS_CONSOLELEVEL"), mlog.LvlDebug.Name)
 	*memoryConfig.LogSettings.ConsoleLevel = consoleLevel
-	// Use a subdirectory within the logging root (from MM_LOG_PATH or default)
-	// to ensure the path is within the allowed logging root for security validation.
-	// Each test gets its own subdirectory based on the tempWorkspace name for isolation.
-	testLogsDir := filepath.Join(config.GetLogRootPath(), filepath.Base(tempWorkspace))
-	err = os.MkdirAll(testLogsDir, 0700)
-	require.NoError(tb, err, "failed to create test logs directory")
-	*memoryConfig.LogSettings.FileLocation = testLogsDir
 	*memoryConfig.AnnouncementSettings.AdminNoticesEnabled = false
 	*memoryConfig.AnnouncementSettings.UserNoticesEnabled = false
 	*memoryConfig.PluginSettings.AutomaticPrepackagedPlugins = false
@@ -164,7 +157,7 @@ func setupTestHelperWithBackingStore(tb testing.TB, backingStore config.BackingS
 
 	testLogger, err := mlog.NewLogger()
 	require.NoError(tb, err)
-	logCfg, err := config.MloggerConfigFromLoggerConfig(&memoryConfig.LogSettings, nil, config.GetLogFileLocation)
+	logCfg, err := config.MloggerConfigFromLoggerConfig(&memoryConfig.LogSettings, nil)
 	require.NoError(tb, err)
 	err = testLogger.ConfigureTargets(logCfg, nil)
 	require.NoError(tb, err, "failed to configure test logger")

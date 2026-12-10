@@ -346,12 +346,12 @@ describe('components/CommercialSupportModal', () => {
     describe('logging banner', () => {
         const bannerText = /Before downloading the Support Packet/;
 
-        const getState = ({isCloud = false, enableFile = 'false', fileLevel = 'INFO'} = {}) => {
+        const getState = ({isCloud = false, consoleLevel = 'INFO'} = {}) => {
             const currentUser = TestHelper.getUserMock();
             return {
                 entities: {
                     general: {
-                        config: {EnableFile: enableFile, FileLevel: fileLevel},
+                        config: {ConsoleLevel: consoleLevel},
                         license: {Cloud: String(isCloud)},
                     },
                     users: {
@@ -363,7 +363,7 @@ describe('components/CommercialSupportModal', () => {
             };
         };
 
-        test('should show the banner with a link to the logging settings when file logging is off', () => {
+        test('should show the banner with a link to the logging settings when log level is not DEBUG', () => {
             renderWithContext(<ConnectedCommercialSupportModal onExited={jest.fn()}/>, getState());
 
             expect(screen.getByText(bannerText)).toBeInTheDocument();
@@ -371,8 +371,8 @@ describe('components/CommercialSupportModal', () => {
         });
 
         test.each([
-            ['file logging is on but the level is not DEBUG', {enableFile: 'true', fileLevel: 'INFO'}, true],
-            ['file logging is on at DEBUG level', {enableFile: 'true', fileLevel: 'DEBUG'}, false],
+            ['console log level is INFO', {consoleLevel: 'INFO'}, true],
+            ['console log level is DEBUG', {consoleLevel: 'DEBUG'}, false],
             ['the server is on Cloud', {isCloud: true}, false],
         ])('should set banner visibility correctly when %s', (_, state, shown) => {
             renderWithContext(<ConnectedCommercialSupportModal onExited={jest.fn()}/>, getState(state));
