@@ -290,9 +290,9 @@ func (r *ClusterRunnerRouter) selfNodeID() string {
 	return strings.TrimSpace(r.transport.GetClusterId())
 }
 
-// IsPeerLive reports whether nodeID is a live remote peer (excluding self) that
-// supports Slice 1B agent runner routing (when the transport advertises capabilities).
-func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
+// isClusterPeerPresent reports whether nodeID is a live non-self cluster member in GetClusterInfos,
+// regardless of whether it advertises Slice 1B agent routing capabilities.
+func (r *ClusterRunnerRouter) isClusterPeerPresent(nodeID string) bool {
 	nodeID = strings.TrimSpace(nodeID)
 	if nodeID == "" || r.transport == nil || r.closed.Load() {
 		return false
@@ -300,11 +300,6 @@ func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
 	selfID := r.selfNodeID()
 	if selfID == "" || nodeID == selfID {
 		return false
-	}
-	if capTransport, ok := r.transport.(peerCapabilityTransport); ok {
-		if !capTransport.PeerSupportsCapability(nodeID, clusterCapAgentRunnerRouter) {
-			return false
-		}
 	}
 	infos, err := r.transport.GetClusterInfos()
 	if err != nil {
@@ -316,6 +311,18 @@ func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
 		}
 	}
 	return false
+}
+
+// IsPeerLive reports whether nodeID is a live remote peer (excluding self) that
+// supports Slice 1B agent runner routing (when the transport advertises capabilities).
+func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
+	if !r.isClusterPeerPresent(nodeID) {
+		return false
+	}
+	if capTransport, ok := r.transport.(peerCapabilityTransport); ok {
+		return capTransport.PeerSupportsCapability(strings.TrimSpace(nodeID), clusterCapAgentRunnerRouter)
+	}
+	return true
 }
 
 // --- Encryption (AES-256-GCM with domain separation, fail-closed) ---
@@ -737,6 +744,11 @@ func (r *ClusterRunnerRouter) StartProviderAuth(ctx context.Context, targetNodeI
 }
 
 func (r *ClusterRunnerRouter) SubmitProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID, callbackURL string) error {
+	if !r.IsPeerLive(targetNodeID) && r.isClusterPeerPresent(targetNodeID) {
+		// Target is a live pre-Slice-1B peer during a rolling upgrade; never report ErrRunnerNotConnected
+		// which would falsely expire a live auth attempt running on that older peer.
+		return ErrProviderAuthNodeMismatch
+	}
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:          routerOpSubmitProviderAuth,
 		EnvID:       envID,
@@ -751,6 +763,11 @@ func (r *ClusterRunnerRouter) SubmitProviderAuth(ctx context.Context, targetNode
 }
 
 func (r *ClusterRunnerRouter) CancelProviderAuth(ctx context.Context, targetNodeID, envID string, expectedGen uint64, attemptID string) error {
+	if !r.IsPeerLive(targetNodeID) && r.isClusterPeerPresent(targetNodeID) {
+		// Target is a live pre-Slice-1B peer during a rolling upgrade; refuse cancellation rather than
+		// returning ErrRunnerNotConnected (which would commit canceled while the runner is still live).
+		return ErrProviderAuthNodeMismatch
+	}
 	reply, err := r.callSync(ctx, targetNodeID, r.commandRPCTimeout, runnerClusterCommandWire{
 		Op:          routerOpCancelProviderAuth,
 		EnvID:       envID,

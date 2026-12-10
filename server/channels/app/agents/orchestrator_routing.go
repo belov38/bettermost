@@ -247,7 +247,14 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	if env == nil {
 		return
 	}
-	expectedTokenHash := env.AuthTokenHash
+	// Fence token-rotation closes by the old token hash so a delayed close never kills a
+	// replacement runner using the rotated credential. Suspension/deletion/revocation passes
+	// an empty fence so any active socket (including an older revoked socket whose prior close
+	// was lost) is closed and its live streams are canceled.
+	expectedTokenHash := ""
+	if !intentionalSuspend {
+		expectedTokenHash = env.AuthTokenHash
+	}
 	if o.gateway != nil {
 		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash)
 	}
