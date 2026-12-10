@@ -175,7 +175,7 @@ func (ps *PlatformService) GetHistoricalConfig(id string) (*model.Config, error)
 }
 
 // ConfigureLogger applies the specified configuration to a logger.
-func (ps *PlatformService) ConfigureLogger(name string, logger *mlog.Logger, logSettings *model.LogSettings, getPath func(string) string) error {
+func (ps *PlatformService) ConfigureLogger(name string, logger *mlog.Logger, logSettings *model.LogSettings) error {
 	// Advanced logging is E20 only, however logging must be initialized before the license
 	// file is loaded.  If no valid E20 license exists then advanced logging will be
 	// shutdown once license is loaded/checked.
@@ -195,7 +195,7 @@ func (ps *PlatformService) ConfigureLogger(name string, logger *mlog.Logger, log
 		resultMsg = fmt.Sprintf("Advanced logging config not provided for %s", name)
 	}
 
-	cfg, err := config.MloggerConfigFromLoggerConfig(logSettings, logConfigSrc, getPath)
+	cfg, err := config.MloggerConfigFromLoggerConfig(logSettings, logConfigSrc)
 	if err != nil {
 		return fmt.Errorf("invalid config source for %s, %w", name, err)
 	}
@@ -203,6 +203,11 @@ func (ps *PlatformService) ConfigureLogger(name string, logger *mlog.Logger, log
 	// this will remove any existing targets and replace with those defined in cfg.
 	if err := logger.ConfigureTargets(cfg, nil); err != nil {
 		return fmt.Errorf("invalid config for %s, %w", name, err)
+	}
+
+	// ConfigureTargets removed every target, the ring's too, so it is added back each time
+	if err := ps.addLogRingTarget(logger, logSettings); err != nil {
+		return fmt.Errorf("cannot keep logs in memory for %s, %w", name, err)
 	}
 
 	if resultMsg != "" {

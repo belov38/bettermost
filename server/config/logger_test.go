@@ -766,8 +766,6 @@ func TestValidateLogPaths(t *testing.T) {
 	baseCfg := func() *model.Config {
 		cfg := &model.Config{}
 		cfg.SetDefaults()
-		cfg.LogSettings.EnableFile = new(true)
-		cfg.LogSettings.FileLocation = new(root)
 		cfg.ExperimentalAuditSettings.FileEnabled = new(false)
 		cfg.ExperimentalAuditSettings.FileName = new(filepath.Join(root, "audit.log"))
 		return cfg
@@ -782,25 +780,6 @@ func TestValidateLogPaths(t *testing.T) {
 		cfg.ExperimentalAuditSettings.FileEnabled = new(true)
 		cfg.LogSettings.AdvancedLoggingJSON = fileTargetJSON("ok", filepath.Join(root, "adv.log"))
 		cfg.ExperimentalAuditSettings.AdvancedLoggingJSON = fileTargetJSON("ok-audit", filepath.Join(root, "adv-audit.log"))
-
-		assert.NoError(t, ValidateLogPaths(cfg, nil, root))
-	})
-
-	t.Run("LogSettings.FileLocation outside root", func(t *testing.T) {
-		cfg := baseCfg()
-		cfg.LogSettings.FileLocation = new(outside)
-
-		err := ValidateLogPaths(cfg, nil, root)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "LogSettings.FileLocation")
-		assert.Contains(t, err.Error(), GetLogFileLocation(outside))
-		assert.Contains(t, err.Error(), "outside logging root")
-	})
-
-	t.Run("LogSettings.FileLocation skipped when EnableFile is false", func(t *testing.T) {
-		cfg := baseCfg()
-		cfg.LogSettings.EnableFile = new(false)
-		cfg.LogSettings.FileLocation = new(outside)
 
 		assert.NoError(t, ValidateLogPaths(cfg, nil, root))
 	})
@@ -879,14 +858,13 @@ func TestValidateLogPaths(t *testing.T) {
 
 	t.Run("reports the first offending field in config order", func(t *testing.T) {
 		cfg := baseCfg()
-		cfg.LogSettings.FileLocation = new(outside)
 		cfg.LogSettings.AdvancedLoggingJSON = fileTargetJSON("evil", filepath.Join(outside, "out.log"))
 		cfg.ExperimentalAuditSettings.FileEnabled = new(true)
 		cfg.ExperimentalAuditSettings.FileName = new(filepath.Join(outside, "audit.log"))
 
 		err := ValidateLogPaths(cfg, nil, root)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "LogSettings.FileLocation")
+		assert.Contains(t, err.Error(), "LogSettings.AdvancedLoggingJSON")
 	})
 
 	t.Run("reports a deterministic target when several in one section are bad", func(t *testing.T) {
@@ -996,8 +974,6 @@ func TestValidateLogPathsManagedDirs(t *testing.T) {
 	cfgWith := func(plugins string) *model.Config {
 		cfg := &model.Config{}
 		cfg.SetDefaults()
-		cfg.LogSettings.EnableFile = new(true)
-		cfg.LogSettings.FileLocation = new(logDir)
 		cfg.ExperimentalAuditSettings.FileEnabled = new(false)
 		cfg.PluginSettings.Directory = new(plugins)
 		return cfg
@@ -1013,9 +989,6 @@ func TestValidateLogPathsManagedDirs(t *testing.T) {
 
 	t.Run("each field rejects a target inside the plugin directory", func(t *testing.T) {
 		cases := map[string]func(*model.Config){
-			"LogSettings.FileLocation": func(cfg *model.Config) {
-				cfg.LogSettings.FileLocation = new(pluginDir)
-			},
 			"LogSettings.AdvancedLoggingJSON": func(cfg *model.Config) {
 				cfg.LogSettings.AdvancedLoggingJSON = fileTargetJSON(pluginBinary)
 			},
@@ -1119,7 +1092,6 @@ func TestValidateLogPathsManagedDirs(t *testing.T) {
 		require.NoError(t, err)
 
 		cfg := cfgWith("./plugins")
-		cfg.LogSettings.EnableFile = new(false)
 		cfg.LogSettings.AdvancedLoggingJSON = fileTargetJSON(filepath.Join(wd, "plugins", "x", "plugin"))
 
 		err = ValidateLogPaths(cfg, nil, wd)

@@ -20,6 +20,12 @@ import (
 // When adding a buffer to collect logs make sure to use `mlog.Buffer` which is
 // a thread safe version of `bytes.Buffer`.
 func AddWriterTarget(logger *Logger, w io.Writer, useJSON bool, levels ...Level) error {
+	return AddNamedWriterTarget(logger, "_testWriter", w, useJSON, levels...)
+}
+
+// AddNamedWriterTarget adds an io.Writer target with the given name to an existing Logger.
+// The target is removed by the next ConfigureTargets, like every other target.
+func AddNamedWriterTarget(logger *Logger, name string, w io.Writer, useJSON bool, levels ...Level) error {
 	filter := logr.NewCustomFilter(levels...)
 
 	var formatter logr.Formatter
@@ -30,7 +36,7 @@ func AddWriterTarget(logger *Logger, w io.Writer, useJSON bool, levels ...Level)
 	}
 
 	target := targets.NewWriterTarget(w)
-	return logger.log.Logr().AddTarget(target, "_testWriter", filter, formatter, 1000)
+	return logger.log.Logr().AddTarget(target, name, filter, formatter, 1000)
 }
 
 // CreateConsole createa a logger that outputs to [os.Stdout].

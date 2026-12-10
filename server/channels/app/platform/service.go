@@ -77,7 +77,14 @@ type PlatformService struct {
 	isFirstUserAccountLock sync.Mutex
 	isFirstUserAccount     atomic.Bool
 
-	logger *mlog.Logger
+	// logConfigMu serializes target replacement and logRing attachment across concurrent reloads
+	logConfigMu sync.Mutex
+	logger      *mlog.Logger
+	// logRing keeps the newest log lines, for the System Console, the cluster logs query and the
+	// Support Packet
+	logRing *logRing
+	// logRingLockedOnce adds the ring to a logger whose configuration a test locked
+	logRingLockedOnce sync.Once
 
 	startMetrics bool
 	metrics      *platformMetrics
@@ -212,6 +219,7 @@ func New(sc ServiceConfig, options ...Option) (*PlatformService, error) {
 		statusUpdateChan:          make(chan *model.Status, statusUpdateBufferSize),
 		statusUpdateExitSignal:    make(chan struct{}),
 		statusUpdateDoneSignal:    make(chan struct{}),
+		logRing:                   newLogRing(logRingMaxLines, logRingMaxBytes, logRingMaxLineBytes),
 	}
 
 	ps.goroutineCtx, ps.goroutineCancel = context.WithCancel(context.Background())

@@ -767,7 +767,6 @@ func TestPlatformHostNilStoreNoPanic(t *testing.T) {
 	*cfg.PluginSettings.AutomaticPrepackagedPlugins = false
 	*cfg.LogSettings.EnableSentry = false
 	*cfg.LogSettings.EnableConsole = false
-	*cfg.LogSettings.EnableFile = false
 	*cfg.ServiceSettings.ListenAddress = "localhost:0"
 	*cfg.EmailSettings.EnableEmailBatching = false
 

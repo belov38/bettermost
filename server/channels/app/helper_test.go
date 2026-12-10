@@ -90,13 +90,6 @@ func setupTestHelper(dbStore store.Store, sqlStore *sqlstore.SqlStore, sqlSettin
 
 	*memoryConfig.AnnouncementSettings.AdminNoticesEnabled = false
 	*memoryConfig.AnnouncementSettings.UserNoticesEnabled = false
-	// Use a subdirectory within the logging root (from MM_LOG_PATH or default)
-	// to ensure the path is within the allowed logging root for security validation.
-	// Each test gets its own subdirectory based on the tempWorkspace name for isolation.
-	testLogsDir := filepath.Join(config.GetLogRootPath(), filepath.Base(tempWorkspace))
-	err = os.MkdirAll(testLogsDir, 0700)
-	require.NoError(tb, err, "failed to create test logs directory")
-	*memoryConfig.LogSettings.FileLocation = testLogsDir
 	if updateConfig != nil {
 		updateConfig(memoryConfig)
 	}
@@ -123,7 +116,7 @@ func setupTestHelper(dbStore store.Store, sqlStore *sqlstore.SqlStore, sqlSettin
 
 	testLogger, err := mlog.NewLogger()
 	require.NoError(tb, err)
-	logCfg, err := config.MloggerConfigFromLoggerConfig(&memoryConfig.LogSettings, nil, config.GetLogFileLocation)
+	logCfg, err := config.MloggerConfigFromLoggerConfig(&memoryConfig.LogSettings, nil)
 	require.NoError(tb, err)
 	err = testLogger.ConfigureTargets(logCfg, nil)
 	require.NoError(tb, err)

@@ -95,7 +95,7 @@ func setupTestHelper(tb testing.TB, includeCacheLayer bool, options []app.Option
 
 	testLogger, err := mlog.NewLogger()
 	require.NoError(tb, err)
-	logCfg, err := config.MloggerConfigFromLoggerConfig(&newConfig.LogSettings, nil, config.GetLogFileLocation)
+	logCfg, err := config.MloggerConfigFromLoggerConfig(&newConfig.LogSettings, nil)
 	require.NoError(tb, err)
 	err = testLogger.ConfigureTargets(logCfg, nil)
 	require.NoError(tb, err, "failed to configure test logger")

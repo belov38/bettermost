@@ -414,9 +414,9 @@ func queryLogs(c *Context, w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// decodeLogLines decodes the JSON log lines and skips the others, as a log file holds plain-text
-// lines when LogSettings.FileJson is off. It doesn't log them: each message would be a line in
-// the log file, which a client polling the logs would read back on its next query.
+// decodeLogLines decodes the JSON log lines and skips any non-JSON lines (for example, lines
+// truncated at the ring buffer's line size cap). It doesn't log them: each message would be a line
+// in the log buffer, which a client polling the logs would read back on its next query.
 func decodeLogLines(logLines []string) []any {
 	entries := make([]any, 0, len(logLines))
 	for _, line := range logLines {
@@ -462,26 +462,20 @@ func downloadLogs(c *Context, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	file, err := c.App.Srv().Platform().OpenLogFile(c.AppContext)
-	if err != nil {
-		c.Err = model.NewAppError("downloadLogs", "api.system.logs.download_bytes_buffer.app_error", nil, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	defer file.Close()
-
-	stat, err := file.Stat()
+	logFile, err := c.App.Srv().Platform().GetLogFile(c.AppContext)
 	if err != nil {
 		c.Err = model.NewAppError("downloadLogs", "api.system.logs.download_bytes_buffer.app_error", nil, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// The server keeps writing to the file, so only send the bytes its size was taken from.
-	web.WriteFileResponse(config.LogFilename,
+	auditRec.Success()
+
+	web.WriteFileResponse(logFile.Filename,
 		"text/plain",
-		stat.Size(),
+		int64(len(logFile.Body)),
 		time.Now(),
 		*c.App.Config().ServiceSettings.WebserverMode,
-		io.NewSectionReader(file, 0, stat.Size()),
+		bytes.NewReader(logFile.Body),
 		true,
 		w,
 		r)

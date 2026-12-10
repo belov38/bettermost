@@ -58,7 +58,7 @@ var logLevelGroups = map[string][]string{
 
 var logLevelGroupNames = []string{"error", "warn", "info", "debug"}
 
-var errPlainTextLogs = errors.New("the server's log file is not in JSON format, which is needed to filter and follow the logs. Enable LogSettings.FileJson, or run mmctl logs without --follow, --level, --node, --plugin, --search and --since to print them unfiltered")
+var errPlainTextLogs = errors.New("the server's logs are not in JSON format, which is needed to filter and follow them. Run mmctl logs without --follow, --level, --node, --plugin, --search and --since to print them unfiltered")
 
 var errQueryLogsNotFound = errors.New("the server doesn't support querying the logs over this connection, which is needed to filter and follow them. Upgrade the server, or run mmctl logs without --follow, --level, --node, --plugin, --search and --since to print them unfiltered")
 
@@ -67,7 +67,7 @@ var LogsCmd = &cobra.Command{
 	Short: "Display logs in a human-readable format",
 	Long: `Display logs in a human-readable format. As the logs format depends on the server, the "--format" flag cannot be used with this command.
 
-The logs are read from every node of the cluster, and filtered on each node. This needs the server to write its log file in JSON format (LogSettings.FileJson). Otherwise mmctl prints the logs unfiltered, and --follow, --level, --node, --plugin, --search and --since aren't available.
+The logs are read from every node of the cluster, and filtered on each node. This needs the server to serve its logs in JSON format. Otherwise mmctl prints the logs unfiltered, and --follow, --level, --node, --plugin, --search and --since aren't available.
 
 --follow, --level, --node, --plugin, --search and --since need a v12.2 or later server. Older servers ignore --plugin and --search, don't filter the logs of other nodes, match the node mmctl connects to only by the name "default", and read their whole log file on every --follow poll, so mmctl refuses these flags with them.
 
@@ -371,10 +371,6 @@ type logFollower struct {
 	now  func() time.Time
 	// newWriter returns the writer that formats the entries printed to out
 	newWriter func(io.Writer) human.LogWriter
-	// logFormat reports whether the server writes its log file as JSON, and whether it could tell
-	logFormat func(ctx context.Context) (isJSON, known bool)
-	// format caches what logFormat returned, as it's only asked once
-	format *logFileFormat
 
 	levels map[string]bool
 	// fields holds, per top-level field, the values it may have
@@ -405,7 +401,6 @@ func newLogFollower(c client.Client, opts *logsOptions, out io.Writer) *logFollo
 		warn:           printer.PrintWarning,
 		now:            time.Now,
 		newWriter:      opts.newWriter,
-		logFormat:      configLogFormat(c),
 		levels:         make(map[string]bool, len(opts.levels)),
 		fields:         make(map[string]map[string]bool),
 		search:         strings.ToLower(opts.search),
@@ -433,13 +428,6 @@ func (f *logFollower) run(ctx context.Context) error {
 	var since time.Time
 	if f.opts.since > 0 {
 		since = start.Add(-f.opts.since)
-	}
-
-	// The query skips the lines that aren't JSON. After LogSettings.FileJson is turned off, the
-	// file can still hold JSON lines from before, which the query would return as the latest
-	// logs, so the config decides before querying. Without it, an empty result decides below
-	if isJSON, known := f.logsAreJSON(ctx); known && !isJSON {
-		return f.printPlainTextLogs(ctx)
 	}
 
 	// With --number 0, one entry per node still shows where the logs end, by the server's clock
@@ -532,40 +520,9 @@ func (f *logFollower) printPlainTextLogs(ctx context.Context) error {
 	return printUnfilteredLogs(ctx, f.c, f.opts, f.out)
 }
 
-type logFileFormat struct {
-	isJSON bool
-	known  bool
-}
-
-// configLogFormat reads LogSettings.FileJson from the server's config, as the System Console does.
-// It can't tell without the permission to read the config.
-func configLogFormat(c client.Client) func(ctx context.Context) (bool, bool) {
-	return func(ctx context.Context) (bool, bool) {
-		cfg, _, err := c.GetConfig(ctx)
-		if err != nil || cfg == nil || cfg.LogSettings.FileJson == nil {
-			return false, false
-		}
-		return *cfg.LogSettings.FileJson, true
-	}
-}
-
-// logsAreJSON reports whether the server writes its log file as JSON, and whether it could tell.
-// It reads the config at most once.
-func (f *logFollower) logsAreJSON(ctx context.Context) (isJSON, known bool) {
-	if f.format == nil {
-		isJSON, known := f.logFormat(ctx)
-		f.format = &logFileFormat{isJSON: isJSON, known: known}
-	}
-	return f.format.isJSON, f.format.known
-}
-
-// hasPlainTextLogs reports whether the server writes its log file as plain text, which the query
-// skips. It's only called when a query returned no entries. When the config could be read, it
-// already decided before the query, so this goes by the last log line.
+// hasPlainTextLogs reports whether the server serves plain-text logs, which the query skips.
+// It's only called when a query returned no entries, and checks the last log line.
 func (f *logFollower) hasPlainTextLogs(ctx context.Context) bool {
-	if isJSON, known := f.logsAreJSON(ctx); known {
-		return !isJSON
-	}
 
 	// Each node returns its last line. On a cluster, a separator comes before each node's line:
 	// two rules, the node's name, and two more rules

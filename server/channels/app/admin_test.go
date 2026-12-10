@@ -325,7 +325,6 @@ func TestQueryLogs(t *testing.T) {
 		th := SetupWithClusterMock(t, cluster)
 		th.App.UpdateConfig(func(cfg *model.Config) {
 			*cfg.ClusterSettings.Enable = true
-			*cfg.LogSettings.EnableFile = false
 		})
 
 		query := func(t *testing.T, serverNames ...string) map[string][]string {
@@ -446,8 +445,6 @@ func TestQueryLogs(t *testing.T) {
 
 	t.Run("no cluster", func(t *testing.T) {
 		th := Setup(t)
-		th.App.UpdateConfig(func(cfg *model.Config) { *cfg.LogSettings.EnableFile = false })
-
 		logs, appErr := th.App.QueryLogs(th.Context, 0, 10, &model.LogFilter{})
 		require.Nil(t, appErr)
 		assert.ElementsMatch(t, []string{"default"}, nodeNames(logs))
@@ -497,7 +494,6 @@ func TestGetLogs(t *testing.T) {
 		th := SetupWithClusterMock(t, cluster)
 		th.App.UpdateConfig(func(cfg *model.Config) {
 			*cfg.ClusterSettings.Enable = true
-			*cfg.LogSettings.EnableFile = false
 		})
 
 		getLogs := func(t *testing.T) []string {
@@ -508,16 +504,21 @@ func TestGetLogs(t *testing.T) {
 			return lines
 		}
 
-		localLines, appErr := th.App.GetLogsSkipSend(th.Context, 0, 10, &model.LogFilter{})
-		require.Nil(t, appErr)
+		// The local node's lines come from its log, which the server keeps writing, so only the
+		// separators around them and the remote nodes' lines are compared
+		assertLocalThenRemote := func(t *testing.T, lines []string, local string, remote []string) {
+			t.Helper()
+			require.GreaterOrEqual(t, len(lines), len(nodeSeparator(local))+len(remote))
+			assert.Equal(t, nodeSeparator(local), lines[:len(nodeSeparator(local))])
+			assert.Equal(t, remote, lines[len(lines)-len(remote):])
+		}
 
 		t.Run("lists each remote node under a separator, sorted by name", func(t *testing.T) {
 			lines := getLogs(t)
-			assert.Equal(t, slices.Concat(
-				nodeSeparator("node-1"), localLines,
+			assertLocalThenRemote(t, lines, "node-1", slices.Concat(
 				[]string{"", ""}, nodeSeparator("node-2"), []string{`{"msg":"from node-2"}`},
 				[]string{"", ""}, nodeSeparator("node-3"), []string{`{"msg":"from node-3"}`},
-			), lines)
+			))
 			assert.Equal(t, 1, cluster.queryLogsCalls)
 			assert.Equal(t, &model.LogFilter{}, cluster.lastFilter)
 		})
@@ -527,12 +528,11 @@ func TestGetLogs(t *testing.T) {
 			t.Cleanup(func() { cluster.remoteLogs["node-2"] = einterfaces.NodeLogs{Lines: []string{`{"msg":"from node-2"}`}} })
 
 			lines := getLogs(t)
-			before := slices.Concat(nodeSeparator("node-1"), localLines, []string{"", ""}, nodeSeparator("node-2"))
 			after := slices.Concat([]string{"", ""}, nodeSeparator("node-3"), []string{`{"msg":"from node-3"}`})
-			require.Len(t, lines, len(before)+1+len(after))
-			assert.Equal(t, before, lines[:len(before)])
-			assertFailedNodeLogLine(t, lines[len(before)], "simulated failure")
-			assert.Equal(t, after, lines[len(before)+1:])
+			failed := len(lines) - len(after) - 1
+			assertLocalThenRemote(t, lines[:failed], "node-1", slices.Concat([]string{"", ""}, nodeSeparator("node-2")))
+			assertFailedNodeLogLine(t, lines[failed], "simulated failure")
+			assert.Equal(t, after, lines[failed+1:])
 		})
 
 		t.Run("missing cluster info falls back to default", func(t *testing.T) {
@@ -540,7 +540,7 @@ func TestGetLogs(t *testing.T) {
 			t.Cleanup(func() { cluster.info = &model.ClusterInfo{Hostname: "node-1"} })
 
 			lines := getLogs(t)
-			assert.Equal(t, slices.Concat(nodeSeparator("default"), localLines), lines[:len(nodeSeparator("default"))+len(localLines)])
+			assertLocalThenRemote(t, lines, "default", slices.Concat([]string{"", ""}, nodeSeparator("node-3"), []string{`{"msg":"from node-3"}`}))
 		})
 
 		t.Run("cluster query error fails the request", func(t *testing.T) {
@@ -569,7 +569,7 @@ func TestGetLogs(t *testing.T) {
 				th.App.UpdateConfig(func(cfg *model.Config) { *cfg.ClusterSettings.Enable = true })
 			})
 
-			assert.Equal(t, localLines, getLogs(t))
+			assert.NotContains(t, getLogs(t), nodeSeparator("node-1")[2])
 			assert.Equal(t, 0, cluster.queryLogsCalls)
 		})
 	})

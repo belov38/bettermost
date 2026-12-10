@@ -28,6 +28,7 @@ export type ClientConfig = {
     BuildNumber: string;
     IsFipsEnabled: string;
     CollapsedThreads: CollapsedThreads;
+    ConsoleLevel: string;
     CustomBrandText: string;
     CustomDescriptionText: string;
     CustomTermsOfServiceId: string;
@@ -74,7 +75,6 @@ export type ClientConfig = {
     EnableEmojiPicker: string;
     EnableFileAttachments: string;
     EnableFileSearch: string;
-    EnableFile: string;
     EnableGifPicker: string;
     EnableGuestAccounts: string;
     EnableGuestMagicLink: string;
@@ -124,7 +124,6 @@ export type ClientConfig = {
     ExperimentalEnablePostMetadata: string;
     ExperimentalGroupUnreadChannels: string;
     ExperimentalPrimaryTeam: string;
-    FileLevel: string;
     FeatureFlagAppsEnabled: string;
     FeatureFlagCallsEnabled: string;
     FeatureFlagTeamMembershipAccessControl: string;
@@ -522,10 +521,6 @@ export type LogSettings = {
     ConsoleLevel: string;
     ConsoleJson: boolean;
     EnableColor: boolean;
-    EnableFile: boolean;
-    FileLevel: string;
-    FileJson: boolean;
-    FileLocation: string;
     EnableWebhookDebugging: boolean;
     EnableDiagnostics: boolean;
     EnableSentry: boolean;

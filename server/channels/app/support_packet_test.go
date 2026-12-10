@@ -26,7 +26,6 @@ import (
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 	smocks "github.com/mattermost/mattermost/server/v8/channels/store/storetest/mocks"
 	"github.com/mattermost/mattermost/server/v8/channels/utils/fileutils"
-	"github.com/mattermost/mattermost/server/v8/config"
 )
 
 // shortCPUProfileDuration keeps GenerateSupportPacket calls fast in tests
@@ -40,28 +39,7 @@ func TestGenerateSupportPacket(t *testing.T) {
 	err := th.App.SetPhase2PermissionsMigrationStatus(true)
 	require.NoError(t, err)
 
-	dir, err := os.MkdirTemp("", "")
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		err = os.RemoveAll(dir)
-		assert.NoError(t, err)
-	})
-
-	// Override log root path to allow log file reads from our temp directory
-	th.App.Srv().Platform().SetLogRootPathOverride(dir)
-
-	th.App.UpdateConfig(func(cfg *model.Config) {
-		*cfg.LogSettings.FileLocation = dir
-	})
-
-	logLocation := config.GetLogFileLocation(dir)
-
-	genMockLogFiles := func() {
-		d1 := []byte("hello\ngo\n")
-		genErr := os.WriteFile(logLocation, d1, 0777)
-		require.NoError(t, genErr)
-	}
-	genMockLogFiles()
+	th.App.Log().Info("hello")
 
 	getFileNames := func(t *testing.T, fileDatas []model.FileData) []string {
 		var rFileNames []string
@@ -123,20 +101,6 @@ func TestGenerateSupportPacket(t *testing.T) {
 		rFileNames := getFileNames(t, fileDatas)
 
 		assert.ElementsMatch(t, expectedFileNames, rFileNames)
-	})
-
-	t.Run("remove the log files and ensure that warning.txt file is generated", func(t *testing.T) {
-		err = os.Remove(logLocation)
-		require.NoError(t, err)
-		t.Cleanup(genMockLogFiles)
-
-		fileDatas := th.App.GenerateSupportPacket(th.Context, &model.SupportPacketOptions{
-			CPUProfileDuration: shortCPUProfileDuration,
-			IncludeLogs:        true,
-		})
-		rFileNames := getFileNames(t, fileDatas)
-
-		assert.ElementsMatch(t, append(expectedFileNames, "warning.txt"), rFileNames)
 	})
 
 	t.Run("steps that generated an error should still return file data", func(t *testing.T) {

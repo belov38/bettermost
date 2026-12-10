@@ -173,6 +173,19 @@ func (r *Reconciler) Reconcile(evals []Evaluation, nodes []string) ([]Transition
 			continue
 		}
 
+		rule, ok := r.registry.Get(finding.Code)
+		if !ok {
+			// An upgrade removed the rule, so nothing will evaluate the finding again
+			if finding.State != string(StateResolved) {
+				next := cloneFinding(finding)
+				next.State = string(StateResolved)
+				next.StateSince = nowUnixMilli
+				pending[next.Fingerprint] = next
+				transitions = append(transitions, Transition{Finding: next, From: findingState(finding), To: StateResolved})
+			}
+			continue
+		}
+
 		target := StateUnknown
 		switch {
 		case inventoryKnown && finding.Scope != "" && !current[finding.Scope]:
@@ -192,11 +205,6 @@ func (r *Reconciler) Reconcile(evals []Evaluation, nodes []string) ([]Transition
 			continue
 		}
 
-		rule, ok := r.registry.Get(finding.Code)
-		if !ok {
-			r.logMissingRuleEvalCode(finding.Code, finding.Fingerprint)
-			continue
-		}
 		policy := r.policyFor(rule.Volatility)
 		if policy.UnknownAfter <= 0 {
 			continue
@@ -362,12 +370,8 @@ func (r *Reconciler) policyFor(volatility Volatility) Policy {
 }
 
 func (r *Reconciler) logMissingRule(eval Evaluation) {
-	r.logMissingRuleEvalCode(eval.Code, eval.Fingerprint)
-}
-
-func (r *Reconciler) logMissingRuleEvalCode(code, fingerprint string) {
 	if r.logger == nil {
 		return
 	}
-	r.logger.Error("health check evaluation dropped: rule not found", mlog.String("rule_code", code), mlog.String("fingerprint", fingerprint))
+	r.logger.Error("health check evaluation dropped: rule not found", mlog.String("rule_code", eval.Code), mlog.String("fingerprint", eval.Fingerprint))
 }

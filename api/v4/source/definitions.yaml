@@ -2083,12 +2083,6 @@ components:
               type: boolean
             ConsoleLevel:
               type: string
-            EnableFile:
-              type: boolean
-            FileLevel:
-              type: string
-            FileLocation:
-              type: string
             EnableWebhookDebugging:
               type: boolean
             EnableDiagnostics:
@@ -2606,12 +2600,6 @@ components:
             EnableConsole:
               type: boolean
             ConsoleLevel:
-              type: boolean
-            EnableFile:
-              type: boolean
-            FileLevel:
-              type: boolean
-            FileLocation:
               type: boolean
             EnableWebhookDebugging:
               type: boolean

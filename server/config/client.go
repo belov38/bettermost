@@ -20,8 +20,7 @@ func GenerateClientConfig(c *model.Config, telemetryID string, license *model.Li
 	props["BuildHashEnterprise"] = model.BuildHashEnterprise
 	props["IsFipsEnabled"] = strconv.FormatBool(fips.IsEnabled)
 
-	props["EnableFile"] = strconv.FormatBool(*c.LogSettings.EnableFile)
-	props["FileLevel"] = *c.LogSettings.FileLevel
+	props["ConsoleLevel"] = *c.LogSettings.ConsoleLevel
 
 	props["WebsocketURL"] = strings.TrimRight(*c.ServiceSettings.WebsocketURL, "/")
 	props["WebsocketPort"] = strconv.Itoa(*c.ServiceSettings.WebsocketPort)

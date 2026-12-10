@@ -534,10 +534,10 @@ describe('components/PluginManagement', () => {
     });
 
     describe('server logs links', () => {
-        const renderWithLogs = (canReadLogs: boolean, restrictSystemAdmin = false, fileJson = true) => {
+        const renderWithLogs = (canReadLogs: boolean, restrictSystemAdmin = false) => {
             const props = {
                 ...defaultProps,
-                config: {...defaultProps.config, ExperimentalSettings: {RestrictSystemAdmin: restrictSystemAdmin}, LogSettings: {FileJson: fileJson}},
+                config: {...defaultProps.config, ExperimentalSettings: {RestrictSystemAdmin: restrictSystemAdmin}},
                 consoleAccess: {read: {'reporting.server_logs': canReadLogs}, write: {}},
                 pluginStatuses: {
                     ...defaultProps.pluginStatuses,
@@ -568,11 +568,10 @@ describe('components/PluginManagement', () => {
         });
 
         test.each([
-            ['without access to the server logs', false, false, true],
-            ['when system admins are restricted', true, true, true],
-            ['when the server only writes plain text logs', true, false, false],
-        ])('leaves the links out %s', (_, canReadLogs, restrictSystemAdmin, fileJson) => {
-            renderWithLogs(canReadLogs, restrictSystemAdmin, fileJson);
+            ['without access to the server logs', false, false],
+            ['when system admins are restricted', true, true],
+        ])('leaves the links out %s', (_, canReadLogs, restrictSystemAdmin) => {
+            renderWithLogs(canReadLogs, restrictSystemAdmin);
 
             expect(screen.queryByRole('link', {name: 'View logs'})).not.toBeInTheDocument();
         });

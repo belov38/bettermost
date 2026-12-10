@@ -11,7 +11,7 @@ import (
 )
 
 func init() {
-	healthcheck.Register(logDebugProd, logFileOff, logWebhookPayloads, metricsOff)
+	healthcheck.Register(logDebugProd, logWebhookPayloads, metricsOff)
 }
 
 const loggingConsolePath = "/admin_console/environment/logging"
@@ -25,21 +25,8 @@ var logDebugProd = healthcheck.Rule{
 	ConsolePath:   loggingConsolePath,
 	Surface:       healthcheck.SurfaceInternal,
 	Volatility:    healthcheck.VolatilityStable,
-	Subject:       "LogSettings.FileLevel",
-	Eval:          healthcheck.Gate(fileLogging, healthcheck.ReasonConfigUnavailable, evalLogDebugProd),
-}
-
-var logFileOff = healthcheck.Rule{
-	Code:          "LOG_FILE_OFF",
-	Area:          model.AreaPlatform,
-	Severity:      healthcheck.SeverityInfo,
-	TitleID:       healthcheck.TranslationId("health.rule.log_file_off.title"),
-	RemediationID: healthcheck.TranslationId("health.rule.log_file_off.remediation"),
-	ConsolePath:   loggingConsolePath,
-	Surface:       healthcheck.SurfaceProduct,
-	Volatility:    healthcheck.VolatilityStable,
-	Subject:       "LogSettings.EnableFile",
-	Eval:          healthcheck.Single(evalLogFileOff),
+	Subject:       "LogSettings.ConsoleLevel",
+	Eval:          healthcheck.Single(evalLogDebugProd),
 }
 
 var logWebhookPayloads = healthcheck.Rule{
@@ -68,10 +55,6 @@ var metricsOff = healthcheck.Rule{
 	Eval:          healthcheck.Licensed(healthcheck.FeatureMetrics, healthcheck.Single(evalMetricsOff)),
 }
 
-func fileLogging(s *healthcheck.Snapshot) (bool, bool) {
-	return s.ConfigBool(func(cfg *model.Config) *bool { return cfg.LogSettings.EnableFile })
-}
-
 func evalLogWebhookPayloads(s *healthcheck.Snapshot) healthcheck.Result {
 	enabled, ok := s.ConfigBool(func(cfg *model.Config) *bool { return cfg.LogSettings.EnableWebhookDebugging })
 	switch {
@@ -85,24 +68,13 @@ func evalLogWebhookPayloads(s *healthcheck.Snapshot) healthcheck.Result {
 }
 
 func evalLogDebugProd(s *healthcheck.Snapshot) healthcheck.Result {
-	level, ok := s.ConfigString(func(cfg *model.Config) *string { return cfg.LogSettings.FileLevel })
+	// The level applies to stdout and to the lines kept in memory, even with the console off
+	level, ok := s.ConfigString(func(cfg *model.Config) *string { return cfg.LogSettings.ConsoleLevel })
 	switch {
 	case !ok:
 		return healthcheck.Unknown(healthcheck.ReasonConfigUnavailable)
 	case strings.EqualFold(level, "debug"), strings.EqualFold(level, "trace"):
 		return healthcheck.Firing(healthcheck.TranslationId("health.rule.log_debug_prod.message")).WithDetail("level", level)
-	default:
-		return healthcheck.Resolved()
-	}
-}
-
-func evalLogFileOff(s *healthcheck.Snapshot) healthcheck.Result {
-	enabled, ok := fileLogging(s)
-	switch {
-	case !ok:
-		return healthcheck.Unknown(healthcheck.ReasonConfigUnavailable)
-	case !enabled:
-		return healthcheck.Firing(healthcheck.TranslationId("health.rule.log_file_off.message"))
 	default:
 		return healthcheck.Resolved()
 	}

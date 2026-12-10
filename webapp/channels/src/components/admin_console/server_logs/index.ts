@@ -18,15 +18,13 @@ import Logs from './logs';
 const NO_INSTALLED_PLUGINS: Record<string, PluginRedux> = {};
 
 function mapStateToProps(state: GlobalState) {
-    const config = Selectors.getConfig(state);
-
     return {
         logs: Selectors.getAllLogsWithNode(state),
         logNodes: Selectors.getLogNodes(state),
         truncatedLogNodes: Selectors.getTruncatedLogNodes(state),
         scanLimitedLogNodes: Selectors.getScanLimitedLogNodes(state),
         plainLogs: Selectors.getPlainLogs(state),
-        isPlainLogs: config.LogSettings?.FileJson === false,
+        isPlainLogs: false,
         plugins: state.entities.admin.plugins ?? NO_INSTALLED_PLUGINS,
     };
 }

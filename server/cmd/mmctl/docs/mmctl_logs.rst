@@ -11,7 +11,7 @@ Synopsis
 
 Display logs in a human-readable format. As the logs format depends on the server, the "--format" flag cannot be used with this command.
 
-The logs are read from every node of the cluster, and filtered on each node. This needs the server to write its log file in JSON format (LogSettings.FileJson). Otherwise mmctl prints the logs unfiltered, and --follow, --level, --node, --plugin, --search and --since aren't available.
+The logs are read from every node of the cluster, and filtered on each node. This needs the server to serve its logs in JSON format. Otherwise mmctl prints the logs unfiltered, and --follow, --level, --node, --plugin, --search and --since aren't available.
 
 --follow, --level, --node, --plugin, --search and --since need a v12.2 or later server. Older servers ignore --plugin and --search, don't filter the logs of other nodes, match the node mmctl connects to only by the name "default", and read their whole log file on every --follow poll, so mmctl refuses these flags with them.
 

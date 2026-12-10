@@ -256,6 +256,38 @@ func TestReconcileAgesAbsentFindingsToUnknown(t *testing.T) {
 	require.Equal(t, baseTime.Add(-2*time.Hour).UnixMilli(), updated[0].LastSeenAt)
 }
 
+func TestReconcileResolvesFindingsOfRemovedRules(t *testing.T) {
+	t.Parallel()
+
+	baseTime := time.UnixMilli(4_000_000)
+	store := NewMemoryStore()
+	// A finding stored before an upgrade removed its rule
+	removed := testPersistedFinding("CHECK_REMOVED", "cluster", "", StateFiring, baseTime.Add(-time.Minute).UnixMilli(), baseTime.Add(-time.Minute).UnixMilli())
+	require.NoError(t, store.Upsert([]*model.HealthFinding{removed}))
+
+	reconciler := NewReconciler(ReconcilerOpts{
+		Store:    store,
+		Registry: testRegistry(testRule("CHECK_PRESENT", VolatilityStable)),
+		Now:      func() time.Time { return baseTime },
+	})
+
+	transitions, err := reconciler.Reconcile(nil, nil)
+	require.NoError(t, err)
+	require.Len(t, transitions, 1)
+	assert.Equal(t, StateFiring, transitions[0].From)
+	assert.Equal(t, StateResolved, transitions[0].To)
+
+	updated, err := store.GetByFingerprints([]string{removed.Fingerprint})
+	require.NoError(t, err)
+	require.Len(t, updated, 1)
+	assert.Equal(t, string(StateResolved), updated[0].State)
+
+	// Once resolved, later runs leave it to retention
+	transitions, err = reconciler.Reconcile(nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, transitions)
+}
+
 func TestReconcileRestartDurability(t *testing.T) {
 	t.Parallel()
 

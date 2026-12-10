@@ -43,9 +43,7 @@ const (
 	i18nDir               = "i18n"
 )
 
-type fileLocationFunc func(string) string
-
-func MloggerConfigFromLoggerConfig(s *model.LogSettings, configSrc LogConfigSrc, getFileFunc fileLocationFunc) (mlog.LoggerConfiguration, error) {
+func MloggerConfigFromLoggerConfig(s *model.LogSettings, configSrc LogConfigSrc) (mlog.LoggerConfiguration, error) {
 	cfg := make(mlog.LoggerConfiguration)
 
 	var targetCfg mlog.TargetCfg
@@ -58,14 +56,6 @@ func MloggerConfigFromLoggerConfig(s *model.LogSettings, configSrc LogConfigSrc,
 			return cfg, err
 		}
 		cfg["_defConsole"] = targetCfg
-	}
-
-	if *s.EnableFile {
-		targetCfg, err = makeSimpleFileTarget(getFileFunc(*s.FileLocation), *s.FileLevel, *s.FileJson)
-		if err != nil {
-			return cfg, err
-		}
-		cfg["_defFile"] = targetCfg
 	}
 
 	if configSrc == nil {
@@ -253,14 +243,6 @@ func validateInlineCert(cert string) error {
 		return errors.New("cannot parse cert")
 	}
 	return nil
-}
-
-func GetLogFileLocation(fileLocation string) string {
-	if fileLocation == "" {
-		fileLocation, _ = fileutils.FindDir("logs")
-	}
-
-	return filepath.Join(fileLocation, LogFilename)
 }
 
 // GetLogRootPath returns the root directory for all log files.
@@ -494,8 +476,8 @@ func advancedLoggingCertIsInline(cert string) bool {
 
 // ValidateLogPaths checks every log and audit file path in cfg against loggingRoot, returning an
 // error naming the first one that resolves outside it or inside a server-managed directory. The
-// fields checked are LogSettings.FileLocation, LogSettings.AdvancedLoggingJSON,
-// ExperimentalAuditSettings.FileName and ExperimentalAuditSettings.AdvancedLoggingJSON.
+// fields checked are LogSettings.AdvancedLoggingJSON, ExperimentalAuditSettings.FileName and
+// ExperimentalAuditSettings.AdvancedLoggingJSON.
 //
 // activeDirs are further managed directories the server may still be using, such as those of
 // every configuration applied since startup and the directory of the config file it loaded.
@@ -519,14 +501,6 @@ func ValidateLogPaths(cfg *model.Config, activeDirs []string, loggingRoot string
 			}
 		}
 		return nil
-	}
-
-	// LogSettings.FileLocation feeds the built-in `_defFile` target.
-	if model.SafeDereference(cfg.LogSettings.EnableFile) {
-		logFile := GetLogFileLocation(model.SafeDereference(cfg.LogSettings.FileLocation))
-		if err := check(logFile); err != nil {
-			return fmt.Errorf("LogSettings.FileLocation: %w", err)
-		}
 	}
 
 	if err := validateAdvancedLoggingPaths(cfg.LogSettings.AdvancedLoggingJSON, "LogSettings.AdvancedLoggingJSON", check); err != nil {
@@ -689,7 +663,7 @@ func executableDir() string {
 }
 
 func makeSimpleConsoleTarget(level string, outputJSON bool, color bool) (mlog.TargetCfg, error) {
-	levels, err := stdLevels(level)
+	levels, err := StdLevels(level)
 	if err != nil {
 		return mlog.TargetCfg{}, err
 	}
@@ -712,7 +686,7 @@ func makeSimpleConsoleTarget(level string, outputJSON bool, color bool) (mlog.Ta
 }
 
 func makeSimpleFileTarget(filename string, level string, json bool) (mlog.TargetCfg, error) {
-	levels, err := stdLevels(level)
+	levels, err := StdLevels(level)
 	if err != nil {
 		return mlog.TargetCfg{}, err
 	}
@@ -739,7 +713,8 @@ func makeSimpleFileTarget(filename string, level string, json bool) (mlog.Target
 	return target, nil
 }
 
-func stdLevels(level string) ([]mlog.Level, error) {
+// StdLevels returns the standard levels at or above the severity of the named level.
+func StdLevels(level string) ([]mlog.Level, error) {
 	stdLevel, err := stringToStdLevel(level)
 	if err != nil {
 		return nil, err
