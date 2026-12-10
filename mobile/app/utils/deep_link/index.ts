@@ -218,6 +218,13 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
         return {result: {error: true, alertShown: true}, redeemAttempted: false};
     }
     if ('alreadySignedIn' in previewResponse) {
+        if (
+            isServerBlockedByManagedConfig(serverUrl) ||
+            isServerBlockedByManagedConfig(previewResponse.alreadySignedIn, undefined, {requireResolvedSchemeMatch: true})
+        ) {
+            Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+            return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
+        }
         await alertMobileQrAlreadySignedIn(previewResponse.alreadySignedIn, intlShape);
         return {result: {error: false, signedIn: false}, redeemAttempted: false};
     }
@@ -253,6 +260,13 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
         return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
     }
     if (result.alreadySignedIn) {
+        if (
+            isServerBlockedByManagedConfig(serverUrl) ||
+            isServerBlockedByManagedConfig(result.alreadySignedIn, undefined, {requireResolvedSchemeMatch: true})
+        ) {
+            Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+            return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: Boolean(result.redeemAttempted)};
+        }
         await alertMobileQrAlreadySignedIn(result.alreadySignedIn, intlShape);
         return {result: {error: false, signedIn: false}, redeemAttempted: Boolean(result.redeemAttempted)};
     }

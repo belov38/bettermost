@@ -4,11 +4,11 @@
 import Emm, {useManagedConfig} from '@mattermost/react-native-emm';
 import GenericClient, {type ClientResponse} from '@mattermost/react-native-network-client';
 import React from 'react';
-import {Alert, Platform} from 'react-native';
+import {Alert, DeviceEventEmitter, Platform} from 'react-native';
 
 import {doPing} from '@actions/remote/general';
 import {fetchConfigAndLicense} from '@actions/remote/systems';
-import {DeepLink, Launch, Preferences, Screens, Sso} from '@constants';
+import {DeepLink, Events, Launch, Preferences, Screens, Sso} from '@constants';
 import DatabaseManager from '@database/manager';
 import {getServerCredentials} from '@init/credentials';
 import SecurityManager from '@managers/security_manager';
@@ -664,7 +664,7 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         );
 
         await waitFor(() => {
-            expect(setActiveSpy).toHaveBeenCalledWith('https://chat.example.com');
+            expect(setActiveSpy).toHaveBeenCalledWith('https://chat.example.com', {shouldActivate: expect.any(Function)});
             expect(WebsocketManager.initializeClient).toHaveBeenCalledWith('https://chat.example.com', 'DeepLink');
             expect(navigateToRoot).toHaveBeenCalled();
         });
@@ -1191,7 +1191,7 @@ describe('Server screen in-app QR scanner', () => {
         await scanAndDismissOnIos(getByTestId, 'https://chat.example.com/landing');
 
         await waitFor(() => {
-            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com');
+            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com', {shouldActivate: expect.any(Function)});
             expect(WebsocketManager.initializeClient).toHaveBeenCalledWith('https://chat.example.com', 'DeepLink');
             expect(navigateToRoot).toHaveBeenCalledTimes(1);
         });
@@ -1213,7 +1213,7 @@ describe('Server screen in-app QR scanner', () => {
         await scanAndDismissOnIos(getByTestId, 'https://chat.example.com');
 
         await waitFor(() => {
-            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com');
+            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com', {shouldActivate: expect.any(Function)});
             expect(navigateToScreen).toHaveBeenCalledWith(Screens.HOME, {
                 launchType: Launch.Normal,
                 serverUrl: 'https://chat.example.com',
@@ -1237,7 +1237,7 @@ describe('Server screen in-app QR scanner', () => {
         await scanAndDismissOnIos(getByTestId, 'https://short.example.com');
 
         await waitFor(() => {
-            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com');
+            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com', {shouldActivate: expect.any(Function)});
             expect(navigateToRoot).toHaveBeenCalledTimes(1);
         });
     });
@@ -1520,6 +1520,147 @@ describe('Server screen in-app QR scanner', () => {
         expect(navigateToScreen).not.toHaveBeenCalled();
         expect(navigateToRoot).not.toHaveBeenCalled();
         alertSpy.mockRestore();
+    });
+
+    it('rejects a scanned alias URL that redirects to an EMM-allowed destination when EMM tightens mid-redirect to disallow the scanned alias', async () => {
+        const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+        let resolveRedirect!: (value: {url: string}) => void;
+        jest.mocked(getServerUrlAfterRedirect).mockImplementationOnce(() => new Promise((resolve) => {
+            resolveRedirect = resolve;
+        }));
+
+        const {getByTestId} = renderWithIntl(
+            <Server
+                isModal={true}
+                launchType={Launch.AddServer}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.press(getByTestId('server_form.scan_qr.button'));
+        await scanAndDismissOnIos(getByTestId, 'https://alias.example.com');
+
+        await waitFor(() => {
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+        });
+
+        // Policy tightens mid-redirect to allow only https://allowed.example.com (disallowing https://alias.example.com).
+        jest.mocked(Emm.getManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+
+        await act(async () => {
+            resolveRedirect({url: 'https://allowed.example.com'});
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(alertSpy).toHaveBeenCalledWith(
+                '',
+                'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            );
+        });
+        expect(doPing).not.toHaveBeenCalled();
+        expect(navigateToScreen).not.toHaveBeenCalled();
+        expect(navigateToRoot).not.toHaveBeenCalled();
+        alertSpy.mockRestore();
+    });
+
+    it('blocks queued setActiveServerDatabase write and skips ACTIVE_SERVER_CHANGED and websocket init when EMM tightens while DB write is queued', async () => {
+        const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+        const emitSpy = jest.spyOn(DeviceEventEmitter, 'emit');
+
+        // Use real mock DatabaseManager.setActiveServerDatabase backed by WatermelonDB.
+        setActiveDbSpy.mockRestore();
+        await DatabaseManager.init(['https://chat.example.com', 'https://other.example.com']);
+        searchUrlSpy.mockReturnValue('https://chat.example.com');
+
+        let releaseQueuedWrite!: () => void;
+        const writeGate = new Promise<void>((resolve) => {
+            releaseQueuedWrite = resolve;
+        });
+
+        // Hold the app database write queue so setActiveServerDatabase waits behind it.
+        const holdingWrite = DatabaseManager.appDatabase!.database.write(async () => {
+            await writeGate;
+        });
+
+        const {getByTestId} = renderWithIntl(
+            <Server
+                isModal={true}
+                launchType={Launch.AddServer}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.press(getByTestId('server_form.scan_qr.button'));
+        await scanAndDismissOnIos(getByTestId, 'https://chat.example.com/landing');
+
+        // Tighten live EMM policy while setActiveServerDatabase is queued in database.write.
+        jest.mocked(Emm.getManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://corp.example.com',
+        });
+
+        await act(async () => {
+            releaseQueuedWrite();
+            await holdingWrite;
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(alertSpy).toHaveBeenCalledWith(
+                '',
+                'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            );
+        });
+        expect(emitSpy).not.toHaveBeenCalledWith(Events.ACTIVE_SERVER_CHANGED, expect.anything());
+        expect(WebsocketManager.initializeClient).not.toHaveBeenCalled();
+        expect(navigateToRoot).not.toHaveBeenCalled();
+
+        emitSpy.mockRestore();
+        alertSpy.mockRestore();
+        await DatabaseManager.destroyServerDatabase('https://chat.example.com');
+        await DatabaseManager.destroyServerDatabase('https://other.example.com');
+    });
+
+    it('cancels an in-flight scanned connection attempt when the user manually edits the URL field', async () => {
+        let resolveRedirect!: (value: {url: string}) => void;
+        jest.mocked(getServerUrlAfterRedirect).mockImplementationOnce(() => new Promise((resolve) => {
+            resolveRedirect = resolve;
+        }));
+
+        const {getByTestId} = renderWithIntl(
+            <Server
+                launchType={Launch.Normal}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.press(getByTestId('server_form.scan_qr.button'));
+        await scanAndDismissOnIos(getByTestId, 'https://scanned.example.com/landing');
+
+        await waitFor(() => {
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+            expect(getByTestId('server_form.scan_qr.button').props.accessibilityState?.disabled).toBe(true);
+        });
+
+        // User manually edits the URL while the scanned redirect is still in flight.
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://manual.example.com');
+
+        await waitFor(() => {
+            expect(getByTestId('server_form.scan_qr.button').props.accessibilityState?.disabled).toBe(false);
+        });
+
+        // Resolving the stale scanned redirect must not ping or navigate to Login.
+        await act(async () => {
+            resolveRedirect({url: 'https://scanned.example.com'});
+            await Promise.resolve();
+        });
+
+        expect(doPing).not.toHaveBeenCalled();
+        expect(navigateToScreen).not.toHaveBeenCalled();
     });
 
     it('blocks a Mobile QR Login scan for an already-signed-in server disallowed by live EMM policy before delegating', async () => {

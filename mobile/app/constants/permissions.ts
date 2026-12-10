@@ -18,7 +18,7 @@ export const iosPermissions = defineMessages({
     },
     NSCameraUsageDescription: {
         id: 'mobile.ios.plist.NSCameraUsageDescription',
-        defaultMessage: 'Allowing access to your camera enables you to take photos or videos and attach them to messages.',
+        defaultMessage: 'Allowing access to your camera enables you to scan QR codes and take photos or videos to attach to messages in {applicationName}.',
     },
     NSFaceIDUsageDescription: {
         id: 'mobile.ios.plist.NSFaceIDUsageDescription',

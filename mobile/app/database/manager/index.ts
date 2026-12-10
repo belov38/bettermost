@@ -487,11 +487,19 @@ class DatabaseManagerSingleton {
             const database = this.appDatabase?.database;
             await database.write(async () => {
                 const servers = await database.collections.get(SERVERS).query(Q.where('url', serverUrl)).fetch();
+                if (options?.shouldActivate && !options.shouldActivate()) {
+                    return;
+                }
                 if (servers.length) {
                     await servers[0].update((server: ServersModel) => {
                         server.lastActiveAt = Date.now();
                     });
-                    DeviceEventEmitter.emit(Events.ACTIVE_SERVER_CHANGED, {serverUrl, options});
+                    let emitOptions: ActiveServerOptions | undefined;
+                    if (options) {
+                        emitOptions = {...options};
+                        delete emitOptions.shouldActivate;
+                    }
+                    DeviceEventEmitter.emit(Events.ACTIVE_SERVER_CHANGED, {serverUrl, options: emitOptions});
                 }
             });
         }

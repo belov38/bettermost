@@ -6,4 +6,5 @@ interface ActiveServerOptions {
     skipBiometricCheck?: boolean;
     skipMAMEnrollmentCheck?: boolean;
     forceSwitch?: boolean;
+    shouldActivate?: () => boolean;
 }

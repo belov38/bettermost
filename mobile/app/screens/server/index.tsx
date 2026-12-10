@@ -62,6 +62,7 @@ type ConnectOptions = {
     disableBaseUrlRetry?: boolean;
     switchIfAlreadyConnected?: boolean;
     alertOnEmmDenied?: boolean;
+    originalTargetUrl?: string;
 };
 
 const getFallbackDisplayName = (serverUrl: string) => {
@@ -481,6 +482,7 @@ const Server = ({
             disableBaseUrlRetry: options?.disableBaseUrlRetry ?? isAutoDisplayNameEligible,
             switchIfAlreadyConnected: options?.switchIfAlreadyConnected ?? isAutoDisplayNameEligible,
             alertOnEmmDenied: options?.alertOnEmmDenied,
+            originalTargetUrl: options?.originalTargetUrl,
         }, attemptId);
     };
 
@@ -549,15 +551,37 @@ const Server = ({
             if (!isAttemptCurrent(switchAttemptId)) {
                 return;
             }
+            const isSwitchAllowed = () => {
+                if (!isAttemptCurrent(switchAttemptId)) {
+                    return false;
+                }
+                const liveConfig = getLiveManagedConfig();
+                if (isServerBlockedByManagedConfig(scanned.serverUrl, liveConfig)) {
+                    return false;
+                }
+                return !isServerBlockedByManagedConfig(existingServerUrl, liveConfig, {requireResolvedSchemeMatch: true});
+            };
             const postLookupConfig = getLiveManagedConfig();
-            if (isServerBlockedByManagedConfig(existingServerUrl, postLookupConfig, {requireResolvedSchemeMatch: true})) {
+            if (
+                isServerBlockedByManagedConfig(scanned.serverUrl, postLookupConfig) ||
+                isServerBlockedByManagedConfig(existingServerUrl, postLookupConfig, {requireResolvedSchemeMatch: true})
+            ) {
                 cancelActiveAttempt();
                 alertEmmDeniedOnce(existingServerUrl, postLookupConfig);
                 return;
             }
             if (existingServerUrl !== currentActiveUrl) {
-                await DatabaseManager.setActiveServerDatabase(existingServerUrl);
+                await DatabaseManager.setActiveServerDatabase(existingServerUrl, {shouldActivate: isSwitchAllowed});
                 if (!isAttemptCurrent(switchAttemptId)) {
+                    return;
+                }
+                const postWriteConfig = getLiveManagedConfig();
+                if (
+                    isServerBlockedByManagedConfig(scanned.serverUrl, postWriteConfig) ||
+                    isServerBlockedByManagedConfig(existingServerUrl, postWriteConfig, {requireResolvedSchemeMatch: true})
+                ) {
+                    cancelActiveAttempt();
+                    alertEmmDeniedOnce(existingServerUrl, postWriteConfig);
                     return;
                 }
                 WebsocketManager.initializeClient(existingServerUrl, 'DeepLink');
@@ -590,6 +614,7 @@ const Server = ({
             disableBaseUrlRetry: true,
             switchIfAlreadyConnected: true,
             alertOnEmmDenied: true,
+            originalTargetUrl: scanned.serverUrl,
         });
     };
 
@@ -621,11 +646,13 @@ const Server = ({
     }, []);
 
     const handleUrlTextChanged = useCallback((text: string) => {
-        activeScannedUrlRef.current = null;
-        setIsScannedServer(false);
+        if (activeScannedUrlRef.current || isScannedServer) {
+            cancelActiveAttempt();
+            setIsScannedServer(false);
+        }
         setUrlError(undefined);
         setUrl(text);
-    }, []);
+    }, [cancelActiveAttempt, isScannedServer]);
 
     const handlePreauthSecretTextChanged = useCallback((text: string) => {
         setPreauthSecret(text);
@@ -677,6 +704,21 @@ const Server = ({
         }
 
         const liveManagedConfig = getLiveManagedConfig();
+        const originalTargetUrl = connectOptions?.originalTargetUrl ?? activeScannedUrlRef.current;
+
+        if (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, liveManagedConfig)) {
+            activeScannedUrlRef.current = null;
+            setUrlError(intl.formatMessage({
+                id: 'mobile.server_url.deeplink.emm.denied',
+                defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            }));
+            setButtonDisabled(true);
+            setConnecting(false);
+            if (connectOptions?.alertOnEmmDenied) {
+                alertEmmDeniedOnce(originalTargetUrl, liveManagedConfig);
+            }
+            return;
+        }
 
         if (!headRequest.url) {
             if (retryWithHttp && !isManagedHttpsServer(liveManagedConfig)) {
@@ -727,8 +769,21 @@ const Server = ({
                 if (!isAttemptCurrent(attemptId)) {
                     return;
                 }
+                const isSwitchAllowed = () => {
+                    if (!isAttemptCurrent(attemptId)) {
+                        return false;
+                    }
+                    const liveConfig = getLiveManagedConfig();
+                    if (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, liveConfig)) {
+                        return false;
+                    }
+                    return !isServerBlockedByManagedConfig(existingResolvedServerUrl, liveConfig, {requireResolvedSchemeMatch: true});
+                };
                 const postLookupConfig = getLiveManagedConfig();
-                if (isServerBlockedByManagedConfig(existingResolvedServerUrl, postLookupConfig, {requireResolvedSchemeMatch: true})) {
+                if (
+                    (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, postLookupConfig)) ||
+                    isServerBlockedByManagedConfig(existingResolvedServerUrl, postLookupConfig, {requireResolvedSchemeMatch: true})
+                ) {
                     activeScannedUrlRef.current = null;
                     setUrlError(intl.formatMessage({
                         id: 'mobile.server_url.deeplink.emm.denied',
@@ -736,13 +791,29 @@ const Server = ({
                     }));
                     setButtonDisabled(true);
                     if (connectOptions?.alertOnEmmDenied) {
-                        alertEmmDeniedOnce(existingResolvedServerUrl, postLookupConfig);
+                        alertEmmDeniedOnce(originalTargetUrl || existingResolvedServerUrl, postLookupConfig);
                     }
                     return;
                 }
                 if (existingResolvedServerUrl !== currentActiveUrl) {
-                    await DatabaseManager.setActiveServerDatabase(existingResolvedServerUrl);
+                    await DatabaseManager.setActiveServerDatabase(existingResolvedServerUrl, {shouldActivate: isSwitchAllowed});
                     if (!isAttemptCurrent(attemptId)) {
+                        return;
+                    }
+                    const postWriteConfig = getLiveManagedConfig();
+                    if (
+                        (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, postWriteConfig)) ||
+                        isServerBlockedByManagedConfig(existingResolvedServerUrl, postWriteConfig, {requireResolvedSchemeMatch: true})
+                    ) {
+                        activeScannedUrlRef.current = null;
+                        setUrlError(intl.formatMessage({
+                            id: 'mobile.server_url.deeplink.emm.denied',
+                            defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                        }));
+                        setButtonDisabled(true);
+                        if (connectOptions?.alertOnEmmDenied) {
+                            alertEmmDeniedOnce(originalTargetUrl || existingResolvedServerUrl, postWriteConfig);
+                        }
                         return;
                     }
                     WebsocketManager.initializeClient(existingResolvedServerUrl, 'DeepLink');
@@ -872,7 +943,10 @@ const Server = ({
         }
 
         const finalManagedConfig = getLiveManagedConfig();
-        if (isServerBlockedByManagedConfig(headRequest.url, finalManagedConfig, {requireResolvedSchemeMatch: true})) {
+        if (
+            (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, finalManagedConfig)) ||
+            isServerBlockedByManagedConfig(headRequest.url, finalManagedConfig, {requireResolvedSchemeMatch: true})
+        ) {
             activeScannedUrlRef.current = null;
             setUrlError(intl.formatMessage({
                 id: 'mobile.server_url.deeplink.emm.denied',
@@ -881,7 +955,7 @@ const Server = ({
             setButtonDisabled(true);
             setConnecting(false);
             if (connectOptions?.alertOnEmmDenied) {
-                alertEmmDeniedOnce(headRequest.url, finalManagedConfig);
+                alertEmmDeniedOnce(originalTargetUrl || headRequest.url, finalManagedConfig);
             }
             return;
         }
