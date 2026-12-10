@@ -69,7 +69,7 @@ describe('components/LinkingLandingPage', () => {
             expect(screen.getByText('Opening link in Bettermost...')).toBeVisible();
         });
 
-        test('should handle bare /landing and trailing slash /landing/ for server onboarding QR links', () => {
+        test('should handle bare /landing, trailing slash /landing/, and mixed-case /Landing for server onboarding QR links', () => {
             window.history.replaceState(null, '', '/landing');
 
             const {unmount} = renderWithContext(<LinkingLandingPage {...baseProps}/>);
@@ -79,6 +79,14 @@ describe('components/LinkingLandingPage', () => {
             unmount();
 
             window.history.replaceState(null, '', '/mm/landing/');
+
+            const {unmount: unmountSubpath} = renderWithContext(<LinkingLandingPage {...baseProps}/>);
+
+            expect(screen.getByRole('link', {name: 'View in Desktop App'})).toHaveAttribute('href', 'bettermost://localhost:8065/mm');
+            expect(screen.getByRole('link', {name: 'View in Browser'})).toHaveAttribute('href', `${siteUrl}/mm`);
+            unmountSubpath();
+
+            window.history.replaceState(null, '', '/mm/Landing/');
 
             renderWithContext(<LinkingLandingPage {...baseProps}/>);
 

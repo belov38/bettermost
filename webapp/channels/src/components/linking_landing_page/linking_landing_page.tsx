@@ -40,8 +40,8 @@ type State = {
 function safeRedirect(path: string) {
     const url = new URL(path);
 
-    // Remove '/landing' (with optional trailing slash) from the end of the pathname
-    url.pathname = url.pathname.replace(/\/landing\/?$/, '') || '/';
+    // Remove '/landing' (case-insensitive, with optional trailing slash) from the end of the pathname
+    url.pathname = url.pathname.replace(/\/landing\/?$/i, '') || '/';
 
     const hash = url.hash.slice(1);
     const baseUrl = new URL(url.pathname, url.origin);

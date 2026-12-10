@@ -134,7 +134,7 @@ func TestGetServerQR(t *testing.T) {
 		assert.NotEmpty(t, svg.Path.D)
 	})
 
-	t.Run("returns 501 when SiteURL is empty", func(t *testing.T) {
+	t.Run("returns 501 when SiteURL is empty or contains userinfo", func(t *testing.T) {
 		mainHelper.Parallel(t)
 		th := Setup(t)
 		th.App.UpdateConfig(func(cfg *model.Config) {
@@ -145,6 +145,44 @@ func TestGetServerQR(t *testing.T) {
 		_, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
 		require.Error(t, err)
 		CheckNotImplementedStatus(t, resp)
+
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.ServiceSettings.SiteURL = "https://user:secret@chat.example.com"
+		})
+
+		_, resp, err = unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+		require.Error(t, err)
+		CheckNotImplementedStatus(t, resp)
+	})
+
+	t.Run("caches rendered QR per SiteURL and invalidates when SiteURL changes", func(t *testing.T) {
+		mainHelper.Parallel(t)
+		th := Setup(t)
+		unauthClient := th.CreateClient()
+
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.ServiceSettings.SiteURL = "https://first.example.com"
+		})
+		first1, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+		require.NoError(t, err)
+		CheckOKStatus(t, resp)
+
+		first2, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+		require.NoError(t, err)
+		CheckOKStatus(t, resp)
+		assert.Equal(t, first1, first2)
+
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.ServiceSettings.SiteURL = "https://second.example.com"
+		})
+		second, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+		require.NoError(t, err)
+		CheckOKStatus(t, resp)
+
+		expectedSecond, err := qr.Encode("https://second.example.com/landing", qr.M)
+		require.NoError(t, err)
+		assert.Equal(t, expectedSecond.PNG(), second)
+		assert.NotEqual(t, first1, second)
 	})
 
 	t.Run("returns 400 on invalid mode or format", func(t *testing.T) {
@@ -194,6 +232,7 @@ func TestGetTeamInviteQR(t *testing.T) {
 		assert.Equal(t, "image/png", resp.Header.Get("Content-Type"))
 		assert.Equal(t, "private, no-store", resp.Header.Get("Cache-Control"))
 		assert.Equal(t, "nosniff", resp.Header.Get("X-Content-Type-Options"))
+		assert.Equal(t, "same-origin", resp.Header.Get("Cross-Origin-Resource-Policy"))
 
 		expectedURL := "https://chat.example.com/mm/signup_user_complete/?id=" + th.BasicTeam.InviteId
 		expectedCode, err := qr.Encode(expectedURL, qr.M)
@@ -205,6 +244,7 @@ func TestGetTeamInviteQR(t *testing.T) {
 		CheckOKStatus(t, resp)
 		assert.Equal(t, "image/svg+xml", resp.Header.Get("Content-Type"))
 		assert.Equal(t, "private, no-store", resp.Header.Get("Cache-Control"))
+		assert.Equal(t, "same-origin", resp.Header.Get("Cross-Origin-Resource-Policy"))
 		assert.True(t, strings.Contains(string(svgData), "<svg "))
 
 		// Also verify browser-style cookie request without X-Requested-With works (for <img> tags).
@@ -215,6 +255,47 @@ func TestGetTeamInviteQR(t *testing.T) {
 		require.NoError(t, err)
 		defer httpResp.Body.Close()
 		require.Equal(t, http.StatusOK, httpResp.StatusCode)
+		assert.Equal(t, "same-origin", httpResp.Header.Get("Cross-Origin-Resource-Policy"))
+	})
+
+	t.Run("returns 403 for group-constrained and invite-only teams while allowing open teams", func(t *testing.T) {
+		mainHelper.Parallel(t)
+		th := Setup(t).InitBasic(t)
+		th.App.UpdateConfig(func(cfg *model.Config) {
+			*cfg.ServiceSettings.SiteURL = "https://chat.example.com"
+		})
+
+		// Open team (TeamOpen) succeeds.
+		require.Equal(t, model.TeamOpen, th.BasicTeam.Type)
+		_, resp, err := th.SystemAdminClient.GetTeamInviteQR(context.Background(), th.BasicTeam.Id, model.ServerQRFormatPNG)
+		require.NoError(t, err)
+		CheckOKStatus(t, resp)
+
+		// Invite-only team (TeamInvite) is rejected because getInviteInfo rejects non-open teams.
+		inviteOnlyTeam, _, err := th.SystemAdminClient.CreateTeam(context.Background(), &model.Team{
+			DisplayName: "Invite Only Team",
+			Name:        "invonly-" + model.NewId()[:10],
+			Type:        model.TeamInvite,
+		})
+		require.NoError(t, err)
+		_, resp, err = th.SystemAdminClient.GetTeamInviteQR(context.Background(), inviteOnlyTeam.Id, model.ServerQRFormatPNG)
+		require.Error(t, err)
+		CheckForbiddenStatus(t, resp)
+
+		// Group-constrained open team is rejected because both signup and join reject its invite ID.
+		constrainedTeam, _, err := th.SystemAdminClient.CreateTeam(context.Background(), &model.Team{
+			DisplayName: "Group Constrained Team",
+			Name:        "grpcon-" + model.NewId()[:10],
+			Type:        model.TeamOpen,
+		})
+		require.NoError(t, err)
+		constrainedTeam.GroupConstrained = new(true)
+		_, appErr := th.App.Srv().Store().Team().Update(constrainedTeam)
+		require.NoError(t, appErr)
+
+		_, resp, err = th.SystemAdminClient.GetTeamInviteQR(context.Background(), constrainedTeam.Id, model.ServerQRFormatPNG)
+		require.Error(t, err)
+		CheckForbiddenStatus(t, resp)
 	})
 
 	t.Run("returns 403 without PermissionInviteUser", func(t *testing.T) {

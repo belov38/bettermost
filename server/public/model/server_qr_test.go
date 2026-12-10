@@ -113,6 +113,8 @@ func TestBuildServerOnboardingURL(t *testing.T) {
 			{name: "missing host", siteURL: "https://", mode: ServerQRModeLanding},
 			{name: "unsupported scheme", siteURL: "javascript://alert(1)", mode: ServerQRModeLanding},
 			{name: "invalid URL", siteURL: "://bad", mode: ServerQRModeLanding},
+			{name: "userinfo with password", siteURL: "https://user:pass@chat.example.com", mode: ServerQRModeLanding},
+			{name: "userinfo username only", siteURL: "https://user@chat.example.com", mode: ServerQRModeApp},
 			{name: "unsupported mode", siteURL: "https://chat.example.com", mode: "unknown"},
 		}
 
@@ -139,5 +141,8 @@ func TestBuildTeamInviteURL(t *testing.T) {
 	require.Error(t, err)
 
 	_, err = BuildTeamInviteURL("https://chat.example.com", "")
+	require.Error(t, err)
+
+	_, err = BuildTeamInviteURL("https://user:pass@chat.example.com", "abc123")
 	require.Error(t, err)
 }

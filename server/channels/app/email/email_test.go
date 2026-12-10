@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mattermost/rsc/qr"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -593,7 +594,7 @@ func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBod
 func TestInviteEmailsIncludeInlineQR(t *testing.T) {
 	mainHelper.Parallel(t)
 
-	t.Run("SendInviteEmails embeds inline invite-qr.png and QR block", func(t *testing.T) {
+	t.Run("SendInviteEmails embeds distinct recipient-specific invite-qr.png matching each ButtonURL", func(t *testing.T) {
 		th := Setup(t).InitBasic(t)
 		smtpHost, smtpPort, delivered := startTestSMTPServer(t, false)
 		th.UpdateConfig(t, func(cfg *model.Config) {
@@ -602,33 +603,57 @@ func TestInviteEmailsIncludeInlineQR(t *testing.T) {
 			*cfg.EmailSettings.SMTPPort = smtpPort
 		})
 
-		emailTo := "inviteqr" + model.NewId() + "@example.com"
+		emailOne := "inviteqr1-" + model.NewId() + "@example.com"
+		emailTwo := "inviteqr2-" + model.NewId() + "@example.com"
 		err := th.service.SendInviteEmails(th.Context, InviteEmailData{
 			Team:         th.BasicTeam,
 			SenderName:   "Alice",
 			SenderUserID: th.BasicUser.Id,
-			Invites:      []string{emailTo},
+			Invites:      []string{emailOne, emailTwo},
 			SiteURL:      "https://chat.example.com",
 		})
 		require.NoError(t, err)
 
-		var msg capturedSMTPMessage
-		select {
-		case msg = <-delivered:
-		case <-time.After(5 * time.Second):
-			require.FailNow(t, "expected invite email to be delivered")
+		buttonURLRe := regexp.MustCompile(`href="(https://chat\.example\.com/signup_user_complete/\?[^"]+)"`)
+		seen := make(map[string][]byte, 2)
+		for range 2 {
+			var msg capturedSMTPMessage
+			select {
+			case msg = <-delivered:
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "expected invite email to be delivered")
+			}
+
+			subject, to, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
+			require.Contains(t, htmlBody, `src="cid:invite-qr.png"`)
+			require.Contains(t, htmlBody, "Scan with your phone to join")
+			require.NotContains(t, subject+htmlBody, "Mattermost")
+
+			matches := buttonURLRe.FindStringSubmatch(htmlBody)
+			require.Len(t, matches, 2, "expected signup ButtonURL in email HTML")
+			buttonURL := html.UnescapeString(matches[1])
+
+			qrBytes, ok := attachments["invite-qr.png"]
+			require.True(t, ok, "expected invite-qr.png inline attachment")
+			_, err = png.Decode(bytes.NewReader(qrBytes))
+			require.NoError(t, err)
+
+			expectedQR, err := qr.Encode(buttonURL, qr.M)
+			require.NoError(t, err)
+			require.Equal(t, expectedQR.PNG(), qrBytes, "invite-qr.png must encode that recipient's exact ButtonURL")
+
+			switch {
+			case strings.Contains(to, emailOne):
+				seen[emailOne] = qrBytes
+			case strings.Contains(to, emailTwo):
+				seen[emailTwo] = qrBytes
+			default:
+				require.FailNowf(t, "unexpected recipient", "got %q", to)
+			}
 		}
 
-		subject, to, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
-		require.Contains(t, to, emailTo)
-		require.Contains(t, htmlBody, `src="cid:invite-qr.png"`)
-		require.Contains(t, htmlBody, "Scan with your phone to join")
-		require.NotContains(t, subject+htmlBody, "Mattermost")
-
-		qrBytes, ok := attachments["invite-qr.png"]
-		require.True(t, ok, "expected invite-qr.png inline attachment")
-		_, err = png.Decode(bytes.NewReader(qrBytes))
-		require.NoError(t, err)
+		require.Len(t, seen, 2)
+		require.NotEqual(t, seen[emailOne], seen[emailTwo], "distinct recipients must receive distinct invite QR images")
 	})
 
 	t.Run("SendInviteEmailsToTeamAndChannels embeds invite-qr.png alongside sender avatar", func(t *testing.T) {

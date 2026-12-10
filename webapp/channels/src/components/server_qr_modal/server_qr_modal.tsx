@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useMemo, useState} from 'react';
+import React, {useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 
@@ -57,6 +57,9 @@ export function buildServerOnboardingUrls(siteURL: string): {
         if (!parsed.host) {
             return null;
         }
+        if (parsed.username || parsed.password) {
+            return null;
+        }
         const trimmedPath = parsed.pathname.replace(/\/+$/, '');
         const normalizedSiteUrl = `${parsed.protocol}//${parsed.host}${trimmedPath}`;
         return {
@@ -67,6 +70,15 @@ export function buildServerOnboardingUrls(siteURL: string): {
     } catch {
         return null;
     }
+}
+
+export function buildCanonicalTeamInviteUrl(siteURL: string, inviteId: string): string | null {
+    const urls = buildServerOnboardingUrls(siteURL);
+    const trimmedId = inviteId.trim();
+    if (!urls || !trimmedId) {
+        return null;
+    }
+    return `${urls.normalizedSiteUrl}/signup_user_complete/?id=${encodeURIComponent(trimmedId)}`;
 }
 
 export function buildServerQREmbedHtml(siteURL: string, mode: ServerQRMode, altText: string): string {
@@ -97,6 +109,8 @@ export default function ServerQRModal({
     const [scope, setScope] = useState<ServerQRScope>(initialScope ?? (hasTeamInvite ? 'team' : 'server'));
     const [mode, setMode] = useState<ServerQRMode>('landing');
     const [imageError, setImageError] = useState(false);
+    const teamTabRef = useRef<HTMLButtonElement>(null);
+    const serverTabRef = useRef<HTMLButtonElement>(null);
 
     const urls = useMemo(() => buildServerOnboardingUrls(siteURL), [siteURL]);
 
@@ -143,6 +157,32 @@ export default function ServerQRModal({
         setImageError(false);
     };
 
+    const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+        let nextScope: ServerQRScope | null = null;
+        switch (event.key) {
+        case 'ArrowRight':
+        case 'ArrowLeft':
+            nextScope = activeScope === 'team' ? 'server' : 'team';
+            break;
+        case 'Home':
+            nextScope = 'team';
+            break;
+        case 'End':
+            nextScope = 'server';
+            break;
+        default:
+            return;
+        }
+
+        event.preventDefault();
+        handleScopeChange(nextScope);
+        if (nextScope === 'team') {
+            teamTabRef.current?.focus();
+        } else {
+            serverTabRef.current?.focus();
+        }
+    };
+
     const handleModeChange = (nextMode: ServerQRMode) => {
         setMode(nextMode);
         setImageError(false);
@@ -173,6 +213,8 @@ export default function ServerQRModal({
         })
     );
 
+    const activeTabId = activeScope === 'team' ? 'server-qr-tab-team' : 'server-qr-tab-server';
+
     return (
         <GenericModal
             id='serverQRModal'
@@ -188,13 +230,22 @@ export default function ServerQRModal({
                     <div
                         className='ServerQRModal__tabs'
                         role='tablist'
+                        aria-label={intl.formatMessage({
+                            id: 'server_qr_modal.tabs.aria_label',
+                            defaultMessage: 'QR code type',
+                        })}
                     >
                         <button
+                            ref={teamTabRef}
+                            id='server-qr-tab-team'
                             type='button'
                             role='tab'
                             aria-selected={activeScope === 'team'}
+                            aria-controls='server-qr-panel'
+                            tabIndex={activeScope === 'team' ? 0 : -1}
                             className={classNames('ServerQRModal__tab', {'ServerQRModal__tab--active': activeScope === 'team'})}
                             onClick={() => handleScopeChange('team')}
+                            onKeyDown={handleTabKeyDown}
                         >
                             <FormattedMessage
                                 id='server_qr_modal.tab.team_invite'
@@ -202,11 +253,16 @@ export default function ServerQRModal({
                             />
                         </button>
                         <button
+                            ref={serverTabRef}
+                            id='server-qr-tab-server'
                             type='button'
                             role='tab'
                             aria-selected={activeScope === 'server'}
+                            aria-controls='server-qr-panel'
+                            tabIndex={activeScope === 'server' ? 0 : -1}
                             className={classNames('ServerQRModal__tab', {'ServerQRModal__tab--active': activeScope === 'server'})}
                             onClick={() => handleScopeChange('server')}
+                            onKeyDown={handleTabKeyDown}
                         >
                             <FormattedMessage
                                 id='server_qr_modal.tab.server'
@@ -216,194 +272,201 @@ export default function ServerQRModal({
                     </div>
                 )}
 
-                <p className='ServerQRModal__instructions'>
-                    {activeScope === 'team' ? (
-                        <FormattedMessage
-                            id='server_qr_modal.instructions.team'
-                            defaultMessage='Scan this code with a phone camera to join {teamName} without typing the server URL.'
-                            values={{teamName: teamDisplayName || siteName}}
-                        />
-                    ) : (
-                        <FormattedMessage
-                            id='server_qr_modal.instructions.server'
-                            defaultMessage='Anyone can scan this reusable QR code to add this server in Bettermost without typing the URL. It does not sign them in to your account.'
-                        />
-                    )}
-                </p>
-
-                {urls ? (
-                    <>
-                        {activeScope === 'server' && (
-                            <div
-                                className='ServerQRModal__modeGroup'
-                                role='radiogroup'
-                                aria-label={intl.formatMessage({
-                                    id: 'server_qr_modal.mode.aria_label',
-                                    defaultMessage: 'QR code link format',
-                                })}
-                            >
-                                <label
-                                    htmlFor='serverQrModeLanding'
-                                    className={classNames('ServerQRModal__modeOption', {
-                                        'ServerQRModal__modeOption--active': mode === 'landing',
-                                    })}
-                                >
-                                    <input
-                                        id='serverQrModeLanding'
-                                        type='radio'
-                                        name='serverQrMode'
-                                        value='landing'
-                                        checked={mode === 'landing'}
-                                        onChange={() => handleModeChange('landing')}
-                                    />
-                                    <span className='ServerQRModal__modeText'>
-                                        {landingModeLabel}
-                                        <span className='ServerQRModal__modeHint'>{urls.landingUrl}</span>
-                                    </span>
-                                </label>
-                                <label
-                                    htmlFor='serverQrModeApp'
-                                    className={classNames('ServerQRModal__modeOption', {
-                                        'ServerQRModal__modeOption--active': mode === 'app',
-                                    })}
-                                >
-                                    <input
-                                        id='serverQrModeApp'
-                                        type='radio'
-                                        name='serverQrMode'
-                                        value='app'
-                                        checked={mode === 'app'}
-                                        onChange={() => handleModeChange('app')}
-                                    />
-                                    <span className='ServerQRModal__modeText'>
-                                        {appModeLabel}
-                                        <span className='ServerQRModal__modeHint'>{urls.appUrl}</span>
-                                    </span>
-                                </label>
-                            </div>
+                <div
+                    id={hasTeamInvite ? 'server-qr-panel' : undefined}
+                    role={hasTeamInvite ? 'tabpanel' : undefined}
+                    aria-labelledby={hasTeamInvite ? activeTabId : undefined}
+                    className='ServerQRModal__panel'
+                >
+                    <p className='ServerQRModal__instructions'>
+                        {activeScope === 'team' ? (
+                            <FormattedMessage
+                                id='server_qr_modal.instructions.team'
+                                defaultMessage='Scan this code with a phone camera to join {teamName} without typing the server URL.'
+                                values={{teamName: teamDisplayName || siteName}}
+                            />
+                        ) : (
+                            <FormattedMessage
+                                id='server_qr_modal.instructions.server'
+                                defaultMessage='Anyone can scan this reusable QR code to add this server in Bettermost without typing the URL. It does not sign them in to your account.'
+                            />
                         )}
+                    </p>
 
-                        <div className='ServerQRModal__stage'>
-                            {imageError ? (
-                                <p
-                                    role='alert'
-                                    className='ServerQRModal__error'
-                                >
-                                    <FormattedMessage
-                                        id='server_qr_modal.error.load_failed'
-                                        defaultMessage="We couldn't load the QR code image."
-                                    />
-                                </p>
-                            ) : (
-                                <img
-                                    key={qrImageSrc}
-                                    className='ServerQRModal__qr'
-                                    src={qrImageSrc}
-                                    alt={activeScope === 'team' ? intl.formatMessage({
-                                        id: 'server_qr_modal.qr_alt.team',
-                                        defaultMessage: 'QR code to join this team',
-                                    }) : intl.formatMessage({
-                                        id: 'server_qr_modal.qr_alt.server',
-                                        defaultMessage: 'QR code to add this Bettermost server',
-                                    })}
-                                    onError={() => setImageError(true)}
-                                />
-                            )}
-                        </div>
-
-                        {activeLink && (
-                            <div
-                                className='ServerQRModal__urlPreview'
-                                data-testid='ServerQRModal__urlPreview'
-                            >
-                                {activeLink}
-                            </div>
-                        )}
-
-                        <div className='ServerQRModal__actions'>
-                            <Button
-                                type='button'
-                                emphasis='secondary'
-                                onClick={copyLink.onClick}
-                                disabled={!activeLink}
-                                data-testid='ServerQRModal__copyLink'
-                                leadingIcon={(
-                                    <Icon
-                                        glyph={copyLink.copiedRecently ? <CheckIcon/> : <LinkVariantIcon/>}
-                                    />
-                                )}
-                            >
-                                {copyLink.copiedRecently ? (
-                                    <FormattedMessage
-                                        id='server_qr_modal.copied_link'
-                                        defaultMessage='Copied'
-                                    />
-                                ) : (
-                                    <FormattedMessage
-                                        id='server_qr_modal.copy_link'
-                                        defaultMessage='Copy link'
-                                    />
-                                )}
-                            </Button>
-
-                            <Button
-                                asChild={true}
-                                emphasis='secondary'
-                                leadingIcon={(
-                                    <Icon glyph={<DownloadOutlineIcon/>}/>
-                                )}
-                            >
-                                <a
-                                    href={qrImageSrc}
-                                    download={downloadFilename}
-                                    data-testid='ServerQRModal__downloadPng'
-                                >
-                                    <FormattedMessage
-                                        id='server_qr_modal.download_png'
-                                        defaultMessage='Download PNG'
-                                    />
-                                </a>
-                            </Button>
-
+                    {urls ? (
+                        <>
                             {activeScope === 'server' && (
+                                <div
+                                    className='ServerQRModal__modeGroup'
+                                    role='radiogroup'
+                                    aria-label={intl.formatMessage({
+                                        id: 'server_qr_modal.mode.aria_label',
+                                        defaultMessage: 'QR code link format',
+                                    })}
+                                >
+                                    <label
+                                        htmlFor='serverQrModeLanding'
+                                        className={classNames('ServerQRModal__modeOption', {
+                                            'ServerQRModal__modeOption--active': mode === 'landing',
+                                        })}
+                                    >
+                                        <input
+                                            id='serverQrModeLanding'
+                                            type='radio'
+                                            name='serverQrMode'
+                                            value='landing'
+                                            checked={mode === 'landing'}
+                                            onChange={() => handleModeChange('landing')}
+                                        />
+                                        <span className='ServerQRModal__modeText'>
+                                            {landingModeLabel}
+                                            <span className='ServerQRModal__modeHint'>{urls.landingUrl}</span>
+                                        </span>
+                                    </label>
+                                    <label
+                                        htmlFor='serverQrModeApp'
+                                        className={classNames('ServerQRModal__modeOption', {
+                                            'ServerQRModal__modeOption--active': mode === 'app',
+                                        })}
+                                    >
+                                        <input
+                                            id='serverQrModeApp'
+                                            type='radio'
+                                            name='serverQrMode'
+                                            value='app'
+                                            checked={mode === 'app'}
+                                            onChange={() => handleModeChange('app')}
+                                        />
+                                        <span className='ServerQRModal__modeText'>
+                                            {appModeLabel}
+                                            <span className='ServerQRModal__modeHint'>{urls.appUrl}</span>
+                                        </span>
+                                    </label>
+                                </div>
+                            )}
+
+                            <div className='ServerQRModal__stage'>
+                                {imageError ? (
+                                    <p
+                                        role='alert'
+                                        className='ServerQRModal__error'
+                                    >
+                                        <FormattedMessage
+                                            id='server_qr_modal.error.load_failed'
+                                            defaultMessage="We couldn't load the QR code image."
+                                        />
+                                    </p>
+                                ) : (
+                                    <img
+                                        key={qrImageSrc}
+                                        className='ServerQRModal__qr'
+                                        src={qrImageSrc}
+                                        alt={activeScope === 'team' ? intl.formatMessage({
+                                            id: 'server_qr_modal.qr_alt.team',
+                                            defaultMessage: 'QR code to join this team',
+                                        }) : intl.formatMessage({
+                                            id: 'server_qr_modal.qr_alt.server',
+                                            defaultMessage: 'QR code to add this Bettermost server',
+                                        })}
+                                        onError={() => setImageError(true)}
+                                    />
+                                )}
+                            </div>
+
+                            {activeLink && (
+                                <div
+                                    className='ServerQRModal__urlPreview'
+                                    data-testid='ServerQRModal__urlPreview'
+                                >
+                                    {activeLink}
+                                </div>
+                            )}
+
+                            <div className='ServerQRModal__actions'>
                                 <Button
                                     type='button'
                                     emphasis='secondary'
-                                    onClick={copyEmbed.onClick}
-                                    disabled={!embedHtml}
-                                    data-testid='ServerQRModal__copyEmbed'
+                                    onClick={copyLink.onClick}
+                                    disabled={!activeLink}
+                                    data-testid='ServerQRModal__copyLink'
                                     leadingIcon={(
                                         <Icon
-                                            glyph={copyEmbed.copiedRecently ? <CheckIcon/> : <CodeTagsIcon/>}
+                                            glyph={copyLink.copiedRecently ? <CheckIcon/> : <LinkVariantIcon/>}
                                         />
                                     )}
                                 >
-                                    {copyEmbed.copiedRecently ? (
+                                    {copyLink.copiedRecently ? (
                                         <FormattedMessage
-                                            id='server_qr_modal.copied_embed'
-                                            defaultMessage='Copied HTML'
+                                            id='server_qr_modal.copied_link'
+                                            defaultMessage='Copied'
                                         />
                                     ) : (
                                         <FormattedMessage
-                                            id='server_qr_modal.copy_embed'
-                                            defaultMessage='Copy HTML embed'
+                                            id='server_qr_modal.copy_link'
+                                            defaultMessage='Copy link'
                                         />
                                     )}
                                 </Button>
-                            )}
-                        </div>
-                    </>
-                ) : (
-                    <p
-                        role='alert'
-                        className='ServerQRModal__error'
-                    >
-                        <FormattedMessage
-                            id='server_qr_modal.error.site_url_missing'
-                            defaultMessage='Server URL (SiteURL) must be configured before generating a QR code.'
-                        />
-                    </p>
-                )}
+
+                                <Button
+                                    asChild={true}
+                                    emphasis='secondary'
+                                    leadingIcon={(
+                                        <Icon glyph={<DownloadOutlineIcon/>}/>
+                                    )}
+                                >
+                                    <a
+                                        href={qrImageSrc}
+                                        download={downloadFilename}
+                                        data-testid='ServerQRModal__downloadPng'
+                                    >
+                                        <FormattedMessage
+                                            id='server_qr_modal.download_png'
+                                            defaultMessage='Download PNG'
+                                        />
+                                    </a>
+                                </Button>
+
+                                {activeScope === 'server' && (
+                                    <Button
+                                        type='button'
+                                        emphasis='secondary'
+                                        onClick={copyEmbed.onClick}
+                                        disabled={!embedHtml}
+                                        data-testid='ServerQRModal__copyEmbed'
+                                        leadingIcon={(
+                                            <Icon
+                                                glyph={copyEmbed.copiedRecently ? <CheckIcon/> : <CodeTagsIcon/>}
+                                            />
+                                        )}
+                                    >
+                                        {copyEmbed.copiedRecently ? (
+                                            <FormattedMessage
+                                                id='server_qr_modal.copied_embed'
+                                                defaultMessage='Copied HTML'
+                                            />
+                                        ) : (
+                                            <FormattedMessage
+                                                id='server_qr_modal.copy_embed'
+                                                defaultMessage='Copy HTML embed'
+                                            />
+                                        )}
+                                    </Button>
+                                )}
+                            </div>
+                        </>
+                    ) : (
+                        <p
+                            role='alert'
+                            className='ServerQRModal__error'
+                        >
+                            <FormattedMessage
+                                id='server_qr_modal.error.site_url_missing'
+                                defaultMessage='Server URL (SiteURL) must be configured before generating a QR code.'
+                            />
+                        </p>
+                    )}
+                </div>
             </div>
         </GenericModal>
     );

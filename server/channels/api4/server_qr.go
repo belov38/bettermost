@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/mattermost/rsc/qr"
 
@@ -15,6 +16,43 @@ import (
 )
 
 const qrSVGQuietZone = 4
+
+type serverQRCacheKey struct {
+	mode   string
+	format string
+}
+
+type serverQRCache struct {
+	mu      sync.RWMutex
+	siteURL string
+	entries map[serverQRCacheKey][]byte
+}
+
+var publicServerQRCache = &serverQRCache{
+	entries: make(map[serverQRCacheKey][]byte),
+}
+
+func (c *serverQRCache) get(siteURL, mode, format string) ([]byte, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.siteURL != siteURL {
+		return nil, false
+	}
+	data, ok := c.entries[serverQRCacheKey{mode: mode, format: format}]
+	return data, ok
+}
+
+func (c *serverQRCache) set(siteURL, mode, format string, data []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.siteURL != siteURL {
+		c.siteURL = siteURL
+		c.entries = make(map[serverQRCacheKey][]byte, 4)
+	}
+	c.entries[serverQRCacheKey{mode: mode, format: format}] = data
+}
 
 func (api *API) InitServerQR() {
 	api.BaseRoutes.APIRoot.Handle("/server_qr", api.APIHandlerTrustRequester(getServerQR)).Methods(http.MethodGet)
@@ -29,6 +67,13 @@ func parseQRFormat(r *http.Request) (string, bool) {
 		return "", false
 	}
 	return format, true
+}
+
+func qrContentType(format string) string {
+	if format == model.ServerQRFormatSVG {
+		return "image/svg+xml"
+	}
+	return "image/png"
 }
 
 func renderQRSVG(code *qr.Code) []byte {
@@ -92,16 +137,23 @@ func getServerQR(c *Context, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetURL, err := model.BuildServerOnboardingURL(siteURL, mode)
-	if err != nil {
-		c.Err = model.NewAppError("getServerQR", "api.server_qr.site_url_not_set.app_error", nil, "", http.StatusNotImplemented).Wrap(err)
-		return
-	}
+	var data []byte
+	contentType := qrContentType(format)
+	if cached, hit := publicServerQRCache.get(siteURL, mode, format); hit {
+		data = cached
+	} else {
+		targetURL, err := model.BuildServerOnboardingURL(siteURL, mode)
+		if err != nil {
+			c.Err = model.NewAppError("getServerQR", "api.server_qr.site_url_not_set.app_error", nil, "", http.StatusNotImplemented).Wrap(err)
+			return
+		}
 
-	data, contentType, err := renderQRImage(targetURL, format)
-	if err != nil {
-		c.Err = model.NewAppError("getServerQR", "api.server_qr.encode.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
-		return
+		data, contentType, err = renderQRImage(targetURL, format)
+		if err != nil {
+			c.Err = model.NewAppError("getServerQR", "api.server_qr.encode.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
+			return
+		}
+		publicServerQRCache.set(siteURL, mode, format, data)
 	}
 
 	w.Header().Set("Content-Type", contentType)
@@ -142,6 +194,16 @@ func getTeamInviteQR(c *Context, w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if team.IsGroupConstrained() {
+		c.Err = model.NewAppError("getTeamInviteQR", "app.team.invite_id.group_constrained.error", nil, "team_id="+team.Id, http.StatusForbidden)
+		return
+	}
+
+	if team.Type != model.TeamOpen {
+		c.Err = model.NewAppError("getTeamInviteQR", "api.team.get_invite_info.not_open_team", nil, "team_id="+team.Id, http.StatusForbidden)
+		return
+	}
+
 	if strings.TrimSpace(team.InviteId) == "" {
 		c.Err = model.NewAppError("getTeamInviteQR", "api.team.invite_qr.invite_id_missing.app_error", nil, "team_id="+team.Id, http.StatusNotFound)
 		return
@@ -162,6 +224,7 @@ func getTeamInviteQR(c *Context, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	if _, err := w.Write(data); err != nil {
 		c.Logger.Warn("Error while writing response", mlog.Err(err))
 	}

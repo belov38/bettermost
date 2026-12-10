@@ -39,7 +39,7 @@ import type {CustomizeHeaderType} from 'components/header_footer_route/header_fo
 import LoadingScreen from 'components/loading_screen';
 import Markdown from 'components/markdown';
 import SaveButton from 'components/save_button';
-import ServerQRModal from 'components/server_qr_modal';
+import ServerQRModal, {buildServerOnboardingUrls} from 'components/server_qr_modal/server_qr_modal';
 import EntraIdIcon from 'components/widgets/icons/entra_id_icon';
 import LockIcon from 'components/widgets/icons/lock_icon';
 import LoginGitlabIcon from 'components/widgets/icons/login_gitlab_icon';
@@ -151,7 +151,7 @@ const Login = ({onCustomizeHeader}: LoginProps) => {
     const ldapEnabled = isLicensed && enableLdap;
     const enableSignUpWithSaml = isLicensed && enableSaml;
     const siteName = SiteName ?? '';
-    const hasSiteURL = Boolean(SiteURL?.trim());
+    const hasSiteURL = Boolean(buildServerOnboardingUrls(SiteURL ?? ''));
 
     const enableBaseLogin = enableSignInWithEmail || enableSignInWithUsername || ldapEnabled;
     const enableExternalSignup = enableSignUpWithGitLab || enableSignUpWithOffice365 || enableSignUpWithGoogle || enableSignUpWithOpenId || enableSignUpWithSaml;

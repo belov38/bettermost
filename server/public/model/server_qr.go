@@ -35,6 +35,9 @@ func parseServerQRSiteURL(siteURL string) (*url.URL, error) {
 	if parsed.Host == "" {
 		return nil, errors.New("site URL has no host")
 	}
+	if parsed.User != nil {
+		return nil, errors.New("site URL must not include userinfo")
+	}
 
 	parsed.Scheme = scheme
 	parsed.Path = strings.TrimRight(parsed.Path, "/")

@@ -7,10 +7,10 @@ import {fireEvent, renderWithContext, screen, userEvent, waitFor} from 'tests/re
 
 import type {GlobalState} from 'types/store';
 
-import ServerQRModal, {buildServerOnboardingUrls, buildServerQREmbedHtml} from './server_qr_modal';
+import ServerQRModal, {buildCanonicalTeamInviteUrl, buildServerOnboardingUrls, buildServerQREmbedHtml} from './server_qr_modal';
 
 describe('ServerQRModal helpers', () => {
-    test('buildServerOnboardingUrls handles bare hosts, trailing slashes, and subpaths', () => {
+    test('buildServerOnboardingUrls handles bare hosts, trailing slashes, subpaths, and rejects userinfo', () => {
         expect(buildServerOnboardingUrls('https://chat.example.com/')).toEqual({
             normalizedSiteUrl: 'https://chat.example.com',
             landingUrl: 'https://chat.example.com/landing',
@@ -25,6 +25,14 @@ describe('ServerQRModal helpers', () => {
 
         expect(buildServerOnboardingUrls('')).toBeNull();
         expect(buildServerOnboardingUrls('ftp://chat.example.com')).toBeNull();
+        expect(buildServerOnboardingUrls('https://user:pass@chat.example.com')).toBeNull();
+        expect(buildServerOnboardingUrls('https://user@chat.example.com')).toBeNull();
+
+        expect(buildCanonicalTeamInviteUrl('https://chat.example.com/mm/', 'inv123')).toBe(
+            'https://chat.example.com/mm/signup_user_complete/?id=inv123',
+        );
+        expect(buildCanonicalTeamInviteUrl('https://user:pass@chat.example.com', 'inv123')).toBeNull();
+        expect(buildCanonicalTeamInviteUrl('https://chat.example.com', '')).toBeNull();
     });
 
     test('buildServerQREmbedHtml escapes alt text and uses canonical server_qr URLs', () => {
@@ -93,7 +101,7 @@ describe('ServerQRModal', () => {
         expect(screen.getByTestId('ServerQRModal__downloadPng')).toHaveAttribute('download', 'server-qr-app.png');
     });
 
-    test('supports Team Invite QR scope and switching to Server QR tab', async () => {
+    test('supports Team Invite QR scope, keyboard tab navigation, and ARIA tabpanel semantics', async () => {
         renderWithContext(
             <ServerQRModal
                 teamId='team123'
@@ -103,17 +111,38 @@ describe('ServerQRModal', () => {
             makeState(),
         );
 
+        const teamTab = screen.getByRole('tab', {name: 'Team invite QR'});
+        const serverTab = screen.getByRole('tab', {name: 'Server QR'});
+        const panel = screen.getByRole('tabpanel');
+
+        expect(teamTab).toHaveAttribute('aria-selected', 'true');
+        expect(teamTab).toHaveAttribute('tabindex', '0');
+        expect(serverTab).toHaveAttribute('aria-selected', 'false');
+        expect(serverTab).toHaveAttribute('tabindex', '-1');
+        expect(panel).toHaveAttribute('aria-labelledby', teamTab.id);
+
         expect(screen.getByText('Invite QR code for Engineering')).toBeInTheDocument();
         expect(screen.getByTestId('ServerQRModal__urlPreview')).toHaveTextContent('https://chat.example.com/signup_user_complete/?id=inv1');
         expect(screen.getByRole('img', {name: 'QR code to join this team'}).getAttribute('src')).toContain('/api/v4/teams/team123/invite_qr?format=png');
         expect(screen.getByTestId('ServerQRModal__downloadPng')).toHaveAttribute('download', 'team-invite-qr.png');
         expect(screen.queryByTestId('ServerQRModal__copyEmbed')).not.toBeInTheDocument();
 
-        await userEvent.click(screen.getByRole('tab', {name: 'Server QR'}));
+        teamTab.focus();
+        await userEvent.keyboard('{ArrowRight}');
 
+        expect(serverTab).toHaveFocus();
+        expect(serverTab).toHaveAttribute('aria-selected', 'true');
+        expect(serverTab).toHaveAttribute('tabindex', '0');
+        expect(teamTab).toHaveAttribute('tabindex', '-1');
+        expect(panel).toHaveAttribute('aria-labelledby', serverTab.id);
         expect(screen.getByText('Share server QR code')).toBeInTheDocument();
         expect(screen.getByTestId('ServerQRModal__copyEmbed')).toBeInTheDocument();
         expect(screen.getByRole('img', {name: 'QR code to add this Bettermost server'}).getAttribute('src')).toContain('/api/v4/server_qr?mode=landing&format=png');
+
+        await userEvent.keyboard('{ArrowLeft}');
+        expect(teamTab).toHaveFocus();
+        expect(teamTab).toHaveAttribute('aria-selected', 'true');
+        expect(panel).toHaveAttribute('aria-labelledby', teamTab.id);
     });
 
     test('shows error message when SiteURL is missing or image fails to load', () => {

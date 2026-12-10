@@ -12,6 +12,7 @@
 
         None. Authentication is not required for this endpoint.
       operationId: GetServerQR
+      security: []
       parameters:
         - name: mode
           in: query

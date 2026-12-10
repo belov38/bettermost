@@ -17,7 +17,9 @@ import type {LockProfileFieldsSetting} from '@mattermost/types/config';
 import type {MemberInviteProfile, Team} from '@mattermost/types/teams';
 import type {UserProfile} from '@mattermost/types/users';
 
+import {Permissions} from 'mattermost-redux/constants';
 import {getConfig} from 'mattermost-redux/selectors/entities/general';
+import {haveITeamPermission} from 'mattermost-redux/selectors/entities/roles';
 import deepFreeze from 'mattermost-redux/utils/deep_freeze';
 
 import {openModal} from 'actions/views/modals';
@@ -25,7 +27,7 @@ import {openModal} from 'actions/views/modals';
 import AlertBanner from 'components/alert_banner';
 import useAccessControlAttributes, {EntityType} from 'components/common/hooks/useAccessControlAttributes';
 import useCopyText from 'components/common/hooks/useCopyText';
-import ServerQRModal from 'components/server_qr_modal';
+import ServerQRModal, {buildCanonicalTeamInviteUrl} from 'components/server_qr_modal/server_qr_modal';
 import UsersEmailsInput from 'components/widgets/inputs/users_emails_input';
 import AlertTag from 'components/widgets/tag/alert_tag';
 import TagGroup from 'components/widgets/tag/tag_group';
@@ -35,6 +37,8 @@ import {formatAttributeName} from 'utils/format_attribute_name';
 import {getEmailsToPreset, getProfileForEmail, profileHasInput} from 'utils/member_invite_profiles';
 import {getSiteURL} from 'utils/url';
 import {isValidUsername} from 'utils/utils';
+
+import type {GlobalState} from 'types/store';
 
 import AddToChannels, {defaultCustomMessage, defaultInviteChannels} from './add_to_channels';
 import type {CustomMessageProps, InviteChannels} from './add_to_channels';
@@ -109,7 +113,9 @@ export default function InviteView(props: Props) {
     const {formatMessage} = useIntl();
     const dispatch = useDispatch();
     const config = useSelector(getConfig);
-    const hasSiteURL = Boolean(config.SiteURL?.trim());
+    const canInviteUsers = useSelector((state: GlobalState) => (
+        props.currentTeam.id ? haveITeamPermission(state, props.currentTeam.id, Permissions.INVITE_USER) : false
+    ));
 
     const {structuredAttributes} = useAccessControlAttributes(
         EntityType.Team,
@@ -150,21 +156,36 @@ export default function InviteView(props: Props) {
         text: inviteURL,
     });
 
+    const canonicalInviteURL = useMemo(() => {
+        return buildCanonicalTeamInviteUrl(config.SiteURL ?? '', props.currentTeam.invite_id ?? '');
+    }, [config.SiteURL, props.currentTeam.invite_id]);
+
+    const canShowTeamInviteQR = Boolean(
+        canInviteUsers &&
+        props.currentTeam.id &&
+        canonicalInviteURL &&
+        !props.currentTeam.group_constrained &&
+        props.currentTeam.type === Constants.OPEN_TEAM,
+    );
+
     const handleShowQRCode = useCallback(() => {
+        if (!canonicalInviteURL) {
+            return;
+        }
         dispatch(openModal({
             modalId: ModalIdentifiers.SERVER_QR,
             dialogType: ServerQRModal,
             dialogProps: {
                 teamId: props.currentTeam.id,
                 teamDisplayName: props.currentTeam.display_name,
-                inviteUrl: inviteURL,
+                inviteUrl: canonicalInviteURL,
                 initialScope: 'team',
                 isStacked: true,
             },
         }));
-    }, [dispatch, props.currentTeam.id, props.currentTeam.display_name, inviteURL]);
+    }, [dispatch, props.currentTeam.id, props.currentTeam.display_name, canonicalInviteURL]);
 
-    const showQRButton = hasSiteURL && props.currentTeam.id ? (
+    const showQRButton = canShowTeamInviteQR ? (
         <Button
             onClick={handleShowQRCode}
             data-testid='InviteView__showQRCode'

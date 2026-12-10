@@ -31683,6 +31683,10 @@
     "defaultMessage": "Team invite QR",
     "description": "Tab label in the QR code modal to view the team invite signup QR code."
   },
+  "server_qr_modal.tabs.aria_label": {
+    "defaultMessage": "QR code type",
+    "description": "Accessible label for the tablist in the QR code modal that switches between Team invite QR and Server QR."
+  },
   "server_qr_modal.title": {
     "defaultMessage": "Share server QR code",
     "description": "Dialog heading of the modal showing the reusable server onboarding QR code and share actions."
