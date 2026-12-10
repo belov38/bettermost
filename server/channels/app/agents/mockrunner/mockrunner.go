@@ -53,6 +53,7 @@ type MockRunner struct {
 	unloadedLog   []string
 	steeredLog    []string
 	startedAt     time.Time
+	disconnected  chan error
 }
 
 func New(cfg Config) *MockRunner {
@@ -76,6 +77,7 @@ func New(cfg Config) *MockRunner {
 		activeRuns:    make(map[string]*runControl),
 		loadedThreads: make(map[string]struct{}),
 		startedAt:     time.Now(),
+		disconnected:  make(chan error, 8),
 	}
 }
 
@@ -227,6 +229,13 @@ func (r *MockRunner) SteeredMessages() []string {
 	return append([]string(nil), r.steeredLog...)
 }
 
+// Disconnected receives the read error that ended each connection, e.g. a
+// *websocket.CloseError carrying the server's close code. Errors are dropped
+// when nobody drains the channel.
+func (r *MockRunner) Disconnected() <-chan error {
+	return r.disconnected
+}
+
 // SimulateDisconnectAndReplayLast drops the WSS connection, reconnects with active_runs reporting
 // the last seq for runID, and replays that last frame (simulating a dropped ACK).
 func (r *MockRunner) SimulateDisconnectAndReplayLast(ctx context.Context, runID string) error {
@@ -256,6 +265,10 @@ func (r *MockRunner) readLoop(ctx context.Context, conn *websocket.Conn) {
 	for {
 		var envMsg agents.Envelope
 		if err := conn.ReadJSON(&envMsg); err != nil {
+			select {
+			case r.disconnected <- err:
+			default:
+			}
 			return
 		}
 
