@@ -14,7 +14,7 @@ import {
     clearAndroidDeferredPushSync,
     rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
-import {noteLivePreauthSecretHeader} from '@init/credentials';
+import {noteLivePreauthSecretHeader, setServerCredentials} from '@init/credentials';
 import {
     getDeviceTokenForLogin,
     resetServerSessionSyncConfirmation,
@@ -468,19 +468,25 @@ export const getUserLoginType = async (serverUrl: string, loginId: string) => {
     }
 };
 
-export const magicLinkLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse> => {
+const resolveServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
     const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl);
-    let serverUrlToUse;
     if (httpsHeadRequest.error || !httpsHeadRequest.url) {
         // Retry with HTTP
         const httpHeadRequest = await getServerUrlAfterRedirect(serverUrl, true);
         if (httpHeadRequest.error || !httpHeadRequest.url) {
-            return {error: httpsHeadRequest.error || httpHeadRequest.error || 'empty server url', failed: true};
+            return {error: httpsHeadRequest.error || httpHeadRequest.error || 'empty server url'};
         }
-        serverUrlToUse = httpHeadRequest.url;
-    } else {
-        serverUrlToUse = httpsHeadRequest.url;
+        return {url: httpHeadRequest.url};
     }
+    return {url: httpsHeadRequest.url};
+};
+
+export const magicLinkLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse> => {
+    const resolved = await resolveServerUrl(serverUrl);
+    if ('error' in resolved) {
+        return {error: resolved.error, failed: true};
+    }
+    const serverUrlToUse = resolved.url;
 
     const database = DatabaseManager.appDatabase?.database;
     if (!database) {
@@ -548,4 +554,88 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     } catch (error) {
         return {error, failed: false};
     }
+};
+
+export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {error: unknown}> => {
+    const resolved = await resolveServerUrl(serverUrl);
+    if ('error' in resolved) {
+        return {error: resolved.error};
+    }
+
+    // createClient replaces a loaded server's client, which would drop its credentials.
+    const existingServerUrl = DatabaseManager.searchUrl(resolved.url);
+    if (existingServerUrl) {
+        return {alreadySignedIn: existingServerUrl};
+    }
+
+    try {
+        const client = await NetworkManager.createClient(resolved.url, undefined);
+        const preview = await client.getMobileQrLoginPreview(token);
+        return {preview, serverUrl: resolved.url};
+    } catch (error) {
+        logDebug('error on getMobileQrLoginPreview', getFullErrorMessage(error));
+        return {error};
+    }
+};
+
+export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; redeemAttempted?: boolean}> => {
+    const resolved = await resolveServerUrl(serverUrl);
+    if ('error' in resolved) {
+        return {error: resolved.error, failed: true, redeemAttempted: false};
+    }
+    const serverUrlToUse = resolved.url;
+
+    // Re-check after URL resolution in case another sign-in completed while resolving redirects.
+    const existingServerUrl = DatabaseManager.searchUrl(serverUrlToUse);
+    if (existingServerUrl) {
+        return {alreadySignedIn: existingServerUrl, failed: false, redeemAttempted: false};
+    }
+
+    const database = DatabaseManager.appDatabase?.database;
+    if (!database) {
+        return {error: 'App database not found', failed: true, redeemAttempted: false};
+    }
+
+    let client: Client;
+    let config: ClientConfig;
+    let user: UserProfile;
+    let deviceId = '';
+    let redeemAttempted = false;
+    try {
+        client = await NetworkManager.createClient(serverUrlToUse, undefined);
+        config = await client.getClientConfigOld();
+        deviceId = await getDeviceToken();
+        const loginDeviceId = getDeviceTokenForLogin(deviceId);
+        const voipDeviceId = await getVoIPDeviceToken();
+
+        redeemAttempted = true;
+        const {token: sessionToken, csrf} = await client.loginByMobileQrToken(token, loginDeviceId, voipDeviceId);
+        client.setClientCredentials(sessionToken, undefined);
+        await setServerCredentials(serverUrlToUse, sessionToken);
+        client.setCSRFToken(csrf);
+
+        user = await client.getMe();
+
+        // Check push notification capability (similar to normal login flow)
+        const pingResult = await doPing(
+            serverUrlToUse,
+            true, // verifyPushProxy
+            undefined, // timeoutInterval
+            undefined, // preauthSecret
+            client, // client
+        );
+        if (!pingResult.error && pingResult.canReceiveNotifications) {
+            const intl = getIntlShape(user.locale);
+            await canReceiveNotifications(serverUrlToUse, pingResult.canReceiveNotifications as string, intl);
+        }
+    } catch (error) {
+        logDebug('error on mobileQrLogin', getFullErrorMessage(error));
+        return {error, failed: true, redeemAttempted};
+    }
+
+    const result = await completeSSOLogin(serverUrlToUse, config.SiteName, config.DiagnosticId, client, user);
+    if (!result.failed && deviceId && !getDeviceTokenForLogin(deviceId)) {
+        await syncSessionPropsForServer(serverUrlToUse, {force: false});
+    }
+    return {...result, redeemAttempted};
 };

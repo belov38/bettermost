@@ -27,8 +27,8 @@ export async function redirectSystemPath({path, initial}: {path: string; initial
     }
 
     if (urlParse(path).host) {
-        const {error} = await parseAndHandleDeepLink(path, undefined, undefined, true);
-        if (error) {
+        const {error, alertShown} = await parseAndHandleDeepLink(path, undefined, undefined, true);
+        if (error && !alertShown) {
             alertInvalidDeepLink(getIntlShape(DEFAULT_LOCALE));
         }
     }

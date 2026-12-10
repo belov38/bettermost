@@ -6,13 +6,14 @@ import {Notifications} from 'react-native-notifications';
 
 import {switchToChannelById} from '@actions/remote/channel';
 import {appEntry} from '@actions/remote/entry';
-import {Launch, Sso} from '@constants';
+import {DeepLink, Launch, Sso} from '@constants';
 import DatabaseManager from '@database/manager';
-import {getServerCredentials} from '@init/credentials';
+import {getActiveServerUrl, getServerCredentials} from '@init/credentials';
 import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer} from '@queries/app/global';
-import {getActiveServer, getServer} from '@queries/app/servers';
+import {getActiveServer, getAllServers, getServer} from '@queries/app/servers';
 import {getThemeForCurrentTeam} from '@queries/servers/preference';
 import {queryMyTeams} from '@queries/servers/team';
+import {handleDeepLink} from '@utils/deep_link';
 
 import {determineInitialExpoRoute, determineRouteFromLaunchProps} from './launch';
 
@@ -27,6 +28,10 @@ jest.mock('@queries/app/servers');
 jest.mock('@queries/servers/preference');
 jest.mock('@queries/servers/team');
 jest.mock('@store/ephemeral_store');
+jest.mock('@utils/deep_link', () => ({
+    ...jest.requireActual('@utils/deep_link'),
+    handleDeepLink: jest.fn(),
+}));
 
 describe('determineRouteFromLaunchProps', () => {
     const serverUrl = 'https://server-1.com';
@@ -122,5 +127,86 @@ describe('determineInitialExpoRoute', () => {
         const result = await determineInitialExpoRoute();
 
         expect(result.params).toEqual(expect.objectContaining({launchType: Launch.Normal, coldStart: true}));
+    });
+});
+
+describe('determineInitialExpoRoute with a mobile QR login deep link', () => {
+    const token = 'a'.repeat(64);
+    const qrUrl = `bettermost://qr.example.com/login/mobile_qr?t=${token}`;
+    let searchUrlSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        jest.mocked(Linking.getInitialURL).mockResolvedValue(qrUrl);
+        jest.mocked(getActiveServer).mockResolvedValue(undefined);
+        jest.mocked(getAllServers).mockResolvedValue([]);
+        jest.mocked(getServer).mockResolvedValue(undefined);
+        jest.mocked(getLastViewedTeamIdAndServer).mockResolvedValue(undefined);
+        jest.mocked(getThemeForCurrentTeam).mockResolvedValue(undefined);
+        searchUrlSpy = jest.spyOn(DatabaseManager, 'searchUrl').mockReturnValue(undefined);
+        DatabaseManager.getServerDatabaseAndOperator = jest.fn().mockReturnValue({database: {}, operator: {}});
+        jest.mocked(queryMyTeams).mockReturnValue({fetch: jest.fn().mockResolvedValue([{id: 'team1'}])} as unknown as ReturnType<typeof queryMyTeams>);
+    });
+
+    afterEach(() => {
+        searchUrlSpy.mockRestore();
+    });
+
+    it('should go to the app of the new server without handling the link again after a successful login', async () => {
+        jest.mocked(handleDeepLink).mockResolvedValue({error: false, signedIn: true});
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://qr.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'session-token'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(handleDeepLink).toHaveBeenCalledWith(expect.objectContaining({type: DeepLink.MobileQrLogin, data: {serverUrl: 'qr.example.com', token}}));
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({launchType: Launch.Normal, serverUrl: 'https://qr.example.com', coldStart: false}));
+        expect(result.params.extra).toBeUndefined();
+        expect(result.params.launchError).toBeFalsy();
+        expect(appEntry).not.toHaveBeenCalled();
+    });
+
+    it('should show the server screen without an invalid link error when the code was rejected or the user cancelled', async () => {
+        jest.mocked(handleDeepLink).mockResolvedValue({error: true, alertShown: true});
+        jest.mocked(getActiveServerUrl).mockResolvedValue(undefined);
+        jest.mocked(getServerCredentials).mockResolvedValue(null);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.route).toBe('/(unauthenticated)/server');
+        expect(result.params.launchType).toBe(Launch.Normal);
+        expect(result.params.extra).toBeUndefined();
+        expect(result.params.launchError).toBeFalsy();
+    });
+
+    it('should keep the existing session and the normal launch when already signed in to the server', async () => {
+        searchUrlSpy.mockReturnValue('https://qr.example.com');
+        jest.mocked(handleDeepLink).mockResolvedValue({error: false, signedIn: false});
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://other.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.params).toEqual(expect.objectContaining({launchType: Launch.Normal, serverUrl: 'https://other.example.com', coldStart: true}));
+        expect(result.params.extra).toBeUndefined();
+        expect(appEntry).toHaveBeenCalledWith('https://other.example.com', undefined);
+    });
+
+    it('should fall through to normal active-server cold-start launch when an alias QR link resolves to an already signed-in server', async () => {
+        const aliasUrl = `bettermost://alias.example.com/login/mobile_qr?t=${token}`;
+        jest.mocked(Linking.getInitialURL).mockResolvedValue(aliasUrl);
+        searchUrlSpy.mockReturnValue(undefined);
+        jest.mocked(handleDeepLink).mockResolvedValue({error: false, signedIn: false});
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://chat.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(handleDeepLink).toHaveBeenCalledWith(expect.objectContaining({type: DeepLink.MobileQrLogin, data: {serverUrl: 'alias.example.com', token}}));
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({launchType: Launch.Normal, serverUrl: 'https://chat.example.com', coldStart: true}));
+        expect(result.params.extra).toBeUndefined();
+        expect(appEntry).toHaveBeenCalledWith('https://chat.example.com', undefined);
     });
 });

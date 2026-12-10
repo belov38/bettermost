@@ -5,6 +5,7 @@ import {createIntl} from 'react-intl';
 import {Alert, DeviceEventEmitter, Platform} from 'react-native';
 
 import {cancelSessionNotification, findSession} from '@actions/local/session';
+import {doPing} from '@actions/remote/general';
 import {Events} from '@constants';
 import {GLOBAL_IDENTIFIERS, SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
@@ -13,13 +14,16 @@ import WebsocketManager from '@managers/websocket_manager';
 import {getDeviceToken} from '@queries/app/global';
 import TestHelper from '@test/test_helper';
 import {logWarning} from '@utils/log';
+import {getServerUrlAfterRedirect} from '@utils/url';
 
 import {
     addPushProxyVerificationStateFromLogin,
     forceLogoutIfNecessary,
     fetchSessions,
+    getMobileQrLoginPreview,
     login,
     logout,
+    mobileQrLogin,
     nativeEntraLogin,
     scheduleSessionNotification,
     sendPasswordResetEmail,
@@ -28,6 +32,7 @@ import {
 
 import type ServerDataOperator from '@database/operator/server_data_operator';
 import type {LoginArgs} from '@typings/database/database';
+import type SystemModel from '@typings/database/models/servers/system';
 
 const intl = createIntl({
     locale: 'en',
@@ -48,6 +53,8 @@ const throwFunc = () => {
 const mockClient = {
     login: jest.fn(() => user1),
     loginByIntune: jest.fn().mockResolvedValue(user1),
+    loginByMobileQrToken: jest.fn(),
+    getMobileQrLoginPreview: jest.fn(),
     setCSRFToken: jest.fn(),
     setClientCredentials: jest.fn(),
     getClientConfigOld: jest.fn(() => ({})),
@@ -115,6 +122,15 @@ jest.mock('@utils/security', () => {
         getCSRFFromCookie: mockGetCSRFFromCookie,
     };
 });
+
+jest.mock('@actions/remote/general', () => ({
+    doPing: jest.fn(),
+}));
+
+jest.mock('@utils/url', () => ({
+    ...jest.requireActual('@utils/url'),
+    getServerUrlAfterRedirect: jest.fn(),
+}));
 
 jest.mock('@utils/log', () => {
     const original = jest.requireActual('@utils/log');
@@ -588,6 +604,219 @@ describe('Session Actions', () => {
             expect(mockAlert).not.toHaveBeenCalled();
         }
     });
+    });
+
+    describe('mobileQrLogin', () => {
+        const qrServerUrl = 'qr.example.com';
+        const resolvedServerUrl = 'https://qr.example.com';
+        const qrToken = 'a'.repeat(64);
+        const credentialsMod = require('@init/credentials');
+        const pushProviderMod = require('@init/push_provider');
+        let createClientSpy: jest.SpyInstance;
+        let setCredsSpy: jest.SpyInstance;
+
+        beforeEach(async () => {
+            jest.clearAllMocks();
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({url: resolvedServerUrl});
+            jest.mocked(doPing).mockResolvedValue({});
+            jest.mocked(getDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
+            createClientSpy = jest.spyOn(NetworkManager, 'createClient').mockResolvedValue(mockClient as never);
+            setCredsSpy = jest.spyOn(credentialsMod, 'setServerCredentials').mockResolvedValue(undefined);
+            mockClient.getClientConfigOld.mockReturnValue({SiteName: 'QR Server', DiagnosticId: 'qr-diagnostic-id'});
+            mockClient.loginByMobileQrToken.mockReset().mockResolvedValue({token: 'session-token', csrf: 'csrf-token'});
+            mockClient.getMe.mockReturnValue(user1);
+        });
+
+        afterEach(async () => {
+            createClientSpy?.mockRestore();
+            setCredsSpy?.mockRestore();
+            await DatabaseManager.destroyServerDatabase(resolvedServerUrl);
+        });
+
+        it('should redeem the code, persist credentials and complete the login', async () => {
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result.failed).toBe(false);
+            expect(result.error).toBeUndefined();
+            expect(result.redeemAttempted).toBe(true);
+            expect(NetworkManager.createClient).toHaveBeenCalledWith(resolvedServerUrl, undefined);
+            expect(mockClient.loginByMobileQrToken).toHaveBeenCalledWith(qrToken, 'apple_rn-v2:standard-token', 'apple_rn-v2:voip-token');
+            expect(mockClient.setClientCredentials).toHaveBeenCalledWith('session-token', undefined);
+            expect(setCredsSpy).toHaveBeenCalledWith(resolvedServerUrl, 'session-token');
+            expect(mockClient.setCSRFToken).toHaveBeenCalledWith('csrf-token');
+
+            const serverDatabase = DatabaseManager.serverDatabases[resolvedServerUrl];
+            expect(serverDatabase).toBeDefined();
+            const currentUserId = await serverDatabase!.database.get<SystemModel>('System').find(SYSTEM_IDENTIFIERS.CURRENT_USER_ID);
+            expect(currentUserId.value).toBe(user1.id);
+        });
+
+        it('should await setServerCredentials before settling', async () => {
+            let resolveCreds: () => void = () => undefined;
+            setCredsSpy.mockImplementationOnce(() => new Promise<void>((resolve) => {
+                resolveCreds = resolve;
+            }));
+
+            let settled = false;
+            const loginPromise = mobileQrLogin(qrServerUrl, qrToken).then((res) => {
+                settled = true;
+                return res;
+            });
+
+            await new Promise(process.nextTick);
+            await new Promise(process.nextTick);
+
+            expect(setCredsSpy).toHaveBeenCalledWith(resolvedServerUrl, 'session-token');
+            expect(settled).toBe(false);
+            expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+
+            resolveCreds();
+            const result = await loginPromise;
+
+            expect(settled).toBe(true);
+            expect(result.failed).toBe(false);
+            expect(result.redeemAttempted).toBe(true);
+        });
+
+        it('should omit rustore_rn-v2 from pre-auth loginByMobileQrToken and call syncSessionPropsForServer after completeSSOLogin', async () => {
+            jest.mocked(getDeviceToken).mockResolvedValueOnce('rustore_rn-v2:vendor-qr-token');
+            const syncSpy = jest.spyOn(pushProviderMod, 'syncSessionPropsForServer').mockImplementationOnce(async () => {
+                expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeDefined();
+                return {};
+            });
+
+            try {
+                const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+                expect(result.failed).toBe(false);
+                expect(result.redeemAttempted).toBe(true);
+                expect(mockClient.loginByMobileQrToken).toHaveBeenCalledWith(qrToken, '', 'apple_rn-v2:voip-token');
+                expect(syncSpy).toHaveBeenCalledWith(resolvedServerUrl, {force: false});
+            } finally {
+                syncSpy.mockRestore();
+            }
+        });
+
+        it('should re-check DatabaseManager.searchUrl after resolveServerUrl and abort without createClient if already signed in', async () => {
+            const searchSpy = jest.spyOn(DatabaseManager, 'searchUrl').mockReturnValueOnce(resolvedServerUrl);
+
+            try {
+                const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+                expect(result).toEqual({alreadySignedIn: resolvedServerUrl, failed: false, redeemAttempted: false});
+                expect(searchSpy).toHaveBeenCalledWith(resolvedServerUrl);
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+                expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            } finally {
+                searchSpy.mockRestore();
+            }
+        });
+
+        it('should retry with http when https cannot be resolved', async () => {
+            jest.mocked(getServerUrlAfterRedirect).
+                mockResolvedValueOnce({error: new Error('no https')}).
+                mockResolvedValueOnce({url: 'http://qr.example.com'});
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(getServerUrlAfterRedirect).toHaveBeenNthCalledWith(2, qrServerUrl, true);
+            expect(NetworkManager.createClient).toHaveBeenCalledWith('http://qr.example.com', undefined);
+            expect(result.failed).toBe(false);
+            expect(result.redeemAttempted).toBe(true);
+            await DatabaseManager.destroyServerDatabase('http://qr.example.com');
+        });
+
+        it('should return the error with redeemAttempted false when the server cannot be reached', async () => {
+            const error = new Error('unreachable');
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({error});
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error, failed: true, redeemAttempted: false});
+            expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+        });
+
+        it('should return failed true and redeemAttempted false when getClientConfigOld fails before loginByMobileQrToken', async () => {
+            const error = new Error('config fetch failed');
+            mockClient.getClientConfigOld.mockImplementationOnce(() => Promise.reject(error));
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error, failed: true, redeemAttempted: false});
+            expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            expect(setCredsSpy).not.toHaveBeenCalled();
+            expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+        });
+
+        it('should return the client error with redeemAttempted true when loginByMobileQrToken fails', async () => {
+            const error = {status_code: 401, server_error_id: 'api.user.mobile_qr_login.invalid_token.app_error'};
+            mockClient.loginByMobileQrToken.mockRejectedValueOnce(error);
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error, failed: true, redeemAttempted: true});
+            expect(mockClient.setClientCredentials).not.toHaveBeenCalled();
+            expect(setCredsSpy).not.toHaveBeenCalled();
+            expect(mockClient.setCSRFToken).not.toHaveBeenCalled();
+            expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+        });
+    });
+
+    describe('getMobileQrLoginPreview', () => {
+        const qrServerUrl = 'qr.example.com';
+        const resolvedServerUrl = 'https://qr.example.com';
+        const qrToken = 'a'.repeat(64);
+        const preview = {username: 'alice', display_name: 'Alice Smith', site_name: 'Bettermost'};
+        let createClientSpy: jest.SpyInstance;
+
+        beforeEach(() => {
+            jest.clearAllMocks();
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({url: resolvedServerUrl});
+            createClientSpy = jest.spyOn(NetworkManager, 'createClient').mockResolvedValue(mockClient as never);
+            mockClient.getMobileQrLoginPreview.mockReset().mockResolvedValue(preview);
+        });
+
+        afterEach(() => {
+            createClientSpy?.mockRestore();
+        });
+
+        it('should fetch the preview from the resolved server without signing in', async () => {
+            const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
+
+            expect(result).toEqual({preview, serverUrl: resolvedServerUrl});
+            expect(NetworkManager.createClient).toHaveBeenCalledWith(resolvedServerUrl, undefined);
+            expect(mockClient.getMobileQrLoginPreview).toHaveBeenCalledWith(qrToken);
+            expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+        });
+
+        it('should not replace the client of a loaded server', async () => {
+            jest.spyOn(DatabaseManager, 'searchUrl').mockReturnValueOnce(resolvedServerUrl);
+
+            const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
+
+            expect(result).toEqual({alreadySignedIn: resolvedServerUrl});
+            expect(NetworkManager.createClient).not.toHaveBeenCalled();
+            expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
+        });
+
+        it('should return the error when the server cannot be reached', async () => {
+            const error = new Error('unreachable');
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({error});
+
+            const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error});
+            expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
+        });
+
+        it('should return the client error so the status code can be inspected', async () => {
+            const error = {status_code: 401, server_error_id: 'api.user.mobile_qr_login.invalid_token.app_error'};
+            mockClient.getMobileQrLoginPreview.mockRejectedValueOnce(error);
+
+            const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error});
+        });
     });
 
     describe('nativeEntraLogin', () => {

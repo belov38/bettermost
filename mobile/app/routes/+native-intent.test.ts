@@ -47,6 +47,15 @@ describe('redirectSystemPath', () => {
         expect(alertInvalidDeepLink).not.toHaveBeenCalled();
     });
 
+    it('should return null without the invalid link alert when the deep link handling already alerted', async () => {
+        (parseAndHandleDeepLink as jest.Mock).mockResolvedValue({error: true, alertShown: true});
+
+        const path = 'bettermost://community.example.com/login/mobile_qr?t=token';
+
+        expect(await redirectSystemPath({path, initial: false})).toBeNull();
+        expect(alertInvalidDeepLink).not.toHaveBeenCalled();
+    });
+
     it('should return null and alert when the deep link handling errors', async () => {
         (parseAndHandleDeepLink as jest.Mock).mockResolvedValue({error: true});
 
