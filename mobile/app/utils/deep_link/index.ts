@@ -173,6 +173,7 @@ const alertMobileQrAlreadySignedIn = async (
     requestedServerUrl: string,
     existingServerUrl: string,
     intlShape?: IntlShape,
+    resolvedServerUrl?: string,
 ): Promise<{emmDenied: boolean}> => {
     let intl = intlShape;
     if (!intl) {
@@ -186,7 +187,8 @@ const alertMobileQrAlreadySignedIn = async (
     }
     if (
         isServerBlockedByManagedConfig(requestedServerUrl) ||
-        isServerBlockedByManagedConfig(existingServerUrl, undefined, {requireResolvedSchemeMatch: true})
+        isServerBlockedByManagedConfig(existingServerUrl, undefined, {requireResolvedSchemeMatch: true}) ||
+        (resolvedServerUrl && isServerBlockedByManagedConfig(resolvedServerUrl, undefined, {requireResolvedSchemeMatch: true}))
     ) {
         Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
         return {emmDenied: true};
@@ -262,7 +264,7 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
             Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
             return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
         }
-        const {emmDenied} = await alertMobileQrAlreadySignedIn(serverUrl, signedInServerUrl, intlShape);
+        const {emmDenied} = await alertMobileQrAlreadySignedIn(serverUrl, signedInServerUrl, intlShape, previewResponse.serverUrl);
         return {result: emmDenied ? {error: true, alertShown: true, signedIn: false} : {error: false, signedIn: false}, redeemAttempted: false};
     }
 

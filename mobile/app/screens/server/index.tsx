@@ -551,15 +551,20 @@ const Server = ({
             if (!isAttemptCurrent(switchAttemptId)) {
                 return;
             }
+            let switchBlockedByEmm = false;
             const isSwitchAllowed = () => {
                 if (!isAttemptCurrent(switchAttemptId)) {
                     return false;
                 }
                 const liveConfig = getLiveManagedConfig();
-                if (isServerBlockedByManagedConfig(scanned.serverUrl, liveConfig)) {
+                if (
+                    isServerBlockedByManagedConfig(scanned.serverUrl, liveConfig) ||
+                    isServerBlockedByManagedConfig(existingServerUrl, liveConfig, {requireResolvedSchemeMatch: true})
+                ) {
+                    switchBlockedByEmm = true;
                     return false;
                 }
-                return !isServerBlockedByManagedConfig(existingServerUrl, liveConfig, {requireResolvedSchemeMatch: true});
+                return true;
             };
             const postLookupConfig = getLiveManagedConfig();
             if (
@@ -577,6 +582,7 @@ const Server = ({
                 }
                 const postWriteConfig = getLiveManagedConfig();
                 if (
+                    switchBlockedByEmm ||
                     isServerBlockedByManagedConfig(scanned.serverUrl, postWriteConfig) ||
                     isServerBlockedByManagedConfig(existingServerUrl, postWriteConfig, {requireResolvedSchemeMatch: true})
                 ) {
@@ -774,11 +780,16 @@ const Server = ({
                     isServerBlockedByManagedConfig(headRequest.url, liveConfig, {requireResolvedSchemeMatch: true}) ||
                     isServerBlockedByManagedConfig(existingResolvedServerUrl, liveConfig, {requireResolvedSchemeMatch: true}),
                 );
+                let switchBlockedByEmm = false;
                 const isSwitchAllowed = () => {
                     if (!isAttemptCurrent(attemptId)) {
                         return false;
                     }
-                    return !isResolvedSwitchBlocked(getLiveManagedConfig());
+                    if (isResolvedSwitchBlocked(getLiveManagedConfig())) {
+                        switchBlockedByEmm = true;
+                        return false;
+                    }
+                    return true;
                 };
                 const postLookupConfig = getLiveManagedConfig();
                 if (isResolvedSwitchBlocked(postLookupConfig)) {
@@ -799,7 +810,7 @@ const Server = ({
                         return;
                     }
                     const postWriteConfig = getLiveManagedConfig();
-                    if (isResolvedSwitchBlocked(postWriteConfig)) {
+                    if (switchBlockedByEmm || isResolvedSwitchBlocked(postWriteConfig)) {
                         activeScannedUrlRef.current = null;
                         setUrlError(intl.formatMessage({
                             id: 'mobile.server_url.deeplink.emm.denied',

@@ -801,6 +801,43 @@ describe('mobile QR login deep link', () => {
             }
         });
 
+        it('should recheck previewResponse.serverUrl after locale lookup when a session for the original URL appears during confirmation', async () => {
+            let currentManagedConfig: ManagedConfig = {};
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockImplementation(() => currentManagedConfig);
+            jest.mocked(DatabaseManager.searchUrl).
+                mockReturnValueOnce(undefined).
+                mockReturnValueOnce('https://a.example.com');
+            jest.mocked(getMobileQrLoginPreview).mockResolvedValueOnce({
+                serverUrl: 'https://b.example.com',
+                preview: {username: 'alice', display_name: 'Alice', site_name: 'Site B'},
+            });
+            jest.mocked(Alert.alert).mockImplementationOnce((_title, _msg, buttons) => {
+                const signIn = (buttons as AlertButton[])?.find((b) => b.text === 'Sign in');
+                signIn?.onPress?.();
+            });
+            jest.mocked(getCurrentUser).mockImplementationOnce(async () => {
+                // Tighten EMM to allow only A while resolving locale: B now violates strict policy.
+                currentManagedConfig = {
+                    allowOtherServers: 'false',
+                    serverUrl: 'https://a.example.com',
+                };
+                return {locale: 'en'} as any;
+            });
+
+            try {
+                const result = await parseAndHandleDeepLink(`bettermost://a.example.com/login/mobile_qr?t=${nextToken()}`);
+
+                expect(Alert.alert).toHaveBeenLastCalledWith(
+                    '',
+                    'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                    [{text: 'OK'}],
+                );
+                expect(result).toEqual({error: true, alertShown: true, signedIn: false});
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
+
         it.each([
             ['401', 401, 'Sign-in code didn\'t work', 'This code has expired or was already used. Generate a new code on your computer and scan it again.'],
             ['404', 404, 'QR sign-in unavailable', 'This server doesn\'t support signing in with a QR code.'],

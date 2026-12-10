@@ -1786,4 +1786,41 @@ describe('Server screen in-app QR scanner', () => {
         emitSpy.mockRestore();
         alertSpy.mockRestore();
     });
+
+    it('does not initialize websocket or navigate when a rolled-back DB switch is followed by EMM relaxing before setActiveServerDatabase returns', async () => {
+        const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+
+        searchUrlSpy.mockReturnValue('https://chat.example.com');
+        jest.mocked(getActiveServerUrl).mockResolvedValueOnce('https://other.example.com');
+        setActiveDbSpy.mockImplementationOnce(async (_url, options) => {
+            // Simulate EMM tightening during the DB write so shouldActivate returns false,
+            // then relaxing again before setActiveServerDatabase returns to the caller.
+            jest.mocked(Emm.getManagedConfig).mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://corp.example.com',
+            });
+            expect(options?.shouldActivate?.()).toBe(false);
+            jest.mocked(Emm.getManagedConfig).mockReturnValue({});
+        });
+
+        const {getByTestId} = renderWithIntl(
+            <Server
+                isModal={true}
+                launchType={Launch.AddServer}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.press(getByTestId('server_form.scan_qr.button'));
+        await scanAndDismissOnIos(getByTestId, 'https://chat.example.com/landing');
+
+        await waitFor(() => {
+            expect(setActiveDbSpy).toHaveBeenCalledWith('https://chat.example.com', expect.objectContaining({
+                shouldActivate: expect.any(Function),
+            }));
+        });
+        expect(WebsocketManager.initializeClient).not.toHaveBeenCalled();
+        expect(navigateToRoot).not.toHaveBeenCalled();
+        alertSpy.mockRestore();
+    });
 });
