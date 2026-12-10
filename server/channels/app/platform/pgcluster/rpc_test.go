@@ -1293,3 +1293,197 @@ func TestQueryLogsDisambiguatesDuplicateHostnames(t *testing.T) {
 	assert.Equal(t, []string{"log-from-b"}, logsMap[keyB].Lines)
 	assert.Equal(t, []string{"log-from-c"}, logsMap[keyC].Lines)
 }
+
+func TestSendClusterMessageToNodeEncryptsInlineAndOverflowAndDeletesOverflowRow(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-enc-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	deletedRefCh := make(chan string, 4)
+	sawEncryptedInDB := make(chan bool, 4)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB.overflowDeleteHook = func(ctx context.Context, refID string) {
+		var raw []byte
+		if err := db.QueryRowContext(ctx, "SELECT payload FROM clusterevents WHERE id = $1", refID).Scan(&raw); err == nil {
+			noPlain := !bytes.Contains(raw, []byte("oauth-callback-secret-overflow")) &&
+				!bytes.Contains(raw, []byte("super-secret-prompt-overflow")) &&
+				!bytes.Contains(raw, []byte("agent_p2p_secret_event"))
+			sawEncryptedInDB <- noPlain
+		}
+		deletedRefCh <- refID
+	}
+
+	const secretEvent = model.ClusterEvent("agent_p2p_secret_event")
+	gotB := make(chan *model.ClusterMessage, 8)
+	nodeB.RegisterClusterMessageHandler(secretEvent, func(msg *model.ClusterMessage) { gotB <- msg })
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	// Eavesdrop directly on nodeB's NOTIFY channel to verify wire confidentiality.
+	spy := pq.NewListener(dsn, 100*time.Millisecond, time.Second, nil)
+	t.Cleanup(func() { _ = spy.Close() })
+	require.NoError(t, spy.Listen(nodeB.nodeChannel(nodeB.GetClusterId())))
+
+	drainSpy := func() []string {
+		var out []string
+		deadline := time.After(500 * time.Millisecond)
+		for {
+			select {
+			case n := <-spy.NotificationChannel():
+				if n != nil {
+					out = append(out, n.Extra)
+				}
+			case <-deadline:
+				return out
+			}
+		}
+	}
+
+	// 1. Inline sensitive P2P message.
+	inlineMsg := &model.ClusterMessage{
+		Event: secretEvent,
+		Props: map[string]string{"callback": "oauth-callback-secret-inline"},
+		Data:  []byte("super-secret-prompt-inline"),
+	}
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), inlineMsg))
+
+	select {
+	case recv := <-gotB:
+		assert.Equal(t, inlineMsg.Event, recv.Event)
+		assert.Equal(t, inlineMsg.Props, recv.Props)
+		assert.Equal(t, inlineMsg.Data, recv.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for encrypted inline P2P message on node B")
+	}
+
+	inlineNotifies := drainSpy()
+	require.NotEmpty(t, inlineNotifies)
+	sawInlineP2P := false
+	for _, raw := range inlineNotifies {
+		assert.NotContains(t, raw, "oauth-callback-secret-inline")
+		assert.NotContains(t, raw, "super-secret-prompt-inline")
+		assert.NotContains(t, raw, string(secretEvent))
+		env, err := decodeWireEnvelope(raw)
+		if err == nil && env.Kind == kindP2P && !env.Overflow {
+			sawInlineP2P = true
+		}
+	}
+	assert.True(t, sawInlineP2P, "expected inline kind=p2p encrypted envelope on nodeB channel")
+
+	// 2. Large (>10 KB) overflow sensitive P2P message.
+	overflowData := append([]byte("super-secret-prompt-overflow:"), bytes.Repeat([]byte("S"), 12*1024)...)
+	overflowMsg := &model.ClusterMessage{
+		Event: secretEvent,
+		Props: map[string]string{"callback": "oauth-callback-secret-overflow"},
+		Data:  overflowData,
+	}
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), overflowMsg))
+
+	select {
+	case recv := <-gotB:
+		assert.Equal(t, overflowMsg.Event, recv.Event)
+		assert.Equal(t, overflowMsg.Props, recv.Props)
+		assert.Equal(t, overflowMsg.Data, recv.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for encrypted overflow P2P message on node B")
+	}
+
+	var deletedRefID string
+	select {
+	case deletedRefID = <-deletedRefCh:
+		require.NotEmpty(t, deletedRefID)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected P2P overflow row to be deleted after fetch")
+	}
+
+	select {
+	case encryptedInDB := <-sawEncryptedInDB:
+		assert.True(t, encryptedInDB, "clusterevents.payload must contain ciphertext, never plaintext secrets")
+	case <-time.After(time.Second):
+		t.Fatal("expected overflow payload inspection before delete")
+	}
+
+	require.Eventually(t, func() bool {
+		var count int
+		err := db.QueryRow("SELECT COUNT(*) FROM clusterevents WHERE id = $1", deletedRefID).Scan(&count)
+		return err == nil && count == 0
+	}, 3*time.Second, 25*time.Millisecond, "P2P overflow row must be deleted from clusterevents after fetch")
+
+	overflowNotifies := drainSpy()
+	sawOverflowP2P := false
+	for _, raw := range overflowNotifies {
+		assert.NotContains(t, raw, "oauth-callback-secret-overflow")
+		assert.NotContains(t, raw, "super-secret-prompt-overflow")
+		assert.NotContains(t, raw, string(secretEvent))
+		env, err := decodeWireEnvelope(raw)
+		if err == nil && env.Kind == kindP2P && env.Overflow && env.RefID == deletedRefID {
+			sawOverflowP2P = true
+		}
+	}
+	assert.True(t, sawOverflowP2P, "expected overflow kind=p2p envelope referencing deletedRefID")
+}
+
+func TestP2PRejectsBroadcastChannelAndTamperedCiphertext(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-reject-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	const secretEvent = model.ClusterEvent("agent_p2p_reject_event")
+	gotB := make(chan *model.ClusterMessage, 4)
+	nodeB.RegisterClusterMessageHandler(secretEvent, func(msg *model.ClusterMessage) { gotB <- msg })
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	plain, err := encodeStoredClusterMessage(&storedClusterMessage{
+		Event: secretEvent,
+		Data:  []byte("should-not-deliver"),
+	})
+	require.NoError(t, err)
+
+	// 1. Send kindP2P on broadcast channel (must be rejected).
+	bcastCh := nodeA.broadcastChannel()
+	ctBroadcast, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), bcastCh, nodeA.GetClusterId(), plain)
+	require.NoError(t, err)
+	require.NoError(t, nodeA.sendEnvelope(context.Background(), bcastCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindP2P,
+		SourceID: nodeA.GetClusterId(),
+		Data:     ctBroadcast,
+	}, nil))
+
+	// 2. Send kindP2P on nodeB channel with tampered ciphertext (must fail GCM auth).
+	nodeBCh := nodeA.nodeChannel(nodeB.GetClusterId())
+	ctNodeB, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), nodeBCh, nodeA.GetClusterId(), plain)
+	require.NoError(t, err)
+	ctNodeB[len(ctNodeB)-1] ^= 0xff
+	require.NoError(t, nodeA.sendEnvelope(context.Background(), nodeBCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindP2P,
+		SourceID: nodeA.GetClusterId(),
+		Data:     ctNodeB,
+	}, nil))
+
+	select {
+	case msg := <-gotB:
+		t.Fatalf("unexpectedly dispatched rejected P2P message: %+v", msg)
+	case <-time.After(300 * time.Millisecond):
+	}
+}

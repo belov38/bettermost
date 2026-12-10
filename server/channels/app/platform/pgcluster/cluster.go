@@ -312,6 +312,10 @@ func (c *Cluster) clusterEncKey() []byte {
 	return deriveClusterEncKey(c.clusterAuthKey(), c.currentFullClusterName())
 }
 
+func (c *Cluster) clusterP2PEncKey() []byte {
+	return deriveClusterP2PEncKey(c.clusterAuthKey(), c.currentFullClusterName())
+}
+
 // currentRunCtx returns the active cluster run context, or context.Background() if not yet started.
 func (c *Cluster) currentRunCtx() context.Context {
 	if h := c.activeRunCtx.Load(); h != nil && h.ctx != nil {
@@ -1391,6 +1395,22 @@ func (c *Cluster) routeNotification(
 	switch env.Kind {
 	case kindRPCRequest:
 		c.dispatchRPCRequest(ctx, *env)
+	case kindP2P:
+		if n.Channel != c.activeNodeCh {
+			c.logWarn("Rejected point-to-point cluster notification received on non-node channel",
+				mlog.String("channel", n.Channel),
+				mlog.String("source_id", env.SourceID),
+			)
+			return
+		}
+		q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
+		select {
+		case q <- env:
+		default:
+			c.logWarn("Cluster inbound fast-lane queue full; dropping P2P notification",
+				mlog.String("source_id", env.SourceID),
+			)
+		}
 	case kindMessage, kindRef, kindHello, kindPing, kindBye, kindConfig, kindRPCResult:
 		q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
 		select {
@@ -1471,6 +1491,8 @@ func (c *Cluster) handleFastLaneEnvelope(ctx context.Context, env wireEnvelope) 
 			return
 		}
 		c.dispatchClusterMessage(msg)
+	case kindP2P:
+		c.handleP2PEnvelope(ctx, env)
 	case kindHello, kindPing, kindBye:
 		c.handlePresenceEnvelope(ctx, env)
 	case kindConfig:
