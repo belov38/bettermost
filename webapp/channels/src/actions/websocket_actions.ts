@@ -172,6 +172,7 @@ import {setGlobalItem} from 'actions/storage';
 import {loadProfilesForDM, loadProfilesForGM, loadProfilesForSidebar} from 'actions/user_actions';
 import {loadUnreads, syncPostsInChannel} from 'actions/views/channel';
 import {setGlobalDraft, transformServerDraft} from 'actions/views/drafts';
+import {mobileQRLoginRedeemed} from 'actions/views/mobile_qr_login';
 import {openModal, closeModal} from 'actions/views/modals';
 import {closeRightHandSide} from 'actions/views/rhs';
 import {resetWsErrorCount} from 'actions/views/system';
@@ -185,6 +186,7 @@ import {
 import {getCurrentLocale} from 'selectors/i18n';
 import {getSelectedChannelId, getSelectedPost} from 'selectors/rhs';
 import {isAgentHarnessEnabled} from 'selectors/views/agent_harness';
+import {isModalOpen} from 'selectors/views/modals';
 import {isThreadOpen, isThreadManuallyUnread} from 'selectors/views/threads';
 import store from 'stores/redux_store';
 
@@ -861,6 +863,10 @@ export function handleEvent(msg: WebSocketMessage) {
 
     case WebSocketEvents.UserRoleUpdated:
         handleUserRoleUpdated(msg);
+        break;
+
+    case WebSocketEvents.MobileQRLoginRedeemed:
+        handleMobileQRLoginRedeemed(msg);
         break;
 
     case WebSocketEvents.ConfigChanged:
@@ -2348,6 +2354,19 @@ export function handlePluginEnabled(msg: WebSocketMessages.Plugin) {
 export function handlePluginDisabled(msg: WebSocketMessages.Plugin) {
     const manifest = msg.data.manifest;
     removePlugin(manifest);
+}
+
+function handleMobileQRLoginRedeemed(msg: WebSocketMessages.MobileQRLoginRedeemed) {
+    if (!isModalOpen(store.getState(), ModalIdentifiers.MOBILE_QR_LOGIN)) {
+        return;
+    }
+
+    dispatch(mobileQRLoginRedeemed({
+        sourceSessionId: msg.data.source_session_id,
+        sessionId: msg.data.session_id,
+        platform: msg.data.platform,
+        os: msg.data.os,
+    }));
 }
 
 function handleUserRoleUpdated(msg: WebSocketMessages.UserRoleUpdated) {

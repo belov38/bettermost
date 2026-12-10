@@ -8,6 +8,7 @@ import type {Dispatch} from 'redux';
 
 import {Client4} from 'mattermost-redux/client';
 import {Preferences} from 'mattermost-redux/constants';
+import {getConfig} from 'mattermost-redux/selectors/entities/general';
 import {get} from 'mattermost-redux/selectors/entities/preferences';
 import {getCurrentTimezone} from 'mattermost-redux/selectors/entities/timezone';
 import {getCurrentUser, getStatusForUserId} from 'mattermost-redux/selectors/entities/users';
@@ -29,6 +30,7 @@ function makeMapStateToProps() {
         const userFirstName = currentUser?.first_name;
         const userLastName = currentUser?.last_name;
         const customStatus = getCustomStatus(state, userId);
+        const config = getConfig(state);
 
         return {
             userId,
@@ -42,6 +44,7 @@ function makeMapStateToProps() {
             isCustomStatusExpired: isCustomStatusExpired(state, customStatus),
             isCustomStatusEnabled: isCustomStatusEnabled(state),
             timezone: getCurrentTimezone(state),
+            isMobileQRLoginEnabled: config.EnableMobileQRLogin === 'true' && Boolean(config.SiteURL?.trim()),
         };
     };
 }
