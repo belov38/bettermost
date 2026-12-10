@@ -215,10 +215,11 @@ func TestAgentHarnessCrossPodRoutingOverRealPGCluster(t *testing.T) {
 	t.Cleanup(func() { _ = ws.Close() })
 
 	helloEnv, err := agents.NewEnvelope(agents.MsgRunnerHello, agents.RunnerHelloPayload{
-		EnvironmentID:   env.Id,
-		RunnerVersion:   "0.2.0",
-		ProtocolVersion: agents.ProtocolVersion,
-		WorkspaceRoot:   "/workspace",
+		EnvironmentID:      env.Id,
+		RunnerVersion:      "0.2.0",
+		ProtocolVersion:    agents.ProtocolVersion,
+		WorkspaceRoot:      "/workspace",
+		ActiveRunsComplete: true,
 		Providers: []*model.AgentProviderInstance{
 			{
 				DriverKind:  model.AgentDriverCodex,

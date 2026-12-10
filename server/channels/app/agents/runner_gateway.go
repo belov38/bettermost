@@ -81,16 +81,17 @@ type RunnerGatewayConfig struct {
 	IsTailscaleEnabled func() bool
 	TailscaleVerifier  TailscalePeerVerifier
 
-	OnRunnerReady          func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
-	OnRunnerReadyWithInfo  func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}, advertisedActiveRunsComplete bool, reconcileEligible bool)
-	OnRunnerDisconnect     func(ctx context.Context, envID string, connGen uint64)
-	OnHeartbeat            func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
-	OnHeartbeatWithGen     func(ctx context.Context, envID string, connGen uint64, hb *RunnerHeartbeatPayload)
-	OnEvent                func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
-	OnEventWithGen         func(ctx context.Context, envID string, connGen uint64, evt *RunnerEventPayload, seq int64) error
-	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
-	OnDisconnectExpired    func(ctx context.Context, envID string)
-	OnDisconnectExpiredGen func(ctx context.Context, envID string, expiredGen uint64)
+	OnRunnerReady           func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
+	OnRunnerReadyWithInfo   func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}, advertisedActiveRunsComplete bool, reconcileEligible bool)
+	OnRunnerDisconnect      func(ctx context.Context, envID string, connGen uint64)
+	OnHeartbeat             func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
+	OnHeartbeatWithGen      func(ctx context.Context, envID string, connGen uint64, hb *RunnerHeartbeatPayload)
+	OnEvent                 func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
+	OnEventWithGen          func(ctx context.Context, envID string, connGen uint64, evt *RunnerEventPayload, seq int64) error
+	OnProviderAuthProgress  func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
+	OnDisconnectExpired     func(ctx context.Context, envID string)
+	OnDisconnectExpiredGen  func(ctx context.Context, envID string, expiredGen uint64)
+	OnDisconnectExpiredRuns func(ctx context.Context, envID string, expiredGen uint64, interruptedRunIDs []string)
 }
 
 type envRunKey struct {
@@ -333,6 +334,7 @@ type RunnerGateway struct {
 	nextConnGen      uint64
 	accessSweepEpoch uint64
 	conns            map[string]*runnerConn
+	envMaxConnGen    map[string]uint64
 	probedEnvs       map[string]bool
 	graceTimers      map[string]graceEntry
 	disconnecting    map[string]disconnectingEntry
@@ -340,6 +342,14 @@ type RunnerGateway struct {
 	envLocks         map[string]*sync.Mutex
 	runLocks         map[envRunKey]*runLockEntry
 	closed           bool
+
+	// statusPubMu serializes generation-fenced environment status WS broadcasts (e.g. gen-1
+	// degraded vs gen-2 ready) without holding envMu across orchestrator locks (Major #1).
+	statusPubMu sync.Mutex
+
+	// Test hook invoked after onGraceExpired releases envMu and before OnDisconnectExpiredRuns
+	// and degraded status publication run (nil in production).
+	onAfterGraceDBCleanup func(envID string, expiredGen uint64)
 }
 
 func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
@@ -365,6 +375,7 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 		},
 		seqs:           newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
 		conns:          make(map[string]*runnerConn),
+		envMaxConnGen:  make(map[string]uint64),
 		probedEnvs:     make(map[string]bool),
 		graceTimers:    make(map[string]graceEntry),
 		disconnecting:  make(map[string]disconnectingEntry),
@@ -632,6 +643,9 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 		}
 		g.nextConnGen++
 		conn.gen = g.nextConnGen
+		if conn.gen > g.envMaxConnGen[conn.envID] {
+			g.envMaxConnGen[conn.envID] = conn.gen
+		}
 
 		if entry, ok := g.graceTimers[conn.envID]; ok {
 			entry.timer.Stop()
@@ -1327,7 +1341,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	})
 
 	providers, _ := g.cfg.Store.ListProviderInstancesByEnv(rctx, conn.envID)
-	g.publishEnvironmentStatusWithWorkspaceRoot(conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers, effectiveWorkspaceRoot)
+	g.publishEnvStatusForGen(conn.gen, conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers, effectiveWorkspaceRoot)
 
 	g.mu.Lock()
 	onReadyInfo := g.cfg.OnRunnerReadyWithInfo
@@ -1686,7 +1700,7 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		g.mu.Unlock()
 		return
 	}
-	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "")
 }
 
 func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expectedGen uint64, authTokenHash string) {
@@ -1741,17 +1755,37 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 		emu.Unlock()
 		return
 	}
+	onExpiredRuns := g.cfg.OnDisconnectExpiredRuns
 	onExpiredGen := g.cfg.OnDisconnectExpiredGen
 	onExpired := g.cfg.OnDisconnectExpired
+	afterDBHook := g.onAfterGraceDBCleanup
 	g.mu.Unlock()
 
 	now := model.GetMillis()
 	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
 
+	// Snapshot the exact active runs BEFORE running SQL-fenced interruption under emu so the
+	// post-emu callback operates strictly on this immutable interrupted run set and can NEVER
+	// touch a gen-2 run admitted after emu.Unlock() (Major #1).
+	preRuns, listErr := g.cfg.Store.ListActiveRunsByEnvironment(rctx, envID, false)
+	if listErr != nil {
+		g.logger().Warn("Failed to snapshot active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(listErr))
+		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
+		emu.Unlock()
+		return
+	}
+	interruptedRunIDs := make([]string, 0, len(preRuns))
+	for _, r := range preRuns {
+		if r != nil && r.Id != "" {
+			interruptedRunIDs = append(interruptedRunIDs, r.Id)
+		}
+	}
+
 	// SQL-fenced by connectednodeid == g.cfg.NodeID so if another HA node already accepted the runner,
 	// zero live runs or pending requests on the new node are touched.
-	// On transient DB errors, reschedule a bounded retry so cleanup is never abandoned!
-	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, "runner_disconnected", sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
+	// Encode the durable post-repair marker so any post-persistence failure in the callback
+	// recovers automatically via orphan-post repair (Major #8).
+	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, model.EncodePostRepairMarker("runner_disconnected"), sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
 		g.logger().Warn("Failed to interrupt active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
 		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
 		emu.Unlock()
@@ -1780,13 +1814,51 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	// Release envMu BEFORE invoking orchestrator callbacks (which acquire o.lockRun) or publishing!
 	emu.Unlock()
 
-	if onExpiredGen != nil {
+	if afterDBHook != nil {
+		afterDBHook(envID, expectedGen)
+	}
+
+	if onExpiredRuns != nil {
+		onExpiredRuns(context.Background(), envID, expectedGen, interruptedRunIDs)
+	} else if onExpiredGen != nil {
 		onExpiredGen(context.Background(), envID, expectedGen)
 	} else if onExpired != nil {
 		onExpired(context.Background(), envID)
 	}
 
-	g.publishEnvironmentStatus(ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil)
+	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "")
+}
+
+// publishEnvStatusForGen orders generation-scoped environment status publications under a
+// dedicated leaf lock (statusPubMu) so a delayed gen-1 degraded broadcast after gen-2 connects
+// and publishes ready is suppressed and NEVER overwrites gen-2's ready status (Major #1).
+func (g *RunnerGateway) publishEnvStatusForGen(
+	connGen uint64,
+	ownerUserID string,
+	envID string,
+	status model.AgentEnvironmentStatus,
+	lastHeartbeatAt int64,
+	providers []*model.AgentProviderInstance,
+	workspaceRoot string,
+) {
+	g.statusPubMu.Lock()
+	defer g.statusPubMu.Unlock()
+
+	g.mu.Lock()
+	cur := g.conns[envID]
+	maxGen := g.envMaxConnGen[envID]
+	g.mu.Unlock()
+
+	if status == model.AgentEnvStatusDegraded {
+		if maxGen > connGen || (cur != nil && cur.gen >= connGen) {
+			return
+		}
+	} else if status == model.AgentEnvStatusReady {
+		if cur == nil || cur.gen != connGen || maxGen > connGen {
+			return
+		}
+	}
+	g.publishEnvironmentStatusWithWorkspaceRoot(ownerUserID, envID, status, lastHeartbeatAt, providers, workspaceRoot)
 }
 
 func (g *RunnerGateway) publishEnvironmentStatus(

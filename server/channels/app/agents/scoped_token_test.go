@@ -470,6 +470,34 @@ func TestOrchestratorDispatchRunToRunnerDeliversScopedRunToken(t *testing.T) {
 		return orch.Gateway().IsConnected(env.Id)
 	}, 2*time.Second, 10*time.Millisecond)
 
+	// Send runner.hello with complete inventory so the gateway completes hello verification
+	// before StartTurn dispatches server.start_turn on this connection generation.
+	helloEnv, err := NewEnvelope(MsgRunnerHello, RunnerHelloPayload{
+		EnvironmentID:      env.Id,
+		RunnerVersion:      "0.2.0",
+		ProtocolVersion:    ProtocolVersion,
+		WorkspaceRoot:      env.WorkspaceRoot,
+		ActiveRunsComplete: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.WriteJSON(helloEnv))
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	_, ackBytes, err := conn.ReadMessage()
+	require.NoError(t, err)
+	var ackEnv Envelope
+	require.NoError(t, json.Unmarshal(ackBytes, &ackEnv))
+	require.Equal(t, MsgServerAck, ackEnv.Type)
+	require.Eventually(t, func() bool {
+		gen := orch.Gateway().CurrentConnGen(env.Id)
+		if gen == 0 {
+			return false
+		}
+		orch.mu.Lock()
+		ready := orch.helloCompletedGen[env.Id] == gen
+		orch.mu.Unlock()
+		return ready
+	}, 2*time.Second, 5*time.Millisecond)
+
 	// Seed authorized and unauthorized file infos before creating thread with attachments.
 	bot, err := orch.EnsureSystemAgentBot(rctx)
 	require.NoError(t, err)
@@ -512,4 +540,3 @@ func TestOrchestratorDispatchRunToRunnerDeliversScopedRunToken(t *testing.T) {
 	assert.True(t, verified.Claims.AllowsFileID(goodFileID))
 	assert.False(t, verified.Claims.AllowsFileID(otherChannelFileID))
 }
-

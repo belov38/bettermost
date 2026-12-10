@@ -166,6 +166,7 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 	delete(o.activeRunMeta, runID)
 	delete(o.queuedRunPrompt, runID)
 	delete(o.dispatchedRuns, runID)
+	delete(o.admittedOnGen, runID)
 	delete(o.dispatchedHandoff, runID)
 	if set := o.activeEnvRuns[envID]; set != nil {
 		delete(set, runID)
@@ -178,9 +179,37 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 
 // --- Outbound routed command helpers (local fast-path -> live remote peer -> ErrRunnerNotConnected) ---
 
+// sendLocalStartTurnVerified enforces verified-absence admission at the exact start_turn send
+// boundary pinned to curGen: a pre-existing/recovered queued run (not freshly admitted on curGen)
+// MUST NOT be sent to a runner whose hello inventory is incomplete or unverified (protecting cold
+// pods with empty local dispatchedRuns maps across hello drain, timer drain, and remote RPC, Major #2).
+func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID string, payload ServerStartTurnPayload) (uint64, error) {
+	if o.gateway == nil {
+		return 0, ErrRunnerNotConnected
+	}
+	curGen := o.gateway.CurrentConnGen(envID)
+	if curGen == 0 {
+		return 0, ErrRunnerNotConnected
+	}
+	o.mu.Lock()
+	verifiedHello := o.helloCompletedGen[envID] == curGen
+	freshlyAdmitted := payload.RunID != "" && o.admittedOnGen[payload.RunID] == curGen
+	o.mu.Unlock()
+	if !verifiedHello && !freshlyAdmitted {
+		return 0, ErrRunnerNotConnected
+	}
+	if err := o.gateway.SendCommandSyncForGen(ctx, envID, curGen, MsgServerStartTurn, payload); err != nil {
+		if errors.Is(err, ErrRunnerConnChanged) {
+			return 0, ErrRunnerNotConnected
+		}
+		return 0, err
+	}
+	return curGen, nil
+}
+
 func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload) (uint64, bool, error) {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
+		gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload)
 		return gen, false, err
 	}
 	if target := o.resolvePresentPeerForEnv(masterCtx, envID); target != "" {
@@ -265,9 +294,18 @@ func (o *Orchestrator) sendInterruptTurnForCancelGen(masterCtx request.CTX, envI
 			return true, err
 		}
 		if connGen != 0 {
+			// NEVER send interrupt_turn to a live local socket that has not verified ownership
+			// of this run on connGen (e.g. an unverified replacement socket registered before
+			// hello claims the run, Major #3).
+			if o.verifiedInterruptGenForRun(envID, nil, payload.RunID) != connGen {
+				return true, ErrRunnerNotConnected
+			}
 			intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
 			defer cancel()
 			_, err := o.gateway.SendCommandSyncForGenWithOutcome(intCtx, envID, connGen, MsgServerInterruptTurn, payload)
+			if errors.Is(err, ErrRunnerConnChanged) {
+				return true, ErrRunnerNotConnected
+			}
 			return true, err
 		}
 	} else if requiredGen > 0 {
@@ -528,7 +566,7 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 		}
 	}
 
-	gen, err := o.gateway.SendCommandSyncWithGen(ctx, envID, MsgServerStartTurn, payload)
+	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload)
 	if err != nil {
 		return 0, err
 	}
@@ -565,7 +603,26 @@ func (o *Orchestrator) HandleRemoteInterruptTurnSync(ctx context.Context, envID 
 	if o.gateway == nil {
 		return ErrRunnerNotConnected
 	}
-	return o.gateway.SendCommandSync(ctx, envID, MsgServerInterruptTurn, payload)
+	var run *model.AgentRun
+	if o.store != nil && payload.RunID != "" {
+		var logger mlog.LoggerIFace
+		if o.host != nil {
+			logger = o.host.Logger()
+		}
+		masterCtx := store.RequestContextWithMaster(request.EmptyContext(logger).WithContext(ctx))
+		if r, gErr := o.store.GetRun(masterCtx, payload.RunID); gErr == nil {
+			run = r
+		}
+	}
+	verifiedGen := o.verifiedInterruptGenForRun(envID, run, payload.RunID)
+	if verifiedGen == 0 {
+		return ErrRunnerNotConnected
+	}
+	_, err := o.gateway.SendCommandSyncForGenWithOutcome(ctx, envID, verifiedGen, MsgServerInterruptTurn, payload)
+	if errors.Is(err, ErrRunnerConnChanged) {
+		return ErrRunnerNotConnected
+	}
+	return err
 }
 
 func (o *Orchestrator) HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error {

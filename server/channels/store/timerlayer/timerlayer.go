@@ -1812,6 +1812,22 @@ func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx r
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func() error) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ExecuteFencedForEnvAndRun(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ExecuteFencedForEnvAndRun", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
 	start := time.Now()
 

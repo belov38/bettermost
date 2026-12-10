@@ -1811,6 +1811,114 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, reqs)
 		})
+
+		t.Run("ExecuteFencedForEnvAndRun_SerializesWithForceSuspendAndOwnershipTransfer", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "R15 M4 PG Fence Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   model.NewId(),
+			})
+			require.NoError(t, err)
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			run, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+
+			// 1) Pod A holds ExecuteFencedForEnvAndRun (AgentEnvironments FOR UPDATE -> AgentRuns FOR UPDATE);
+			// Pod B's InterruptAllActiveRuns MUST block on Postgres row lock until Pod A finishes fn and commits!
+			insideFn := make(chan struct{})
+			releaseFn := make(chan struct{})
+			var orderMu sync.Mutex
+			var order []string
+
+			fenceDone := make(chan error, 1)
+			go func() {
+				executed, fErr := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-a", true, func() error {
+					close(insideFn)
+					<-releaseFn
+					orderMu.Lock()
+					order = append(order, "podA_continue_published")
+					orderMu.Unlock()
+					return nil
+				})
+				if fErr != nil {
+					fenceDone <- fErr
+					return
+				}
+				if !executed {
+					fenceDone <- errors.New("expected ExecuteFencedForEnvAndRun to execute while pod-a owns active run")
+					return
+				}
+				fenceDone <- nil
+			}()
+			<-insideFn
+
+			suspendDone := make(chan error, 1)
+			go func() {
+				_, iErr := hs.InterruptAllActiveRuns(rctx, env.Id, "environment_suspended", "Suspended", now+10)
+				orderMu.Lock()
+				order = append(order, "podB_interrupt_committed")
+				orderMu.Unlock()
+				suspendDone <- iErr
+			}()
+
+			// Confirm Pod B's InterruptAllActiveRuns is genuinely blocked on Postgres row lock!
+			select {
+			case iErr := <-suspendDone:
+				t.Fatalf("InterruptAllActiveRuns completed BEFORE ExecuteFencedForEnvAndRun released row lock (err=%v)", iErr)
+			case <-time.After(120 * time.Millisecond):
+			}
+
+			close(releaseFn)
+			require.NoError(t, <-fenceDone)
+			require.NoError(t, <-suspendDone)
+
+			orderMu.Lock()
+			assert.Equal(t, []string{"podA_continue_published", "podB_interrupt_committed"}, order)
+			orderMu.Unlock()
+
+			// 2) After InterruptAllActiveRuns committed terminal status, ExecuteFencedForEnvAndRun MUST abort!
+			calledAfterCancel := false
+			executedAfterCancel, err := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-a", true, func() error {
+				calledAfterCancel = true
+				return nil
+			})
+			require.NoError(t, err)
+			assert.False(t, executedAfterCancel)
+			assert.False(t, calledAfterCancel)
+
+			// 3) After ownership transfers to pod-b on a fresh active run, pod-a's ExecuteFencedForEnvAndRun MUST abort!
+			run2, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-b", now+20))
+			calledAfterHandoff := false
+			executedAfterHandoff, err := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run2.Id, "pod-a", true, func() error {
+				calledAfterHandoff = true
+				return nil
+			})
+			require.NoError(t, err)
+			assert.False(t, executedAfterHandoff)
+			assert.False(t, calledAfterHandoff)
+		})
 	})
 }
 

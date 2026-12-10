@@ -999,6 +999,11 @@ func (m *memHarnessStore) CountActiveRunsByEnv(_ request.CTX, envID string) (int
 }
 
 func (m *memHarnessStore) InterruptAllActiveRuns(_ request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
+	if envID != "" {
+		emu := m.envTxMutex(envID)
+		emu.Lock()
+		defer emu.Unlock()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if completedAt <= 0 {
@@ -1538,6 +1543,42 @@ func (m *memHarnessStore) ExpireRuntimeRequestAndReconcileRun(_ request.CTX, run
 		RemainingPending: pending,
 		DerivedRunStatus: derived,
 	}, nil
+}
+
+func (m *memHarnessStore) ExecuteFencedForEnvAndRun(
+	rctx request.CTX,
+	envID string,
+	runID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	fn func() error,
+) (bool, error) {
+	if envID == "" || runID == "" || fn == nil {
+		return false, nil
+	}
+	if rctx != nil && rctx.Context() != nil {
+		if err := rctx.Context().Err(); err != nil {
+			return false, err
+		}
+	}
+	emu := m.envTxMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	m.mu.RLock()
+	env, envOK := m.envs[envID]
+	run, runOK := m.runs[runID]
+	valid := envOK && env != nil && env.DeleteAt == 0 && env.Status != model.AgentEnvStatusSuspended &&
+		(!requireNodeMatch || strings.TrimSpace(env.ConnectedNodeId) == expectedNodeID) &&
+		runOK && run != nil && !run.Status.IsTerminal()
+	m.mu.RUnlock()
+	if !valid {
+		return false, nil
+	}
+	if err := fn(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *memHarnessStore) ConfirmRuntimeRequestDeliveryFenced(

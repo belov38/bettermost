@@ -1631,6 +1631,34 @@ func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CT
 	return r0, r1
 }
 
+// ExecuteFencedForEnvAndRun provides a mock function with given fields: rctx, envID, runID, expectedNodeID, requireNodeMatch, fn
+func (_m *AgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func() error) (bool, error) {
+	ret := _m.Called(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ExecuteFencedForEnvAndRun")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, func() error) (bool, error)); ok {
+		return rf(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, func() error) bool); ok {
+		r0 = rf(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, func() error) error); ok {
+		r1 = rf(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // ExpireRuntimeRequestAndReconcileRun provides a mock function with given fields: rctx, runID, requestID, nativeRequestID, resolvedAt
 func (_m *AgentHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
 	ret := _m.Called(rctx, runID, requestID, nativeRequestID, resolvedAt)

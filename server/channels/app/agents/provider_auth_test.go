@@ -43,11 +43,12 @@ func connectMockAuthRunner(t *testing.T, orch *Orchestrator, env *model.AgentEnv
 	t.Cleanup(func() { _ = ws.Close() })
 
 	hello, err := NewEnvelope(MsgRunnerHello, RunnerHelloPayload{
-		EnvironmentID:   env.Id,
-		RunnerVersion:   "0.2.0",
-		ProtocolVersion: ProtocolVersion,
-		WorkspaceRoot:   env.WorkspaceRoot,
-		Providers:       providers,
+		EnvironmentID:      env.Id,
+		RunnerVersion:      "0.2.0",
+		ProtocolVersion:    ProtocolVersion,
+		WorkspaceRoot:      env.WorkspaceRoot,
+		Providers:          providers,
+		ActiveRunsComplete: true,
 	})
 	require.NoError(t, err)
 	require.NoError(t, ws.WriteJSON(hello))
@@ -77,6 +78,18 @@ func connectMockAuthRunner(t *testing.T, orch *Orchestrator, env *model.AgentEnv
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for hello server.ack")
 	}
+	// Wait for onRunnerReadyWithInfo to record helloCompletedGen so immediate StartTurn/RPC calls
+	// do not race with hello completion on the server goroutine.
+	require.Eventually(t, func() bool {
+		gen := orch.Gateway().CurrentConnGen(env.Id)
+		if gen == 0 {
+			return false
+		}
+		orch.mu.Lock()
+		ready := orch.helloCompletedGen[env.Id] == gen
+		orch.mu.Unlock()
+		return ready
+	}, 2*time.Second, 5*time.Millisecond)
 
 	return ws, frames
 }

@@ -180,13 +180,14 @@ func (r *MockRunner) connectWithActiveRuns(ctx context.Context, activeRuns []age
 	r.mu.Unlock()
 
 	if err := r.sendMessage(agents.MsgRunnerHello, 0, agents.RunnerHelloPayload{
-		EnvironmentID:   r.cfg.EnvironmentID,
-		RunnerVersion:   "mock-0.1.0",
-		ProtocolVersion: agents.ProtocolVersion,
-		WorkspaceRoot:   r.cfg.WorkspaceRoot,
-		PodName:         "mock-runner-0",
-		Providers:       r.cfg.Providers,
-		ActiveRuns:      activeRuns,
+		EnvironmentID:      r.cfg.EnvironmentID,
+		RunnerVersion:      "mock-0.1.0",
+		ProtocolVersion:    agents.ProtocolVersion,
+		WorkspaceRoot:      r.cfg.WorkspaceRoot,
+		PodName:            "mock-runner-0",
+		Providers:          r.cfg.Providers,
+		ActiveRuns:         activeRuns,
+		ActiveRunsComplete: true,
 	}); err != nil {
 		_ = conn.Close()
 		return err

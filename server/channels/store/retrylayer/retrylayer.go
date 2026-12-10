@@ -2140,6 +2140,11 @@ func (s *RetryLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx r
 	return s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, opts, deliverFn)
 }
 
+func (s *RetryLayerAgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func() error) (bool, error) {
+	// Never retry blindly because fn performs a side-effecting publication.
+	return s.AgentHarnessStore.ExecuteFencedForEnvAndRun(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
+}
+
 func (s *RetryLayerAgentHarnessStore) ExpireRuntimeRequestAndReconcileRun(rctx request.CTX, runID string, requestID string, nativeRequestID string, resolvedAt int64) (*model.RuntimeRequestReconcileResult, error) {
 
 	tries := 0

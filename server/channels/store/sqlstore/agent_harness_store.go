@@ -2406,6 +2406,32 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 		completedAt = model.GetMillis()
 	}
 
+	ctx := context.Background()
+	if rctx != nil && rctx.Context() != nil {
+		ctx = rctx.Context()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return 0, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	// Acquire canonical AgentEnvironments FOR UPDATE lock before mutating AgentRuns so
+	// cross-pod force-suspend/delete strictly serializes with ExecuteFencedForEnvAndRun
+	// and ConfirmRuntimeRequestDeliveryFenced (Major #4).
+	if envID != "" {
+		lockEnvQuery := s.getQueryBuilder().
+			Select("id").
+			From(agentEnvironmentsTable).
+			Where(sq.Eq{"id": envID}).
+			Suffix("FOR UPDATE")
+		var lockedEnvID string
+		if lockErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); lockErr != nil && lockErr != sql.ErrNoRows {
+			err = errors.Wrapf(lockErr, "failed to lock AgentEnvironment id=%s on InterruptAllActiveRuns", envID)
+			return 0, err
+		}
+	}
+
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("id").
 		From(agentThreadsTable).
@@ -2424,13 +2450,16 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, envID st
 		Where(sq.Eq{"status": activeAgentRunStatuses}).
 		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
 
-	res, err := s.GetMaster().ExecBuilder(query)
+	res, err := tx.ExecBuilder(query)
 	if err != nil {
 		return 0, errors.Wrapf(err, "failed to interrupt active AgentRuns for env=%s", envID)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, errors.Wrap(err, "failed to read RowsAffected on InterruptAllActiveRuns")
+	}
+	if err = tx.Commit(); err != nil {
+		return 0, errors.Wrap(err, "commit_transaction")
 	}
 	return n, nil
 }
@@ -4043,6 +4072,119 @@ func (s *SqlAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(
 		DerivedRunStatus: derivedStatus,
 		UpdatedThread:    updatedThread,
 	}, nil
+}
+
+// ExecuteFencedForEnvAndRun holds canonical PostgreSQL FOR UPDATE row locks on
+// AgentEnvironments -> AgentRuns, verifies the environment is active/non-deleted/non-suspended
+// and owned by expectedNodeID (when requireNodeMatch is true) and the run is non-terminal, and
+// invokes fn while STILL holding both PostgreSQL row locks so cross-pod side effects (such as
+// publishing approval "continue" vs force-suspend/cancel "cancel") are strictly totally ordered
+// across pods (Major #4).
+func (s *SqlAgentHarnessStore) ExecuteFencedForEnvAndRun(
+	rctx request.CTX,
+	envID string,
+	runID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	fn func() error,
+) (bool, error) {
+	if envID == "" || runID == "" || fn == nil {
+		return false, nil
+	}
+	parentCtx := context.Background()
+	if rctx != nil && rctx.Context() != nil {
+		parentCtx = rctx.Context()
+	}
+	if err := parentCtx.Err(); err != nil {
+		return false, err
+	}
+
+	lockCtx, lockCancel := context.WithTimeout(parentCtx, fencedDeliveryLockTimeout)
+	lockDeadline, hasDL := lockCtx.Deadline()
+	if !hasDL {
+		lockDeadline = time.Now().Add(fencedDeliveryLockTimeout)
+	}
+	txCtx, txCancel := context.WithCancel(context.Background())
+	tx, closeConn, err := s.GetMaster().BeginBounded(lockCtx, txCtx, nil)
+	if err != nil {
+		lockCancel()
+		txCancel()
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer func() {
+		finalizeTransactionX(tx, &err)
+		txCancel()
+		closeConn()
+	}()
+
+	tx.SetTransportDeadline(lockDeadline)
+	tx.ctx = lockCtx
+
+	var envRow struct {
+		ConnectedNodeID string `db:"connectednodeid"`
+		Status          string `db:"status"`
+		DeleteAt        int64  `db:"deleteat"`
+	}
+	envQuery := s.getQueryBuilder().
+		Select("connectednodeid", "status", "deleteat").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{"id": envID}).
+		Suffix("FOR UPDATE")
+	if err = tx.GetBuilder(&envRow, envQuery); err != nil {
+		lockCancel()
+		if err == sql.ErrNoRows {
+			tx.ClearTransportDeadline()
+			err = nil
+			return false, nil
+		}
+		tx.PoisonAndClose()
+		return false, errors.Wrapf(err, "failed to lock AgentEnvironment id=%s on ExecuteFencedForEnvAndRun", envID)
+	}
+	if envRow.DeleteAt != 0 || model.AgentEnvironmentStatus(envRow.Status) == model.AgentEnvStatusSuspended {
+		tx.ClearTransportDeadline()
+		lockCancel()
+		return false, nil
+	}
+	if requireNodeMatch && strings.TrimSpace(envRow.ConnectedNodeID) != expectedNodeID {
+		tx.ClearTransportDeadline()
+		lockCancel()
+		return false, nil
+	}
+
+	var rawRunStatus string
+	runQuery := s.getQueryBuilder().
+		Select("status").
+		From(agentRunsTable).
+		Where(sq.Eq{"id": runID}).
+		Suffix("FOR UPDATE")
+	if err = tx.GetBuilder(&rawRunStatus, runQuery); err != nil {
+		lockCancel()
+		if err == sql.ErrNoRows {
+			tx.ClearTransportDeadline()
+			err = nil
+			return false, nil
+		}
+		tx.PoisonAndClose()
+		return false, errors.Wrapf(err, "failed to lock AgentRun id=%s on ExecuteFencedForEnvAndRun", runID)
+	}
+	if model.AgentRunStatus(rawRunStatus).IsTerminal() {
+		tx.ClearTransportDeadline()
+		lockCancel()
+		return false, nil
+	}
+
+	tx.ClearTransportDeadline()
+	lockCancel()
+	tx.ctx = nil
+
+	if err = fn(); err != nil {
+		return false, err
+	}
+	if commitErr := tx.CommitWithDeadline(fencedDeliveryConfirmTimeout, txCancel); commitErr != nil {
+		err = errors.Wrap(commitErr, "commit_transaction")
+		return false, err
+	}
+	return true, nil
 }
 
 // RevertRuntimeRequestToPending atomically reverts an undelivered pending_delivery claim back to
