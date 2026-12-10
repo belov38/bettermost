@@ -2147,7 +2147,7 @@ const AdminDefinition: AdminDefinitionType = {
                             type: 'bool',
                             key: 'LogSettings.EnableConsole',
                             label: defineMessage({id: 'admin.log.consoleTitle', defaultMessage: 'Output logs to console: '}),
-                            help_text: defineMessage({id: 'admin.log.consoleDescription', defaultMessage: 'When true, server writes log messages to the standard output stream (stdout) based on the console level option. Changing this setting requires a server restart before taking effect.'}),
+                            help_text: defineMessage({id: 'admin.log.consoleDescriptionStdout', defaultMessage: 'When true, server writes log messages to the standard output stream (stdout) based on the console level option. Changing this setting requires a server restart before taking effect.'}),
                             isDisabled: it.not(it.userHasWritePermissionOnResource(RESOURCE_KEYS.ENVIRONMENT.LOGGING)),
                         },
                         {

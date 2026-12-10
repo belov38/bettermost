@@ -48,6 +48,17 @@ func TestLogRing(t *testing.T) {
 		assert.Equal(t, []string{"abcd"}, r.Lines())
 	})
 
+	t.Run("keeps oversized JSON records valid JSON and valid UTF-8", func(t *testing.T) {
+		r := newLogRing(10, 1<<20, 160)
+		bigMsg := strings.Repeat("🔥", 100)
+		writeLines(t, r, fmt.Sprintf(`{"timestamp":"2026-12-10 00:00:00.000 Z","level":"info","msg":%q}`, bigMsg))
+		lines := r.Lines()
+		require.Len(t, lines, 1)
+		assert.LessOrEqual(t, len(lines[0]), 160)
+		assert.Contains(t, lines[0], `"truncated":true`)
+		assert.Contains(t, lines[0], `"level":"info"`)
+	})
+
 	t.Run("splits a write holding several lines and skips empty ones", func(t *testing.T) {
 		r := newLogRing(10, 1<<20, 1<<10)
 		_, err := r.Write([]byte("x\n\ny\n"))

@@ -77,7 +77,9 @@ type PlatformService struct {
 	isFirstUserAccountLock sync.Mutex
 	isFirstUserAccount     atomic.Bool
 
-	logger *mlog.Logger
+	// logConfigMu serializes target replacement and logRing attachment across concurrent reloads
+	logConfigMu sync.Mutex
+	logger      *mlog.Logger
 	// logRing keeps the newest log lines, for the System Console, the cluster logs query and the
 	// Support Packet
 	logRing *logRing

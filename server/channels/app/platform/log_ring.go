@@ -5,8 +5,10 @@ package platform
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
@@ -55,7 +57,7 @@ func (r *logRing) Write(p []byte) (int, error) {
 			continue
 		}
 		if len(line) > r.maxLineBytes {
-			line = line[:r.maxLineBytes]
+			line = truncateRingLine(line, r.maxLineBytes)
 		}
 		r.push(string(line))
 	}
@@ -97,6 +99,65 @@ func (r *logRing) Bytes() []byte {
 		return nil
 	}
 	return []byte(strings.Join(lines, "\n") + "\n")
+}
+
+// truncateRingLine caps an oversized log line to maxBytes without splitting multibyte UTF-8 runes.
+// For valid JSON log records, it emits a compact valid JSON object preserving timestamp, level,
+// a UTF-8-safe message prefix, and a truncated indicator so downstream JSON log filters keep working.
+func truncateRingLine(line []byte, maxBytes int) []byte {
+	if len(line) <= maxBytes || maxBytes <= 0 {
+		return line
+	}
+	var raw struct {
+		Timestamp string `json:"timestamp"`
+		Level     string `json:"level"`
+		Msg       string `json:"msg"`
+	}
+	if len(line) > 0 && line[0] == '{' && json.Unmarshal(line, &raw) == nil && (raw.Timestamp != "" || raw.Level != "" || raw.Msg != "") {
+		type truncatedRecord struct {
+			Timestamp string `json:"timestamp,omitempty"`
+			Level     string `json:"level,omitempty"`
+			Msg       string `json:"msg,omitempty"`
+			Truncated bool   `json:"truncated"`
+		}
+		rec := truncatedRecord{
+			Timestamp: raw.Timestamp,
+			Level:     raw.Level,
+			Truncated: true,
+		}
+		if base, err := json.Marshal(rec); err == nil && len(base) <= maxBytes {
+			budget := maxBytes - len(base) - len(`,"msg":""`)
+			if budget > 0 && raw.Msg != "" {
+				rec.Msg = trimUTF8Bytes(raw.Msg, budget)
+				for {
+					encoded, mErr := json.Marshal(rec)
+					if mErr == nil && len(encoded) <= maxBytes {
+						return encoded
+					}
+					if len(rec.Msg) == 0 {
+						break
+					}
+					rec.Msg = trimUTF8Bytes(rec.Msg, len(rec.Msg)/2)
+				}
+			}
+			return base
+		}
+	}
+	return []byte(trimUTF8Bytes(string(line), maxBytes))
+}
+
+func trimUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 // addLogRingTarget adds the target that writes logger's records to the ring, as JSON, at the

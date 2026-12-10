@@ -26,6 +26,7 @@ func TestGetMattermostLog(t *testing.T) {
 	th := Setup(t)
 
 	th.Service.Log().Info("ring buffer log test message")
+	require.NoError(t, th.Service.Logger().Flush())
 
 	fileData, err := th.Service.GetLogFile(th.Context)
 	require.NoError(t, err)

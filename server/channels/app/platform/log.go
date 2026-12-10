@@ -36,11 +36,16 @@ func (ps *PlatformService) ReconfigureLogger() error {
 
 // initLogging initializes and configures the logger(s). This may be called more than once.
 func (ps *PlatformService) initLogging() error {
+	ps.logConfigMu.Lock()
+	defer ps.logConfigMu.Unlock()
+
+	cfg := ps.Config()
+
 	// create the app logger if needed
 	if ps.logger == nil {
 		var err error
 		ps.logger, err = mlog.NewLogger(
-			mlog.MaxFieldLen(*ps.Config().LogSettings.MaxFieldSize),
+			mlog.MaxFieldLen(*cfg.LogSettings.MaxFieldSize),
 			mlog.StackFilter("log"),
 		)
 		if err != nil {
@@ -50,15 +55,15 @@ func (ps *PlatformService) initLogging() error {
 
 	// Validate log and audit file paths before configuring any target. ConfigureTargets opens
 	// the target files, so a check placed after it would already have written outside the root.
-	logPathErr := config.ValidateLogPaths(ps.Config(), ps.recordActiveManagedDirs(ps.Config()), ps.getLogRootPath())
-	if logPathErr != nil && config.IsLogPathEnforcementEnabled(ps.Config()) {
+	logPathErr := config.ValidateLogPaths(cfg, ps.recordActiveManagedDirs(cfg), ps.getLogRootPath())
+	if logPathErr != nil && config.IsLogPathEnforcementEnabled(cfg) {
 		// At startup this aborts the boot via platform.New. On a config reload it leaves the
 		// previously configured (valid) targets in place, so the offending file is never opened.
 		return logPathErr
 	}
 
 	// configure app logger. This will replace any existing targets with new ones as defined in the config.
-	if err := ps.ConfigureLogger("logging", ps.logger, &ps.Config().LogSettings); err != nil {
+	if err := ps.ConfigureLogger("logging", ps.logger, &cfg.LogSettings); err != nil {
 		// if the config is locked then a unit test has already configured and locked the logger; not an error.
 		if !errors.Is(err, mlog.ErrConfigurationLock) {
 			// revert to default logger if the config is invalid
@@ -71,7 +76,7 @@ func (ps *PlatformService) initLogging() error {
 		// The test's targets stay as they are, so the ring is added to them once
 		var ringErr error
 		ps.logRingLockedOnce.Do(func() {
-			ringErr = ps.addLogRingTarget(ps.logger, &ps.Config().LogSettings)
+			ringErr = ps.addLogRingTarget(ps.logger, &cfg.LogSettings)
 		})
 		if ringErr != nil {
 			return ringErr
@@ -181,10 +186,9 @@ func (ps *PlatformService) GetLogsSkipSend(rctx request.CTX, page, perPage int, 
 	return lines, nil
 }
 
-// GetLogFile returns the log lines this node keeps in memory as a log file.
+// GetLogFile returns the log lines already committed to memory on this node as a log file,
+// without flushing unrelated logger targets.
 func (ps *PlatformService) GetLogFile(_ request.CTX) (*model.FileData, error) {
-	_ = ps.Log().Flush()
-
 	return &model.FileData{
 		Filename: config.LogFilename,
 		Body:     ps.logRing.Bytes(),
