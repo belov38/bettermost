@@ -50,8 +50,10 @@ roleRef:
   name: {{ include "bettermost.serverName" . }}-agent-provisioner
 {{- if .Values.agents.networkPolicy.enabled }}
 ---
-# Runner pods dial the server Service directly. Network policies are additive,
-# so this allow rule sits next to any default-deny policy on the runners.
+# Baseline isolation policy for agent runner pods (aligned with deploy/k8s/agents/02-networkpolicy.yaml):
+# - Ingress: deny all (runners dial outbound via WSS only).
+# - Egress: allow cluster DNS, public HTTPS/WSS (blocking RFC1918, link-local/metadata, CGNAT),
+#   and direct traffic to this release's Bettermost server pods.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -64,16 +66,47 @@ spec:
     matchLabels:
       app.kubernetes.io/name: bettermost-agent-runner
   policyTypes:
+    - Ingress
     - Egress
+  ingress: []
   egress:
+    # 1. Cluster DNS (CoreDNS / kube-dns)
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # 2. Public HTTPS/WSS (LLM APIs, git, external Bettermost WSS endpoint); blocks private/metadata CIDRs.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+      ports:
+        - protocol: TCP
+          port: 443
+    # 3. Direct access to this release's Bettermost server pods.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
           podSelector:
             matchLabels:
               {{- include "bettermost.serverSelectorLabels" . | nindent 14 }}
       ports:
+        - protocol: TCP
+          port: 443
         - protocol: TCP
           port: 8065
 {{- end }}

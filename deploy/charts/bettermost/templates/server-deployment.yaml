@@ -189,8 +189,10 @@ spec:
               value: "k8s"
             - name: MM_HARNESSSETTINGS_RUNNERIMAGE
               value: {{ .Values.agents.runnerImage | quote }}
+            {{- with (include "bettermost.runnerWsEndpointUrl" .) }}
             - name: MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL
-              value: {{ include "bettermost.runnerWsEndpointUrl" . | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             - name: MM_HARNESSSETTINGS_K8S_ENABLE
               value: "true"
             - name: MM_HARNESSSETTINGS_K8S_NAMESPACE

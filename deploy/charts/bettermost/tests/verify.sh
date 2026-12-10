@@ -135,14 +135,26 @@ has "PDB can be forced on" "$(only quickstart-values.yaml pdb.yaml --set pdb.ena
 
 echo "== AI Agents"
 server="$(only agents-values.yaml server-deployment.yaml)"
-[[ "$(env_value "$server" MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL)" == "value: \"ws://rel-bettermost-server.$NS.svc.cluster.local:8065/api/v4/harness/runner/ws\"" ]] && ok "internal runner WS URL" || bad "internal runner WS URL: $(env_value "$server" MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL)"
+lacks "no plaintext ws:// runner endpoint by default" "$server" "ws://"
+lacks "omits explicit runner WS URL when derived from https siteUrl" "$server" "MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL"
+[[ "$(env_value "$server" MM_SERVICESETTINGS_SITEURL)" == 'value: "https://chat.example.com"' ]] && ok "https siteUrl for runner derivation" || bad "https siteUrl for runner derivation"
+server_wss="$(only agents-values.yaml server-deployment.yaml --set agents.runnerWsEndpointUrl=wss://runners.example.com/api/v4/harness/runner/ws)"
+[[ "$(env_value "$server_wss" MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL)" == 'value: "wss://runners.example.com/api/v4/harness/runner/ws"' ]] && ok "explicit wss runner URL" || bad "explicit wss runner URL"
 [[ "$(env_value "$server" MM_HARNESSSETTINGS_K8S_NAMESPACE)" == 'value: "bettermost-runners"' ]] && ok "runners namespace" || bad "runners namespace"
 rbac="$(only agents-values.yaml agents-rbac.yaml)"
 has "RoleBinding in runners namespace" "$rbac" "namespace: bettermost-runners"
 has "binds server ServiceAccount" "$rbac" "name: rel-bettermost-server"
 lacks "no secret list/watch" "$rbac" '"list"'
+has "runner NetworkPolicy allows DNS" "$rbac" "port: 53"
+has "runner NetworkPolicy allows public HTTPS" "$rbac" "port: 443"
+has "runner NetworkPolicy blocks metadata CIDR" "$rbac" "169.254.0.0/16"
+has "runner NetworkPolicy allows server port" "$rbac" "port: 8065"
 server_off="$(only quickstart-values.yaml server-deployment.yaml)"
 lacks "harness off when agents disabled" "$server_off" "MM_HARNESSSETTINGS_K8S_ENABLE"
+
+echo "== label quoting for numeric nameOverride"
+numeric_server="$(only quickstart-values.yaml server-deployment.yaml --set-string nameOverride=123)"
+has "numeric nameOverride is quoted string" "$numeric_server" 'app.kubernetes.io/name: "123"'
 
 echo "== required values fail fast"
 fails_with "database secret required" "database.existingSecret is required" quickstart-values.yaml --set database.existingSecret=
@@ -150,6 +162,8 @@ fails_with "external S3 needs bucket" "s3.bucket is required" ha-cloud-values.ya
 fails_with "external S3 needs endpoint" "s3.endpoint is required" ha-cloud-values.yaml --set s3.endpoint=
 fails_with "cluster cannot be off with replicas" "cluster.enabled cannot be false" agents-values.yaml --set cluster.enabled=false
 fails_with "ingress needs host" "ingress.host is required" quickstart-values.yaml --set ingress.enabled=true
+fails_with "agents refuses plaintext ws://" "must use wss:// or https://" agents-values.yaml --set agents.runnerWsEndpointUrl=ws://plain.local:8065/ws
+fails_with "agents requires https siteUrl or explicit wss" "requires either an https:// siteUrl" agents-values.yaml --set siteUrl=http://insecure.local
 
 if command -v kubeconform >/dev/null; then
 	echo "== kubeconform"

@@ -26,10 +26,10 @@
 {{- end }}
 
 {{- define "bettermost.labels" -}}
-helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
-app.kubernetes.io/name: {{ include "bettermost.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" | quote }}
+app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 app.kubernetes.io/part-of: bettermost
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
@@ -37,14 +37,14 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
 
 {{- define "bettermost.serverSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "bettermost.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 app.kubernetes.io/component: server
 {{- end }}
 
 {{- define "bettermost.s3SelectorLabels" -}}
-app.kubernetes.io/name: {{ include "bettermost.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/name: {{ include "bettermost.name" . | quote }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 app.kubernetes.io/component: s3
 {{- end }}
 
@@ -92,11 +92,7 @@ app.kubernetes.io/component: s3
 {{- end }}
 
 {{- define "bettermost.runnerWsEndpointUrl" -}}
-{{- if .Values.agents.runnerWsEndpointUrl }}
-{{- .Values.agents.runnerWsEndpointUrl }}
-{{- else }}
-{{- printf "ws://%s.%s.svc.cluster.local:%d/api/v4/harness/runner/ws" (include "bettermost.serverName" .) .Release.Namespace (int .Values.service.port) }}
-{{- end }}
+{{- .Values.agents.runnerWsEndpointUrl | trim }}
 {{- end }}
 
 {{/* Fails rendering early with a readable message when required values are missing. */}}
@@ -117,5 +113,15 @@ app.kubernetes.io/component: s3
 {{- end }}
 {{- if and (eq (include "bettermost.multiReplica" .) "true") (not .Values.database.configInDatabase) }}
 {{- fail "database.configInDatabase must stay true with more than one server replica, or config changes would not reach every pod" }}
+{{- end }}
+{{- if .Values.agents.enabled }}
+{{- $explicitWS := .Values.agents.runnerWsEndpointUrl | trim }}
+{{- if $explicitWS }}
+{{- if not (or (hasPrefix "wss://" $explicitWS) (hasPrefix "https://" $explicitWS)) }}
+{{- fail "agents.runnerWsEndpointUrl must use wss:// or https:// (K8sProvisioner refuses plaintext non-loopback ws://)" }}
+{{- end }}
+{{- else if not (hasPrefix "https://" (.Values.siteUrl | trim)) }}
+{{- fail "agents.enabled requires either an https:// siteUrl or an explicit wss:// agents.runnerWsEndpointUrl" }}
+{{- end }}
 {{- end }}
 {{- end }}

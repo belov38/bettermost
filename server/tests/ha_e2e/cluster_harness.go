@@ -303,10 +303,12 @@ func resolveServerDir(t *testing.T) string {
 func ensureServerBinary(t *testing.T, serverDir string) string {
 	t.Helper()
 	if existing := strings.TrimSpace(os.Getenv("BETTERMOST_E2E_BIN")); existing != "" {
-		st, err := os.Stat(existing)
-		require.NoError(t, err, "BETTERMOST_E2E_BIN=%q not accessible", existing)
-		require.False(t, st.IsDir(), "BETTERMOST_E2E_BIN=%q must be a binary file", existing)
-		return existing
+		absPath, err := filepath.Abs(existing)
+		require.NoError(t, err, "resolve BETTERMOST_E2E_BIN=%q", existing)
+		st, err := os.Stat(absPath)
+		require.NoError(t, err, "BETTERMOST_E2E_BIN=%q not accessible", absPath)
+		require.False(t, st.IsDir(), "BETTERMOST_E2E_BIN=%q must be a binary file", absPath)
+		return absPath
 	}
 
 	binPath := filepath.Join(t.TempDir(), "bettermost")

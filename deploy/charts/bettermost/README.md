@@ -42,7 +42,7 @@ Each pod gets a unique node ID from its pod name (`POD_NAME`).
 
 The built-in versitygw is still one pod on one volume: uploads and downloads pause while it restarts or moves to another node. That is fine for a small team. For storage that survives losing a node, use an external S3 service.
 
-## Cloud HA: external S3 and PgBouncer
+## Cloud HA: external S3 and PostgreSQL
 
 ```yaml
 # values-prod.yaml
@@ -50,17 +50,17 @@ siteUrl: https://chat.example.com
 server:
   replicas: 3
 database:
-  existingSecret: bettermost-db          # may point at PgBouncer / RDS Proxy (transaction mode)
+  existingSecret: bettermost-db          # direct or session-mode PostgreSQL DSN to the primary
 cluster:
   listenerDataSource:
-    existingSecret: bettermost-db-direct # direct, session-mode DSN to the primary
+    existingSecret: bettermost-db-direct # optional separate direct session-mode DSN for LISTEN/NOTIFY
 localS3:
   enabled: false
 s3:
   endpoint: s3.amazonaws.com             # or <account>.r2.cloudflarestorage.com, storage.googleapis.com, a Garage/MinIO host
   bucket: my-bettermost-files
   region: eu-west-1
-  existingSecret: bettermost-s3          # keys accessKeyId / secretAccessKey; omit to use IRSA / Workload Identity
+  existingSecret: bettermost-s3          # keys accessKeyId / secretAccessKey (required for GCS HMAC; omit only for AWS IRSA)
 ingress:
   enabled: true
   className: nginx
@@ -73,7 +73,7 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-body-size: "100m"
 ```
 
-Clustering uses `LISTEN/NOTIFY` and session advisory locks, which a transaction pooler breaks. When `database.existingSecret` goes through PgBouncer or RDS Proxy in transaction mode, set `cluster.listenerDataSource` to a direct session-mode DSN to the primary.
+Startup configuration loading, schema migrations, and clustering (`LISTEN/NOTIFY` and advisory locks) use PostgreSQL session-level advisory locks, which transaction-mode pooling breaks. Point `database.existingSecret` at a direct or session-mode primary DSN (do not run `database.existingSecret` through PgBouncer in transaction mode). If you want `pgcluster` `LISTEN/NOTIFY` on a dedicated direct DSN separate from `database.existingSecret`, set `cluster.listenerDataSource`.
 
 WebSockets stay open for hours. Raise your ingress controller's or load balancer's idle timeouts: the annotations above are for ingress-nginx; AWS ALB uses `alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600`.
 
@@ -89,7 +89,7 @@ agents:
   runnersNamespace: bettermost-runners   # create it first: deploy/k8s/agents/00-namespace.yaml (or agents.createNamespace=true)
 ```
 
-This sets the server's `HarnessSettings` for the Kubernetes provisioner and creates, in the runners namespace, a `Role` and `RoleBinding` for the server's ServiceAccount (the same least-privilege verbs as `deploy/k8s/agents/01-rbac.yaml`) and a `NetworkPolicy` that lets runner pods reach the server pods on port 8065. Runners dial the in-cluster Service by default, `ws://<release>-bettermost-server.<namespace>.svc.cluster.local:8065/api/v4/harness/runner/ws`; set `agents.runnerWsEndpointUrl` to use a public `wss://` URL instead. A runner may connect to any server pod: requests reaching other pods are forwarded to the pod that holds its WebSocket.
+This sets the server's `HarnessSettings` for the Kubernetes provisioner and creates, in the runners namespace, a `Role` and `RoleBinding` for the server's ServiceAccount (the same least-privilege verbs as `deploy/k8s/agents/01-rbac.yaml`) and a baseline `NetworkPolicy` (aligned with `deploy/k8s/agents/02-networkpolicy.yaml`: deny ingress; allow DNS, public HTTPS/WSS excluding private/metadata CIDRs, and this release's server pods). By default `K8sProvisioner` derives `wss://<siteUrl>/api/v4/harness/runner/ws` from your `https://` `siteUrl` (plaintext non-loopback `ws://` is refused by the provisioner); set `agents.runnerWsEndpointUrl` to override with another `wss://` endpoint. A runner may connect to any server pod: requests reaching other pods are forwarded to the pod that holds its WebSocket.
 
 ## Calls
 
@@ -100,8 +100,8 @@ Voice and video calls inside a multi-replica deployment need an external `rtcd` 
 - **Credentials** are generated on first install into the `<release>-bettermost-s3` Secret and reused on upgrade. GitOps tools that render without cluster access (Argo CD) would regenerate them on every sync: create the Secret yourself (keys `accessKeyId`, `secretAccessKey`) and set `localS3.existingSecret`.
 - **Uninstall keeps** the versitygw PVC and its credentials Secret (`helm.sh/resource-policy: keep`). Delete them by hand to drop the files.
 - **Filesystem:** versitygw stores object metadata in extended attributes. On a filesystem without xattr support add `localS3.posixArgs: ["--nometa"]`.
-- **OpenShift:** the `restricted` SCC assigns its own UID; set `server.podSecurityContext` and `localS3.podSecurityContext` to `{}`.
-- **Moving to external S3 later:** copy the bucket (for example `rclone sync` from the versitygw Service to the new bucket), then `helm upgrade --set localS3.enabled=false` with the `s3.*` values.
+- **OpenShift:** the `restricted` SCC assigns its own UID; set `server.podSecurityContext: null` and `localS3.podSecurityContext: null` (Helm merges `{}` with defaults instead of removing them).
+- **Moving to external S3 later:** run an initial sync (`rclone sync` from the versitygw Service to the new bucket), pause writes briefly (e.g. scale `server.replicas=0` or enable maintenance mode), run a final sync so no in-flight uploads are missed, then `helm upgrade --set localS3.enabled=false` with the `s3.*` values and resume replicas.
 
 ## Testing the chart
 

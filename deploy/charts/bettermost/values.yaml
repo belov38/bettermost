@@ -157,8 +157,8 @@ s3:
   region: ""
   useSSL: true
   pathPrefix: ""
-  # Secret with keys accessKeyId and secretAccessKey. Leave empty to use the
-  # pod's cloud identity (IRSA, GKE Workload Identity, ...).
+  # Secret with keys accessKeyId and secretAccessKey. Leave empty only on AWS
+  # with IRSA / EC2 IAM credentials (GCS interoperability requires an HMAC Secret).
   existingSecret: ""
   accessKeyIdKey: accessKeyId
   secretAccessKeyKey: secretAccessKey
@@ -198,10 +198,10 @@ agents:
   runnerImage: ghcr.io/belov38/bettermost-runner:nightly
   # Empty uses the cluster's default StorageClass for runner workspaces.
   storageClassName: ""
-  # Where runners dial the server. Empty = the in-cluster Service:
-  # ws://<fullname>-server.<namespace>.svc.cluster.local:<port>/api/v4/harness/runner/ws
+  # Where runners dial the server (must be wss:// or https://; K8sProvisioner refuses
+  # non-loopback plaintext ws://). Empty derives wss://<siteUrl>/api/v4/harness/runner/ws.
   runnerWsEndpointUrl: ""
-  # Let runner pods reach the server Service on its port (adds an allow rule next
-  # to the provisioner's own default-deny policies).
+  # Baseline NetworkPolicy for runner pods (deny ingress; allow DNS, public HTTPS/WSS
+  # excluding RFC1918/metadata/CGNAT, and this release's Bettermost server pods).
   networkPolicy:
     enabled: true
