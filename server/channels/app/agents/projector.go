@@ -446,6 +446,7 @@ type runStreamState struct {
 	seq              int64
 	status           model.AgentRunStatus
 	text             strings.Builder
+	pendingTail      strings.Builder
 	reasoning        strings.Builder
 	reasoningSig     string
 	toolCalls        []AgentsToolCall
@@ -495,6 +496,13 @@ func NewProjector(cfg ProjectorConfig) *Projector {
 	}
 }
 
+func (st *runStreamState) fullTextLocked() string {
+	if st.hydratedFromPost {
+		return st.text.String()
+	}
+	return st.pendingTail.String()
+}
+
 func (p *Projector) getOrCreateLocked(meta RunProjectionMeta) *runStreamState {
 	st, ok := p.streams[meta.RunID]
 	if !ok {
@@ -539,7 +547,7 @@ func (p *Projector) GetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool
 		ThreadID:       st.meta.ThreadID,
 		PostID:         st.meta.ResponsePostID,
 		Seq:            st.seq,
-		FullText:       st.text.String(),
+		FullText:       st.fullTextLocked(),
 		ReasoningText:  st.reasoning.String(),
 		ToolCalls:      toolCalls,
 		Annotations:    annotations,
@@ -705,15 +713,20 @@ func (p *Projector) HandleReasoningDone(meta RunProjectionMeta, summary string, 
 }
 
 func (p *Projector) HandleTextDelta(rctx request.CTX, meta RunProjectionMeta, delta string) {
+	p.HandleTextDeltaWithActiveCheck(rctx, meta, delta, nil)
+}
+
+// HandleTextDeltaWithActiveCheck hydrates persisted post text into st.text before appending
+// post-reconnect deltas, keeps unhydrated deltas explicitly separated in st.pendingTail (no
+// strings.HasPrefix heuristics), skips checkpoint writes while unhydrated, and aborts stream
+// creation if stillActive returns false after a cold GetPost read (Majors #5 & #6).
+func (p *Projector) HandleTextDeltaWithActiveCheck(rctx request.CTX, meta RunProjectionMeta, delta string, stillActive func() bool) {
 	now := p.nowFn()
 	var shouldCheckpoint bool
 	var fullText string
 	var seq int64
+	var hydrated bool
 
-	// On a cold resuming pod (stream not yet created or not yet hydrated from shared storage),
-	// hydrate the persisted response post prefix outside p.mu BEFORE appending post-reconnect
-	// deltas so accumulated text is ALWAYS persistedPrefix + newDeltas (never overwriting a
-	// longer prefix or dropping a shorter tail, Major #4).
 	p.mu.Lock()
 	existingStream := p.streams[meta.RunID]
 	needsHydrate := existingStream == nil || !existingStream.hydratedFromPost
@@ -737,23 +750,31 @@ func (p *Projector) HandleTextDelta(rctx request.CTX, meta RunProjectionMeta, de
 		} else {
 			hydrateResolved = true
 		}
+		if stillActive != nil && !stillActive() {
+			return
+		}
 	}
 
 	p.mu.Lock()
 	st := p.getOrCreateLocked(meta)
 	if !st.hydratedFromPost && hydrateResolved {
+		st.text.Reset()
 		if hydratedMsg != "" {
-			cur := st.text.String()
-			if !strings.HasPrefix(cur, hydratedMsg) {
-				st.text.Reset()
-				st.text.WriteString(hydratedMsg)
-				st.text.WriteString(cur)
-			}
+			st.text.WriteString(hydratedMsg)
+		}
+		if st.pendingTail.Len() > 0 {
+			st.text.WriteString(st.pendingTail.String())
+			st.pendingTail.Reset()
 		}
 		st.hydratedFromPost = true
 	}
-	st.text.WriteString(delta)
-	fullText = st.text.String()
+	if st.hydratedFromPost {
+		st.text.WriteString(delta)
+	} else {
+		st.pendingTail.WriteString(delta)
+	}
+	hydrated = st.hydratedFromPost
+	fullText = st.fullTextLocked()
 	st.seq++
 	seq = st.seq
 	if now.Sub(st.lastCheckpointAt) >= p.checkpointInterval {
@@ -779,7 +800,33 @@ func (p *Projector) HandleTextDelta(rctx request.CTX, meta RunProjectionMeta, de
 	if shouldCheckpoint && p.postUpdater != nil && meta.ResponsePostID != "" {
 		st.postMu.Lock()
 		if !st.finalized {
-			_ = p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, nil, false)
+			if !hydrated && p.postReader != nil {
+				if post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID); postErr == nil || isStoreNotFound(postErr) {
+					retryMsg := ""
+					if postErr == nil && post != nil && post.DeleteAt == 0 {
+						retryMsg = post.Message
+					}
+					p.mu.Lock()
+					if !st.hydratedFromPost {
+						st.text.Reset()
+						if retryMsg != "" {
+							st.text.WriteString(retryMsg)
+						}
+						if st.pendingTail.Len() > 0 {
+							st.text.WriteString(st.pendingTail.String())
+							st.pendingTail.Reset()
+						}
+						st.hydratedFromPost = true
+					}
+					fullText = st.text.String()
+					hydrated = st.hydratedFromPost
+					p.mu.Unlock()
+				}
+			}
+			// Never overwrite a persisted post with an unhydrated tail (Major #6).
+			if hydrated {
+				_ = p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, nil, false)
+			}
 		}
 		st.postMu.Unlock()
 	}
@@ -1090,7 +1137,54 @@ func (p *Projector) PersistRunTerminal(
 	defer st.postMu.Unlock()
 
 	p.mu.Lock()
-	fullText := st.text.String()
+	hydrated := st.hydratedFromPost
+	hasPendingTail := st.pendingTail.Len() > 0
+	p.mu.Unlock()
+
+	// If this stream never hydrated from the persisted response post (e.g. cold pod where an
+	// earlier GetPost failed transiently), hydrate NOW before persisting terminal text so we
+	// NEVER overwrite a persisted prefix with an unhydrated tail (Major #6).
+	if !hydrated {
+		if p.postReader != nil && meta.ResponsePostID != "" {
+			post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
+			if postErr != nil && !isStoreNotFound(postErr) {
+				if hasPendingTail || finalTextFallback == "" {
+					return "", postErr
+				}
+			} else {
+				baseMsg := ""
+				if postErr == nil && post != nil && post.DeleteAt == 0 {
+					baseMsg = post.Message
+				}
+				p.mu.Lock()
+				if !st.hydratedFromPost {
+					st.text.Reset()
+					if baseMsg != "" {
+						st.text.WriteString(baseMsg)
+					}
+					if st.pendingTail.Len() > 0 {
+						st.text.WriteString(st.pendingTail.String())
+						st.pendingTail.Reset()
+					}
+					st.hydratedFromPost = true
+				}
+				p.mu.Unlock()
+			}
+		} else {
+			p.mu.Lock()
+			if !st.hydratedFromPost {
+				if st.pendingTail.Len() > 0 {
+					st.text.WriteString(st.pendingTail.String())
+					st.pendingTail.Reset()
+				}
+				st.hydratedFromPost = true
+			}
+			p.mu.Unlock()
+		}
+	}
+
+	p.mu.Lock()
+	fullText := st.fullTextLocked()
 	reasoning := st.reasoning.String()
 	toolCalls := append([]AgentsToolCall(nil), st.toolCalls...)
 	annotations := append([]AgentsAnnotation(nil), st.annotations...)
@@ -1199,11 +1293,11 @@ func (p *Projector) CaptureStreamText(runID string) (string, bool) {
 }
 
 // CaptureStreamTextWithOrigin returns the buffered streamed text of an existing local live stream
-// along with whether the buffer starts from the beginning of the turn (either started fresh on
-// this pod or hydrated from the persisted response post). When startsFromBeginning is false (a
-// cold stream whose hydration GetPost transiently failed), callers must append the captured tail
-// to the persisted post message rather than replacing it by length comparison (Major #4).
-func (p *Projector) CaptureStreamTextWithOrigin(runID string) (text string, hasStream bool, startsFromBeginning bool) {
+// along with whether the buffer is hydrated from the beginning of the turn (either started fresh
+// on this pod or hydrated from the persisted response post). When hydrated is false, the returned
+// text is strictly the unhydrated pendingTail (distinct from basePrefix) so callers concatenate
+// persistedMessage + pendingTail verbatim without heuristics (Major #5).
+func (p *Projector) CaptureStreamTextWithOrigin(runID string) (text string, hasStream bool, hydrated bool) {
 	if p == nil || runID == "" {
 		return "", false, false
 	}
@@ -1213,7 +1307,29 @@ func (p *Projector) CaptureStreamTextWithOrigin(runID string) (text string, hasS
 	if !ok || st == nil {
 		return "", false, false
 	}
-	return st.text.String(), true, st.startedFresh || st.hydratedFromPost
+	if st.hydratedFromPost {
+		return st.text.String(), true, true
+	}
+	return st.pendingTail.String(), true, false
+}
+
+// MarkStreamHydrated atomically promotes a stream's buffer to hydrated state with flushedText
+// (clearing pendingTail) immediately after a pre-CAS flush persists persistedPrefix + pendingTail
+// to shared storage, guaranteeing retries after a failed CAS never duplicate the tail (Major #5).
+func (p *Projector) MarkStreamHydrated(runID string, flushedText string) {
+	if p == nil || runID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st, ok := p.streams[runID]
+	if !ok || st == nil {
+		return
+	}
+	st.text.Reset()
+	st.text.WriteString(flushedText)
+	st.pendingTail.Reset()
+	st.hydratedFromPost = true
 }
 
 // DropRunStream marks any local in-memory stream entry for runID finalized and removes it from

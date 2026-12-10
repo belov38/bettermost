@@ -40,6 +40,7 @@ type fakeAppHost struct {
 	updatePostErr          error
 	onUpdatePost           func(postID string, message string, props model.StringInterface) error
 	getPostErr             error
+	onGetPost              func(postID string) error
 	getPostCalls           int
 }
 
@@ -138,6 +139,14 @@ func (h *fakeAppHost) CreatePost(_ request.CTX, post *model.Post) (*model.Post, 
 }
 
 func (h *fakeAppHost) GetPost(_ request.CTX, postID string) (*model.Post, error) {
+	h.mu.Lock()
+	hook := h.onGetPost
+	h.mu.Unlock()
+	if hook != nil {
+		if err := hook(postID); err != nil {
+			return nil, err
+		}
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.getPostCalls++
@@ -240,11 +249,12 @@ func connectTestRunner(t *testing.T, gw *RunnerGateway, rawToken, envID string, 
 	t.Cleanup(func() { conn.Close() })
 
 	helloRaw, err := json.Marshal(RunnerHelloPayload{
-		EnvironmentID:   envID,
-		RunnerVersion:   "test-1",
-		ProtocolVersion: 1,
-		WorkspaceRoot:   "/workspace",
-		Providers:       providers,
+		EnvironmentID:      envID,
+		RunnerVersion:      "test-1",
+		ProtocolVersion:    1,
+		WorkspaceRoot:      "/workspace",
+		Providers:          providers,
+		ActiveRunsComplete: true,
 	})
 	require.NoError(t, err)
 	require.NoError(t, conn.WriteJSON(Envelope{

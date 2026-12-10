@@ -5,6 +5,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -241,18 +242,36 @@ func (o *Orchestrator) sendSteerTurnToRunner(ctx context.Context, masterCtx requ
 // Returns attemptedLiveGen == true whenever a live local or remote runner generation was selected
 // for delivery so callers (even in single-node mode) propagate write failures instead of falling
 // back to unilateral offline cancellation while the runner may still be executing (Major #6).
-func (o *Orchestrator) sendInterruptTurnForCancel(masterCtx request.CTX, envID string, payload ServerInterruptTurnPayload) (bool, error) {
+func (o *Orchestrator) sendInterruptTurnForCancelGen(masterCtx request.CTX, envID string, requiredGen uint64, payload ServerInterruptTurnPayload) (bool, error) {
 	baseCtx := context.Background()
 	if masterCtx != nil && masterCtx.Context() != nil {
 		baseCtx = masterCtx.Context()
 	}
 	if o.gateway != nil {
-		if connGen := o.gateway.CurrentConnGen(envID); connGen != 0 {
+		connGen := o.gateway.CurrentConnGen(envID)
+		if requiredGen > 0 {
+			// Bind live interrupt strictly to the verified dispatch generation so an unverified
+			// replacement socket registering before generation selection NEVER receives a stray
+			// interrupt_turn or falsely marks the run covered (Major #3).
+			if connGen != requiredGen {
+				return true, ErrRunnerNotConnected
+			}
+			intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
+			defer cancel()
+			_, err := o.gateway.SendCommandSyncForGenWithOutcome(intCtx, envID, requiredGen, MsgServerInterruptTurn, payload)
+			if errors.Is(err, ErrRunnerConnChanged) {
+				return true, ErrRunnerNotConnected
+			}
+			return true, err
+		}
+		if connGen != 0 {
 			intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)
 			defer cancel()
 			_, err := o.gateway.SendCommandSyncForGenWithOutcome(intCtx, envID, connGen, MsgServerInterruptTurn, payload)
 			return true, err
 		}
+	} else if requiredGen > 0 {
+		return true, ErrRunnerNotConnected
 	}
 	if target := o.resolveLivePeerForEnv(masterCtx, envID); target != "" {
 		intCtx, cancel := context.WithTimeout(baseCtx, remoteCancelInterruptTimeout)

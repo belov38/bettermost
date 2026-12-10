@@ -1009,7 +1009,7 @@ type ConfirmRuntimeRequestDeliveryOptions struct {
 	PromoteThreadMode  AgentRuntimeMode
 	PromoteResponse    json.RawMessage
 	ResolvedAt         int64
-	// LockTimeout bounds pool acquisition, BEGIN, and FOR UPDATE lock acquisition (defaults to 2s when <= 0).
+	// LockTimeout bounds pool acquisition, BEGIN, and FOR UPDATE lock acquisition (defaults to 1s when <= 0).
 	LockTimeout time.Duration
 	// WriteTimeout bounds the writeCtx passed to deliverFn (defaults to 2s when <= 0).
 	WriteTimeout time.Duration

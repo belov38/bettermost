@@ -1453,6 +1453,14 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 									break
 								}
 
+								// Track extended-protocol pipeline (Parse -> Bind -> Execute -> Sync)
+								// so parameterized queries (FOR UPDATE / UPDATE) are forwarded in full
+								// to PostgreSQL for execution and ONLY the backend reply is suppressed
+								// right before forwarding Sync (Minor #7).
+								matchedStmts := make(map[string]bool)
+								matchedPortals := make(map[string]bool)
+								armedExtendedExec := false
+
 								var msgHdr [5]byte
 								for {
 									if _, rErr := io.ReadFull(cc, msgHdr[:]); rErr != nil {
@@ -1474,18 +1482,48 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 										return
 									}
 
-									// Inspect Simple Query ('Q') or Extended Parse ('P') SQL text.
 									shouldSuppress := false
-									if armMatch.Load() && (msgType == 'Q' || msgType == 'P') {
-										sqlText := string(payload)
-										if msgType == 'P' {
-											// Parse payload: stmtName\0query\0...
-											if idx := bytes.IndexByte(payload, 0); idx >= 0 && idx+1 < len(payload) {
-												sqlText = string(payload[idx+1:])
+									if armMatch.Load() {
+										switch msgType {
+										case 'Q':
+											// Simple Query (e.g. COMMIT): forward and suppress reply immediately.
+											if strings.Contains(string(payload), sc.matchSubstring) {
+												shouldSuppress = true
 											}
-										}
-										if strings.Contains(sqlText, sc.matchSubstring) {
-											shouldSuppress = true
+										case 'P':
+											// Extended Parse: stmtName\0query\0...
+											if stmtBytes, rest, ok := bytes.Cut(payload, []byte{0}); ok && len(rest) > 0 {
+												if strings.Contains(string(rest), sc.matchSubstring) {
+													matchedStmts[string(stmtBytes)] = true
+												} else {
+													delete(matchedStmts, string(stmtBytes))
+												}
+											}
+										case 'B':
+											// Extended Bind: portalName\0stmtName\0...
+											if portalBytes, rest, ok := bytes.Cut(payload, []byte{0}); ok && len(rest) > 0 {
+												if stmtBytes, _, ok2 := bytes.Cut(rest, []byte{0}); ok2 {
+													if matchedStmts[string(stmtBytes)] {
+														matchedPortals[string(portalBytes)] = true
+													} else {
+														delete(matchedPortals, string(portalBytes))
+													}
+												}
+											}
+										case 'E':
+											// Extended Execute: portalName\0maxRows(4 bytes)
+											if portalBytes, _, ok := bytes.Cut(payload, []byte{0}); ok {
+												if matchedPortals[string(portalBytes)] {
+													armedExtendedExec = true
+												}
+											}
+										case 'S':
+											// Extended Sync: full Parse->Bind->Execute->Sync pipeline
+											// is now forwarded to Postgres; suppress ONLY the backend reply!
+											if armedExtendedExec {
+												shouldSuppress = true
+												armedExtendedExec = false
+											}
 										}
 									}
 

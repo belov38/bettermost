@@ -90,6 +90,7 @@ type RunnerGatewayConfig struct {
 	OnEventWithGen         func(ctx context.Context, envID string, connGen uint64, evt *RunnerEventPayload, seq int64) error
 	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
 	OnDisconnectExpired    func(ctx context.Context, envID string)
+	OnDisconnectExpiredGen func(ctx context.Context, envID string, expiredGen uint64)
 }
 
 type envRunKey struct {
@@ -1715,27 +1716,32 @@ func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expected
 }
 
 func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen uint64) {
-	// Hold per-environment lifecycle lock across DB cleanup so registerConn cannot race
-	// and start new runs while old grace cleanup runs SQL-fenced InterruptAllActiveRunsForNode!
+	// Hold per-environment lifecycle lock across DB cleanup ONLY so registerConn cannot race
+	// and start new runs while old grace cleanup runs SQL-fenced InterruptAllActiveRunsForNode.
+	// Release emu BEFORE invoking OnDisconnectExpired (which acquires o.lockRun) to eliminate
+	// any ABBA lock-order inversion with cancelRunLocallyLocked (lockRun -> envMu, Major #1).
 	emu := g.envMutex(envID)
 	emu.Lock()
-	defer emu.Unlock()
 
 	g.mu.Lock()
 	if g.closed {
 		g.mu.Unlock()
+		emu.Unlock()
 		return
 	}
 	entry, ok := g.graceTimers[envID]
 	if !ok || entry.gen != expectedGen {
 		g.mu.Unlock()
+		emu.Unlock()
 		return
 	}
 	delete(g.graceTimers, envID)
 	if _, reconnected := g.conns[envID]; reconnected {
 		g.mu.Unlock()
+		emu.Unlock()
 		return
 	}
+	onExpiredGen := g.cfg.OnDisconnectExpiredGen
 	onExpired := g.cfg.OnDisconnectExpired
 	g.mu.Unlock()
 
@@ -1748,27 +1754,35 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, "runner_disconnected", sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
 		g.logger().Warn("Failed to interrupt active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
 		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
+		emu.Unlock()
 		return
 	}
 	if _, err := g.cfg.Store.ExpireAllPendingRequestsForNode(rctx, envID, g.cfg.NodeID, now); err != nil {
 		g.logger().Warn("Failed to expire pending requests on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
 		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
+		emu.Unlock()
 		return
 	}
 	cleared, err := g.cfg.Store.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, now)
 	if err != nil {
 		g.logger().Warn("Failed to clear connected node on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
 		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
+		emu.Unlock()
 		return
 	}
 	if !cleared {
 		// Another HA node already claimed this environment; do not mark cursors terminal or emit stale events.
+		emu.Unlock()
 		return
 	}
 
 	g.seqs.markEnvActiveTerminal(envID, time.Now())
+	// Release envMu BEFORE invoking orchestrator callbacks (which acquire o.lockRun) or publishing!
+	emu.Unlock()
 
-	if onExpired != nil {
+	if onExpiredGen != nil {
+		onExpiredGen(context.Background(), envID, expectedGen)
+	} else if onExpired != nil {
 		onExpired(context.Background(), envID)
 	}
 
