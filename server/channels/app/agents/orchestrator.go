@@ -4313,6 +4313,7 @@ func (o *Orchestrator) RespondToolCallsForPost(
 		return err
 	}
 
+	var firstErr error
 	for _, req := range reqs {
 		if req.Status != model.AgentRuntimeRequestStatusPending && !req.IsDeliveryPending() {
 			continue
@@ -4322,24 +4323,36 @@ func (o *Orchestrator) RespondToolCallsForPost(
 			matchID = req.Id
 		}
 
+		desiredStatus := model.AgentRuntimeRequestStatusRejected
+		desiredResponse := json.RawMessage(`{"approved":false}`)
 		if raw, matched := buildRunnerUserInputResponseFromMap(req.Payload, matchID, req.Id, toolAnswers); matched {
-			if _, err := o.RespondRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusAnswered, raw); err != nil {
-				return err
+			desiredStatus = model.AgentRuntimeRequestStatusAnswered
+			desiredResponse = raw
+		} else if slices.Contains(acceptedToolIDs, matchID) || slices.Contains(acceptedToolIDs, req.Id) {
+			desiredStatus = model.AgentRuntimeRequestStatusApproved
+			desiredResponse = json.RawMessage(`{"approved":true}`)
+		}
+
+		// For an already-committed undelivered decision (e.g., Web Accept committed {"decision":"accept"}
+		// before disconnect), retry the stored canonical response unchanged whenever the compat
+		// submission agrees on status, instead of rebuilding {"approved":true} and tripping conflict.
+		if req.IsDeliveryPending() {
+			if req.Status == desiredStatus {
+				if desiredStatus != model.AgentRuntimeRequestStatusAnswered || jsonBytesEqualCanonical(req.Response, desiredResponse) {
+					desiredResponse = req.Response
+				}
+			}
+			if _, respErr := o.RespondRuntimeRequest(masterCtx, req.Id, desiredStatus, desiredResponse); respErr != nil && firstErr == nil {
+				firstErr = respErr
 			}
 			continue
 		}
 
-		if slices.Contains(acceptedToolIDs, matchID) || slices.Contains(acceptedToolIDs, req.Id) {
-			if _, err := o.RespondRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`)); err != nil {
-				return err
-			}
-		} else {
-			if _, err := o.RespondRuntimeRequest(masterCtx, req.Id, model.AgentRuntimeRequestStatusRejected, json.RawMessage(`{"approved":false}`)); err != nil {
-				return err
-			}
+		if _, respErr := o.RespondRuntimeRequest(masterCtx, req.Id, desiredStatus, desiredResponse); respErr != nil && firstErr == nil {
+			firstErr = respErr
 		}
 	}
-	return nil
+	return firstErr
 }
 
 func combineToolAnswer(ans ToolAnswerInput) []string {
@@ -5241,14 +5254,43 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetry(
 			unlockThread()
 			return
 		}
-		finalText, err := o.projector.PersistRunTerminal(masterCtx, meta, model.AgentRunStatusInterrupted, "", safeMsg, "runner_disconnected")
-		o.projector.DropRunStream(run.Id)
-		if err != nil {
-			unlockRun()
-			unlockThread()
-			nextDelay := min(delay*2, 2*time.Second)
-			o.scheduleOrphanPostFinalizeRetry(envID, thread, run, meta, safeMsg, nextDelay)
-			return
+		// Inspect authoritative post state before persisting so we never overwrite an already
+		// finalized post with a stale local stream and permanently missing posts clear their marker.
+		alreadyFinalized := false
+		postMissing := false
+		var existingPostMsg string
+		if run.ResponsePostId != "" && o.host != nil {
+			post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+			if postErr != nil {
+				if isStoreNotFound(postErr) {
+					postMissing = true
+				}
+			} else if post == nil || post.DeleteAt != 0 {
+				postMissing = true
+			} else {
+				existingPostMsg = post.Message
+				if post.GetProp("harness_status") == string(model.AgentRunStatusInterrupted) {
+					alreadyFinalized = true
+				}
+			}
+		}
+		var finalText string
+		if !alreadyFinalized && !postMissing {
+			// Preserve authoritative persisted post text rather than letting a stale local buffer overwrite it.
+			o.projector.DropRunStream(run.Id)
+			var err error
+			finalText, err = o.projector.PersistRunTerminal(masterCtx, meta, model.AgentRunStatusInterrupted, existingPostMsg, safeMsg, "runner_disconnected")
+			o.projector.DropRunStream(run.Id)
+			if err != nil && !isStoreNotFound(err) {
+				unlockRun()
+				unlockThread()
+				nextDelay := min(delay*2, 2*time.Second)
+				o.scheduleOrphanPostFinalizeRetry(envID, thread, run, meta, safeMsg, nextDelay)
+				return
+			}
+		} else {
+			o.projector.DropRunStream(run.Id)
+			finalText = existingPostMsg
 		}
 		marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, orphanPostPendingErrorCode, "runner_disconnected")
 		if finErr != nil {
@@ -5333,19 +5375,59 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 				unlockThread()
 				continue
 			}
-			finalText, persistErr := o.projector.PersistRunTerminal(masterCtx, meta, model.AgentRunStatusInterrupted, "", safeMsg, "runner_disconnected")
-			// Always drop any temporary local projector stream immediately so overlapping repairs
-			// never leave a stale live stream entry behind for a terminal run.
-			o.projector.DropRunStream(run.Id)
-			if persistErr != nil {
-				unlockRun()
-				unlockThread()
-				o.host.Logger().Warn("Deferred orphan response-post repair failed; will retry on next sweep",
-					mlog.String("run_id", run.Id),
-					mlog.String("thread_id", thread.Id),
-					mlog.Err(persistErr),
-				)
-				continue
+			// Inspect authoritative post state BEFORE writing so a peer holding an older local
+			// stream never overwrites an already-finalized post or newer persisted text, and a
+			// permanently deleted response post clears its durable repair marker cleanly.
+			alreadyFinalized := false
+			postMissing := false
+			var existingPostMsg string
+			if run.ResponsePostId != "" && o.host != nil {
+				post, postErr := o.host.GetPost(masterCtx, run.ResponsePostId)
+				if postErr != nil {
+					if isStoreNotFound(postErr) {
+						postMissing = true
+					} else {
+						unlockRun()
+						unlockThread()
+						o.host.Logger().Warn("Failed to inspect response post during orphan repair; will retry on next sweep",
+							mlog.String("run_id", run.Id),
+							mlog.String("thread_id", thread.Id),
+							mlog.Err(postErr),
+						)
+						continue
+					}
+				} else if post == nil || post.DeleteAt != 0 {
+					postMissing = true
+				} else {
+					existingPostMsg = post.Message
+					if post.GetProp("harness_status") == string(model.AgentRunStatusInterrupted) {
+						alreadyFinalized = true
+					}
+				}
+			}
+			var finalText string
+			if !alreadyFinalized && !postMissing {
+				// Drop any stale local projector buffer before writing so peer repair preserves
+				// authoritative persisted post text instead of overwriting with an older stream.
+				o.projector.DropRunStream(run.Id)
+				var persistErr error
+				finalText, persistErr = o.projector.PersistRunTerminal(masterCtx, meta, model.AgentRunStatusInterrupted, existingPostMsg, safeMsg, "runner_disconnected")
+				// Always drop any temporary local projector stream immediately so overlapping repairs
+				// never leave a stale live stream entry behind for a terminal run.
+				o.projector.DropRunStream(run.Id)
+				if persistErr != nil && !isStoreNotFound(persistErr) {
+					unlockRun()
+					unlockThread()
+					o.host.Logger().Warn("Deferred orphan response-post repair failed; will retry on next sweep",
+						mlog.String("run_id", run.Id),
+						mlog.String("thread_id", thread.Id),
+						mlog.Err(persistErr),
+					)
+					continue
+				}
+			} else {
+				o.projector.DropRunStream(run.Id)
+				finalText = existingPostMsg
 			}
 			marked, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, run.Id, orphanPostPendingErrorCode, "runner_disconnected")
 			if finErr != nil {

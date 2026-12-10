@@ -4598,7 +4598,11 @@ func TestCrossPod_Round5CodexFindings(t *testing.T) {
 			{RunID: run1.Id, LastSeq: 2, LastAckedSeq: 2},
 		}, true)
 		defer func() { _ = wsB.Close() }()
-		<-podBClaimed
+		select {
+		case <-podBClaimed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Pod B ClaimResolvedRuntimeRequestReplay hook")
+		}
 
 		// While Pod B is paused after committing its replay claim, runner reconnects to Pod C!
 		// Pod C claims ownership, claims replay, delivers to wsC, and confirms delivery.
@@ -4837,7 +4841,11 @@ func TestCrossPod_Round5CodexFindings(t *testing.T) {
 			{RunID: run1.Id, LastSeq: 3, LastAckedSeq: 3},
 		}, true)
 		defer func() { _ = wsB.Close() }()
-		<-replayEntered
+		select {
+		case <-replayEntered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Pod B replay claim barrier")
+		}
 
 		// Saturate Pod B's sendCh so hello's replay fails with ErrRunnerQueueFull while
 		// dispatchedRuns[run1.Id] is ALREADY equal to connGenB!
@@ -4882,18 +4890,19 @@ func TestCrossPod_Round5CodexFindings(t *testing.T) {
 			return gErr == nil && r != nil && r.IsDelivered() && !orchB.hasPendingReplayRetry(run1.Id)
 		}, 2*time.Second, 15*time.Millisecond, "same-connection heartbeat must recover failed replay and clear pendingReplayRuns")
 
-		// (2b) Now place reqMob into replay_claimed (undelivered) and retry via mobile RespondToolCallsForPost!
+		// (2b) Now place reqMob into replay_claimed with Web's {"decision":"accept"} payload and
+		// retry via compat/mobile RespondToolCallsForPost -> must preserve stored {"decision":"accept"}!
 		tok1 := model.NewId()
 		t1 := model.GetMillis()
 		claimedMob, err := baseStore.ResolveRuntimeRequestIfEnvNodeMatches(
 			rctx, reqMobID, env.Id, "pod-b", true,
-			model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`), tok1, t1,
+			model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), tok1, t1,
 		)
 		require.NoError(t, err)
 		require.True(t, claimedMob)
 		reclaimedMob, err := baseStore.ClaimResolvedRuntimeRequestReplay(
 			rctx, reqMobID, env.Id, "pod-b", true,
-			model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"approved":true}`), t1, tok1, model.NewId(), t1+1,
+			model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"decision":"accept"}`), t1, tok1, model.NewId(), t1+1,
 		)
 		require.NoError(t, err)
 		require.True(t, reclaimedMob)
@@ -4904,6 +4913,8 @@ func TestCrossPod_Round5CodexFindings(t *testing.T) {
 		require.NoError(t, json.Unmarshal(fMob.Payload, &pMob))
 		assert.Equal(t, reqMobID, pMob.RequestID)
 		assert.Equal(t, model.AgentRuntimeRequestStatusApproved, pMob.Status)
+		assert.JSONEq(t, `{"decision":"accept"}`, string(pMob.Response),
+			"compat RespondToolCallsForPost retry must preserve stored Web approval payload unchanged")
 		mobAfter, err := baseStore.GetRuntimeRequest(rctx, reqMobID)
 		require.NoError(t, err)
 		assert.True(t, mobAfter.IsDelivered(), "mobile RespondToolCallsForPost must deliver replay_claimed decision instead of skipping it")
@@ -5145,7 +5156,11 @@ func TestCrossPod_Round5CodexFindings(t *testing.T) {
 
 		ws2, _ := connectMockAuthRunnerWithActiveRuns(t, orch, env, rawToken, testCrossPodProviders(), nil, true)
 		defer func() { _ = ws2.Close() }()
-		<-oldHelloPaused
+		select {
+		case <-oldHelloPaused:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for old hello GetThread barrier")
+		}
 
 		// While ws2 is paused right before orphan SQL, replacement ws3 connects on the SAME pod
 		// and advertises run1 in hello.active_runs!
@@ -5465,7 +5480,11 @@ func TestCrossPod_Round6CodexFindings(t *testing.T) {
 			{RunID: run1.Id, LastSeq: 2, LastAckedSeq: 2},
 		}, true)
 		defer func() { _ = wsB.Close() }()
-		<-insidePodB
+		select {
+		case <-insidePodB:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for Pod B ConfirmRuntimeRequestDeliveryFenced barrier")
+		}
 
 		// Concurrently connect runner to Pod C -> Pod C's UpdateEnvironmentStatus MUST block on the
 		// environment lock until Pod B finishes writing + confirming delivery!
@@ -5605,7 +5624,11 @@ func TestCrossPod_Round6CodexFindings(t *testing.T) {
 		hb1, err := NewEnvelope(MsgRunnerHeartbeat, RunnerHeartbeatPayload{ActiveRunIDs: []string{run1.Id}})
 		require.NoError(t, err)
 		require.NoError(t, ws2.WriteJSON(hb1))
-		<-scanStarted
+		select {
+		case <-scanStarted:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for heartbeat ListRequestsByRun scan barrier")
+		}
 
 		// Bump retry version while the heartbeat scan is in flight (simulating a concurrent
 		// interactive failure on sibling reqB).
@@ -6034,9 +6057,46 @@ func TestCrossPod_Round6CodexFindings(t *testing.T) {
 			healthyPostIDs = append(healthyPostIDs, pid)
 		}
 
-		// One single repairPendingOrphanPosts sweep MUST finalize delRun's post AND paginate past
-		// all 100 failing runs to finalize all 5 healthy newer runs!
+		// (7c) Live thread whose response post was permanently deleted MUST clear its marker cleanly,
+		// AND a peer holding an older local stream MUST preserve authoritative persisted post text!
+		missingPostRun, err := memStore.SaveRun(rctx, &model.AgentRun{
+			Id: model.NewId(), AgentThreadId: liveThread.Id, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusInterrupted, ErrorCode: orphanPostPendingErrorCode,
+			ResponsePostId: model.NewId(), CompletedAt: 4000,
+		})
+		require.NoError(t, err)
+		preservedPostID := model.NewId()
+		baseHost.mu.Lock()
+		baseHost.posts[preservedPostID] = &model.Post{
+			Id: preservedPostID, ChannelId: liveThread.ChannelId, UserId: liveThread.BotUserId,
+			Message: "authoritative newer persisted text",
+			Props:   model.StringInterface{"harness_status": "running"},
+		}
+		baseHost.mu.Unlock()
+		preservedRun, err := memStore.SaveRun(rctx, &model.AgentRun{
+			Id: model.NewId(), AgentThreadId: liveThread.Id, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusInterrupted, ErrorCode: orphanPostPendingErrorCode,
+			ResponsePostId: preservedPostID, CompletedAt: 4500,
+		})
+		require.NoError(t, err)
+		// Seed a stale local projector stream with older text on orch -> repair MUST NOT overwrite!
+		orch.Projector().HandleTextDelta(rctx, RunProjectionMeta{
+			RunID: preservedRun.Id, ThreadID: liveThread.Id, OwnerUserID: ownerID, ResponsePostID: preservedPostID,
+		}, "stale older local stream")
+
+		// One single repairPendingOrphanPosts sweep MUST finalize delRun's post, clear missingPostRun's
+		// marker, preserve preservedRun's authoritative text, AND paginate past all 100 failing runs!
 		orch.repairPendingOrphanPosts(store.RequestContextWithMaster(rctx))
+
+		missingRunAfter, err := memStore.GetRun(rctx, missingPostRun.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "runner_disconnected", missingRunAfter.ErrorCode,
+			"permanently missing response post on a live thread must clear its durable repair marker")
+		preservedPostAfter, err := baseHost.GetPost(rctx, preservedPostID)
+		require.NoError(t, err)
+		assert.Equal(t, "interrupted", preservedPostAfter.GetProp("harness_status"))
+		assert.Equal(t, "authoritative newer persisted text", preservedPostAfter.Message,
+			"background repair must preserve authoritative persisted post text instead of overwriting with stale local stream")
 
 		delPostAfter, err := baseHost.GetPost(rctx, delPostID)
 		require.NoError(t, err)
@@ -6109,7 +6169,11 @@ func TestCrossPod_Round6CodexFindings(t *testing.T) {
 
 		ws2, _ := connectMockAuthRunnerWithActiveRuns(t, orch, env, rawToken, testCrossPodProviders(), nil, true)
 		defer func() { _ = ws2.Close() }()
-		<-inOrphanSQL
+		select {
+		case <-inOrphanSQL:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for InterruptRunIfEnvNodeMatches barrier")
+		}
 		gen2 := orch.Gateway().CurrentConnGen(env.Id)
 		require.NotZero(t, gen2)
 
