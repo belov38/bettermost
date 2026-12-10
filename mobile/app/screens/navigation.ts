@@ -205,6 +205,22 @@ export async function dismissAllRoutesAndPopToScreen(screenId: AvailableScreens,
     }
 }
 
+export async function popToScreen(screenId: AvailableScreens, passProps: Record<string, unknown> = {}) {
+    try {
+        if (!router) {
+            return;
+        }
+        const route = getExpoRouterPath(screenId, passProps);
+        if (!route) {
+            return;
+        }
+        router.dismissTo({pathname: route, params: propsToParams(passProps)});
+        await new Promise((resolve) => setTimeout(resolve, 250));
+    } catch (e) {
+        logError('popToScreen: Expo Router navigation failed', e);
+    }
+}
+
 export function navigateToSettingsScreen(screen: AvailableScreens, props?: Record<string, unknown>) {
     navigateToScreenWithBaseRoute(`/(modals)/${Screens.SETTINGS}`, screen, props);
 }

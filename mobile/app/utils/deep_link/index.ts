@@ -22,7 +22,7 @@ import {fetchIsPlaybooksEnabled} from '@playbooks/database/queries/version';
 import {goToPlaybookRun} from '@playbooks/screens/navigation';
 import {getActiveServerUrl} from '@queries/app/servers';
 import {getCurrentUser, queryUsersByUsername} from '@queries/servers/user';
-import {navigateToRoot, updateParams} from '@screens/navigation';
+import {navigateToRoot, popToScreen, updateParams} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {NavigationStore} from '@store/navigation_store';
 import {alertErrorWithFallback, errorBadChannel, errorUnkownUser} from '@utils/draft';
@@ -31,6 +31,7 @@ import {getIntlShape} from '@utils/general';
 import {logError} from '@utils/log';
 import {escapeRegex} from '@utils/markdown';
 import {addNewServer} from '@utils/server';
+import {isServerBlockedByManagedConfig} from '@utils/server/managed_config';
 import {removeProtocol, stripTrailingSlashes} from '@utils/url';
 import {
     TEAM_NAME_PATH_PATTERN,
@@ -314,6 +315,12 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
             return await handleMobileQrLoginOnce(deepLink.data.serverUrl, deepLink.data.token, intlShape);
         }
 
+        if (isServerBlockedByManagedConfig(deepLink.data.serverUrl)) {
+            const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
+            Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+            return {error: true, alertShown: true};
+        }
+
         const currentServerUrl = await getActiveServerUrl();
         const existingServerUrl = DatabaseManager.searchUrl(deepLink.data.serverUrl);
 
@@ -329,12 +336,28 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
                 }
                 return {error: false};
             }
+            const nextServerParams = {
+                serverUrl: deepLink.data.serverUrl,
+                extra: deepLink,
+                launchType: currentServerUrl ? Launch.AddServerFromDeepLink : Launch.DeepLink,
+            };
             if (NavigationStore.getVisibleScreen() === Screens.SERVER) {
-                updateParams({serverUrl: deepLink.data.serverUrl});
+                updateParams(nextServerParams);
             } else if (!NavigationStore.getScreensInStack().includes(Screens.SERVER)) {
                 addNewServer(theme, deepLink.data.serverUrl, undefined, deepLink);
+            } else if (deepLink.type === DeepLink.Server) {
+                await popToScreen(Screens.SERVER, {
+                    ...nextServerParams,
+                    isModal: Boolean(currentServerUrl),
+                });
             }
             return {error: false};
+        }
+
+        if (isServerBlockedByManagedConfig(existingServerUrl, undefined, {requireResolvedSchemeMatch: true})) {
+            const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
+            Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+            return {error: true, alertShown: true};
         }
 
         if (existingServerUrl !== currentServerUrl && NavigationStore.getVisibleScreen()) {
@@ -342,6 +365,8 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
             DatabaseManager.setActiveServerDatabase(existingServerUrl);
             WebsocketManager.initializeClient(existingServerUrl, 'DeepLink');
             await NavigationStore.waitUntilScreenHasLoaded(Screens.HOME);
+        } else if (deepLink.type === DeepLink.Server && NavigationStore.getVisibleScreen() === Screens.SERVER) {
+            await navigateToRoot();
         }
 
         const {database} = DatabaseManager.getServerDatabaseAndOperator(existingServerUrl);
@@ -519,21 +544,30 @@ type ServerPathParams = {
 }
 
 export const matchServerDeepLink = match<ServerPathParams>(':serverUrl/{:path}{/*subpath}', {decode: decodeURIComponent});
-const reservedWords = ['login', 'signup', 'admin_console'];
+const reservedWords = ['login', 'signup', 'signup_user_complete', 'signup_email', 'landing', 'admin_console'];
 
 export function extractServerUrl(url: string) {
-    const deepLinkUrl = decodeURIComponent(url).replace(/\.{2,}/g, '').replace(/\/+/g, '/');
+    const decoded = decodeURIComponent(url);
+    const slashIndex = decoded.indexOf('/');
+    if (slashIndex !== -1) {
+        const rawPathSegments = decoded.slice(slashIndex + 1).split('/');
+        if (rawPathSegments.some((segment) => segment === '.' || segment === '..')) {
+            return null;
+        }
+    }
+
+    const deepLinkUrl = decoded.replace(/\.{2,}/g, '').replace(/\/+/g, '/');
 
     const pattern = new RegExp(
 
-        // Match the domain, IP address, or localhost
-        '^([a-zA-Z0-9.-]+|localhost|\\d{1,3}(?:\\.\\d{1,3}){3})' +
+        // Match the domain, IPv4 address, bracketed IPv6 address, or localhost
+        '^(\\[[0-9a-fA-F:]+\\]|[a-zA-Z0-9.-]+|localhost|\\d{1,3}(?:\\.\\d{1,3}){3})' +
 
         // Match optional port
         '(?::(\\d+))?' +
 
-        // Match path segments
-        '(?:/([a-zA-Z0-9-/_]+))?/?$',
+        // Match path segments (allowing single dots like /tenant.v2; .. traversal was already stripped above)
+        '(?:/([a-zA-Z0-9._/-]+))?/?$',
     );
 
     if (!pattern.test(deepLinkUrl)) {
@@ -544,26 +578,24 @@ export function extractServerUrl(url: string) {
 
     if (matched) {
         const {path, subpath} = matched.params;
+        const segments = [
+            ...(path ? [path] : []),
+            ...(subpath || []),
+        ];
 
-        let extra = '';
-
-        if (!path || reservedWords.includes(path)) {
-            return stripTrailingSlashes(matched.params.serverUrl);
+        if (segments.some((segment) => /^\.+$/.test(segment))) {
+            return null;
         }
 
-        if (subpath && subpath.length > 0) {
-            if (reservedWords.includes(subpath[subpath.length - 1])) {
-                subpath.pop();
-            }
-
-            extra = subpath.join('/');
+        if (segments.length > 0 && reservedWords.includes(segments[segments.length - 1].toLowerCase())) {
+            segments.pop();
         }
 
-        if (extra) {
-            return stripTrailingSlashes(`${matched.params.serverUrl}/${path}/${extra}`);
+        if (segments.length > 0) {
+            return stripTrailingSlashes(`${matched.params.serverUrl}/${segments.join('/')}`);
         }
 
-        return stripTrailingSlashes(`${matched.params.serverUrl}/${path}`);
+        return stripTrailingSlashes(matched.params.serverUrl);
     }
 
     return deepLinkUrl;

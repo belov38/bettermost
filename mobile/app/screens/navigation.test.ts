@@ -16,6 +16,7 @@ import {
     dismissAllRoutesAndPopToScreen,
     dismissBottomSheet,
     dismissToStackRoot,
+    getExpoRouterPath,
     navigateBack,
     navigateToChannelInfoScreen,
     navigateToHomeTab,
@@ -23,6 +24,7 @@ import {
     navigateToScreen,
     navigateToScreenWithBaseRoute,
     navigateToSettingsScreen,
+    popToScreen,
     propsToParams,
     updateParams,
 } from './navigation';
@@ -197,6 +199,23 @@ describe('navigation', () => {
             expect(router.push).toHaveBeenCalledWith({
                 pathname: '/(modals)/(settings)',
                 params: {section: '"display"'},
+            });
+        });
+
+        it('should resolve SHARE_SERVER_QR to the modals route and push /(modals)/share_server_qr', () => {
+            expect(getExpoRouterPath(Screens.SHARE_SERVER_QR)).toBe('/(modals)/share_server_qr');
+
+            navigateToScreen(Screens.SHARE_SERVER_QR, {
+                displayName: 'Acme Chat',
+                serverUrl: 'https://chat.example.com',
+            });
+
+            expect(router.push).toHaveBeenCalledWith({
+                pathname: '/(modals)/share_server_qr',
+                params: {
+                    displayName: '"Acme Chat"',
+                    serverUrl: '"https://chat.example.com"',
+                },
             });
         });
 
@@ -525,6 +544,21 @@ describe('navigation', () => {
                 pathname: '/(modals)/(channel_info)/channel_notification_preferences',
                 params: {},
             });
+        });
+    });
+
+    describe('popToScreen', () => {
+        it('should pass pathname and encoded params directly to router.dismissTo without a separate setParams call', async () => {
+            await popToScreen(Screens.SERVER, {serverUrl: 'chat.example.com', isModal: true});
+
+            expect(router.dismissTo).toHaveBeenCalledWith({
+                pathname: '/(modals)/(add-server)/server',
+                params: {
+                    serverUrl: '"chat.example.com"',
+                    isModal: 'true',
+                },
+            });
+            expect(router.setParams).not.toHaveBeenCalled();
         });
     });
 });

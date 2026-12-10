@@ -107,7 +107,7 @@ export function useHomeScreenEffects(props: LaunchProps) {
             const deepLink = props.extra as DeepLinkWithData;
             if (deepLink?.url) {
                 parseAndHandleDeepLink(deepLink.url, intl, Screens.HOME, true).then((result) => {
-                    if (result.error) {
+                    if (result.error && !result.alertShown) {
                         alertInvalidDeepLink(intl);
                     }
                 });

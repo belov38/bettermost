@@ -1,7 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {AppState, DeviceEventEmitter, Linking, Platform} from 'react-native';
+import Emm from '@mattermost/react-native-emm';
+import {Alert, AppState, DeviceEventEmitter, Linking, Platform} from 'react-native';
 import {Notifications} from 'react-native-notifications';
 
 import {removePosts} from '@actions/local/post';
@@ -13,7 +14,8 @@ import {DeepLink, Events, Launch, PushNotification, Screens, Sso} from '@constan
 import {PostTypes} from '@constants/post';
 import {getDefaultThemeByAppearance} from '@context/theme';
 import DatabaseManager from '@database/manager';
-import {getActiveServerUrl, getServerCredentials} from '@init/credentials';
+import {DEFAULT_LOCALE} from '@i18n';
+import {getActiveServerUrl, getAllServerCredentials, getServerCredentials} from '@init/credentials';
 import PerformanceMetricsManager from '@managers/performance_metrics_manager';
 import {getLastViewedChannelIdAndServer, getLastViewedTeamIdAndServer, getLastViewedThreadIdAndServer, getOnboardingViewed} from '@queries/app/global';
 import {getActiveServer, getAllServers, getServer} from '@queries/app/servers';
@@ -23,8 +25,10 @@ import {queryMyTeams} from '@queries/servers/team';
 import {getExpoRouterPath} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {handleDeepLink, getLaunchPropsFromDeepLink} from '@utils/deep_link';
+import {getIntlShape} from '@utils/general';
 import {logInfo} from '@utils/log';
 import {convertToNotificationData} from '@utils/notification';
+import {isServerBlockedByManagedConfig} from '@utils/server/managed_config';
 import {removeProtocol} from '@utils/url';
 
 import type {RestoreChannel} from '@actions/remote/entry/app';
@@ -40,6 +44,36 @@ export type ExpoRouterLaunchResult = {
 };
 
 const initialNotificationTypes = [PushNotification.NOTIFICATION_TYPE.MESSAGE, PushNotification.NOTIFICATION_TYPE.SESSION];
+
+async function getAllowedStoredServerUrl(preferredServerUrl?: string): Promise<string | undefined> {
+    const credentials = await getAllServerCredentials();
+    const activeDbServerUrl = await DatabaseManager.getActiveServerUrl();
+    const liveManagedConfig = Emm.getManagedConfig<ManagedConfig>();
+    const allowedCredentials = credentials.filter(
+        (credential) => !isServerBlockedByManagedConfig(credential.serverUrl, liveManagedConfig, {requireResolvedSchemeMatch: true}),
+    );
+
+    let chosen: string | undefined;
+    if (preferredServerUrl && allowedCredentials.some((credential) => credential.serverUrl === preferredServerUrl)) {
+        chosen = preferredServerUrl;
+    } else if (allowedCredentials.length > 0) {
+        chosen = allowedCredentials[0].serverUrl;
+    }
+
+    if (!chosen) {
+        return undefined;
+    }
+
+    if (chosen !== activeDbServerUrl) {
+        await DatabaseManager.setActiveServerDatabase(chosen);
+        const postActivateManagedConfig = Emm.getManagedConfig<ManagedConfig>();
+        if (isServerBlockedByManagedConfig(chosen, postActivateManagedConfig, {requireResolvedSchemeMatch: true})) {
+            return undefined;
+        }
+    }
+
+    return chosen;
+}
 
 /**
  * Determine initial route for Expo Router based on app launch conditions
@@ -138,15 +172,7 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                 const existingServer = DatabaseManager.searchUrl(extra.data!.serverUrl);
                 serverUrl = existingServer;
                 props.serverUrl = serverUrl || extra.data?.serverUrl;
-                if (extra.type === DeepLink.MagicLink && extra.data && 'token' in extra.data) {
-                    const result = await handleDeepLink(extra);
-                    if (result.error) {
-                        props.launchError = true;
-                    } else {
-                        serverUrl = await getActiveServerUrl();
-                        return determineAuthenticatedRoute({...props, serverUrl});
-                    }
-                } else if (extra.type === DeepLink.MobileQrLogin) {
+                if (extra.type === DeepLink.MobileQrLogin) {
                     // handleDeepLink alerts on failure and when already signed in, so drop the deep link to avoid handling it twice
                     const result = await handleDeepLink(extra);
                     props.extra = undefined;
@@ -158,14 +184,55 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                         return determineAuthenticatedRoute({...props, serverUrl});
                     }
                     serverUrl = await getActiveServerUrl();
+                } else if (
+                    isServerBlockedByManagedConfig(extra.data!.serverUrl) ||
+                    (existingServer && isServerBlockedByManagedConfig(existingServer, undefined, {requireResolvedSchemeMatch: true}))
+                ) {
+                    const activeServerUrl = await getActiveServerUrl();
+                    const allowedServerUrl = await getAllowedStoredServerUrl(activeServerUrl);
+
+                    if (allowedServerUrl) {
+                        const intl = getIntlShape(DEFAULT_LOCALE);
+                        Alert.alert('', intl.formatMessage({
+                            id: 'mobile.server_url.deeplink.emm.denied',
+                            defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                        }));
+                        serverUrl = allowedServerUrl;
+                        props.extra = undefined;
+                        props.launchType = Launch.Normal;
+                        props.launchError = false;
+                    } else {
+                        // Unauthenticated or no allowed server signed in: route to Server screen so it shows the EMM-managed server & denial alert.
+                        serverUrl = undefined;
+                    }
+                } else if (extra.type === DeepLink.MagicLink && extra.data && 'token' in extra.data) {
+                    const result = await handleDeepLink(extra);
+                    if (result.error) {
+                        props.launchError = true;
+                    } else {
+                        props.extra = undefined;
+                        props.launchType = Launch.Normal;
+                        props.launchError = false;
+                        props.coldStart = false;
+                        serverUrl = await getActiveServerUrl();
+                        return determineAuthenticatedRoute({...props, serverUrl});
+                    }
                 } else if (!serverUrl && extra.type !== DeepLink.Server) {
                     props.launchError = true;
                 } else if (extra.type === DeepLink.Server) {
-                    if (removeProtocol(serverUrl) === extra.data?.serverUrl) {
+                    const normalizedExisting = serverUrl ? removeProtocol(serverUrl).replace(/\/+$/, '').toLowerCase() : '';
+                    const normalizedDeepLink = extra.data?.serverUrl ? removeProtocol(extra.data.serverUrl).replace(/\/+$/, '').toLowerCase() : '';
+                    const existingCredentials = (serverUrl && normalizedExisting === normalizedDeepLink) ? await getServerCredentials(serverUrl) : null;
+                    if (serverUrl && normalizedExisting === normalizedDeepLink && existingCredentials) {
+                        const activeServerUrl = await getActiveServerUrl();
+                        if (activeServerUrl !== serverUrl) {
+                            await DatabaseManager.setActiveServerDatabase(serverUrl);
+                        }
                         props.extra = undefined;
                         props.launchType = Launch.Normal;
                     } else {
-                        serverUrl = await getActiveServerUrl();
+                        const activeServerUrl = await getActiveServerUrl();
+                        serverUrl = await getAllowedStoredServerUrl(activeServerUrl);
                     }
                 }
             }
@@ -221,7 +288,10 @@ export async function determineRouteFromLaunchProps(props: LaunchProps): Promise
     const onboardingViewed = LocalConfig.ShowOnboarding ? await getOnboardingViewed() : true;
     const theme = getDefaultThemeByAppearance();
 
-    if (LocalConfig.ShowOnboarding && !onboardingViewed) {
+    const isServerOnboardingDeepLink = props.launchType === Launch.DeepLink &&
+        (props.extra as DeepLinkWithData | undefined)?.type === DeepLink.Server;
+
+    if (LocalConfig.ShowOnboarding && !onboardingViewed && !isServerOnboardingDeepLink) {
         return {
             route: '/(unauthenticated)/onboarding',
             params: {

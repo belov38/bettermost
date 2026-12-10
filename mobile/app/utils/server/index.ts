@@ -129,6 +129,16 @@ export async function editServer(theme: Theme, serverId: string) {
     navigateToScreen(Screens.EDIT_SERVER, props);
 }
 
+export async function shareServerQr(theme: Theme, serverUrl: string, displayName: string) {
+    const props = {
+        displayName,
+        serverUrl,
+        theme,
+    };
+
+    navigateToScreen(Screens.SHARE_SERVER_QR, props);
+}
+
 export async function alertServerLogout(displayName: string, onPress: () => void, intl: IntlShape) {
     Alert.alert(
         intl.formatMessage({
