@@ -125,6 +125,7 @@ type Cluster struct {
 	leaderDone       chan struct{}
 	configReloadCh   atomic.Pointer[chan struct{}]
 	configReloadDone chan struct{}
+	cacheHealDone    chan struct{}
 	wg               sync.WaitGroup
 	rpcWG            *sync.WaitGroup
 
@@ -411,6 +412,8 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.fastLaneQueues = fastLaneQueues
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
+	cacheHealDone := make(chan struct{})
+	c.cacheHealDone = cacheHealDone
 	c.helloWakeCh = make(chan struct{}, 1)
 	helloWakeCh := c.helloWakeCh
 	configReloadCh := make(chan struct{}, 1)
@@ -450,9 +453,9 @@ func (c *Cluster) StartInterNodeCommunication() {
 	// Start coalesced async config-reload goroutine (bounded shutdown wait via configReloadDone).
 	go c.configReloadLoop(runCtx, configReloadCh, configReloadDone)
 
-	// Start cache-healing goroutine (coalesced async InvalidateAllCachesSkipSend + config reload).
-	c.wg.Add(1)
-	go c.cacheHealLoop(runCtx, cacheHealCh)
+	// Start cache-healing goroutine (bounded shutdown wait via cacheHealDone so an in-flight
+	// hub/license heal right before shutdown cannot stall StopInterNodeCommunication).
+	go c.cacheHealLoop(runCtx, cacheHealCh, cacheHealDone)
 
 	// Start single-worker FIFO outbound goroutine.
 	outboundCh := c.outboundCh
@@ -620,6 +623,8 @@ func (c *Cluster) StopInterNodeCommunication() {
 	configReloadDone := c.configReloadDone
 	c.configReloadDone = nil
 	c.configReloadCh.Store(nil)
+	cacheHealDone := c.cacheHealDone
+	c.cacheHealDone = nil
 
 	var closeDone chan struct{}
 	if listener != nil {
@@ -646,7 +651,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 		}()
 	}
 
-	if closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || rpcDone != nil {
+	if closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || cacheHealDone != nil || rpcDone != nil {
 		closeWait := c.listenerCloseWaitTimeout
 		if closeWait <= 0 {
 			closeWait = defaultListenerCloseWaitTimeout
@@ -654,7 +659,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 		closeTimer := time.NewTimer(closeWait)
 		waitBoundedShutdown := func() {
 			defer closeTimer.Stop()
-			for closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || rpcDone != nil {
+			for closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || cacheHealDone != nil || rpcDone != nil {
 				select {
 				case <-closeDone:
 					closeDone = nil
@@ -664,6 +669,8 @@ func (c *Cluster) StopInterNodeCommunication() {
 					leaderDone = nil
 				case <-configReloadDone:
 					configReloadDone = nil
+				case <-cacheHealDone:
+					cacheHealDone = nil
 				case <-rpcDone:
 					rpcDone = nil
 				case <-closeTimer.C:
@@ -674,6 +681,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 							mlog.Bool("subscribe_pending", subscribeDone != nil),
 							mlog.Bool("leader_pending", leaderDone != nil),
 							mlog.Bool("config_reload_pending", configReloadDone != nil),
+							mlog.Bool("cache_heal_pending", cacheHealDone != nil),
 							mlog.Bool("rpc_pending", rpcDone != nil),
 						)
 					} else {
@@ -681,6 +689,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 							mlog.Duration("timeout", closeWait),
 							mlog.Bool("leader_pending", leaderDone != nil),
 							mlog.Bool("config_reload_pending", configReloadDone != nil),
+							mlog.Bool("cache_heal_pending", cacheHealDone != nil),
 							mlog.Bool("rpc_pending", rpcDone != nil),
 						)
 					}
@@ -869,6 +878,15 @@ func (c *Cluster) outboundWorker(
 	}
 
 	for {
+		// Run due recovery writes promptly even when outboundCh stays continuously busy.
+		select {
+		case <-retryCh:
+			retryTimer = nil
+			retryCh = nil
+			flushPendingRecovery()
+		default:
+		}
+
 		// Prioritize draining FIFO items in strict enqueue order.
 		select {
 		case item, ok := <-outboundCh:
@@ -1174,26 +1192,67 @@ func (c *Cluster) triggerConfigReload() {
 
 func (c *Cluster) configReloadLoop(ctx context.Context, ch <-chan struct{}, done chan struct{}) {
 	defer close(done)
+
+	baseBackoff := c.invAllRetryInterval
+	if baseBackoff <= 0 {
+		baseBackoff = defaultInvAllRetryInterval
+	}
+	const maxBackoff = 30 * time.Second
+	backoff := baseBackoff
+
+	var retryTimer *time.Timer
+	var retryCh <-chan time.Time
+	stopRetry := func() {
+		if retryTimer != nil {
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer = nil
+			retryCh = nil
+		}
+	}
+	defer stopRetry()
+
+	runReload := func() {
+		if ctx.Err() != nil || c.host == nil {
+			return
+		}
+		if err := c.host.ReloadConfig(); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			c.logWarn("Failed to reload configuration after cluster config change signal; scheduling retry", mlog.Err(err), mlog.Duration("retry_in", backoff))
+			stopRetry()
+			retryTimer = time.NewTimer(backoff)
+			retryCh = retryTimer.C
+			backoff = min(backoff*2, maxBackoff)
+			return
+		}
+		stopRetry()
+		backoff = baseBackoff
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ch:
-			if ctx.Err() != nil {
-				return
-			}
-			if c.host == nil {
-				continue
-			}
-			if err := c.host.ReloadConfig(); err != nil && ctx.Err() == nil {
-				c.logWarn("Failed to reload configuration after cluster config change signal", mlog.Err(err))
-			}
+			stopRetry()
+			backoff = baseBackoff
+			runReload()
+		case <-retryCh:
+			retryTimer = nil
+			retryCh = nil
+			runReload()
 		}
 	}
 }
 
-func (c *Cluster) cacheHealLoop(ctx context.Context, ch <-chan struct{}) {
-	defer c.wg.Done()
+func (c *Cluster) cacheHealLoop(ctx context.Context, ch <-chan struct{}, done chan struct{}) {
+	defer close(done)
 	for {
 		select {
 		case <-ctx.Done():

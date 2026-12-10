@@ -123,6 +123,8 @@ type fakeHost struct {
 	storeCalls         atomic.Int64
 	invalidateAllCalls atomic.Int64
 	invalidateAllCh    chan struct{}
+	invalidateAllMu    sync.RWMutex
+	invalidateAllFn    func() *model.AppError
 	reloadConfigCalls  atomic.Int64
 	reloadConfigCh     chan struct{}
 	reloadConfigMu     sync.RWMutex
@@ -181,6 +183,12 @@ func (h *fakeHost) InvalidateAllCachesSkipSend() *model.AppError {
 	select {
 	case h.invalidateAllCh <- struct{}{}:
 	default:
+	}
+	h.invalidateAllMu.RLock()
+	fn := h.invalidateAllFn
+	h.invalidateAllMu.RUnlock()
+	if fn != nil {
+		return fn()
 	}
 	return nil
 }
@@ -276,26 +284,78 @@ func resolveTestPostgresDSNFromEnv() string {
 	return ""
 }
 
-func configureTestPostgresEnv(t *testing.T) {
+func createTempTestPostgresDB(t *testing.T, baseDSN string) string {
 	t.Helper()
-	if os.Getenv("TEST_DATABASE_POSTGRESQL_DSN") != "" {
-		return
-	}
-	if dsn := resolveTestPostgresDSNFromEnv(); dsn != "" {
-		t.Setenv("TEST_DATABASE_POSTGRESQL_DSN", dsn)
-	}
+
+	dsnURL, err := url.Parse(baseDSN)
+	require.NoError(t, err, "failed to parse PostgreSQL test DSN")
+
+	rootURL := *dsnURL
+	rootURL.Path = "postgres"
+
+	dbName := "db" + strings.ToLower(model.NewId())
+	targetURL := *dsnURL
+	targetURL.Path = dbName
+
+	rootDB, err := sql.Open("postgres", rootURL.String())
+	require.NoError(t, err)
+	defer func() { _ = rootDB.Close() }()
+
+	_, err = rootDB.Exec("CREATE DATABASE " + dbName)
+	require.NoError(t, err, "failed to create temporary test database %s", dbName)
+
+	t.Cleanup(func() {
+		cleanupDB, openErr := sql.Open("postgres", rootURL.String())
+		if openErr != nil {
+			return
+		}
+		defer func() { _ = cleanupDB.Close() }()
+		_, _ = cleanupDB.Exec("DROP DATABASE IF EXISTS " + dbName)
+	})
+
+	return targetURL.String()
 }
 
-func setupTestPostgres(t *testing.T) (*sql.DB, string) {
+func makeTestPostgresSqlSettings(t *testing.T) *model.SqlSettings {
 	t.Helper()
-	configureTestPostgresEnv(t)
+
+	if os.Getenv("TEST_DATABASE_POSTGRESQL_DSN") == "" {
+		if overrideDSN := resolveTestPostgresDSNFromEnv(); overrideDSN != "" {
+			// Provision the temporary database directly instead of exporting
+			// TEST_DATABASE_POSTGRESQL_DSN, which storetest.PostgreSQLSettings logs verbatim.
+			dsn := createTempTestPostgresDB(t, overrideDSN)
+			driver := model.DatabaseDriverPostgres
+			return &model.SqlSettings{
+				DriverName:                        &driver,
+				DataSource:                        &dsn,
+				DataSourceReplicas:                []string{},
+				DataSourceSearchReplicas:          []string{},
+				MaxIdleConns:                      new(10),
+				ConnMaxLifetimeMilliseconds:       new(3600000),
+				ConnMaxIdleTimeMilliseconds:       new(300000),
+				MaxOpenConns:                      new(100),
+				Trace:                             new(false),
+				QueryTimeout:                      new(60),
+				AnalyticsQueryTimeout:             new(300),
+				MigrationsStatementTimeoutSeconds: new(60),
+				ReplicaMonitorIntervalSeconds:     new(5),
+			}
+		}
+	}
 
 	settings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
 	t.Cleanup(func() {
 		storetest.CleanupSqlSettings(settings)
 	})
+	return settings
+}
 
+func setupTestPostgres(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+
+	settings := makeTestPostgresSqlSettings(t)
 	dsn := *settings.DataSource
+
 	db, err := sql.Open("postgres", dsn)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -1911,6 +1971,7 @@ func TestStalledConfigReloadDoesNotHangShutdown(t *testing.T) {
 	nodeA.StartInterNodeCommunication()
 	t.Cleanup(nodeA.StopInterNodeCommunication)
 	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
 
 	// Trigger config reload on B from A.
 	require.Nil(t, nodeA.ConfigChanged(hostA.Config(), hostA.Config(), true))
@@ -2001,4 +2062,163 @@ func TestResolveTestPostgresDSNFromEnv(t *testing.T) {
 	// MM_SQLSETTINGS_DATASOURCE takes precedence over CI_POSTGRES_*.
 	t.Setenv("MM_SQLSETTINGS_DATASOURCE", "postgres://custom:pass@db:5432/mm?sslmode=disable")
 	assert.Equal(t, "postgres://custom:pass@db:5432/mm?sslmode=disable", resolveTestPostgresDSNFromEnv())
+}
+
+func TestConfigReloadLoopRetriesAfterTransientFailure(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "cfg-retry-test", dsn, "")
+	hostB := newFakeHost(t, db, "node-b", "cfg-retry-test", dsn, "")
+
+	var attempts atomic.Int32
+	hostB.reloadConfigFn = func() error {
+		if attempts.Add(1) <= 2 {
+			return errors.New("transient config DB error")
+		}
+		return nil
+	}
+
+	nodeA := NewWithHost(hostA)
+	nodeB := NewWithHost(hostB)
+	nodeB.invAllRetryInterval = 25 * time.Millisecond
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+
+	require.Nil(t, nodeA.ConfigChanged(hostA.Config(), hostA.Config(), true))
+
+	require.Eventually(t, func() bool {
+		return attempts.Load() >= 3
+	}, 3*time.Second, 15*time.Millisecond, "configReloadLoop must retry transient ReloadConfig failures until one succeeds")
+
+	// After succeeding on attempt 3, retries must stop (no runaway loop).
+	time.Sleep(120 * time.Millisecond)
+	assert.Equal(t, int32(3), attempts.Load(), "configReloadLoop must stop retrying once ReloadConfig succeeds")
+}
+
+func TestOutboundRecoveryRunsWhileQueueBusy(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	hostA := newFakeHost(t, db, "node-a", "busy-recovery-test", dsn, "")
+	nodeA := NewWithHost(hostA)
+	nodeA.invAllRetryInterval = 30 * time.Millisecond
+
+	var failFirst atomic.Bool
+	failFirst.Store(true)
+	invAllSent := make(chan struct{}, 1)
+
+	nodeA.outboundSendHook = func(ctx context.Context, channel string, env *wireEnvelope, overflow []byte) error {
+		if env.Event == model.ClusterEventInvalidateAllCaches {
+			select {
+			case invAllSent <- struct{}{}:
+			default:
+			}
+			return nil
+		}
+		if failFirst.CompareAndSwap(true, false) {
+			return errors.New("transient pg_notify failure")
+		}
+		// Keep each regular write slightly slow so the outbound queue stays busy.
+		time.Sleep(5 * time.Millisecond)
+		return nil
+	}
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+
+	// Trigger a reliable send failure to arm pendingOutboundInvAll + retryTimer.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:    model.ClusterEventClearSessionCacheForUser,
+		SendType: model.ClusterSendReliable,
+		Data:     []byte("user-1"),
+	})
+
+	// Continuously feed outboundCh so it never goes empty while retryTimer becomes due.
+	stopFeed := make(chan struct{})
+	feedDone := make(chan struct{})
+	go func() {
+		defer close(feedDone)
+		for {
+			select {
+			case <-stopFeed:
+				return
+			default:
+				nodeA.SendClusterMessage(&model.ClusterMessage{
+					Event:    model.ClusterEventPublish,
+					SendType: model.ClusterSendBestEffort,
+					Data:     []byte("busy-traffic"),
+				})
+				time.Sleep(1 * time.Millisecond)
+			}
+		}
+	}()
+	defer func() {
+		close(stopFeed)
+		<-feedDone
+	}()
+
+	select {
+	case <-invAllSent:
+	case <-time.After(2 * time.Second):
+		t.Fatal("due ClusterEventInvalidateAllCaches recovery write was starved by continuously busy outbound queue")
+	}
+}
+
+func TestStalledCacheHealDoesNotHangShutdown(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+
+	host := newFakeHost(t, db, "node-heal", "stalled-heal-test", dsn, "")
+
+	healEntered := make(chan struct{})
+	releaseHeal := make(chan struct{})
+	var enterOnce sync.Once
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseHeal) }) }
+	t.Cleanup(release)
+
+	host.invalidateAllFn = func() *model.AppError {
+		enterOnce.Do(func() { close(healEntered) })
+		<-releaseHeal
+		return nil
+	}
+
+	node := NewWithHost(host)
+	node.listenerCloseWaitTimeout = 150 * time.Millisecond
+
+	node.StartInterNodeCommunication()
+	t.Cleanup(node.StopInterNodeCommunication)
+
+	// Simulate reconnect event that kicks off a cache heal.
+	node.lifecycleMu.Lock()
+	runCtx := node.runCtx
+	healCh := node.cacheHealCh
+	node.lifecycleMu.Unlock()
+	node.handleListenerEvent(runCtx, healCh, nil, nil, pq.ListenerEventReconnected, nil, dsn)
+
+	select {
+	case <-healEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for cacheHealLoop to enter InvalidateAllCachesSkipSend")
+	}
+
+	stopStart := time.Now()
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		node.StopInterNodeCommunication()
+	}()
+
+	select {
+	case <-stopDone:
+	case <-time.After(1500 * time.Millisecond):
+		release()
+		t.Fatal("StopInterNodeCommunication hung while cacheHealLoop was stalled")
+	}
+
+	assert.Less(t, time.Since(stopStart), 1*time.Second, "stalled cache heal must not hang StopInterNodeCommunication past shutdown wait bound")
+	assert.True(t, host.logger.hasEntryContaining("warn", "Timed out waiting for PostgreSQL cluster background tasks during shutdown"),
+		"expected bounded shutdown timeout warning; logs:\n%s", host.logger.dumpAll())
+	release()
 }

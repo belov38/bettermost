@@ -5,10 +5,16 @@ package enterprise_test
 
 import (
 	"bytes"
+	"database/sql"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,6 +75,87 @@ func newMockBackedPlatformService(t *testing.T, mutateCfg func(cfg *model.Config
 	})
 
 	return ps
+}
+
+func resolveEnterpriseTestPostgresDSNFromEnv() string {
+	if dsn := os.Getenv("TEST_DATABASE_POSTGRESQL_DSN"); dsn != "" {
+		return dsn
+	}
+	if dsn := os.Getenv("MM_SQLSETTINGS_DATASOURCE"); dsn != "" {
+		return dsn
+	}
+	host := os.Getenv("CI_POSTGRES_HOST")
+	port := os.Getenv("CI_POSTGRES_PORT")
+	if host != "" || port != "" {
+		if host == "" {
+			host = "localhost"
+		}
+		if port == "" {
+			port = "5432"
+		}
+		return fmt.Sprintf("postgres://mmuser:mostest_password@%s/mattermost_test?sslmode=disable&connect_timeout=10", net.JoinHostPort(host, port))
+	}
+	return ""
+}
+
+func makeEnterpriseTestPostgresSqlSettings(t *testing.T) *model.SqlSettings {
+	t.Helper()
+
+	if os.Getenv("TEST_DATABASE_POSTGRESQL_DSN") == "" {
+		if overrideDSN := resolveEnterpriseTestPostgresDSNFromEnv(); overrideDSN != "" {
+			// Provision a temporary DB directly so MM_SQLSETTINGS_DATASOURCE credentials
+			// are never exported to TEST_DATABASE_POSTGRESQL_DSN and logged verbatim.
+			dsnURL, err := url.Parse(overrideDSN)
+			require.NoError(t, err, "failed to parse PostgreSQL test DSN")
+
+			rootURL := *dsnURL
+			rootURL.Path = "postgres"
+
+			dbName := "db" + strings.ToLower(model.NewId())
+			targetURL := *dsnURL
+			targetURL.Path = dbName
+
+			rootDB, err := sql.Open("postgres", rootURL.String())
+			require.NoError(t, err)
+			defer func() { _ = rootDB.Close() }()
+
+			_, err = rootDB.Exec("CREATE DATABASE " + dbName)
+			require.NoError(t, err, "failed to create temporary test database %s", dbName)
+
+			t.Cleanup(func() {
+				cleanupDB, openErr := sql.Open("postgres", rootURL.String())
+				if openErr != nil {
+					return
+				}
+				defer func() { _ = cleanupDB.Close() }()
+				_, _ = cleanupDB.Exec("DROP DATABASE IF EXISTS " + dbName)
+			})
+
+			driver := model.DatabaseDriverPostgres
+			ds := targetURL.String()
+			return &model.SqlSettings{
+				DriverName:                        &driver,
+				DataSource:                        &ds,
+				DataSourceReplicas:                []string{},
+				DataSourceSearchReplicas:          []string{},
+				MaxIdleConns:                      new(10),
+				ConnMaxLifetimeMilliseconds:       new(3600000),
+				ConnMaxIdleTimeMilliseconds:       new(300000),
+				MaxOpenConns:                      new(100),
+				Trace:                             new(false),
+				QueryTimeout:                      new(60),
+				AnalyticsQueryTimeout:             new(300),
+				MigrationsStatementTimeoutSeconds: new(60),
+				ReplicaMonitorIntervalSeconds:     new(5),
+			}
+		}
+	}
+
+	sqlSettings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
+	t.Cleanup(func() {
+		storetest.CleanupSqlSettings(sqlSettings)
+	})
+	return sqlSettings
 }
 
 func newPostgresPlatformService(t *testing.T, sqlSettings *model.SqlSettings, clusterName, nodeID string) (*platform.PlatformService, func()) {
@@ -157,10 +244,7 @@ func TestTwoPlatformServicesBroadcastAndCacheInvalidation(t *testing.T) {
 		t.Skip("skipping real PostgreSQL cluster integration test in short mode")
 	}
 
-	sqlSettings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
-	t.Cleanup(func() {
-		storetest.CleanupSqlSettings(sqlSettings)
-	})
+	sqlSettings := makeEnterpriseTestPostgresSqlSettings(t)
 
 	clusterName := "entit" + strings.ToLower(model.NewId()[:8])
 
@@ -276,6 +360,38 @@ func TestTwoPlatformServicesBroadcastAndCacheInvalidation(t *testing.T) {
 		return getErr != nil
 	}, 10*time.Second, 50*time.Millisecond, "pod-b should clear its local session cache after pod-a broadcasts ClearUserSessionCache")
 
+	// 4. InvalidateAllCachesSkipSend on pod-a must NOT rebroadcast store cache invalidations to pod-b.
+	var rebroadcastCount atomic.Int32
+	for _, ev := range []model.ClusterEvent{
+		model.ClusterEventInvalidateAllCaches,
+		model.ClusterEventInvalidateCacheForTeams,
+		model.ClusterEventInvalidateCacheForChannel,
+		model.ClusterEventInvalidateCacheForUser,
+		model.ClusterEventInvalidateCacheForLastPosts,
+		model.ClusterEventInvalidateCacheForFileInfos,
+		model.ClusterEventInvalidateCacheForWebhooks,
+		model.ClusterEventInvalidateCacheForDeliveryTracking,
+		model.ClusterEventInvalidateCacheForRoles,
+		model.ClusterEventInvalidateCacheForRolePermissions,
+	} {
+		psB.Cluster().RegisterClusterMessageHandler(ev, func(msg *model.ClusterMessage) {
+			rebroadcastCount.Add(1)
+		})
+	}
+
+	require.Nil(t, psA.InvalidateAllCachesSkipSend())
+
+	// Publish a fence event from pod-a after InvalidateAllCachesSkipSend so any spurious
+	// FIFO broadcasts would have arrived at pod-b before the fence does.
+	fenceEvent := model.NewWebSocketEvent(model.WebsocketEventPosted, "", model.NewId(), "", nil, "")
+	fenceEvent.Add("marker", "skip-send-fence")
+	psA.Publish(fenceEvent)
+
+	require.Eventually(t, func() bool {
+		return findReceived("skip-send-fence") != nil
+	}, 10*time.Second, 50*time.Millisecond, "pod-b should receive post-purge fence event")
+	assert.Equal(t, int32(0), rebroadcastCount.Load(), "InvalidateAllCachesSkipSend must not rebroadcast cache clears to peers")
+
 	// Cleanly stop inter-node communication and shut down both services.
 	shutdownA()
 	shutdownB()
@@ -286,10 +402,7 @@ func TestInvalidateAllCachesSkipSendPurgesRoleCaches(t *testing.T) {
 		t.Skip("skipping real PostgreSQL role cache invalidation test in short mode")
 	}
 
-	sqlSettings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
-	t.Cleanup(func() {
-		storetest.CleanupSqlSettings(sqlSettings)
-	})
+	sqlSettings := makeEnterpriseTestPostgresSqlSettings(t)
 
 	clusterName := "roleinv" + strings.ToLower(model.NewId()[:8])
 	ps, shutdown := newPostgresPlatformService(t, sqlSettings, clusterName, "pod-role-cache")

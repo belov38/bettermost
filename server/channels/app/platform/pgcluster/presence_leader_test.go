@@ -26,7 +26,6 @@ import (
 	"github.com/mattermost/mattermost/server/v8/channels/app/platform"
 	"github.com/mattermost/mattermost/server/v8/channels/store"
 	"github.com/mattermost/mattermost/server/v8/channels/store/sqlstore"
-	"github.com/mattermost/mattermost/server/v8/channels/store/storetest"
 	"github.com/mattermost/mattermost/server/v8/channels/testlib"
 	"github.com/mattermost/mattermost/server/v8/config"
 )
@@ -74,13 +73,9 @@ func (h *presenceTestHost) observedLeaderStates() []bool {
 
 func setupTestSqlStore(t *testing.T) (store.Store, *sql.DB, string) {
 	t.Helper()
-	configureTestPostgresEnv(t)
 
 	logger := mlog.CreateTestLogger(t)
-	settings := storetest.MakeSqlSettings(model.DatabaseDriverPostgres)
-	t.Cleanup(func() {
-		storetest.CleanupSqlSettings(settings)
-	})
+	settings := makeTestPostgresSqlSettings(t)
 
 	ss, err := sqlstore.New(*settings, logger, nil)
 	require.NoError(t, err)
@@ -979,13 +974,23 @@ func TestSoftLeaderBlackholedSocketDropsLeadershipAndBoundsShutdown(t *testing.T
 
 	// Node A must detect the blackholed keepalive query, reset its socket/DB, and drop leadership.
 	require.Eventually(t, func() bool {
-		return !nodeA.IsLeader() && hostA.leaderChangedCalls.Load() >= 2
+		return !nodeA.IsLeader() && len(hostA.observedLeaderStates()) >= 2
 	}, 3*time.Second, 20*time.Millisecond, "blackholed leader keepalive must drop leadership promptly")
 	assert.Equal(t, []bool{true, false}, hostA.observedLeaderStates()[:2])
 
 	// Shutdown while blackholed must remain strictly bounded.
 	stopStart := time.Now()
-	nodeA.StopInterNodeCommunication()
+	stopDone := make(chan struct{})
+	go func() {
+		defer close(stopDone)
+		nodeA.StopInterNodeCommunication()
+	}()
+	select {
+	case <-stopDone:
+	case <-time.After(1500 * time.Millisecond):
+		blackhole.Store(false)
+		t.Fatal("StopInterNodeCommunication hung past 1500ms deadline while leader socket was blackholed")
+	}
 	stopElapsed := time.Since(stopStart)
 	assert.Less(t, stopElapsed, 1500*time.Millisecond, "StopInterNodeCommunication must remain bounded when leader socket is blackholed")
 	assert.False(t, nodeA.IsLeader())

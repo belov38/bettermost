@@ -658,13 +658,9 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 		// Budget files before marshaling so an oversized optional log file never
 		// causes the entire peer response (including diagnostics and config) to
 		// exceed maxPayloadBytes and be dropped.
-		// Base64 expands body bytes by 4/3; reserve 64 KiB for JSON framing,
-		// AEAD overhead, and any wire-budget warning file.
-		maxEncodedBudget := c.maxPayloadBytes - 64*1024
-		if maxEncodedBudget < 1024 {
-			maxEncodedBudget = max(c.maxPayloadBytes/2, 256)
-		}
-
+		// Reserve space for AES-256-GCM nonce + tag (28 bytes) plus JSON wrapper overhead.
+		const aeadOverhead = 64
+		payloadCap := max(c.maxPayloadBytes-aeadOverhead, 128)
 		var essential, optionalLogs []model.FileData
 		for _, f := range files {
 			if strings.HasSuffix(strings.ToLower(f.Filename), ".log") {
@@ -677,14 +673,23 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 		ordered = append(ordered, essential...)
 		ordered = append(ordered, optionalLogs...)
 
+		res := rpcSupportPacketRes{}
+		if genErr != nil {
+			res.Err = genErr.Error()
+		}
+		baseRaw, err := json.Marshal(res)
+		if err != nil {
+			return nil, err.Error()
+		}
+
 		prefixed := make([]model.FileData, 0, len(ordered))
 		var omitted []string
-		usedEncoded := 0
+		usedEncoded := len(baseRaw)
 		for _, f := range ordered {
 			name := filepath.Join(hostname, f.Filename)
-			// Base64 size of Body + JSON key/quotes overhead.
+			// Base64 size of Body + JSON key/quotes/comma overhead.
 			estEncoded := ((len(f.Body)+2)/3)*4 + len(name) + 64
-			if usedEncoded+estEncoded > maxEncodedBudget {
+			if usedEncoded+estEncoded > payloadCap {
 				omitted = append(omitted, fmt.Sprintf("%s (%d bytes)", f.Filename, len(f.Body)))
 				continue
 			}
@@ -694,21 +699,27 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 				Body:     f.Body,
 			})
 		}
+
+		res.Files = prefixed
 		if len(omitted) > 0 {
 			warnBody := fmt.Sprintf(
 				"Omitted oversized support packet file(s) from node %s (%s) to stay within the %d-byte cluster wire payload budget: %s\n",
 				hostname, c.GetClusterId(), c.maxPayloadBytes, strings.Join(omitted, ", "),
 			)
-			prefixed = append(prefixed, model.FileData{
+			warnFile := model.FileData{
 				Filename: filepath.Join(hostname, "cluster_wire_budget_warning.txt"),
 				Body:     []byte(warnBody),
-			})
+			}
+			withWarn := rpcSupportPacketRes{
+				Files: append(append([]model.FileData(nil), prefixed...), warnFile),
+				Err:   res.Err,
+			}
+			if rawWithWarn, mErr := json.Marshal(withWarn); mErr == nil && len(rawWithWarn) <= payloadCap {
+				return rawWithWarn, ""
+			}
+			// If the full warning pushes over the tight cap, keep the valid files intact rather than dropping them.
 		}
 
-		res := rpcSupportPacketRes{Files: prefixed}
-		if genErr != nil {
-			res.Err = genErr.Error()
-		}
 		raw, err := json.Marshal(res)
 		if err != nil {
 			return nil, err.Error()

@@ -207,42 +207,58 @@ func (c *Cluster) leaderLoop(ctx context.Context, fullClusterName, dsn string, l
 		}()
 	}
 
+	unlockAndClose := func(unlockErrLog string) {
+		if conn == nil {
+			if dialer != nil {
+				dialer.CloseAll()
+			}
+			if db != nil {
+				_ = db.Close()
+			}
+			return
+		}
+		unlockCtx, unlockCancel := context.WithTimeout(context.Background(), leaderUnlockTimeout)
+		unlockErrCh := make(chan error, 1)
+		unlockDone := make(chan struct{})
+		go func(cn *sql.Conn) {
+			defer close(unlockDone)
+			_, unlockErr := cn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockKey)
+			unlockErrCh <- unlockErr
+		}(conn)
+		select {
+		case unlockErr := <-unlockErrCh:
+			unlockCancel()
+			if unlockErr != nil && unlockErrLog != "" {
+				c.logWarn(unlockErrLog,
+					mlog.String("error", redactDSN(unlockErr.Error(), dsn)),
+				)
+			}
+			closeAndDiscardConn(conn)
+			conn = nil
+			if dialer != nil {
+				dialer.CloseAll()
+			}
+			if db != nil {
+				_ = db.Close()
+			}
+		case <-unlockCtx.Done():
+			unlockCancel()
+			c.logWarn("Timed out unlocking PostgreSQL cluster leader advisory lock on shutdown; closing socket")
+			cleanupStuckSession(db, dialer, conn, unlockDone)
+			conn = nil
+			db = nil
+			dialer = nil
+		}
+	}
+
 	defer func() {
 		wasLeader := c.isLeader.Load()
 		c.setLeader(false)
+		if conn != nil && wasLeader {
+			unlockAndClose("Failed to explicitly unlock PostgreSQL cluster leader advisory lock on shutdown")
+			return
+		}
 		if conn != nil {
-			if wasLeader {
-				unlockCtx, unlockCancel := context.WithTimeout(context.Background(), leaderUnlockTimeout)
-				unlockErrCh := make(chan error, 1)
-				unlockDone := make(chan struct{})
-				go func(cn *sql.Conn) {
-					defer close(unlockDone)
-					_, unlockErr := cn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockKey)
-					unlockErrCh <- unlockErr
-				}(conn)
-				select {
-				case unlockErr := <-unlockErrCh:
-					unlockCancel()
-					if unlockErr != nil {
-						c.logWarn("Failed to explicitly unlock PostgreSQL cluster leader advisory lock on shutdown",
-							mlog.String("error", redactDSN(unlockErr.Error(), dsn)),
-						)
-					}
-					closeAndDiscardConn(conn)
-					if dialer != nil {
-						dialer.CloseAll()
-					}
-					if db != nil {
-						_ = db.Close()
-					}
-					return
-				case <-unlockCtx.Done():
-					unlockCancel()
-					c.logWarn("Timed out unlocking PostgreSQL cluster leader advisory lock on shutdown; closing socket")
-					cleanupStuckSession(db, dialer, conn, unlockDone)
-					return
-				}
-			}
 			closeAndDiscardConn(conn)
 		}
 		if dialer != nil {
@@ -383,9 +399,7 @@ func (c *Cluster) leaderLoop(ctx context.Context, fullClusterName, dsn string, l
 			}
 			if acquired {
 				if ctx.Err() != nil {
-					unlockCtx, unlockCancel := context.WithTimeout(context.Background(), leaderUnlockTimeout)
-					_, _ = conn.ExecContext(unlockCtx, "SELECT pg_advisory_unlock($1)", lockKey)
-					unlockCancel()
+					unlockAndClose("Failed to unlock canceled PostgreSQL cluster leader acquisition")
 					return
 				}
 				c.setLeader(true)
