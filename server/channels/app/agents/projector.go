@@ -156,9 +156,20 @@ type UserInputQuestion struct {
 	AllowFreeForm  *bool                     `json:"allow_free_form,omitempty"`
 }
 
+// ErrPostUpdateConflict indicates a conditional response-post write lost a race because
+// another pod already modified or finalized the post since the caller's read (Major #1).
+var ErrPostUpdateConflict = errors.New("response post modified concurrently")
+
 // PostUpdater persists periodic checkpoints and terminal updates to assistant custom_llmbot posts.
 type PostUpdater interface {
 	UpdateResponsePost(rctx request.CTX, postID string, message string, props model.StringInterface, final bool) error
+}
+
+// ConditionalPostUpdater is optionally implemented by PostUpdater to make terminal response-post
+// writes conditional on expectedUpdateAt AND nonterminal harness_status so a competing repair
+// sweep holding a stale pre-repair checkpoint can never overwrite an already-repaired post (Major #1).
+type ConditionalPostUpdater interface {
+	UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface, final bool) error
 }
 
 type PostReader interface {
@@ -1525,6 +1536,23 @@ func (p *Projector) FinalizeTerminalPostWithSnapshot(
 	safeErrorMessage string,
 	errorCode ...string,
 ) (string, error) {
+	return p.FinalizeTerminalPostWithSnapshotIfUnmodified(rctx, meta, status, 0, preservedMessage, snap, safeErrorMessage, errorCode...)
+}
+
+// FinalizeTerminalPostWithSnapshotIfUnmodified updates a response post with terminal metadata and
+// detached warm state conditionally on expectedUpdateAt (when > 0 and supported by PostUpdater)
+// AND nonterminal harness_status so a competing sweep can never overwrite an already-repaired
+// post with a stale pre-repair checkpoint (Major #1).
+func (p *Projector) FinalizeTerminalPostWithSnapshotIfUnmodified(
+	rctx request.CTX,
+	meta RunProjectionMeta,
+	status model.AgentRunStatus,
+	expectedUpdateAt int64,
+	preservedMessage string,
+	snap *DetachedRunSnapshot,
+	safeErrorMessage string,
+	errorCode ...string,
+) (string, error) {
 	p.DropRunStream(meta.RunID)
 
 	fullText := preservedMessage
@@ -1566,6 +1594,14 @@ func (p *Projector) FinalizeTerminalPostWithSnapshot(
 	}
 
 	if p.postUpdater != nil && meta.ResponsePostID != "" {
+		if expectedUpdateAt > 0 {
+			if condUpdater, ok := p.postUpdater.(ConditionalPostUpdater); ok {
+				if err := condUpdater.UpdateResponsePostIfUnmodified(rctx, meta.ResponsePostID, expectedUpdateAt, fullText, props, true); err != nil {
+					return "", err
+				}
+				return fullText, nil
+			}
+		}
 		if err := p.postUpdater.UpdateResponsePost(rctx, meta.ResponsePostID, fullText, props, true); err != nil {
 			return "", err
 		}
@@ -1838,41 +1874,52 @@ func (p *Projector) CancelRunWithSnapshot(rctx request.CTX, meta RunProjectionMe
 	if snap != nil {
 		preservedText = snap.Text
 	}
-	postMissing := false
-	alreadyFinalized := false
-	if p.postReader != nil && meta.ResponsePostID != "" {
-		post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
-		if postErr != nil {
-			if isStoreNotFound(postErr) {
+	finalText := preservedText
+	const maxConflictRetries = 4
+	for attempt := range maxConflictRetries {
+		postMissing := false
+		alreadyFinalized := false
+		var expectedUpdateAt int64
+		if p.postReader != nil && meta.ResponsePostID != "" {
+			post, postErr := p.postReader.GetPost(rctx, meta.ResponsePostID)
+			if postErr != nil {
+				if isStoreNotFound(postErr) {
+					postMissing = true
+				} else {
+					// Always publish cancel (with valid monotonic seq) so clients clear streaming UI,
+					// and return the full DetachedRunSnapshot + error so durable repair merges the
+					// unhydrated tail and non-text state once GetPost recovers (Majors #5 & #8).
+					p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, preservedText)
+					return snap, postErr
+				}
+			} else if post == nil || post.DeleteAt != 0 {
 				postMissing = true
 			} else {
-				// Always publish cancel (with valid monotonic seq) so clients clear streaming UI,
-				// and return the full DetachedRunSnapshot + error so durable repair merges the
-				// unhydrated tail and non-text state once GetPost recovers (Majors #5 & #8).
-				p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, preservedText)
-				return snap, postErr
-			}
-		} else if post == nil || post.DeleteAt != 0 {
-			postMissing = true
-		} else {
-			if statusStr, _ := post.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
-				alreadyFinalized = true
-				// Already-terminal post is authoritative verbatim; NEVER re-merge a detached tail (Major #9).
-				preservedText = post.Message
-			} else {
-				preservedText = mergeDetachedSnapshotText(post.Message, snap)
+				expectedUpdateAt = post.UpdateAt
+				if statusStr, _ := post.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
+					alreadyFinalized = true
+					// Already-terminal post is authoritative verbatim; NEVER re-merge a detached tail (Major #9).
+					preservedText = post.Message
+				} else {
+					preservedText = mergeDetachedSnapshotText(post.Message, snap)
+				}
 			}
 		}
-	}
 
-	finalText := preservedText
-	if !postMissing && !alreadyFinalized {
-		var persistErr error
-		finalText, persistErr = p.FinalizeTerminalPostWithSnapshot(rctx, meta, model.AgentRunStatusInterrupted, preservedText, snap, reason)
-		if persistErr != nil && !isStoreNotFound(persistErr) {
-			p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, preservedText)
-			return snap, persistErr
+		finalText = preservedText
+		if postMissing || alreadyFinalized {
+			break
 		}
+		var persistErr error
+		finalText, persistErr = p.FinalizeTerminalPostWithSnapshotIfUnmodified(rctx, meta, model.AgentRunStatusInterrupted, expectedUpdateAt, preservedText, snap, reason)
+		if persistErr == nil || isStoreNotFound(persistErr) {
+			break
+		}
+		if errors.Is(persistErr, ErrPostUpdateConflict) && attempt+1 < maxConflictRetries {
+			continue
+		}
+		p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, preservedText)
+		return snap, persistErr
 	}
 	p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, finalText)
 	return snap, nil
@@ -1893,21 +1940,37 @@ func (p *Projector) CancelRuns(rctx request.CTX, metas []RunProjectionMeta, reas
 // against an EventPublisher that does not implement ContextEventPublisher (Major #5).
 var ErrContextPublishUnsupported = errors.New("event publisher does not support context-bounded publish")
 
+// getPublisher returns the configured EventPublisher safely under p.mu.
+func (p *Projector) getPublisher() EventPublisher {
+	p.mu.Lock()
+	pub := p.publisher
+	p.mu.Unlock()
+	return pub
+}
+
+// setPublisher swaps the configured EventPublisher safely under p.mu (used by tests).
+func (p *Projector) setPublisher(pub EventPublisher) {
+	p.mu.Lock()
+	p.publisher = pub
+	p.mu.Unlock()
+}
+
 // PublishThreadUpdated emits the Harness extension agent_thread_updated event scoped to ownerUserID.
 func (p *Projector) PublishThreadUpdated(ownerUserID string, thread *model.AgentThread, action string) {
-	if p.publisher == nil || ownerUserID == "" || thread == nil {
+	pub := p.getPublisher()
+	if pub == nil || ownerUserID == "" || thread == nil {
 		return
 	}
 	evt := model.NewWebSocketEvent(model.WebsocketEventAgentThreadUpdated, "", "", ownerUserID, nil, "")
 	evt.Add("thread", thread)
 	evt.Add("action", action)
-	p.publisher.Publish(evt)
+	pub.Publish(evt)
 }
 
 // PublishConversationUpdatedContext emits the conversation-level resync event bounded by ctx
 // so a still-stalled WebSocket hub cannot hang the caller's HTTP response (CodeRabbit #4874552572).
 func (p *Projector) PublishConversationUpdatedContext(ctx context.Context, ownerUserID, conversationID string) error {
-	if p.publisher == nil || ownerUserID == "" || conversationID == "" {
+	if p.getPublisher() == nil || ownerUserID == "" || conversationID == "" {
 		return nil
 	}
 	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsConversationUpdated, "", "", ownerUserID, nil, "")
@@ -1918,16 +1981,18 @@ func (p *Projector) PublishConversationUpdatedContext(ctx context.Context, owner
 // PublishConversationUpdated emits the conversation-level resync event so clients refetch full
 // thread, run, and runtime-request state (Major #5).
 func (p *Projector) PublishConversationUpdated(ownerUserID, conversationID string) {
-	if p.publisher == nil || ownerUserID == "" || conversationID == "" {
+	pub := p.getPublisher()
+	if pub == nil || ownerUserID == "" || conversationID == "" {
 		return
 	}
 	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsConversationUpdated, "", "", ownerUserID, nil, "")
 	evt.Add("conversation_id", conversationID)
-	p.publisher.Publish(evt)
+	pub.Publish(evt)
 }
 
 func (p *Projector) publishEventContext(ctx context.Context, evt *model.WebSocketEvent) error {
-	if p.publisher == nil || evt == nil {
+	pub := p.getPublisher()
+	if pub == nil || evt == nil {
 		return nil
 	}
 	if ctx == nil {
@@ -1936,7 +2001,7 @@ func (p *Projector) publishEventContext(ctx context.Context, evt *model.WebSocke
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if ctxPub, ok := p.publisher.(ContextEventPublisher); ok {
+	if ctxPub, ok := pub.(ContextEventPublisher); ok {
 		return ctxPub.PublishWithContext(ctx, evt)
 	}
 	// Never fall back to unbounded synchronous Publish or spawn a detached goroutine while holding
@@ -1945,14 +2010,15 @@ func (p *Projector) publishEventContext(ctx context.Context, evt *model.WebSocke
 }
 
 func (p *Projector) publishPostUpdate(ownerUserID string, data map[string]any) {
-	if p.publisher == nil || ownerUserID == "" {
+	pub := p.getPublisher()
+	if pub == nil || ownerUserID == "" {
 		return
 	}
 	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsPostUpdate, "", "", ownerUserID, nil, "")
 	for k, v := range data {
 		evt.Add(k, v)
 	}
-	p.publisher.Publish(evt)
+	pub.Publish(evt)
 }
 
 func (p *Projector) publishPostUpdateContext(ctx context.Context, ownerUserID string, data map[string]any) error {

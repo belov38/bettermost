@@ -226,6 +226,9 @@ func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID str
 			if verifiedHello || (observedEnvRev > 0 && helloRev > 0 && observedEnvRev >= helloRev) {
 				o.admittedOnGen[payload.RunID] = curGen
 				locallyAdmitted = true
+			} else if !verifiedHello && observedEnvRev > 0 && helloRev > 0 && observedEnvRev < helloRev {
+				// Definite fence rejection: runner already reconnected past the captured SaveRun revision (Major #5).
+				return false, ErrRunnerConnChanged
 			}
 		}
 		if !verifiedHello && !locallyAdmitted {
@@ -424,11 +427,13 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 	if env == nil {
 		return true, nil, "", nil
 	}
-	// Always fence remote socket closure to the intended environment credential hash so a delayed
-	// close RPC can NEVER kill a healthy replacement runner authenticated with a rotated token (Major #8).
+	// Always fence socket closure to BOTH the intended environment credential hash AND the
+	// monotonic connection-establishment revision ceiling (env.UpdateAt) so a delayed close RPC
+	// can NEVER kill a healthy replacement runner even after a same-token reconnect (Majors #7 & #8).
 	expectedTokenHash := strings.TrimSpace(env.AuthTokenHash)
+	expectedMaxConnRev := env.UpdateAt
 	if o.gateway != nil {
-		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash)
+		o.gateway.CloseEnvironmentFencedWithRev(env.Id, intentionalSuspend, expectedTokenHash, expectedMaxConnRev)
 	}
 	if o.runnerRouter == nil {
 		return true, nil, "", nil
@@ -447,6 +452,9 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 			if expectedTokenHash == "" {
 				expectedTokenHash = strings.TrimSpace(fresh.AuthTokenHash)
 			}
+			if fresh.UpdateAt > expectedMaxConnRev {
+				expectedMaxConnRev = fresh.UpdateAt
+			}
 		}
 	}
 	if target == "" || target == o.nodeID {
@@ -462,7 +470,7 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 	if masterCtx != nil && masterCtx.Context() != nil {
 		baseCtx = masterCtx.Context()
 	}
-	applied, remoteSnaps, err := o.runnerRouter.CloseEnvironmentWithSnapshots(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash, detachOnly, runIDs)
+	applied, remoteSnaps, err := o.runnerRouter.CloseEnvironmentWithSnapshots(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash, expectedMaxConnRev, detachOnly, false, runIDs)
 	if err != nil {
 		if o.host != nil && o.host.Logger() != nil {
 			o.host.Logger().Warn("Failed to route CloseEnvironment to peer node",
@@ -474,7 +482,7 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 		return false, nil, target, err
 	}
 	if !applied && o.host != nil && o.host.Logger() != nil {
-		o.host.Logger().Debug("Remote CloseEnvironment fenced out by newer runner credential on peer",
+		o.host.Logger().Debug("Remote CloseEnvironment fenced out by newer runner connection on peer",
 			mlog.String("env_id", env.Id),
 			mlog.String("target_node_id", target),
 		)
@@ -489,6 +497,27 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 		}
 	}
 	return true, snapMap, target, nil
+}
+
+// resolveOwnerNodeID resolves a post-repair ownerRef (either a verbatim node ID or a compact
+// "oh:<16-hex>" SHA-256 owner tag produced for long 128-rune node IDs) against self and live
+// cluster discovery node IDs (Major #2).
+func (o *Orchestrator) resolveOwnerNodeID(ownerRef string) string {
+	ownerRef = strings.TrimSpace(ownerRef)
+	if ownerRef == "" {
+		return ""
+	}
+	hash, isHash := model.ParsePostRepairOwnerHash(ownerRef)
+	if !isHash {
+		return ownerRef
+	}
+	if o.nodeID != "" && model.PostRepairOwnerHash(o.nodeID) == hash {
+		return o.nodeID
+	}
+	if o.runnerRouter != nil {
+		return o.runnerRouter.ResolvePeerNodeIDByHash(hash)
+	}
+	return ""
 }
 
 // fetchRemoteOwnerDetachedSnapshot idempotently retrieves a warm owner node's cached detached
@@ -526,7 +555,41 @@ func (o *Orchestrator) ackRemoteOwnerDetachedSnapshots(ownerNodeID, envID string
 	if !o.runnerRouter.IsPeerLive(ownerNodeID) {
 		return
 	}
-	_ = o.runnerRouter.AckDetachedSnapshots(ownerNodeID, envID, runIDs)
+	idsCopy := append([]string(nil), runIDs...)
+	if err := o.runnerRouter.AckDetachedSnapshots(ownerNodeID, envID, idsCopy); err != nil {
+		// Bounded async retry on transient ACK send failure so Pod A evicts snapshots promptly;
+		// Pod A's periodic reconciliation also reclaims any ACK lost in transit (Major #9).
+		o.scheduleAckDetachedSnapshotsRetry(ownerNodeID, envID, idsCopy, 100*time.Millisecond, 1)
+	}
+}
+
+func (o *Orchestrator) scheduleAckDetachedSnapshotsRetry(ownerNodeID, envID string, runIDs []string, delay time.Duration, attempt int) {
+	const maxAckRetries = 3
+	if attempt > maxAckRetries || len(runIDs) == 0 || o.runnerRouter == nil {
+		return
+	}
+	timerKey := "ack_snap:" + ownerNodeID + ":" + runIDs[0]
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return
+	}
+	if existing, ok := o.drainTimers[timerKey]; ok {
+		existing.Stop()
+	}
+	o.drainTimers[timerKey] = time.AfterFunc(delay, func() {
+		o.mu.Lock()
+		delete(o.drainTimers, timerKey)
+		closed := o.closed
+		o.mu.Unlock()
+		if closed || o.runnerRouter == nil || !o.runnerRouter.IsPeerLive(ownerNodeID) {
+			return
+		}
+		if err := o.runnerRouter.AckDetachedSnapshots(ownerNodeID, envID, runIDs); err != nil && attempt < maxAckRetries {
+			o.scheduleAckDetachedSnapshotsRetry(ownerNodeID, envID, runIDs, min(delay*4, 2*time.Second), attempt+1)
+		}
+	})
+	o.mu.Unlock()
 }
 
 func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx request.CTX, envID, runID string) (*RunStreamSnapshot, bool) {
@@ -860,11 +923,11 @@ func (o *Orchestrator) HandleRemoteGenerateTitle(envID string, payload ServerGen
 }
 
 func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool {
-	applied, _ := o.HandleRemoteCloseEnvironmentWithSnapshots(envID, intentionalSuspend, cancelReason, expectedTokenHash, false, nil)
+	applied, _ := o.HandleRemoteCloseEnvironmentWithSnapshots(envID, intentionalSuspend, cancelReason, expectedTokenHash, 0, false, false, nil)
 	return applied
 }
 
-func (o *Orchestrator) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot) {
+func (o *Orchestrator) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64, detachOnly bool, cancelAll bool, runIDs []string) (bool, []*DetachedRunSnapshot) {
 	// Reject unfenced remote socket closure (empty expectedTokenHash) so a stale close RPC can
 	// never kill a healthy replacement runner (Major #8). Still return explicitly requested
 	// confirmed run snapshots when detachOnly is set.
@@ -876,14 +939,16 @@ func (o *Orchestrator) HandleRemoteCloseEnvironmentWithSnapshots(envID string, i
 	}
 	applied := true
 	if o.gateway != nil {
-		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash)
+		applied = o.gateway.CloseEnvironmentFencedWithRev(envID, intentionalSuspend, expectedTokenHash, expectedMaxConnRev)
 	}
 	if intentionalSuspend && detachOnly {
 		// Always return snapshots ONLY for the explicitly confirmed runIDs (empty runIDs is a strict
 		// no-op, Major #7), even if socket closure was fenced out by a newer replacement runner (Major #8).
 		return applied, o.detachTrackedEnvStreamsForRuns(envID, runIDs)
 	}
-	if applied && intentionalSuspend && cancelReason != "" {
+	// Require explicit CancelAll=true to cancel all tracked streams; NEVER treat omitted
+	// detach_only + empty run_ids as an implicit cancel-all fallback (Minor #11).
+	if applied && intentionalSuspend && cancelAll && cancelReason != "" {
 		var logger mlog.LoggerIFace
 		if o.host != nil {
 			logger = o.host.Logger()

@@ -62,8 +62,10 @@ func (o *Orchestrator) sweepStaleOwners(rctx request.CTX, excludeNodeID string) 
 	}
 	masterCtx := store.RequestContextWithMaster(rctx)
 	// Repair any orphaned runs whose terminal response-post persistence failed before an earlier
-	// pod restart so response posts never stay stuck in an active streaming state across restarts.
+	// pod restart so response posts never stay stuck in an active streaming state across restarts,
+	// and reconcile aged unacknowledged detached snapshots against durable finalization (Major #9).
 	o.repairPendingOrphanPosts(masterCtx)
+	o.reconcileDetachedSnapshots(masterCtx, o.detachedSnapshotMinAge())
 	reclaimed := 0
 	for {
 		if o.isClosed() {

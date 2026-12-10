@@ -395,6 +395,13 @@ func (f *failingActiveRunsLookupStore) ListActiveRunsByEnvironment(rctx request.
 	return f.memHarnessStore.ListActiveRunsByEnvironment(rctx, envID, includePendingRevoked)
 }
 
+func (f *failingActiveRunsLookupStore) ListPendingRevokedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	if f.listActiveErr != nil {
+		return nil, f.listActiveErr
+	}
+	return f.memHarnessStore.ListPendingRevokedRunsByEnvironment(rctx, envID)
+}
+
 func TestRevocationPreservesPendingRunWhenActiveLookupFails(t *testing.T) {
 	baseStore := newMemHarnessStore()
 	lookupErr := errors.New("transient active-run lookup error")

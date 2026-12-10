@@ -2356,6 +2356,126 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.Error(t, beginErr, "BeginBounded must abort promptly when pq checkTSA stalls even with connect_timeout=30")
 			assert.Less(t, elapsed, 1500*time.Millisecond, "checkTSA stall must abort within acquireCtx budget, never hang past pq deadline clear")
 		})
+
+		t.Run("Round19_ConditionalPostUpdate_TouchReady_PendingRevoked", func(t *testing.T) {
+			ownerID := model.NewId()
+			env := &model.AgentEnvironment{
+				OwnerUserId:        ownerID,
+				Name:               "Round19 SQL Test",
+				ProvisionerKind:    model.AgentProvisionerK8s,
+				Status:             model.AgentEnvStatusReady,
+				ConnectedNodeId:    "pod-a",
+				LastHeartbeatAt:    model.GetMillis(),
+				LastActivityAt:     1000,
+				WorkspaceRoot:      "/workspace",
+				IdleSuspendMinutes: 15,
+			}
+			savedEnv, err := hs.SaveEnvironment(rctx, env)
+			require.NoError(t, err)
+
+			// Major #3: TouchReadyEnvironmentActivity succeeds when ready returning authoritative (status, lastActivityAt, updateAt),
+			// and returns updated=false once another pod concurrently transitions env away from ready (e.g. suspended).
+			st, lastAct, rev1, ok, err := hs.TouchReadyEnvironmentActivity(rctx, savedEnv.Id, 2000)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, model.AgentEnvStatusReady, st)
+			assert.Equal(t, int64(2000), lastAct)
+			assert.Greater(t, rev1, savedEnv.UpdateAt)
+
+			suspRev, err := hs.UpdateEnvironmentStatusReturning(rctx, savedEnv.Id, model.AgentEnvStatusSuspended, "", 0)
+			require.NoError(t, err)
+			assert.Greater(t, suspRev, rev1)
+
+			_, _, _, okAfterSuspend, err := hs.TouchReadyEnvironmentActivity(rctx, savedEnv.Id, 3000)
+			require.NoError(t, err)
+			assert.False(t, okAfterSuspend, "TouchReadyEnvironmentActivity must return updated=false once env is suspended")
+
+			// Major #8: ListPendingRevokedRunsByEnvironment returns ONLY interrupted access_revoked_pending rows
+			// (NEVER active running/queued rows or completed rows), and TransitionPendingRevokedRunsToCode
+			// stamps a durable post-repair marker cleanly.
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   ownerID,
+				EnvironmentId: savedEnv.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+
+			rRevoked, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusInterrupted, ErrorCode: "access_revoked_pending",
+				CompletedAt: model.GetMillis(),
+			})
+			require.NoError(t, err)
+			rActive, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			rDone, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex,
+				Status: model.AgentRunStatusCompleted, CompletedAt: model.GetMillis(),
+			})
+			require.NoError(t, err)
+
+			pendingRevoked, err := hs.ListPendingRevokedRunsByEnvironment(rctx, savedEnv.Id)
+			require.NoError(t, err)
+			require.Len(t, pendingRevoked, 1, "ListPendingRevokedRunsByEnvironment must exclude active and completed runs")
+			assert.Equal(t, rRevoked.Id, pendingRevoked[0].Id)
+
+			repairMarker := model.EncodePostRepairMarker("access_revoked")
+			require.NoError(t, hs.TransitionPendingRevokedRunsToCode(rctx, savedEnv.Id, []string{rRevoked.Id, rActive.Id, rDone.Id}, repairMarker))
+			gotRevoked, err := hs.GetRun(rctx, rRevoked.Id)
+			require.NoError(t, err)
+			assert.Equal(t, "access_revoked", gotRevoked.ErrorCode)
+			assert.True(t, gotRevoked.PostRepairPending)
+			assert.Equal(t, repairMarker, gotRevoked.PostRepairRawCode)
+			gotActive, err := hs.GetRun(rctx, rActive.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusRunning, gotActive.Status)
+
+			// Major #1: UpdateResponsePostIfUnmodified succeeds on matching UpdateAt + nonterminal status,
+			// and rejects with *store.ErrConflict on stale UpdateAt or already-terminal harness_status.
+			ch := &model.Channel{TeamId: model.NewId(), DisplayName: "R19", Name: "r19-" + model.NewId(), Type: model.ChannelTypeOpen}
+			savedCh, err := ss.Channel().Save(rctx, ch, -1)
+			require.NoError(t, err)
+			savedPost, err := ss.Post().Save(rctx, &model.Post{
+				UserId:    ownerID,
+				ChannelId: savedCh.Id,
+				Message:   "prefix",
+				Props:     model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+			})
+			require.NoError(t, err)
+			staleUpdateAt := savedPost.UpdateAt
+
+			// Pod A writes "prefix + tail" and marks interrupted cleanly.
+			winner, err := hs.UpdateResponsePostIfUnmodified(rctx, savedPost.Id, staleUpdateAt, "prefix + tail", model.StringInterface{
+				"harness_status": string(model.AgentRunStatusInterrupted),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "prefix + tail", winner.Message)
+			assert.Greater(t, winner.UpdateAt, staleUpdateAt)
+
+			// Pod B retries with staleUpdateAt OR even winner.UpdateAt (now terminal) -> MUST fail with ErrConflict!
+			var conflict *store.ErrConflict
+			_, err = hs.UpdateResponsePostIfUnmodified(rctx, savedPost.Id, staleUpdateAt, "prefix", model.StringInterface{
+				"harness_status": string(model.AgentRunStatusInterrupted),
+			})
+			require.Error(t, err)
+			require.ErrorAs(t, err, &conflict)
+
+			_, err = hs.UpdateResponsePostIfUnmodified(rctx, savedPost.Id, winner.UpdateAt, "prefix", model.StringInterface{
+				"harness_status": string(model.AgentRunStatusInterrupted),
+			})
+			require.Error(t, err)
+			require.ErrorAs(t, err, &conflict)
+
+			persisted, err := ss.Post().GetSingle(rctx, savedPost.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, "prefix + tail", persisted.Message, "competing update must never overwrite finalized post")
+		})
 	})
 }
 

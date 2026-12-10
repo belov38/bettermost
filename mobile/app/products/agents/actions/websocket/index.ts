@@ -3,6 +3,7 @@
 
 import {refetchConversation} from '@agents/actions/remote/conversation';
 import {fetchHarnessRunDetail} from '@agents/actions/remote/harness';
+import {reconcileHarnessConversation} from '@agents/actions/websocket/harness';
 import {CONTROL_SIGNALS} from '@agents/constants';
 import {isAgentHarnessEnabledForServer} from '@agents/queries/harness';
 import conversationStore from '@agents/store/conversation_store';
@@ -120,4 +121,5 @@ export function handleAgentConversationUpdated(
         return;
     }
     refetchConversation(serverUrl, conversationId);
+    reconcileHarnessConversation(serverUrl, conversationId);
 }

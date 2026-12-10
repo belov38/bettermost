@@ -1,24 +1,42 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {refetchConversation} from '@agents/actions/remote/conversation';
 import {isAgentHarnessEnabledForServer} from '@agents/queries/harness';
 import harnessStore from '@agents/store/harness_store';
+import NetworkManager from '@managers/network_manager';
 
 import {
     handleAgentEnvironmentStatusUpdated,
     handleAgentRuntimeRequestEvent,
     handleAgentThreadUpdated,
+    reconcileHarnessConversation,
 } from './harness';
+
+import {handleAgentConversationUpdated} from './index';
 
 import type {
     AgentEnvironment,
     AgentEnvironmentStatusUpdatedEventData,
+    AgentRunDetail,
     AgentRuntimeRequestEventData,
+    AgentThreadDetail,
     AgentThreadUpdatedEventData,
 } from '@agents/types';
 
+jest.mock('@agents/actions/remote/conversation', () => ({
+    refetchConversation: jest.fn(),
+}));
+
 jest.mock('@agents/queries/harness', () => ({
     isAgentHarnessEnabledForServer: jest.fn(),
+}));
+
+jest.mock('@managers/network_manager', () => ({
+    __esModule: true,
+    default: {
+        getClient: jest.fn(),
+    },
 }));
 
 const SERVER_URL = 'https://test.mattermost.com';
@@ -145,5 +163,114 @@ describe('harness websocket event handlers', () => {
         expect(state.environment?.status).toBe('ready');
         expect(state.threadsById.th1?.title).toBe('Test');
         expect(state.runtimeRequestsById.req1?.status).toBe('pending');
+    });
+
+    it('reconciles harness run detail and runtime request approval cache on agent_conversation_updated', async () => {
+        jest.mocked(isAgentHarnessEnabledForServer).mockResolvedValue(true);
+
+        // Seed stale waiting_approval + pending runtime request cached from before approval resync.
+        harnessStore.setRunDetail(SERVER_URL, {
+            run: {
+                id: 'run1',
+                agent_thread_id: 'th1',
+                driver_kind: 'codex',
+                status: 'waiting_approval',
+                started_at: 10,
+                completed_at: 0,
+                create_at: 10,
+            },
+            items: [],
+            requests: [
+                {
+                    id: 'req1',
+                    run_id: 'run1',
+                    agent_thread_id: 'th1',
+                    kind: 'approval',
+                    status: 'pending',
+                    create_at: 11,
+                    resolved_at: 0,
+                },
+                {
+                    id: 'req-stale',
+                    run_id: 'run1',
+                    agent_thread_id: 'th1',
+                    kind: 'approval',
+                    status: 'pending',
+                    create_at: 12,
+                    resolved_at: 0,
+                },
+            ],
+        });
+
+        const updatedThreadDetail: AgentThreadDetail = {
+            thread: {
+                id: 'th1',
+                owner_user_id: 'u1',
+                environment_id: 'env1',
+                channel_id: 'ch1',
+                root_post_id: 'p1',
+                bot_user_id: 'bot1',
+                title: 'Reconciled Thread',
+                title_source: 'auto',
+                driver_kind: 'codex',
+                archived_at: 0,
+                create_at: 1,
+                update_at: 20,
+                delete_at: 0,
+            },
+            runs: [
+                {
+                    id: 'run1',
+                    agent_thread_id: 'th1',
+                    driver_kind: 'codex',
+                    status: 'running',
+                    started_at: 10,
+                    completed_at: 0,
+                    create_at: 10,
+                },
+            ],
+            pending_requests: [],
+        };
+
+        const updatedRunDetail: AgentRunDetail = {
+            run: updatedThreadDetail.runs[0],
+            thread: updatedThreadDetail.thread,
+            items: [],
+            requests: [
+                {
+                    id: 'req1',
+                    run_id: 'run1',
+                    agent_thread_id: 'th1',
+                    kind: 'approval',
+                    status: 'approved',
+                    create_at: 11,
+                    resolved_at: 25,
+                },
+            ],
+        };
+
+        const mockClient = {
+            getHarnessThread: jest.fn().mockResolvedValue(updatedThreadDetail),
+            getHarnessRun: jest.fn().mockResolvedValue(updatedRunDetail),
+        };
+        jest.mocked(NetworkManager.getClient).mockReturnValue(mockClient as any);
+
+        handleAgentConversationUpdated(SERVER_URL, {
+            event: 'custom_mattermost-ai_conversation_updated',
+            data: {conversation_id: 'th1'},
+        } as WebSocketMessage<{conversation_id?: string}>);
+
+        // Flush the async reconcile triggered by handleAgentConversationUpdated (and also verify direct await).
+        await reconcileHarnessConversation(SERVER_URL, 'th1');
+
+        expect(refetchConversation).toHaveBeenCalledWith(SERVER_URL, 'th1');
+        expect(mockClient.getHarnessThread).toHaveBeenCalledWith('th1');
+        expect(mockClient.getHarnessRun).toHaveBeenCalledWith('run1');
+
+        const state = harnessStore.getState(SERVER_URL);
+        expect(state.runDetailsByRunId.run1?.run.status).toBe('running');
+        expect(state.runDetailsByRunId.run1?.requests[0]?.status).toBe('approved');
+        expect(state.runtimeRequestsById.req1?.status).toBe('approved');
+        expect(state.runtimeRequestsById['req-stale']).toBeUndefined();
     });
 });

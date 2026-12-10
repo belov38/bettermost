@@ -338,7 +338,7 @@ func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, inte
 	return true
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, _ bool, _ []string) (bool, []*DetachedRunSnapshot) {
+func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, _ int64, _ bool, _ bool, _ []string) (bool, []*DetachedRunSnapshot) {
 	return f.HandleRemoteCloseEnvironment(envID, intentionalSuspend, cancelReason, expectedTokenHash), nil
 }
 

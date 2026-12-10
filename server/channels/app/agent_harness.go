@@ -257,6 +257,31 @@ func (h *harnessAppHost) UpdateResponsePost(rctx request.CTX, postID string, mes
 	return nil
 }
 
+// UpdateResponsePostIfUnmodified applies a terminal response-post write conditionally on
+// expectedUpdateAt AND nonterminal harness_status inside a row-locked PostgreSQL transaction
+// so a competing repair sweep holding a stale pre-repair checkpoint can never overwrite an
+// already-repaired or already-finalized post (Major #1).
+func (h *harnessAppHost) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface, _ bool) error {
+	a := h.app()
+	masterCtx := store.RequestContextWithMaster(rctx)
+	updated, err := h.ch.srv.Store().AgentHarness().UpdateResponsePostIfUnmodified(masterCtx, postID, expectedUpdateAt, message, props)
+	if err != nil {
+		if _, ok := errors.AsType[*store.ErrConflict](err); ok {
+			return agents.ErrPostUpdateConflict
+		}
+		return err
+	}
+	if updated != nil {
+		rpost := a.PreparePostForClientWithEmbedsAndImages(rctx, updated, &model.PreparePostForClientOpts{IsEditPost: true, IncludePriority: true})
+		rpost.IsFollowing = nil
+		wsMsg := model.NewWebSocketEvent(model.WebsocketEventPostEdited, "", rpost.ChannelId, "", nil, "")
+		a.markPostDeliveryForBroadcast(rctx, wsMsg, rpost)
+		_ = a.publishWebsocketEventForPost(rctx, rpost, wsMsg)
+		a.invalidateCacheForChannelPosts(rpost.ChannelId)
+	}
+	return nil
+}
+
 func (h *harnessAppHost) GetReplyCount(_ request.CTX, rootPostID string) (int64, error) {
 	thread, err := h.ch.srv.Store().Thread().Get(rootPostID)
 	if err != nil || thread == nil {

@@ -258,6 +258,12 @@ class HarnessStoreSingleton {
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
         const nextRequests = {...current.runtimeRequestsById};
+        const freshIds = new Set((detail.requests ?? []).map((req) => req?.id).filter(Boolean));
+        for (const [reqId, existing] of Object.entries(nextRequests)) {
+            if (existing.run_id === detail.run.id && !freshIds.has(reqId)) {
+                delete nextRequests[reqId];
+            }
+        }
         for (const req of detail.requests ?? []) {
             if (req?.id) {
                 nextRequests[req.id] = req;

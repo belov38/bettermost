@@ -315,6 +315,24 @@ func (m *memHarnessStore) TouchEnvironmentActivityReturning(_ request.CTX, id st
 	return nextRev, nil
 }
 
+func (m *memHarnessStore) TouchReadyEnvironmentActivity(_ request.CTX, id string, at int64) (model.AgentEnvironmentStatus, int64, int64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	existing, ok := m.envs[id]
+	if !ok || existing.DeleteAt != 0 || existing.Status != model.AgentEnvStatusReady {
+		return "", 0, 0, false, nil
+	}
+	if at <= 0 {
+		at = model.GetMillis()
+	}
+	if at > existing.LastActivityAt {
+		existing.LastActivityAt = at
+	}
+	nextRev := max(existing.UpdateAt+1, at)
+	existing.UpdateAt = nextRev
+	return existing.Status, existing.LastActivityAt, existing.UpdateAt, true, nil
+}
+
 func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -939,9 +957,39 @@ func (m *memHarnessStore) ListActiveRunsByEnvironment(_ request.CTX, envID strin
 	return out, nil
 }
 
-func (m *memHarnessStore) FinalizePendingRevokedRuns(_ request.CTX, envID string, runIDs []string) error {
+func (m *memHarnessStore) ListPendingRevokedRunsByEnvironment(_ request.CTX, envID string) ([]*model.AgentRun, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		if run.Status != model.AgentRunStatusInterrupted || run.ErrorCode != "access_revoked_pending" {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		out = append(out, run.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreateAt != out[j].CreateAt {
+			return out[i].CreateAt < out[j].CreateAt
+		}
+		return out[i].Id < out[j].Id
+	})
+	return out, nil
+}
+
+func (m *memHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+	return m.TransitionPendingRevokedRunsToCode(rctx, envID, runIDs, "access_revoked")
+}
+
+func (m *memHarnessStore) TransitionPendingRevokedRunsToCode(_ request.CTX, envID string, runIDs []string, nextErrorCode string) error {
 	if len(runIDs) == 0 {
 		return nil
+	}
+	if strings.TrimSpace(nextErrorCode) == "" {
+		nextErrorCode = "access_revoked"
 	}
 	allowed := make(map[string]struct{}, len(runIDs))
 	for _, id := range runIDs {
@@ -960,9 +1008,13 @@ func (m *memHarnessStore) FinalizePendingRevokedRuns(_ request.CTX, envID string
 		if th == nil || th.EnvironmentId != envID {
 			continue
 		}
-		run.ErrorCode = "access_revoked"
+		run.ErrorCode = nextErrorCode
 	}
 	return nil
+}
+
+func (m *memHarnessStore) UpdateResponsePostIfUnmodified(_ request.CTX, postID string, _ int64, _ string, _ model.StringInterface) (*model.Post, error) {
+	return nil, store.NewErrNotFound("Post", postID)
 }
 
 func (m *memHarnessStore) UpdateRunStatus(_ request.CTX, id string, status model.AgentRunStatus, nativeTurnID string, errorCode string, errorMessage string, usage *model.AgentTokenUsage, completedAt int64) error {

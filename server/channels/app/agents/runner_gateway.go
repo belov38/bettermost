@@ -243,15 +243,16 @@ type outboundMsg struct {
 }
 
 type runnerConn struct {
-	gen            uint64
-	envID          string
-	ownerUserID    string
-	authTokenHash  string
-	ws             *websocket.Conn
-	sendCh         chan outboundMsg
-	doneCh         chan struct{}
-	closeOnce      sync.Once
-	helloStatusRev int64
+	gen              uint64
+	envID            string
+	ownerUserID      string
+	authTokenHash    string
+	ws               *websocket.Conn
+	sendCh           chan outboundMsg
+	doneCh           chan struct{}
+	closeOnce        sync.Once
+	connectStatusRev int64
+	helloStatusRev   int64
 }
 
 // wsGoingAwayWriteDeadline bounds how long a 1001 close frame write may block.
@@ -307,10 +308,11 @@ func (c *runnerConn) enqueue(msg outboundMsg) error {
 }
 
 type graceEntry struct {
-	gen           uint64
-	authTokenHash string
-	graceOpID     string
-	timer         *time.Timer
+	gen              uint64
+	authTokenHash    string
+	connectStatusRev int64
+	graceOpID        string
+	timer            *time.Timer
 }
 
 type disconnectingEntry struct {
@@ -340,11 +342,12 @@ type RunnerGateway struct {
 	probedEnvs       map[string]bool
 	graceTimers      map[string]graceEntry
 	graceRecoveries  map[string]*time.Timer
-	disconnecting    map[string]disconnectingEntry
-	suspendingEnvs   map[string]struct{}
-	envLocks         map[string]*sync.Mutex
-	runLocks         map[envRunKey]*runLockEntry
-	closed           bool
+	disconnecting      map[string]disconnectingEntry
+	suspendingEnvs     map[string]struct{}
+	suppressedGraceGen map[string]uint64
+	envLocks           map[string]*sync.Mutex
+	runLocks           map[envRunKey]*runLockEntry
+	closed             bool
 
 	// statusPubMu serializes generation-fenced environment status WS broadcasts (e.g. gen-1
 	// degraded vs gen-2 ready) without holding envMu across orchestrator locks (Major #1).
@@ -353,6 +356,10 @@ type RunnerGateway struct {
 	// Test hook invoked after onGraceExpired releases envMu and before OnDisconnectExpiredRuns
 	// and degraded status publication run (nil in production).
 	onAfterGraceDBCleanup func(envID string, expiredGen uint64)
+
+	// Test hook invoked in DisconnectAll right after clearing graceTimers and releasing g.mu
+	// before acquiring per-env envMu (nil in production, Major #10).
+	onAfterDisconnectAllSnapshot func()
 }
 
 func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
@@ -380,12 +387,13 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 		conns:           make(map[string]*runnerConn),
 		envMaxConnGen:   make(map[string]uint64),
 		probedEnvs:      make(map[string]bool),
-		graceTimers:     make(map[string]graceEntry),
-		graceRecoveries: make(map[string]*time.Timer),
-		disconnecting:   make(map[string]disconnectingEntry),
-		suspendingEnvs:  make(map[string]struct{}),
-		envLocks:        make(map[string]*sync.Mutex),
-		runLocks:        make(map[envRunKey]*runLockEntry),
+		graceTimers:        make(map[string]graceEntry),
+		graceRecoveries:    make(map[string]*time.Timer),
+		disconnecting:      make(map[string]disconnectingEntry),
+		suspendingEnvs:     make(map[string]struct{}),
+		suppressedGraceGen: make(map[string]uint64),
+		envLocks:           make(map[string]*sync.Mutex),
+		runLocks:           make(map[envRunKey]*runLockEntry),
 	}
 }
 
@@ -667,6 +675,7 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 			delete(g.graceTimers, conn.envID)
 		}
 		delete(g.suspendingEnvs, conn.envID)
+		delete(g.suppressedGraceGen, conn.envID)
 		prev = g.conns[conn.envID]
 		g.conns[conn.envID] = conn
 		g.mu.Unlock()
@@ -688,8 +697,13 @@ func (g *RunnerGateway) registerConn(conn *runnerConn, currentStatus model.Agent
 		nextStatus = model.AgentEnvStatusWaking
 	}
 	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
-	if err := g.cfg.Store.UpdateEnvironmentStatus(rctx, conn.envID, nextStatus, g.cfg.NodeID, model.GetMillis()); err != nil {
+	connectRev, err := g.cfg.Store.UpdateEnvironmentStatusReturning(rctx, conn.envID, nextStatus, g.cfg.NodeID, model.GetMillis())
+	if err != nil {
 		g.logger().Warn("Failed to claim environment node ownership on runner connect", mlog.String("env_id", conn.envID), mlog.Err(err))
+	} else if connectRev > 0 {
+		g.mu.Lock()
+		conn.connectStatusRev = connectRev
+		g.mu.Unlock()
 	}
 	return true
 }
@@ -902,12 +916,16 @@ func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) 
 
 // CloseEnvironmentFenced closes the active runner connection (and any pending disconnect grace timer)
 // for envID only if it matches expectedTokenHash (or expectedTokenHash == "" for an unfenced close).
-// This uses credential identity rather than pod wall clocks so a delayed close never kills a
-// replacement runner authenticated with a rotated token or suppresses its disconnect grace timer.
-//
-// Returns true if the close applied, or false if a replacement connection or grace timer with a
-// different authTokenHash fenced out the close.
 func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend bool, expectedTokenHash string) bool {
+	return g.CloseEnvironmentFencedWithRev(envID, intentionalSuspend, expectedTokenHash, 0)
+}
+
+// CloseEnvironmentFencedWithRev closes the active runner connection (and any pending disconnect
+// grace timer) for envID only if it matches expectedTokenHash AND its monotonic connection-
+// establishment revision (connectStatusRev, or helloStatusRev fallback) is <= expectedMaxConnRev
+// (when expectedMaxConnRev > 0). This fences out delayed close RPCs even across same-token
+// reconnects without relying on pod wall clocks (Major #7).
+func (g *RunnerGateway) CloseEnvironmentFencedWithRev(envID string, intentionalSuspend bool, expectedTokenHash string, expectedMaxConnRev int64) bool {
 	var waitDisconnectCh chan struct{}
 	emu := g.envMutex(envID)
 	emu.Lock()
@@ -915,6 +933,15 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 	conn := g.conns[envID]
 	if conn != nil {
 		if expectedTokenHash != "" && conn.authTokenHash != "" && conn.authTokenHash != expectedTokenHash {
+			g.mu.Unlock()
+			emu.Unlock()
+			return false
+		}
+		connRev := conn.connectStatusRev
+		if connRev == 0 {
+			connRev = conn.helloStatusRev
+		}
+		if expectedMaxConnRev > 0 && connRev > expectedMaxConnRev {
 			g.mu.Unlock()
 			emu.Unlock()
 			return false
@@ -938,6 +965,11 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 	}
 	if entry, ok := g.graceTimers[envID]; ok {
 		if expectedTokenHash != "" && entry.authTokenHash != "" && entry.authTokenHash != expectedTokenHash {
+			g.mu.Unlock()
+			emu.Unlock()
+			return false
+		}
+		if expectedMaxConnRev > 0 && entry.connectStatusRev > expectedMaxConnRev {
 			g.mu.Unlock()
 			emu.Unlock()
 			return false
@@ -972,7 +1004,9 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 
 // DisconnectAll closes all currently connected runners without permanently shutting down the gateway.
 // Serializes connection removal under each environment's envMu (after snapshotting under g.mu) so
-// DisconnectAll never races with WithCurrentConnGen during bounded approval publication (Major #6).
+// DisconnectAll never races with WithCurrentConnGen during bounded approval publication (Major #6),
+// AND marks every snapshotted generation as grace-suppressed before releasing g.mu so a concurrent
+// natural disconnect can NEVER arm a surviving grace timer after timers are cleared (Major #10).
 func (g *RunnerGateway) DisconnectAll() {
 	type targetConn struct {
 		envID string
@@ -986,8 +1020,16 @@ func (g *RunnerGateway) DisconnectAll() {
 	targets := make([]targetConn, 0, len(g.conns))
 	for id, conn := range g.conns {
 		targets = append(targets, targetConn{envID: id, gen: conn.gen})
+		if conn.gen > g.suppressedGraceGen[id] {
+			g.suppressedGraceGen[id] = conn.gen
+		}
 	}
+	hook := g.onAfterDisconnectAllSnapshot
 	g.mu.Unlock()
+
+	if hook != nil {
+		hook()
+	}
 
 	removed := make([]*runnerConn, 0, len(targets))
 	for _, target := range targets {
@@ -999,6 +1041,14 @@ func (g *RunnerGateway) DisconnectAll() {
 			g.suspendingEnvs[target.envID] = struct{}{}
 			delete(g.conns, target.envID)
 			removed = append(removed, cur)
+		}
+		// Always stop any grace timer belonging to target.gen (or older) even if cur already disconnected.
+		if entry, ok := g.graceTimers[target.envID]; ok && entry.gen <= target.gen {
+			entry.timer.Stop()
+			delete(g.graceTimers, target.envID)
+		}
+		if g.suppressedGraceGen[target.envID] == target.gen {
+			delete(g.suppressedGraceGen, target.envID)
 		}
 		g.mu.Unlock()
 		emu.Unlock()
@@ -1035,6 +1085,9 @@ func (g *RunnerGateway) Shutdown() {
 	targets := make([]targetConn, 0, len(g.conns))
 	for id, conn := range g.conns {
 		targets = append(targets, targetConn{envID: id, gen: conn.gen})
+		if conn.gen > g.suppressedGraceGen[id] {
+			g.suppressedGraceGen[id] = conn.gen
+		}
 	}
 	g.mu.Unlock()
 
@@ -1047,6 +1100,10 @@ func (g *RunnerGateway) Shutdown() {
 		if cur != nil && cur.gen == target.gen {
 			delete(g.conns, target.envID)
 			removed = append(removed, cur)
+		}
+		if entry, ok := g.graceTimers[target.envID]; ok && entry.gen <= target.gen {
+			entry.timer.Stop()
+			delete(g.graceTimers, target.envID)
 		}
 		g.mu.Unlock()
 		emu.Unlock()
@@ -1717,8 +1774,13 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	}
 	delete(g.conns, conn.envID)
 
-	if _, intentional := g.suspendingEnvs[conn.envID]; intentional {
+	_, intentional := g.suspendingEnvs[conn.envID]
+	suppressed := g.closed || g.suppressedGraceGen[conn.envID] >= conn.gen
+	if intentional || suppressed {
 		delete(g.suspendingEnvs, conn.envID)
+		if g.suppressedGraceGen[conn.envID] == conn.gen {
+			delete(g.suppressedGraceGen, conn.envID)
+		}
 		g.mu.Unlock()
 		emu.Unlock()
 		return
@@ -1727,6 +1789,10 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	envID := conn.envID
 	ownerUserID := conn.ownerUserID
 	expectedGen := conn.gen
+	connRev := conn.connectStatusRev
+	if connRev == 0 {
+		connRev = conn.helloStatusRev
+	}
 	grace := g.cfg.DisconnectGracePeriod
 	onDisconnect := g.cfg.OnRunnerDisconnect
 	doneCh := make(chan struct{})
@@ -1740,10 +1806,11 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		g.onGraceExpired(envID, ownerUserID, expectedGen)
 	})
 	g.graceTimers[envID] = graceEntry{
-		gen:           expectedGen,
-		authTokenHash: conn.authTokenHash,
-		graceOpID:     graceOpID,
-		timer:         timer,
+		gen:              expectedGen,
+		authTokenHash:    conn.authTokenHash,
+		connectStatusRev: connRev,
+		graceOpID:        graceOpID,
+		timer:            timer,
 	}
 	g.mu.Unlock()
 	emu.Unlock()

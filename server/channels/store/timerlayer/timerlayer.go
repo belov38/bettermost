@@ -1492,6 +1492,70 @@ func (s *TimerLayerAgentHarnessStore) ListActiveRunsByEnvironment(rctx request.C
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ListPendingRevokedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ListPendingRevokedRunsByEnvironment(rctx, envID)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ListPendingRevokedRunsByEnvironment", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) TransitionPendingRevokedRunsToCode(rctx request.CTX, envID string, runIDs []string, nextErrorCode string) error {
+	start := time.Now()
+
+	err := s.AgentHarnessStore.TransitionPendingRevokedRunsToCode(rctx, envID, runIDs, nextErrorCode)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.TransitionPendingRevokedRunsToCode", success, elapsed)
+	}
+	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) TouchReadyEnvironmentActivity(rctx request.CTX, id string, at int64) (model.AgentEnvironmentStatus, int64, int64, bool, error) {
+	start := time.Now()
+
+	status, lastAct, updAt, updated, err := s.AgentHarnessStore.TouchReadyEnvironmentActivity(rctx, id, at)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.TouchReadyEnvironmentActivity", success, elapsed)
+	}
+	return status, lastAct, updAt, updated, err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface) (*model.Post, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateResponsePostIfUnmodified(rctx, postID, expectedUpdateAt, message, props)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateResponsePostIfUnmodified", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) ListDueSchedules(rctx request.CTX, nowMillis int64, limit int) ([]*model.AgentSchedule, error) {
 	start := time.Now()
 

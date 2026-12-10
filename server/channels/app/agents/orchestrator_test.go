@@ -184,7 +184,46 @@ func (h *fakeAppHost) UpdateResponsePost(_ request.CTX, postID string, message s
 	for k, v := range props {
 		p.AddProp(k, v)
 	}
-	p.UpdateAt = model.GetMillis()
+	now := model.GetMillis()
+	if now <= p.UpdateAt {
+		now = p.UpdateAt + 1
+	}
+	p.UpdateAt = now
+	return nil
+}
+
+func (f *fakeAppHost) UpdateResponsePostIfUnmodified(_ request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface, _ bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updatePostErr != nil {
+		return f.updatePostErr
+	}
+	if f.onUpdatePost != nil {
+		if err := f.onUpdatePost(postID, message, props); err != nil {
+			return err
+		}
+	}
+	p, ok := f.posts[postID]
+	if !ok || p.DeleteAt != 0 {
+		return store.NewErrNotFound("Post", postID)
+	}
+	if expectedUpdateAt > 0 && p.UpdateAt != expectedUpdateAt {
+		return ErrPostUpdateConflict
+	}
+	if statusStr, _ := p.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
+		return ErrPostUpdateConflict
+	}
+	if message != "" || p.Message == "" {
+		p.Message = message
+	}
+	for k, v := range props {
+		p.AddProp(k, v)
+	}
+	now := model.GetMillis()
+	if now <= p.UpdateAt {
+		now = p.UpdateAt + 1
+	}
+	p.UpdateAt = now
 	return nil
 }
 

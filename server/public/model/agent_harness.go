@@ -4,6 +4,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -829,6 +831,32 @@ func EncodePostRepairMarkerWithOpAndOwner(reason, opID, ownerNodeID string) stri
 	return encodePostRepairMarkerMeta(reason, strings.TrimSpace(opID), strings.TrimSpace(ownerNodeID))
 }
 
+const (
+	postRepairOwnerHashPrefix = "oh:"
+	postRepairOwnerHashHexLen = 16 // 8 bytes of SHA-256 -> 16 lowercase hex chars
+)
+
+// PostRepairOwnerHash returns the compact 16-hex SHA-256 owner tag for a node ID so any valid
+// 128-rune node ID can always be encoded alongside a 26-char graceOpID within AgentRunErrorCodeMaxRunes.
+func PostRepairOwnerHash(nodeID string) string {
+	trimmed := strings.TrimSpace(nodeID)
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:postRepairOwnerHashHexLen/2])
+}
+
+// ParsePostRepairOwnerHash checks whether an ownerRef returned by DecodePostRepairMeta is a
+// compact SHA-256 owner hash tag ("oh:<16-hex>") rather than a verbatim node ID.
+func ParsePostRepairOwnerHash(ownerRef string) (string, bool) {
+	hash, ok := strings.CutPrefix(ownerRef, postRepairOwnerHashPrefix)
+	if !ok || len(hash) != postRepairOwnerHashHexLen {
+		return "", false
+	}
+	return hash, true
+}
+
 func encodePostRepairMarkerMeta(reason, opID, ownerNodeID string) string {
 	r, _, _, pending := DecodePostRepairMeta(strings.TrimSpace(reason))
 	if !pending {
@@ -837,37 +865,62 @@ func encodePostRepairMarkerMeta(reason, opID, ownerNodeID string) string {
 	if r == "" {
 		r = "runner_disconnected"
 	}
-	var suffix strings.Builder
-	if opID != "" {
-		suffix.WriteString("|op:")
-		suffix.WriteString(opID)
+	r = strings.ReplaceAll(r, "|", "_")
+	opID = strings.ReplaceAll(strings.TrimSpace(opID), "|", "_")
+	ownerNodeID = strings.TrimSpace(ownerNodeID)
+
+	buildSuffix := func(includeOp bool, ownerTag string) string {
+		var suffix strings.Builder
+		if includeOp && opID != "" {
+			suffix.WriteString("|op:")
+			suffix.WriteString(opID)
+		}
+		if ownerTag != "" {
+			suffix.WriteString("|")
+			suffix.WriteString(ownerTag)
+		}
+		return suffix.String()
 	}
+
+	prefixRunes := utf8.RuneCountInString(AgentRunPostRepairMarkerPrefix)
+	reasonRunes := utf8.RuneCountInString(r)
+
+	var ownerTag string
 	if ownerNodeID != "" {
-		suffix.WriteString("|owner:")
-		suffix.WriteString(ownerNodeID)
+		verbatimTag := ""
+		if !strings.Contains(ownerNodeID, "|") {
+			verbatimTag = "owner:" + ownerNodeID
+		}
+		compactTag := postRepairOwnerHashPrefix + PostRepairOwnerHash(ownerNodeID)
+		if verbatimTag != "" && prefixRunes+reasonRunes+utf8.RuneCountInString(buildSuffix(true, verbatimTag)) <= AgentRunErrorCodeMaxRunes {
+			ownerTag = verbatimTag
+		} else {
+			ownerTag = compactTag
+		}
 	}
-	suf := suffix.String()
-	maxReason := AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix) - len(suf)
+
+	suf := buildSuffix(true, ownerTag)
+	maxReason := AgentRunErrorCodeMaxRunes - prefixRunes - utf8.RuneCountInString(suf)
 	if maxReason < 1 {
-		// Fall back to preserving ownerNodeID or opID if combined metadata exceeds column budget.
-		if opID != "" && len(AgentRunPostRepairMarkerPrefix)+1+len("|op:")+len(opID) <= AgentRunErrorCodeMaxRunes {
-			suf = "|op:" + opID
-		} else if ownerNodeID != "" && len(AgentRunPostRepairMarkerPrefix)+1+len("|owner:")+len(ownerNodeID) <= AgentRunErrorCodeMaxRunes {
-			suf = "|owner:" + ownerNodeID
+		// Even with compact owner hash, keep owner tag + opID where possible without exceeding column budget.
+		if ownerTag != "" && prefixRunes+1+utf8.RuneCountInString(buildSuffix(false, ownerTag)) <= AgentRunErrorCodeMaxRunes {
+			suf = buildSuffix(false, ownerTag)
+		} else if opID != "" && prefixRunes+1+utf8.RuneCountInString(buildSuffix(true, "")) <= AgentRunErrorCodeMaxRunes {
+			suf = buildSuffix(true, "")
 		} else {
 			suf = ""
 		}
-		maxReason = AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix) - len(suf)
+		maxReason = AgentRunErrorCodeMaxRunes - prefixRunes - utf8.RuneCountInString(suf)
 	}
-	if len(r) > maxReason {
-		r = r[:maxReason]
+	if reasonRunes > maxReason {
+		r = string([]rune(r)[:maxReason])
 	}
 	return AgentRunPostRepairMarkerPrefix + r + suf
 }
 
-// DecodePostRepairMeta strips any internal post-repair marker and optional |op:/|owner: metadata
+// DecodePostRepairMeta strips any internal post-repair marker and optional |op:/|owner:/|oh: metadata
 // segments from rawErrorCode, returning the clean machine reason, optional opID, optional
-// ownerNodeID, and whether durable post repair is still pending.
+// ownerRef (verbatim node ID or compact "oh:<16-hex>" hash tag), and whether durable post repair is still pending.
 func DecodePostRepairMeta(rawErrorCode string) (reason string, opID string, ownerNodeID string, pending bool) {
 	if rawErrorCode == LegacyOrphanPostPendingErrorCode {
 		return "", "", "", true
@@ -886,6 +939,8 @@ func DecodePostRepairMeta(rawErrorCode string) (reason string, opID string, owne
 			opID = id
 		} else if owner, isOwner := strings.CutPrefix(part, "owner:"); isOwner && ownerNodeID == "" {
 			ownerNodeID = owner
+		} else if hash, isHash := strings.CutPrefix(part, postRepairOwnerHashPrefix); isHash && len(hash) == postRepairOwnerHashHexLen && ownerNodeID == "" {
+			ownerNodeID = postRepairOwnerHashPrefix + hash
 		}
 	}
 	return base, opID, ownerNodeID, true

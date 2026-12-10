@@ -101,6 +101,9 @@ type RunnerCommandRouter interface {
 	IsPeerPresent(nodeID string) bool
 	// IsPeerLive reports whether nodeID is a live non-self peer that supports Slice 1B agent routing.
 	IsPeerLive(nodeID string) bool
+	// ResolvePeerNodeIDByHash resolves a compact SHA-256 post-repair owner hash tag ("oh:<16-hex>")
+	// against live cluster discovery node IDs (Major #2).
+	ResolvePeerNodeIDByHash(hash string) string
 	// StreamSnapshotBudget returns the end-to-end timeout budget for cross-pod snapshot lookups.
 	StreamSnapshotBudget() time.Duration
 
@@ -112,7 +115,7 @@ type RunnerCommandRouter interface {
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
 	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string, skipDrain bool) error
 	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
-	CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot, error)
+	CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64, detachOnly bool, cancelAll bool, runIDs []string) (bool, []*DetachedRunSnapshot, error)
 	FetchDetachedRunSnapshots(ctx context.Context, targetNodeID, envID string, runIDs []string) ([]*DetachedRunSnapshot, error)
 	AckDetachedSnapshots(targetNodeID, envID string, runIDs []string) error
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
@@ -135,7 +138,7 @@ type LocalRunnerCommandHandler interface {
 	HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
 	HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error
 	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool
-	HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot)
+	HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64, detachOnly bool, cancelAll bool, runIDs []string) (bool, []*DetachedRunSnapshot)
 	HandleRemoteFetchDetachedSnapshots(envID string, runIDs []string) []*DetachedRunSnapshot
 	HandleRemoteAckDetachedSnapshots(envID string, runIDs []string)
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
@@ -172,12 +175,14 @@ type runnerClusterCommandWire struct {
 	ExpectedGen        uint64          `json:"expected_gen,omitempty"`
 	IntentionalSuspend bool            `json:"intentional_suspend,omitempty"`
 	DetachOnly         bool            `json:"detach_only,omitempty"`
+	CancelAll          bool            `json:"cancel_all,omitempty"`
 	FreshlyAdmitted    bool            `json:"freshly_admitted,omitempty"`
 	ObservedEnvRev     int64           `json:"observed_env_rev,omitempty"`
 	RunIDs             []string        `json:"run_ids,omitempty"`
 	NoDrain            bool            `json:"no_drain,omitempty"`
 	CancelReason       string          `json:"cancel_reason,omitempty"`
 	ExpectedTokenHash  string          `json:"expected_token_hash,omitempty"`
+	ExpectedMaxConnRev int64           `json:"expected_max_conn_rev,omitempty"`
 	TimeoutMS          int64           `json:"timeout_ms,omitempty"`
 	DeadlineUnixMS     int64           `json:"deadline_unix_ms,omitempty"`
 	UserID             string          `json:"user_id,omitempty"`
@@ -377,6 +382,28 @@ func (r *ClusterRunnerRouter) IsPeerLive(nodeID string) bool {
 		return capTransport.PeerSupportsCapability(strings.TrimSpace(nodeID), clusterCapAgentRunnerRouter)
 	}
 	return true
+}
+
+// ResolvePeerNodeIDByHash resolves a compact 16-hex SHA-256 owner hash tag against all
+// cluster peers returned by GetClusterInfos() so 128-rune node IDs always resolve cleanly (Major #2).
+func (r *ClusterRunnerRouter) ResolvePeerNodeIDByHash(hash string) string {
+	hash = strings.TrimSpace(hash)
+	if hash == "" || r.transport == nil {
+		return ""
+	}
+	infos, err := r.transport.GetClusterInfos()
+	if err != nil {
+		return ""
+	}
+	for _, info := range infos {
+		if info == nil || strings.TrimSpace(info.Id) == "" {
+			continue
+		}
+		if model.PostRepairOwnerHash(info.Id) == hash {
+			return strings.TrimSpace(info.Id)
+		}
+	}
+	return ""
 }
 
 // --- Encryption (AES-256-GCM with domain separation, fail-closed) ---
@@ -968,20 +995,22 @@ func (r *ClusterRunnerRouter) GenerateTitle(targetNodeID, envID string, payload 
 }
 
 func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error) {
-	applied, _, err := r.CloseEnvironmentWithSnapshots(ctx, targetNodeID, envID, intentionalSuspend, cancelReason, expectedTokenHash, false, nil)
+	applied, _, err := r.CloseEnvironmentWithSnapshots(ctx, targetNodeID, envID, intentionalSuspend, cancelReason, expectedTokenHash, 0, false, false, nil)
 	return applied, err
 }
 
-func (r *ClusterRunnerRouter) CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot, error) {
+func (r *ClusterRunnerRouter) CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, expectedMaxConnRev int64, detachOnly bool, cancelAll bool, runIDs []string) (bool, []*DetachedRunSnapshot, error) {
 	timeout := min(r.commandRPCTimeout, defaultCloseEnvironmentRPCTimeout)
 	reply, err := r.callSync(ctx, targetNodeID, timeout, runnerClusterCommandWire{
 		Op:                 routerOpCloseEnvironment,
 		EnvID:              envID,
 		IntentionalSuspend: intentionalSuspend,
 		DetachOnly:         detachOnly,
+		CancelAll:          cancelAll,
 		RunIDs:             runIDs,
 		CancelReason:       cancelReason,
 		ExpectedTokenHash:  expectedTokenHash,
+		ExpectedMaxConnRev: expectedMaxConnRev,
 	})
 	if err != nil {
 		return false, nil, err
@@ -1141,7 +1170,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 				handler.HandleRemoteGenerateTitle(cmd.EnvID, p)
 			}
 		case routerOpCloseEnvironment:
-			_ = handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash)
+			_, _ = handler.HandleRemoteCloseEnvironmentWithSnapshots(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.ExpectedMaxConnRev, cmd.DetachOnly, cmd.CancelAll, cmd.RunIDs)
 		case routerOpAckDetachedSnapshots:
 			handler.HandleRemoteAckDetachedSnapshots(cmd.EnvID, cmd.RunIDs)
 		}
@@ -1224,7 +1253,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		execErr = handler.HandleRemoteCancelRun(execCtx, cmd.EnvID, cmd.ThreadID, cmd.RunID, cmd.CancelReason, cmd.NoDrain)
 
 	case routerOpCloseEnvironment:
-		reply.Found, reply.DetachedSnapshots = handler.HandleRemoteCloseEnvironmentWithSnapshots(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.DetachOnly, cmd.RunIDs)
+		reply.Found, reply.DetachedSnapshots = handler.HandleRemoteCloseEnvironmentWithSnapshots(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.ExpectedMaxConnRev, cmd.DetachOnly, cmd.CancelAll, cmd.RunIDs)
 
 	case routerOpFetchDetachedSnapshots:
 		reply.DetachedSnapshots = handler.HandleRemoteFetchDetachedSnapshots(cmd.EnvID, cmd.RunIDs)

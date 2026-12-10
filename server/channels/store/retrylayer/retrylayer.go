@@ -1316,6 +1316,90 @@ func (s *RetryLayerAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CT
 
 }
 
+func (s *RetryLayerAgentHarnessStore) TransitionPendingRevokedRunsToCode(rctx request.CTX, envID string, runIDs []string, nextErrorCode string) error {
+
+	tries := 0
+	for {
+		err := s.AgentHarnessStore.TransitionPendingRevokedRunsToCode(rctx, envID, runIDs, nextErrorCode)
+		if err == nil {
+			return nil
+		}
+		if !isRepeatableError(err) {
+			return err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) ListPendingRevokedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ListPendingRevokedRunsByEnvironment(rctx, envID)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) TouchReadyEnvironmentActivity(rctx request.CTX, id string, at int64) (model.AgentEnvironmentStatus, int64, int64, bool, error) {
+
+	tries := 0
+	for {
+		status, lastAct, updAt, updated, err := s.AgentHarnessStore.TouchReadyEnvironmentActivity(rctx, id, at)
+		if err == nil {
+			return status, lastAct, updAt, updated, nil
+		}
+		if !isRepeatableError(err) {
+			return status, lastAct, updAt, updated, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return status, lastAct, updAt, updated, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface) (*model.Post, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpdateResponsePostIfUnmodified(rctx, postID, expectedUpdateAt, message, props)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) GetActiveProviderAuthAttempt(rctx request.CTX, ownerUserID string, sessionID string, envID string, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error) {
 
 	tries := 0

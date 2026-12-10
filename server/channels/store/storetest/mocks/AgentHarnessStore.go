@@ -481,6 +481,126 @@ func (_m *AgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID 
 	return r0
 }
 
+// TransitionPendingRevokedRunsToCode provides a mock function with given fields: rctx, envID, runIDs, nextErrorCode
+func (_m *AgentHarnessStore) TransitionPendingRevokedRunsToCode(rctx request.CTX, envID string, runIDs []string, nextErrorCode string) error {
+	ret := _m.Called(rctx, envID, runIDs, nextErrorCode)
+
+	if len(ret) == 0 {
+		panic("no return value specified for TransitionPendingRevokedRunsToCode")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, []string, string) error); ok {
+		r0 = rf(rctx, envID, runIDs, nextErrorCode)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// ListPendingRevokedRunsByEnvironment provides a mock function with given fields: rctx, envID
+func (_m *AgentHarnessStore) ListPendingRevokedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	ret := _m.Called(rctx, envID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListPendingRevokedRunsByEnvironment")
+	}
+
+	var r0 []*model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string) ([]*model.AgentRun, error)); ok {
+		return rf(rctx, envID)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string) []*model.AgentRun); ok {
+		r0 = rf(rctx, envID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*model.AgentRun)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string) error); ok {
+		r1 = rf(rctx, envID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// TouchReadyEnvironmentActivity provides a mock function with given fields: rctx, id, at
+func (_m *AgentHarnessStore) TouchReadyEnvironmentActivity(rctx request.CTX, id string, at int64) (model.AgentEnvironmentStatus, int64, int64, bool, error) {
+	ret := _m.Called(rctx, id, at)
+
+	if len(ret) == 0 {
+		panic("no return value specified for TouchReadyEnvironmentActivity")
+	}
+
+	var r0 model.AgentEnvironmentStatus
+	var r1 int64
+	var r2 int64
+	var r3 bool
+	var r4 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) (model.AgentEnvironmentStatus, int64, int64, bool, error)); ok {
+		return rf(rctx, id, at)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) model.AgentEnvironmentStatus); ok {
+		r0 = rf(rctx, id, at)
+	} else {
+		r0 = ret.Get(0).(model.AgentEnvironmentStatus)
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64) int64); ok {
+		r1 = rf(rctx, id, at)
+	} else {
+		r1 = ret.Get(1).(int64)
+	}
+	if rf, ok := ret.Get(2).(func(request.CTX, string, int64) int64); ok {
+		r2 = rf(rctx, id, at)
+	} else {
+		r2 = ret.Get(2).(int64)
+	}
+	if rf, ok := ret.Get(3).(func(request.CTX, string, int64) bool); ok {
+		r3 = rf(rctx, id, at)
+	} else {
+		r3 = ret.Get(3).(bool)
+	}
+	if rf, ok := ret.Get(4).(func(request.CTX, string, int64) error); ok {
+		r4 = rf(rctx, id, at)
+	} else {
+		r4 = ret.Error(4)
+	}
+	return r0, r1, r2, r3, r4
+}
+
+// UpdateResponsePostIfUnmodified provides a mock function with given fields: rctx, postID, expectedUpdateAt, message, props
+func (_m *AgentHarnessStore) UpdateResponsePostIfUnmodified(rctx request.CTX, postID string, expectedUpdateAt int64, message string, props model.StringInterface) (*model.Post, error) {
+	ret := _m.Called(rctx, postID, expectedUpdateAt, message, props)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateResponsePostIfUnmodified")
+	}
+
+	var r0 *model.Post
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, string, model.StringInterface) (*model.Post, error)); ok {
+		return rf(rctx, postID, expectedUpdateAt, message, props)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, string, model.StringInterface) *model.Post); ok {
+		r0 = rf(rctx, postID, expectedUpdateAt, message, props)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.Post)
+		}
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64, string, model.StringInterface) error); ok {
+		r1 = rf(rctx, postID, expectedUpdateAt, message, props)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
 // GetActiveProviderAuthAttempt provides a mock function with given fields: rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis
 func (_m *AgentHarnessStore) GetActiveProviderAuthAttempt(rctx request.CTX, ownerUserID string, sessionID string, envID string, providerInstanceID string, nowMillis int64) (*model.AgentProviderAuthAttempt, error) {
 	ret := _m.Called(rctx, ownerUserID, sessionID, envID, providerInstanceID, nowMillis)

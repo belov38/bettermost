@@ -2263,3 +2263,82 @@ func TestSendClusterMessageContext_SaturatedOutboundReturnsErrorInsteadOfSilentD
 		})
 	}
 }
+
+func TestSendClusterMessageContext_CrossPodSubscriberReceivesAfterQueueDrains(t *testing.T) {
+	cA := &Cluster{
+		outboundCh:           make(chan outboundItem, 1),
+		acceptStopCh:         make(chan struct{}),
+		outboundDone:         make(chan struct{}),
+		invAllWakeCh:         make(chan struct{}, 1),
+		outboundReliableWait: 5 * time.Second,
+		outboundWaitTimeout:  5 * time.Second,
+	}
+	cA.accepting.Store(true)
+
+	// Wire a real subscriber on Pod B receiving messages drained from Pod A's outboundCh.
+	cB := &Cluster{
+		handlers: make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
+	}
+	delivered := make(chan string, 2)
+	cB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		delivered <- string(msg.Data)
+	})
+
+	// Hold Pod A's outbound consumer paused while queue is saturated with a filler item.
+	cA.outboundCh <- outboundItem{msg: &model.ClusterMessage{Event: model.ClusterEventPublish, Data: []byte(`{"filler":true}`)}}
+
+	// While saturated, SendClusterMessageContext MUST fail promptly with DeadlineExceeded (no silent drop!).
+	satCtx, satCancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer satCancel()
+	err := cA.SendClusterMessageContext(satCtx, &model.ClusterMessage{
+		Event:    model.ClusterEventPublish,
+		SendType: model.ClusterSendBestEffort,
+		Data:     []byte(`{"event":"custom_mattermost-ai_conversation_updated","conversation_id":"th-resync"}`),
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	// Start draining Pod A's outbound queue into Pod B's registered cluster subscriber.
+	stopDrain := make(chan struct{})
+	defer close(stopDrain)
+	go func() {
+		for {
+			select {
+			case <-stopDrain:
+				return
+			case item := <-cA.outboundCh:
+				if item.msg != nil {
+					cB.handlersMu.RLock()
+					hs := append([]einterfaces.ClusterMessageHandler(nil), cB.handlers[item.msg.Event]...)
+					cB.handlersMu.RUnlock()
+					for _, h := range hs {
+						h(item.msg)
+					}
+				}
+			}
+		}
+	}()
+
+	// Consume the filler first.
+	select {
+	case got := <-delivered:
+		assert.Contains(t, got, `"filler":true`)
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for filler drain on Pod B")
+	}
+
+	// Retry SendClusterMessageContext now that the queue drained -> Pod B subscriber MUST receive it!
+	retryCtx, retryCancel := context.WithTimeout(context.Background(), time.Second)
+	defer retryCancel()
+	require.NoError(t, cA.SendClusterMessageContext(retryCtx, &model.ClusterMessage{
+		Event:    model.ClusterEventPublish,
+		SendType: model.ClusterSendBestEffort,
+		Data:     []byte(`{"event":"custom_mattermost-ai_conversation_updated","conversation_id":"th-resync"}`),
+	}))
+
+	select {
+	case got := <-delivered:
+		assert.Contains(t, got, `"conversation_id":"th-resync"`, "Pod B subscriber must receive resync event after queue drains")
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for resync delivery on Pod B subscriber")
+	}
+}

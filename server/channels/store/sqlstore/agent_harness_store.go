@@ -793,6 +793,40 @@ func (s *SqlAgentHarnessStore) TouchEnvironmentActivityReturning(rctx request.CT
 	return rev, nil
 }
 
+// TouchReadyEnvironmentActivity atomically touches LastActivityAt and advances UpdateAt
+// strictly monotonically ONLY when the environment is still status='ready' and undeleted,
+// returning the authoritative (status, lastactivityat, updateat) from that single UPDATE ... RETURNING
+// row version so a concurrent suspend can never cause a wake fast-path caller to return stale ready/rev (Major #3).
+func (s *SqlAgentHarnessStore) TouchReadyEnvironmentActivity(rctx request.CTX, id string, at int64) (model.AgentEnvironmentStatus, int64, int64, bool, error) {
+	if at <= 0 {
+		at = model.GetMillis()
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		Set("lastactivityat", sq.Expr("GREATEST(lastactivityat, ?)", at)).
+		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", at)).
+		Where(sq.Eq{
+			"id":       id,
+			"deleteat": 0,
+			"status":   string(model.AgentEnvStatusReady),
+		}).
+		Suffix("RETURNING status, lastactivityat, updateat")
+
+	var row struct {
+		Status         string `db:"status"`
+		LastActivityAt int64  `db:"lastactivityat"`
+		UpdateAt       int64  `db:"updateat"`
+	}
+	if err := s.GetMaster().GetBuilder(&row, query); err != nil {
+		if err == sql.ErrNoRows {
+			return "", 0, 0, false, nil
+		}
+		return "", 0, 0, false, errors.Wrapf(err, "failed to touch ready AgentEnvironment activity id=%s", id)
+	}
+	return model.AgentEnvironmentStatus(row.Status), row.LastActivityAt, row.UpdateAt, true, nil
+}
+
 func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
 	activeRunSubSQL, activeRunSubArgs, err := s.getSubQueryBuilder().
 		Select("1").
@@ -2218,9 +2252,12 @@ func (s *SqlAgentHarnessStore) ListActiveRunsByEnvironment(rctx request.CTX, env
 	return runs, nil
 }
 
-func (s *SqlAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
-	if envID == "" || len(runIDs) == 0 {
-		return nil
+// ListPendingRevokedRunsByEnvironment returns ONLY already-interrupted runs with
+// errorcode='access_revoked_pending' for envID (NEVER active runs), so revocation lookup can
+// never pull a concurrently admitted active run into cancellation projection (Major #8).
+func (s *SqlAgentHarnessStore) ListPendingRevokedRunsByEnvironment(rctx request.CTX, envID string) ([]*model.AgentRun, error) {
+	if envID == "" {
+		return []*model.AgentRun{}, nil
 	}
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("id").
@@ -2228,12 +2265,59 @@ func (s *SqlAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envI
 		Where(sq.Eq{"environmentid": envID}).
 		ToSql()
 	if err != nil {
-		return errors.Wrap(err, "failed to build thread subquery for FinalizePendingRevokedRuns")
+		return nil, errors.Wrap(err, "failed to build thread subquery for ListPendingRevokedRunsByEnvironment")
+	}
+
+	query := s.runSelectBuilder().
+		Where(sq.Eq{
+			"status":    string(model.AgentRunStatusInterrupted),
+			"errorcode": "access_revoked_pending",
+		}).
+		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...)).
+		OrderBy("createat ASC", "id ASC")
+
+	var rows []agentRunRow
+	if err := s.DBXFromContext(rctx.Context()).SelectBuilder(&rows, query); err != nil {
+		return nil, errors.Wrapf(err, "failed to list pending revoked AgentRuns for env=%s", envID)
+	}
+
+	runs := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		r, err := rows[i].toModel()
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+func (s *SqlAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envID string, runIDs []string) error {
+	return s.TransitionPendingRevokedRunsToCode(rctx, envID, runIDs, "access_revoked")
+}
+
+// TransitionPendingRevokedRunsToCode atomically updates interrupted access_revoked_pending runs
+// for envID to nextErrorCode (e.g. a durable post-repair marker before response-post finalization
+// succeeds, or final "access_revoked") (Major #8).
+func (s *SqlAgentHarnessStore) TransitionPendingRevokedRunsToCode(rctx request.CTX, envID string, runIDs []string, nextErrorCode string) error {
+	if envID == "" || len(runIDs) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(nextErrorCode) == "" {
+		nextErrorCode = "access_revoked"
+	}
+	subSQL, subArgs, err := s.getSubQueryBuilder().
+		Select("id").
+		From(agentThreadsTable).
+		Where(sq.Eq{"environmentid": envID}).
+		ToSql()
+	if err != nil {
+		return errors.Wrap(err, "failed to build thread subquery for TransitionPendingRevokedRunsToCode")
 	}
 
 	query := s.getQueryBuilder().
 		Update(agentRunsTable).
-		Set("errorcode", "access_revoked").
+		Set("errorcode", nextErrorCode).
 		Where(sq.Eq{
 			"id":        runIDs,
 			"status":    string(model.AgentRunStatusInterrupted),
@@ -2242,9 +2326,100 @@ func (s *SqlAgentHarnessStore) FinalizePendingRevokedRuns(rctx request.CTX, envI
 		Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
 
 	if _, err := s.GetMaster().ExecBuilder(query); err != nil {
-		return errors.Wrapf(err, "failed to finalize pending revoked AgentRuns for env=%s", envID)
+		return errors.Wrapf(err, "failed to transition pending revoked AgentRuns for env=%s", envID)
 	}
 	return nil
+}
+
+// UpdateResponsePostIfUnmodified atomically updates a response post inside a row-locked
+// PostgreSQL transaction ONLY if the post is undeleted, its UpdateAt matches expectedUpdateAt
+// (when expectedUpdateAt > 0), and its harness_status prop is still nonterminal. Returns
+// *store.ErrConflict if another pod already modified or finalized the post (Major #1).
+func (s *SqlAgentHarnessStore) UpdateResponsePostIfUnmodified(
+	rctx request.CTX,
+	postID string,
+	expectedUpdateAt int64,
+	message string,
+	props model.StringInterface,
+) (*model.Post, error) {
+	if postID == "" {
+		return nil, store.NewErrInvalidInput("Post", "id", postID)
+	}
+	tx, err := s.GetMaster().BeginWithContext(rctx.Context(), nil)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to begin transaction for UpdateResponsePostIfUnmodified post=%s", postID)
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	selQuery := s.getQueryBuilder().
+		Select(postSliceColumnsWithName("Posts")...).
+		From("Posts").
+		Where(sq.Eq{"Posts.Id": postID}).
+		Suffix("FOR UPDATE")
+
+	var existing model.Post
+	if err = tx.GetBuilder(&existing, selQuery); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, store.NewErrNotFound("Post", postID)
+		}
+		return nil, errors.Wrapf(err, "failed to lock Post id=%s for conditional update", postID)
+	}
+	if existing.DeleteAt != 0 {
+		return nil, store.NewErrNotFound("Post", postID)
+	}
+	if expectedUpdateAt > 0 && existing.UpdateAt != expectedUpdateAt {
+		return nil, store.NewErrConflict("Post", nil, "post updateat modified concurrently")
+	}
+	if statusStr, _ := existing.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
+		return nil, store.NewErrConflict("Post", nil, "post already finalized")
+	}
+
+	updated := existing.Clone()
+	now := model.GetMillis()
+	if message != "" || updated.Message == "" {
+		if updated.Message != message {
+			updated.EditAt = now
+		}
+		updated.Message = message
+	}
+	for k, v := range props {
+		updated.AddProp(k, v)
+	}
+	nextUpdateAt := now
+	if nextUpdateAt <= existing.UpdateAt {
+		nextUpdateAt = existing.UpdateAt + 1
+	}
+	updated.UpdateAt = nextUpdateAt
+
+	updQuery := s.getQueryBuilder().
+		Update("Posts").
+		Set("Message", updated.Message).
+		Set("Props", model.StringInterfaceToJSON(updated.Props)).
+		Set("UpdateAt", updated.UpdateAt).
+		Set("EditAt", updated.EditAt).
+		Where(sq.Eq{
+			"Id":       postID,
+			"DeleteAt": 0,
+			"UpdateAt": existing.UpdateAt,
+		})
+
+	res, execErr := tx.ExecBuilder(updQuery)
+	if execErr != nil {
+		err = errors.Wrapf(execErr, "failed to conditionally update Post id=%s", postID)
+		return nil, err
+	}
+	affected, raErr := res.RowsAffected()
+	if raErr != nil {
+		err = errors.Wrapf(raErr, "failed to read RowsAffected on UpdateResponsePostIfUnmodified post=%s", postID)
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, store.NewErrConflict("Post", nil, "post modified concurrently")
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, errors.Wrapf(err, "failed to commit UpdateResponsePostIfUnmodified post=%s", postID)
+	}
+	return updated, nil
 }
 
 func (s *SqlAgentHarnessStore) UpdateRunStatus(
