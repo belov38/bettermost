@@ -154,6 +154,9 @@ export type DeepLinkResult = {
 
     // True only when a QR login deep link actually completed sign-in on a server
     signedIn?: boolean;
+
+    // True when sign-in succeeded but post-login entry failed before initializing the WebSocket client
+    needsEntry?: boolean;
 };
 
 type MobileQrLoginOutcome = {
@@ -227,7 +230,10 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
     if (result.error) {
         logError('Mobile QR login succeeded but loading the server data failed', getFullErrorMessage(result.error));
     }
-    return {result: {error: false, signedIn: true}, redeemAttempted: result.redeemAttempted ?? true};
+    return {
+        result: {error: false, signedIn: true, needsEntry: Boolean(result.error)},
+        redeemAttempted: result.redeemAttempted ?? true,
+    };
 };
 
 // A cold start from the link is handled by both the router and the launch code, and the code can only be redeemed once.

@@ -167,6 +167,18 @@ describe('determineInitialExpoRoute with a mobile QR login deep link', () => {
         expect(appEntry).not.toHaveBeenCalled();
     });
 
+    it('should run appEntry via coldStart when QR login succeeds but post-login entry failed', async () => {
+        jest.mocked(handleDeepLink).mockResolvedValue({error: false, signedIn: true, needsEntry: true});
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://qr.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'session-token'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({launchType: Launch.Normal, serverUrl: 'https://qr.example.com', coldStart: true}));
+        expect(appEntry).toHaveBeenCalledWith('https://qr.example.com', undefined);
+    });
+
     it('should show the server screen without an invalid link error when the code was rejected or the user cancelled', async () => {
         jest.mocked(handleDeepLink).mockResolvedValue({error: true, alertShown: true});
         jest.mocked(getActiveServerUrl).mockResolvedValue(undefined);

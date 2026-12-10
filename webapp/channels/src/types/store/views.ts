@@ -151,7 +151,7 @@ export type ViewsState = {
     i18n: I18nState;
 
     mobileQRLogin: {
-        redeemed: MobileQRLoginRedeemed | null;
+        redeemedBySourceSessionId: Record<string, MobileQRLoginRedeemed>;
     };
 
     lhs: LhsViewState;

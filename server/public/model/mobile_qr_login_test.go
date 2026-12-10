@@ -104,6 +104,7 @@ func TestClient4MobileQRLogin(t *testing.T) {
 				Link:      "bettermost://chat.example.com/login/mobile_qr?t=abc",
 				QRCode:    "cXI=",
 				ExpiresAt: 123456,
+				ExpiresIn: 90,
 				SessionId: "sess1",
 			}))
 		}))
@@ -117,6 +118,7 @@ func TestClient4MobileQRLogin(t *testing.T) {
 			Link:      "bettermost://chat.example.com/login/mobile_qr?t=abc",
 			QRCode:    "cXI=",
 			ExpiresAt: 123456,
+			ExpiresIn: 90,
 			SessionId: "sess1",
 		}, token)
 	})
@@ -176,5 +178,42 @@ func TestClient4MobileQRLogin(t *testing.T) {
 			Token: "session_tok",
 			Csrf:  "csrf_tok",
 		}, res)
+	})
+
+	t.Run("LoginWithMobileQRToken leaves auth state unchanged on invalid 200 responses", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			headerToken string
+			body        string
+		}{
+			{name: "truncated json", headerToken: "session_tok", body: `{"token":"session_tok"`},
+			{name: "empty body", headerToken: "session_tok", body: ""},
+			{name: "null body", headerToken: "session_tok", body: "null"},
+			{name: "empty token", headerToken: "session_tok", body: `{"token":"","csrf":"csrf_tok"}`},
+			{name: "mismatched header token", headerToken: "header_tok", body: `{"token":"body_tok","csrf":"csrf_tok"}`},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if tc.headerToken != "" {
+						w.Header().Set(HeaderToken, tc.headerToken)
+					}
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				defer srv.Close()
+
+				client := NewAPIv4Client(srv.URL)
+				client.AuthToken = "existing_tok"
+				client.AuthType = HeaderBearer
+
+				res, _, err := client.LoginWithMobileQRToken(context.Background(), "tok1", "", "")
+				require.Error(t, err)
+				assert.Nil(t, res)
+				assert.Equal(t, "existing_tok", client.AuthToken)
+				assert.Equal(t, HeaderBearer, client.AuthType)
+			})
+		}
 	})
 }

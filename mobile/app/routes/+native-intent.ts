@@ -32,7 +32,7 @@ export async function redirectSystemPath({path, initial}: {path: string; initial
     }
 
     if (urlParse(path).host) {
-        const {error, alertShown, signedIn} = await parseAndHandleDeepLink(path, undefined, undefined, true);
+        const {error, alertShown, signedIn, needsEntry} = await parseAndHandleDeepLink(path, undefined, undefined, true);
         if (error && !alertShown) {
             alertInvalidDeepLink(getIntlShape(DEFAULT_LOCALE));
         }
@@ -45,7 +45,7 @@ export async function redirectSystemPath({path, initial}: {path: string; initial
             }
 
             const serverUrl = await getActiveServerUrl();
-            const launchRoute = await determineRouteFromLaunchProps({launchType: Launch.Normal, serverUrl, coldStart: false});
+            const launchRoute = await determineRouteFromLaunchProps({launchType: Launch.Normal, serverUrl, coldStart: Boolean(needsEntry)});
             router.replace({pathname: launchRoute.route, params: propsToParams(launchRoute.params)});
         }
     }

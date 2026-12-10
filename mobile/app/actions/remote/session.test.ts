@@ -6,6 +6,7 @@ import {Alert, DeviceEventEmitter, Platform} from 'react-native';
 
 import {cancelSessionNotification, findSession} from '@actions/local/session';
 import {doPing} from '@actions/remote/general';
+import {HEADER_AUTH} from '@client/rest/constants';
 import {Events} from '@constants';
 import {GLOBAL_IDENTIFIERS, SYSTEM_IDENTIFIERS} from '@constants/database';
 import DatabaseManager from '@database/manager';
@@ -617,9 +618,11 @@ describe('Session Actions', () => {
         let destroyDbSpy: jest.SpyInstance;
         let setCredsSpy: jest.SpyInstance;
         let removeCredsSpy: jest.SpyInstance;
+        let getCredsSpy: jest.SpyInstance;
 
         beforeEach(async () => {
             jest.clearAllMocks();
+            delete (mockClient as {requestHeaders?: Record<string, string>}).requestHeaders;
             jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({url: resolvedServerUrl});
             jest.mocked(doPing).mockResolvedValue({});
             jest.mocked(getDeviceToken).mockResolvedValue('apple_rn-v2:standard-token');
@@ -628,6 +631,7 @@ describe('Session Actions', () => {
             destroyDbSpy = jest.spyOn(DatabaseManager, 'destroyServerDatabase');
             setCredsSpy = jest.spyOn(credentialsMod, 'setServerCredentials').mockResolvedValue(undefined);
             removeCredsSpy = jest.spyOn(credentialsMod, 'removeServerCredentials').mockResolvedValue(true);
+            getCredsSpy = jest.spyOn(credentialsMod, 'getServerCredentials').mockResolvedValue(null);
             mockClient.getClientConfigOld.mockReturnValue({SiteName: 'QR Server', DiagnosticId: 'qr-diagnostic-id'});
             mockClient.loginByMobileQrToken.mockReset().mockResolvedValue({token: 'session-token', csrf: 'csrf-token'});
             mockClient.logout.mockReset().mockResolvedValue({status: 'OK'});
@@ -635,11 +639,13 @@ describe('Session Actions', () => {
         });
 
         afterEach(async () => {
+            delete (mockClient as {requestHeaders?: Record<string, string>}).requestHeaders;
             createClientSpy?.mockRestore();
             invalidateClientSpy?.mockRestore();
             destroyDbSpy?.mockRestore();
             setCredsSpy?.mockRestore();
             removeCredsSpy?.mockRestore();
+            getCredsSpy?.mockRestore();
             await DatabaseManager.destroyServerDatabase(resolvedServerUrl);
         });
 
@@ -729,18 +735,31 @@ describe('Session Actions', () => {
             }
         });
 
-        it('should retry with http when https cannot be resolved', async () => {
-            jest.mocked(getServerUrlAfterRedirect).
-                mockResolvedValueOnce({error: new Error('no https')}).
-                mockResolvedValueOnce({url: 'http://qr.example.com'});
+        it('should not fall back to http when https cannot be resolved', async () => {
+            const error = new Error('no https');
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({error});
 
             const result = await mobileQrLogin(qrServerUrl, qrToken);
 
-            expect(getServerUrlAfterRedirect).toHaveBeenNthCalledWith(2, qrServerUrl, true);
-            expect(NetworkManager.createClient).toHaveBeenCalledWith('http://qr.example.com', undefined);
-            expect(result.failed).toBe(false);
-            expect(result.redeemAttempted).toBe(true);
-            await DatabaseManager.destroyServerDatabase('http://qr.example.com');
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith(qrServerUrl, false);
+            expect(NetworkManager.createClient).not.toHaveBeenCalled();
+            expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            expect(result).toEqual({error, failed: true, redeemAttempted: false});
+        });
+
+        it('should reject when https resolution redirects to http without sending the QR token', async () => {
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'http://qr.example.com'});
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith(qrServerUrl, false);
+            expect(NetworkManager.createClient).not.toHaveBeenCalled();
+            expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            expect(result.failed).toBe(true);
+            expect(result.redeemAttempted).toBe(false);
+            expect(result.error).toBeInstanceOf(Error);
         });
 
         it('should return the error with redeemAttempted false when the server cannot be reached', async () => {
@@ -788,6 +807,49 @@ describe('Session Actions', () => {
             expect(destroyDbSpy).not.toHaveBeenCalled();
             expect(mockClient.setCSRFToken).not.toHaveBeenCalled();
             expect(DatabaseManager.serverDatabases[resolvedServerUrl]).toBeUndefined();
+        });
+
+        it('should roll back client auth and Keychain credentials when loginByMobileQrToken rejects after the Token header interceptor installed credentials', async () => {
+            const error = new Error('Invalid mobile QR login response');
+            mockClient.loginByMobileQrToken.mockImplementationOnce(async () => {
+                (mockClient as {requestHeaders?: Record<string, string>}).requestHeaders = {
+                    [HEADER_AUTH]: 'BEARER intercepted-token',
+                };
+                getCredsSpy.mockResolvedValueOnce({
+                    serverUrl: resolvedServerUrl,
+                    userId: 'intercepted-token',
+                    token: 'intercepted-token',
+                });
+                throw error;
+            });
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error, failed: true, redeemAttempted: true});
+            expect(mockClient.logout).toHaveBeenCalledTimes(1);
+            expect(invalidateClientSpy).toHaveBeenCalledWith(resolvedServerUrl);
+            expect(removeCredsSpy).toHaveBeenCalledWith(resolvedServerUrl);
+            expect(destroyDbSpy).not.toHaveBeenCalled();
+        });
+
+        it('should roll back Keychain credentials when loginByMobileQrToken rejects after persisting credentials without setting requestHeaders', async () => {
+            const error = new Error('Invalid mobile QR login response');
+            mockClient.loginByMobileQrToken.mockImplementationOnce(async () => {
+                getCredsSpy.mockResolvedValueOnce({
+                    serverUrl: resolvedServerUrl,
+                    userId: 'intercepted-token',
+                    token: 'intercepted-token',
+                });
+                throw error;
+            });
+
+            const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+            expect(result).toEqual({error, failed: true, redeemAttempted: true});
+            expect(mockClient.logout).toHaveBeenCalledTimes(1);
+            expect(invalidateClientSpy).toHaveBeenCalledWith(resolvedServerUrl);
+            expect(removeCredsSpy).toHaveBeenCalledWith(resolvedServerUrl);
+            expect(destroyDbSpy).not.toHaveBeenCalled();
         });
 
         it('should revoke session, invalidate client and remove persisted credentials when getMe fails after redeeming the token', async () => {
@@ -871,6 +933,22 @@ describe('Session Actions', () => {
                 createDbSpy.mockRestore();
             }
         });
+
+        it('should fail and roll back client, credentials and database when createServerDatabase resolves to undefined', async () => {
+            const createDbSpy = jest.spyOn(DatabaseManager, 'createServerDatabase').mockResolvedValueOnce(undefined);
+
+            try {
+                const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+                expect(result).toEqual({error: 'Failed to create server database', failed: true, redeemAttempted: true});
+                expect(mockClient.logout).toHaveBeenCalledTimes(1);
+                expect(invalidateClientSpy).toHaveBeenCalledWith(resolvedServerUrl);
+                expect(removeCredsSpy).toHaveBeenCalledWith(resolvedServerUrl);
+                expect(destroyDbSpy).toHaveBeenCalledWith(resolvedServerUrl);
+            } finally {
+                createDbSpy.mockRestore();
+            }
+        });
     });
 
     describe('getMobileQrLoginPreview', () => {
@@ -910,14 +988,29 @@ describe('Session Actions', () => {
             expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
         });
 
-        it('should return the error when the server cannot be reached', async () => {
+        it('should return the error without retrying http when https cannot be resolved', async () => {
             const error = new Error('unreachable');
-            jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({error});
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({error});
 
             const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
 
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith(qrServerUrl, false);
+            expect(NetworkManager.createClient).not.toHaveBeenCalled();
             expect(result).toEqual({error});
             expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
+        });
+
+        it('should reject when https resolution redirects to http without sending the preview token', async () => {
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'http://qr.example.com'});
+
+            const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
+
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith(qrServerUrl, false);
+            expect(NetworkManager.createClient).not.toHaveBeenCalled();
+            expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
+            expect('error' in result && result.error).toBeInstanceOf(Error);
         });
 
         it('should return the client error so the status code can be inspected', async () => {

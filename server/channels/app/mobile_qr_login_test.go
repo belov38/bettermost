@@ -49,6 +49,7 @@ func TestMobileQRLoginCreateSessionChecks(t *testing.T) {
 		token, err := th.App.CreateMobileQRLoginToken(th.Context, source)
 		require.NoError(t, err)
 		assert.Contains(t, token.Link, "bettermost://chat.example.com/login/mobile_qr?t=")
+		assert.Equal(t, 90, token.ExpiresIn)
 		assert.Equal(t, source.Id, token.SessionId)
 	})
 

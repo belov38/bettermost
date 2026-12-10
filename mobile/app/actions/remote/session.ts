@@ -6,6 +6,7 @@ import {Alert, DeviceEventEmitter, type AlertButton} from 'react-native';
 
 import {cancelSessionNotification, findSession} from '@actions/local/session';
 import {doPing} from '@actions/remote/general';
+import * as ClientConstants from '@client/rest/constants';
 import {Database, Events} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import {HTTP_UNAUTHORIZED} from '@constants/network';
@@ -14,7 +15,7 @@ import {
     clearAndroidDeferredPushSync,
     rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
-import {noteLivePreauthSecretHeader, removeServerCredentials, setServerCredentials} from '@init/credentials';
+import {getServerCredentials, noteLivePreauthSecretHeader, removeServerCredentials, setServerCredentials} from '@init/credentials';
 import {
     getDeviceTokenForLogin,
     resetServerSessionSyncConfirmation,
@@ -322,11 +323,14 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
                 displayName: serverDisplayName,
             },
         });
+        if (!server) {
+            return {error: 'Failed to create server database', failed: true};
+        }
 
         const user = userData || await client.getMe();
 
-        await server?.operator.handleUsers({users: [user], prepareRecordsOnly: false});
-        await server?.operator.handleSystem({
+        await server.operator.handleUsers({users: [user], prepareRecordsOnly: false});
+        await server.operator.handleSystem({
             systems: [{
                 id: Database.SYSTEM_IDENTIFIERS.CURRENT_USER_ID,
                 value: user.id,
@@ -556,8 +560,16 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     }
 };
 
+const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
+    const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl, false);
+    if (httpsHeadRequest.error || !httpsHeadRequest.url || !httpsHeadRequest.url.toLowerCase().startsWith('https://')) {
+        return {error: httpsHeadRequest.error || new Error('HTTPS is required for mobile QR login')};
+    }
+    return {url: httpsHeadRequest.url};
+};
+
 export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {error: unknown}> => {
-    const resolved = await resolveServerUrl(serverUrl);
+    const resolved = await resolveMobileQrServerUrl(serverUrl);
     if ('error' in resolved) {
         return {error: resolved.error};
     }
@@ -579,7 +591,7 @@ export const getMobileQrLoginPreview = async (serverUrl: string, token: string):
 };
 
 export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; redeemAttempted?: boolean}> => {
-    const resolved = await resolveServerUrl(serverUrl);
+    const resolved = await resolveMobileQrServerUrl(serverUrl);
     if ('error' in resolved) {
         return {error: resolved.error, failed: true, redeemAttempted: false};
     }
@@ -647,7 +659,8 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
         }
     } catch (error) {
         logDebug('error on mobileQrLogin', getFullErrorMessage(error));
-        if (credentialsStored) {
+        const hasClientAuth = Boolean(client?.requestHeaders?.[ClientConstants.HEADER_AUTH]);
+        if (credentialsStored || (redeemAttempted && (hasClientAuth || Boolean(await getServerCredentials(serverUrlToUse))))) {
             await rollbackPostRedeem(false);
         }
         return {error, failed: true, redeemAttempted};

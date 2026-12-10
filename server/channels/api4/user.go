@@ -2380,10 +2380,18 @@ func loginWithDesktopToken(c *Context, w http.ResponseWriter, r *http.Request) {
 }
 
 func loginWithMobileQRToken(c *Context, w http.ResponseWriter, r *http.Request) {
-	props := model.MapFromJSON(r.Body)
-	token := props["token"]
-	deviceId := props["device_id"]
-	voipDeviceId := props["voip_device_id"]
+	var req struct {
+		Token        string `json:"token"`
+		DeviceId     string `json:"device_id"`
+		VoIPDeviceId string `json:"voip_device_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.SetInvalidParam("body")
+		return
+	}
+	token := req.Token
+	deviceId := req.DeviceId
+	voipDeviceId := req.VoIPDeviceId
 
 	if token == "" {
 		c.SetInvalidParam("token")
@@ -2414,8 +2422,14 @@ func loginWithMobileQRToken(c *Context, w http.ResponseWriter, r *http.Request) 
 }
 
 func previewMobileQRLoginToken(c *Context, w http.ResponseWriter, r *http.Request) {
-	props := model.MapFromJSON(r.Body)
-	token := props["token"]
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		c.SetInvalidParam("body")
+		return
+	}
+	token := req.Token
 
 	if token == "" {
 		c.SetInvalidParam("token")

@@ -79,6 +79,30 @@ describe('MobileQRLoginModal', () => {
         expect(screen.getByText('Expires in 1:25')).toBeInTheDocument();
     });
 
+    test('uses expires_in to avoid clock-skew premature expiry when expires_at is in the past', async () => {
+        jest.spyOn(Client4, 'createMobileQRLoginToken').mockResolvedValue({
+            link: 'bettermost://example.com/login/mobile_qr?t=SKEWED',
+            qr_code: 'SKEWED',
+            expires_at: NOW - 120_000,
+            expires_in: 90,
+            session_id: SOURCE_SESSION_ID,
+        });
+
+        renderWithContext(<MobileQRLoginModal/>);
+        await flush();
+
+        expect(screen.getByRole('img', {name: 'QR code to sign in to the Bettermost mobile app'})).toBeInTheDocument();
+        expect(screen.queryByText('This code has expired.')).not.toBeInTheDocument();
+        expect(screen.getByText(/expires in 90 seconds/)).toBeInTheDocument();
+        expect(screen.getByText('Expires in 1:30')).toBeInTheDocument();
+
+        await act(async () => {
+            jest.advanceTimersByTime(5000);
+        });
+
+        expect(screen.getByText('Expires in 1:25')).toBeInTheDocument();
+    });
+
     test('hides the QR code when expired and generates a new one on request', async () => {
         const createToken = jest.spyOn(Client4, 'createMobileQRLoginToken').
             mockImplementationOnce(async () => makeToken('FIRST', 60)).
@@ -190,11 +214,32 @@ describe('MobileQRLoginModal', () => {
         test('ignores an event for a different source session', async () => {
             const {store} = await renderRedeemed({sourceSessionId: 'another_session'});
 
-            expect(store.getState().views.mobileQRLogin.redeemed?.sourceSessionId).toBe('another_session');
+            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId.another_session?.sourceSessionId).toBe('another_session');
             expect(screen.getByRole('img')).toBeInTheDocument();
             expect(screen.queryByText(/Signed in on/)).not.toBeInTheDocument();
             expect(screen.queryByRole('button', {name: 'Not you? Sign out that device'})).not.toBeInTheDocument();
             expect(screen.queryByRole('button', {name: 'Done'})).not.toBeInTheDocument();
+        });
+
+        test('does not erase confirmation UI when another workstation session redeems later', async () => {
+            const {store} = await renderRedeemed();
+
+            expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone (iOS 18) just now.');
+            expect(screen.getByRole('button', {name: 'Not you? Sign out that device'})).toBeEnabled();
+
+            await act(async () => {
+                store.dispatch(mobileQRLoginRedeemed({
+                    sourceSessionId: 'workstation_b',
+                    sessionId: 'mobile_session_b',
+                    platform: 'Android',
+                    os: 'Android 15',
+                }));
+            });
+
+            expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone (iOS 18) just now.');
+            expect(screen.getByRole('button', {name: 'Not you? Sign out that device'})).toBeEnabled();
+            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId[SOURCE_SESSION_ID]?.sessionId).toBe('new_session');
+            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId.workstation_b?.sessionId).toBe('mobile_session_b');
         });
 
         test('keeps the source session after generating a new code', async () => {
@@ -234,7 +279,7 @@ describe('MobileQRLoginModal', () => {
             fireEvent.click(screen.getByRole('button', {name: 'Done'}));
 
             expect(store.getState().views.modals.modalState[ModalIdentifiers.MOBILE_QR_LOGIN]).toBeUndefined();
-            expect(store.getState().views.mobileQRLogin.redeemed).toBeNull();
+            expect(store.getState().views.mobileQRLogin.redeemedBySourceSessionId).toEqual({});
         });
 
         test('signs out the new device and confirms it', async () => {

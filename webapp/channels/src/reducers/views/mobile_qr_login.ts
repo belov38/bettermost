@@ -10,20 +10,26 @@ import {ActionTypes, ModalIdentifiers} from 'utils/constants';
 import type {MMAction} from 'types/store';
 import type {MobileQRLoginRedeemed} from 'types/store/views';
 
-function redeemed(state: MobileQRLoginRedeemed | null = null, action: MMAction): MobileQRLoginRedeemed | null {
+function redeemedBySourceSessionId(
+    state: Record<string, MobileQRLoginRedeemed> = {},
+    action: MMAction,
+): Record<string, MobileQRLoginRedeemed> {
     switch (action.type) {
     case ActionTypes.MOBILE_QR_LOGIN_REDEEMED:
-        return action.data;
+        return {
+            ...state,
+            [action.data.sourceSessionId]: action.data,
+        };
     case ActionTypes.MODAL_OPEN:
     case ActionTypes.MODAL_CLOSE:
-        return action.modalId === ModalIdentifiers.MOBILE_QR_LOGIN ? null : state;
+        return action.modalId === ModalIdentifiers.MOBILE_QR_LOGIN ? {} : state;
     case UserTypes.LOGOUT_SUCCESS:
-        return null;
+        return {};
     default:
         return state;
     }
 }
 
 export default combineReducers({
-    redeemed,
+    redeemedBySourceSessionId,
 });

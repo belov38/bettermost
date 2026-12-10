@@ -1120,10 +1120,21 @@ func (c *Client4) LoginWithMobileQRToken(ctx context.Context, token, deviceId, v
 		return nil, BuildResponse(r), err
 	}
 	defer closeBody(r)
-	c.AuthToken = r.Header.Get(HeaderToken)
+	res, resp, err := DecodeJSONFromResponse[*MobileQRLoginResponse](r)
+	if err != nil {
+		return nil, resp, err
+	}
+	if res == nil || res.Token == "" {
+		return nil, resp, errors.New("missing token in mobile QR login response")
+	}
+	if headerToken := r.Header.Get(HeaderToken); headerToken != "" && headerToken != res.Token {
+		return nil, resp, errors.New("token header mismatch in mobile QR login response")
+	}
+
+	c.AuthToken = res.Token
 	c.AuthType = HeaderBearer
 
-	return DecodeJSONFromResponse[*MobileQRLoginResponse](r)
+	return res, resp, nil
 }
 
 // PreviewMobileQRLoginToken returns whom a code created by CreateMobileQRLoginToken would sign in, without consuming it.

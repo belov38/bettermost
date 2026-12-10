@@ -117,6 +117,7 @@ func TestMobileQRLoginCreateToken(t *testing.T) {
 
 		assert.GreaterOrEqual(t, result.ExpiresAt, before+int64(*th.App.Config().ServiceSettings.MobileQRLoginTokenExpirySeconds)*1000)
 		assert.LessOrEqual(t, result.ExpiresAt, model.GetMillis()+int64(*th.App.Config().ServiceSettings.MobileQRLoginTokenExpirySeconds)*1000)
+		assert.Equal(t, *th.App.Config().ServiceSettings.MobileQRLoginTokenExpirySeconds, result.ExpiresIn)
 
 		img, err := base64.StdEncoding.DecodeString(result.QRCode)
 		require.NoError(t, err)
@@ -148,6 +149,7 @@ func TestMobileQRLoginCreateToken(t *testing.T) {
 		require.NoError(t, err)
 		assert.GreaterOrEqual(t, result.ExpiresAt, before+60*1000)
 		assert.LessOrEqual(t, result.ExpiresAt, model.GetMillis()+60*1000)
+		assert.Equal(t, 60, result.ExpiresIn)
 	})
 
 	t.Run("rejects when the user is not the session user", func(t *testing.T) {
@@ -460,6 +462,29 @@ func TestMobileQRLoginRedeem(t *testing.T) {
 		require.NoError(t, err, "a rejected device id must not consume the code")
 	})
 
+	t.Run("rejects malformed or wrong-type JSON body without consuming the code", func(t *testing.T) {
+		mainHelper.Parallel(t)
+		th := setupMobileQRLogin(t)
+
+		created, _, err := th.Client.CreateMobileQRLoginToken(context.Background())
+		require.NoError(t, err)
+		code := mobileQRTokenFromLink(t, created.Link)
+
+		body, err := json.Marshal(map[string]any{"token": code, "device_id": 42})
+		require.NoError(t, err)
+		resp, postErr := th.CreateClient().DoAPIPost(context.Background(), "/users/login/mobile_qr", string(body))
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		require.Error(t, postErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+		result, _, err := th.CreateClient().LoginWithMobileQRToken(context.Background(), code, mobileQRTestDeviceId(), "")
+		require.NoError(t, err, "a JSON decode error must not consume the code")
+		require.NotEmpty(t, result.Token)
+	})
+
 	t.Run("a code can only be redeemed once", func(t *testing.T) {
 		mainHelper.Parallel(t)
 		th := setupMobileQRLogin(t)
@@ -616,6 +641,13 @@ func TestMobileQRLoginRedeem(t *testing.T) {
 
 			code := tc.setup(t, th, th.BasicUser, sourceSession)
 
+			beforeSessions, err := th.App.Srv().Store().Session().GetSessions(th.Context, th.BasicUser.Id)
+			require.NoError(t, err)
+			beforeIds := make([]string, len(beforeSessions))
+			for i, session := range beforeSessions {
+				beforeIds[i] = session.Id
+			}
+
 			mobileClient := th.CreateClient()
 			_, resp, err := mobileClient.LoginWithMobileQRToken(context.Background(), code, mobileQRTestDeviceId(), "")
 			CheckErrorID(t, err, "api.user.mobile_qr_login.invalid_token.app_error")
@@ -624,9 +656,11 @@ func TestMobileQRLoginRedeem(t *testing.T) {
 
 			sessions, err := th.App.Srv().Store().Session().GetSessions(th.Context, th.BasicUser.Id)
 			require.NoError(t, err)
-			for _, session := range sessions {
-				assert.Empty(t, session.Props[model.SessionPropMobileQRSourceSessionId], "no mobile session should have been created")
+			afterIds := make([]string, len(sessions))
+			for i, session := range sessions {
+				afterIds[i] = session.Id
 			}
+			assert.ElementsMatch(t, beforeIds, afterIds, "no session should have been created")
 		})
 	}
 
@@ -706,6 +740,27 @@ func TestMobileQRLoginPreview(t *testing.T) {
 		_, resp, err := th.CreateClient().PreviewMobileQRLoginToken(context.Background(), "")
 		require.Error(t, err)
 		CheckBadRequestStatus(t, resp)
+	})
+
+	t.Run("rejects malformed or wrong-type JSON body without consuming the code", func(t *testing.T) {
+		mainHelper.Parallel(t)
+		th := setupMobileQRLogin(t)
+
+		created, _, err := th.Client.CreateMobileQRLoginToken(context.Background())
+		require.NoError(t, err)
+		code := mobileQRTokenFromLink(t, created.Link)
+
+		resp, postErr := th.CreateClient().DoAPIPost(context.Background(), "/users/login/mobile_qr/preview", `{"token":42}`)
+		if resp != nil {
+			defer resp.Body.Close()
+		}
+		require.Error(t, postErr)
+		require.NotNil(t, resp)
+		assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+		preview, _, err := th.CreateClient().PreviewMobileQRLoginToken(context.Background(), code)
+		require.NoError(t, err)
+		assert.Equal(t, th.BasicUser.Username, preview.Username)
 	})
 
 	rejectedCases := []struct {

@@ -127,6 +127,32 @@ describe('redirectSystemPath', () => {
         expect(events).toEqual(['dismissBottomSheet', 'dismissToStackRoot', 'router.replace']);
     });
 
+    it('should pass coldStart true on warm-start QR sign-in when needsEntry is true', async () => {
+        (parseAndHandleDeepLink as jest.Mock).mockResolvedValue({error: false, signedIn: true, needsEntry: true});
+        jest.mocked(determineRouteFromLaunchProps).mockResolvedValue({
+            route: '/(authenticated)/(home)',
+            params: {launchType: Launch.Normal, serverUrl: 'https://qr.example.com', coldStart: true},
+        });
+
+        const path = 'bettermost://qr.example.com/login/mobile_qr?t=token';
+        const result = await redirectSystemPath({path, initial: false});
+
+        expect(result).toBeNull();
+        expect(determineRouteFromLaunchProps).toHaveBeenCalledWith({
+            launchType: Launch.Normal,
+            serverUrl: 'https://qr.example.com',
+            coldStart: true,
+        });
+        expect(router.replace).toHaveBeenCalledWith({
+            pathname: '/(authenticated)/(home)',
+            params: propsToParams({
+                launchType: Launch.Normal,
+                serverUrl: 'https://qr.example.com',
+                coldStart: true,
+            }),
+        });
+    });
+
     it('should dismiss nested modals and route to select_team when the signed-in account has no teams', async () => {
         (parseAndHandleDeepLink as jest.Mock).mockResolvedValue({error: false, signedIn: true});
         jest.mocked(NavigationStore.isModalOpen).

@@ -395,7 +395,7 @@ describe('mobile QR login deep link', () => {
             );
             expect(mobileQrLogin).toHaveBeenCalledWith('newserver.com', qrToken);
             expect(addNewServer).not.toHaveBeenCalled();
-            expect(result).toEqual({error: false, signedIn: true});
+            expect(result).toEqual({error: false, signedIn: true, needsEntry: false});
         });
 
         it('should leave out the display name from the prompt when it is empty', async () => {
@@ -433,7 +433,7 @@ describe('mobile QR login deep link', () => {
             expect(getMobileQrLoginPreview).toHaveBeenCalledTimes(2);
             expect(Alert.alert).toHaveBeenCalledTimes(2);
             expect(mobileQrLogin).toHaveBeenCalledTimes(1);
-            expect(retryResult).toEqual({error: false, signedIn: true});
+            expect(retryResult).toEqual({error: false, signedIn: true, needsEntry: false});
         });
 
         it('should treat dismissing the prompt as cancel', async () => {
@@ -475,7 +475,10 @@ describe('mobile QR login deep link', () => {
             ]);
 
             expect(mobileQrLogin).toHaveBeenCalledTimes(1);
-            expect(results).toEqual([{error: false, signedIn: true}, {error: false, signedIn: true}]);
+            expect(results).toEqual([
+                {error: false, signedIn: true, needsEntry: false},
+                {error: false, signedIn: true, needsEntry: false},
+            ]);
         });
 
         it('should show only one prompt when the same link is opened while the prompt is open', async () => {
@@ -498,7 +501,10 @@ describe('mobile QR login deep link', () => {
 
             expect(Alert.alert).toHaveBeenCalledTimes(1);
             expect(mobileQrLogin).toHaveBeenCalledTimes(1);
-            expect(results).toEqual([{error: false, signedIn: true}, {error: false, signedIn: true}]);
+            expect(results).toEqual([
+                {error: false, signedIn: true, needsEntry: false},
+                {error: false, signedIn: true, needsEntry: false},
+            ]);
         });
 
         it('should alert and not redeem the code when already signed in to the server', async () => {
@@ -552,7 +558,7 @@ describe('mobile QR login deep link', () => {
             jest.mocked(mobileQrLogin).mockResolvedValueOnce({failed: false, redeemAttempted: true});
             const retryResult = await parseAndHandleDeepLink(url, intl);
             expect(mobileQrLogin).toHaveBeenCalledTimes(2);
-            expect(retryResult).toEqual({error: false, signedIn: true});
+            expect(retryResult).toEqual({error: false, signedIn: true, needsEntry: false});
         });
 
         it.each([
@@ -587,7 +593,7 @@ describe('mobile QR login deep link', () => {
             expect(mobileQrLogin).toHaveBeenCalledTimes(1);
 
             const retryResult = await parseAndHandleDeepLink(url, intl);
-            expect(retryResult).toEqual({error: false, signedIn: true});
+            expect(retryResult).toEqual({error: false, signedIn: true, needsEntry: false});
             expect(mobileQrLogin).toHaveBeenCalledTimes(2);
         });
 
@@ -622,12 +628,12 @@ describe('mobile QR login deep link', () => {
             expect(mobileQrLogin).toHaveBeenCalledTimes(1);
         });
 
-        it('should not alert when signed in but loading the server data failed', async () => {
+        it('should not alert and should mark needsEntry when signed in but loading the server data failed', async () => {
             jest.mocked(mobileQrLogin).mockResolvedValue({error: 'entry failed', failed: false, redeemAttempted: true});
             const result = await parseAndHandleDeepLink(`bettermost://newserver.com/login/mobile_qr?t=${nextToken()}`, intl);
 
             expect(Alert.alert).toHaveBeenCalledTimes(1);
-            expect(result).toEqual({error: false, signedIn: true});
+            expect(result).toEqual({error: false, signedIn: true, needsEntry: true});
         });
     });
 });

@@ -15,6 +15,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/shared/i18n"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 )
 
 // CreateMobileQRLoginToken creates a single-use code that lets a mobile device sign in as the
@@ -47,7 +48,8 @@ func (a *App) CreateMobileQRLoginToken(rctx request.CTX, session *model.Session)
 		return nil, forbidden("user is not allowed to sign in a mobile device")
 	}
 
-	expiresAt := model.GetMillis() + int64(*cfg.ServiceSettings.MobileQRLoginTokenExpirySeconds)*1000
+	expirySeconds := *cfg.ServiceSettings.MobileQRLoginTokenExpirySeconds
+	expiresAt := model.GetMillis() + int64(expirySeconds)*1000
 
 	extra, err := json.Marshal(model.MobileQRLoginTokenExtra{
 		UserId:          user.Id,
@@ -78,6 +80,7 @@ func (a *App) CreateMobileQRLoginToken(rctx request.CTX, session *model.Session)
 		Link:      link,
 		QRCode:    base64.StdEncoding.EncodeToString(code.PNG()),
 		ExpiresAt: expiresAt,
+		ExpiresIn: expirySeconds,
 		SessionId: session.Id,
 	}, nil
 }
@@ -111,7 +114,8 @@ func (a *App) validateMobileQRLoginToken(rctx request.CTX, where string, token *
 		return nil, nil, invalid("feature disabled")
 	}
 
-	user, appErr := a.GetUser(rctx, extra.UserId)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	user, appErr := a.GetUser(masterCtx, extra.UserId)
 	if appErr != nil {
 		return nil, nil, invalid("user not found")
 	}
@@ -119,7 +123,7 @@ func (a *App) validateMobileQRLoginToken(rctx request.CTX, where string, token *
 		return nil, nil, invalid("user is deactivated, remote, or a bot")
 	}
 
-	sourceSession, appErr := a.GetSessionById(rctx, extra.SourceSessionId)
+	sourceSession, appErr := a.GetSessionById(masterCtx, extra.SourceSessionId)
 	if appErr != nil {
 		return nil, nil, invalid("source session not found")
 	}
@@ -184,6 +188,7 @@ func (a *App) RedeemMobileQRLoginToken(rctx request.CTX, w http.ResponseWriter, 
 	}
 
 	if appErr = a.SetExtraSessionProps(session, map[string]string{model.SessionPropMobileQRSourceSessionId: sourceSession.Id}); appErr != nil {
+		w.Header().Del(model.HeaderToken)
 		if revokeErr := a.RevokeSession(rctx, session); revokeErr != nil {
 			rctx.Logger().Warn("Failed to revoke mobile session after QR login error", mlog.String("session_id", session.Id), mlog.Err(revokeErr))
 		}

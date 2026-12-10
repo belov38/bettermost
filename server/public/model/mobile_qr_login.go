@@ -19,6 +19,7 @@ type MobileQRLoginToken struct {
 	Link      string `json:"link"`
 	QRCode    string `json:"qr_code"`
 	ExpiresAt int64  `json:"expires_at"`
+	ExpiresIn int    `json:"expires_in,omitempty"`
 	SessionId string `json:"session_id"`
 }
 

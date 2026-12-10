@@ -153,7 +153,7 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                     props.launchType = Launch.Normal;
                     props.launchError = false;
                     if (result.signedIn) {
-                        props.coldStart = false;
+                        props.coldStart = Boolean(result.needsEntry);
                         serverUrl = await getActiveServerUrl();
                         return determineAuthenticatedRoute({...props, serverUrl});
                     }

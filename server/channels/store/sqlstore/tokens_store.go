@@ -68,7 +68,7 @@ func (s SqlTokenStore) GetByToken(tokenString string) (*model.Token, error) {
 		return nil, errors.Wrap(err, "could not build sql query to get token store")
 	}
 
-	if err := s.GetReplica().Get(&token, query, args...); err != nil {
+	if err := s.GetMaster().Get(&token, query, args...); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, store.NewErrNotFound("Token", "Token=<redacted>")
 		}

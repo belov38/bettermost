@@ -28,7 +28,7 @@ type Props = {
 };
 
 type State = {status: 'loading'} |
-{status: 'ready'; token: MobileQRLoginToken; totalSeconds: number} |
+{status: 'ready'; token: MobileQRLoginToken; expiresAt: number; totalSeconds: number} |
 {status: 'error'; forbidden: boolean};
 
 const HTTP_FORBIDDEN = 403;
@@ -134,12 +134,15 @@ function RedeemedStage({redeemed}: RedeemedStageProps) {
 export default function MobileQRLoginModal({onExited, onHide}: Props) {
     const intl = useIntl();
     const dispatch = useDispatch();
-    const redeemedEvent = useSelector((state: GlobalState) => state.views.mobileQRLogin.redeemed);
 
     const [state, setState] = useState<State>({status: 'loading'});
-    const [sessionId, setSessionId] = useState<string | null>(null);
     const [now, setNow] = useState(() => Date.now());
     const requestId = useRef(0);
+
+    const currentSessionId = state.status === 'ready' ? state.token.session_id : null;
+    const redeemed = useSelector((globalState: GlobalState) => (
+        currentSessionId ? globalState.views.mobileQRLogin.redeemedBySourceSessionId[currentSessionId] ?? null : null
+    ));
 
     const generate = useCallback(async () => {
         const currentRequest = ++requestId.current;
@@ -157,10 +160,12 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         }
 
         const token = result.data as MobileQRLoginToken;
-        const received = Date.now();
-        setNow(received);
-        setSessionId(token.session_id);
-        setState({status: 'ready', token, totalSeconds: secondsUntil(token.expires_at, received)});
+        const receivedAt = Date.now();
+        const hasExpiresIn = typeof token.expires_in === 'number' && Number.isFinite(token.expires_in) && token.expires_in > 0;
+        const expiresAt = hasExpiresIn ? receivedAt + (token.expires_in! * 1000) : token.expires_at;
+        const totalSeconds = hasExpiresIn ? Math.ceil(token.expires_in!) : Math.max(1, secondsUntil(token.expires_at, receivedAt));
+        setNow(receivedAt);
+        setState({status: 'ready', token, expiresAt, totalSeconds});
     }, [dispatch]);
 
     useEffect(() => {
@@ -171,7 +176,7 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         };
     }, [generate]);
 
-    const expiresAt = state.status === 'ready' ? state.token.expires_at : 0;
+    const expiresAt = state.status === 'ready' ? state.expiresAt : 0;
     const isExpired = state.status === 'ready' && now >= expiresAt;
 
     useEffect(() => {
@@ -265,8 +270,6 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
             />
         );
     }
-
-    const redeemed = redeemedEvent && redeemedEvent.sourceSessionId === sessionId ? redeemedEvent : null;
 
     const handleDone = useCallback(() => {
         dispatch(closeModal(ModalIdentifiers.MOBILE_QR_LOGIN));

@@ -196,7 +196,7 @@ Port tests from `pr-40437.diff` for:
 
 - [ ] **Step 2: Run new webapp tests to verify they fail**
 
-Run: `cd webapp && npm test -- --watchAll=false channels/src/reducers/views/mobile_qr_login.test.ts channels/src/components/mobile_qr_login_modal/mobile_qr_login_modal.test.tsx channels/src/components/user_account_menu/user_account_mobile_qr_login_menuitem.test.tsx`
+Run: `cd webapp && npm test --workspace=channels -- --watchAll=false src/reducers/views/mobile_qr_login.test.ts src/components/mobile_qr_login_modal/mobile_qr_login_modal.test.tsx src/components/user_account_menu/user_account_mobile_qr_login_menuitem.test.tsx`
 Expected: FAIL (missing modules/symbols).
 
 - [ ] **Step 3: Implement platform types/client, Redux action/reducer/WS wiring, Account Menu item (with `SiteURL` guard), QR Modal (Bettermost branding), and `webapp/channels/src/i18n/en.json`**
@@ -205,7 +205,7 @@ Replace all `"Mattermost mobile app"` occurrences in JSX and `en.json` with `"Be
 
 - [ ] **Step 4: Run webapp tests and TypeScript check**
 
-Run: `cd webapp && npm test -- --watchAll=false channels/src/reducers/views/mobile_qr_login.test.ts channels/src/actions/websocket_actions.test.ts channels/src/components/mobile_qr_login_modal/mobile_qr_login_modal.test.tsx channels/src/components/user_account_menu/ && npm run check-types`
+Run: `cd webapp && npm test --workspace=channels -- --watchAll=false src/reducers/views/mobile_qr_login.test.ts src/actions/websocket_actions.test.ts src/components/mobile_qr_login_modal/mobile_qr_login_modal.test.tsx src/components/user_account_menu/ && npm run check-types`
 Expected: PASS, 0 type errors.
 
 - [ ] **Step 5: Commit Task 3**
@@ -242,7 +242,7 @@ Port upstream tests and add Review Focus #5 assertions:
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `cd webapp && npm test -- --watchAll=false channels/src/components/admin_console/admin_definition_mobile_qr_login.test.tsx`
+Run: `cd webapp && npm test --workspace=channels -- --watchAll=false src/components/admin_console/admin_definition_mobile_qr_login.test.tsx`
 Expected: FAIL.
 
 - [ ] **Step 3: Update `webapp/channels/src/components/admin_console/admin_definition.tsx` and `webapp/channels/src/i18n/en.json`**
@@ -258,7 +258,7 @@ Apply the exact changes from Spec §5.2:
 
 - [ ] **Step 4: Run System Console tests and check types/lint**
 
-Run: `cd webapp && npm test -- --watchAll=false channels/src/components/admin_console/admin_definition_mobile_qr_login.test.tsx channels/src/components/admin_console/admin_definition_mobile_ephemeral_mode.test.tsx channels/src/utils/admin_console_index.test.tsx && npm run check-types`
+Run: `cd webapp && npm test --workspace=channels -- --watchAll=false src/components/admin_console/admin_definition_mobile_qr_login.test.tsx src/components/admin_console/admin_definition_mobile_ephemeral_mode.test.tsx src/utils/admin_console_index.test.tsx && npm run check-types`
 Expected: PASS.
 
 - [ ] **Step 5: Commit Task 4**
@@ -375,7 +375,7 @@ Expected: `YAML OK` and `No mattermost:// links added`.
 
 Run:
 - `cd server && go test ./public/model -run "MobileQRLogin|BuildMobileQR" && go test ./config/... && go test ./channels/app -run MobileQRLogin && go test ./channels/api4 -run MobileQRLogin && go test ./channels/app/platform -run TestSanitized`
-- `cd webapp && npm test -- --watchAll=false channels/src/reducers/views/mobile_qr_login.test.ts channels/src/actions/websocket_actions.test.ts channels/src/components/mobile_qr_login_modal/ channels/src/components/user_account_menu/ channels/src/components/admin_console/admin_definition_mobile_qr_login.test.tsx channels/src/components/admin_console/admin_definition_mobile_ephemeral_mode.test.tsx && npm run check-types`
+- `cd webapp && npm test --workspace=channels -- --watchAll=false src/reducers/views/mobile_qr_login.test.ts src/actions/websocket_actions.test.ts src/components/mobile_qr_login_modal/ src/components/user_account_menu/ src/components/admin_console/admin_definition_mobile_qr_login.test.tsx src/components/admin_console/admin_definition_mobile_ephemeral_mode.test.tsx && npm run check-types`
 - `cd mobile && npx jest app/client/rest/users.test.ts app/actions/remote/session.test.ts app/utils/deep_link/index.test.ts app/routes/+native-intent.test.ts app/init/launch.test.ts && npm run check`
 Expected: All PASS.
 
