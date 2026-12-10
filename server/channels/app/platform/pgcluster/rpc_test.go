@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -1166,4 +1167,129 @@ func TestWebConnCountForUserDisconnectedReturnsError(t *testing.T) {
 	cnt, appErr = nodeA.WebConnCountForUser("user-1")
 	assert.Equal(t, 0, cnt)
 	require.NotNil(t, appErr, "stopped node must return conservative AppError from WebConnCountForUser")
+}
+
+func TestConfigChangedTransientNotifyFailureReturnsNilAndRetries(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-cfg-retry-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.cfg", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b.cfg", clusterName, dsn)
+
+	var reloadsB atomic.Int32
+	hostB.reloadConfigFn = func() error {
+		reloadsB.Add(1)
+		return nil
+	}
+
+	nodeA := NewWithHost(hostA, WithInvAllRetryInterval(50*time.Millisecond))
+	nodeB := NewWithHost(hostB)
+
+	var failOnce atomic.Bool
+	failOnce.Store(true)
+	nodeA.outboundSendHook = func(ctx context.Context, ch string, env *wireEnvelope, overflow []byte) error {
+		if env.Kind == kindConfig && failOnce.CompareAndSwap(true, false) {
+			return errors.New("simulated transient pg_notify error")
+		}
+		return nodeA.sendEnvelope(ctx, ch, env, overflow)
+	}
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	// ConfigChanged must NOT return an error (which would turn a committed SaveConfig into HTTP 500)
+	// and must schedule a retry so node B still receives the reload once DB recovers.
+	appErr := nodeA.ConfigChanged(nil, nil, true)
+	require.Nil(t, appErr, "ConfigChanged must not fail an already-committed SaveConfig on transient notify error")
+
+	require.Eventually(t, func() bool {
+		return reloadsB.Load() >= 1
+	}, 3*time.Second, 20*time.Millisecond, "node B must receive retried config reload signal")
+}
+
+func TestGenerateSupportPacketPreservesEssentialFilesWhenLogExceedsBudget(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-sp-budget-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.sp", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b.sp", clusterName, dsn)
+
+	diagBytes := []byte("version: 12.2.0\nstatus: ok\n")
+	hugeLogBytes := bytes.Repeat([]byte("L"), 200*1024) // exceeds 128 KiB test maxPayloadBytes
+
+	hostB.generateSupportPacketFn = func(_ request.CTX, _ *model.SupportPacketOptions) ([]model.FileData, error) {
+		return []model.FileData{
+			{Filename: "mattermost.log", Body: hugeLogBytes},
+			{Filename: "diagnostics.yaml", Body: diagBytes},
+			{Filename: "sanitized_config.json", Body: []byte(`{"ok":true}`)},
+		}, nil
+	}
+
+	// Small maxPayloadBytes (128 KiB) to exercise wire budget without allocating 32 MiB in tests.
+	nodeA := NewWithHost(hostA, WithMaxPayloadBytes(128*1024))
+	nodeB := NewWithHost(hostB, WithMaxPayloadBytes(128*1024))
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	filesByNode, err := nodeA.GenerateSupportPacket(request.EmptyContext(hostA.Log()), &model.SupportPacketOptions{IncludeLogs: true})
+	require.NoError(t, err)
+	require.Contains(t, filesByNode, hostB.nodeID)
+
+	byName := make(map[string][]byte)
+	for _, f := range filesByNode[hostB.nodeID] {
+		byName[f.Filename] = f.Body
+	}
+	assert.Equal(t, diagBytes, byName[filepath.Join("host-b.sp", "diagnostics.yaml")], "diagnostics must be preserved")
+	assert.Equal(t, []byte(`{"ok":true}`), byName[filepath.Join("host-b.sp", "sanitized_config.json")], "config must be preserved")
+	assert.NotContains(t, byName, filepath.Join("host-b.sp", "mattermost.log"), "oversized log must be omitted")
+	warnBody, hasWarn := byName[filepath.Join("host-b.sp", "cluster_wire_budget_warning.txt")]
+	require.True(t, hasWarn, "warning file must explain omitted oversized log")
+	assert.Contains(t, string(warnBody), "mattermost.log")
+}
+
+func TestQueryLogsDisambiguatesDuplicateHostnames(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-dup-host-" + model.NewId()
+
+	const sharedHost = "shared-override-host"
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a.uniq", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), sharedHost, clusterName, dsn)
+	hostC := newRPCTestHost(t, db, "node-c-"+model.NewId(), sharedHost, clusterName, dsn)
+
+	hostB.getLogsSkipSendFn = func(_ request.CTX, _, _ int, _ *model.LogFilter) ([]string, *model.AppError) {
+		return []string{"log-from-b"}, nil
+	}
+	hostC.getLogsSkipSendFn = func(_ request.CTX, _, _ int, _ *model.LogFilter) ([]string, *model.AppError) {
+		return []string{"log-from-c"}, nil
+	}
+
+	nodeA := NewWithHost(hostA)
+	nodeB := NewWithHost(hostB)
+	nodeC := NewWithHost(hostC)
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	nodeC.StartInterNodeCommunication()
+	t.Cleanup(nodeC.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 2)
+
+	logsMap, appErr := nodeA.QueryLogs(request.EmptyContext(hostA.Log()), 0, 10, &model.LogFilter{})
+	require.Nil(t, appErr)
+	require.Len(t, logsMap, 2, "both peers sharing a hostname must keep distinct entries")
+
+	keyB := fmt.Sprintf("%s (%s)", sharedHost, hostB.nodeID)
+	keyC := fmt.Sprintf("%s (%s)", sharedHost, hostC.nodeID)
+	require.Contains(t, logsMap, keyB)
+	require.Contains(t, logsMap, keyC)
+	assert.Equal(t, []string{"log-from-b"}, logsMap[keyB].Lines)
+	assert.Equal(t, []string{"log-from-c"}, logsMap[keyC].Lines)
 }

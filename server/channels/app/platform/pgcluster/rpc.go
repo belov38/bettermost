@@ -224,6 +224,20 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 
 // --- ConfigChanged & loop-free reload ---
 
+func (c *Cluster) sendConfigReloadEnvelope(ctx context.Context, broadcastCh string) error {
+	writeCtx, cancel := context.WithTimeout(ctx, c.outboundWriteTimeout)
+	defer cancel()
+	env := &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindConfig,
+		SourceID: c.GetClusterId(),
+	}
+	if c.outboundSendHook != nil {
+		return c.outboundSendHook(writeCtx, broadcastCh, env, nil)
+	}
+	return c.sendEnvelope(writeCtx, broadcastCh, env, nil)
+}
+
 func (c *Cluster) ConfigChanged(_ *model.Config, _ *model.Config, sendToOtherServer bool) *model.AppError {
 	if !sendToOtherServer {
 		return nil
@@ -232,17 +246,20 @@ func (c *Cluster) ConfigChanged(_ *model.Config, _ *model.Config, sendToOtherSer
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(c.currentRunCtx(), c.outboundWriteTimeout)
-	defer cancel()
-
-	env := &wireEnvelope{
-		Version:  wireVersion,
-		Kind:     kindConfig,
-		SourceID: c.GetClusterId(),
-	}
-	if err := c.sendEnvelope(ctx, c.broadcastChannel(), env, nil); err != nil {
-		c.logWarn("Failed to broadcast cluster config reload signal", mlog.Err(err))
-		return model.NewAppError("ConfigChanged", "ent.cluster.send.error", nil, err.Error(), http.StatusInternalServerError)
+	if err := c.sendConfigReloadEnvelope(c.currentRunCtx(), c.broadcastChannel()); err != nil {
+		// SaveConfig has already persisted and activated the new config locally;
+		// never fail the committed save with HTTP 500 on a transient notify error.
+		// Schedule a coalesced retry on the outbound worker instead.
+		c.logWarn("Failed to broadcast cluster config reload signal; scheduling retry", mlog.Err(err))
+		c.pendingOutboundConfigReload.Store(true)
+		c.sendMu.RLock()
+		if c.accepting.Load() && c.invAllWakeCh != nil {
+			select {
+			case c.invAllWakeCh <- struct{}{}:
+			default:
+			}
+		}
+		c.sendMu.RUnlock()
 	}
 	return nil
 }
@@ -638,11 +655,53 @@ func (c *Cluster) executeLocalRPC(ctx context.Context, op string, reqBody []byte
 			hostname = info.Hostname
 		}
 
-		prefixed := make([]model.FileData, 0, len(files))
+		// Budget files before marshaling so an oversized optional log file never
+		// causes the entire peer response (including diagnostics and config) to
+		// exceed maxPayloadBytes and be dropped.
+		// Base64 expands body bytes by 4/3; reserve 64 KiB for JSON framing,
+		// AEAD overhead, and any wire-budget warning file.
+		maxEncodedBudget := c.maxPayloadBytes - 64*1024
+		if maxEncodedBudget < 1024 {
+			maxEncodedBudget = max(c.maxPayloadBytes/2, 256)
+		}
+
+		var essential, optionalLogs []model.FileData
 		for _, f := range files {
+			if strings.HasSuffix(strings.ToLower(f.Filename), ".log") {
+				optionalLogs = append(optionalLogs, f)
+			} else {
+				essential = append(essential, f)
+			}
+		}
+		ordered := make([]model.FileData, 0, len(files))
+		ordered = append(ordered, essential...)
+		ordered = append(ordered, optionalLogs...)
+
+		prefixed := make([]model.FileData, 0, len(ordered))
+		var omitted []string
+		usedEncoded := 0
+		for _, f := range ordered {
+			name := filepath.Join(hostname, f.Filename)
+			// Base64 size of Body + JSON key/quotes overhead.
+			estEncoded := ((len(f.Body)+2)/3)*4 + len(name) + 64
+			if usedEncoded+estEncoded > maxEncodedBudget {
+				omitted = append(omitted, fmt.Sprintf("%s (%d bytes)", f.Filename, len(f.Body)))
+				continue
+			}
+			usedEncoded += estEncoded
 			prefixed = append(prefixed, model.FileData{
-				Filename: filepath.Join(hostname, f.Filename),
+				Filename: name,
 				Body:     f.Body,
+			})
+		}
+		if len(omitted) > 0 {
+			warnBody := fmt.Sprintf(
+				"Omitted oversized support packet file(s) from node %s (%s) to stay within the %d-byte cluster wire payload budget: %s\n",
+				hostname, c.GetClusterId(), c.maxPayloadBytes, strings.Join(omitted, ", "),
+			)
+			prefixed = append(prefixed, model.FileData{
+				Filename: filepath.Join(hostname, "cluster_wire_budget_warning.txt"),
+				Body:     []byte(warnBody),
 			})
 		}
 
@@ -1099,6 +1158,23 @@ func (c *Cluster) QueryLogs(rctx request.CTX, page, perPage int, logFilter *mode
 		return nil, model.NewAppError("QueryLogs", "ent.cluster.send.error", nil, err.Error(), http.StatusInternalServerError)
 	}
 
+	// Detect duplicate hostnames (across peers or colliding with this node) so
+	// two nodes sharing OverrideHostname never overwrite each other's log entries.
+	localHost := ""
+	if myInfo := c.GetMyClusterInfo(); myInfo != nil {
+		localHost = myInfo.Hostname
+	}
+	hostCounts := make(map[string]int, len(peers)+1)
+	if localHost != "" {
+		hostCounts[localHost]++
+	}
+	type peerLogEntry struct {
+		peerID   string
+		hostName string
+		nodeLogs einterfaces.NodeLogs
+	}
+	entries := make([]peerLogEntry, 0, len(peers))
+
 	for _, peerID := range sortedPeerIDs(peers) {
 		peerInfo := peers[peerID]
 		fallbackHost := peerID
@@ -1112,23 +1188,38 @@ func (c *Cluster) QueryLogs(rctx request.CTX, page, perPage int, logFilter *mode
 				mlog.String("peer_id", peerID),
 				mlog.String("hostname", fallbackHost),
 			)
-			result[fallbackHost] = einterfaces.NodeLogs{
-				Err: model.NewAppError("QueryLogs", "ent.cluster.timeout.error", nil, fmt.Sprintf("peer %s (%s) timed out", peerID, fallbackHost), http.StatusGatewayTimeout),
-			}
+			hostCounts[fallbackHost]++
+			entries = append(entries, peerLogEntry{
+				peerID:   peerID,
+				hostName: fallbackHost,
+				nodeLogs: einterfaces.NodeLogs{
+					Err: model.NewAppError("QueryLogs", "ent.cluster.timeout.error", nil, fmt.Sprintf("peer %s (%s) timed out", peerID, fallbackHost), http.StatusGatewayTimeout),
+				},
+			})
 			continue
 		}
 		if reply.err != "" {
-			result[fallbackHost] = einterfaces.NodeLogs{
-				Err: model.NewAppError("QueryLogs", "ent.cluster.send.error", nil, reply.err, http.StatusInternalServerError),
-			}
+			hostCounts[fallbackHost]++
+			entries = append(entries, peerLogEntry{
+				peerID:   peerID,
+				hostName: fallbackHost,
+				nodeLogs: einterfaces.NodeLogs{
+					Err: model.NewAppError("QueryLogs", "ent.cluster.send.error", nil, reply.err, http.StatusInternalServerError),
+				},
+			})
 			continue
 		}
 
 		var res rpcQueryLogsRes
 		if err := json.Unmarshal(reply.data, &res); err != nil {
-			result[fallbackHost] = einterfaces.NodeLogs{
-				Err: model.NewAppError("QueryLogs", "ent.cluster.json_encode.error", nil, err.Error(), http.StatusInternalServerError),
-			}
+			hostCounts[fallbackHost]++
+			entries = append(entries, peerLogEntry{
+				peerID:   peerID,
+				hostName: fallbackHost,
+				nodeLogs: einterfaces.NodeLogs{
+					Err: model.NewAppError("QueryLogs", "ent.cluster.json_encode.error", nil, err.Error(), http.StatusInternalServerError),
+				},
+			})
 			continue
 		}
 
@@ -1136,14 +1227,37 @@ func (c *Cluster) QueryLogs(rctx request.CTX, page, perPage int, logFilter *mode
 		if hostKey == "" {
 			hostKey = fallbackHost
 		}
+		hostCounts[hostKey]++
 		if res.AppErr != nil {
 			if res.AppErr.Where == "" {
 				res.AppErr.Where = "pgcluster.QueryLogs"
 			}
-			result[hostKey] = einterfaces.NodeLogs{Err: res.AppErr}
+			entries = append(entries, peerLogEntry{
+				peerID:   peerID,
+				hostName: hostKey,
+				nodeLogs: einterfaces.NodeLogs{Err: res.AppErr},
+			})
 		} else {
-			result[hostKey] = einterfaces.NodeLogs{Lines: res.Lines}
+			entries = append(entries, peerLogEntry{
+				peerID:   peerID,
+				hostName: hostKey,
+				nodeLogs: einterfaces.NodeLogs{Lines: res.Lines},
+			})
 		}
+	}
+
+	for _, e := range entries {
+		key := e.hostName
+		if key == "" {
+			key = e.peerID
+		}
+		if hostCounts[key] > 1 {
+			key = fmt.Sprintf("%s (%s)", key, e.peerID)
+		}
+		if _, exists := result[key]; exists {
+			key = fmt.Sprintf("%s (%s)", e.hostName, e.peerID)
+		}
+		result[key] = e.nodeLogs
 	}
 
 	return result, nil

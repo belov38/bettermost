@@ -128,15 +128,16 @@ type Cluster struct {
 	wg               sync.WaitGroup
 	rpcWG            *sync.WaitGroup
 
-	sendMu                    sync.RWMutex
-	accepting                 atomic.Bool
-	acceptStopCh              chan struct{}
-	outboundCh                chan outboundItem
-	outboundDone              chan struct{}
-	invAllWakeCh              chan struct{}
-	pendingOutboundInvAll     atomic.Bool
-	lastBestEffortDropLog     atomic.Int64
-	suppressedBestEffortDrops atomic.Int64
+	sendMu                      sync.RWMutex
+	accepting                   atomic.Bool
+	acceptStopCh                chan struct{}
+	outboundCh                  chan outboundItem
+	outboundDone                chan struct{}
+	invAllWakeCh                chan struct{}
+	pendingOutboundInvAll       atomic.Bool
+	pendingOutboundConfigReload atomic.Bool
+	lastBestEffortDropLog       atomic.Int64
+	suppressedBestEffortDrops   atomic.Int64
 
 	fastLaneQueues []chan *wireEnvelope
 	cacheHealCh    chan struct{}
@@ -390,6 +391,7 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.startupTimedOut.Store(false)
 	c.lateConnectHealed.Store(false)
 	c.pendingOutboundInvAll.Store(false)
+	c.pendingOutboundConfigReload.Store(false)
 	c.isLeader.Store(false)
 	c.clearPeers()
 
@@ -823,7 +825,7 @@ func (c *Cluster) outboundWorker(
 	defer stopRetryTimer()
 
 	armRetryTimer := func() {
-		if c.pendingOutboundInvAll.Load() && writeCtx.Err() == nil {
+		if (c.pendingOutboundInvAll.Load() || c.pendingOutboundConfigReload.Load()) && writeCtx.Err() == nil {
 			if retryTimer == nil {
 				retryTimer = time.NewTimer(retryInterval)
 				retryCh = retryTimer.C
@@ -833,22 +835,24 @@ func (c *Cluster) outboundWorker(
 		}
 	}
 
-	flushPendingInvAll := func() {
+	flushPendingRecovery := func() {
 		if writeCtx.Err() != nil {
 			return
 		}
-		if !c.pendingOutboundInvAll.Swap(false) {
-			stopRetryTimer()
-			return
+		if c.pendingOutboundInvAll.Swap(false) {
+			err := c.sendOutboundMessage(writeCtx, broadcastCh, &model.ClusterMessage{
+				Event:    model.ClusterEventInvalidateAllCaches,
+				SendType: model.ClusterSendReliable,
+			})
+			if err != nil && !errors.Is(err, errPayloadTooLarge) {
+				c.pendingOutboundInvAll.Store(true)
+			}
 		}
-		err := c.sendOutboundMessage(writeCtx, broadcastCh, &model.ClusterMessage{
-			Event:    model.ClusterEventInvalidateAllCaches,
-			SendType: model.ClusterSendReliable,
-		})
-		if err != nil && !errors.Is(err, errPayloadTooLarge) {
-			c.pendingOutboundInvAll.Store(true)
-			armRetryTimer()
-			return
+		if c.pendingOutboundConfigReload.Swap(false) {
+			err := c.sendConfigReloadEnvelope(writeCtx, broadcastCh)
+			if err != nil {
+				c.pendingOutboundConfigReload.Store(true)
+			}
 		}
 		armRetryTimer()
 	}
@@ -860,7 +864,7 @@ func (c *Cluster) outboundWorker(
 			return
 		}
 		if len(outboundCh) == 0 && retryTimer == nil {
-			flushPendingInvAll()
+			flushPendingRecovery()
 		}
 	}
 
@@ -869,7 +873,7 @@ func (c *Cluster) outboundWorker(
 		select {
 		case item, ok := <-outboundCh:
 			if !ok {
-				flushPendingInvAll()
+				flushPendingRecovery()
 				return
 			}
 			handleItem(item)
@@ -878,24 +882,24 @@ func (c *Cluster) outboundWorker(
 		}
 
 		if retryTimer == nil {
-			flushPendingInvAll()
+			flushPendingRecovery()
 		}
 
 		select {
 		case item, ok := <-outboundCh:
 			if !ok {
-				flushPendingInvAll()
+				flushPendingRecovery()
 				return
 			}
 			handleItem(item)
 		case <-invAllWakeCh:
 			if retryTimer == nil {
-				flushPendingInvAll()
+				flushPendingRecovery()
 			}
 		case <-retryCh:
 			retryTimer = nil
 			retryCh = nil
-			flushPendingInvAll()
+			flushPendingRecovery()
 		}
 	}
 }
