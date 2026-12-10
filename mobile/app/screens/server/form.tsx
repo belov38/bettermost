@@ -24,6 +24,7 @@ type Props = {
     handleDisplayNameTextChanged: (text: string) => void;
     handlePreauthSecretTextChanged: (text: string) => void;
     handleUrlTextChanged: (text: string) => void;
+    onScanQr?: () => void;
     preauthSecret?: string;
     preauthSecretError?: string;
     setShowAdvancedOptions: React.Dispatch<React.SetStateAction<boolean>>;
@@ -73,6 +74,10 @@ const getStyleSheet = makeStyleSheetFromTheme((theme: Theme) => ({
         marginLeft: 20,
         marginRight: 20,
     },
+    scanQrButtonContainer: {
+        width: '100%',
+        marginTop: 12,
+    },
     endAdornment: {
         top: 2,
     },
@@ -103,6 +108,10 @@ const messages = defineMessages({
         id: 'mobile.components.select_server_view.sharedSecretHelp',
         defaultMessage: 'The authentication secret shared by the administrator',
     },
+    scanQrCode: {
+        id: 'mobile.components.select_server_view.scanQrCode',
+        defaultMessage: 'Scan QR code',
+    },
 });
 
 const ADVANCED_OPTIONS_EXPANDED = 114;
@@ -119,6 +128,7 @@ const ServerForm = ({
     handleDisplayNameTextChanged,
     handlePreauthSecretTextChanged,
     handleUrlTextChanged,
+    onScanQr,
     preauthSecret = '',
     preauthSecretError,
     setShowAdvancedOptions,
@@ -138,6 +148,14 @@ const ServerForm = ({
         Keyboard.dismiss();
         handleConnect();
     }, [handleConnect]);
+
+    const onPressScanQr = useCallback(() => {
+        if (!onScanQr || connecting || disableServerUrl) {
+            return;
+        }
+        Keyboard.dismiss();
+        onScanQr();
+    }, [connecting, disableServerUrl, onScanQr]);
 
     const onUrlSubmit = useCallback(() => {
         displayNameRef.current?.focus();
@@ -283,6 +301,21 @@ const ServerForm = ({
                     showLoader={connecting}
                 />
             </View>
+
+            {!disableServerUrl && onScanQr && (
+                <View style={styles.scanQrButtonContainer}>
+                    <Button
+                        disabled={connecting}
+                        emphasis='secondary'
+                        iconName='camera-outline'
+                        onPress={onPressScanQr}
+                        size='lg'
+                        testID='server_form.scan_qr.button'
+                        text={formatMessage(messages.scanQrCode)}
+                        theme={theme}
+                    />
+                </View>
+            )}
         </View>
     );
 };

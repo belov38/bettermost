@@ -73,6 +73,14 @@ PODS:
     - Yoga
   - ExpoAsset (55.0.17):
     - ExpoModulesCore
+  - ExpoAudio (55.0.18):
+    - ExpoModulesCore
+  - ExpoCamera (55.0.23):
+    - ExpoModulesCore
+  - ExpoCameraBarcodeScanning (55.0.23):
+    - ExpoCamera
+    - ZXingObjC/OneD
+    - ZXingObjC/PDF417
   - ExpoCrypto (55.0.14):
     - ExpoModulesCore
   - ExpoDevice (55.0.16):
@@ -4027,6 +4035,11 @@ PODS:
     - simdjson
   - WebRTC-SDK (144.7559.10)
   - Yoga (0.0.0)
+  - ZXingObjC/Core (3.6.9)
+  - ZXingObjC/OneD (3.6.9):
+    - ZXingObjC/Core
+  - ZXingObjC/PDF417 (3.6.9):
+    - ZXingObjC/Core
 
 DEPENDENCIES:
   - boost (from `../node_modules/react-native/third-party-podspecs/boost.podspec`)
@@ -4037,6 +4050,9 @@ DEPENDENCIES:
   - EXConstants (from `../node_modules/expo-constants/ios`)
   - Expo (from `../node_modules/expo`)
   - ExpoAsset (from `../node_modules/expo-asset/ios`)
+  - ExpoAudio (from `../node_modules/expo-audio/ios`)
+  - ExpoCamera (from `../node_modules/expo-camera/ios`)
+  - ExpoCameraBarcodeScanning (from `../node_modules/expo-camera/ios`)
   - ExpoCrypto (from `../node_modules/expo-crypto/ios`)
   - ExpoDevice (from `../node_modules/expo-device/ios`)
   - "ExpoDomWebView (from `../node_modules/@expo/dom-webview/ios`)"
@@ -4199,6 +4215,7 @@ SPEC REPOS:
     - SwiftJWT
     - SwiftyJSON
     - WebRTC-SDK
+    - ZXingObjC
 
 EXTERNAL SOURCES:
   boost:
@@ -4215,6 +4232,12 @@ EXTERNAL SOURCES:
     :path: "../node_modules/expo"
   ExpoAsset:
     :path: "../node_modules/expo-asset/ios"
+  ExpoAudio:
+    :path: "../node_modules/expo-audio/ios"
+  ExpoCamera:
+    :path: "../node_modules/expo-camera/ios"
+  ExpoCameraBarcodeScanning:
+    :path: "../node_modules/expo-camera/ios"
   ExpoCrypto:
     :path: "../node_modules/expo-crypto/ios"
   ExpoDevice:
@@ -4505,6 +4528,9 @@ SPEC CHECKSUMS:
   EXConstants: dadbeba983acc30f855a919658a2b34fbd86615d
   Expo: 564250e74ccdb0eb68bc3a073caa3721af924038
   ExpoAsset: 7721c5c4ae2a7c3c8147a046727ac6c020b05648
+  ExpoAudio: 507b44eb640d1e0e49d55f38d0b153d3b1fd0f2b
+  ExpoCamera: 8c699b7e65d479a25e4bb693c11f6a4c407a5e9a
+  ExpoCameraBarcodeScanning: 5a70a41981162f2498b810cf8e93ca7748b145fa
   ExpoCrypto: 9fd0b78215cffa1aa20de026d452242401aa37dc
   ExpoDevice: 4c6425237cc10a3e5905323c5aa87e244d7b0017
   ExpoDomWebView: b2e9d601f9cb77d3c97da73234e175b64be91928
@@ -4527,7 +4553,7 @@ SPEC CHECKSUMS:
   fmt: 530618a01105dae0fa3a2f27c81ae11fa8f67eac
   Gekidou: 9ac6db6670ad1377704998069c8a2f9e1a0ee2b4
   glog: 5683914934d5b6e4240e497e0f4a3b42d1854183
-  hermes-engine: a371356bc1a036882b8a770d72247f818423d03e
+  hermes-engine: 8b1007cf139b69f554fde5bdd380487de6493724
   KituraContracts: e845e60dc8627ad0a76fa55ef20a45451d8f830b
   libwebp: 02b23773aedb6ff1fd38cec7a77b81414c6842a8
   livekit-react-native: fdecaea86ea91c7943c56ada4ab4bf9f22ee6ff3
@@ -4655,6 +4681,7 @@ SPEC CHECKSUMS:
   WatermelonDB: 4c846c8cb94eef3cba90fa034d15310163226703
   WebRTC-SDK: 1d7fc2ae91da6edd63e25f3882ff24f86a8d9d8b
   Yoga: e9fea23bf9b2766818ce9a8df72f584bf5ad36cd
+  ZXingObjC: 8898711ab495761b2dbbdec76d90164a6d7e14c5
 
 PODFILE CHECKSUM: 3b97d2bfd6b4cc446cca3908d2d6ed0fa6152a37
 

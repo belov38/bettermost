@@ -2,7 +2,9 @@
 // See LICENSE.txt for license information.
 
 import {Database, Q} from '@nozbe/watermelondb';
+import {DeviceEventEmitter} from 'react-native';
 
+import {Events} from '@constants';
 import {MM_TABLES} from '@constants/database';
 import DatabaseManager from '@database/manager';
 import ServerDataOperator from '@database/operator/server_data_operator';
@@ -137,5 +139,46 @@ describe('*** Database Manager tests ***', () => {
         const dbName = (database.adapter as {dbName?: string}).dbName;
 
         expect(DatabaseManager.getServerUrlForDatabase({adapter: {dbName}} as Database)).toBe(serverUrl);
+    });
+
+    it('=> production setActiveServerDatabase honors shouldActivate before and during update without mutating lastActiveAt or emitting', async () => {
+        const RealDatabaseManager = jest.requireActual<typeof import('@database/manager')>('@database/manager').default;
+        const previousAppDb = RealDatabaseManager.appDatabase;
+        RealDatabaseManager.appDatabase = DatabaseManager.appDatabase;
+
+        const targetUrl = serverUrls[1];
+        const fetchServer = async () => {
+            const servers = await DatabaseManager.appDatabase!.database.collections.
+                get<ServersModel>(SERVERS).query(Q.where('url', targetUrl)).fetch();
+            return servers[0];
+        };
+        const emitSpy = jest.spyOn(DeviceEventEmitter, 'emit');
+
+        try {
+            const before = await fetchServer();
+            const originalLastActiveAt = before.lastActiveAt;
+
+            // Case 1: shouldActivate returns false before update
+            await RealDatabaseManager.setActiveServerDatabase(targetUrl, {
+                shouldActivate: () => false,
+            });
+            expect((await fetchServer()).lastActiveAt).toBe(originalLastActiveAt);
+            expect(emitSpy).not.toHaveBeenCalledWith(Events.ACTIVE_SERVER_CHANGED, expect.anything());
+
+            // Case 2: shouldActivate flips false during the update await
+            let calls = 0;
+            await RealDatabaseManager.setActiveServerDatabase(targetUrl, {
+                shouldActivate: () => {
+                    calls += 1;
+                    return calls === 1;
+                },
+            });
+            expect(calls).toBe(2);
+            expect((await fetchServer()).lastActiveAt).toBe(originalLastActiveAt);
+            expect(emitSpy).not.toHaveBeenCalledWith(Events.ACTIVE_SERVER_CHANGED, expect.anything());
+        } finally {
+            emitSpy.mockRestore();
+            RealDatabaseManager.appDatabase = previousAppDb;
+        }
     });
 });
