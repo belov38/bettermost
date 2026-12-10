@@ -16625,6 +16625,7 @@ type round25DisplayHost struct {
 	rawPostOverride     map[string]*model.Post
 	failDisplayPostIDs  map[string]bool
 	failRawPostIDs      map[string]bool
+	rawPostErr          map[string]error
 	filterFn            func(post *model.Post) *model.Post
 }
 
@@ -16646,6 +16647,9 @@ func (h *round25DisplayHost) GetPost(rctx request.CTX, postID string) (*model.Po
 }
 
 func (h *round25DisplayHost) GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	if err, ok := h.rawPostErr[postID]; ok {
+		return nil, err
+	}
 	if h.failRawPostIDs[postID] {
 		return nil, errors.New("injected raw GetPostMasterRaw failure")
 	}
@@ -16989,25 +16993,27 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 		require.True(t, foundTurn, "expected assistant turn for run %s (%s)", runID, msg)
 	}
 
-	t.Run("Major1_master_raw_not_found_or_soft_deleted_suppresses_all_response_text", func(t *testing.T) {
+	t.Run("Major1_master_raw_not_found_or_soft_deleted_suppresses_all_response_payloads", func(t *testing.T) {
 		for _, mode := range []string{"err_not_found", "soft_deleted"} {
 			t.Run(mode, func(t *testing.T) {
 				memStore := newMemHarnessStore()
 				baseHost := newFakeAppHost()
 				rootID := model.NewId()
 				respID := model.NewId()
-				host := &round26RawOnlyHost{
+				liveRespPost := &model.Post{Id: respID, UpdateAt: 100, Message: "visible live post"}
+				// Pass-through DisplayPostFilter host so a live-post control proves all persisted
+				// payloads (text, reasoning, tool call/result, and runtime request) ARE visible
+				// before deletion and ALL disappear once master reports deletion (Round 27 Major #1 & Minor #2).
+				host := &round25DisplayHost{
 					fakeAppHost: baseHost,
 					displayPostOverride: map[string]*model.Post{
-						respID: {Id: respID, UpdateAt: 100, Message: "earlier display text"},
+						respID: liveRespPost,
 					},
-					rawPostOverride: map[string]*model.Post{},
-					rawPostErr:      map[string]error{},
-				}
-				if mode == "err_not_found" {
-					host.rawPostErr[respID] = store.NewErrNotFound("Post", respID)
-				} else {
-					host.rawPostOverride[respID] = &model.Post{Id: respID, UpdateAt: 200, DeleteAt: 200, Message: "deleted post text"}
+					rawPostOverride: map[string]*model.Post{
+						respID: liveRespPost,
+					},
+					rawPostErr: map[string]error{},
+					filterFn:   func(p *model.Post) *model.Post { return p },
 				}
 				baseHost.mu.Lock()
 				baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "prompt"}
@@ -17030,19 +17036,79 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 				require.NoError(t, err)
 				run, err := memStore.SaveRun(rctx, &model.AgentRun{
 					AgentThreadId: th.Id, ResponsePostId: respID, DriverKind: model.AgentDriverCodex,
-					Status: model.AgentRunStatusRunning,
+					Status: model.AgentRunStatusWaitingApproval,
 				})
 				require.NoError(t, err)
 				_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
 					RunId: run.Id, NativeItemId: "txt_deleted", Ordinal: 1,
 					Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
-					Payload: json.RawMessage(`{"text":"older turn item must be suppressed"}`),
+					Payload: json.RawMessage(`{"text":"visible draft text"}`),
+				})
+				require.NoError(t, err)
+				_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+					RunId: run.Id, NativeItemId: "rsn_deleted", Ordinal: 2,
+					Kind: model.AgentTurnItemKindReasoning, Status: model.AgentTurnItemStatusCompleted,
+					Payload: json.RawMessage(`{"text":"secret reasoning trace"}`),
+				})
+				require.NoError(t, err)
+				_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+					RunId: run.Id, NativeItemId: "tool_deleted", Ordinal: 3,
+					Kind: model.AgentTurnItemKindToolCall, Status: model.AgentTurnItemStatusCompleted,
+					Payload: json.RawMessage(`{"name":"shell","arguments":{"cmd":"cat /etc/secret"},"result":"secret tool output"}`),
+				})
+				require.NoError(t, err)
+				_, err = memStore.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+					AgentThreadId: th.Id, RunId: run.Id, NativeRequestId: "req_deleted", Kind: model.AgentRuntimeRequestKindApproval,
+					Status:  model.AgentRuntimeRequestStatusPending,
+					Payload: json.RawMessage(`{"title":"Approve secret cmd","command":"rm -rf /tmp/x"}`),
 				})
 				require.NoError(t, err)
 
-				conv, err := orch.GetConversation(rctx, th.Id)
+				// Control check (live post): text, reasoning, tool call/result, and pending request MUST all be visible!
+				convLive, err := orch.GetConversation(rctx, th.Id)
 				require.NoError(t, err)
-				assertRunEmpty(t, conv, run.Id, mode)
+				require.Len(t, convLive.Rounds, 1)
+				assert.Equal(t, "visible draft text", convLive.Rounds[0].Text, "live-post control must expose draft text")
+				assert.Equal(t, "secret reasoning trace", convLive.Rounds[0].Reasoning.Summary, "live-post control must expose reasoning")
+				assert.NotEmpty(t, convLive.Rounds[0].ToolCalls, "live-post control must expose tool calls & requests")
+				foundLiveToolResult := false
+				foundLiveAssistant := false
+				for _, turn := range convLive.Turns {
+					if turn.ID == run.Id {
+						foundLiveAssistant = true
+						assert.Equal(t, "call", turn.ApprovalState, "live-post control must expose pending runtime request")
+						assert.NotEmpty(t, turn.Content)
+					}
+					if turn.ID == run.Id+"_tool_result" {
+						foundLiveToolResult = true
+						assert.NotEmpty(t, turn.Content)
+					}
+				}
+				require.True(t, foundLiveAssistant, "live-post control must include assistant turn")
+				require.True(t, foundLiveToolResult, "live-post control must include tool_result turn")
+
+				// Now trigger authoritative master deletion signal while GetPost still returns earlier live post:
+				if mode == "err_not_found" {
+					delete(host.rawPostOverride, respID)
+					host.rawPostErr[respID] = store.NewErrNotFound("Post", respID)
+				} else {
+					host.rawPostOverride[respID] = &model.Post{Id: respID, UpdateAt: 200, DeleteAt: 200, Message: "deleted post text"}
+				}
+
+				convDeleted, err := orch.GetConversation(rctx, th.Id)
+				require.NoError(t, err)
+				assertRunEmpty(t, convDeleted, run.Id, mode)
+				require.Len(t, convDeleted.Rounds, 1)
+				assert.Equal(t, "", convDeleted.Rounds[0].Reasoning.Summary, "deleted post must suppress reasoning (%s)", mode)
+				assert.Empty(t, convDeleted.Rounds[0].ToolCalls, "deleted post must suppress tool calls & runtime requests (%s)", mode)
+				assert.Empty(t, convDeleted.Rounds[0].Annotations, "deleted post must suppress annotations (%s)", mode)
+				for _, turn := range convDeleted.Turns {
+					if turn.ID == run.Id {
+						assert.Empty(t, turn.Content, "deleted post assistant turn must have zero content blocks (%s)", mode)
+						assert.Equal(t, "done", turn.ApprovalState, "deleted post must suppress pending runtime requests (%s)", mode)
+					}
+					assert.NotEqual(t, run.Id+"_tool_result", turn.ID, "deleted post must NOT emit tool_result turn (%s)", mode)
+				}
 			})
 		}
 	})
@@ -17052,6 +17118,7 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 		baseHost := newFakeAppHost()
 		rootID := model.NewId()
 		runningWindowRespID := model.NewId()
+		shortFinalRespID := model.NewId()
 		emptyTerminalRespID := model.NewId()
 		host := &round25DisplayHost{
 			fakeAppHost: baseHost,
@@ -17059,22 +17126,40 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 		}
 		baseHost.mu.Lock()
 		baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "prompt"}
-		// (a) Terminal post written BEFORE AgentRuns.Status flips from running -> completed:
+		// (a) Terminal post with CLEAR_ALL written BEFORE AgentRuns.Status flips from running -> completed:
 		baseHost.posts[runningWindowRespID] = &model.Post{
 			Id: runningWindowRespID, UpdateAt: 200, Message: "CLEAR_ALL",
 			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusCompleted)},
 		}
-		// (b) Terminal run with empty "" authoritative terminal post:
+		// (b) Shorter non-empty confirmed terminal post while AgentRuns.Status is STILL running and
+		//     a competing RunnerRouter live snapshot has much longer FullText (Round 27 Minor #3):
+		baseHost.posts[shortFinalRespID] = &model.Post{
+			Id: shortFinalRespID, UpdateAt: 250, Message: "short authoritative final",
+			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusCompleted)},
+		}
+		// (c) Terminal run with empty "" authoritative terminal post:
 		baseHost.posts[emptyTerminalRespID] = &model.Post{
 			Id: emptyTerminalRespID, UpdateAt: 300, Message: "",
 			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusCompleted)},
 		}
 		baseHost.mu.Unlock()
 
+		// Wire a real RunnerRouter so live projector snapshots are actively queried during GetConversation!
+		bus := newInMemoryClusterBus()
+		router := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: bus.addNode("pod-a"), KeyFn: testRouterKey, ClusterNameFn: func() string { return "r27-m3" }, Logger: host.Logger(),
+		})
+		t.Cleanup(router.Close)
 		orch := NewOrchestrator(OrchestratorConfig{
-			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+			Store:               memStore,
+			Host:                host,
+			Provisioner:         NewBYOProvisioner(),
+			RunnerRouter:        router,
+			NodeID:              "pod-a",
+			PostCheckpointEvery: time.Hour,
 		})
 		t.Cleanup(orch.Shutdown)
+		router.BindLocalHandler(orch)
 
 		rctx := request.EmptyContext(host.Logger())
 		ownerID := model.NewId()
@@ -17087,7 +17172,8 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		// (a) run.Status is STILL running while confirmed terminal post has shorter CLEAR_ALL!
+		// (a) run.Status is STILL running while confirmed terminal post has shorter CLEAR_ALL
+		//     AND a competing live snapshot has much longer FullText!
 		runWindow, err := memStore.SaveRun(rctx, &model.AgentRun{
 			AgentThreadId: th.Id, ResponsePostId: runningWindowRespID, DriverKind: model.AgentDriverCodex,
 			Status: model.AgentRunStatusRunning,
@@ -17099,8 +17185,30 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 			Payload: json.RawMessage(`{"text":"very long TOP_SECRET draft persisted before finalization"}`),
 		})
 		require.NoError(t, err)
+		windowMeta := RunProjectionMeta{RunID: runWindow.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: runningWindowRespID}
+		orch.projector.HandleRunStarted(windowMeta)
+		orch.projector.HandleTextDelta(rctx, windowMeta, "very long live snapshot text that must NEVER override confirmed CLEAR_ALL terminal post")
 
-		// (b) Terminal run with empty "" terminal post + nonempty older draft item!
+		// (b) run.Status is STILL running while confirmed terminal post has shorter non-empty
+		//     "short authoritative final" AND a competing live snapshot has much longer FullText!
+		runShortFinal, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: shortFinalRespID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+		shortMeta := RunProjectionMeta{RunID: runShortFinal.Id, ThreadID: th.Id, OwnerUserID: ownerID, ResponsePostID: shortFinalRespID}
+		orch.projector.HandleRunStarted(shortMeta)
+		orch.projector.HandleTextDelta(rctx, shortMeta, "much longer competing live snapshot text that must NEVER override short authoritative final")
+
+		// Sanity check: confirm BOTH live snapshots are actively returned and strictly longer than their terminal posts!
+		snapWin, okWin := orch.getRunStreamSnapshotForEnv(rctx.Context(), store.RequestContextWithMaster(rctx), env.Id, runWindow.Id)
+		require.True(t, okWin && snapWin != nil)
+		require.Greater(t, len(snapWin.FullText), len("CLEAR_ALL"))
+		snapShort, okShort := orch.getRunStreamSnapshotForEnv(rctx.Context(), store.RequestContextWithMaster(rctx), env.Id, runShortFinal.Id)
+		require.True(t, okShort && snapShort != nil)
+		require.Greater(t, len(snapShort.FullText), len("short authoritative final"))
+
+		// (c) Terminal run with empty "" terminal post + nonempty older draft item!
 		runEmpty, err := memStore.SaveRun(rctx, &model.AgentRun{
 			AgentThreadId: th.Id, ResponsePostId: emptyTerminalRespID, DriverKind: model.AgentDriverCodex,
 			Status: model.AgentRunStatusCompleted, CompletedAt: model.GetMillis(),
@@ -17115,8 +17223,27 @@ func TestCrossPod_Round26CodexFindings(t *testing.T) {
 
 		conv, err := orch.GetConversation(rctx, th.Id)
 		require.NoError(t, err)
-		assertRunEmpty(t, conv, runWindow.Id, "running status with confirmed terminal CLEAR_ALL post")
+		assertRunEmpty(t, conv, runWindow.Id, "running status with confirmed terminal CLEAR_ALL post and longer live snapshot")
 		assertRunEmpty(t, conv, runEmpty.Id, "terminal run with empty authoritative terminal post")
+
+		// Assert shorter non-empty terminal post wins over the competing longer live snapshot in BOTH round and assistant turn!
+		roundsByID := make(map[string]ConversationRound, len(conv.Rounds))
+		for _, r := range conv.Rounds {
+			roundsByID[r.ID] = r
+		}
+		require.Contains(t, roundsByID, runShortFinal.Id, "expected round for runShortFinal")
+		assert.Equal(t, "short authoritative final", roundsByID[runShortFinal.Id].Text,
+			"confirmed terminal post must beat longer competing live snapshot in round")
+		foundShortTurn := false
+		for _, turn := range conv.Turns {
+			if turn.ID == runShortFinal.Id {
+				foundShortTurn = true
+				require.Len(t, turn.Content, 1)
+				assert.Equal(t, "short authoritative final", turn.Content[0].Text,
+					"confirmed terminal post must beat longer competing live snapshot in assistant turn")
+			}
+		}
+		require.True(t, foundShortTurn, "expected assistant turn for runShortFinal")
 	})
 
 	t.Run("Major3_repair_pending_interrupted_run_preserves_longer_checkpoint_precedence", func(t *testing.T) {

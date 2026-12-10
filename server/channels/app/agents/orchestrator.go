@@ -5821,6 +5821,13 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 		}
 
 		if !respAccessible {
+			// Suppress ALL persisted items, runtime requests, and response post text when the
+			// response post is inaccessible or deleted on master (Round 27 Major #1).
+			delete(itemsByRun, run.Id)
+			delete(requestsByRun, run.Id)
+			if run.ResponsePostId != "" {
+				delete(postMessages, run.ResponsePostId)
+			}
 			continue
 		}
 
