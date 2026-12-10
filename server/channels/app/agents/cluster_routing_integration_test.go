@@ -8315,7 +8315,7 @@ func TestCrossPod_Round9CodexFindings(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				baseStore := newMemHarnessStore()
 				host := newFakeAppHost()
-				var router *ClusterRunnerRouter
+				var router RunnerCommandRouter
 				if clustered {
 					bus := newInMemoryClusterBus()
 					nodeA := bus.addNode("pod-a")
@@ -8331,6 +8331,7 @@ func TestCrossPod_Round9CodexFindings(t *testing.T) {
 					Store: baseStore, Host: host, Provisioner: NewBYOProvisioner(),
 					NodeID: "pod-a", RunnerRouter: router,
 				})
+				require.Equal(t, clustered, orch.runnerRouter != nil, "single_node mode must have untyped nil RunnerRouter")
 				t.Cleanup(orch.Shutdown)
 
 				rctx := request.EmptyContext(host.Logger())

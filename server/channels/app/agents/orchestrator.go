@@ -4557,6 +4557,9 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 	revertClaim := func(cause error) (*model.AgentRuntimeRequest, error) {
 		reverted, revErr := o.store.RevertRuntimeRequestToPending(masterCtx, reqID, status, now, claimToken)
 		if revErr != nil {
+			// Arm heartbeat replay retry so a transiently failed rollback never strands an
+			// undelivered pending_delivery claim on the current connection.
+			o.markPendingReplayRetry(req.RunId)
 			o.host.Logger().Error("Failed to revert undelivered runtime request claim back to pending",
 				mlog.String("request_id", reqID),
 				mlog.String("run_id", req.RunId),
@@ -4577,6 +4580,7 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 		reloadCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 		reloaded, loadErr := o.store.GetRuntimeRequest(reloadCtx, reqID)
 		if loadErr != nil {
+			o.markPendingReplayRetry(req.RunId)
 			return nil, fmt.Errorf("%w (rollback matched 0 rows; reload failed: %v)", cause, loadErr)
 		}
 		if reloaded.Status == status && jsonBytesEqualCanonical(reloaded.Response, response) {
@@ -4584,7 +4588,8 @@ func (o *Orchestrator) respondRuntimeRequestLocal(
 				return reloaded, nil
 			}
 			// Decision is immutable (replay_claimed) but not yet confirmed delivered to the runner:
-			// return a retryable error rather than falsely claiming success.
+			// arm heartbeat replay retry and return a retryable error rather than falsely claiming success.
+			o.markPendingReplayRetry(req.RunId)
 			return nil, cause
 		}
 		if reloaded.Status == model.AgentRuntimeRequestStatusPending {
