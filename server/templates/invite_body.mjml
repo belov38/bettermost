@@ -23,6 +23,21 @@
         </mj-column>
       </mj-section>
       <mj-raw>{{end}}</mj-raw>
+      <mj-raw>{{if .Props.ShowInviteQR}}</mj-raw>
+      <mj-section padding="0px 24px 32px 24px">
+        <mj-column>
+          <mj-image src="cid:invite-qr.png" alt="{{.Props.InviteQRAlt}}" width="180px" padding="0px 0px 12px 0px" />
+          <mj-text css-class="footerTitle" padding="0px">
+            {{.Props.InviteQRTitle}}
+          </mj-text>
+          <mj-raw>{{if .Props.InviteQRSubTitle}}</mj-raw>
+          <mj-text css-class="footerInfo" padding="0px">
+            {{.Props.InviteQRSubTitle}}
+          </mj-text>
+          <mj-raw>{{end}}</mj-raw>
+        </mj-column>
+      </mj-section>
+      <mj-raw>{{end}}</mj-raw>
       <mj-section padding="16px 0px 40px 0px">
         <mj-column>
           <mj-text css-class="footerTitle" padding="0px">

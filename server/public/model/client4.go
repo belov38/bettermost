@@ -2844,6 +2844,20 @@ func (c *Client4) GetTeamIcon(ctx context.Context, teamId, etag string) ([]byte,
 	return ReadBytesFromResponse(r)
 }
 
+// GetTeamInviteQR retrieves a QR code image encoding the team's invite link.
+func (c *Client4) GetTeamInviteQR(ctx context.Context, teamId, format string) ([]byte, *Response, error) {
+	values := url.Values{}
+	if format != "" {
+		values.Set("format", format)
+	}
+	r, err := c.doAPIGetWithQuery(ctx, c.teamRoute(teamId).Join("invite_qr"), values, "")
+	if err != nil {
+		return nil, BuildResponse(r), err
+	}
+	defer closeBody(r)
+	return ReadBytesFromResponse(r)
+}
+
 // RemoveTeamIcon updates LastTeamIconUpdate to 0 which indicates team icon is removed.
 func (c *Client4) RemoveTeamIcon(ctx context.Context, teamId string) (*Response, error) {
 	r, err := c.doAPIDelete(ctx, c.teamRoute(teamId).Join("image"))
@@ -5639,6 +5653,23 @@ func (c *Client4) GetBrandImage(ctx context.Context) ([]byte, *Response, error) 
 		return nil, BuildResponse(r), AppErrorFromJSON(r.Body)
 	}
 
+	return ReadBytesFromResponse(r)
+}
+
+// GetServerQR retrieves the public server onboarding QR code image.
+func (c *Client4) GetServerQR(ctx context.Context, mode, format string) ([]byte, *Response, error) {
+	values := url.Values{}
+	if mode != "" {
+		values.Set("mode", mode)
+	}
+	if format != "" {
+		values.Set("format", format)
+	}
+	r, err := c.doAPIGetWithQuery(ctx, newClientRoute("server_qr"), values, "")
+	if err != nil {
+		return nil, BuildResponse(r), err
+	}
+	defer closeBody(r)
 	return ReadBytesFromResponse(r)
 }
 

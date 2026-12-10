@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"html"
+	"image/png"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -526,7 +527,7 @@ func startTestSMTPServer(t *testing.T, rejectData bool) (string, string, <-chan 
 	return host, port, messages
 }
 
-func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBody string) {
+func extractEmailPartsWithAttachments(t *testing.T, raw []byte) (subject, to, textBody, htmlBody string, attachments map[string][]byte) {
 	t.Helper()
 
 	msg, err := stdmail.ReadMessage(bytes.NewReader(raw))
@@ -535,6 +536,7 @@ func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBod
 	subject, err = (&mime.WordDecoder{}).DecodeHeader(msg.Header.Get("Subject"))
 	require.NoError(t, err)
 	to = msg.Header.Get("To")
+	attachments = make(map[string][]byte)
 
 	var walkPart func(header textproto.MIMEHeader, body io.Reader)
 	walkPart = func(header textproto.MIMEHeader, body io.Reader) {
@@ -564,6 +566,12 @@ func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBod
 		data, readErr := io.ReadAll(reader)
 		require.NoError(t, readErr)
 
+		if cid := strings.Trim(header.Get("Content-ID"), "<>"); cid != "" {
+			attachments[cid] = data
+		} else if name := params["name"]; name != "" {
+			attachments[name] = data
+		}
+
 		switch mediaType {
 		case "text/plain":
 			textBody = string(data)
@@ -573,7 +581,137 @@ func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBod
 	}
 
 	walkPart(textproto.MIMEHeader(msg.Header), msg.Body)
+	return subject, to, textBody, htmlBody, attachments
+}
+
+func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBody string) {
+	t.Helper()
+	subject, to, textBody, htmlBody, _ = extractEmailPartsWithAttachments(t, raw)
 	return subject, to, textBody, htmlBody
+}
+
+func TestInviteEmailsIncludeInlineQR(t *testing.T) {
+	mainHelper.Parallel(t)
+
+	t.Run("SendInviteEmails embeds inline invite-qr.png and QR block", func(t *testing.T) {
+		th := Setup(t).InitBasic(t)
+		smtpHost, smtpPort, delivered := startTestSMTPServer(t, false)
+		th.UpdateConfig(t, func(cfg *model.Config) {
+			*cfg.ServiceSettings.EnableEmailInvitations = true
+			*cfg.EmailSettings.SMTPServer = smtpHost
+			*cfg.EmailSettings.SMTPPort = smtpPort
+		})
+
+		emailTo := "inviteqr" + model.NewId() + "@example.com"
+		err := th.service.SendInviteEmails(th.Context, InviteEmailData{
+			Team:         th.BasicTeam,
+			SenderName:   "Alice",
+			SenderUserID: th.BasicUser.Id,
+			Invites:      []string{emailTo},
+			SiteURL:      "https://chat.example.com",
+		})
+		require.NoError(t, err)
+
+		var msg capturedSMTPMessage
+		select {
+		case msg = <-delivered:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "expected invite email to be delivered")
+		}
+
+		subject, to, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
+		require.Contains(t, to, emailTo)
+		require.Contains(t, htmlBody, `src="cid:invite-qr.png"`)
+		require.Contains(t, htmlBody, "Scan with your phone to join")
+		require.NotContains(t, subject+htmlBody, "Mattermost")
+
+		qrBytes, ok := attachments["invite-qr.png"]
+		require.True(t, ok, "expected invite-qr.png inline attachment")
+		_, err = png.Decode(bytes.NewReader(qrBytes))
+		require.NoError(t, err)
+	})
+
+	t.Run("SendInviteEmailsToTeamAndChannels embeds invite-qr.png alongside sender avatar", func(t *testing.T) {
+		th := Setup(t).InitBasic(t)
+		smtpHost, smtpPort, delivered := startTestSMTPServer(t, false)
+		th.UpdateConfig(t, func(cfg *model.Config) {
+			*cfg.ServiceSettings.EnableEmailInvitations = true
+			*cfg.EmailSettings.SMTPServer = smtpHost
+			*cfg.EmailSettings.SMTPPort = smtpPort
+		})
+
+		emailTo := "invitechanqr" + model.NewId() + "@example.com"
+		errs, err := th.service.SendInviteEmailsToTeamAndChannels(th.Context, InviteEmailData{
+			Team:               th.BasicTeam,
+			Channels:           []*model.Channel{th.BasicChannel},
+			SenderName:         "Alice",
+			SenderUserID:       th.BasicUser.Id,
+			SenderProfileImage: []byte("fake-avatar-bytes"),
+			Invites:            []string{emailTo},
+			SiteURL:            "https://chat.example.com",
+			Message:            "Welcome aboard!",
+		})
+		require.NoError(t, err)
+		require.Empty(t, errs)
+
+		var msg capturedSMTPMessage
+		select {
+		case msg = <-delivered:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "expected team+channel invite email to be delivered")
+		}
+
+		subject, _, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
+		require.Contains(t, htmlBody, `src="cid:invite-qr.png"`)
+		require.Contains(t, htmlBody, `src="cid:user-avatar.png"`)
+		require.Contains(t, htmlBody, "Scan with your phone to join")
+		require.NotContains(t, subject+htmlBody, "Mattermost")
+
+		qrBytes, ok := attachments["invite-qr.png"]
+		require.True(t, ok, "expected invite-qr.png inline attachment")
+		_, err = png.Decode(bytes.NewReader(qrBytes))
+		require.NoError(t, err)
+		require.Contains(t, attachments, "user-avatar.png")
+	})
+
+	t.Run("SendGuestInviteEmails does not render invite QR block when ShowInviteQR is unset", func(t *testing.T) {
+		th := Setup(t).InitBasic(t)
+		smtpHost, smtpPort, delivered := startTestSMTPServer(t, false)
+		th.UpdateConfig(t, func(cfg *model.Config) {
+			*cfg.ServiceSettings.EnableEmailInvitations = true
+			*cfg.EmailSettings.SMTPServer = smtpHost
+			*cfg.EmailSettings.SMTPPort = smtpPort
+		})
+
+		emailTo := "guestqr" + model.NewId() + "@example.com"
+		err := th.service.SendGuestInviteEmails(
+			th.Context,
+			th.BasicTeam,
+			[]*model.Channel{th.BasicChannel},
+			"Alice",
+			th.BasicUser.Id,
+			nil,
+			[]string{emailTo},
+			"https://chat.example.com",
+			"",
+			false,
+			false,
+			false,
+			false,
+		)
+		require.NoError(t, err)
+
+		var msg capturedSMTPMessage
+		select {
+		case msg = <-delivered:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "expected guest invite email to be delivered")
+		}
+
+		_, _, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
+		require.NotContains(t, htmlBody, "cid:invite-qr.png")
+		require.NotContains(t, attachments, "invite-qr.png")
+	})
 }
 
 func TestSendMobileQRLoginEmail(t *testing.T) {
