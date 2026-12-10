@@ -4356,33 +4356,45 @@ func (o *Orchestrator) onRunnerReadyWithInfo(_ context.Context, envID string, co
 				// resumed runner so a delayed prior owner can NEVER roll back a decision we replayed.
 				if run.Status == model.AgentRunStatusWaitingApproval || run.Status == model.AgentRunStatusWaitingInput {
 					if reqs, reqErr := o.store.ListRequestsByRun(masterCtx, run.Id); reqErr == nil {
+						hasPending := false
 						for _, req := range reqs {
-							if req == nil || req.Status == model.AgentRuntimeRequestStatusPending || req.Status == model.AgentRuntimeRequestStatusExpired || req.ResolvedAt <= 0 {
-								continue
+							if req != nil && req.Status == model.AgentRuntimeRequestStatusPending {
+								hasPending = true
+								break
 							}
-							nextResolvedAt := max(model.GetMillis(), req.ResolvedAt+1)
-							claimedReplay, claimErr := o.store.ClaimResolvedRuntimeRequestReplay(
-								masterCtx,
-								req.Id,
-								envID,
-								o.nodeID,
-								o.runnerRouter != nil,
-								req.Status,
-								req.ResolvedAt,
-								nextResolvedAt,
-							)
-							if claimErr != nil || !claimedReplay {
-								continue
-							}
-							if sendErr := o.gateway.SendCommandSyncForGen(masterCtx.Context(), envID, connGen, MsgServerRespondRequest, ServerRespondRequestPayload{
-								RequestID:       req.Id,
-								RunID:           req.RunId,
-								ThreadID:        req.AgentThreadId,
-								NativeRequestID: req.NativeRequestId,
-								Status:          req.Status,
-								Response:        req.Response,
-							}); sendErr == nil {
-								_ = o.store.UpdateRunStatus(masterCtx, run.Id, model.AgentRunStatusRunning, "", "", "", nil, 0)
+						}
+						// Only replay committed decisions and advance run status to Running when NO
+						// pending request remains; never replay a historical approval or clear
+						// WaitingApproval/WaitingInput while a newer pending request awaits user action.
+						if !hasPending {
+							for _, req := range reqs {
+								if req == nil || req.Status == model.AgentRuntimeRequestStatusPending || req.Status == model.AgentRuntimeRequestStatusExpired || req.ResolvedAt <= 0 {
+									continue
+								}
+								nextResolvedAt := max(model.GetMillis(), req.ResolvedAt+1)
+								claimedReplay, claimErr := o.store.ClaimResolvedRuntimeRequestReplay(
+									masterCtx,
+									req.Id,
+									envID,
+									o.nodeID,
+									o.runnerRouter != nil,
+									req.Status,
+									req.ResolvedAt,
+									nextResolvedAt,
+								)
+								if claimErr != nil || !claimedReplay {
+									continue
+								}
+								if sendErr := o.gateway.SendCommandSyncForGen(masterCtx.Context(), envID, connGen, MsgServerRespondRequest, ServerRespondRequestPayload{
+									RequestID:       req.Id,
+									RunID:           req.RunId,
+									ThreadID:        req.AgentThreadId,
+									NativeRequestID: req.NativeRequestId,
+									Status:          req.Status,
+									Response:        req.Response,
+								}); sendErr == nil {
+									_ = o.store.UpdateRunStatus(masterCtx, run.Id, model.AgentRunStatusRunning, "", "", "", nil, 0)
+								}
 							}
 						}
 					}
