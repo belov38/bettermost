@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"sort"
@@ -741,9 +742,36 @@ func (ch *Channels) newAgentHarnessProvisioner() agents.EnvironmentProvisioner {
 }
 
 func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
+	orch, _ := ch.newAgentHarnessOrchestratorWithRouter()
+	return orch
+}
+
+func (ch *Channels) newAgentHarnessOrchestratorWithRouter() (*agents.Orchestrator, *agents.ClusterRunnerRouter) {
 	nodeID := ""
+	var runnerRouter *agents.ClusterRunnerRouter
 	if ch.srv != nil && ch.srv.Platform() != nil {
-		nodeID = ch.srv.Platform().NodeID()
+		ps := ch.srv.Platform()
+		nodeID = ps.NodeID()
+		if cluster := ps.Cluster(); cluster != nil {
+			runnerRouter = agents.NewClusterRunnerRouter(agents.ClusterRunnerRouterConfig{
+				Transport: cluster,
+				KeyFn: func() []byte {
+					key := ps.AsymmetricSigningKey()
+					if key == nil || key.D == nil {
+						return nil
+					}
+					sum := sha256.Sum256(key.D.Bytes())
+					return sum[:]
+				},
+				ClusterNameFn: func() string {
+					if cfg := ps.Config(); cfg != nil {
+						return model.SafeDereference(cfg.ClusterSettings.ClusterName)
+					}
+					return ""
+				},
+				Logger: ch.srv.Log(),
+			})
+		}
 	}
 	tsVerifier := agents.NewLocalAPITailscaleVerifier(agents.LocalAPITailscaleConfig{
 		SocketPathFunc: func() string {
@@ -777,16 +805,28 @@ func (ch *Channels) newAgentHarnessOrchestrator() *agents.Orchestrator {
 			return cfg.HarnessSettings.Tailscale.AllowedTags
 		},
 	})
-	return agents.NewOrchestrator(agents.OrchestratorConfig{
-		Store:             ch.srv.Store().AgentHarness(),
-		SystemStore:       ch.srv.Store().System(),
-		Host:              &harnessAppHost{ch: ch},
-		Provisioner:       ch.newAgentHarnessProvisioner(),
-		TailscaleVerifier: tsVerifier,
-		NodeID:            nodeID,
+	var runnerRouterIFace agents.RunnerCommandRouter
+	var providerAuthRouterIFace agents.ProviderAuthCommandRouter
+	if runnerRouter != nil {
+		runnerRouterIFace = runnerRouter
+		providerAuthRouterIFace = runnerRouter
+	}
+	orch := agents.NewOrchestrator(agents.OrchestratorConfig{
+		Store:              ch.srv.Store().AgentHarness(),
+		SystemStore:        ch.srv.Store().System(),
+		Host:               &harnessAppHost{ch: ch},
+		Provisioner:        ch.newAgentHarnessProvisioner(),
+		TailscaleVerifier:  tsVerifier,
+		RunnerRouter:       runnerRouterIFace,
+		ProviderAuthRouter: providerAuthRouterIFace,
+		NodeID:             nodeID,
 		// The periodic stale-owner sweep takes a cluster.Mutex so at most one pod runs it at a time.
 		SweepMutexAPI: serverMutexAPI{a: New(ServerConnector(ch))},
 	})
+	if runnerRouter != nil {
+		runnerRouter.BindLocalHandler(orch)
+	}
+	return orch, runnerRouter
 }
 
 func (ch *Channels) newAgentHarnessMCPServer() *agents.MCPServer {

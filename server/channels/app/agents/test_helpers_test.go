@@ -187,6 +187,32 @@ func (m *memHarnessStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, id strin
 	return nil
 }
 
+func (m *memHarnessStore) ClaimEnvironmentOwnership(_ request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || nodeID == "" {
+		return 0, store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", nodeID)
+	}
+	existing, ok := m.envs[envID]
+	if !ok || existing.DeleteAt != 0 {
+		return 0, store.NewErrNotFound("AgentEnvironment", envID)
+	}
+	now := model.GetMillis()
+	if heartbeatAt <= 0 {
+		heartbeatAt = now
+	}
+	existing.Status = status
+	existing.ConnectedNodeId = nodeID
+	existing.OwnerEpoch++
+	if heartbeatAt > existing.LastHeartbeatAt {
+		existing.LastHeartbeatAt = heartbeatAt
+	}
+	if now > existing.UpdateAt {
+		existing.UpdateAt = now
+	}
+	return existing.OwnerEpoch, nil
+}
+
 func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -202,6 +228,59 @@ func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, en
 		existing.LastHeartbeatAt = heartbeatAt
 	}
 	existing.UpdateAt = model.GetMillis()
+	return true, nil
+}
+
+func (m *memHarnessStore) UpdateEnvironmentStatusIfOwnerMatches(_ request.CTX, envID string, expectedNodeID string, expectedEpoch int64, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" || expectedEpoch <= 0 {
+		return false, nil
+	}
+	existing, ok := m.envs[envID]
+	if !ok || existing.DeleteAt != 0 || existing.ConnectedNodeId != expectedNodeID || existing.OwnerEpoch != expectedEpoch {
+		return false, nil
+	}
+	existing.Status = status
+	if heartbeatAt > existing.LastHeartbeatAt {
+		existing.LastHeartbeatAt = heartbeatAt
+	}
+	now := model.GetMillis()
+	if now > existing.UpdateAt {
+		existing.UpdateAt = now
+	}
+	return true, nil
+}
+
+func (m *memHarnessStore) ExpireEnvironmentGraceIfOwnerMatches(_ request.CTX, envID string, expectedNodeID string, expectedEpoch int64, errorCode string, errorMessage string, nowMillis int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if envID == "" || expectedNodeID == "" || expectedEpoch <= 0 {
+		return false, nil
+	}
+	env, ok := m.envs[envID]
+	if !ok || env.DeleteAt != 0 || env.ConnectedNodeId != expectedNodeID || env.OwnerEpoch != expectedEpoch {
+		return false, nil
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+	for _, run := range m.runs {
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID || !run.Status.IsActive() {
+			continue
+		}
+		run.Status = model.AgentRunStatusInterrupted
+		run.ErrorCode = errorCode
+		run.ErrorMessage = errorMessage
+		run.CompletedAt = nowMillis
+	}
+	m.expirePendingRequestsLocked(envID, nowMillis)
+	m.invalidateProviderAuthAttemptsLocked(envID, expectedNodeID, 0, 0, nowMillis)
+	env.ConnectedNodeId = ""
+	env.Status = model.AgentEnvStatusDegraded
+	env.OwnerEpoch++
+	env.UpdateAt = max(env.UpdateAt, nowMillis)
 	return true, nil
 }
 
@@ -301,6 +380,7 @@ func (m *memHarnessStore) ClaimIdleEnvironmentForSuspend(_ request.CTX, envID st
 	}
 	env.Status = model.AgentEnvStatusSuspended
 	env.ConnectedNodeId = ""
+	env.OwnerEpoch++
 	if nowMillis > env.UpdateAt {
 		env.UpdateAt = nowMillis
 	}
@@ -370,6 +450,7 @@ func (m *memHarnessStore) ReclaimStaleEnvironment(_ request.CTX, envID, staleNod
 	result.InvalidatedAuthAttempts = m.invalidateProviderAuthAttemptsLocked(envID, staleNodeID, 0, 0, nowMillis)
 	env.ConnectedNodeId = ""
 	env.Status = model.AgentEnvStatusDegraded
+	env.OwnerEpoch++
 	env.UpdateAt = max(env.UpdateAt, nowMillis)
 	result.Reclaimed = true
 	return result, nil

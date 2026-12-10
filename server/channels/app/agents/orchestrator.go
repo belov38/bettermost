@@ -281,6 +281,7 @@ type OrchestratorConfig struct {
 	Provisioner           EnvironmentProvisioner
 	TailscaleVerifier     TailscalePeerVerifier
 	ProviderAuthRouter    ProviderAuthCommandRouter
+	RunnerRouter          RunnerCommandRouter
 	NodeID                string
 	DisconnectGracePeriod time.Duration
 	PostCheckpointEvery   time.Duration
@@ -435,6 +436,7 @@ type Orchestrator struct {
 	tokenSigner        *ScopedTokenSigner
 	providerAuth       *providerAuthManager
 	providerAuthRouter ProviderAuthCommandRouter
+	runnerRouter       RunnerCommandRouter
 	nodeID             string
 	sweepMutexAPI      cluster.MutexPluginAPI
 
@@ -487,6 +489,10 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 			tokenSigner = newEphemeralScopedTokenSigner(DefaultScopedRunTokenTTL)
 		}
 	}
+	providerAuthRouter := cfg.ProviderAuthRouter
+	if providerAuthRouter == nil && cfg.RunnerRouter != nil {
+		providerAuthRouter = cfg.RunnerRouter
+	}
 	orch := &Orchestrator{
 		store:              cfg.Store,
 		host:               cfg.Host,
@@ -494,7 +500,8 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		projector:          proj,
 		tokenSigner:        tokenSigner,
 		providerAuth:       newPersistentProviderAuthManager(cfg.Store, tokenSigner, nodeID, cfg.Host.Logger()),
-		providerAuthRouter: cfg.ProviderAuthRouter,
+		providerAuthRouter: providerAuthRouter,
+		runnerRouter:       cfg.RunnerRouter,
 		nodeID:             nodeID,
 		sweepMutexAPI:      cfg.SweepMutexAPI,
 		threadLocks:        make(map[string]*lockEntry),
@@ -1206,7 +1213,7 @@ func (o *Orchestrator) RotateEnvironmentToken(rctx request.CTX, ownerUserID stri
 		}
 	}
 
-	o.gateway.CloseEnvironment(env.Id, false)
+	_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, false, "")
 	env.AuthTokenHash = tokenHash
 	return env, rawToken, nil
 }
@@ -1230,7 +1237,7 @@ func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID strin
 	}
 
 	now := model.GetMillis()
-	o.gateway.CloseEnvironment(env.Id, true)
+	_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, "environment_deleted")
 	_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, "environment_deleted", sanitizeRunErrorMessage("environment_deleted"), now)
 	_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
 	o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("environment_deleted"))
@@ -1329,7 +1336,7 @@ func (o *Orchestrator) wakeEnvironmentByID(masterCtx request.CTX, envID string) 
 	}
 
 	now := model.GetMillis()
-	if env.Status == model.AgentEnvStatusReady && o.gateway.IsConnected(env.Id) {
+	if env.Status == model.AgentEnvStatusReady && o.isEnvConnected(env) {
 		if err := o.store.TouchEnvironmentActivity(masterCtx, env.Id, now); err == nil {
 			env.LastActivityAt = now
 		}
@@ -1561,7 +1568,7 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 			}
 			_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
 			o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage("access_revoked"))
-			o.gateway.CloseEnvironment(env.Id, true)
+			_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, "access_revoked")
 			if combinedErr := errors.Join(interruptDBErr, deliverErr, finalizeErr); combinedErr != nil {
 				return env, combinedErr
 			}
@@ -1583,7 +1590,7 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 			return nil, ErrActiveRunsExist
 		}
 
-		o.gateway.CloseEnvironment(env.Id, true)
+		_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, "")
 		if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
 			// Roll back DB status so the idle reaper can retry on a subsequent sweep.
 			_ = o.store.UpdateEnvironmentStatus(masterCtx, env.Id, model.AgentEnvStatusDegraded, "", env.LastHeartbeatAt)
@@ -1647,7 +1654,15 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 		}
 	}
 
-	o.gateway.CloseEnvironment(env.Id, true)
+	closeReason := ""
+	if force {
+		if onlyIfDisallowed {
+			closeReason = "access_revoked"
+		} else {
+			closeReason = "environment_suspended"
+		}
+	}
+	_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, closeReason)
 	if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
 		return nil, errors.Join(err, revocationErr)
 	}
@@ -1673,11 +1688,22 @@ func (o *Orchestrator) ListProviders(rctx request.CTX, ownerUserID string) ([]*m
 }
 
 func (o *Orchestrator) ProbeProviders(rctx request.CTX, ownerUserID string, drivers []string) error {
-	env, err := o.GetUserEnvironment(rctx, ownerUserID)
+	masterCtx := store.RequestContextWithMaster(rctx)
+	env, err := o.GetUserEnvironment(masterCtx, ownerUserID)
 	if err != nil {
 		return err
 	}
-	return o.gateway.SendCommand(env.Id, MsgServerProbeProviders, ServerProbeProvidersPayload{Drivers: drivers})
+	if o.gateway != nil && o.gateway.IsConnected(env.Id) {
+		return o.gateway.SendCommand(env.Id, MsgServerProbeProviders, ServerProbeProvidersPayload{Drivers: drivers})
+	}
+	target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, env.Id, true)
+	if routeErr != nil {
+		return routeErr
+	}
+	if target != "" {
+		return o.runnerRouter.ProbeProviders(masterCtx.Context(), target, env.Id, drivers)
+	}
+	return ErrRunnerNotConnected
 }
 
 // --- Threads ---
@@ -2013,6 +2039,24 @@ func (o *Orchestrator) reconcileThreadReasoningEffort(rctx request.CTX, thread *
 }
 
 func (o *Orchestrator) ArchiveThread(rctx request.CTX, threadID string) (*model.AgentThread, error) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		thread, err := o.store.GetThread(masterCtx, threadID)
+		if err != nil {
+			return nil, err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.ArchiveThread(masterCtx.Context(), target, threadID)
+		}
+	}
+	return o.archiveThreadLocal(masterCtx, threadID)
+}
+
+func (o *Orchestrator) archiveThreadLocal(rctx request.CTX, threadID string) (*model.AgentThread, error) {
 	unlockThread := o.lockThread(threadID)
 	defer unlockThread()
 
@@ -2063,6 +2107,24 @@ func (o *Orchestrator) UnarchiveThread(rctx request.CTX, threadID string) (*mode
 }
 
 func (o *Orchestrator) DeleteThread(rctx request.CTX, threadID string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		thread, err := o.store.GetThread(masterCtx, threadID)
+		if err != nil {
+			return err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		if routeErr != nil {
+			return routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.DeleteThread(masterCtx.Context(), target, threadID)
+		}
+	}
+	return o.deleteThreadLocal(masterCtx, threadID)
+}
+
+func (o *Orchestrator) deleteThreadLocal(rctx request.CTX, threadID string) error {
 	unlockThread := o.lockThread(threadID)
 	defer unlockThread()
 
@@ -2683,6 +2745,24 @@ func isMentionRightBoundary(b byte) bool {
 }
 
 func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTurnRequest) (*model.AgentRun, error) {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		thread, err := o.store.GetThread(masterCtx, threadID)
+		if err != nil {
+			return nil, err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.StartTurn(masterCtx.Context(), target, threadID, req)
+		}
+	}
+	return o.startTurnLocal(masterCtx, threadID, req)
+}
+
+func (o *Orchestrator) startTurnLocal(rctx request.CTX, threadID string, req StartTurnRequest) (*model.AgentRun, error) {
 	unlockThread := o.lockThread(threadID)
 	defer unlockThread()
 
@@ -2906,7 +2986,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// If another run is already active (executing OR already dispatched/queued), keep this run queued.
 	// If the managed runner is still disconnected (e.g. previous wake failed), ensure a wake is triggered/retried.
 	if anyActiveRun != nil {
-		if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.gateway.IsConnected(thread.EnvironmentId) {
+		if o.provisioner.Kind() != model.AgentProvisionerExternal && !o.isEnvConnectedByID(masterCtx, thread.EnvironmentId) {
 			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
 				o.scheduleQueuedDrain(thread.Id, 50*time.Millisecond)
 			}
@@ -3112,6 +3192,24 @@ func isFileAuthorizedForPost(fi *model.FileInfo, post *model.Post, channelID str
 }
 
 func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		thread, err := o.store.GetThread(masterCtx, threadID)
+		if err != nil {
+			return err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		if routeErr != nil {
+			return routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.InterruptThread(masterCtx.Context(), target, threadID, reason)
+		}
+	}
+	return o.interruptThreadLocal(masterCtx, threadID, reason)
+}
+
+func (o *Orchestrator) interruptThreadLocal(rctx request.CTX, threadID string, reason string) error {
 	unlockThread := o.lockThread(threadID)
 	defer unlockThread()
 
@@ -3164,6 +3262,28 @@ func (o *Orchestrator) InterruptThread(rctx request.CTX, threadID string, reason
 // InterruptByResponsePost stops ONLY the specific run associated with responsePostID.
 func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID string) error {
 	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		run, err := o.store.GetRunByResponsePostID(masterCtx, responsePostID)
+		if err != nil {
+			return err
+		}
+		thread, err := o.store.GetThread(masterCtx, run.AgentThreadId)
+		if err != nil {
+			return err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, false)
+		if routeErr != nil {
+			return routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.InterruptByResponsePost(masterCtx.Context(), target, responsePostID)
+		}
+	}
+	return o.interruptByResponsePostLocal(masterCtx, responsePostID)
+}
+
+func (o *Orchestrator) interruptByResponsePostLocal(rctx request.CTX, responsePostID string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
 	run, err := o.store.GetRunByResponsePostID(masterCtx, responsePostID)
 	if err != nil {
 		return err
@@ -3209,6 +3329,24 @@ func (o *Orchestrator) InterruptByResponsePost(rctx request.CTX, responsePostID 
 }
 
 func (o *Orchestrator) SteerThread(rctx request.CTX, threadID string, message string) error {
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		thread, err := o.store.GetThread(masterCtx, threadID)
+		if err != nil {
+			return err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, true)
+		if routeErr != nil {
+			return routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.SteerThread(masterCtx.Context(), target, threadID, message)
+		}
+	}
+	return o.steerThreadLocal(masterCtx, threadID, message)
+}
+
+func (o *Orchestrator) steerThreadLocal(rctx request.CTX, threadID string, message string) error {
 	thread, err := o.store.GetThread(rctx, threadID)
 	if err != nil {
 		return err
@@ -3345,10 +3483,43 @@ func resolveAutonomousModeForProvider(prov *model.AgentProviderInstance) model.A
 	return model.AgentRuntimeModeFullAccess
 }
 
-// RespondRuntimeRequest serializes per-requestID so at most one answer reaches the runner,
-// performs a synchronous socket write (SendCommandSync) so write failures return 503 without
-// burning the pending request, and persists resolution in Postgres.
+// RespondRuntimeRequest forwards to the owning pod when clustered, or serializes per-requestID
+// locally so at most one answer reaches the runner, performs a synchronous socket write
+// (SendCommandSync) so write failures return 503 without burning the pending request, and
+// persists resolution in Postgres.
 func (o *Orchestrator) RespondRuntimeRequest(
+	rctx request.CTX,
+	reqID string,
+	status model.AgentRuntimeRequestStatus,
+	response json.RawMessage,
+) (*model.AgentRuntimeRequest, error) {
+	if status != model.AgentRuntimeRequestStatusApproved &&
+		status != model.AgentRuntimeRequestStatusRejected &&
+		status != model.AgentRuntimeRequestStatusAnswered {
+		return nil, ErrInvalidRuntimeStatus
+	}
+	masterCtx := store.RequestContextWithMaster(rctx)
+	if o.runnerRouter != nil {
+		req, err := o.store.GetRuntimeRequest(masterCtx, reqID)
+		if err != nil {
+			return nil, err
+		}
+		thread, err := o.store.GetThread(masterCtx, req.AgentThreadId)
+		if err != nil {
+			return nil, err
+		}
+		target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, thread.EnvironmentId, true)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+		if target != "" {
+			return o.runnerRouter.RespondRuntimeRequest(masterCtx.Context(), target, reqID, status, response)
+		}
+	}
+	return o.respondRuntimeRequestLocal(masterCtx, reqID, status, response)
+}
+
+func (o *Orchestrator) respondRuntimeRequestLocal(
 	rctx request.CTX,
 	reqID string,
 	status model.AgentRuntimeRequestStatus,
@@ -3714,6 +3885,15 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 		if run.ResponsePostId != "" {
 			if p, pErr := o.host.GetPost(rctx, run.ResponsePostId); pErr == nil && p != nil {
 				postMessages[run.ResponsePostId] = p.Message
+			}
+			// For active runs, overlay the live in-memory stream snapshot (local or bounded
+			// cross-pod RPC from the runner-owning pod) when it has newer text than Postgres.
+			if run.Status.IsActive() {
+				if snap, ok := o.getRunStreamSnapshotForEnv(rctx.Context(), rctx, thread.EnvironmentId, run.Id); ok && snap != nil && snap.FullText != "" {
+					if len(snap.FullText) > len(postMessages[run.ResponsePostId]) {
+						postMessages[run.ResponsePostId] = snap.FullText
+					}
+				}
 			}
 		}
 	}

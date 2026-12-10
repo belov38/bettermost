@@ -80,6 +80,46 @@ func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status mode
 	return nil
 }
 
+func (s *stubStore) ClaimEnvironmentOwnership(_ request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, hb int64) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env == nil || s.env.Id != envID {
+		return 0, store.NewErrNotFound("AgentEnvironment", envID)
+	}
+	s.env.Status = status
+	s.env.ConnectedNodeId = nodeID
+	s.env.OwnerEpoch++
+	if hb > 0 {
+		s.env.LastHeartbeatAt = hb
+	}
+	return s.env.OwnerEpoch, nil
+}
+
+func (s *stubStore) UpdateEnvironmentStatusIfOwnerMatches(_ request.CTX, envID string, expectedNodeID string, expectedEpoch int64, status model.AgentEnvironmentStatus, hb int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env == nil || s.env.Id != envID || s.env.ConnectedNodeId != expectedNodeID || s.env.OwnerEpoch != expectedEpoch {
+		return false, nil
+	}
+	s.env.Status = status
+	if hb > 0 {
+		s.env.LastHeartbeatAt = hb
+	}
+	return true, nil
+}
+
+func (s *stubStore) ExpireEnvironmentGraceIfOwnerMatches(_ request.CTX, envID string, expectedNodeID string, expectedEpoch int64, _ string, _ string, _ int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.env == nil || s.env.Id != envID || s.env.ConnectedNodeId != expectedNodeID || s.env.OwnerEpoch != expectedEpoch {
+		return false, nil
+	}
+	s.env.ConnectedNodeId = ""
+	s.env.Status = model.AgentEnvStatusDegraded
+	s.env.OwnerEpoch++
+	return true, nil
+}
+
 func (s *stubStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, hb int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

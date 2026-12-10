@@ -915,6 +915,22 @@ func (s *TimerLayerAgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, i
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ClaimEnvironmentOwnership(rctx, envID, nodeID, status, heartbeatAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClaimEnvironmentOwnership", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
 	start := time.Now()
 
@@ -927,6 +943,38 @@ func (s *TimerLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rct
 			success = "true"
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClearEnvironmentConnectedNodeIfMatches", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ExpireEnvironmentGraceIfOwnerMatches(rctx request.CTX, envID string, expectedNodeID string, expectedEpoch int64, errorCode string, errorMessage string, nowMillis int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ExpireEnvironmentGraceIfOwnerMatches(rctx, envID, expectedNodeID, expectedEpoch, errorCode, errorMessage, nowMillis)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ExpireEnvironmentGraceIfOwnerMatches", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfOwnerMatches(rctx request.CTX, envID string, expectedNodeID string, expectedEpoch int64, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfOwnerMatches(rctx, envID, expectedNodeID, expectedEpoch, status, heartbeatAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatusIfOwnerMatches", success, elapsed)
 	}
 	return result, err
 }

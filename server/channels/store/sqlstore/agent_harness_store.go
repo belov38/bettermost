@@ -84,6 +84,7 @@ type agentEnvironmentRow struct {
 	LastActivityAt     int64  `db:"lastactivityat"`
 	LastHeartbeatAt    int64  `db:"lastheartbeatat"`
 	ConnectedNodeId    string `db:"connectednodeid"`
+	OwnerEpoch         int64  `db:"ownerepoch"`
 	Metadata           []byte `db:"metadata"`
 	CreateAt           int64  `db:"createat"`
 	UpdateAt           int64  `db:"updateat"`
@@ -110,6 +111,7 @@ func (r *agentEnvironmentRow) toModel() *model.AgentEnvironment {
 		LastActivityAt:     r.LastActivityAt,
 		LastHeartbeatAt:    r.LastHeartbeatAt,
 		ConnectedNodeId:    r.ConnectedNodeId,
+		OwnerEpoch:         r.OwnerEpoch,
 		Metadata:           meta,
 		CreateAt:           r.CreateAt,
 		UpdateAt:           r.UpdateAt,
@@ -353,6 +355,7 @@ func (s *SqlAgentHarnessStore) envSelectBuilder() sq.SelectBuilder {
 			"lastactivityat",
 			"lastheartbeatat",
 			"connectednodeid",
+			"ownerepoch",
 			"metadata",
 			"createat",
 			"updateat",
@@ -385,6 +388,7 @@ func (s *SqlAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.Agen
 			"lastactivityat",
 			"lastheartbeatat",
 			"connectednodeid",
+			"ownerepoch",
 			"metadata",
 			"createat",
 			"updateat",
@@ -405,6 +409,7 @@ func (s *SqlAgentHarnessStore) SaveEnvironment(rctx request.CTX, env *model.Agen
 			env.LastActivityAt,
 			env.LastHeartbeatAt,
 			env.ConnectedNodeId,
+			env.OwnerEpoch,
 			jsonBytesOrDefault(env.Metadata, "{}"),
 			env.CreateAt,
 			env.UpdateAt,
@@ -489,7 +494,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 		Suffix(`RETURNING id, owneruserid, name, provisionerkind, status,
 			k8sstatefulsetname, k8ssecretname, k8spvcname, authtokenhash,
 			workspaceroot, idlesuspendminutes, lastactivityat, lastheartbeatat,
-			connectednodeid, metadata, createat, updateat, deleteat`).
+			connectednodeid, ownerepoch, metadata, createat, updateat, deleteat`).
 		ToSql()
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to build UpdateEnvironment sql")
@@ -689,6 +694,178 @@ func (s *SqlAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(
 	return n > 0, nil
 }
 
+func (s *SqlAgentHarnessStore) ClaimEnvironmentOwnership(
+	rctx request.CTX,
+	envID string,
+	nodeID string,
+	status model.AgentEnvironmentStatus,
+	heartbeatAt int64,
+) (int64, error) {
+	if envID == "" || nodeID == "" {
+		return 0, store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", nodeID)
+	}
+	if !status.IsValid() {
+		return 0, store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+	}
+	if utf8.RuneCountInString(nodeID) > model.AgentEnvConnectedNodeIdMaxRunes {
+		return 0, store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", nodeID)
+	}
+	now := model.GetMillis()
+	if heartbeatAt <= 0 {
+		heartbeatAt = now
+	}
+
+	sqlStr, args, err := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(map[string]any{
+			"status":          string(status),
+			"connectednodeid": nodeID,
+			"ownerepoch":      sq.Expr("ownerepoch + 1"),
+			"lastheartbeatat": sq.Expr("GREATEST(lastheartbeatat, ?)", heartbeatAt),
+			"updateat":        sq.Expr("GREATEST(updateat, ?)", now),
+		}).
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("RETURNING ownerepoch").
+		ToSql()
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to build ClaimEnvironmentOwnership sql")
+	}
+
+	var epoch int64
+	if err := s.GetMaster().Get(&epoch, sqlStr, args...); err != nil {
+		if err == sql.ErrNoRows {
+			return 0, store.NewErrNotFound("AgentEnvironment", envID)
+		}
+		return 0, errors.Wrapf(err, "failed to claim AgentEnvironment ownership id=%s node=%s", envID, nodeID)
+	}
+	return epoch, nil
+}
+
+func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfOwnerMatches(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	expectedEpoch int64,
+	status model.AgentEnvironmentStatus,
+	heartbeatAt int64,
+) (bool, error) {
+	if envID == "" || expectedNodeID == "" || expectedEpoch <= 0 {
+		return false, nil
+	}
+	if !status.IsValid() {
+		return false, store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+	}
+
+	now := model.GetMillis()
+	fields := map[string]any{
+		"status":   string(status),
+		"updateat": sq.Expr("GREATEST(updateat, ?)", now),
+	}
+	if heartbeatAt > 0 {
+		fields["lastheartbeatat"] = sq.Expr("GREATEST(lastheartbeatat, ?)", heartbeatAt)
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(fields).
+		Where(sq.Eq{
+			"id":              envID,
+			"deleteat":        0,
+			"connectednodeid": expectedNodeID,
+			"ownerepoch":      expectedEpoch,
+		})
+
+	res, err := s.GetMaster().ExecBuilder(query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to update AgentEnvironment status for env=%s node=%s epoch=%d", envID, expectedNodeID, expectedEpoch)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on UpdateEnvironmentStatusIfOwnerMatches")
+	}
+	return n > 0, nil
+}
+
+func (s *SqlAgentHarnessStore) ExpireEnvironmentGraceIfOwnerMatches(
+	rctx request.CTX,
+	envID string,
+	expectedNodeID string,
+	expectedEpoch int64,
+	errorCode string,
+	errorMessage string,
+	nowMillis int64,
+) (_ bool, err error) {
+	if envID == "" || expectedNodeID == "" || expectedEpoch <= 0 {
+		return false, nil
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return false, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
+	if nowMillis <= 0 {
+		nowMillis = model.GetMillis()
+	}
+
+	ctx := rctx.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tx, err := s.GetMaster().BeginWithContext(ctx, nil)
+	if err != nil {
+		return false, errors.Wrap(err, "begin_transaction")
+	}
+	defer finalizeTransactionX(tx, &err)
+
+	var lockedID string
+	lockQuery := s.getQueryBuilder().
+		Select("id").
+		From(agentEnvironmentsTable).
+		Where(sq.Eq{
+			"id":              envID,
+			"deleteat":        0,
+			"connectednodeid": expectedNodeID,
+			"ownerepoch":      expectedEpoch,
+		}).
+		Suffix("FOR UPDATE")
+	if err = tx.GetBuilder(&lockedID, lockQuery); err != nil {
+		if err == sql.ErrNoRows {
+			err = nil
+			return false, nil
+		}
+		return false, errors.Wrapf(err, "failed to lock AgentEnvironment for grace expiry id=%s node=%s epoch=%d", envID, expectedNodeID, expectedEpoch)
+	}
+
+	if _, err = s.interruptRunsForNodeT(tx, envID, expectedNodeID, activeAgentRunStatuses, errorCode, errorMessage, nowMillis); err != nil {
+		return false, err
+	}
+	if _, err = s.expirePendingRequestsForNodeT(tx, envID, expectedNodeID, nowMillis); err != nil {
+		return false, err
+	}
+	if _, err = s.invalidateProviderAuthAttemptsForEnvT(tx, envID, expectedNodeID, 0, 0, nowMillis); err != nil {
+		return false, err
+	}
+
+	clearQuery := s.getQueryBuilder().
+		Update(agentEnvironmentsTable).
+		SetMap(map[string]any{
+			"connectednodeid": "",
+			"status":          string(model.AgentEnvStatusDegraded),
+			"ownerepoch":      sq.Expr("ownerepoch + 1"),
+			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
+		}).
+		Where(sq.Eq{
+			"id":              envID,
+			"connectednodeid": expectedNodeID,
+			"ownerepoch":      expectedEpoch,
+		})
+	if _, err = tx.ExecBuilder(clearQuery); err != nil {
+		return false, errors.Wrapf(err, "failed to clear owner on grace expiry id=%s node=%s epoch=%d", envID, expectedNodeID, expectedEpoch)
+	}
+	if err = tx.Commit(); err != nil {
+		return false, errors.Wrap(err, "commit_transaction")
+	}
+	return true, nil
+}
+
 func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
 	if at <= 0 {
 		at = model.GetMillis()
@@ -825,6 +1002,7 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 		SetMap(map[string]any{
 			"status":          string(model.AgentEnvStatusSuspended),
 			"connectednodeid": "",
+			"ownerepoch":      sq.Expr("ownerepoch + 1"),
 			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
 		}).
 		Where(sq.Eq{"id": envID, "deleteat": 0})
@@ -981,6 +1159,7 @@ func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
 		SetMap(map[string]any{
 			"connectednodeid": "",
 			"status":          string(model.AgentEnvStatusDegraded),
+			"ownerepoch":      sq.Expr("ownerepoch + 1"),
 			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
 		}).
 		Where(sq.Eq{"id": envID, "connectednodeid": staleNodeID})

@@ -67,6 +67,7 @@ type Channels struct {
 
 	agentsBridge              AgentsBridge
 	agentHarness              *agents.Orchestrator
+	agentRunnerRouter         *agents.ClusterRunnerRouter
 	agentHarnessMCP           *agents.MCPServer
 	agentIdleReaper           *agents.IdleReaper
 	agentScheduler            *agents.Scheduler
@@ -131,7 +132,7 @@ func NewChannels(s *Server) (*Channels, error) {
 	}
 	ch.guardCache.Store(&sync.Map{})
 
-	ch.agentHarness = ch.newAgentHarnessOrchestrator()
+	ch.agentHarness, ch.agentRunnerRouter = ch.newAgentHarnessOrchestratorWithRouter()
 	ch.agentHarnessMCP = ch.newAgentHarnessMCPServer()
 	ch.agentIdleReaper = ch.newAgentHarnessIdleReaper()
 	ch.agentScheduler = ch.newAgentHarnessScheduler()
@@ -353,6 +354,9 @@ func (ch *Channels) Stop() error {
 	}
 	if ch.agentIdleReaper != nil {
 		ch.agentIdleReaper.Stop()
+	}
+	if ch.agentRunnerRouter != nil {
+		ch.agentRunnerRouter.Close()
 	}
 	if ch.agentHarness != nil {
 		ch.agentHarness.Shutdown()

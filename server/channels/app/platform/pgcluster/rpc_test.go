@@ -1293,3 +1293,540 @@ func TestQueryLogsDisambiguatesDuplicateHostnames(t *testing.T) {
 	assert.Equal(t, []string{"log-from-b"}, logsMap[keyB].Lines)
 	assert.Equal(t, []string{"log-from-c"}, logsMap[keyC].Lines)
 }
+
+func TestSendClusterMessageToNodeEncryptsInlineAndOverflowAndDeletesOverflowRow(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-enc-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	deletedRefCh := make(chan string, 4)
+	sawEncryptedInDB := make(chan bool, 4)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB.overflowDeleteHook = func(ctx context.Context, refID string) {
+		var raw []byte
+		if err := db.QueryRowContext(ctx, "SELECT payload FROM clusterevents WHERE id = $1", refID).Scan(&raw); err == nil {
+			noPlain := !bytes.Contains(raw, []byte("oauth-callback-secret-overflow")) &&
+				!bytes.Contains(raw, []byte("super-secret-prompt-overflow")) &&
+				!bytes.Contains(raw, []byte("agent_p2p_secret_event"))
+			sawEncryptedInDB <- noPlain
+		}
+		deletedRefCh <- refID
+	}
+
+	const secretEvent = model.ClusterEvent("agent_p2p_secret_event")
+	gotB := make(chan *model.ClusterMessage, 8)
+	nodeB.RegisterClusterMessageHandler(secretEvent, func(msg *model.ClusterMessage) { gotB <- msg })
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	// Eavesdrop directly on nodeB's NOTIFY channel to verify wire confidentiality.
+	spy := pq.NewListener(dsn, 100*time.Millisecond, time.Second, nil)
+	t.Cleanup(func() { _ = spy.Close() })
+	require.NoError(t, spy.Listen(nodeB.nodeChannel(nodeB.GetClusterId())))
+
+	drainSpy := func() []string {
+		var out []string
+		deadline := time.After(500 * time.Millisecond)
+		for {
+			select {
+			case n := <-spy.NotificationChannel():
+				if n != nil {
+					out = append(out, n.Extra)
+				}
+			case <-deadline:
+				return out
+			}
+		}
+	}
+
+	// 1. Inline sensitive P2P message.
+	inlineMsg := &model.ClusterMessage{
+		Event: secretEvent,
+		Props: map[string]string{"callback": "oauth-callback-secret-inline"},
+		Data:  []byte("super-secret-prompt-inline"),
+	}
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), inlineMsg))
+
+	select {
+	case recv := <-gotB:
+		assert.Equal(t, inlineMsg.Event, recv.Event)
+		assert.Equal(t, inlineMsg.Props, recv.Props)
+		assert.Equal(t, inlineMsg.Data, recv.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for encrypted inline P2P message on node B")
+	}
+
+	inlineNotifies := drainSpy()
+	require.NotEmpty(t, inlineNotifies)
+	sawInlineP2P := false
+	for _, raw := range inlineNotifies {
+		assert.NotContains(t, raw, "oauth-callback-secret-inline")
+		assert.NotContains(t, raw, "super-secret-prompt-inline")
+		assert.NotContains(t, raw, string(secretEvent))
+		env, err := decodeWireEnvelope(raw)
+		if err == nil && env.Kind == kindP2P && !env.Overflow {
+			sawInlineP2P = true
+		}
+	}
+	assert.True(t, sawInlineP2P, "expected inline kind=p2p encrypted envelope on nodeB channel")
+
+	// 2. Large (>10 KB) overflow sensitive P2P message.
+	overflowData := append([]byte("super-secret-prompt-overflow:"), bytes.Repeat([]byte("S"), 12*1024)...)
+	overflowMsg := &model.ClusterMessage{
+		Event: secretEvent,
+		Props: map[string]string{"callback": "oauth-callback-secret-overflow"},
+		Data:  overflowData,
+	}
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), overflowMsg))
+
+	select {
+	case recv := <-gotB:
+		assert.Equal(t, overflowMsg.Event, recv.Event)
+		assert.Equal(t, overflowMsg.Props, recv.Props)
+		assert.Equal(t, overflowMsg.Data, recv.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for encrypted overflow P2P message on node B")
+	}
+
+	var deletedRefID string
+	select {
+	case deletedRefID = <-deletedRefCh:
+		require.NotEmpty(t, deletedRefID)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected P2P overflow row to be deleted after fetch")
+	}
+
+	select {
+	case encryptedInDB := <-sawEncryptedInDB:
+		assert.True(t, encryptedInDB, "clusterevents.payload must contain ciphertext, never plaintext secrets")
+	case <-time.After(time.Second):
+		t.Fatal("expected overflow payload inspection before delete")
+	}
+
+	require.Eventually(t, func() bool {
+		var count int
+		err := db.QueryRow("SELECT COUNT(*) FROM clusterevents WHERE id = $1", deletedRefID).Scan(&count)
+		return err == nil && count == 0
+	}, 3*time.Second, 25*time.Millisecond, "P2P overflow row must be deleted from clusterevents after fetch")
+
+	overflowNotifies := drainSpy()
+	sawOverflowP2P := false
+	for _, raw := range overflowNotifies {
+		assert.NotContains(t, raw, "oauth-callback-secret-overflow")
+		assert.NotContains(t, raw, "super-secret-prompt-overflow")
+		assert.NotContains(t, raw, string(secretEvent))
+		env, err := decodeWireEnvelope(raw)
+		if err == nil && env.Kind == kindP2P && env.Overflow && env.RefID == deletedRefID {
+			sawOverflowP2P = true
+		}
+	}
+	assert.True(t, sawOverflowP2P, "expected overflow kind=p2p envelope referencing deletedRefID")
+}
+
+func TestP2PRejectsBroadcastChannelAndTamperedCiphertext(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-reject-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	const secretEvent = model.ClusterEvent("agent_p2p_reject_event")
+	gotB := make(chan *model.ClusterMessage, 4)
+	nodeB.RegisterClusterMessageHandler(secretEvent, func(msg *model.ClusterMessage) { gotB <- msg })
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	plain, err := encodeStoredClusterMessage(&storedClusterMessage{
+		Event: secretEvent,
+		Data:  []byte("should-not-deliver"),
+	})
+	require.NoError(t, err)
+
+	// 1. Send kindP2P on broadcast channel (must be rejected).
+	bcastCh := nodeA.broadcastChannel()
+	msgID1 := model.NewId()
+	ctBroadcast, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), bcastCh, nodeA.GetClusterId(), msgID1, plain)
+	require.NoError(t, err)
+	require.NoError(t, nodeA.sendEnvelope(context.Background(), bcastCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindP2P,
+		SourceID: nodeA.GetClusterId(),
+		ReqID:    msgID1,
+		Data:     ctBroadcast,
+	}, nil))
+
+	// 2. Send kindP2P on nodeB channel with tampered ciphertext (must fail GCM auth).
+	nodeBCh := nodeA.nodeChannel(nodeB.GetClusterId())
+	msgID2 := model.NewId()
+	ctNodeB, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), nodeBCh, nodeA.GetClusterId(), msgID2, plain)
+	require.NoError(t, err)
+	ctNodeB[len(ctNodeB)-1] ^= 0xff
+	require.NoError(t, nodeA.sendEnvelope(context.Background(), nodeBCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindP2P,
+		SourceID: nodeA.GetClusterId(),
+		ReqID:    msgID2,
+		Data:     ctNodeB,
+	}, nil))
+
+	// 3. Send kindP2P on nodeB channel with mismatched ReqID (simulating cross-message overflow ciphertext replay).
+	msgID3 := model.NewId()
+	ctReplayed, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), nodeBCh, nodeA.GetClusterId(), msgID3, plain)
+	require.NoError(t, err)
+	require.NoError(t, nodeA.sendEnvelope(context.Background(), nodeBCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindP2P,
+		SourceID: nodeA.GetClusterId(),
+		ReqID:    model.NewId(), // distinct from msgID3 bound in AAD
+		Data:     ctReplayed,
+	}, nil))
+
+	select {
+	case msg := <-gotB:
+		t.Fatalf("unexpectedly dispatched rejected P2P message: %+v", msg)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestSendClusterMessageToNodeRollingUpgradeFallbackAndAgentFailClosed(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-roll-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	// Long heartbeat interval on nodeB so clearing its simulated legacy caps on nodeA stays stable during the test.
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(30*time.Second), WithPeerTTL(60*time.Second))
+
+	pluginCh := make(chan *model.ClusterMessage, 4)
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		pluginCh <- msg
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+
+	// Simulate an older pre-Slice-1B peer by clearing its advertised capabilities on nodeA.
+	nodeA.peersMu.Lock()
+	entry := nodeA.peers[nodeB.GetClusterId()]
+	entry.caps = nil
+	nodeA.peers[nodeB.GetClusterId()] = entry
+	nodeA.peersMu.Unlock()
+
+	assert.False(t, nodeA.PeerSupportsCapability(nodeB.GetClusterId(), CapP2PEncryption))
+
+	// 1. Targeted plugin events fall back to legacy authenticated kindMessage and still deliver.
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Data:  []byte("rolling-upgrade-plugin-event"),
+	}))
+	select {
+	case recv := <-pluginCh:
+		assert.Equal(t, []byte("rolling-upgrade-plugin-event"), recv.Data)
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected legacy fallback plugin message to reach peer without p2p_enc capability")
+	}
+
+	// 2. Sensitive agent runner commands fail closed and never fall back to plaintext.
+	err := nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: agentRunnerCmdEvent,
+		Data:  []byte("must-not-send-plaintext"),
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support encrypted")
+}
+
+func TestP2PEncryptedOverflowPreservesPerSenderFIFOOrderAndHasLivePeer(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-fifo-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	var (
+		mu          sync.Mutex
+		orderEvents []string
+		inHandler   atomic.Int32
+		overlap     atomic.Bool
+		firstStart  = make(chan struct{})
+		releaseOne  = make(chan struct{})
+		doneSecond  = make(chan struct{})
+	)
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		if inHandler.Add(1) > 1 {
+			overlap.Store(true)
+		}
+		defer inHandler.Add(-1)
+
+		seq := msg.Props["seq"]
+		mu.Lock()
+		orderEvents = append(orderEvents, "start:"+seq)
+		mu.Unlock()
+
+		if seq == "1" {
+			close(firstStart)
+			<-releaseOne
+		}
+
+		mu.Lock()
+		orderEvents = append(orderEvents, "end:"+seq)
+		mu.Unlock()
+
+		if seq == "2" {
+			close(doneSecond)
+		}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseOne) }) }
+	t.Cleanup(releaseFirst)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	// Verify in-memory HasLivePeer checks (zero DB queries required).
+	assert.True(t, nodeA.HasLivePeer(nodeB.GetClusterId()))
+	assert.False(t, nodeA.HasLivePeer(nodeA.GetClusterId()))
+	assert.False(t, nodeA.HasLivePeer("non-existent-peer"))
+
+	// Send message 1 (>10 KB encrypted overflow) followed immediately by message 2 (small inline)
+	// from the same sender. Message 2 MUST wait for message 1's handler to finish!
+	largePayload := bytes.Repeat([]byte("OVERFLOW-FIFO-"), 1024) // >14 KB -> encrypted overflow row
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "1"},
+		Data:  largePayload,
+	}))
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "2"},
+		Data:  []byte("small-inline-second"),
+	}))
+
+	select {
+	case <-firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for overflow message 1 handler to start")
+	}
+
+	// Hold message 1 open long enough that message 2's inline NOTIFY has already arrived on nodeB.
+	time.Sleep(150 * time.Millisecond)
+	releaseFirst()
+
+	select {
+	case <-doneSecond:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inline message 2 handler to complete")
+	}
+
+	assert.False(t, overlap.Load(), "handlers for messages from the same sender must never overlap concurrently")
+	mu.Lock()
+	gotOrder := append([]string(nil), orderEvents...)
+	mu.Unlock()
+	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2"}, gotOrder,
+		"encrypted overflow message 1 must complete before subsequent inline message 2 from the same sender executes")
+}
+
+// Regression test for Finding 6: a stalled overflow plugin callback on a P2P/plugin worker must
+// not hang Cluster.Shutdown() beyond the configured bounded shutdown timeout.
+func TestP2PStalledPluginHandlerDoesNotHangClusterShutdown(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-stall-stop-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB.listenerCloseWaitTimeout = 250 * time.Millisecond
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(_ *model.ClusterMessage) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	largePayload := bytes.Repeat([]byte("STALLED-PLUGIN-"), 1024) // >15 KB overflow
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "stalled"},
+		Data:  largePayload,
+	}))
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for stalled plugin handler to start on nodeB")
+	}
+
+	// Shutdown MUST complete cleanly within the bounded shutdown timeout while handler is still blocked.
+	start := time.Now()
+	nodeB.Shutdown()
+	elapsed := time.Since(start)
+	assert.Less(t, elapsed, 2*time.Second, "Shutdown must stay bounded when a plugin handler is stalled (took %v)", elapsed)
+}
+
+// Regression test for Finding 7: targeted overflow plugin events and subsequent inline/overflow
+// broadcast plugin events from the same sender must execute in strict per-sender FIFO order,
+// while independent cache invalidation / publish traffic continues on the fast lane.
+func TestP2PTargetedOverflowAndBroadcastPluginEventsPreservePerSenderFIFO(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-p2p-bcast-fifo-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	var (
+		mu         sync.Mutex
+		order      []string
+		inHandler  atomic.Int32
+		overlap    atomic.Bool
+		firstStart = make(chan struct{})
+		releaseOne = make(chan struct{})
+		doneThird  = make(chan struct{})
+		cacheHit   = make(chan struct{}, 1)
+	)
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		if inHandler.Add(1) > 1 {
+			overlap.Store(true)
+		}
+		defer inHandler.Add(-1)
+
+		seq := msg.Props["seq"]
+		mu.Lock()
+		order = append(order, "start:"+seq)
+		mu.Unlock()
+
+		if seq == "1" {
+			close(firstStart)
+			<-releaseOne
+		}
+
+		mu.Lock()
+		order = append(order, "end:"+seq)
+		mu.Unlock()
+
+		if seq == "3" {
+			close(doneThird)
+		}
+	})
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(_ *model.ClusterMessage) {
+		select {
+		case cacheHit <- struct{}{}:
+		default:
+		}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseOne) }) }
+	t.Cleanup(releaseFirst)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	largePayload := bytes.Repeat([]byte("MIXED-PLUGIN-FIFO-"), 1024) // >18 KB overflow
+	// 1. Targeted encrypted overflow plugin event (A -> B).
+	require.NoError(t, nodeA.SendClusterMessageToNode(nodeB.GetClusterId(), &model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "1"},
+		Data:  largePayload,
+	}))
+	// 2. Inline broadcast plugin event (A -> all).
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "2"},
+		Data:  []byte("inline-broadcast-second"),
+	})
+	// 3. Overflow broadcast plugin event (A -> all).
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "3"},
+		Data:  largePayload,
+	})
+
+	select {
+	case <-firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for targeted overflow plugin event 1 to start")
+	}
+
+	// Verify fast-lane publish traffic still flows independently while plugin event 1 is blocked.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPublish,
+		Data:  []byte(`{"event":"fast_lane_ok"}`),
+	})
+	select {
+	case <-cacheHit:
+	case <-time.After(2 * time.Second):
+		t.Fatal("fast-lane publish message was blocked by stalled plugin worker")
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	releaseFirst()
+
+	select {
+	case <-doneThird:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for broadcast plugin event 3 to complete")
+	}
+
+	assert.False(t, overlap.Load(), "targeted and broadcast plugin events from the same sender must never overlap")
+	mu.Lock()
+	gotOrder := append([]string(nil), order...)
+	mu.Unlock()
+	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2", "start:3", "end:3"}, gotOrder,
+		"broadcast plugin events must never overtake an earlier targeted overflow plugin event from the same sender")
+}
