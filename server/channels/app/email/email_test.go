@@ -737,6 +737,67 @@ func TestInviteEmailsIncludeInlineQR(t *testing.T) {
 		require.NotContains(t, htmlBody, "cid:invite-qr.png")
 		require.NotContains(t, attachments, "invite-qr.png")
 	})
+
+	t.Run("skips invite QR attachment when SiteURL is empty or contains userinfo credentials", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			siteURL string
+		}{
+			{name: "empty SiteURL", siteURL: ""},
+			{name: "credential-bearing SiteURL", siteURL: "https://user:secret@chat.example.com"},
+			{name: "empty userinfo SiteURL", siteURL: "https://@chat.example.com"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				th := Setup(t).InitBasic(t)
+				smtpHost, smtpPort, delivered := startTestSMTPServer(t, false)
+				th.UpdateConfig(t, func(cfg *model.Config) {
+					*cfg.ServiceSettings.EnableEmailInvitations = true
+					*cfg.EmailSettings.SMTPServer = smtpHost
+					*cfg.EmailSettings.SMTPPort = smtpPort
+				})
+
+				emailOne := "skipqr1-" + model.NewId() + "@example.com"
+				err := th.service.SendInviteEmails(th.Context, InviteEmailData{
+					Team:         th.BasicTeam,
+					SenderName:   "Alice",
+					SenderUserID: th.BasicUser.Id,
+					Invites:      []string{emailOne},
+					SiteURL:      tc.siteURL,
+				})
+				require.NoError(t, err)
+
+				select {
+				case msg := <-delivered:
+					_, _, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
+					require.NotContains(t, htmlBody, "cid:invite-qr.png")
+					require.NotContains(t, attachments, "invite-qr.png")
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "expected SendInviteEmails message to be delivered")
+				}
+
+				emailTwo := "skipqr2-" + model.NewId() + "@example.com"
+				errs, err := th.service.SendInviteEmailsToTeamAndChannels(th.Context, InviteEmailData{
+					Team:         th.BasicTeam,
+					Channels:     []*model.Channel{th.BasicChannel},
+					SenderName:   "Alice",
+					SenderUserID: th.BasicUser.Id,
+					Invites:      []string{emailTwo},
+					SiteURL:      tc.siteURL,
+				})
+				require.NoError(t, err)
+				require.Empty(t, errs)
+
+				select {
+				case msg := <-delivered:
+					_, _, _, htmlBody, attachments := extractEmailPartsWithAttachments(t, msg.Raw)
+					require.NotContains(t, htmlBody, "cid:invite-qr.png")
+					require.NotContains(t, attachments, "invite-qr.png")
+				case <-time.After(5 * time.Second):
+					require.FailNow(t, "expected SendInviteEmailsToTeamAndChannels message to be delivered")
+				}
+			})
+		}
+	})
 }
 
 func TestSendMobileQRLoginEmail(t *testing.T) {

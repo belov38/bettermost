@@ -276,6 +276,24 @@ describe('components/Root', () => {
                 expect(props.history.push).not.toHaveBeenCalled();
             });
         });
+
+        test('should not rewrite a first visit to mixed-case /LANDING/', async () => {
+            const props = {
+                ...landingProps,
+                ...{
+                    location: {
+                        pathname: '/LANDING/',
+                        search: '',
+                    },
+                } as RouteComponentProps,
+            };
+
+            renderWithContext(<Root {...props}/>);
+
+            await waitFor(() => {
+                expect(props.history.push).not.toHaveBeenCalled();
+            });
+        });
     });
 });
 

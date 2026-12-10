@@ -23,15 +23,26 @@ describe('ServerQRModal helpers', () => {
             appUrl: 'bettermost://chat.example.com/mm',
         });
 
+        expect(buildServerOnboardingUrls('https://chat.example.com/org%2Fchat/')).toEqual({
+            normalizedSiteUrl: 'https://chat.example.com/org%2Fchat',
+            landingUrl: 'https://chat.example.com/org%2Fchat/landing',
+            appUrl: 'bettermost://chat.example.com/org%2Fchat',
+        });
+
         expect(buildServerOnboardingUrls('')).toBeNull();
         expect(buildServerOnboardingUrls('ftp://chat.example.com')).toBeNull();
         expect(buildServerOnboardingUrls('https://user:pass@chat.example.com')).toBeNull();
         expect(buildServerOnboardingUrls('https://user@chat.example.com')).toBeNull();
+        expect(buildServerOnboardingUrls('https://@chat.example.com')).toBeNull();
 
         expect(buildCanonicalTeamInviteUrl('https://chat.example.com/mm/', 'inv123')).toBe(
             'https://chat.example.com/mm/signup_user_complete/?id=inv123',
         );
+        expect(buildCanonicalTeamInviteUrl('https://chat.example.com/org%2Fchat/', 'inv123')).toBe(
+            'https://chat.example.com/org%2Fchat/signup_user_complete/?id=inv123',
+        );
         expect(buildCanonicalTeamInviteUrl('https://user:pass@chat.example.com', 'inv123')).toBeNull();
+        expect(buildCanonicalTeamInviteUrl('https://@chat.example.com', 'inv123')).toBeNull();
         expect(buildCanonicalTeamInviteUrl('https://chat.example.com', '')).toBeNull();
     });
 
@@ -84,6 +95,7 @@ describe('ServerQRModal', () => {
         await userEvent.click(screen.getByTestId('ServerQRModal__copyLink'));
         await waitFor(() => {
             expect(writeText).toHaveBeenCalledWith('https://chat.example.com/mm/landing');
+            expect(screen.getByTestId('ServerQRModal__copyLink')).toHaveTextContent('Copied');
         });
 
         await userEvent.click(screen.getByTestId('ServerQRModal__copyEmbed'));
@@ -91,14 +103,32 @@ describe('ServerQRModal', () => {
             expect(writeText).toHaveBeenCalledWith(
                 '<a href="https://chat.example.com/mm/landing"><img src="https://chat.example.com/mm/api/v4/server_qr" alt="Join Acme Chat" width="200" height="200" /></a>',
             );
+            expect(screen.getByTestId('ServerQRModal__copyEmbed')).toHaveTextContent('Copied HTML');
         });
 
         await userEvent.click(screen.getByLabelText(/Direct app link/));
 
         expect(screen.getByTestId('ServerQRModal__urlPreview')).toHaveTextContent('bettermost://chat.example.com/mm');
+        expect(screen.getByTestId('ServerQRModal__copyLink')).toHaveTextContent('Copy link');
+        expect(screen.getByTestId('ServerQRModal__copyEmbed')).toHaveTextContent('Copy HTML embed');
         const appImage = screen.getByRole('img', {name: 'QR code to add this Bettermost server'});
         expect(appImage.getAttribute('src')).toContain('/api/v4/server_qr?mode=app&format=png');
         expect(screen.getByTestId('ServerQRModal__downloadPng')).toHaveAttribute('download', 'server-qr-app.png');
+    });
+
+    test('surfaces clipboard errors and renders selectable HTML embed snippet on embed copy failure', async () => {
+        writeText.mockRejectedValueOnce(new Error('Clipboard blocked'));
+
+        renderWithContext(<ServerQRModal/>, makeState('https://chat.example.com', 'Acme Chat'));
+
+        await userEvent.click(screen.getByTestId('ServerQRModal__copyEmbed'));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('ServerQRModal__copyError')).toHaveTextContent(/copy it manually/i);
+        });
+        expect(screen.getByTestId('ServerQRModal__embedPreview')).toHaveTextContent(
+            '<a href="https://chat.example.com/landing"><img src="https://chat.example.com/api/v4/server_qr" alt="Join Acme Chat" width="200" height="200" /></a>',
+        );
     });
 
     test('supports Team Invite QR scope, keyboard tab navigation, and ARIA tabpanel semantics', async () => {

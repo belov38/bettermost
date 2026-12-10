@@ -161,7 +161,7 @@ export default class Root extends React.PureComponent<Props, State> {
         }
 
         // Stop this infinitely redirecting
-        if (this.props.location.pathname.includes('/landing')) {
+        if (this.props.location.pathname.toLowerCase().includes('/landing')) {
             return;
         }
 

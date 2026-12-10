@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mattermost/rsc/qr"
@@ -153,36 +154,14 @@ func TestGetServerQR(t *testing.T) {
 		_, resp, err = unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
 		require.Error(t, err)
 		CheckNotImplementedStatus(t, resp)
-	})
-
-	t.Run("caches rendered QR per SiteURL and invalidates when SiteURL changes", func(t *testing.T) {
-		mainHelper.Parallel(t)
-		th := Setup(t)
-		unauthClient := th.CreateClient()
 
 		th.App.UpdateConfig(func(cfg *model.Config) {
-			*cfg.ServiceSettings.SiteURL = "https://first.example.com"
+			*cfg.ServiceSettings.SiteURL = "https://@chat.example.com"
 		})
-		first1, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
-		require.NoError(t, err)
-		CheckOKStatus(t, resp)
 
-		first2, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
-		require.NoError(t, err)
-		CheckOKStatus(t, resp)
-		assert.Equal(t, first1, first2)
-
-		th.App.UpdateConfig(func(cfg *model.Config) {
-			*cfg.ServiceSettings.SiteURL = "https://second.example.com"
-		})
-		second, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
-		require.NoError(t, err)
-		CheckOKStatus(t, resp)
-
-		expectedSecond, err := qr.Encode("https://second.example.com/landing", qr.M)
-		require.NoError(t, err)
-		assert.Equal(t, expectedSecond.PNG(), second)
-		assert.NotEqual(t, first1, second)
+		_, resp, err = unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+		require.Error(t, err)
+		CheckNotImplementedStatus(t, resp)
 	})
 
 	t.Run("returns 400 on invalid mode or format", func(t *testing.T) {
@@ -201,6 +180,49 @@ func TestGetServerQR(t *testing.T) {
 		require.Error(t, err)
 		CheckBadRequestStatus(t, resp)
 	})
+}
+
+func TestGetServerQRCacheReuse(t *testing.T) {
+	th := Setup(t)
+	unauthClient := th.CreateClient()
+
+	var renderCalls atomic.Int32
+	origRender := renderPublicServerQRImage
+	renderPublicServerQRImage = func(content, format string) ([]byte, string, error) {
+		renderCalls.Add(1)
+		return origRender(content, format)
+	}
+	t.Cleanup(func() {
+		renderPublicServerQRImage = origRender
+	})
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.ServiceSettings.SiteURL = "https://cache-first.example.com"
+	})
+
+	first1, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+	require.NoError(t, err)
+	CheckOKStatus(t, resp)
+	require.Equal(t, int32(1), renderCalls.Load())
+
+	first2, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+	require.NoError(t, err)
+	CheckOKStatus(t, resp)
+	assert.Equal(t, first1, first2)
+	assert.Equal(t, int32(1), renderCalls.Load(), "second identical request should be served from cache without re-encoding")
+
+	th.App.UpdateConfig(func(cfg *model.Config) {
+		*cfg.ServiceSettings.SiteURL = "https://cache-second.example.com"
+	})
+	second, resp, err := unauthClient.GetServerQR(context.Background(), model.ServerQRModeLanding, model.ServerQRFormatPNG)
+	require.NoError(t, err)
+	CheckOKStatus(t, resp)
+	assert.Equal(t, int32(2), renderCalls.Load(), "changing SiteURL should invalidate cache and re-encode")
+
+	expectedSecond, err := qr.Encode("https://cache-second.example.com/landing", qr.M)
+	require.NoError(t, err)
+	assert.Equal(t, expectedSecond.PNG(), second)
+	assert.NotEqual(t, first1, second)
 }
 
 func TestGetTeamInviteQR(t *testing.T) {

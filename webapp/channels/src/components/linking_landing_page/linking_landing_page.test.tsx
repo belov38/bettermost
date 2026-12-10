@@ -3,9 +3,11 @@
 
 import React from 'react';
 
+import * as UserAgent from '@mattermost/shared/utils/user_agent';
+
 import BrowserStore from 'stores/browser_store';
 
-import {renderWithContext, screen} from 'tests/react_testing_utils';
+import {fireEvent, renderWithContext, screen} from 'tests/react_testing_utils';
 import {navigateTo} from 'utils/browser_utils';
 
 import LinkingLandingPage from './linking_landing_page';
@@ -88,10 +90,47 @@ describe('components/LinkingLandingPage', () => {
 
             window.history.replaceState(null, '', '/mm/Landing/');
 
-            renderWithContext(<LinkingLandingPage {...baseProps}/>);
+            const {unmount: unmountMixed} = renderWithContext(<LinkingLandingPage {...baseProps}/>);
 
             expect(screen.getByRole('link', {name: 'View in Desktop App'})).toHaveAttribute('href', 'bettermost://localhost:8065/mm');
             expect(screen.getByRole('link', {name: 'View in Browser'})).toHaveAttribute('href', `${siteUrl}/mm`);
+            unmountMixed();
+
+            window.history.replaceState(null, '', '/mm/landing/#team/channels');
+
+            renderWithContext(<LinkingLandingPage {...baseProps}/>);
+
+            expect(screen.getByRole('link', {name: 'View in Desktop App'})).toHaveAttribute('href', 'bettermost://localhost:8065/mm/team/channels');
+            expect(screen.getByRole('link', {name: 'View in Browser'})).toHaveAttribute('href', `${siteUrl}/mm/team/channels`);
+        });
+
+        test('should not schedule Android download fallback or render download link when androidAppLink is unset', async () => {
+            const isMobileSpy = jest.spyOn(UserAgent, 'isMobile').mockReturnValue(true);
+            const isAndroidSpy = jest.spyOn(UserAgent, 'isAndroid').mockReturnValue(true);
+            const isIosSpy = jest.spyOn(UserAgent, 'isIos').mockReturnValue(false);
+            const setTimeoutSpy = jest.spyOn(global, 'setTimeout');
+
+            try {
+                renderWithContext(
+                    <LinkingLandingPage
+                        {...baseProps}
+                        androidAppLink=''
+                    />,
+                );
+
+                expect(screen.queryByText('Download the app now.')).not.toBeInTheDocument();
+
+                setTimeoutSpy.mockClear();
+                fireEvent.click(screen.getByRole('link', {name: 'View in App'}));
+
+                expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 2000);
+                expect(screen.queryByText('Download the app now.')).not.toBeInTheDocument();
+            } finally {
+                setTimeoutSpy.mockRestore();
+                isMobileSpy.mockRestore();
+                isAndroidSpy.mockRestore();
+                isIosSpy.mockRestore();
+            }
         });
     });
 

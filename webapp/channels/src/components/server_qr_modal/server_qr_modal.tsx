@@ -2,7 +2,7 @@
 // See LICENSE.txt for license information.
 
 import classNames from 'classnames';
-import React, {useMemo, useRef, useState} from 'react';
+import React, {useCallback, useMemo, useRef, useState} from 'react';
 import {FormattedMessage, useIntl} from 'react-intl';
 import {useSelector} from 'react-redux';
 
@@ -46,6 +46,12 @@ export function buildServerOnboardingUrls(siteURL: string): {
 } | null {
     const trimmed = siteURL.trim();
     if (!trimmed) {
+        return null;
+    }
+
+    // Reject explicit userinfo in the authority (including empty userinfo like https://@host)
+    // to match server-side url.Parse(siteURL).User != nil validation.
+    if ((/^https?:\/\/[^/?#]*@/i).test(trimmed)) {
         return null;
     }
 
@@ -149,6 +155,24 @@ export default function ServerQRModal({
 
     const copyLink = useCopyText({text: activeLink});
     const copyEmbed = useCopyText({text: embedHtml});
+    const [copiedLinkValue, setCopiedLinkValue] = useState<string | null>(null);
+    const [copiedEmbedValue, setCopiedEmbedValue] = useState<string | null>(null);
+
+    const handleCopyLink = useCallback(() => {
+        setCopiedLinkValue(activeLink);
+        copyLink.onClick();
+    }, [activeLink, copyLink]);
+
+    const handleCopyEmbed = useCallback(() => {
+        setCopiedEmbedValue(embedHtml);
+        copyEmbed.onClick();
+    }, [embedHtml, copyEmbed]);
+
+    const isLinkCopied = copyLink.copiedRecently && copiedLinkValue === activeLink;
+    const isEmbedCopied = copyEmbed.copiedRecently && copiedEmbedValue === embedHtml;
+    const isLinkCopyError = copyLink.copyError && copiedLinkValue === activeLink;
+    const isEmbedCopyError = copyEmbed.copyError && copiedEmbedValue === embedHtml;
+    const hasCopyError = isLinkCopyError || isEmbedCopyError;
 
     const downloadFilename = activeScope === 'team' ? 'team-invite-qr.png' : `server-qr-${mode}.png`;
 
@@ -386,16 +410,16 @@ export default function ServerQRModal({
                                 <Button
                                     type='button'
                                     emphasis='secondary'
-                                    onClick={copyLink.onClick}
+                                    onClick={handleCopyLink}
                                     disabled={!activeLink}
                                     data-testid='ServerQRModal__copyLink'
                                     leadingIcon={(
                                         <Icon
-                                            glyph={copyLink.copiedRecently ? <CheckIcon/> : <LinkVariantIcon/>}
+                                            glyph={isLinkCopied ? <CheckIcon/> : <LinkVariantIcon/>}
                                         />
                                     )}
                                 >
-                                    {copyLink.copiedRecently ? (
+                                    {isLinkCopied ? (
                                         <FormattedMessage
                                             id='server_qr_modal.copied_link'
                                             defaultMessage='Copied'
@@ -431,16 +455,16 @@ export default function ServerQRModal({
                                     <Button
                                         type='button'
                                         emphasis='secondary'
-                                        onClick={copyEmbed.onClick}
+                                        onClick={handleCopyEmbed}
                                         disabled={!embedHtml}
                                         data-testid='ServerQRModal__copyEmbed'
                                         leadingIcon={(
                                             <Icon
-                                                glyph={copyEmbed.copiedRecently ? <CheckIcon/> : <CodeTagsIcon/>}
+                                                glyph={isEmbedCopied ? <CheckIcon/> : <CodeTagsIcon/>}
                                             />
                                         )}
                                     >
-                                        {copyEmbed.copiedRecently ? (
+                                        {isEmbedCopied ? (
                                             <FormattedMessage
                                                 id='server_qr_modal.copied_embed'
                                                 defaultMessage='Copied HTML'
@@ -454,6 +478,28 @@ export default function ServerQRModal({
                                     </Button>
                                 )}
                             </div>
+
+                            {isEmbedCopyError && embedHtml && (
+                                <code
+                                    className='ServerQRModal__urlPreview'
+                                    data-testid='ServerQRModal__embedPreview'
+                                >
+                                    {embedHtml}
+                                </code>
+                            )}
+
+                            {hasCopyError && (
+                                <p
+                                    role='alert'
+                                    className='ServerQRModal__error'
+                                    data-testid='ServerQRModal__copyError'
+                                >
+                                    <FormattedMessage
+                                        id='server_qr_modal.error.copy_failed'
+                                        defaultMessage="Couldn't copy automatically. Select the text above to copy it manually."
+                                    />
+                                </p>
+                            )}
                         </>
                     ) : (
                         <p

@@ -513,7 +513,11 @@ func (es *Service) checkSenderInviteRateLimit(rctx request.CTX, senderUserID, te
 
 const inviteQREmbeddedFilename = "invite-qr.png"
 
-func attachInviteQR(rctx request.CTX, data templates.Data, embeddedFiles map[string]io.Reader, buttonURL string) {
+func attachInviteQR(rctx request.CTX, data templates.Data, embeddedFiles map[string]io.Reader, siteURL, buttonURL string) {
+	if err := model.ValidateServerQRSiteURL(siteURL); err != nil {
+		rctx.Logger().Warn("Skipping invite QR code due to invalid SiteURL", mlog.Err(err))
+		return
+	}
 	if strings.TrimSpace(buttonURL) == "" {
 		return
 	}
@@ -582,7 +586,7 @@ func (es *Service) SendInviteEmails(rctx request.CTX, inviteData InviteEmailData
 			data.Props["ButtonURL"] = buttonURL
 
 			embeddedFiles := make(map[string]io.Reader)
-			attachInviteQR(rctx, data, embeddedFiles, buttonURL)
+			attachInviteQR(rctx, data, embeddedFiles, inviteData.SiteURL, buttonURL)
 
 			body, err := es.templatesContainer.RenderToString("invite_body", data)
 			if err != nil {
@@ -890,7 +894,7 @@ func (es *Service) SendInviteEmailsToTeamAndChannels(rctx request.CTX, inviteDat
 				}
 			}
 		}
-		attachInviteQR(rctx, data, embeddedFiles, buttonURL)
+		attachInviteQR(rctx, data, embeddedFiles, inviteData.SiteURL, buttonURL)
 		pData := postData{
 			SenderName:  inviteData.SenderName,
 			Message:     template.HTML(inviteData.Message),

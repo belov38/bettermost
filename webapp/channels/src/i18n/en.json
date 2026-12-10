@@ -31639,6 +31639,10 @@
     "defaultMessage": "Join {siteName}",
     "description": "Image alt attribute text used inside the HTML embed snippet copied from the Share server QR code modal; {siteName} is the configured server name."
   },
+  "server_qr_modal.error.copy_failed": {
+    "defaultMessage": "Couldn't copy automatically. Select the text above to copy it manually.",
+    "description": "Error message shown in the Share server QR code modal when copying a link or HTML embed snippet to the clipboard fails."
+  },
   "server_qr_modal.error.load_failed": {
     "defaultMessage": "We couldn't load the QR code image.",
     "description": "Error message shown inside the Share server QR code modal if the QR code image fails to load."

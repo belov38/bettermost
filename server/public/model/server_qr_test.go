@@ -53,6 +53,12 @@ func TestBuildServerOnboardingURL(t *testing.T) {
 				mode:     ServerQRModeLanding,
 				expected: "http://localhost:8065/sub/landing",
 			},
+			{
+				name:     "subpath with escaped slash preserved",
+				siteURL:  "https://chat.example.com/org%2Fchat/",
+				mode:     ServerQRModeLanding,
+				expected: "https://chat.example.com/org%2Fchat/landing",
+			},
 		}
 
 		for _, tc := range cases {
@@ -90,6 +96,11 @@ func TestBuildServerOnboardingURL(t *testing.T) {
 				siteURL:  "http://localhost:8065/chat",
 				expected: "bettermost://localhost:8065/chat",
 			},
+			{
+				name:     "subpath with escaped slash preserved",
+				siteURL:  "https://chat.example.com/org%2Fchat/",
+				expected: "bettermost://chat.example.com/org%2Fchat",
+			},
 		}
 
 		for _, tc := range cases {
@@ -115,6 +126,7 @@ func TestBuildServerOnboardingURL(t *testing.T) {
 			{name: "invalid URL", siteURL: "://bad", mode: ServerQRModeLanding},
 			{name: "userinfo with password", siteURL: "https://user:pass@chat.example.com", mode: ServerQRModeLanding},
 			{name: "userinfo username only", siteURL: "https://user@chat.example.com", mode: ServerQRModeApp},
+			{name: "empty userinfo", siteURL: "https://@chat.example.com", mode: ServerQRModeLanding},
 			{name: "unsupported mode", siteURL: "https://chat.example.com", mode: "unknown"},
 		}
 
@@ -137,6 +149,10 @@ func TestBuildTeamInviteURL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "https://chat.example.com/signup_user_complete/?id=abc123", got)
 
+	got, err = BuildTeamInviteURL("https://chat.example.com/org%2Fchat/", "abc123")
+	require.NoError(t, err)
+	require.Equal(t, "https://chat.example.com/org%2Fchat/signup_user_complete/?id=abc123", got)
+
 	_, err = BuildTeamInviteURL("", "abc123")
 	require.Error(t, err)
 
@@ -145,4 +161,12 @@ func TestBuildTeamInviteURL(t *testing.T) {
 
 	_, err = BuildTeamInviteURL("https://user:pass@chat.example.com", "abc123")
 	require.Error(t, err)
+
+	_, err = BuildTeamInviteURL("https://@chat.example.com", "abc123")
+	require.Error(t, err)
+
+	require.NoError(t, ValidateServerQRSiteURL("https://chat.example.com/org%2Fchat/"))
+	require.Error(t, ValidateServerQRSiteURL(""))
+	require.Error(t, ValidateServerQRSiteURL("https://user:pass@chat.example.com"))
+	require.Error(t, ValidateServerQRSiteURL("https://@chat.example.com"))
 }

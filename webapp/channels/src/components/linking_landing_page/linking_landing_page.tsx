@@ -54,8 +54,9 @@ function safeRedirect(path: string) {
     let redirectUrl;
 
     try {
-        // Attempt to construct URL from hash (handles both absolute and relative URLs)
-        redirectUrl = new URL(hash, baseUrl);
+        // Resolve relative hash paths (without leading '/') under baseUrl's subpath directory
+        const resolutionBase = baseUrl.pathname.endsWith('/') ? baseUrl : new URL(`${baseUrl.pathname}/`, baseUrl.origin);
+        redirectUrl = new URL(hash, resolutionBase);
     } catch {
         // Invalid hash, return safe default
         return baseUrl.href;
@@ -232,12 +233,12 @@ export default class LinkingLandingPage extends PureComponent<Props, State> {
 
     getDownloadLink = () => {
         if (UserAgent.isIos()) {
-            return this.props.iosAppLink;
+            return this.props.iosAppLink?.trim();
         } else if (UserAgent.isAndroid()) {
-            return this.props.androidAppLink;
+            return this.props.androidAppLink?.trim();
         }
 
-        return this.props.desktopAppLink;
+        return this.props.desktopAppLink?.trim();
     };
 
     handleBrandImageError = () => {

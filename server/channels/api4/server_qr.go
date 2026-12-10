@@ -28,9 +28,12 @@ type serverQRCache struct {
 	entries map[serverQRCacheKey][]byte
 }
 
-var publicServerQRCache = &serverQRCache{
-	entries: make(map[serverQRCacheKey][]byte),
-}
+var (
+	publicServerQRCache = &serverQRCache{
+		entries: make(map[serverQRCacheKey][]byte),
+	}
+	renderPublicServerQRImage = renderQRImage
+)
 
 func (c *serverQRCache) get(siteURL, mode, format string) ([]byte, bool) {
 	c.mu.RLock()
@@ -148,7 +151,7 @@ func getServerQR(c *Context, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		data, contentType, err = renderQRImage(targetURL, format)
+		data, contentType, err = renderPublicServerQRImage(targetURL, format)
 		if err != nil {
 			c.Err = model.NewAppError("getServerQR", "api.server_qr.encode.app_error", nil, "", http.StatusInternalServerError).Wrap(err)
 			return
