@@ -80,10 +80,17 @@ func (s *stubStore) UpdateEnvironmentStatus(_ request.CTX, _ string, status mode
 	return nil
 }
 
-func (s *stubStore) UpdateEnvironmentStatusIfNodeMatches(_ request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, hb int64) (bool, error) {
+func (s *stubStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, hb int64) (bool, error) {
+	return s.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, "", status, hb)
+}
+
+func (s *stubStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(_ request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, hb int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.env == nil || s.env.Id != envID || s.env.ConnectedNodeId != expectedNodeID {
+		return false, nil
+	}
+	if expectedTokenHash != "" && s.env.AuthTokenHash != expectedTokenHash {
 		return false, nil
 	}
 	s.env.Status = status

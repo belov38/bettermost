@@ -309,9 +309,17 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	if o.runnerRouter == nil {
 		return
 	}
-	target := o.resolveLivePeerFromEnv(env)
-	if target == "" {
-		target = o.resolveLivePeerForEnv(masterCtx, env.Id)
+	// Route CloseEnvironment to any live peer named in ConnectedNodeId regardless of env.Status
+	// (including Provisioning/Waking sockets mid-hello and Degraded environments with active
+	// disconnect/grace state on the peer).
+	target := strings.TrimSpace(env.ConnectedNodeId)
+	if target == "" || target == o.nodeID {
+		if fresh, gErr := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id); gErr == nil && fresh != nil {
+			target = strings.TrimSpace(fresh.ConnectedNodeId)
+		}
+	}
+	if target == o.nodeID || !o.runnerRouter.IsPeerLive(target) {
+		target = ""
 	}
 	if target != "" {
 		baseCtx := context.Background()

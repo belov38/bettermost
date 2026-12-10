@@ -1463,11 +1463,29 @@ func (c *Cluster) routeNotification(
 				mlog.String("source_id", env.SourceID),
 			)
 		}
-	case kindMessage, kindRef:
+	case kindRef:
+		// Route ALL overflow kindRef notifications (including untagged legacy Slice 1A overflow
+		// plugin events whose inner Event is unknown until DB fetch) through the per-sender
+		// p2pQueues shard worker (bounded shutdown via p2pWG) so legacy overflow plugin events
+		// keep strict per-sender FIFO ordering with inline plugin events and cannot hang Shutdown().
+		q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
+		select {
+		case q <- env:
+		default:
+			c.logWarn("Cluster inbound P2P/plugin queue full; dropping overflow ref notification",
+				mlog.String("kind", env.Kind),
+				mlog.String("event", string(env.Event)),
+				mlog.String("source_id", env.SourceID),
+			)
+			if isCacheInvalidationEnvelope(env) {
+				c.scheduleCacheHeal(cacheHealCh, "inbound_queue_overflow")
+			}
+		}
+	case kindMessage:
 		if env.Event == model.ClusterEventPluginEvent {
 			// Keep targeted P2P and broadcast plugin events on the same per-sender shard worker
-			// so a broadcast plugin event can never overtake an earlier targeted overflow event,
-			// while cache invalidation and WebSocket publish stay on the independent fast lane.
+			// so a broadcast plugin event can never overtake an earlier targeted or legacy overflow
+			// event, while cache invalidation and WebSocket publish stay on the independent fast lane.
 			q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
 			select {
 			case q <- env:

@@ -39,6 +39,20 @@ var (
 	ErrRunnerConnChanged  = errors.New("runner connection generation changed")
 	ErrRunnerQueueFull    = errors.New("runner outbound queue is full")
 	ErrRunnerWriteTimeout = errors.New("runner write timed out")
+
+	// errPreWriteClosed is an internal sentinel sent by writePump's defer drain when a queued
+	// message was never written to the WebSocket (definite pre-write rejection).
+	errPreWriteClosed = errors.New("runner connection closed before write")
+)
+
+// CommandDeliveryOutcome distinguishes definite pre-write rejection (zero bytes left the socket)
+// from uncertain post-write I/O errors and confirmed writes.
+type CommandDeliveryOutcome int
+
+const (
+	CommandDelivered CommandDeliveryOutcome = iota
+	CommandRejectedPreWrite
+	CommandWriteUncertain
 )
 
 // EventPublisher publishes Mattermost WebSocket events to connected UI clients.
@@ -67,9 +81,11 @@ type RunnerGatewayConfig struct {
 	TailscaleVerifier  TailscalePeerVerifier
 
 	OnRunnerReady          func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{})
+	OnRunnerReadyWithInfo  func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}, activeRunsComplete bool)
 	OnRunnerDisconnect     func(ctx context.Context, envID string, connGen uint64)
 	OnHeartbeat            func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
 	OnEvent                func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
+	OnEventWithGen         func(ctx context.Context, envID string, connGen uint64, evt *RunnerEventPayload, seq int64) error
 	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
 	OnDisconnectExpired    func(ctx context.Context, envID string)
 }
@@ -275,6 +291,12 @@ type graceEntry struct {
 	timer         *time.Timer
 }
 
+type disconnectingEntry struct {
+	gen           uint64
+	authTokenHash string
+	done          chan struct{}
+}
+
 // runLockEntry is a reference-counted per-(envID, runID) mutex evicted when refs reaches 0.
 type runLockEntry struct {
 	mu   sync.Mutex
@@ -294,6 +316,7 @@ type RunnerGateway struct {
 	conns            map[string]*runnerConn
 	probedEnvs       map[string]bool
 	graceTimers      map[string]graceEntry
+	disconnecting    map[string]disconnectingEntry
 	suspendingEnvs   map[string]struct{}
 	envLocks         map[string]*sync.Mutex
 	runLocks         map[envRunKey]*runLockEntry
@@ -325,6 +348,7 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 		conns:          make(map[string]*runnerConn),
 		probedEnvs:     make(map[string]bool),
 		graceTimers:    make(map[string]graceEntry),
+		disconnecting:  make(map[string]disconnectingEntry),
 		suspendingEnvs: make(map[string]struct{}),
 		envLocks:       make(map[string]*sync.Mutex),
 		runLocks:       make(map[envRunKey]*runLockEntry),
@@ -674,45 +698,54 @@ func (g *RunnerGateway) SendCommandSync(ctx context.Context, envID string, msgTy
 // generation that received it. Uses an atomic state machine on outboundMsg so canceled/timed-out
 // callers NEVER leave a ghost frame in sendCh that writePump later delivers to the socket.
 func (g *RunnerGateway) SendCommandSyncWithGen(ctx context.Context, envID string, msgType MessageType, payload any) (uint64, error) {
-	return g.sendCommandSyncInternal(ctx, envID, 0, msgType, payload)
+	gen, _, err := g.sendCommandSyncInternal(ctx, envID, 0, msgType, payload)
+	return gen, err
 }
 
 // SendCommandSyncForGen synchronously writes a Server -> Runner command ONLY if the environment's
 // currently attached runner matches expectedGen (checked and enqueued atomically under g.mu).
 func (g *RunnerGateway) SendCommandSyncForGen(ctx context.Context, envID string, expectedGen uint64, msgType MessageType, payload any) error {
-	if expectedGen == 0 {
-		return ErrRunnerConnChanged
-	}
-	_, err := g.sendCommandSyncInternal(ctx, envID, expectedGen, msgType, payload)
+	_, err := g.SendCommandSyncForGenWithOutcome(ctx, envID, expectedGen, msgType, payload)
 	return err
 }
 
-func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID string, expectedGen uint64, msgType MessageType, payload any) (uint64, error) {
+// SendCommandSyncForGenWithOutcome writes a Server -> Runner command fenced to expectedGen and
+// returns a structured CommandDeliveryOutcome so callers can safely distinguish definite pre-write
+// rejections from uncertain post-write I/O errors.
+func (g *RunnerGateway) SendCommandSyncForGenWithOutcome(ctx context.Context, envID string, expectedGen uint64, msgType MessageType, payload any) (CommandDeliveryOutcome, error) {
+	if expectedGen == 0 {
+		return CommandRejectedPreWrite, ErrRunnerConnChanged
+	}
+	_, outcome, err := g.sendCommandSyncInternal(ctx, envID, expectedGen, msgType, payload)
+	return outcome, err
+}
+
+func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID string, expectedGen uint64, msgType MessageType, payload any) (uint64, CommandDeliveryOutcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return 0, CommandRejectedPreWrite, err
 	}
 
 	envMsg, err := NewEnvelope(msgType, payload)
 	if err != nil {
-		return 0, err
+		return 0, CommandRejectedPreWrite, err
 	}
 	data, err := json.Marshal(envMsg)
 	if err != nil {
-		return 0, fmt.Errorf("marshal envelope: %w", err)
+		return 0, CommandRejectedPreWrite, fmt.Errorf("marshal envelope: %w", err)
 	}
 
 	g.mu.Lock()
 	conn := g.conns[envID]
 	if conn == nil {
 		g.mu.Unlock()
-		return 0, ErrRunnerNotConnected
+		return 0, CommandRejectedPreWrite, ErrRunnerNotConnected
 	}
 	if expectedGen != 0 && conn.gen != expectedGen {
 		g.mu.Unlock()
-		return 0, ErrRunnerConnChanged
+		return 0, CommandRejectedPreWrite, ErrRunnerConnChanged
 	}
 	state := &atomic.Int32{}
 	done := make(chan error, 1)
@@ -721,39 +754,46 @@ func (g *RunnerGateway) sendCommandSyncInternal(ctx context.Context, envID strin
 	g.mu.Unlock()
 
 	if enqueueErr != nil {
-		return 0, enqueueErr
+		return 0, CommandRejectedPreWrite, enqueueErr
 	}
 
 	timer := time.NewTimer(runnerWriteWait)
 	defer timer.Stop()
 
-	waitTrueResult := func() (uint64, error) {
-		if writeErr := <-done; writeErr != nil {
-			return 0, fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
+	waitTrueResult := func() (uint64, CommandDeliveryOutcome, error) {
+		writeErr := <-done
+		if writeErr == nil {
+			return connGen, CommandDelivered, nil
 		}
-		return connGen, nil
+		if errors.Is(writeErr, errPreWriteClosed) {
+			return 0, CommandRejectedPreWrite, ErrRunnerNotConnected
+		}
+		return 0, CommandWriteUncertain, fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
 	}
 
 	select {
 	case writeErr := <-done:
-		if writeErr != nil {
-			return 0, fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
+		if writeErr == nil {
+			return connGen, CommandDelivered, nil
 		}
-		return connGen, nil
+		if errors.Is(writeErr, errPreWriteClosed) {
+			return 0, CommandRejectedPreWrite, ErrRunnerNotConnected
+		}
+		return 0, CommandWriteUncertain, fmt.Errorf("%w: %v", ErrRunnerNotConnected, writeErr)
 	case <-ctx.Done():
 		if state.CompareAndSwap(outboundStatePending, outboundStateAborted) {
-			return 0, ctx.Err()
+			return 0, CommandRejectedPreWrite, ctx.Err()
 		}
 		// writePump already transitioned to outboundStateWriting -> await true write outcome.
 		return waitTrueResult()
 	case <-timer.C:
 		if state.CompareAndSwap(outboundStatePending, outboundStateAborted) {
-			return 0, ErrRunnerWriteTimeout
+			return 0, CommandRejectedPreWrite, ErrRunnerWriteTimeout
 		}
 		return waitTrueResult()
 	case <-conn.doneCh:
 		if state.CompareAndSwap(outboundStatePending, outboundStateAborted) {
-			return 0, ErrRunnerNotConnected
+			return 0, CommandRejectedPreWrite, ErrRunnerNotConnected
 		}
 		return waitTrueResult()
 	}
@@ -772,6 +812,7 @@ func (g *RunnerGateway) CloseEnvironment(envID string, intentionalSuspend bool) 
 // Returns true if the close applied, or false if a replacement connection or grace timer with a
 // different authTokenHash fenced out the close.
 func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend bool, expectedTokenHash string) bool {
+	var waitDisconnectCh chan struct{}
 	g.mu.Lock()
 	conn := g.conns[envID]
 	if conn != nil {
@@ -788,6 +829,12 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 			return true
 		}
 		delete(g.conns, envID)
+	} else if !intentionalSuspend {
+		if disc, ok := g.disconnecting[envID]; ok {
+			if expectedTokenHash == "" || disc.authTokenHash == "" || disc.authTokenHash == expectedTokenHash {
+				waitDisconnectCh = disc.done
+			}
+		}
 	}
 	if entry, ok := g.graceTimers[envID]; ok {
 		if expectedTokenHash != "" && entry.authTokenHash != "" && entry.authTokenHash != expectedTokenHash {
@@ -805,6 +852,12 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 		g.suspendingEnvs[envID] = struct{}{}
 	}
 	g.mu.Unlock()
+
+	if waitDisconnectCh != nil {
+		// Wait for an already-running disconnect on this env to finish persisting Degraded
+		// so a concurrent token rotation never reloads stale pre-disconnect Ready metadata.
+		<-waitDisconnectCh
+	}
 
 	if conn != nil {
 		if g.cfg.OnRunnerDisconnect != nil {
@@ -886,7 +939,7 @@ func (g *RunnerGateway) writePump(conn *runnerConn) {
 	defer func() {
 		ticker.Stop()
 		conn.close()
-		// Fail any remaining non-aborted synchronous waiters still sitting in sendCh.
+		// Fail any remaining non-aborted synchronous waiters still sitting in sendCh (never written).
 		for {
 			select {
 			case msg := <-conn.sendCh:
@@ -894,7 +947,7 @@ func (g *RunnerGateway) writePump(conn *runnerConn) {
 					continue
 				}
 				if msg.done != nil {
-					msg.done <- ErrRunnerNotConnected
+					msg.done <- errPreWriteClosed
 				}
 			default:
 				return
@@ -1021,19 +1074,56 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	now := model.GetMillis()
-	rctx := request.EmptyContext(g.logger())
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
 
+	// Serialize runner.hello status write with disconnect/close under the per-environment lifecycle
+	// mutex AND fence the SQL update on both connectednodeid and auth_token_hash so an in-flight
+	// hello can NEVER overwrite a token-rotated degraded environment back to ready.
+	emu := g.envMutex(conn.envID)
+	emu.Lock()
 	if !g.isCurrentConn(conn) {
+		emu.Unlock()
 		return
 	}
 	prevEnv, prevEnvErr := g.cfg.Store.GetEnvironment(rctx, conn.envID)
-	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeMatches(rctx, conn.envID, g.cfg.NodeID, model.AgentEnvStatusReady, now)
+	if prevEnvErr == nil && prevEnv != nil && conn.authTokenHash != "" &&
+		prevEnv.AuthTokenHash != "" && prevEnv.AuthTokenHash != conn.authTokenHash {
+		emu.Unlock()
+		g.logger().Warn("Runner auth token rotated before runner.hello; closing revoked runner connection",
+			mlog.String("env_id", conn.envID),
+			mlog.String("node_id", g.cfg.NodeID),
+		)
+		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "auth token rotated"})
+		conn.close()
+		return
+	}
+	updated, err := g.cfg.Store.UpdateEnvironmentStatusIfNodeAndTokenMatch(
+		rctx,
+		conn.envID,
+		g.cfg.NodeID,
+		conn.authTokenHash,
+		model.AgentEnvStatusReady,
+		now,
+	)
+	emu.Unlock()
 	if err != nil {
 		g.logger().Error("Failed to mark environment ready on runner.hello", mlog.String("env_id", conn.envID), mlog.Err(err))
 		g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "failed to update environment status"})
 		return
 	}
 	if !updated {
+		if conn.authTokenHash != "" {
+			if curEnv, gErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); gErr == nil && curEnv != nil &&
+				curEnv.ConnectedNodeId == g.cfg.NodeID && curEnv.AuthTokenHash != "" && curEnv.AuthTokenHash != conn.authTokenHash {
+				g.logger().Warn("Runner auth token rotated during runner.hello; closing revoked runner connection",
+					mlog.String("env_id", conn.envID),
+					mlog.String("node_id", g.cfg.NodeID),
+				)
+				g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, Error: "auth token rotated"})
+				conn.close()
+				return
+			}
+		}
 		g.logger().Warn("Environment ownership lost before runner.hello; retiring stale runner connection",
 			mlog.String("env_id", conn.envID),
 			mlog.String("node_id", g.cfg.NodeID),
@@ -1107,6 +1197,17 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
 			continue
 		}
+		// Seed cold-pod sequence cursor from the runner's previously acknowledged cursor (when provided)
+		// so subsequent events after cross-pod failover are accepted contiguously instead of rejected.
+		if ar.LastAckedSeq > 0 {
+			seedSeq := ar.LastAckedSeq
+			if ar.LastSeq > 0 && seedSeq > ar.LastSeq {
+				seedSeq = ar.LastSeq
+			}
+			g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
+			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: seedSeq})
+			continue
+		}
 		ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: 0})
 	}
 
@@ -1123,10 +1224,15 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	g.publishEnvironmentStatusWithWorkspaceRoot(conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers, effectiveWorkspaceRoot)
 
 	g.mu.Lock()
+	onReadyInfo := g.cfg.OnRunnerReadyWithInfo
 	onReady := g.cfg.OnRunnerReady
 	g.mu.Unlock()
-	if onReady != nil && g.isCurrentConn(conn) {
-		onReady(context.Background(), conn.envID, conn.gen, activeRunSet)
+	if g.isCurrentConn(conn) {
+		if onReadyInfo != nil {
+			onReadyInfo(context.Background(), conn.envID, conn.gen, activeRunSet, hello.ActiveRunsComplete)
+		} else if onReady != nil {
+			onReady(context.Background(), conn.envID, conn.gen, activeRunSet)
+		}
 	}
 }
 
@@ -1280,6 +1386,12 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Enforce strict contiguous seq progression so a later frame cannot skip a failed earlier seq.
+		// On a cold HA pod that has never seen any event for an already-started run (e.g., an older
+		// runner that did not report last_acked_seq in hello.active_runs after failover), adopt the
+		// first resumed event's predecessor as the baseline and enforce strict contiguity thereafter.
+		if !found && run.Status != model.AgentRunStatusQueued && envMsg.Seq > 1 {
+			lastAcked = envMsg.Seq - 1
+		}
 		if envMsg.Seq != lastAcked+1 {
 			g.logger().Warn("Rejected out-of-order runner.event seq",
 				mlog.String("env_id", conn.envID),
@@ -1303,16 +1415,23 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	g.mu.Lock()
+	onEventWithGen := g.cfg.OnEventWithGen
 	onEvent := g.cfg.OnEvent
 	g.mu.Unlock()
 
-	if onEvent != nil {
-		if err := onEvent(context.Background(), conn.envID, &evt, envMsg.Seq); err != nil {
+	if onEventWithGen != nil || onEvent != nil {
+		var eventErr error
+		if onEventWithGen != nil {
+			eventErr = onEventWithGen(context.Background(), conn.envID, conn.gen, &evt, envMsg.Seq)
+		} else {
+			eventErr = onEvent(context.Background(), conn.envID, &evt, envMsg.Seq)
+		}
+		if eventErr != nil {
 			g.logger().Warn("Runner event handler failed; withholding positive ACK",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),
 				mlog.String("kind", string(evt.Kind)),
-				mlog.Err(err),
+				mlog.Err(eventErr),
 			)
 			g.sendAck(conn, ServerAckPayload{RunID: evt.RunID, RefID: envMsg.ID, Error: "event processing failed"})
 			return
@@ -1336,7 +1455,17 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		return
 	}
 	if cur := g.conns[conn.envID]; cur != conn || cur.gen != conn.gen {
+		// If another goroutine (e.g. readPump) already won disconnect ownership for this exact
+		// connection generation, await its Degraded transition so synchronous callers (token
+		// rotation) never observe stale Ready metadata.
+		var waitCh chan struct{}
+		if disc, ok := g.disconnecting[conn.envID]; ok && disc.gen == conn.gen {
+			waitCh = disc.done
+		}
 		g.mu.Unlock()
+		if waitCh != nil {
+			<-waitCh
+		}
 		return
 	}
 	delete(g.conns, conn.envID)
@@ -1352,11 +1481,26 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 	expectedGen := conn.gen
 	grace := g.cfg.DisconnectGracePeriod
 	onDisconnect := g.cfg.OnRunnerDisconnect
+	doneCh := make(chan struct{})
+	g.disconnecting[envID] = disconnectingEntry{
+		gen:           expectedGen,
+		authTokenHash: conn.authTokenHash,
+		done:          doneCh,
+	}
 	timer := time.AfterFunc(grace, func() {
 		g.onGraceExpired(envID, ownerUserID, expectedGen)
 	})
 	g.graceTimers[envID] = graceEntry{gen: expectedGen, authTokenHash: conn.authTokenHash, timer: timer}
 	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		if cur, ok := g.disconnecting[envID]; ok && cur.gen == expectedGen {
+			delete(g.disconnecting, envID)
+		}
+		g.mu.Unlock()
+		close(doneCh)
+	}()
 
 	if onDisconnect != nil {
 		onDisconnect(context.Background(), envID, expectedGen)

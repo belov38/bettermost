@@ -479,15 +479,32 @@ export class RunnerWsClient {
       return;
     }
 
-    const activeRuns: ActiveRunRef[] = [];
+    // Include ALL live runs from session state (even when every prior frame such as request.opened
+    // has already been acknowledged and pruned from runBuffers) plus any runs still carrying
+    // unacknowledged buffered frames, along with their last_acked_seq so a cold HA pod can restore
+    // its per-run sequence cursor without rejecting subsequent events as out-of-order.
+    const activeRunsById = new Map<string, ActiveRunRef>();
+    for (const runId of this.options.getHeartbeatState().activeRunIds) {
+      if (!runId) {
+        continue;
+      }
+      const buffer = this.runBuffers.get(runId);
+      activeRunsById.set(runId, {
+        run_id: runId,
+        last_seq: buffer ? buffer.nextSeq - 1 : 0,
+        ...(buffer && buffer.lastAckedSeq > 0 ? { last_acked_seq: buffer.lastAckedSeq } : {}),
+      });
+    }
     for (const [runId, buffer] of this.runBuffers) {
-      if (buffer.entries.length > 0) {
-        activeRuns.push({
+      if (buffer.entries.length > 0 && !activeRunsById.has(runId)) {
+        activeRunsById.set(runId, {
           run_id: runId,
           last_seq: buffer.nextSeq - 1,
+          ...(buffer.lastAckedSeq > 0 ? { last_acked_seq: buffer.lastAckedSeq } : {}),
         });
       }
     }
+    const activeRuns = [...activeRunsById.values()];
 
     const helloFrame = makeFrame("runner.hello", {
       environment_id: this.options.environmentId,
@@ -498,6 +515,7 @@ export class RunnerWsClient {
       ...(this.options.nodeName ? { node_name: this.options.nodeName } : {}),
       providers,
       active_runs: activeRuns,
+      active_runs_complete: true,
     });
     this.pendingHelloId = helloFrame.id;
     this.sendRaw(socket, helloFrame);

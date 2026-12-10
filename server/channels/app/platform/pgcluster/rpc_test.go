@@ -1830,3 +1830,190 @@ func TestP2PTargetedOverflowAndBroadcastPluginEventsPreservePerSenderFIFO(t *tes
 	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2", "start:3", "end:3"}, gotOrder,
 		"broadcast plugin events must never overtake an earlier targeted overflow plugin event from the same sender")
 }
+
+// Regression test for Finding 6(a): an untagged legacy Slice 1A kindRef overflow payload carrying
+// ClusterEventPluginEvent (Event == "" on the outer wireEnvelope) must still execute in strict
+// per-sender FIFO order before a subsequent inline ClusterEventPluginEvent from the same sender.
+func TestP2PLegacyUntaggedKindRefPluginEventPreservesPerSenderFIFO(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-legacy-ref-fifo-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+
+	var (
+		mu         sync.Mutex
+		order      []string
+		inHandler  atomic.Int32
+		overlap    atomic.Bool
+		firstStart = make(chan struct{})
+		releaseOne = make(chan struct{})
+		doneSecond = make(chan struct{})
+	)
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(msg *model.ClusterMessage) {
+		if inHandler.Add(1) > 1 {
+			overlap.Store(true)
+		}
+		defer inHandler.Add(-1)
+
+		seq := msg.Props["seq"]
+		mu.Lock()
+		order = append(order, "start:"+seq)
+		mu.Unlock()
+
+		if seq == "1" {
+			close(firstStart)
+			<-releaseOne
+		}
+
+		mu.Lock()
+		order = append(order, "end:"+seq)
+		mu.Unlock()
+
+		if seq == "2" {
+			close(doneSecond)
+		}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	var releaseOnce sync.Once
+	releaseFirst := func() { releaseOnce.Do(func() { close(releaseOne) }) }
+	t.Cleanup(releaseFirst)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	// Persist a real overflow row in clusterevents and emit a legacy Slice 1A untagged kindRef
+	// (Event == "") signed with the cluster wire key, immediately followed by an inline plugin event.
+	refID := model.NewId()
+	storedBytes, err := encodeStoredClusterMessage(&storedClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "1"},
+		Data:  bytes.Repeat([]byte("LEGACY-REF-"), 1024),
+	})
+	require.NoError(t, err)
+	_, err = db.Exec(
+		"INSERT INTO clusterevents (id, clustername, sourceid, payload, createat) VALUES ($1, $2, $3, $4, $5)",
+		refID, nodeA.currentClusterName(), nodeA.GetClusterId(), storedBytes, model.GetMillis(),
+	)
+	require.NoError(t, err)
+
+	legacyRefEnv := &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindRef,
+		SourceID: nodeA.GetClusterId(),
+		// Event intentionally empty to simulate a Slice 1A sender!
+		RefID: refID,
+	}
+	broadcastCh := nodeA.activeBroadcastCh
+	signedLegacy := signTestEnvelope(t, nodeB, broadcastCh, legacyRefEnv)
+	_, err = db.Exec("SELECT pg_notify($1, $2)", broadcastCh, string(signedLegacy))
+	require.NoError(t, err)
+
+	// Immediately follow with an inline broadcast plugin event from the same sender.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "2"},
+		Data:  []byte("inline-after-legacy-ref"),
+	})
+
+	select {
+	case <-firstStart:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for legacy untagged kindRef plugin event 1 to start")
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	releaseFirst()
+
+	select {
+	case <-doneSecond:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inline plugin event 2 to complete")
+	}
+
+	assert.False(t, overlap.Load(), "legacy untagged kindRef and inline plugin event from the same sender must never overlap")
+	mu.Lock()
+	gotOrder := append([]string(nil), order...)
+	mu.Unlock()
+	assert.Equal(t, []string{"start:1", "end:1", "start:2", "end:2"}, gotOrder,
+		"inline plugin event must not overtake an earlier legacy untagged kindRef plugin event from the same sender")
+}
+
+// Regression test for Finding 6(b): Shutdown() must complete within the bounded shutdown timeout
+// even when a legacy untagged kindRef plugin callback is permanently blocked.
+func TestP2PLegacyUntaggedKindRefStalledPluginDoesNotHangShutdown(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-legacy-ref-stall-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB.listenerCloseWaitTimeout = 250 * time.Millisecond
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(_ *model.ClusterMessage) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	refID := model.NewId()
+	storedBytes, err := encodeStoredClusterMessage(&storedClusterMessage{
+		Event: model.ClusterEventPluginEvent,
+		Props: map[string]string{"seq": "stalled-legacy"},
+		Data:  bytes.Repeat([]byte("STALL-LEGACY-"), 1024),
+	})
+	require.NoError(t, err)
+	_, err = db.Exec(
+		"INSERT INTO clusterevents (id, clustername, sourceid, payload, createat) VALUES ($1, $2, $3, $4, $5)",
+		refID, nodeA.currentClusterName(), nodeA.GetClusterId(), storedBytes, model.GetMillis(),
+	)
+	require.NoError(t, err)
+
+	signedLegacy := signTestEnvelope(t, nodeB, nodeA.activeBroadcastCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindRef,
+		SourceID: nodeA.GetClusterId(),
+		RefID:    refID,
+	})
+	_, err = db.Exec("SELECT pg_notify($1, $2)", nodeA.activeBroadcastCh, string(signedLegacy))
+	require.NoError(t, err)
+
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for legacy untagged kindRef plugin handler to start")
+	}
+
+	start := time.Now()
+	nodeB.Shutdown()
+	assert.Less(t, time.Since(start), 2*time.Second,
+		"Shutdown must stay bounded when a legacy untagged kindRef plugin callback is stalled")
+}
