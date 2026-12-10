@@ -15,6 +15,7 @@ import emoji from './emoji';
 import i18n from './i18n';
 import lhs from './lhs';
 import marketplace from './marketplace';
+import mobileQRLogin from './mobile_qr_login';
 import modals from './modals';
 import notice from './notice';
 import onboardingTasks from './onboarding_tasks';
@@ -46,6 +47,7 @@ export default combineReducers({
     channelSelectorModal,
     settings,
     marketplace,
+    mobileQRLogin,
     channelSidebar,
     productRail,
     onboardingTasks,

@@ -1,11 +1,13 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import Emm from '@mattermost/react-native-emm';
 import {defineMessages, type IntlShape} from 'react-intl';
 import {Alert, DeviceEventEmitter, type AlertButton} from 'react-native';
 
 import {cancelSessionNotification, findSession} from '@actions/local/session';
 import {doPing} from '@actions/remote/general';
+import * as ClientConstants from '@client/rest/constants';
 import {Database, Events} from '@constants';
 import {SYSTEM_IDENTIFIERS} from '@constants/database';
 import {HTTP_UNAUTHORIZED} from '@constants/network';
@@ -14,7 +16,7 @@ import {
     clearAndroidDeferredPushSync,
     rotateAndroidServerSessionEpoch,
 } from '@init/android_push_provider';
-import {noteLivePreauthSecretHeader} from '@init/credentials';
+import {noteLivePreauthSecretHeader, removeServerCredentials, setServerCredentials} from '@init/credentials';
 import {
     getDeviceTokenForLogin,
     resetServerSessionSyncConfirmation,
@@ -35,7 +37,7 @@ import {scheduleExpiredNotification} from '@utils/notification';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {type SAMLChallenge} from '@utils/saml_challenge';
 import {getCSRFFromCookie} from '@utils/security';
-import {getServerUrlAfterRedirect} from '@utils/url';
+import {getServerUrlAfterRedirect, removeProtocol} from '@utils/url';
 
 import {loginEntry} from './entry';
 import {cancelForegroundPushReconciliation} from './entry/common';
@@ -322,11 +324,14 @@ const completeSSOLogin = async (serverUrl: string, serverDisplayName: string, se
                 displayName: serverDisplayName,
             },
         });
+        if (!server) {
+            return {error: 'Failed to create server database', failed: true};
+        }
 
         const user = userData || await client.getMe();
 
-        await server?.operator.handleUsers({users: [user], prepareRecordsOnly: false});
-        await server?.operator.handleSystem({
+        await server.operator.handleUsers({users: [user], prepareRecordsOnly: false});
+        await server.operator.handleSystem({
             systems: [{
                 id: Database.SYSTEM_IDENTIFIERS.CURRENT_USER_ID,
                 value: user.id,
@@ -468,19 +473,25 @@ export const getUserLoginType = async (serverUrl: string, loginId: string) => {
     }
 };
 
-export const magicLinkLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse> => {
+const resolveServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
     const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl);
-    let serverUrlToUse;
     if (httpsHeadRequest.error || !httpsHeadRequest.url) {
         // Retry with HTTP
         const httpHeadRequest = await getServerUrlAfterRedirect(serverUrl, true);
         if (httpHeadRequest.error || !httpHeadRequest.url) {
-            return {error: httpsHeadRequest.error || httpHeadRequest.error || 'empty server url', failed: true};
+            return {error: httpsHeadRequest.error || httpHeadRequest.error || 'empty server url'};
         }
-        serverUrlToUse = httpHeadRequest.url;
-    } else {
-        serverUrlToUse = httpsHeadRequest.url;
+        return {url: httpHeadRequest.url};
     }
+    return {url: httpsHeadRequest.url};
+};
+
+export const magicLinkLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse> => {
+    const resolved = await resolveServerUrl(serverUrl);
+    if ('error' in resolved) {
+        return {error: resolved.error, failed: true};
+    }
+    const serverUrlToUse = resolved.url;
 
     const database = DatabaseManager.appDatabase?.database;
     if (!database) {
@@ -548,4 +559,165 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     } catch (error) {
         return {error, failed: false};
     }
+};
+
+const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
+
+const isServerBlockedByManagedConfig = (targetUrl: string): boolean => {
+    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+    if (managedConfig?.allowOtherServers !== 'false' || !managedConfig?.serverUrl) {
+        return false;
+    }
+    return normalizeServerUrlForCompare(managedConfig.serverUrl) !== normalizeServerUrlForCompare(targetUrl);
+};
+
+const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
+    const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl, false);
+    if (httpsHeadRequest.error || !httpsHeadRequest.url || !httpsHeadRequest.url.toLowerCase().startsWith('https://')) {
+        return {error: httpsHeadRequest.error || new Error('HTTPS is required for mobile QR login')};
+    }
+    return {url: httpsHeadRequest.url};
+};
+
+export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {emmDenied: true} | {error: unknown}> => {
+    if (isServerBlockedByManagedConfig(serverUrl)) {
+        return {emmDenied: true};
+    }
+
+    const resolved = await resolveMobileQrServerUrl(serverUrl);
+    if ('error' in resolved) {
+        return {error: resolved.error};
+    }
+
+    if (isServerBlockedByManagedConfig(resolved.url)) {
+        return {emmDenied: true};
+    }
+
+    // createClient replaces a loaded server's client, which would drop its credentials.
+    const existingServerUrl = DatabaseManager.searchUrl(resolved.url);
+    if (existingServerUrl) {
+        return {alreadySignedIn: existingServerUrl};
+    }
+
+    try {
+        const client = await NetworkManager.createClient(resolved.url, undefined);
+        const preview = await client.getMobileQrLoginPreview(token);
+        return {preview, serverUrl: resolved.url};
+    } catch (error) {
+        logDebug('error on getMobileQrLoginPreview', getFullErrorMessage(error));
+        return {error};
+    }
+};
+
+const mobileQrResolvedServerQueue = new Map<string, Promise<unknown>>();
+
+const runSerializedMobileQrForResolvedServer = <T>(resolvedServerUrl: string, task: () => Promise<T>): Promise<T> => {
+    const key = resolvedServerUrl.replace(/\/+$/, '').toLowerCase();
+    const previous = mobileQrResolvedServerQueue.get(key) || Promise.resolve();
+    const run = previous.catch(() => undefined).then(task);
+    const tail = run.catch(() => undefined);
+    mobileQrResolvedServerQueue.set(key, tail);
+    tail.then(() => {
+        if (mobileQrResolvedServerQueue.get(key) === tail) {
+            mobileQrResolvedServerQueue.delete(key);
+        }
+    });
+    return run;
+};
+
+export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; emmDenied?: boolean; redeemAttempted?: boolean}> => {
+    if (isServerBlockedByManagedConfig(serverUrl)) {
+        return {emmDenied: true, failed: true, redeemAttempted: false};
+    }
+
+    const resolved = await resolveMobileQrServerUrl(serverUrl);
+    if ('error' in resolved) {
+        return {error: resolved.error, failed: true, redeemAttempted: false};
+    }
+    const serverUrlToUse = resolved.url;
+
+    if (isServerBlockedByManagedConfig(serverUrlToUse)) {
+        return {emmDenied: true, failed: true, redeemAttempted: false};
+    }
+
+    return runSerializedMobileQrForResolvedServer(serverUrlToUse, async () => {
+        // Re-check after URL resolution and queue entry in case another sign-in completed while resolving redirects.
+        const existingServerUrl = DatabaseManager.searchUrl(serverUrlToUse);
+        if (existingServerUrl) {
+            return {alreadySignedIn: existingServerUrl, failed: false, redeemAttempted: false};
+        }
+
+        const database = DatabaseManager.appDatabase?.database;
+        if (!database) {
+            return {error: 'App database not found', failed: true, redeemAttempted: false};
+        }
+
+        let client: Client | undefined;
+        let config: ClientConfig;
+        let user: UserProfile;
+        let deviceId = '';
+        let redeemAttempted = false;
+        let credentialsStored = false;
+        const rollbackPostRedeem = async (destroyDatabase: boolean) => {
+            if (client) {
+                try {
+                    await client.logout();
+                } catch {
+                    // Best-effort server session revocation during rollback.
+                }
+            }
+            NetworkManager.invalidateClient(serverUrlToUse);
+            await removeServerCredentials(serverUrlToUse).catch(() => undefined);
+            if (destroyDatabase) {
+                await DatabaseManager.destroyServerDatabase(serverUrlToUse).catch(() => undefined);
+            }
+        };
+
+        try {
+            client = await NetworkManager.createClient(serverUrlToUse, undefined);
+            config = await client.getClientConfigOld();
+            deviceId = await getDeviceToken();
+            const loginDeviceId = getDeviceTokenForLogin(deviceId);
+            const voipDeviceId = await getVoIPDeviceToken();
+
+            redeemAttempted = true;
+            const {token: sessionToken, csrf} = await client.loginByMobileQrToken(token, loginDeviceId, voipDeviceId);
+            credentialsStored = true;
+            client.setClientCredentials(sessionToken, undefined);
+            client.setCSRFToken(csrf);
+            await setServerCredentials(serverUrlToUse, sessionToken);
+
+            user = await client.getMe();
+
+            // Check push notification capability (similar to normal login flow)
+            const pingResult = await doPing(
+                serverUrlToUse,
+                true, // verifyPushProxy
+                undefined, // timeoutInterval
+                undefined, // preauthSecret
+                client, // client
+            );
+            if (!pingResult.error && pingResult.canReceiveNotifications) {
+                const intl = getIntlShape(user.locale);
+                await canReceiveNotifications(serverUrlToUse, pingResult.canReceiveNotifications as string, intl);
+            }
+        } catch (error) {
+            logDebug('error on mobileQrLogin', getFullErrorMessage(error));
+            const hasClientAuth = Boolean(client?.requestHeaders?.[ClientConstants.HEADER_AUTH]);
+            if (credentialsStored || (redeemAttempted && hasClientAuth)) {
+                await rollbackPostRedeem(false);
+            }
+            return {error, failed: true, redeemAttempted};
+        }
+
+        const result = await completeSSOLogin(serverUrlToUse, config.SiteName, config.DiagnosticId, client, user);
+        if (result.failed) {
+            await rollbackPostRedeem(true);
+            return {...result, redeemAttempted};
+        }
+        if (deviceId && !getDeviceTokenForLogin(deviceId)) {
+            await syncSessionPropsForServer(serverUrlToUse, {force: false});
+        }
+        return {...result, redeemAttempted};
+    });
 };

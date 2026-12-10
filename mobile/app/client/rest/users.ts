@@ -20,6 +20,8 @@ export interface ClientUsersMix {
     login: (loginId: string, password: string, token?: string, deviceId?: string, voipDeviceId?: string, ldapOnly?: boolean) => Promise<UserProfile>;
     loginById: (id: string, password: string, token?: string, deviceId?: string, voipDeviceId?: string) => Promise<UserProfile>;
     loginByMagicLinkLogin: (token: string, deviceId?: string, voipDeviceId?: string) => Promise<UserProfile>;
+    loginByMobileQrToken: (token: string, deviceId?: string, voipDeviceId?: string) => Promise<{token: string; csrf: string}>;
+    getMobileQrLoginPreview: (token: string) => Promise<MobileQrLoginPreview>;
     loginByIntune: (accessToken: string, deviceId?: string, voipDeviceId?: string) => Promise<UserProfile>;
     logout: () => Promise<any>;
     getProfiles: (page?: number, perPage?: number, options?: Record<string, any>) => Promise<UserProfile[]>;
@@ -206,6 +208,51 @@ const ClientUsers = <TBase extends Constructor<ClientBase>>(superclass: TBase) =
         );
 
         return resp?.data;
+    };
+
+    loginByMobileQrToken = async (token: string, deviceId = '', voipDeviceId = '') => {
+        const body = {
+            token,
+            device_id: deviceId,
+            voip_device_id: voipDeviceId,
+        };
+
+        const resp = await this.doFetch(
+            `${this.getUsersRoute()}/login/mobile_qr`,
+            {
+                method: 'post',
+                body,
+                headers: {'Cache-Control': 'no-store'},
+            },
+            false,
+        );
+
+        const data = resp?.data as Record<string, unknown> | undefined;
+        if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.token !== 'string' || data.token.length === 0) {
+            throw new Error('Invalid mobile QR login response');
+        }
+
+        // Expected shape: { token: string, csrf: string }
+        return data as {token: string; csrf: string};
+    };
+
+    getMobileQrLoginPreview = async (token: string): Promise<MobileQrLoginPreview> => {
+        const resp = await this.doFetch(
+            `${this.getUsersRoute()}/login/mobile_qr/preview`,
+            {
+                method: 'post',
+                body: {token},
+                headers: {'Cache-Control': 'no-store'},
+            },
+            false,
+        );
+
+        const data = resp?.data as Record<string, unknown> | undefined;
+        if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.username !== 'string' || data.username.length === 0) {
+            throw new Error('Invalid mobile QR login preview response');
+        }
+
+        return data as unknown as MobileQrLoginPreview;
     };
 
     logout = async () => {

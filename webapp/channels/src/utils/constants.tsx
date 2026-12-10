@@ -307,6 +307,8 @@ export const ActionTypes = keyMirror({
     AGENT_HARNESS_SCHEDULE_DELETED: null,
     MODAL_CLOSE: null,
 
+    MOBILE_QR_LOGIN_REDEEMED: null,
+
     SELECT_CHANNEL_WITH_MEMBER: null,
     SET_LAST_UNREAD_CHANNEL: null,
     UPDATE_CHANNEL_LAST_VIEWED_AT: null,
@@ -426,6 +428,7 @@ export const ModalIdentifiers = {
     LEAVE_TEAM: 'leave_team',
     RENAME_CHANNEL: 'rename_channel',
     USER_SETTINGS: 'user_settings',
+    MOBILE_QR_LOGIN: 'mobile_qr_login',
     AGENT_ENVIRONMENT: 'agent_environment',
     AGENT_NEW_THREAD: 'agent_new_thread',
     QUICK_SWITCH: 'quick_switch',

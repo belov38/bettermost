@@ -1099,6 +1099,55 @@ func (c *Client4) LoginWithDesktopToken(ctx context.Context, token, deviceId str
 	return DecodeJSONFromResponse[*User](r)
 }
 
+// CreateMobileQRLoginToken asks the server for a short-lived code that signs a mobile device in as the current user.
+func (c *Client4) CreateMobileQRLoginToken(ctx context.Context) (*MobileQRLoginToken, *Response, error) {
+	r, err := c.doAPIPost(ctx, c.userRoute(Me).Join("mobile_login_token"), "")
+	if err != nil {
+		return nil, BuildResponse(r), err
+	}
+	defer closeBody(r)
+	return DecodeJSONFromResponse[*MobileQRLoginToken](r)
+}
+
+// LoginWithMobileQRToken redeems a code created by CreateMobileQRLoginToken and stores the new session token on the client.
+func (c *Client4) LoginWithMobileQRToken(ctx context.Context, token, deviceId, voipDeviceId string) (*MobileQRLoginResponse, *Response, error) {
+	m := make(map[string]string)
+	m["token"] = token
+	m["device_id"] = deviceId
+	m["voip_device_id"] = voipDeviceId
+	r, err := c.doAPIPostJSON(ctx, c.usersRoute().Join("login", "mobile_qr"), m)
+	if err != nil {
+		return nil, BuildResponse(r), err
+	}
+	defer closeBody(r)
+	res, resp, err := DecodeJSONFromResponse[*MobileQRLoginResponse](r)
+	if err != nil {
+		return nil, resp, err
+	}
+	if res == nil || res.Token == "" {
+		return nil, resp, errors.New("missing token in mobile QR login response")
+	}
+	if headerToken := r.Header.Get(HeaderToken); headerToken != "" && headerToken != res.Token {
+		return nil, resp, errors.New("token header mismatch in mobile QR login response")
+	}
+
+	c.AuthToken = res.Token
+	c.AuthType = HeaderBearer
+
+	return res, resp, nil
+}
+
+// PreviewMobileQRLoginToken returns whom a code created by CreateMobileQRLoginToken would sign in, without consuming it.
+func (c *Client4) PreviewMobileQRLoginToken(ctx context.Context, token string) (*MobileQRLoginPreview, *Response, error) {
+	m := map[string]string{"token": token}
+	r, err := c.doAPIPostJSON(ctx, c.usersRoute().Join("login", "mobile_qr", "preview"), m)
+	if err != nil {
+		return nil, BuildResponse(r), err
+	}
+	defer closeBody(r)
+	return DecodeJSONFromResponse[*MobileQRLoginPreview](r)
+}
+
 func (c *Client4) LoginType(ctx context.Context, loginId string) (*LoginTypeResponse, *Response, error) {
 	m := make(map[string]string)
 	m["login_id"] = loginId

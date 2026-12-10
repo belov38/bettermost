@@ -215,6 +215,85 @@ describe('ClientUsers', () => {
         expect(client.doFetch).toHaveBeenCalledWith(expectedUrl, defaultExpectedOptions, false);
     });
 
+    test('loginByMobileQrToken', async () => {
+        const token = 'a'.repeat(64);
+        const expectedUrl = `${client.getUsersRoute()}/login/mobile_qr`;
+        jest.mocked(client.doFetch).mockResolvedValueOnce({data: {token: 'session-token', csrf: 'csrf-token'}});
+
+        const result = await client.loginByMobileQrToken(token, 'deviceId', 'voipDeviceId');
+
+        expect(client.doFetch).toHaveBeenCalledWith(expectedUrl, {
+            method: 'post',
+            body: {token, device_id: 'deviceId', voip_device_id: 'voipDeviceId'},
+            headers: {'Cache-Control': 'no-store'},
+        }, false);
+        expect(result).toEqual({token: 'session-token', csrf: 'csrf-token'});
+
+        jest.mocked(client.doFetch).mockResolvedValueOnce({data: {token: 'session-token', csrf: 'csrf-token'}});
+        await client.loginByMobileQrToken(token);
+        expect(client.doFetch).toHaveBeenLastCalledWith(expectedUrl, {
+            method: 'post',
+            body: {token, device_id: '', voip_device_id: ''},
+            headers: {'Cache-Control': 'no-store'},
+        }, false);
+    });
+
+    test.each([
+        ['missing response', undefined],
+        ['missing data', {ok: true, code: 200}],
+        ['non-object data', {ok: true, code: 200, data: '<html>ok</html>'}],
+        ['empty token', {ok: true, code: 200, data: {token: '', csrf: 'csrf-token'}}],
+        ['non-string token', {ok: true, code: 200, data: {token: 123, csrf: 'csrf-token'}}],
+    ])('loginByMobileQrToken rejects invalid 200 response (%s)', async (_label, response) => {
+        const token = 'secret-qr-token-' + 'a'.repeat(48);
+        jest.mocked(client.doFetch).mockResolvedValueOnce(response as never);
+
+        let caught: unknown;
+        try {
+            await client.loginByMobileQrToken(token);
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).message).not.toContain(token);
+    });
+
+    test('getMobileQrLoginPreview', async () => {
+        const token = 'a'.repeat(64);
+        const expectedUrl = `${client.getUsersRoute()}/login/mobile_qr/preview`;
+        const preview = {username: 'alice', display_name: 'Alice Smith', site_name: 'Bettermost'};
+        jest.mocked(client.doFetch).mockResolvedValueOnce({data: preview});
+
+        const result = await client.getMobileQrLoginPreview(token);
+
+        expect(client.doFetch).toHaveBeenCalledWith(expectedUrl, {
+            method: 'post',
+            body: {token},
+            headers: {'Cache-Control': 'no-store'},
+        }, false);
+        expect(result).toEqual(preview);
+    });
+
+    test.each([
+        ['missing response', undefined],
+        ['missing data', {ok: true, code: 200}],
+        ['non-object data', {ok: true, code: 200, data: '<html>ok</html>'}],
+        ['empty username', {ok: true, code: 200, data: {username: '', display_name: 'Alice', site_name: 'Bettermost'}}],
+        ['non-string username', {ok: true, code: 200, data: {username: 42, display_name: 'Alice', site_name: 'Bettermost'}}],
+    ])('getMobileQrLoginPreview rejects invalid 200 response (%s)', async (_label, response) => {
+        const token = 'secret-qr-token-' + 'a'.repeat(48);
+        jest.mocked(client.doFetch).mockResolvedValueOnce(response as never);
+
+        let caught: unknown;
+        try {
+            await client.getMobileQrLoginPreview(token);
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect((caught as Error).message).not.toContain(token);
+    });
+
     test('logout', async () => {
         const expectedUrl = `${client.getUsersRoute()}/logout`;
         const expectedOptions = {method: 'post'};

@@ -22,6 +22,7 @@ import type {Index} from 'utils/admin_console_index';
 import {getHistory} from 'utils/browser_history';
 
 import type AdminDefinition from '../admin_definition';
+import type {Check} from '../types';
 
 import type {PropsFromRedux} from './index';
 
@@ -122,8 +123,19 @@ class AdminSidebar extends React.PureComponent<Props, State> {
         document.title = this.props.intl.formatMessage({id: 'sidebar_right_menu.console', defaultMessage: 'System Console'}) + currentSiteName;
     };
 
+    isDefinitionHidden = (check: Check | undefined): boolean => {
+        if (!check) {
+            return false;
+        }
+        if (typeof check === 'function') {
+            const {config, license, buildEnterpriseReady, consoleAccess, cloud, isCurrentUserSystemAdmin} = this.props;
+            return check(config, this.state, license, buildEnterpriseReady, consoleAccess, cloud, isCurrentUserSystemAdmin);
+        }
+        return Boolean(check);
+    };
+
     visibleSections = () => {
-        const {config, license, buildEnterpriseReady, consoleAccess, adminDefinition, cloud, isCurrentUserSystemAdmin} = this.props;
+        const {adminDefinition} = this.props;
         const isVisible = (item: any) => {
             if (!item.schema) {
                 return false;
@@ -133,7 +145,7 @@ class AdminSidebar extends React.PureComponent<Props, State> {
                 return false;
             }
 
-            if (item.isHidden && item.isHidden(config, this.state, license, buildEnterpriseReady, consoleAccess, cloud, isCurrentUserSystemAdmin)) {
+            if (this.isDefinitionHidden(item.isHidden)) {
                 return false;
             }
             return true;
@@ -150,13 +162,10 @@ class AdminSidebar extends React.PureComponent<Props, State> {
     };
 
     renderRootMenu = (definition: typeof AdminDefinition) => {
-        const {config, license, buildEnterpriseReady, consoleAccess, cloud, isCurrentUserSystemAdmin} = this.props;
+        const {cloud} = this.props;
         const sidebarSections: JSX.Element[] = [];
         Object.entries(definition).forEach(([key, section]) => {
-            let isSectionHidden = false;
-            if (section.isHidden) {
-                isSectionHidden = typeof section.isHidden === 'function' ? section.isHidden(config, this.state, license, buildEnterpriseReady, consoleAccess, cloud, isCurrentUserSystemAdmin) : Boolean(section.isHidden);
-            }
+            const isSectionHidden = this.isDefinitionHidden(section.isHidden);
             if (!isSectionHidden) {
                 const sidebarItems: JSX.Element[] = [];
                 Object.entries(section.subsections).forEach(([subKey, item]) => {
@@ -164,10 +173,8 @@ class AdminSidebar extends React.PureComponent<Props, State> {
                         return;
                     }
 
-                    if (item.isHidden) {
-                        if (typeof item.isHidden === 'function' ? item.isHidden(config, this.state, license, buildEnterpriseReady, consoleAccess, cloud, isCurrentUserSystemAdmin) : Boolean(item.isHidden)) {
-                            return;
-                        }
+                    if (this.isDefinitionHidden(item.isHidden)) {
+                        return;
                     }
 
                     if (this.state.sections !== null) {

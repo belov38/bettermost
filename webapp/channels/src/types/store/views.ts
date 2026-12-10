@@ -58,6 +58,13 @@ export type EditingPostDetails = {
     show: boolean;
 };
 
+export type MobileQRLoginRedeemed = {
+    sourceSessionId: string;
+    sessionId: string;
+    platform: string;
+    os: string;
+};
+
 export type ViewsState = {
     admin: {
         navigationBlock: {
@@ -142,6 +149,10 @@ export type ViewsState = {
     };
 
     i18n: I18nState;
+
+    mobileQRLogin: {
+        redeemedBySourceSessionId: Record<string, MobileQRLoginRedeemed>;
+    };
 
     lhs: LhsViewState;
 

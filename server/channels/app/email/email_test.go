@@ -4,11 +4,21 @@
 package email
 
 import (
+	"bytes"
+	"encoding/base64"
 	"html"
+	"io"
+	"mime"
+	"mime/multipart"
+	"mime/quotedprintable"
+	"net"
+	stdmail "net/mail"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -442,6 +452,181 @@ func TestSendCloudWelcomeEmail(t *testing.T) {
 		require.NoError(t, err)
 
 		verifyMailbox(t)
+	})
+}
+
+type capturedSMTPMessage struct {
+	From string
+	To   []string
+	Raw  []byte
+}
+
+func startTestSMTPServer(t *testing.T, rejectData bool) (string, string, <-chan capturedSMTPMessage) {
+	t.Helper()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { l.Close() })
+
+	messages := make(chan capturedSMTPMessage, 4)
+	go func() {
+		for {
+			conn, acceptErr := l.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				c := textproto.NewConn(conn)
+				_ = c.PrintfLine("220 localhost ESMTP")
+
+				var msg capturedSMTPMessage
+				for {
+					line, readErr := c.ReadLine()
+					if readErr != nil {
+						return
+					}
+					upper := strings.ToUpper(line)
+					switch {
+					case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
+						_ = c.PrintfLine("250 localhost")
+					case strings.HasPrefix(upper, "MAIL FROM:"):
+						msg.From = strings.TrimSpace(line[len("MAIL FROM:"):])
+						_ = c.PrintfLine("250 OK")
+					case strings.HasPrefix(upper, "RCPT TO:"):
+						msg.To = append(msg.To, strings.TrimSpace(line[len("RCPT TO:"):]))
+						_ = c.PrintfLine("250 OK")
+					case upper == "DATA":
+						if rejectData {
+							_ = c.PrintfLine("554 Transaction failed")
+							continue
+						}
+						_ = c.PrintfLine("354 End data with <CR><LF>.<CR><LF>")
+						raw, dotErr := c.ReadDotBytes()
+						if dotErr != nil {
+							return
+						}
+						msg.Raw = raw
+						_ = c.PrintfLine("250 OK")
+						messages <- msg
+						msg = capturedSMTPMessage{}
+					case strings.HasPrefix(upper, "QUIT"):
+						_ = c.PrintfLine("221 Bye")
+						return
+					default:
+						_ = c.PrintfLine("250 OK")
+					}
+				}
+			}()
+		}
+	}()
+
+	host, port, err := net.SplitHostPort(l.Addr().String())
+	require.NoError(t, err)
+	return host, port, messages
+}
+
+func extractEmailParts(t *testing.T, raw []byte) (subject, to, textBody, htmlBody string) {
+	t.Helper()
+
+	msg, err := stdmail.ReadMessage(bytes.NewReader(raw))
+	require.NoError(t, err)
+
+	subject, err = (&mime.WordDecoder{}).DecodeHeader(msg.Header.Get("Subject"))
+	require.NoError(t, err)
+	to = msg.Header.Get("To")
+
+	var walkPart func(header textproto.MIMEHeader, body io.Reader)
+	walkPart = func(header textproto.MIMEHeader, body io.Reader) {
+		mediaType, params, mtErr := mime.ParseMediaType(header.Get("Content-Type"))
+		require.NoError(t, mtErr)
+
+		if strings.HasPrefix(mediaType, "multipart/") {
+			mr := multipart.NewReader(body, params["boundary"])
+			for {
+				part, partErr := mr.NextPart()
+				if partErr == io.EOF {
+					return
+				}
+				require.NoError(t, partErr)
+				walkPart(part.Header, part)
+				part.Close()
+			}
+		}
+
+		reader := body
+		switch strings.ToLower(header.Get("Content-Transfer-Encoding")) {
+		case "quoted-printable":
+			reader = quotedprintable.NewReader(body)
+		case "base64":
+			reader = base64.NewDecoder(base64.StdEncoding, body)
+		}
+		data, readErr := io.ReadAll(reader)
+		require.NoError(t, readErr)
+
+		switch mediaType {
+		case "text/plain":
+			textBody = string(data)
+		case "text/html":
+			htmlBody = string(data)
+		}
+	}
+
+	walkPart(textproto.MIMEHeader(msg.Header), msg.Body)
+	return subject, to, textBody, htmlBody
+}
+
+func TestSendMobileQRLoginEmail(t *testing.T) {
+	mainHelper.Parallel(t)
+
+	t.Run("delivers email with expected subject and body", func(t *testing.T) {
+		th := Setup(t).InitBasic(t)
+		smtpHost, smtpPort, delivered := startTestSMTPServer(t, false)
+		th.UpdateConfig(t, func(cfg *model.Config) {
+			*cfg.EmailSettings.SMTPServer = smtpHost
+			*cfg.EmailSettings.SMTPPort = smtpPort
+		})
+
+		emailTo := "mobileqr" + model.NewId() + "@example.com"
+		loginTime := time.Date(2026, time.December, 1, 16, 30, 0, 0, time.UTC)
+
+		err := th.service.SendMobileQRLoginEmail(emailTo, th.BasicUser.Locale, "https://example.com", "Android, Android 14", loginTime)
+		require.NoError(t, err)
+
+		var msg capturedSMTPMessage
+		select {
+		case msg = <-delivered:
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "expected mobile QR login email to be delivered")
+		}
+
+		require.Len(t, msg.To, 1)
+		require.Contains(t, msg.To[0], emailTo)
+
+		subject, to, textBody, htmlBody := extractEmailParts(t, msg.Raw)
+		require.Contains(t, to, emailTo)
+		require.Contains(t, subject, "A mobile device signed in to your account")
+		require.Contains(t, textBody, "Android, Android 14")
+		require.Contains(t, textBody, "Tue, 01 Dec 2026 16:30:00 UTC")
+		require.Contains(t, htmlBody, "Android, Android 14")
+		require.Contains(t, htmlBody, "Tue, 01 Dec 2026 16:30:00 UTC")
+		require.NotContains(t, subject+textBody+htmlBody, "Mattermost")
+	})
+
+	t.Run("returns error when SMTP delivery fails", func(t *testing.T) {
+		th := Setup(t).InitBasic(t)
+		smtpHost, smtpPort, delivered := startTestSMTPServer(t, true)
+		th.UpdateConfig(t, func(cfg *model.Config) {
+			*cfg.EmailSettings.SMTPServer = smtpHost
+			*cfg.EmailSettings.SMTPPort = smtpPort
+		})
+
+		emailTo := "mobileqr" + model.NewId() + "@example.com"
+		loginTime := time.Date(2026, time.December, 1, 16, 30, 0, 0, time.UTC)
+
+		err := th.service.SendMobileQRLoginEmail(emailTo, th.BasicUser.Locale, "https://example.com", "Android, Android 14", loginTime)
+		require.Error(t, err)
+		require.Empty(t, delivered)
 	})
 }
 
