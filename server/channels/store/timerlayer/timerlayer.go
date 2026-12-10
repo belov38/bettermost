@@ -1715,6 +1715,38 @@ func (s *TimerLayerAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ClaimResolvedRuntimeRequestReplay(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClaimResolvedRuntimeRequestReplay", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.CTX, runID string, envID string, expectedNodeID string, requireNodeMatch bool, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.InterruptRunIfEnvNodeMatches(rctx, runID, envID, expectedNodeID, requireNodeMatch, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptRunIfEnvNodeMatches", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
 	start := time.Now()
 

@@ -860,6 +860,46 @@ func (m *memHarnessStore) interruptExecutingRunsLocked(envID string, errorCode s
 	return count
 }
 
+func (m *memHarnessStore) InterruptRunIfEnvNodeMatches(_ request.CTX, runID string, envID string, expectedNodeID string, requireNodeMatch bool, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if runID == "" || envID == "" {
+		return false, nil
+	}
+	run, ok := m.runs[runID]
+	if !ok || run == nil {
+		return false, nil
+	}
+	if run.Status != model.AgentRunStatusRunning &&
+		run.Status != model.AgentRunStatusWaitingApproval &&
+		run.Status != model.AgentRunStatusWaitingInput {
+		return false, nil
+	}
+	th := m.threads[run.AgentThreadId]
+	if th == nil || th.EnvironmentId != envID {
+		return false, nil
+	}
+	env, envOK := m.envs[envID]
+	if !envOK || env.DeleteAt != 0 {
+		return false, nil
+	}
+	if requireNodeMatch {
+		if expectedNodeID == "" || env.ConnectedNodeId != expectedNodeID {
+			return false, nil
+		}
+	} else if expectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != expectedNodeID {
+		return false, nil
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	run.Status = model.AgentRunStatusInterrupted
+	run.ErrorCode = errorCode
+	run.ErrorMessage = errorMessage
+	run.CompletedAt = completedAt
+	return true, nil
+}
+
 func (m *memHarnessStore) UpsertTurnItem(_ request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1027,6 +1067,36 @@ func (m *memHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(_ request.CTX, i
 		resolvedAt = model.GetMillis()
 	}
 	req.ResolvedAt = resolvedAt
+	return true, nil
+}
+
+func (m *memHarnessStore) ClaimResolvedRuntimeRequestReplay(_ request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 {
+		return false, nil
+	}
+	req, ok := m.requests[id]
+	if !ok || req.Status != expectedStatus || req.ResolvedAt != expectedResolvedAt {
+		return false, nil
+	}
+	if envID != "" {
+		env, envOK := m.envs[envID]
+		if !envOK || env.DeleteAt != 0 {
+			return false, nil
+		}
+		if requireNodeMatch {
+			if expectedNodeID == "" || env.ConnectedNodeId != expectedNodeID {
+				return false, nil
+			}
+		} else if expectedNodeID != "" && env.ConnectedNodeId != "" && env.ConnectedNodeId != expectedNodeID {
+			return false, nil
+		}
+	}
+	if nextResolvedAt <= expectedResolvedAt {
+		nextResolvedAt = expectedResolvedAt + 1
+	}
+	req.ResolvedAt = nextResolvedAt
 	return true, nil
 }
 

@@ -159,6 +159,7 @@ type AgentHarnessStore interface {
 	InterruptAllActiveRuns(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 	InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
 	InterruptExecutingRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error)
+	InterruptRunIfEnvNodeMatches(rctx request.CTX, runID string, envID string, expectedNodeID string, requireNodeMatch bool, errorCode string, errorMessage string, completedAt int64) (bool, error)
 
 	// TurnItems
 	UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error)
@@ -171,6 +172,7 @@ type AgentHarnessStore interface {
 	ListRequestsByRun(rctx request.CTX, runID string) ([]*model.AgentRuntimeRequest, error)
 	ResolveRuntimeRequest(rctx request.CTX, id string, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) error
 	ResolveRuntimeRequestIfEnvNodeMatches(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, status model.AgentRuntimeRequestStatus, response json.RawMessage, resolvedAt int64) (bool, error)
+	ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error)
 	RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error)
 	ExpireAllPendingRequests(rctx request.CTX, envID string, resolvedAt int64) (int64, error)
 	ExpireAllPendingRequestsForNode(rctx request.CTX, envID string, expectedNodeID string, resolvedAt int64) (int64, error)

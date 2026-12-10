@@ -291,9 +291,9 @@ func (o *Orchestrator) sendGenerateTitleToRunner(masterCtx request.CTX, envID st
 	return ErrRunnerNotConnected
 }
 
-func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env *model.AgentEnvironment, intentionalSuspend bool, cancelReason string) {
+func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env *model.AgentEnvironment, intentionalSuspend bool, cancelReason string) (bool, error) {
 	if env == nil {
-		return
+		return true, nil
 	}
 	// Fence token-rotation closes by the old token hash so a delayed close never kills a
 	// replacement runner using the rotated credential. Suspension/deletion/revocation passes
@@ -307,9 +307,9 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash)
 	}
 	if o.runnerRouter == nil {
-		return
+		return true, nil
 	}
-	// Route CloseEnvironment to any live peer named in ConnectedNodeId regardless of env.Status
+	// Route CloseEnvironment to any remote peer named in ConnectedNodeId regardless of env.Status
 	// (including Provisioning/Waking sockets mid-hello and Degraded environments with active
 	// disconnect/grace state on the peer).
 	target := strings.TrimSpace(env.ConnectedNodeId)
@@ -318,28 +318,37 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 			target = strings.TrimSpace(fresh.ConnectedNodeId)
 		}
 	}
-	if target == o.nodeID || !o.runnerRouter.IsPeerLive(target) {
-		target = ""
+	if target == "" || target == o.nodeID {
+		return true, nil
 	}
-	if target != "" {
-		baseCtx := context.Background()
-		if masterCtx != nil && masterCtx.Context() != nil {
-			baseCtx = masterCtx.Context()
+	if !o.runnerRouter.IsPeerLive(target) {
+		if o.runnerRouter.IsPeerPresent(target) {
+			return false, ErrPeerRoutingUnsupported
 		}
-		applied, err := o.runnerRouter.CloseEnvironment(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash)
-		if err != nil && o.host != nil && o.host.Logger() != nil {
-			o.host.Logger().Debug("Failed to route CloseEnvironment to peer node",
+		return false, ErrPeerUnavailable
+	}
+	baseCtx := context.Background()
+	if masterCtx != nil && masterCtx.Context() != nil {
+		baseCtx = masterCtx.Context()
+	}
+	applied, err := o.runnerRouter.CloseEnvironment(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash)
+	if err != nil {
+		if o.host != nil && o.host.Logger() != nil {
+			o.host.Logger().Warn("Failed to route CloseEnvironment to peer node",
 				mlog.String("env_id", env.Id),
 				mlog.String("target_node_id", target),
 				mlog.Err(err),
 			)
-		} else if !applied && o.host != nil && o.host.Logger() != nil {
-			o.host.Logger().Debug("Remote CloseEnvironment fenced out by newer runner credential on peer",
-				mlog.String("env_id", env.Id),
-				mlog.String("target_node_id", target),
-			)
 		}
+		return false, err
 	}
+	if !applied && o.host != nil && o.host.Logger() != nil {
+		o.host.Logger().Debug("Remote CloseEnvironment fenced out by newer runner credential on peer",
+			mlog.String("env_id", env.Id),
+			mlog.String("target_node_id", target),
+		)
+	}
+	return true, nil
 }
 
 func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx request.CTX, envID, runID string) (*RunStreamSnapshot, bool) {

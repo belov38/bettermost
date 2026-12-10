@@ -1148,8 +1148,43 @@ func testAgentHarnessRuntimeRequests(t *testing.T, rctx request.CTX, ss store.St
 	assert.Equal(t, model.AgentRuntimeRequestStatusPending, reqFencedAfter.Status)
 	assert.Equal(t, int64(0), reqFencedAfter.ResolvedAt)
 
-	// Re-resolve reqFenced so the pending count below stays identical for existing assertions.
-	require.NoError(t, hs.ResolveRuntimeRequest(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), model.GetMillis()))
+	// Re-resolve reqFenced, then verify ClaimResolvedRuntimeRequestReplay fences on node + resolvedAt
+	// and blocks any subsequent stale RevertRuntimeRequestToPending with the earlier resolvedAt.
+	reResolvedAt := model.GetMillis()
+	require.NoError(t, hs.ResolveRuntimeRequest(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, json.RawMessage(`{"allow":true}`), reResolvedAt))
+
+	replayWrongNode, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, "other-node", true, model.AgentRuntimeRequestStatusApproved, reResolvedAt, reResolvedAt+10)
+	require.NoError(t, err)
+	assert.False(t, replayWrongNode)
+
+	replayClaimed, err := hs.ClaimResolvedRuntimeRequestReplay(rctx, reqFenced.Id, env1, envOwnerNode, true, model.AgentRuntimeRequestStatusApproved, reResolvedAt, reResolvedAt+10)
+	require.NoError(t, err)
+	assert.True(t, replayClaimed)
+
+	staleRevertAfterReplay, err := hs.RevertRuntimeRequestToPending(rctx, reqFenced.Id, model.AgentRuntimeRequestStatusApproved, reResolvedAt)
+	require.NoError(t, err)
+	assert.False(t, staleRevertAfterReplay, "stale rollback must match 0 rows after replay advanced resolvedAt")
+
+	// Verify InterruptRunIfEnvNodeMatches fences on connectednodeid and executing run status.
+	fencedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId:  th1.Id,
+		DriverKind:     model.AgentDriverCodex,
+		Model:          "gpt-5",
+		Status:         model.AgentRunStatusQueued,
+		TriggerPostId:  model.NewId(),
+		ResponsePostId: model.NewId(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, hs.UpdateRunStatus(rctx, fencedRun.Id, model.AgentRunStatusRunning, "", "", "", nil, 0))
+	intWrongNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, "other-node", true, "runner_disconnected", "lost", model.GetMillis())
+	require.NoError(t, err)
+	assert.False(t, intWrongNode)
+	intRightNode, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
+	require.NoError(t, err)
+	assert.True(t, intRightNode)
+	intAlreadyTerminal, err := hs.InterruptRunIfEnvNodeMatches(rctx, fencedRun.Id, env1, envOwnerNode, true, "runner_disconnected", "lost", model.GetMillis())
+	require.NoError(t, err)
+	assert.False(t, intAlreadyTerminal)
 
 	// ExpireAllPendingRequests expires req2 on env1, leaves req1 (approved) and reqOtherEnv (env2) intact
 	expiredAt := model.GetMillis()

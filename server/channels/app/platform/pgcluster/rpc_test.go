@@ -2056,3 +2056,140 @@ func TestP2PLegacyUntaggedKindRefStalledPluginDoesNotHangShutdown(t *testing.T) 
 	assert.Less(t, time.Since(start), 2*time.Second,
 		"Shutdown must stay bounded when a legacy untagged kindRef plugin callback is stalled")
 }
+
+// Regression test for Finding 7: a blocked plugin callback must NOT stall oversized (overflow)
+// WebSocket publishes (or legacy untagged overflow publishes) from the same sender, and tagged
+// overflow publishes + inline publishes must execute in strict per-sender FIFO order.
+func TestP2PBlockedPluginDoesNotStallOverflowWebSocketPublishAndPreservesFIFO(t *testing.T) {
+	db, dsn := setupTestPostgres(t)
+	clusterName := "rpc-ovf-publish-fifo-" + model.NewId()
+
+	hostA := newRPCTestHost(t, db, "node-a-"+model.NewId(), "host-a", clusterName, dsn)
+	hostB := newRPCTestHost(t, db, "node-b-"+model.NewId(), "host-b", clusterName, dsn)
+
+	nodeA := NewWithHost(hostA, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB := NewWithHost(hostB, WithHeartbeatInterval(100*time.Millisecond), WithPeerTTL(5*time.Second))
+	nodeB.listenerCloseWaitTimeout = 250 * time.Millisecond
+
+	pluginEntered := make(chan struct{})
+	releasePlugin := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-releasePlugin:
+		default:
+			close(releasePlugin)
+		}
+	})
+
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, func(_ *model.ClusterMessage) {
+		select {
+		case <-pluginEntered:
+		default:
+			close(pluginEntered)
+		}
+		<-releasePlugin
+	})
+
+	var (
+		pubMu        sync.Mutex
+		pubOrder     []string
+		pubDone      = make(chan struct{}, 4)
+		legacyPubGot = make(chan struct{}, 1)
+	)
+	nodeB.RegisterClusterMessageHandler(model.ClusterEventPublish, func(msg *model.ClusterMessage) {
+		seq := msg.Props["seq"]
+		if seq == "legacy-ovf" {
+			select {
+			case legacyPubGot <- struct{}{}:
+			default:
+			}
+			return
+		}
+		pubMu.Lock()
+		pubOrder = append(pubOrder, seq)
+		pubMu.Unlock()
+		pubDone <- struct{}{}
+	})
+
+	nodeA.StartInterNodeCommunication()
+	t.Cleanup(nodeA.StopInterNodeCommunication)
+	nodeB.StartInterNodeCommunication()
+	t.Cleanup(nodeB.StopInterNodeCommunication)
+	waitForPeerCount(t, nodeA, 1)
+	waitForPeerCount(t, nodeB, 1)
+
+	// 1. Stall nodeB's plugin worker for sender nodeA.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPluginEvent,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Props:            map[string]string{"seq": "stall-plugin"},
+		Data:             []byte("stall"),
+	})
+	select {
+	case <-pluginEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for plugin callback to stall on nodeB")
+	}
+
+	// 2. While the plugin callback from nodeA is blocked, send an oversized (>15 KB overflow)
+	// WebSocket publish followed immediately by an inline WebSocket publish from nodeA.
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Props:            map[string]string{"seq": "overflow-1"},
+		Data:             bytes.Repeat([]byte("WS-OVERFLOW-"), 1500),
+	})
+	nodeA.SendClusterMessage(&model.ClusterMessage{
+		Event:            model.ClusterEventPublish,
+		SendType:         model.ClusterSendReliable,
+		WaitForAllToSend: true,
+		Props:            map[string]string{"seq": "inline-2"},
+		Data:             []byte(`{"small":true}`),
+	})
+
+	for i := range 2 {
+		select {
+		case <-pubDone:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for WebSocket publish #%d while plugin callback was stalled", i+1)
+		}
+	}
+	pubMu.Lock()
+	gotOrder := append([]string(nil), pubOrder...)
+	pubMu.Unlock()
+	assert.Equal(t, []string{"overflow-1", "inline-2"}, gotOrder,
+		"overflow WebSocket publish must execute immediately and strictly before subsequent inline publish")
+
+	// 3. Also verify a legacy untagged Slice 1A kindRef carrying ClusterEventPublish is NOT blocked
+	// behind the stalled plugin callback!
+	refID := model.NewId()
+	storedBytes, err := encodeStoredClusterMessage(&storedClusterMessage{
+		Event: model.ClusterEventPublish,
+		Props: map[string]string{"seq": "legacy-ovf"},
+		Data:  bytes.Repeat([]byte("LEGACY-WS-"), 1500),
+	})
+	require.NoError(t, err)
+	_, err = db.Exec(
+		"INSERT INTO clusterevents (id, clustername, sourceid, payload, createat) VALUES ($1, $2, $3, $4, $5)",
+		refID, nodeA.currentClusterName(), nodeA.GetClusterId(), storedBytes, model.GetMillis(),
+	)
+	require.NoError(t, err)
+	signedLegacy := signTestEnvelope(t, nodeB, nodeA.activeBroadcastCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindRef,
+		SourceID: nodeA.GetClusterId(),
+		RefID:    refID,
+	})
+	_, err = db.Exec("SELECT pg_notify($1, $2)", nodeA.activeBroadcastCh, string(signedLegacy))
+	require.NoError(t, err)
+
+	select {
+	case <-legacyPubGot:
+	case <-time.After(3 * time.Second):
+		t.Fatal("legacy untagged kindRef carrying ClusterEventPublish was blocked behind stalled plugin callback")
+	}
+
+	close(releasePlugin)
+}

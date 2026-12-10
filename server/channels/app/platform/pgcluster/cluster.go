@@ -141,9 +141,10 @@ type Cluster struct {
 	lastBestEffortDropLog       atomic.Int64
 	suppressedBestEffortDrops   atomic.Int64
 
-	fastLaneQueues []chan *wireEnvelope
-	p2pQueues      []chan *wireEnvelope
-	agentP2PQueues []chan *wireEnvelope
+	fastLaneQueues    []chan *wireEnvelope
+	p2pQueues         []chan *wireEnvelope
+	pluginStageQueues []chan *wireEnvelope
+	agentP2PQueues    []chan *wireEnvelope
 	cacheHealCh    chan struct{}
 	helloWakeCh    chan struct{}
 	rpcSem         chan struct{}
@@ -432,14 +433,17 @@ func (c *Cluster) StartInterNodeCommunication() {
 	workerCount := max(runtime.NumCPU(), 4)
 	fastLaneQueues := make([]chan *wireEnvelope, workerCount)
 	p2pQueues := make([]chan *wireEnvelope, workerCount)
+	pluginStageQueues := make([]chan *wireEnvelope, workerCount)
 	agentP2PQueues := make([]chan *wireEnvelope, workerCount)
 	for i := range workerCount {
 		fastLaneQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 		p2pQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
+		pluginStageQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 		agentP2PQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 	}
 	c.fastLaneQueues = fastLaneQueues
 	c.p2pQueues = p2pQueues
+	c.pluginStageQueues = pluginStageQueues
 	c.agentP2PQueues = agentP2PQueues
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
@@ -504,9 +508,16 @@ func (c *Cluster) StartInterNodeCommunication() {
 	// Start dedicated sharded P2P/plugin workers (1 worker per per-sender FIFO shard queue) so P2P
 	// and broadcast plugin events preserve strict per-sender FIFO ordering without blocking cache/WS
 	// fast lanes. Tracked on p2pWG (bounded shutdown wait) so a stalled plugin callback cannot wedge Stop.
-	for _, p2pQ := range p2pQueues {
+	for i, p2pQ := range p2pQueues {
 		p2pWG.Add(1)
 		go c.p2pWorker(runCtx, p2pQ, p2pWG)
+
+		// Lightweight per-sender classifier/staging worker (never invokes plugin callbacks, exits
+		// promptly on runCtx cancel) that fetches untagged legacy Slice 1A kindRef envelopes off the
+		// blocked plugin lane and routes non-plugin overflow traffic to fastLaneQueues while preserving
+		// strict per-sender FIFO order across legacy/targeted/broadcast plugin events.
+		c.wg.Add(1)
+		go c.pluginStageWorker(runCtx, pluginStageQueues[i], p2pQ, fastLaneQueues[i], cacheHealCh)
 	}
 	// Keep encrypted agent runner commands/replies on their own sharded lane so a stalled plugin
 	// callback on p2pQueues cannot head-of-line block runner RPCs from the same sender.
@@ -517,7 +528,7 @@ func (c *Cluster) StartInterNodeCommunication() {
 
 	// Start listener notification reader (strictly draining notifyCh; never calls listener.Ping).
 	c.wg.Add(1)
-	go c.listenerLoop(runCtx, listener, fastLaneQueues, p2pQueues, agentP2PQueues, cacheHealCh, nodeID)
+	go c.listenerLoop(runCtx, listener, fastLaneQueues, pluginStageQueues, agentP2PQueues, cacheHealCh, nodeID)
 
 	// Start separate periodic listener Ping loop so Ping() can never deadlock listenerLoop.
 	c.wg.Add(1)
@@ -1126,16 +1137,16 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 
 	var refEnv wireEnvelope
 	if env.Kind == kindMessage {
+		// Always tag newly emitted overflow kindRef envelopes with their Event type so receivers
+		// route non-plugin overflow events (such as oversized WebSocket publishes) directly onto
+		// the fast lane in strict per-sender FIFO order with inline publishes, completely isolated
+		// from blocked plugin callbacks.
 		refEnv = wireEnvelope{
 			Version:  wireVersion,
 			Kind:     kindRef,
 			SourceID: env.SourceID,
+			Event:    env.Event,
 			RefID:    refID,
-		}
-		if env.Event == model.ClusterEventPluginEvent {
-			// Tag overflow broadcast plugin events so receivers keep strict per-sender FIFO
-			// ordering with targeted P2P plugin events on the shared P2P/plugin shard worker.
-			refEnv.Event = env.Event
 		}
 	} else {
 		refEnv = wireEnvelope{
@@ -1481,10 +1492,27 @@ func (c *Cluster) routeNotification(
 			)
 		}
 	case kindRef:
-		// Route ALL overflow kindRef notifications (including untagged legacy Slice 1A overflow
-		// plugin events whose inner Event is unknown until DB fetch) through the per-sender
-		// p2pQueues shard worker (bounded shutdown via p2pWG) so legacy overflow plugin events
-		// keep strict per-sender FIFO ordering with inline plugin events and cannot hang Shutdown().
+		// Route tagged non-plugin overflow notifications (e.g., oversized WebSocket publish or
+		// cache invalidation) directly onto the fast lane so they stay in strict per-sender FIFO
+		// order with inline messages and are never blocked by stalled plugin callbacks.
+		// Tagged plugin overflow and untagged legacy Slice 1A kindRef envelopes pass through the
+		// per-sender plugin staging worker, which classifies untagged refs off the plugin lane.
+		if env.Event != "" && env.Event != model.ClusterEventPluginEvent {
+			q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
+			select {
+			case q <- env:
+			default:
+				c.logWarn("Cluster inbound fast-lane queue full; dropping overflow ref notification",
+					mlog.String("kind", env.Kind),
+					mlog.String("event", string(env.Event)),
+					mlog.String("source_id", env.SourceID),
+				)
+				if isCacheInvalidationEnvelope(env) {
+					c.scheduleCacheHeal(cacheHealCh, "inbound_queue_overflow")
+				}
+			}
+			return
+		}
 		q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
 		select {
 		case q <- env:
@@ -1550,6 +1578,102 @@ func (c *Cluster) routeNotification(
 			mlog.String("kind", env.Kind),
 			mlog.String("source_id", env.SourceID),
 		)
+	}
+}
+
+func (c *Cluster) pluginStageWorker(
+	ctx context.Context,
+	stageCh <-chan *wireEnvelope,
+	p2pCh chan<- *wireEnvelope,
+	fastLaneCh chan<- *wireEnvelope,
+	cacheHealCh chan<- struct{},
+) {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case env := <-stageCh:
+			if ctx.Err() != nil {
+				return
+			}
+			if env == nil {
+				continue
+			}
+			if env.Kind == kindRef && env.Event == "" {
+				// Legacy untagged Slice 1A overflow ref: fetch & classify off the plugin execution
+				// lane so non-plugin overflow events (e.g. WebSocket publish) are never stalled behind
+				// a blocked plugin callback, while legacy plugin refs stay in strict FIFO order.
+				readCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
+				payload, err := c.fetchOverflowPayload(readCtx, env.RefID)
+				cancel()
+				if err != nil {
+					if errors.Is(err, sql.ErrNoRows) {
+						c.logWarn("Cluster overflow event row missing; skipping",
+							mlog.String("ref_id", env.RefID),
+							mlog.String("source_id", env.SourceID),
+						)
+					} else if ctx.Err() == nil {
+						c.logWarn("Failed to fetch cluster overflow event payload",
+							mlog.String("ref_id", env.RefID),
+							mlog.String("source_id", env.SourceID),
+							mlog.Err(err),
+						)
+					}
+					continue
+				}
+				msg, err := decodeStoredClusterMessage(payload)
+				if err != nil {
+					c.logWarn("Failed to decode cluster overflow event payload",
+						mlog.String("ref_id", env.RefID),
+						mlog.String("source_id", env.SourceID),
+						mlog.Err(err),
+					)
+					continue
+				}
+				decodedEnv := &wireEnvelope{
+					Version:  wireVersion,
+					Kind:     kindMessage,
+					SourceID: env.SourceID,
+					Event:    msg.Event,
+					Props:    msg.Props,
+					Data:     msg.Data,
+				}
+				if msg.Event == model.ClusterEventPluginEvent {
+					select {
+					case p2pCh <- decodedEnv:
+					default:
+						c.logWarn("Cluster inbound P2P/plugin queue full; dropping legacy overflow plugin notification",
+							mlog.String("ref_id", env.RefID),
+							mlog.String("source_id", env.SourceID),
+						)
+					}
+				} else {
+					select {
+					case fastLaneCh <- decodedEnv:
+					default:
+						c.logWarn("Cluster inbound fast-lane queue full; dropping legacy overflow notification",
+							mlog.String("ref_id", env.RefID),
+							mlog.String("event", string(msg.Event)),
+							mlog.String("source_id", env.SourceID),
+						)
+						if isCacheInvalidationEnvelope(decodedEnv) {
+							c.scheduleCacheHeal(cacheHealCh, "inbound_queue_overflow")
+						}
+					}
+				}
+				continue
+			}
+			select {
+			case p2pCh <- env:
+			default:
+				c.logWarn("Cluster inbound P2P/plugin queue full; dropping staged notification",
+					mlog.String("kind", env.Kind),
+					mlog.String("event", string(env.Event)),
+					mlog.String("source_id", env.SourceID),
+				)
+			}
+		}
 	}
 }
 

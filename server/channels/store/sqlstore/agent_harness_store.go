@@ -2046,6 +2046,71 @@ func (s *SqlAgentHarnessStore) InterruptExecutingRunsForNode(
 	return s.interruptRunsForNode(rctx, envID, expectedNodeID, executingAgentRunStatuses, errorCode, errorMessage, completedAt)
 }
 
+func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
+	rctx request.CTX,
+	runID string,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	errorCode string,
+	errorMessage string,
+	completedAt int64,
+) (bool, error) {
+	if runID == "" || envID == "" {
+		return false, nil
+	}
+	if utf8.RuneCountInString(errorCode) > model.AgentRunErrorCodeMaxRunes {
+		return false, store.NewErrInvalidInput("AgentRun", "ErrorCode", errorCode)
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+
+	where := sq.And{
+		sq.Eq{
+			"id":     runID,
+			"status": executingAgentRunStatuses,
+		},
+	}
+	if requireNodeMatch {
+		if expectedNodeID == "" {
+			return false, nil
+		}
+		where = append(where, sq.Expr(
+			"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t JOIN "+agentEnvironmentsTable+" e ON e.id = t.environmentid WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ? AND e.deleteat = 0 AND e.connectednodeid = ?)",
+			envID, expectedNodeID,
+		))
+	} else if expectedNodeID != "" {
+		where = append(where, sq.Expr(
+			"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t JOIN "+agentEnvironmentsTable+" e ON e.id = t.environmentid WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ? AND e.deleteat = 0 AND (e.connectednodeid = ? OR e.connectednodeid = ''))",
+			envID, expectedNodeID,
+		))
+	} else {
+		where = append(where, sq.Expr(
+			"EXISTS (SELECT 1 FROM "+agentThreadsTable+" t JOIN "+agentEnvironmentsTable+" e ON e.id = t.environmentid WHERE t.id = "+agentRunsTable+".agentthreadid AND t.environmentid = ? AND e.deleteat = 0)",
+			envID,
+		))
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRunsTable).
+		Set("status", string(model.AgentRunStatusInterrupted)).
+		Set("errorcode", errorCode).
+		Set("errormessage", errorMessage).
+		Set("completedat", completedAt).
+		Where(where)
+
+	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to interrupt AgentRun id=%s for env=%s", runID, envID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on InterruptRunIfEnvNodeMatches")
+	}
+	return n > 0, nil
+}
+
 func (s *SqlAgentHarnessStore) interruptRunsForNode(
 	rctx request.CTX,
 	envID string,
@@ -2589,6 +2654,63 @@ func (s *SqlAgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(
 		return false, nil
 	}
 	return false, store.NewErrConflict("AgentRuntimeRequest", errors.New("request already resolved"), "id="+id+" status="+existingStatus)
+}
+
+func (s *SqlAgentHarnessStore) ClaimResolvedRuntimeRequestReplay(
+	rctx request.CTX,
+	id string,
+	envID string,
+	expectedNodeID string,
+	requireNodeMatch bool,
+	expectedStatus model.AgentRuntimeRequestStatus,
+	expectedResolvedAt int64,
+	nextResolvedAt int64,
+) (bool, error) {
+	if id == "" || !expectedStatus.IsValid() || expectedStatus == model.AgentRuntimeRequestStatusPending || expectedResolvedAt <= 0 {
+		return false, nil
+	}
+	if nextResolvedAt <= expectedResolvedAt {
+		nextResolvedAt = expectedResolvedAt + 1
+	}
+
+	where := sq.And{
+		sq.Eq{
+			"id":         id,
+			"status":     string(expectedStatus),
+			"resolvedat": expectedResolvedAt,
+		},
+	}
+	if envID != "" {
+		if requireNodeMatch {
+			if expectedNodeID == "" {
+				return false, nil
+			}
+			where = append(where, sq.Expr(
+				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND connectednodeid = ?)",
+				envID, expectedNodeID,
+			))
+		} else if expectedNodeID != "" {
+			where = append(where, sq.Expr(
+				"EXISTS (SELECT 1 FROM "+agentEnvironmentsTable+" WHERE id = ? AND deleteat = 0 AND (connectednodeid = ? OR connectednodeid = ''))",
+				envID, expectedNodeID,
+			))
+		}
+	}
+
+	query := s.getQueryBuilder().
+		Update(agentRuntimeRequestsTable).
+		Set("resolvedat", nextResolvedAt).
+		Where(where)
+
+	res, err := s.GetMaster().ExecBuilderCtx(rctx.Context(), query)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to claim replay for AgentRuntimeRequest id=%s env=%s", id, envID)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, errors.Wrap(err, "failed to read RowsAffected on ClaimResolvedRuntimeRequestReplay")
+	}
+	return n > 0, nil
 }
 
 func (s *SqlAgentHarnessStore) RevertRuntimeRequestToPending(

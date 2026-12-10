@@ -84,6 +84,7 @@ type RunnerGatewayConfig struct {
 	OnRunnerReadyWithInfo  func(ctx context.Context, envID string, connGen uint64, activeRunIDs map[string]struct{}, activeRunsComplete bool)
 	OnRunnerDisconnect     func(ctx context.Context, envID string, connGen uint64)
 	OnHeartbeat            func(ctx context.Context, envID string, hb *RunnerHeartbeatPayload)
+	OnHeartbeatWithGen     func(ctx context.Context, envID string, connGen uint64, hb *RunnerHeartbeatPayload)
 	OnEvent                func(ctx context.Context, envID string, evt *RunnerEventPayload, seq int64) error
 	OnEventWithGen         func(ctx context.Context, envID string, connGen uint64, evt *RunnerEventPayload, seq int64) error
 	OnProviderAuthProgress func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
@@ -1026,23 +1027,29 @@ func (g *RunnerGateway) sendAck(conn *runnerConn, ack ServerAckPayload) {
 	_ = conn.enqueue(outboundMsg{data: data})
 }
 
-func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool) {
+func (g *RunnerGateway) verifyRunOwnedByEnv(rctx request.CTX, envID, runID, expectedThreadID string) (*model.AgentRun, *model.AgentThread, bool, error) {
 	masterCtx := store.RequestContextWithMaster(rctx)
 	run, err := g.cfg.Store.GetRun(masterCtx, runID)
 	if err != nil {
-		return nil, nil, false
+		if _, ok := errors.AsType[*store.ErrNotFound](err); ok {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
 	}
 	if expectedThreadID != "" && run.AgentThreadId != expectedThreadID {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
 	thread, err := g.cfg.Store.GetThread(masterCtx, run.AgentThreadId)
 	if err != nil {
-		return nil, nil, false
+		if _, ok := errors.AsType[*store.ErrNotFound](err); ok {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
 	}
 	if thread.EnvironmentId != envID {
-		return nil, nil, false
+		return nil, nil, false, nil
 	}
-	return run, thread, true
+	return run, thread, true, nil
 }
 
 func (g *RunnerGateway) handleProviderAuthProgress(conn *runnerConn, envMsg *Envelope) {
@@ -1172,14 +1179,26 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	// Build acked_runs replay cursors strictly after verifying environment ownership of each run.
+	// If any lookup fails with a transient DB error, suppress destructive orphan reconciliation
+	// (activeRunsComplete = false) so a transient store hiccup can never finalize a live run.
 	nowTime := time.Now()
 	ackedRuns := make([]AckedRunCursor, 0, len(hello.ActiveRuns))
 	activeRunSet := make(map[string]struct{}, len(hello.ActiveRuns))
+	activeRunsComplete := hello.ActiveRunsComplete
 	for _, ar := range hello.ActiveRuns {
 		if ar.RunID == "" {
 			continue
 		}
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, ar.RunID, "")
+		if verifyErr != nil {
+			g.logger().Warn("Transient error verifying run in runner.hello.active_runs; suppressing orphan reconciliation",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", ar.RunID),
+				mlog.Err(verifyErr),
+			)
+			activeRunsComplete = false
+			continue
+		}
 		if !owned {
 			g.logger().Warn("Rejected unauthorized run in runner.hello.active_runs",
 				mlog.String("env_id", conn.envID),
@@ -1188,22 +1207,27 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 			continue
 		}
 		activeRunSet[ar.RunID] = struct{}{}
-		if lastAcked, ok, _ := g.seqs.get(conn.envID, ar.RunID, nowTime); ok {
-			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: lastAcked})
-			continue
-		}
+		cachedSeq, hasCached, _ := g.seqs.get(conn.envID, ar.RunID, nowTime)
 		if run.Status.IsTerminal() {
-			g.seqs.record(conn.envID, ar.RunID, ar.LastSeq, true, nowTime)
-			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: ar.LastSeq})
+			termSeq := max(cachedSeq, ar.LastSeq)
+			g.seqs.record(conn.envID, ar.RunID, termSeq, true, nowTime)
+			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: termSeq})
 			continue
 		}
-		// Seed cold-pod sequence cursor from the runner's previously acknowledged cursor (when provided)
-		// so subsequent events after cross-pod failover are accepted contiguously instead of rejected.
+		// Merge cached local cursor and runner-reported acknowledged cursor monotonically so both
+		// cold-pod failover (A->B) and return-to-prior-pod failover (A->B->A) advance cleanly
+		// without stalling on an older cached seq.
+		seedSeq := cachedSeq
 		if ar.LastAckedSeq > 0 {
-			seedSeq := ar.LastAckedSeq
-			if ar.LastSeq > 0 && seedSeq > ar.LastSeq {
-				seedSeq = ar.LastSeq
+			runnerAcked := ar.LastAckedSeq
+			if ar.LastSeq > 0 && runnerAcked > ar.LastSeq {
+				runnerAcked = ar.LastSeq
 			}
+			if runnerAcked > seedSeq {
+				seedSeq = runnerAcked
+			}
+		}
+		if hasCached || seedSeq > 0 {
 			g.seqs.record(conn.envID, ar.RunID, seedSeq, false, nowTime)
 			ackedRuns = append(ackedRuns, AckedRunCursor{RunID: ar.RunID, LastAckedSeq: seedSeq})
 			continue
@@ -1229,7 +1253,7 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	g.mu.Unlock()
 	if g.isCurrentConn(conn) {
 		if onReadyInfo != nil {
-			onReadyInfo(context.Background(), conn.envID, conn.gen, activeRunSet, hello.ActiveRunsComplete)
+			onReadyInfo(context.Background(), conn.envID, conn.gen, activeRunSet, activeRunsComplete)
 		} else if onReady != nil {
 			onReady(context.Background(), conn.envID, conn.gen, activeRunSet)
 		}
@@ -1315,10 +1339,15 @@ func (g *RunnerGateway) handleHeartbeat(conn *runnerConn, envMsg *Envelope) {
 	}
 
 	g.mu.Lock()
+	onHBWithGen := g.cfg.OnHeartbeatWithGen
 	onHB := g.cfg.OnHeartbeat
 	g.mu.Unlock()
-	if onHB != nil && g.isCurrentConn(conn) {
-		onHB(context.Background(), conn.envID, &hb)
+	if g.isCurrentConn(conn) {
+		if onHBWithGen != nil {
+			onHBWithGen(context.Background(), conn.envID, conn.gen, &hb)
+		} else if onHB != nil {
+			onHB(context.Background(), conn.envID, &hb)
+		}
 	}
 }
 
@@ -1343,7 +1372,15 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Verify run/thread ownership BEFORE allocating any per-run lock entry!
-		if _, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); !owned {
+		if _, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID); verifyErr != nil {
+			g.logger().Warn("Transient error verifying run-scoped runner.event ownership",
+				mlog.String("env_id", conn.envID),
+				mlog.String("run_id", evt.RunID),
+				mlog.Err(verifyErr),
+			)
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "temporary lookup error"})
+			return
+		} else if !owned {
 			g.logger().Warn("Rejected unauthorized run-scoped runner.event",
 				mlog.String("env_id", conn.envID),
 				mlog.String("run_id", evt.RunID),
@@ -1362,7 +1399,11 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 		}
 
 		// Re-read fresh run under run lock.
-		run, _, owned := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		run, _, owned, verifyErr := g.verifyRunOwnedByEnv(rctx, conn.envID, evt.RunID, evt.ThreadID)
+		if verifyErr != nil {
+			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "temporary lookup error"})
+			return
+		}
 		if !owned {
 			g.sendAck(conn, ServerAckPayload{RefID: envMsg.ID, RunID: evt.RunID, Error: "unauthorized run"})
 			return
@@ -1387,10 +1428,14 @@ func (g *RunnerGateway) handleEvent(conn *runnerConn, envMsg *Envelope) {
 
 		// Enforce strict contiguous seq progression so a later frame cannot skip a failed earlier seq.
 		// On a cold HA pod that has never seen any event for an already-started run (e.g., an older
-		// runner that did not report last_acked_seq in hello.active_runs after failover), adopt the
-		// first resumed event's predecessor as the baseline and enforce strict contiguity thereafter.
-		if !found && run.Status != model.AgentRunStatusQueued && envMsg.Seq > 1 {
-			lastAcked = envMsg.Seq - 1
+		// runner that did not report last_acked_seq in hello.active_runs after failover), adopt and
+		// persist the first resumed event's predecessor baseline ONCE before invoking the handler so
+		// if that event fails processing, a subsequent seq+1 is rejected rather than silently skipping it.
+		if !found && run.Status != model.AgentRunStatusQueued {
+			if envMsg.Seq > 1 {
+				lastAcked = envMsg.Seq - 1
+			}
+			g.seqs.record(conn.envID, evt.RunID, lastAcked, false, nowTime)
 		}
 		if envMsg.Seq != lastAcked+1 {
 			g.logger().Warn("Rejected out-of-order runner.event seq",

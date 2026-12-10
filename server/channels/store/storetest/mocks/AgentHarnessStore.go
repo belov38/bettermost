@@ -1518,6 +1518,62 @@ func (_m *AgentHarnessStore) ResolveRuntimeRequestIfEnvNodeMatches(rctx request.
 	return r0, r1
 }
 
+// ClaimResolvedRuntimeRequestReplay provides a mock function with given fields: rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt
+func (_m *AgentHarnessStore) ClaimResolvedRuntimeRequestReplay(rctx request.CTX, id string, envID string, expectedNodeID string, requireNodeMatch bool, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64, nextResolvedAt int64) (bool, error) {
+	ret := _m.Called(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClaimResolvedRuntimeRequestReplay")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, model.AgentRuntimeRequestStatus, int64, int64) (bool, error)); ok {
+		return rf(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, model.AgentRuntimeRequestStatus, int64, int64) bool); ok {
+		r0 = rf(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, model.AgentRuntimeRequestStatus, int64, int64) error); ok {
+		r1 = rf(rctx, id, envID, expectedNodeID, requireNodeMatch, expectedStatus, expectedResolvedAt, nextResolvedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// InterruptRunIfEnvNodeMatches provides a mock function with given fields: rctx, runID, envID, expectedNodeID, requireNodeMatch, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) InterruptRunIfEnvNodeMatches(rctx request.CTX, runID string, envID string, expectedNodeID string, requireNodeMatch bool, errorCode string, errorMessage string, completedAt int64) (bool, error) {
+	ret := _m.Called(rctx, runID, envID, expectedNodeID, requireNodeMatch, errorCode, errorMessage, completedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for InterruptRunIfEnvNodeMatches")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, string, string, int64) (bool, error)); ok {
+		return rf(rctx, runID, envID, expectedNodeID, requireNodeMatch, errorCode, errorMessage, completedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, string, string, int64) bool); ok {
+		r0 = rf(rctx, runID, envID, expectedNodeID, requireNodeMatch, errorCode, errorMessage, completedAt)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, string, string, int64) error); ok {
+		r1 = rf(rctx, runID, envID, expectedNodeID, requireNodeMatch, errorCode, errorMessage, completedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // RevertRuntimeRequestToPending provides a mock function with given fields: rctx, id, expectedStatus, expectedResolvedAt
 func (_m *AgentHarnessStore) RevertRuntimeRequestToPending(rctx request.CTX, id string, expectedStatus model.AgentRuntimeRequestStatus, expectedResolvedAt int64) (bool, error) {
 	ret := _m.Called(rctx, id, expectedStatus, expectedResolvedAt)
