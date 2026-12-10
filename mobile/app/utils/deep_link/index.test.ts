@@ -17,7 +17,7 @@ import {getPlaybookRunById} from '@playbooks/database/queries/run';
 import {fetchIsPlaybooksEnabled} from '@playbooks/database/queries/version';
 import {goToPlaybookRun} from '@playbooks/screens/navigation';
 import {getActiveServerUrl} from '@queries/app/servers';
-import {queryUsersByUsername} from '@queries/servers/user';
+import {getCurrentUser, queryUsersByUsername} from '@queries/servers/user';
 import {navigateToRoot, popToScreen, updateParams} from '@screens/navigation';
 import {NavigationStore} from '@store/navigation_store';
 import TestHelper from '@test/test_helper';
@@ -773,6 +773,32 @@ describe('mobile QR login deep link', () => {
             const retryResult = await parseAndHandleDeepLink(url, intl);
             expect(mobileQrLogin).toHaveBeenCalledTimes(2);
             expect(retryResult).toEqual({error: false, signedIn: true, needsEntry: false});
+        });
+
+        it('should show EMM denied instead of Already signed in if policy tightens while resolving locale for an OS deep link', async () => {
+            let currentManagedConfig: ManagedConfig = {};
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockImplementation(() => currentManagedConfig);
+            jest.mocked(DatabaseManager.searchUrl).mockReturnValue('https://existingserver.com');
+            jest.mocked(getCurrentUser).mockImplementationOnce(async () => {
+                currentManagedConfig = {
+                    allowOtherServers: 'false',
+                    serverUrl: 'https://corp.example.com',
+                };
+                return {locale: 'en'} as any;
+            });
+
+            try {
+                const result = await parseAndHandleDeepLink(`bettermost://existingserver.com/login/mobile_qr?t=${nextToken()}`);
+
+                expect(Alert.alert).toHaveBeenLastCalledWith(
+                    '',
+                    'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                    [{text: 'OK'}],
+                );
+                expect(result).toEqual({error: true, alertShown: true, signedIn: false});
+            } finally {
+                emmSpy.mockRestore();
+            }
         });
 
         it.each([

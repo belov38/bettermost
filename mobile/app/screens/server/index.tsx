@@ -769,21 +769,19 @@ const Server = ({
                 if (!isAttemptCurrent(attemptId)) {
                     return;
                 }
+                const isResolvedSwitchBlocked = (liveConfig?: ManagedConfig) => Boolean(
+                    (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, liveConfig)) ||
+                    isServerBlockedByManagedConfig(headRequest.url, liveConfig, {requireResolvedSchemeMatch: true}) ||
+                    isServerBlockedByManagedConfig(existingResolvedServerUrl, liveConfig, {requireResolvedSchemeMatch: true}),
+                );
                 const isSwitchAllowed = () => {
                     if (!isAttemptCurrent(attemptId)) {
                         return false;
                     }
-                    const liveConfig = getLiveManagedConfig();
-                    if (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, liveConfig)) {
-                        return false;
-                    }
-                    return !isServerBlockedByManagedConfig(existingResolvedServerUrl, liveConfig, {requireResolvedSchemeMatch: true});
+                    return !isResolvedSwitchBlocked(getLiveManagedConfig());
                 };
                 const postLookupConfig = getLiveManagedConfig();
-                if (
-                    (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, postLookupConfig)) ||
-                    isServerBlockedByManagedConfig(existingResolvedServerUrl, postLookupConfig, {requireResolvedSchemeMatch: true})
-                ) {
+                if (isResolvedSwitchBlocked(postLookupConfig)) {
                     activeScannedUrlRef.current = null;
                     setUrlError(intl.formatMessage({
                         id: 'mobile.server_url.deeplink.emm.denied',
@@ -801,10 +799,7 @@ const Server = ({
                         return;
                     }
                     const postWriteConfig = getLiveManagedConfig();
-                    if (
-                        (originalTargetUrl && isServerBlockedByManagedConfig(originalTargetUrl, postWriteConfig)) ||
-                        isServerBlockedByManagedConfig(existingResolvedServerUrl, postWriteConfig, {requireResolvedSchemeMatch: true})
-                    ) {
+                    if (isResolvedSwitchBlocked(postWriteConfig)) {
                         activeScannedUrlRef.current = null;
                         setUrlError(intl.formatMessage({
                             id: 'mobile.server_url.deeplink.emm.denied',

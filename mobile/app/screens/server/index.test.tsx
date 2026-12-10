@@ -1735,4 +1735,55 @@ describe('Server screen in-app QR scanner', () => {
         });
         expect(doPing).toHaveBeenLastCalledWith('https://chat.example.com', true, undefined, 'my-secret');
     });
+
+    it('blocks redirect-to-existing-session switch when an HTTP redirect resolves to a stored HTTPS session and EMM tightens to HTTPS during getActiveServerUrl', async () => {
+        const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(jest.fn());
+        const emitSpy = jest.spyOn(DeviceEventEmitter, 'emit');
+
+        // Start unrestricted: scanned scheme-less URL redirects to http://chat.example.com,
+        // while DatabaseManager.searchUrl matches an already-stored https://chat.example.com session.
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'http://chat.example.com'});
+        searchUrlSpy.mockImplementation((target: string) => (target.includes('http://chat.example.com') ? 'https://chat.example.com' : undefined));
+
+        let resolveActiveUrl!: (val: string) => void;
+        jest.mocked(getActiveServerUrl).mockImplementationOnce(() => new Promise((resolve) => {
+            resolveActiveUrl = resolve;
+        }));
+
+        const {getByTestId} = renderWithIntl(
+            <Server
+                isModal={true}
+                launchType={Launch.AddServer}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.press(getByTestId('server_form.scan_qr.button'));
+        await scanAndDismissOnIos(getByTestId, 'chat.example.com/landing');
+
+        // Policy tightens to require HTTPS while getActiveServerUrl is pending:
+        // stored session https://chat.example.com matches policy, but headRequest.url http://chat.example.com violates it.
+        jest.mocked(Emm.getManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://chat.example.com',
+        });
+
+        await act(async () => {
+            resolveActiveUrl('https://other.example.com');
+            await Promise.resolve();
+        });
+
+        await waitFor(() => {
+            expect(alertSpy).toHaveBeenCalledWith(
+                '',
+                'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            );
+        });
+        expect(setActiveDbSpy).not.toHaveBeenCalled();
+        expect(emitSpy).not.toHaveBeenCalledWith(Events.ACTIVE_SERVER_CHANGED, expect.anything());
+        expect(WebsocketManager.initializeClient).not.toHaveBeenCalled();
+        expect(navigateToRoot).not.toHaveBeenCalled();
+        emitSpy.mockRestore();
+        alertSpy.mockRestore();
+    });
 });

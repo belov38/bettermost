@@ -169,7 +169,11 @@ type MobileQrLoginOutcome = {
     redeemAttempted: boolean;
 };
 
-const alertMobileQrAlreadySignedIn = async (existingServerUrl: string, intlShape?: IntlShape) => {
+const alertMobileQrAlreadySignedIn = async (
+    requestedServerUrl: string,
+    existingServerUrl: string,
+    intlShape?: IntlShape,
+): Promise<{emmDenied: boolean}> => {
     let intl = intlShape;
     if (!intl) {
         try {
@@ -180,11 +184,19 @@ const alertMobileQrAlreadySignedIn = async (existingServerUrl: string, intlShape
             intl = getIntlShape(DEFAULT_LOCALE);
         }
     }
+    if (
+        isServerBlockedByManagedConfig(requestedServerUrl) ||
+        isServerBlockedByManagedConfig(existingServerUrl, undefined, {requireResolvedSchemeMatch: true})
+    ) {
+        Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+        return {emmDenied: true};
+    }
     Alert.alert(
         intl.formatMessage(mobileQrMessages.alreadySignedInTitle),
         intl.formatMessage(mobileQrMessages.alreadySignedInDescription),
         [{text: intl.formatMessage(mobileQrMessages.ok)}],
     );
+    return {emmDenied: false};
 };
 
 const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?: IntlShape): Promise<MobileQrLoginOutcome> => {
@@ -203,8 +215,8 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
             Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
             return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
         }
-        await alertMobileQrAlreadySignedIn(existingServerUrl, intlShape);
-        return {result: {error: false, signedIn: false}, redeemAttempted: false};
+        const {emmDenied} = await alertMobileQrAlreadySignedIn(serverUrl, existingServerUrl, intlShape);
+        return {result: emmDenied ? {error: true, alertShown: true, signedIn: false} : {error: false, signedIn: false}, redeemAttempted: false};
     }
 
     const previewResponse = await getMobileQrLoginPreview(serverUrl, token);
@@ -225,8 +237,8 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
             Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
             return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
         }
-        await alertMobileQrAlreadySignedIn(previewResponse.alreadySignedIn, intlShape);
-        return {result: {error: false, signedIn: false}, redeemAttempted: false};
+        const {emmDenied} = await alertMobileQrAlreadySignedIn(serverUrl, previewResponse.alreadySignedIn, intlShape);
+        return {result: emmDenied ? {error: true, alertShown: true, signedIn: false} : {error: false, signedIn: false}, redeemAttempted: false};
     }
 
     const confirmed = await confirmMobileQrLogin(intl, previewResponse.preview, urlParse(previewResponse.serverUrl).hostname);
@@ -250,8 +262,8 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
             Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
             return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
         }
-        await alertMobileQrAlreadySignedIn(signedInServerUrl, intlShape);
-        return {result: {error: false, signedIn: false}, redeemAttempted: false};
+        const {emmDenied} = await alertMobileQrAlreadySignedIn(serverUrl, signedInServerUrl, intlShape);
+        return {result: emmDenied ? {error: true, alertShown: true, signedIn: false} : {error: false, signedIn: false}, redeemAttempted: false};
     }
 
     const result = await mobileQrLogin(serverUrl, token);
@@ -267,8 +279,8 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
             Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
             return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: Boolean(result.redeemAttempted)};
         }
-        await alertMobileQrAlreadySignedIn(result.alreadySignedIn, intlShape);
-        return {result: {error: false, signedIn: false}, redeemAttempted: Boolean(result.redeemAttempted)};
+        const {emmDenied} = await alertMobileQrAlreadySignedIn(serverUrl, result.alreadySignedIn, intlShape);
+        return {result: emmDenied ? {error: true, alertShown: true, signedIn: false} : {error: false, signedIn: false}, redeemAttempted: Boolean(result.redeemAttempted)};
     }
     if (result.failed) {
         logError('Failed to do mobile QR login', getFullErrorMessage(result.error));
