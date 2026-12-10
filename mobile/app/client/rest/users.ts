@@ -227,8 +227,13 @@ const ClientUsers = <TBase extends Constructor<ClientBase>>(superclass: TBase) =
             false,
         );
 
+        const data = resp?.data as Record<string, unknown> | undefined;
+        if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.token !== 'string' || data.token.length === 0) {
+            throw new Error('Invalid mobile QR login response');
+        }
+
         // Expected shape: { token: string, csrf: string }
-        return resp?.data || resp;
+        return data as {token: string; csrf: string};
     };
 
     getMobileQrLoginPreview = async (token: string): Promise<MobileQrLoginPreview> => {
@@ -242,7 +247,12 @@ const ClientUsers = <TBase extends Constructor<ClientBase>>(superclass: TBase) =
             false,
         );
 
-        return (resp?.data || resp) as MobileQrLoginPreview;
+        const data = resp?.data as Record<string, unknown> | undefined;
+        if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.username !== 'string' || data.username.length === 0) {
+            throw new Error('Invalid mobile QR login preview response');
+        }
+
+        return data as unknown as MobileQrLoginPreview;
     };
 
     logout = async () => {

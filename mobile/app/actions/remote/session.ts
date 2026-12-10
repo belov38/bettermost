@@ -596,12 +596,27 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
         return {error: 'App database not found', failed: true, redeemAttempted: false};
     }
 
-    let client: Client;
+    let client: Client | undefined;
     let config: ClientConfig;
     let user: UserProfile;
     let deviceId = '';
     let redeemAttempted = false;
     let credentialsStored = false;
+    const rollbackPostRedeem = async (destroyDatabase: boolean) => {
+        if (client) {
+            try {
+                await client.logout();
+            } catch {
+                // Best-effort server session revocation during rollback.
+            }
+        }
+        NetworkManager.invalidateClient(serverUrlToUse);
+        await removeServerCredentials(serverUrlToUse).catch(() => undefined);
+        if (destroyDatabase) {
+            await DatabaseManager.destroyServerDatabase(serverUrlToUse).catch(() => undefined);
+        }
+    };
+
     try {
         client = await NetworkManager.createClient(serverUrlToUse, undefined);
         config = await client.getClientConfigOld();
@@ -613,8 +628,8 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
         const {token: sessionToken, csrf} = await client.loginByMobileQrToken(token, loginDeviceId, voipDeviceId);
         credentialsStored = true;
         client.setClientCredentials(sessionToken, undefined);
-        await setServerCredentials(serverUrlToUse, sessionToken);
         client.setCSRFToken(csrf);
+        await setServerCredentials(serverUrlToUse, sessionToken);
 
         user = await client.getMe();
 
@@ -633,14 +648,14 @@ export const mobileQrLogin = async (serverUrl: string, token: string): Promise<L
     } catch (error) {
         logDebug('error on mobileQrLogin', getFullErrorMessage(error));
         if (credentialsStored) {
-            await removeServerCredentials(serverUrlToUse).catch(() => undefined);
+            await rollbackPostRedeem(false);
         }
         return {error, failed: true, redeemAttempted};
     }
 
     const result = await completeSSOLogin(serverUrlToUse, config.SiteName, config.DiagnosticId, client, user);
     if (result.failed) {
-        await removeServerCredentials(serverUrlToUse).catch(() => undefined);
+        await rollbackPostRedeem(true);
         return {...result, redeemAttempted};
     }
     if (deviceId && !getDeviceTokenForLogin(deviceId)) {

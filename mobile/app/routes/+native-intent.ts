@@ -1,10 +1,15 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import {router} from 'expo-router';
 import urlParse from 'url-parse';
 
-import {Sso} from '@constants';
+import {Launch, Sso} from '@constants';
 import {DEFAULT_LOCALE} from '@i18n';
+import {getActiveServerUrl} from '@init/credentials';
+import {determineRouteFromLaunchProps} from '@init/launch';
+import {dismissBottomSheet, dismissToStackRoot, propsToParams} from '@screens/navigation';
+import {NavigationStore} from '@store/navigation_store';
 import {alertInvalidDeepLink, parseAndHandleDeepLink} from '@utils/deep_link';
 import {getIntlShape} from '@utils/general';
 
@@ -27,9 +32,21 @@ export async function redirectSystemPath({path, initial}: {path: string; initial
     }
 
     if (urlParse(path).host) {
-        const {error, alertShown} = await parseAndHandleDeepLink(path, undefined, undefined, true);
+        const {error, alertShown, signedIn} = await parseAndHandleDeepLink(path, undefined, undefined, true);
         if (error && !alertShown) {
             alertInvalidDeepLink(getIntlShape(DEFAULT_LOCALE));
+        }
+
+        if (signedIn) {
+            await dismissBottomSheet();
+            await dismissToStackRoot();
+            if (NavigationStore.isModalOpen()) {
+                await dismissToStackRoot();
+            }
+
+            const serverUrl = await getActiveServerUrl();
+            const launchRoute = await determineRouteFromLaunchProps({launchType: Launch.Normal, serverUrl, coldStart: false});
+            router.replace({pathname: launchRoute.route, params: propsToParams(launchRoute.params)});
         }
     }
 
