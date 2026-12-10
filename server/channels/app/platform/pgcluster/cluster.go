@@ -23,24 +23,24 @@ import (
 )
 
 const (
-	defaultStartupWaitTimeout   = 5 * time.Second
-	defaultOutboundQueueSize    = 4096
-	defaultOutboundWriteTimeout = 2 * time.Second
-	defaultOutboundWaitTimeout  = 2 * time.Second
-	defaultOutboundReliableWait = 100 * time.Millisecond
-	defaultOutboundDrainTimeout = 500 * time.Millisecond
-	defaultFastLaneQueueSize    = 4096
+	defaultStartupWaitTimeout       = 5 * time.Second
+	defaultOutboundQueueSize        = 4096
+	defaultOutboundWriteTimeout     = 2 * time.Second
+	defaultOutboundWaitTimeout      = 2 * time.Second
+	defaultOutboundReliableWait     = 100 * time.Millisecond
+	defaultOutboundDrainTimeout     = 500 * time.Millisecond
+	defaultFastLaneQueueSize        = 4096
 	defaultListenerPingInterval     = 30 * time.Second
 	defaultListenerCloseWaitTimeout = 2 * time.Second
 	defaultMinReconnectInterval     = 1 * time.Second
-	defaultMaxReconnectInterval = 30 * time.Second
-	defaultHeartbeatInterval    = 10 * time.Second
-	defaultPeerTTL              = 30 * time.Second
-	defaultLeaderPollInterval   = 5 * time.Second
-	defaultRPCLaneConcurrency   = 16
-	rpcShutdownWaitTimeout      = 2 * time.Second
-	bestEffortDropLogInterval   = 5 * time.Second
-	defaultOverflowReadTimeout  = 5 * time.Second
+	defaultMaxReconnectInterval     = 30 * time.Second
+	defaultHeartbeatInterval        = 10 * time.Second
+	defaultPeerTTL                  = 30 * time.Second
+	defaultLeaderPollInterval       = 5 * time.Second
+	defaultRPCLaneConcurrency       = 16
+	rpcShutdownWaitTimeout          = 2 * time.Second
+	bestEffortDropLogInterval       = 5 * time.Second
+	defaultOverflowReadTimeout      = 5 * time.Second
 )
 
 var (
@@ -64,20 +64,20 @@ type outboundItem struct {
 type Cluster struct {
 	host Host
 
-	startupWaitTimeout   time.Duration
-	outboundQueueSize    int
-	maxPayloadBytes      int
-	cleanupInterval      time.Duration
-	eventTTL             time.Duration
-	heartbeatInterval    time.Duration
-	peerTTL              time.Duration
-	leaderPollInterval   time.Duration
-	rpcTimeout           time.Duration
-	minReconnectInterval time.Duration
-	maxReconnectInterval time.Duration
-	outboundWriteTimeout time.Duration
-	outboundWaitTimeout  time.Duration
-	outboundReliableWait time.Duration
+	startupWaitTimeout       time.Duration
+	outboundQueueSize        int
+	maxPayloadBytes          int
+	cleanupInterval          time.Duration
+	eventTTL                 time.Duration
+	heartbeatInterval        time.Duration
+	peerTTL                  time.Duration
+	leaderPollInterval       time.Duration
+	rpcTimeout               time.Duration
+	minReconnectInterval     time.Duration
+	maxReconnectInterval     time.Duration
+	outboundWriteTimeout     time.Duration
+	outboundWaitTimeout      time.Duration
+	outboundReliableWait     time.Duration
 	outboundDrainTimeout     time.Duration
 	listenerPingInterval     time.Duration
 	listenerCloseWaitTimeout time.Duration
@@ -153,28 +153,28 @@ func New(ps *platform.PlatformService, opts ...Option) *Cluster {
 // NewWithHost constructs a Cluster backed by the given Host interface.
 func NewWithHost(host Host, opts ...Option) *Cluster {
 	c := &Cluster{
-		host:                 host,
-		startupWaitTimeout:   defaultStartupWaitTimeout,
-		outboundQueueSize:    defaultOutboundQueueSize,
-		maxPayloadBytes:      defaultMaxPayloadBytes,
-		cleanupInterval:      defaultCleanupInterval,
-		eventTTL:             defaultEventTTL,
-		heartbeatInterval:    defaultHeartbeatInterval,
-		peerTTL:              defaultPeerTTL,
-		leaderPollInterval:   defaultLeaderPollInterval,
-		rpcTimeout:           0,
-		minReconnectInterval: defaultMinReconnectInterval,
-		maxReconnectInterval: defaultMaxReconnectInterval,
-		outboundWriteTimeout: defaultOutboundWriteTimeout,
-		outboundWaitTimeout:  defaultOutboundWaitTimeout,
-		outboundReliableWait: defaultOutboundReliableWait,
+		host:                     host,
+		startupWaitTimeout:       defaultStartupWaitTimeout,
+		outboundQueueSize:        defaultOutboundQueueSize,
+		maxPayloadBytes:          defaultMaxPayloadBytes,
+		cleanupInterval:          defaultCleanupInterval,
+		eventTTL:                 defaultEventTTL,
+		heartbeatInterval:        defaultHeartbeatInterval,
+		peerTTL:                  defaultPeerTTL,
+		leaderPollInterval:       defaultLeaderPollInterval,
+		rpcTimeout:               0,
+		minReconnectInterval:     defaultMinReconnectInterval,
+		maxReconnectInterval:     defaultMaxReconnectInterval,
+		outboundWriteTimeout:     defaultOutboundWriteTimeout,
+		outboundWaitTimeout:      defaultOutboundWaitTimeout,
+		outboundReliableWait:     defaultOutboundReliableWait,
 		outboundDrainTimeout:     defaultOutboundDrainTimeout,
 		listenerPingInterval:     defaultListenerPingInterval,
 		listenerCloseWaitTimeout: defaultListenerCloseWaitTimeout,
-		handlers:             make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
-		rpcSem:               make(chan struct{}, defaultRPCLaneConcurrency),
-		pending:              make(map[string]*pendingRPC),
-		peers:                make(map[string]peerEntry),
+		handlers:                 make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
+		rpcSem:                   make(chan struct{}, defaultRPCLaneConcurrency),
+		pending:                  make(map[string]*pendingRPC),
+		peers:                    make(map[string]peerEntry),
 	}
 	for _, opt := range opts {
 		if opt != nil {

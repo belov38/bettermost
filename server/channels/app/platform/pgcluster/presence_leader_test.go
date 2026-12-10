@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -730,12 +731,7 @@ func TestGracefulByeIsStrictlyFinalBeacon(t *testing.T) {
 	require.Eventually(t, func() bool {
 		wireMu.Lock()
 		defer wireMu.Unlock()
-		for _, k := range bKinds {
-			if k == kindBye {
-				return true
-			}
-		}
-		return false
+		return slices.Contains(bKinds, kindBye)
 	}, 2*time.Second, 15*time.Millisecond, "node B must emit bye on stop")
 
 	time.Sleep(150 * time.Millisecond)

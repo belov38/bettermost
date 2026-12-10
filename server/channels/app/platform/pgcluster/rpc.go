@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"sort"
@@ -101,9 +102,7 @@ func (p *pendingRPC) finishAndSnapshot() map[string]rpcReply {
 	defer p.mu.Unlock()
 	p.closed = true
 	out := make(map[string]rpcReply, len(p.replies))
-	for k, v := range p.replies {
-		out[k] = v
-	}
+	maps.Copy(out, p.replies)
 	return out
 }
 
