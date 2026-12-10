@@ -35,6 +35,8 @@ import (
 const (
 	// discoveryTTL is how long a fetched discovery document is reused.
 	discoveryTTL = time.Hour
+	// discoveryMaxStale bounds how long a document can be used when refresh fails.
+	discoveryMaxStale = 24 * time.Hour
 	// maxDocumentSize caps discovery, JWKS and user info responses.
 	maxDocumentSize = 1 << 20
 	// defaultHTTPTimeout applies when no HTTP service has been injected.
@@ -217,7 +219,10 @@ func (p *Provider) getDiscovery(endpoint string) (*discoveryDocument, error) {
 
 	var doc discoveryDocument
 	if err := p.fetchJSON(endpoint, &doc); err != nil {
-		if cached != nil {
+		p.mu.RLock()
+		cached = p.discovery[endpoint]
+		p.mu.RUnlock()
+		if cached != nil && p.now().Sub(cached.fetchedAt) < discoveryMaxStale {
 			// Keep signing in against the last known document while the
 			// identity provider is briefly unreachable.
 			return cached.doc, nil
