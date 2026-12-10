@@ -273,6 +273,53 @@ describe('MobileQRLoginModal', () => {
             expect(screen.getByRole('status')).toHaveTextContent(message);
         });
 
+        test('preserves redemption confirmation if regeneration fails while previous code redeems', async () => {
+            const createToken = jest.spyOn(Client4, 'createMobileQRLoginToken').
+                mockResolvedValueOnce(makeToken('FIRST', 60)).
+                mockRejectedValueOnce({status_code: 500, message: 'boom'});
+
+            const result = renderWithContext(<MobileQRLoginModal/>);
+            await flush();
+
+            await act(async () => {
+                jest.advanceTimersByTime(60_000);
+            });
+            fireEvent.click(screen.getByRole('button', {name: 'Generate new code'}));
+            await flush();
+            expect(createToken).toHaveBeenCalledTimes(2);
+            expect(screen.getByRole('alert')).toHaveTextContent("We couldn't generate a sign-in code. Try again.");
+
+            await act(async () => {
+                result.store.dispatch(mobileQRLoginRedeemed(redeemed));
+            });
+
+            expect(screen.getByRole('status')).toHaveTextContent('Signed in on iPhone (iOS 18) just now.');
+            expect(screen.getByRole('button', {name: 'Not you? Sign out that device'})).toBeInTheDocument();
+        });
+
+        test('subtracts request latency from local countdown derived from expires_in', async () => {
+            let resolveToken: (value: MobileQRLoginToken) => void = () => {};
+            jest.spyOn(Client4, 'createMobileQRLoginToken').mockReturnValueOnce(new Promise<MobileQRLoginToken>((resolve) => {
+                resolveToken = resolve;
+            }));
+
+            renderWithContext(<MobileQRLoginModal/>);
+
+            await act(async () => {
+                jest.advanceTimersByTime(5_000);
+                resolveToken({...makeToken('DELAYED', 90), expires_in: 90});
+            });
+            await flush();
+
+            expect(screen.getByText('Expires in 1:25')).toBeInTheDocument();
+
+            await act(async () => {
+                jest.advanceTimersByTime(85_000);
+            });
+
+            expect(screen.getByText('This code has expired.')).toBeInTheDocument();
+        });
+
         test('Done closes the modal', async () => {
             const {store} = await renderRedeemed();
 

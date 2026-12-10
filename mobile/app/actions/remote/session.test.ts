@@ -832,24 +832,32 @@ describe('Session Actions', () => {
             expect(destroyDbSpy).not.toHaveBeenCalled();
         });
 
-        it('should roll back Keychain credentials when loginByMobileQrToken rejects after persisting credentials without setting requestHeaders', async () => {
-            const error = new Error('Invalid mobile QR login response');
-            mockClient.loginByMobileQrToken.mockImplementationOnce(async () => {
-                getCredsSpy.mockResolvedValueOnce({
-                    serverUrl: resolvedServerUrl,
-                    userId: 'intercepted-token',
-                    token: 'intercepted-token',
+        it('should serialize concurrent alias URLs that resolve to the same server and never remove the winning attempt credentials', async () => {
+            let resolveFirstRedeem!: (value: {token: string; csrf: string}) => void;
+            let markFirstRedeemStarted!: () => void;
+            const firstRedeemStarted = new Promise<void>((resolve) => {
+                markFirstRedeemStarted = resolve;
+            });
+            mockClient.loginByMobileQrToken.mockImplementationOnce(() => {
+                markFirstRedeemStarted();
+                return new Promise((resolve) => {
+                    resolveFirstRedeem = resolve;
                 });
-                throw error;
             });
 
-            const result = await mobileQrLogin(qrServerUrl, qrToken);
+            const firstAttempt = mobileQrLogin('alias-a.example.com', 'token-a');
+            const secondAttempt = mobileQrLogin('alias-b.example.com', 'token-b');
 
-            expect(result).toEqual({error, failed: true, redeemAttempted: true});
-            expect(mockClient.logout).toHaveBeenCalledTimes(1);
-            expect(invalidateClientSpy).toHaveBeenCalledWith(resolvedServerUrl);
-            expect(removeCredsSpy).toHaveBeenCalledWith(resolvedServerUrl);
-            expect(destroyDbSpy).not.toHaveBeenCalled();
+            await firstRedeemStarted;
+
+            resolveFirstRedeem({token: 'session-token', csrf: 'csrf-token'});
+            const [firstResult, secondResult] = await Promise.all([firstAttempt, secondAttempt]);
+
+            expect(firstResult).toEqual({error: undefined, failed: false, redeemAttempted: true});
+            expect(secondResult).toEqual({alreadySignedIn: resolvedServerUrl, failed: false, redeemAttempted: false});
+            expect(mockClient.loginByMobileQrToken).toHaveBeenCalledTimes(1);
+            expect(removeCredsSpy).not.toHaveBeenCalled();
+            expect(invalidateClientSpy).not.toHaveBeenCalled();
         });
 
         it('should revoke session, invalidate client and remove persisted credentials when getMe fails after redeeming the token', async () => {

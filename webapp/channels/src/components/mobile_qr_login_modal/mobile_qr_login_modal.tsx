@@ -136,16 +136,17 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
     const dispatch = useDispatch();
 
     const [state, setState] = useState<State>({status: 'loading'});
+    const [sessionId, setSessionId] = useState<string | null>(null);
     const [now, setNow] = useState(() => Date.now());
     const requestId = useRef(0);
 
-    const currentSessionId = state.status === 'ready' ? state.token.session_id : null;
     const redeemed = useSelector((globalState: GlobalState) => (
-        currentSessionId ? globalState.views.mobileQRLogin.redeemedBySourceSessionId[currentSessionId] ?? null : null
+        sessionId ? globalState.views.mobileQRLogin.redeemedBySourceSessionId[sessionId] ?? null : null
     ));
 
     const generate = useCallback(async () => {
         const currentRequest = ++requestId.current;
+        const startedAt = Date.now();
         setState({status: 'loading'});
 
         const result = await dispatch(createMobileQRLoginToken());
@@ -162,8 +163,9 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
         const token = result.data as MobileQRLoginToken;
         const receivedAt = Date.now();
         const hasExpiresIn = typeof token.expires_in === 'number' && Number.isFinite(token.expires_in) && token.expires_in > 0;
-        const expiresAt = hasExpiresIn ? receivedAt + (token.expires_in! * 1000) : token.expires_at;
+        const expiresAt = hasExpiresIn ? startedAt + (token.expires_in! * 1000) : token.expires_at;
         const totalSeconds = hasExpiresIn ? Math.ceil(token.expires_in!) : Math.max(1, secondsUntil(token.expires_at, receivedAt));
+        setSessionId(token.session_id);
         setNow(receivedAt);
         setState({status: 'ready', token, expiresAt, totalSeconds});
     }, [dispatch]);
