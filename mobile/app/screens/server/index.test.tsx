@@ -10,9 +10,11 @@ import {fetchConfigAndLicense} from '@actions/remote/systems';
 import {DeepLink, Launch, Preferences, Screens, Sso} from '@constants';
 import DatabaseManager from '@database/manager';
 import {getServerCredentials} from '@init/credentials';
-import {getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
-import {navigateToScreen} from '@screens/navigation';
-import {fireEvent, renderWithIntl, waitFor} from '@test/intl-test-helper';
+import WebsocketManager from '@managers/websocket_manager';
+import {getActiveServerUrl, getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
+import {navigateToRoot, navigateToScreen} from '@screens/navigation';
+import {act, fireEvent, renderWithIntl, waitFor} from '@test/intl-test-helper';
+import {parseDeepLink} from '@utils/deep_link';
 import {getServerUrlAfterRedirect} from '@utils/url';
 
 import Server, {resolveAutoDisplayName} from './index';
@@ -53,7 +55,15 @@ jest.mock('@managers/security_manager', () => ({
     },
 }));
 
+jest.mock('@managers/websocket_manager', () => ({
+    __esModule: true,
+    default: {
+        initializeClient: jest.fn(),
+    },
+}));
+
 jest.mock('@queries/app/servers', () => ({
+    getActiveServerUrl: jest.fn(),
     getAllServers: jest.fn(),
     getServerByDisplayName: jest.fn(),
     getServerByIdentifier: jest.fn(),
@@ -61,6 +71,7 @@ jest.mock('@queries/app/servers', () => ({
 
 jest.mock('@screens/navigation', () => ({
     navigateBack: jest.fn(),
+    navigateToRoot: jest.fn().mockResolvedValue(undefined),
     navigateToScreen: jest.fn(),
 }));
 
@@ -149,6 +160,7 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         jest.mocked(getServerUrlAfterRedirect).mockResolvedValue({url: 'https://chat.example.com'});
         jest.mocked(doPing).mockResolvedValue({canReceiveNotifications: 'verified'});
         jest.mocked(fetchConfigAndLicense).mockResolvedValue({config: baseConfig, license: baseLicense});
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://other.example.com');
         jest.mocked(getAllServers).mockResolvedValue([]);
         jest.mocked(getServerByDisplayName).mockResolvedValue(undefined);
         jest.mocked(getServerByIdentifier).mockResolvedValue(undefined);
@@ -461,6 +473,234 @@ describe('Server screen DeepLink.Server auto-connect', () => {
         await waitFor(() => {
             expect(getByText('This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server')).toBeTruthy();
         });
+        expect(doPing).not.toHaveBeenCalled();
+        expect(navigateToScreen).not.toHaveBeenCalled();
+    });
+
+    it('clears previous preauthSecret and does not leak it to a new warm deep-link target', async () => {
+        jest.mocked(doPing).
+            mockResolvedValueOnce({error: {intl: {id: 'preauth', defaultMessage: 'preauth'}}, isPreauthError: true}).
+            mockResolvedValueOnce({canReceiveNotifications: 'verified'});
+        jest.mocked(getServerUrlAfterRedirect).
+            mockResolvedValueOnce({url: 'https://server-a.example.com'}).
+            mockResolvedValueOnce({url: 'https://server-b.example.com'});
+
+        const {getByTestId, rerender} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://server-a.example.com/landing',
+                    data: {serverUrl: 'server-a.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('server_form.preauth_secret.input')).toBeTruthy();
+        });
+        fireEvent.changeText(getByTestId('server_form.preauth_secret.input'), 'server-a-secret');
+        expect(getByTestId('server_form.preauth_secret.input').props.value).toBe('server-a-secret');
+
+        rerender(
+            <Server
+                coldStart={false}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://server-b.example.com/landing',
+                    data: {serverUrl: 'server-b.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                serverUrl='server-b.example.com'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://server-b.example.com',
+            }));
+        });
+        expect(getServerUrlAfterRedirect).toHaveBeenLastCalledWith('https://server-b.example.com', false, undefined);
+        expect(doPing).toHaveBeenLastCalledWith('https://server-b.example.com', true, undefined, undefined);
+    });
+
+    it('validates and auto-connects parsed host:port/subpath deep links without misreading host as scheme', async () => {
+        const parsed = parseDeepLink('bettermost://chat.example.com:8443/sub/landing', true);
+        expect(parsed).toEqual({
+            type: DeepLink.Server,
+            url: 'bettermost://chat.example.com:8443/sub/landing',
+            data: {serverUrl: 'chat.example.com:8443/sub'},
+        });
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'https://chat.example.com:8443/sub'});
+
+        renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={parsed}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith('https://chat.example.com:8443/sub', false, undefined);
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://chat.example.com:8443/sub',
+                serverDisplayName: 'Acme Chat',
+            }));
+        });
+    });
+
+    it('prohibits HTTPS-to-HTTP fallback and rejects case-distinct tenant redirects for managed HTTPS servers', async () => {
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com/TenantA',
+            serverName: 'Corp',
+        });
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({error: new Error('TLS handshake failed')});
+
+        const {getByText, unmount} = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://allowed.example.com/TenantA/landing',
+                    data: {serverUrl: 'allowed.example.com/TenantA'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByText('TLS handshake failed')).toBeTruthy();
+        });
+
+        // Must NOT retry over http:// when managed server explicitly requires https://
+        expect(getServerUrlAfterRedirect).toHaveBeenCalledTimes(1);
+        expect(doPing).not.toHaveBeenCalled();
+        unmount();
+
+        jest.clearAllMocks();
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com/TenantA',
+            serverName: 'Corp',
+        });
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'https://allowed.example.com/tenanta'});
+
+        const second = renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://allowed.example.com/TenantA/landing',
+                    data: {serverUrl: 'allowed.example.com/TenantA'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(second.getByText('This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server')).toBeTruthy();
+        });
+        expect(doPing).not.toHaveBeenCalled();
+    });
+
+    it('switches to existing authenticated session BEFORE doPing when a redirect alias resolves to an already-loaded server', async () => {
+        const setActiveSpy = jest.spyOn(DatabaseManager, 'setActiveServerDatabase').mockResolvedValue(undefined);
+        searchUrlSpy.mockImplementation((target: string) => (target === 'https://chat.example.com' ? 'https://chat.example.com' : undefined));
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'https://chat.example.com'});
+
+        renderWithIntl(
+            <Server
+                coldStart={false}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://alias.example.com/landing',
+                    data: {serverUrl: 'alias.example.com'},
+                }}
+                isModal={true}
+                launchType={Launch.AddServerFromDeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(setActiveSpy).toHaveBeenCalledWith('https://chat.example.com');
+            expect(WebsocketManager.initializeClient).toHaveBeenCalledWith('https://chat.example.com', 'DeepLink');
+            expect(navigateToRoot).toHaveBeenCalled();
+        });
+        expect(doPing).not.toHaveBeenCalled();
+        expect(navigateToScreen).not.toHaveBeenCalled();
+        setActiveSpy.mockRestore();
+    });
+
+    it('auto-connects other deep-link servers when managedConfig.serverUrl is a default and allowOtherServers is not false', async () => {
+        const alertSpy = jest.spyOn(Alert, 'alert');
+        jest.mocked(useManagedConfig).mockReturnValue({
+            allowOtherServers: 'true',
+            serverUrl: 'https://default.example.com',
+            serverName: 'Default Corp',
+        });
+        jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'https://other.example.com'});
+
+        renderWithIntl(
+            <Server
+                coldStart={true}
+                extra={{
+                    type: DeepLink.Server,
+                    url: 'bettermost://other.example.com/landing',
+                    data: {serverUrl: 'other.example.com'},
+                }}
+                launchType={Launch.DeepLink}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getServerUrlAfterRedirect).toHaveBeenCalledWith('https://other.example.com', false, undefined);
+            expect(navigateToScreen).toHaveBeenCalledWith(Screens.LOGIN, expect.objectContaining({
+                serverUrl: 'https://other.example.com',
+                serverDisplayName: 'Acme Chat',
+            }));
+        });
+        expect(alertSpy).not.toHaveBeenCalled();
+    });
+
+    it('cancels an in-flight displayName lookup when unmounted so stale lookups never ping or navigate', async () => {
+        let resolveDisplayNameLookup!: (value: ServersModel | undefined) => void;
+        jest.mocked(getServerByDisplayName).mockImplementationOnce(() => new Promise((resolve) => {
+            resolveDisplayNameLookup = resolve;
+        }));
+
+        const {getByTestId, unmount} = renderWithIntl(
+            <Server
+                coldStart={true}
+                launchType={Launch.Normal}
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.changeText(getByTestId('server_form.server_url.input'), 'https://stale.example.com');
+        fireEvent.changeText(getByTestId('server_form.server_display_name.input'), 'Stale Server');
+        await waitFor(() => {
+            expect(getByTestId('server_form.connect.button')).toBeTruthy();
+        });
+
+        fireEvent.press(getByTestId('server_form.connect.button'));
+        unmount();
+
+        await act(async () => {
+            resolveDisplayNameLookup(undefined);
+            await Promise.resolve();
+        });
+
+        expect(getServerUrlAfterRedirect).not.toHaveBeenCalled();
         expect(doPing).not.toHaveBeenCalled();
         expect(navigateToScreen).not.toHaveBeenCalled();
     });

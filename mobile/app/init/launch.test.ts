@@ -1,7 +1,8 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import {Linking} from 'react-native';
+import Emm from '@mattermost/react-native-emm';
+import {Alert, Linking} from 'react-native';
 import {Notifications} from 'react-native-notifications';
 
 import {switchToChannelById} from '@actions/remote/channel';
@@ -313,5 +314,53 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
             coldStart: true,
         }));
         expect(result.params.extra).toBeUndefined();
+    });
+
+    it('should block cold switch to a previously signed-in server that violates EMM allowOtherServers', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        const alertSpy = jest.spyOn(Alert, 'alert');
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://disallowed.example.com/landing');
+        searchUrlSpy.mockReturnValue('https://disallowed.example.com');
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://allowed.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-allowed'} as ServerCredential);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(setActiveSpy).not.toHaveBeenCalled();
+        expect(alertSpy).toHaveBeenCalledWith(
+            '',
+            'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+        );
+        expect(result.route).toBe('/(authenticated)/(home)');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.Normal,
+            serverUrl: 'https://allowed.example.com',
+        }));
+        expect(result.params.extra).toBeUndefined();
+        emmSpy.mockRestore();
+    });
+
+    it('should preserve DeepLink.Server launch props when active account has zero teams and routes to select_team', async () => {
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://new.example.com/landing');
+        searchUrlSpy.mockReturnValue(undefined);
+        jest.mocked(getActiveServerUrl).mockResolvedValue('https://existing.example.com');
+        jest.mocked(getServerCredentials).mockResolvedValue({token: 'token-existing'} as ServerCredential);
+        jest.mocked(queryMyTeams).mockReturnValue({fetch: jest.fn().mockResolvedValue([])} as unknown as ReturnType<typeof queryMyTeams>);
+
+        const result = await determineInitialExpoRoute();
+
+        expect(result.route).toBe('/(authenticated)/select_team');
+        expect(result.params).toEqual(expect.objectContaining({
+            launchType: Launch.DeepLink,
+            serverUrl: 'https://existing.example.com',
+            extra: {
+                type: DeepLink.Server,
+                url: 'bettermost://new.example.com/landing',
+                data: {serverUrl: 'new.example.com'},
+            },
+        }));
     });
 });

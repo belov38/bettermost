@@ -1,0 +1,52 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+import {
+    isManagedHttpsServer,
+    isManagedServerRestricted,
+    isServerBlockedByManagedConfig,
+    matchesManagedServer,
+    normalizeServerInputUrl,
+} from './managed_config';
+
+describe('managed_config utilities', () => {
+    describe('normalizeServerInputUrl', () => {
+        it('adds https:// to scheme-less host:port/subpath without misreading host as scheme', () => {
+            expect(normalizeServerInputUrl('chat.example.com:8443/sub')).toBe('https://chat.example.com:8443/sub');
+            expect(normalizeServerInputUrl('chat.example.com:8443/sub', true)).toBe('http://chat.example.com:8443/sub');
+            expect(normalizeServerInputUrl('localhost:8065')).toBe('https://localhost:8065');
+        });
+
+        it('preserves explicit http(s) and non-http schemes', () => {
+            expect(normalizeServerInputUrl('https://chat.example.com:8443/sub')).toBe('https://chat.example.com:8443/sub');
+            expect(normalizeServerInputUrl('http://chat.example.com:8065')).toBe('http://chat.example.com:8065');
+            expect(normalizeServerInputUrl('ftp://chat.example.com')).toBe('ftp://chat.example.com');
+        });
+    });
+
+    describe('matchesManagedServer', () => {
+        it('matches equivalent host, scheme, effective port, and case-sensitive path', () => {
+            expect(matchesManagedServer('https://Corp.Example.com/TenantA/', 'https://corp.example.com:443/TenantA')).toBe(true);
+            expect(matchesManagedServer('https://corp.example.com:8443/Sub', 'corp.example.com:8443/Sub')).toBe(true);
+            expect(matchesManagedServer('http://corp.example.com', 'http://corp.example.com:80')).toBe(true);
+        });
+
+        it('rejects scheme downgrades, port mismatches, and case-distinct paths', () => {
+            expect(matchesManagedServer('https://corp.example.com', 'http://corp.example.com')).toBe(false);
+            expect(matchesManagedServer('https://corp.example.com', 'https://corp.example.com:8443')).toBe(false);
+            expect(matchesManagedServer('https://corp.example.com/TenantA', 'https://corp.example.com/tenanta')).toBe(false);
+            expect(matchesManagedServer('https://corp.example.com', 'corp.example.com', {requireResolvedSchemeMatch: true})).toBe(false);
+        });
+    });
+
+    describe('isServerBlockedByManagedConfig & helpers', () => {
+        it('only restricts when allowOtherServers is explicitly false and serverUrl is set', () => {
+            expect(isManagedServerRestricted({serverUrl: 'https://corp.example.com'})).toBe(false);
+            expect(isManagedServerRestricted({allowOtherServers: 'true', serverUrl: 'https://corp.example.com'})).toBe(false);
+            expect(isServerBlockedByManagedConfig('https://other.example.com', {allowOtherServers: 'true', serverUrl: 'https://corp.example.com'})).toBe(false);
+            expect(isServerBlockedByManagedConfig('https://other.example.com', {allowOtherServers: 'false', serverUrl: 'https://corp.example.com'})).toBe(true);
+            expect(isManagedHttpsServer({allowOtherServers: 'false', serverUrl: 'https://corp.example.com'})).toBe(true);
+            expect(isManagedHttpsServer({allowOtherServers: 'false', serverUrl: 'http://corp.example.com'})).toBe(false);
+        });
+    });
+});

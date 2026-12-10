@@ -18,7 +18,7 @@ import {fetchIsPlaybooksEnabled} from '@playbooks/database/queries/version';
 import {goToPlaybookRun} from '@playbooks/screens/navigation';
 import {getActiveServerUrl} from '@queries/app/servers';
 import {queryUsersByUsername} from '@queries/servers/user';
-import {navigateToRoot, updateParams} from '@screens/navigation';
+import {navigateToRoot, popToScreen, updateParams} from '@screens/navigation';
 import {NavigationStore} from '@store/navigation_store';
 import TestHelper from '@test/test_helper';
 import {logError} from '@utils/log';
@@ -123,7 +123,9 @@ describe('extractServerUrl', () => {
         expect(extractServerUrl('chat.example.com/subpath/signup_user_complete')).toEqual('chat.example.com/subpath');
         expect(extractServerUrl('chat.example.com/signup_email')).toEqual('chat.example.com');
         expect(extractServerUrl('chat.example.com/subpath/signup_email')).toEqual('chat.example.com/subpath');
-        expect(extractServerUrl('chat.example.com/subpath/landing/mobile')).toEqual('chat.example.com/subpath');
+        expect(extractServerUrl('chat.example.com/org/login/chat/landing')).toEqual('chat.example.com/org/login/chat');
+        expect(extractServerUrl('chat.example.com/org/landing/team')).toEqual('chat.example.com/org/landing/team');
+        expect(extractServerUrl('chat.example.com:8443/subpath/landing')).toEqual('chat.example.com:8443/subpath');
     });
 });
 
@@ -252,8 +254,6 @@ describe('parseAndHandleDeepLink', () => {
             serverUrl: 'https://allowed.example.com',
         });
         const alertSpy = jest.spyOn(Alert, 'alert');
-        jest.mocked(getActiveServerUrl).mockResolvedValueOnce('https://allowed.example.com');
-        jest.mocked(DatabaseManager.searchUrl).mockReturnValueOnce(undefined);
 
         const result = await parseAndHandleDeepLink('bettermost://other.example.com/landing', intl, undefined, true);
 
@@ -266,6 +266,69 @@ describe('parseAndHandleDeepLink', () => {
             [{text: 'OK'}],
         );
         emmSpy.mockRestore();
+    });
+
+    it('should block warm switch to a previously signed-in server that violates EMM allowOtherServers', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        const alertSpy = jest.spyOn(Alert, 'alert');
+        jest.mocked(DatabaseManager.searchUrl).mockImplementation((target) => (target === 'disallowed.example.com' ? 'https://disallowed.example.com' : undefined));
+
+        const result = await parseAndHandleDeepLink('bettermost://disallowed.example.com/landing', intl, undefined, true);
+
+        expect(result).toEqual({error: true, alertShown: true});
+        expect(DatabaseManager.setActiveServerDatabase).not.toHaveBeenCalled();
+        expect(WebsocketManager.initializeClient).not.toHaveBeenCalled();
+        expect(navigateToRoot).not.toHaveBeenCalled();
+        expect(alertSpy).toHaveBeenCalledWith(
+            '',
+            'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            [{text: 'OK'}],
+        );
+        jest.mocked(DatabaseManager.searchUrl).mockReset();
+        emmSpy.mockRestore();
+    });
+
+    it('should block warm switch when existing signed-in server uses HTTP while EMM requires HTTPS', async () => {
+        const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+            allowOtherServers: 'false',
+            serverUrl: 'https://allowed.example.com',
+        });
+        const alertSpy = jest.spyOn(Alert, 'alert');
+        jest.mocked(getActiveServerUrl).mockResolvedValueOnce('https://other.example.com');
+        jest.mocked(DatabaseManager.searchUrl).mockReturnValueOnce('http://allowed.example.com');
+
+        const result = await parseAndHandleDeepLink('bettermost://allowed.example.com/landing', intl, undefined, true);
+
+        expect(result).toEqual({error: true, alertShown: true});
+        expect(DatabaseManager.setActiveServerDatabase).not.toHaveBeenCalled();
+        expect(alertSpy).toHaveBeenCalled();
+        emmSpy.mockRestore();
+    });
+
+    it('should pop back to Server screen and update params on warm DeepLink.Server while Login covers Server', async () => {
+        jest.mocked(getActiveServerUrl).mockResolvedValueOnce('https://existing.example.com');
+        jest.mocked(DatabaseManager.searchUrl).mockReturnValueOnce(undefined);
+        jest.mocked(NavigationStore.getVisibleScreen).mockReturnValueOnce(Screens.LOGIN);
+        jest.mocked(NavigationStore.getScreensInStack).mockReturnValueOnce([Screens.SERVER, Screens.LOGIN]);
+
+        const url = 'bettermost://newserver.example.com/landing';
+        const result = await parseAndHandleDeepLink(url, intl, undefined, true);
+
+        expect(popToScreen).toHaveBeenCalledWith(Screens.SERVER, {
+            serverUrl: 'newserver.example.com',
+            extra: {
+                type: DeepLink.Server,
+                url,
+                data: {serverUrl: 'newserver.example.com'},
+            },
+            launchType: Launch.AddServerFromDeepLink,
+            isModal: true,
+        });
+        expect(addNewServer).not.toHaveBeenCalled();
+        expect(result).toEqual({error: false});
     });
 
     it('should cleanly switch to existing server on warm-start Server deep link without opening Add Server', async () => {

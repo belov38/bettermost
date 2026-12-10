@@ -14,7 +14,7 @@ import {doPing} from '@actions/remote/general';
 import {fetchConfigAndLicense} from '@actions/remote/systems';
 import LocalConfig from '@assets/config.json';
 import AppVersion from '@components/app_version';
-import {Launch, DeepLink} from '@constants';
+import {Launch, DeepLink, Screens} from '@constants';
 import DatabaseManager from '@database/manager';
 import useDidMount from '@hooks/did_mount';
 import {useScreenTransitionAnimation} from '@hooks/screen_transition_animation';
@@ -22,13 +22,21 @@ import {getServerCredentials} from '@init/credentials';
 import PushNotifications from '@init/push_notifications';
 import NetworkManager from '@managers/network_manager';
 import SecurityManager from '@managers/security_manager';
-import {getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
+import WebsocketManager from '@managers/websocket_manager';
+import {getActiveServerUrl, getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
 import Background from '@screens/background';
-import {navigateBack, navigateToScreen} from '@screens/navigation';
+import {navigateBack, navigateToRoot, navigateToScreen} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {getErrorMessage, preauthSecretInvalidMessage} from '@utils/errors';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {getLoginScreen, loginOptions} from '@utils/server';
+import {
+    isManagedHttpsServer,
+    isManagedServerRestricted,
+    isServerBlockedByManagedConfig,
+    matchesManagedServer,
+    normalizeServerInputUrl,
+} from '@utils/server/managed_config';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {getServerUrlAfterRedirect, isValidUrl, removeProtocol, sanitizeUrl, stripTrailingSlashes} from '@utils/url';
 
@@ -46,14 +54,13 @@ interface ServerProps extends LaunchProps {
 type ConnectOptions = {
     displayName?: string;
     autoDeriveDisplayName?: boolean;
+    preauthSecret?: string;
 };
-
-let cancelPing: undefined | (() => void);
 
 const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
 
 const getFallbackDisplayName = (serverUrl: string) => {
-    const parsed = urlParse(serverUrl);
+    const parsed = urlParse(normalizeServerInputUrl(serverUrl));
     return parsed.hostname || removeProtocol(stripTrailingSlashes(serverUrl));
 };
 
@@ -137,30 +144,45 @@ const Server = ({
     const [showAdvancedOptions, setShowAdvancedOptions] = useState<boolean>(false);
     const styles = getStyleSheet(theme);
     const {formatMessage} = intl;
-    const disableServerUrl = Boolean(managedConfig?.allowOtherServers === 'false' && managedConfig?.serverUrl);
+    const disableServerUrl = isManagedServerRestricted(managedConfig);
     const additionalServer = launchType === Launch.AddServerFromDeepLink || launchType === Launch.AddServer;
+    const mountedRef = useRef(true);
+    const attemptIdRef = useRef(0);
     const lastAutoConnectUrlRef = useRef<string | null>(null);
     const lastEmmDeniedUrlRef = useRef<string | null>(null);
+    const lastTargetUrlRef = useRef<string | null>(null);
     const deepLinkServerUrl = (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) ? (extra as DeepLinkWithData | undefined)?.data?.serverUrl : undefined;
     const isServerDeepLink = (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) && extra?.type === DeepLink.Server && Boolean(deepLinkServerUrl);
 
     const animatedStyles = useScreenTransitionAnimation(animated);
+
+    const isAttemptCurrent = useCallback((attemptId: number) => {
+        return mountedRef.current && attemptIdRef.current === attemptId;
+    }, []);
+
+    const cancelActiveAttempt = useCallback(() => {
+        attemptIdRef.current += 1;
+        setConnecting(false);
+    }, []);
 
     useEffect(() => {
         let serverName: string | undefined = defaultDisplayName || managedConfig?.serverName || LocalConfig.DefaultServerName;
         let serverUrl: string | undefined = defaultServerUrl || managedConfig?.serverUrl || LocalConfig.DefaultServerUrl;
         let autoconnect = managedConfig?.allowOtherServers === 'false' || LocalConfig.AutoSelectServerUrl;
         let emmBlocked = false;
+        let isDeepLinkTarget = false;
 
         if (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) {
-            if (managedConfig?.serverUrl) {
-                const matchesManagedServer = Boolean(
+            isDeepLinkTarget = Boolean(deepLinkServerUrl);
+            if (isManagedServerRestricted(managedConfig)) {
+                const isMatchingManagedServer = Boolean(
                     deepLinkServerUrl &&
-                    normalizeServerUrlForCompare(managedConfig.serverUrl) === normalizeServerUrlForCompare(deepLinkServerUrl),
+                    matchesManagedServer(managedConfig!.serverUrl!, deepLinkServerUrl),
                 );
-                if (!matchesManagedServer || launchError) {
+                if (!isMatchingManagedServer || launchError) {
                     autoconnect = false;
                     emmBlocked = true;
+                    serverUrl = managedConfig!.serverUrl;
                     const deniedKey = deepLinkServerUrl ? normalizeServerUrlForCompare(deepLinkServerUrl) : '__launch_error__';
                     if (lastEmmDeniedUrlRef.current !== deniedKey) {
                         lastEmmDeniedUrlRef.current = deniedKey;
@@ -170,16 +192,26 @@ const Server = ({
                         }));
                     }
                 } else {
-                    serverUrl = managedConfig.serverUrl;
-                    autoconnect = managedConfig.allowOtherServers === 'false' || isServerDeepLink;
+                    serverUrl = managedConfig!.serverUrl;
+                    autoconnect = true;
                 }
-            } else {
+            } else if (deepLinkServerUrl) {
                 autoconnect = true;
                 serverUrl = deepLinkServerUrl;
+                if (managedConfig?.serverUrl && !matchesManagedServer(managedConfig.serverUrl, deepLinkServerUrl)) {
+                    // Do not inherit a default managed serverName when connecting to a different deep-link server.
+                    serverName = defaultDisplayName || undefined;
+                }
             }
         } else if (launchType === Launch.AddServer) {
             serverName = defaultDisplayName;
             serverUrl = defaultServerUrl;
+        }
+
+        const nextTargetKey = serverUrl ? normalizeServerUrlForCompare(serverUrl) : null;
+        const targetChanged = Boolean(nextTargetKey && lastTargetUrlRef.current && lastTargetUrlRef.current !== nextTargetKey);
+        if (nextTargetKey) {
+            lastTargetUrlRef.current = nextTargetKey;
         }
 
         if (serverUrl) {
@@ -187,14 +219,27 @@ const Server = ({
             setUrl(serverUrl);
             setUrlError(undefined);
             setPreauthSecretError(undefined);
+            if (targetChanged || isDeepLinkTarget) {
+                // Never carry a preauth secret (or stale form state) across a new deep-link target.
+                setPreauthSecret('');
+                setShowAdvancedOptions(false);
+                setDisplayNameError(undefined);
+                if (!serverName) {
+                    setDisplayName('');
+                }
+            }
         }
 
         if (serverName) {
             setDisplayName(serverName);
         }
 
+        if (emmBlocked) {
+            cancelActiveAttempt();
+            return;
+        }
+
         const canAutoConnect = Boolean(
-            !emmBlocked &&
             serverUrl &&
             autoconnect &&
             (serverName || isServerDeepLink) &&
@@ -208,6 +253,7 @@ const Server = ({
                 handleConnect(serverUrl, {
                     displayName: serverName || undefined,
                     autoDeriveDisplayName: isServerDeepLink && !serverName,
+                    preauthSecret: '',
                 });
             }
         }
@@ -227,7 +273,7 @@ const Server = ({
     useEffect(() => {
         const unsubscribe = navigation.addListener('beforeRemove', (e) => {
             if (e.data.action.type === 'POP' || e.data.action.type === 'GO_BACK') {
-                if (url) {
+                if (url && !DatabaseManager.searchUrl(url)) {
                     NetworkManager.invalidateClient(url);
                 }
             }
@@ -237,6 +283,7 @@ const Server = ({
     }, [navigation, url]);
 
     useDidMount(() => {
+        mountedRef.current = true;
         const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
             if (LocalConfig.ShowOnboarding && animated) {
                 navigateBack();
@@ -256,17 +303,18 @@ const Server = ({
         }, 500);
 
         return () => {
+            mountedRef.current = false;
+            attemptIdRef.current += 1;
             backHandler.remove();
             clearTimeout(registerTimeout);
-            cancelPing?.();
         };
     });
 
-    const displayLogin = (serverUrl: string, config: ClientConfig, license: ClientLicense, resolvedDisplayName?: string) => {
+    const displayLogin = (serverUrl: string, config: ClientConfig, license: ClientLicense, resolvedDisplayName?: string, attemptPreauthSecret?: string) => {
         const {enabledSSOs, hasLoginForm, ssoOptions} = loginOptions(config, license);
         const {screen, ssoType} = getLoginScreen(enabledSSOs, hasLoginForm);
         const serverDisplayName = resolvedDisplayName || displayName;
-        const trimmedSecret = preauthSecret.trim();
+        const trimmedSecret = (attemptPreauthSecret === undefined ? preauthSecret : attemptPreauthSecret).trim();
         if (trimmedSecret) {
             // Not persisted until a session exists — keep out of Expo Router params.
             EphemeralStore.setPendingPreauthSecret(serverUrl, trimmedSecret);
@@ -309,11 +357,9 @@ const Server = ({
             return;
         }
 
-        if (connecting && cancelPing) {
-            cancelPing();
-            if (!isProgrammaticConnect) {
-                return;
-            }
+        if (connecting && !isProgrammaticConnect) {
+            cancelActiveAttempt();
+            return;
         }
 
         const serverUrl = isProgrammaticConnect ? manualUrl : url;
@@ -334,12 +380,24 @@ const Server = ({
             setUrlError(undefined);
         }
 
+        // Bind a unique attempt ID BEFORE any async lookup so unmount or a new deep link cancels stale completions.
+        const attemptId = attemptIdRef.current + 1;
+        attemptIdRef.current = attemptId;
+        setConnecting(true);
+
         const effectiveDisplayName = options?.displayName ?? displayName;
         const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || (!effectiveDisplayName.trim() && isServerDeepLink));
+        const attemptPreauthSecret = (options?.preauthSecret === undefined ? preauthSecret : options.preauthSecret).trim();
 
         if (!autoDeriveDisplayName) {
             const server = await getServerByDisplayName(effectiveDisplayName);
+            if (!isAttemptCurrent(attemptId)) {
+                return;
+            }
             const credentials = await getServerCredentials(serverUrl);
+            if (!isAttemptCurrent(attemptId)) {
+                return;
+            }
             if (server && server.lastActiveAt > 0 && credentials?.token) {
                 setButtonDisabled(true);
                 setDisplayNameError(formatMessage({
@@ -354,7 +412,8 @@ const Server = ({
         pingServer(serverUrl, true, {
             displayName: effectiveDisplayName || undefined,
             autoDeriveDisplayName,
-        });
+            preauthSecret: attemptPreauthSecret,
+        }, attemptId);
     };
 
     const handleDisplayNameTextChanged = useCallback((text: string) => {
@@ -380,7 +439,8 @@ const Server = ({
     }, [urlError, preauthSecretError]);
 
     const isServerUrlValid = (serverUrl?: string) => {
-        const testUrl = sanitizeUrl(serverUrl ?? url);
+        const normalized = normalizeServerInputUrl(serverUrl ?? url);
+        const testUrl = sanitizeUrl(normalized);
         if (!isValidUrl(testUrl)) {
             setUrlError(intl.formatMessage({
                 id: 'mobile.server_url.invalid_format',
@@ -393,33 +453,32 @@ const Server = ({
 
     // If the URL has a path (e.g. a pasted channel URL), retry with the last path
     // segment stripped so we fall back to the server's base URL.
-    const retryWithBaseUrl = (currentUrl: string, connectOptions?: ConnectOptions) => {
+    const retryWithBaseUrl = (currentUrl: string, connectOptions: ConnectOptions | undefined, attemptId: number) => {
         if (urlParse(currentUrl).pathname === '/') {
             return false;
         }
-        pingServer(currentUrl.substring(0, currentUrl.lastIndexOf('/')), true, connectOptions);
+        pingServer(currentUrl.substring(0, currentUrl.lastIndexOf('/')), true, connectOptions, attemptId);
         return true;
     };
 
-    const pingServer = async (pingUrl: string, retryWithHttp = true, connectOptions?: ConnectOptions) => {
-        let canceled = false;
+    const pingServer = async (pingUrl: string, retryWithHttp = true, connectOptions?: ConnectOptions, attemptId = attemptIdRef.current) => {
+        if (!isAttemptCurrent(attemptId)) {
+            return;
+        }
         setConnecting(true);
-        cancelPing = () => {
-            canceled = true;
-            setConnecting(false);
-            cancelPing = undefined;
-        };
 
-        const headRequest = await getServerUrlAfterRedirect(pingUrl, !retryWithHttp, preauthSecret.trim() || undefined);
-        if (canceled) {
+        const normalizedPingUrl = normalizeServerInputUrl(pingUrl, !retryWithHttp);
+        const attemptPreauthSecret = (connectOptions?.preauthSecret ?? '').trim();
+
+        const headRequest = await getServerUrlAfterRedirect(normalizedPingUrl, !retryWithHttp, attemptPreauthSecret || undefined);
+        if (!isAttemptCurrent(attemptId)) {
             return;
         }
 
         if (!headRequest.url) {
-            cancelPing();
-            if (retryWithHttp) {
-                const nurl = pingUrl.replace('https:', 'http:');
-                pingServer(nurl, false, connectOptions);
+            if (retryWithHttp && !isManagedHttpsServer(managedConfig)) {
+                const nurl = normalizedPingUrl.replace(/^https:/i, 'http:');
+                pingServer(nurl, false, connectOptions, attemptId);
             } else {
                 setUrlError(getErrorMessage(headRequest.error, intl));
                 setButtonDisabled(true);
@@ -428,11 +487,7 @@ const Server = ({
             return;
         }
 
-        if (
-            managedConfig?.allowOtherServers === 'false' &&
-            managedConfig?.serverUrl &&
-            normalizeServerUrlForCompare(headRequest.url) !== normalizeServerUrlForCompare(managedConfig.serverUrl)
-        ) {
+        if (isServerBlockedByManagedConfig(headRequest.url, managedConfig, {requireResolvedSchemeMatch: true})) {
             setUrlError(intl.formatMessage({
                 id: 'mobile.server_url.deeplink.emm.denied',
                 defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
@@ -442,14 +497,54 @@ const Server = ({
             return;
         }
 
+        // Recheck loaded sessions BEFORE doPing so a redirect alias never replaces an authenticated client with a tokenless one.
+        const existingResolvedServerUrl = DatabaseManager.searchUrl(headRequest.url);
+        if (existingResolvedServerUrl) {
+            if (isServerBlockedByManagedConfig(existingResolvedServerUrl, managedConfig, {requireResolvedSchemeMatch: true})) {
+                setUrlError(intl.formatMessage({
+                    id: 'mobile.server_url.deeplink.emm.denied',
+                    defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                }));
+                setButtonDisabled(true);
+                setConnecting(false);
+                return;
+            }
+            setConnecting(false);
+            if (isServerDeepLink) {
+                const currentActiveUrl = await getActiveServerUrl();
+                if (!isAttemptCurrent(attemptId)) {
+                    return;
+                }
+                if (existingResolvedServerUrl !== currentActiveUrl) {
+                    await DatabaseManager.setActiveServerDatabase(existingResolvedServerUrl);
+                    if (!isAttemptCurrent(attemptId)) {
+                        return;
+                    }
+                    WebsocketManager.initializeClient(existingResolvedServerUrl, 'DeepLink');
+                }
+                if (isModal) {
+                    await navigateToRoot();
+                } else {
+                    navigateToScreen(Screens.HOME, {launchType: Launch.Normal, serverUrl: existingResolvedServerUrl}, true);
+                }
+                return;
+            }
+            setButtonDisabled(true);
+            setUrlError(formatMessage({
+                id: 'mobile.server_identifier.exists',
+                defaultMessage: 'You are already connected to this server.',
+            }));
+            return;
+        }
+
         const result = await doPing(
             headRequest.url,
             true, // verifyPushProxy
             managedConfig?.timeout ? parseInt(managedConfig?.timeout, 10) : undefined, // timeoutInterval
-            preauthSecret.trim() || undefined, // preauthSecret
+            attemptPreauthSecret || undefined, // preauthSecret
         );
 
-        if (canceled) {
+        if (!isAttemptCurrent(attemptId)) {
             return;
         }
 
@@ -477,12 +572,12 @@ const Server = ({
         const pushProxyVerification = result.canReceiveNotifications as string;
 
         const data = await fetchConfigAndLicense(headRequest.url, true);
-        if (canceled) {
+        if (!isAttemptCurrent(attemptId)) {
             return;
         }
 
         if (data.error) {
-            if (retryWithBaseUrl(headRequest.url, connectOptions)) {
+            if (retryWithBaseUrl(headRequest.url, connectOptions, attemptId)) {
                 return;
             }
             setButtonDisabled(true);
@@ -492,7 +587,7 @@ const Server = ({
         }
 
         if (!data.config?.DiagnosticId) {
-            if (retryWithBaseUrl(headRequest.url, connectOptions)) {
+            if (retryWithBaseUrl(headRequest.url, connectOptions, attemptId)) {
                 return;
             }
             setUrlError(formatMessage({
@@ -505,23 +600,30 @@ const Server = ({
 
         if (data.config.MobileJailbreakProtection === 'true') {
             const isJailbroken = await SecurityManager.isDeviceJailbroken(headRequest.url, data.config.SiteName);
-            if (canceled || isJailbroken) {
-                setConnecting(false);
+            if (!isAttemptCurrent(attemptId) || isJailbroken) {
+                if (mountedRef.current) {
+                    setConnecting(false);
+                }
                 return;
             }
         }
 
         if (data.config.MobileEnableBiometrics === 'true') {
             const biometricsResult = await SecurityManager.authenticateWithBiometrics(headRequest.url, data.config.SiteName);
-            if (canceled || !biometricsResult) {
-                setConnecting(false);
+            if (!isAttemptCurrent(attemptId) || !biometricsResult) {
+                if (mountedRef.current) {
+                    setConnecting(false);
+                }
                 return;
             }
         }
 
         const server = await getServerByIdentifier(data.config.DiagnosticId);
+        if (!isAttemptCurrent(attemptId)) {
+            return;
+        }
         const credentials = await getServerCredentials(headRequest.url);
-        if (canceled) {
+        if (!isAttemptCurrent(attemptId)) {
             return;
         }
 
@@ -536,12 +638,12 @@ const Server = ({
         }
 
         const resolvedDisplayName = connectOptions?.autoDeriveDisplayName ? await resolveAutoDisplayName(headRequest.url, data.config.SiteName) : (connectOptions?.displayName || displayName);
-        if (canceled) {
+        if (!isAttemptCurrent(attemptId)) {
             return;
         }
 
         setConnecting(false);
-        displayLogin(headRequest.url, data.config!, data.license!, resolvedDisplayName);
+        displayLogin(headRequest.url, data.config!, data.license!, resolvedDisplayName, attemptPreauthSecret);
 
         // Fire the push-proxy verification alert AFTER the RNN transition to
         // LoginScreen has FULLY settled. We use setTimeout (not

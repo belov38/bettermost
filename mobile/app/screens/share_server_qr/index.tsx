@@ -4,7 +4,7 @@
 import {useManagedConfig} from '@mattermost/react-native-emm';
 import Clipboard from '@react-native-clipboard/clipboard';
 import {Image, type ImageSource} from 'expo-image';
-import React, {useCallback, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {defineMessages, useIntl} from 'react-intl';
 import {Platform, Pressable, ScrollView, Text, View} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
@@ -17,9 +17,11 @@ import Loading from '@components/loading';
 import {Screens} from '@constants';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
 import {useTheme} from '@context/theme';
+import DatabaseManager from '@database/manager';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {usePreventDoubleTap} from '@hooks/utils';
 import NetworkManager from '@managers/network_manager';
+import {getConfigValue} from '@queries/servers/system';
 import {navigateBack} from '@screens/navigation';
 import {showSnackBar} from '@utils/snack_bar';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
@@ -252,14 +254,41 @@ const ShareServerQr = ({displayName, serverUrl, theme: themeProp}: ShareServerQr
     const [loading, setLoading] = useState(true);
     const [hasError, setHasError] = useState(false);
     const [retryCount, setRetryCount] = useState(0);
+    const [siteUrl, setSiteUrl] = useState<string | undefined>();
 
     const normalizedServerUrl = useMemo(() => stripTrailingSlashes(serverUrl), [serverUrl]);
-    const displayUrl = useMemo(() => removeProtocol(normalizedServerUrl), [normalizedServerUrl]);
+
+    useEffect(() => {
+        let cancelled = false;
+        setSiteUrl(undefined);
+
+        const loadSiteUrl = async () => {
+            try {
+                const {database} = DatabaseManager.getServerDatabaseAndOperator(normalizedServerUrl);
+                const configuredSiteUrl = await getConfigValue(database, 'SiteURL');
+                if (!cancelled && configuredSiteUrl?.trim()) {
+                    setSiteUrl(stripTrailingSlashes(configuredSiteUrl.trim()));
+                }
+            } catch {
+                // Server DB may not be loaded (e.g. logged-out server); fall back to serverUrl.
+            }
+        };
+
+        loadSiteUrl();
+        return () => {
+            cancelled = true;
+        };
+    }, [normalizedServerUrl]);
+
+    const canonicalServerUrl = useMemo(() => siteUrl || normalizedServerUrl, [normalizedServerUrl, siteUrl]);
+    const displayUrl = useMemo(() => removeProtocol(canonicalServerUrl), [canonicalServerUrl]);
     const qrImageUrl = useMemo(() => buildServerQrUrl(normalizedServerUrl, mode), [normalizedServerUrl, mode]);
-    const shareLink = useMemo(() => buildServerShareLink(normalizedServerUrl, mode), [normalizedServerUrl, mode]);
+    const shareLink = useMemo(() => buildServerShareLink(canonicalServerUrl, mode), [canonicalServerUrl, mode]);
     const canCopy = managedConfig?.copyAndPasteProtection !== 'true';
 
-    // Only forward the optional pre-auth secret over HTTPS; never send user session tokens to this public endpoint.
+    // Attach the optional pre-auth secret over HTTPS when configured for this server.
+    // No JS Authorization header is added since /api/v4/server_qr is public (note that native
+    // transport stacks like Android OkHttp may still apply host-level interceptors/cookies).
     const imageSource = useMemo<ImageSource>(() => {
         let headers: Record<string, string> | undefined;
         if (isSecureUrl(normalizedServerUrl)) {
@@ -312,9 +341,22 @@ const ShareServerQr = ({displayName, serverUrl, theme: themeProp}: ShareServerQr
     }, []);
 
     const handleShareLink = usePreventDoubleTap(useCallback(() => {
-        const linkToShare = hasError ? normalizedServerUrl : shareLink;
+        const linkToShare = hasError ? canonicalServerUrl : shareLink;
         const title = intl.formatMessage(messages.shareTitle, {displayName});
         const message = intl.formatMessage(messages.shareMessage, {displayName});
+
+        const iosItem: Record<string, {type: 'text' | 'url'; content: string}> = {
+            default: {
+                type: 'text',
+                content: `${message} ${linkToShare}`,
+            },
+        };
+        if (canCopy) {
+            iosItem.copyToPasteBoard = {
+                type: 'url',
+                content: linkToShare,
+            };
+        }
 
         const options: ShareOptions = Platform.select({
             ios: {
@@ -324,26 +366,18 @@ const ShareServerQr = ({displayName, serverUrl, theme: themeProp}: ShareServerQr
                             type: 'url',
                             content: linkToShare,
                         },
-                        item: {
-                            default: {
-                                type: 'text',
-                                content: `${message} ${linkToShare}`,
-                            },
-                            copyToPasteBoard: {
-                                type: 'url',
-                                content: linkToShare,
-                            },
-                        },
+                        item: iosItem,
                         subject: {
                             default: title,
                         },
                     },
                 ],
+                ...(canCopy ? {} : {excludedActivityTypes: ['com.apple.UIKit.activity.CopyToPasteboard']}),
             },
             default: {
                 title,
                 subject: title,
-                message: `${message} ${linkToShare}`,
+                message,
                 url: linkToShare,
                 showAppsToView: true,
             },
@@ -352,15 +386,15 @@ const ShareServerQr = ({displayName, serverUrl, theme: themeProp}: ShareServerQr
         Share.open(options).catch(() => {
             // User dismissed the share sheet
         });
-    }, [displayName, hasError, intl, normalizedServerUrl, shareLink]));
+    }, [canCopy, canonicalServerUrl, displayName, hasError, intl, shareLink]));
 
     const handleCopyServerUrl = useCallback(() => {
-        Clipboard.setString(normalizedServerUrl);
+        Clipboard.setString(canonicalServerUrl);
         showSnackBar({
             barType: SNACK_BAR_TYPE.LINK_COPIED,
             sourceScreen: Screens.SHARE_SERVER_QR,
         });
-    }, [normalizedServerUrl]);
+    }, [canonicalServerUrl]);
 
     return (
         <SafeAreaView
@@ -458,7 +492,9 @@ const ShareServerQr = ({displayName, serverUrl, theme: themeProp}: ShareServerQr
                             <View style={styles.qrImageWrapper}>
                                 <Image
                                     key={`${qrImageUrl}-${retryCount}`}
+                                    accessible={true}
                                     accessibilityLabel={intl.formatMessage(messages.qrAccessibilityLabel, {displayName})}
+                                    accessibilityRole='image'
                                     cachePolicy='memory'
                                     contentFit='contain'
                                     onError={handleImageError}

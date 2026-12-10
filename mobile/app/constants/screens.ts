@@ -228,7 +228,6 @@ export const SCREENS_AS_BOTTOM_SHEET = new Set<string>([
 export const UNAUTHENTICATED_SCREENS = new Set<string>([
     ONBOARDING,
     SERVER,
-    SHARE_SERVER_QR,
     LOGIN,
     SSO,
     MFA,

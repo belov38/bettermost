@@ -4,12 +4,15 @@
 import {useManagedConfig} from '@mattermost/react-native-emm';
 import Clipboard from '@react-native-clipboard/clipboard';
 import React from 'react';
+import {Platform} from 'react-native';
 import Share from 'react-native-share';
 
 import * as ClientConstants from '@client/rest/constants';
 import {Preferences, Screens} from '@constants';
 import {SNACK_BAR_TYPE} from '@constants/snack_bar';
+import DatabaseManager from '@database/manager';
 import NetworkManager from '@managers/network_manager';
+import {getConfigValue} from '@queries/servers/system';
 import {fireEvent, renderWithIntl, waitFor} from '@test/intl-test-helper';
 import {showSnackBar} from '@utils/snack_bar';
 
@@ -34,6 +37,10 @@ jest.mock('@managers/network_manager', () => ({
     default: {
         getClient: jest.fn(),
     },
+}));
+
+jest.mock('@queries/servers/system', () => ({
+    getConfigValue: jest.fn(),
 }));
 
 jest.mock('@utils/snack_bar', () => ({
@@ -76,6 +83,7 @@ describe('ShareServerQr screen', () => {
         jest.mocked(NetworkManager.getClient).mockImplementation(() => {
             throw new Error('no client');
         });
+        jest.mocked(getConfigValue).mockResolvedValue(undefined);
     });
 
     it('renders server details and universal link QR code inside a white card by default', () => {
@@ -94,6 +102,9 @@ describe('ShareServerQr screen', () => {
         }));
 
         const image = getByTestId('share_server_qr.image');
+        expect(image.props.accessible).toBe(true);
+        expect(image.props.accessibilityRole).toBe('image');
+        expect(image.props.accessibilityLabel).toBe('QR code to connect to Acme Chat');
         expect(image.props.source).toEqual({
             uri: 'https://chat.example.com/api/v4/server_qr?mode=landing&format=png',
             headers: undefined,
@@ -216,6 +227,88 @@ describe('ShareServerQr screen', () => {
         );
 
         expect(queryByTestId('share_server_qr.copy_url.button')).toBeNull();
+    });
+
+    it('excludes CopyToPasteboard on iOS Share Sheet when EMM copyAndPasteProtection is enabled', async () => {
+        const originalOS = Platform.OS;
+        Platform.OS = 'ios';
+        jest.mocked(useManagedConfig).mockReturnValue({copyAndPasteProtection: 'true'});
+
+        const {getByTestId} = renderWithIntl(
+            <ShareServerQr
+                displayName='Acme Chat'
+                serverUrl='https://chat.example.com'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        fireEvent.press(getByTestId('share_server_qr.share_link.button'));
+
+        await waitFor(() => {
+            expect(Share.open).toHaveBeenCalledTimes(1);
+        });
+        const shareOptions = jest.mocked(Share.open).mock.calls[0][0] as Record<string, unknown>;
+        expect(shareOptions.excludedActivityTypes).toEqual(['com.apple.UIKit.activity.CopyToPasteboard']);
+        const sources = shareOptions.activityItemSources as Array<{item: Record<string, unknown>}>;
+        expect(sources[0].item.copyToPasteBoard).toBeUndefined();
+        Platform.OS = originalOS;
+    });
+
+    it('does not duplicate the URL inside Android Share message', async () => {
+        const originalSelect = Platform.select;
+        Platform.select = ((spec: Record<string, unknown>) => spec.android ?? spec.default) as typeof Platform.select;
+        try {
+            const {getByTestId} = renderWithIntl(
+                <ShareServerQr
+                    displayName='Acme Chat'
+                    serverUrl='https://chat.example.com'
+                    theme={Preferences.THEMES.denim}
+                />,
+            );
+
+            fireEvent.press(getByTestId('share_server_qr.share_link.button'));
+
+            await waitFor(() => {
+                expect(Share.open).toHaveBeenCalledTimes(1);
+            });
+            const shareOptions = jest.mocked(Share.open).mock.calls[0][0] as {message?: string; url?: string};
+            expect(shareOptions.url).toBe('https://chat.example.com/landing');
+            expect(shareOptions.message).not.toContain('https://chat.example.com');
+        } finally {
+            Platform.select = originalSelect;
+        }
+    });
+
+    it('uses canonical SiteURL from server config for caption, copy, and share while fetching QR from connection URL', async () => {
+        const dbSpy = jest.spyOn(DatabaseManager, 'getServerDatabaseAndOperator').mockReturnValue({
+            database: {},
+            operator: {},
+        } as unknown as ReturnType<typeof DatabaseManager.getServerDatabaseAndOperator>);
+        jest.mocked(getConfigValue).mockResolvedValue('https://public.example.com/team/');
+
+        const {getByTestId, getByText} = renderWithIntl(
+            <ShareServerQr
+                displayName='Acme Chat'
+                serverUrl='https://internal-alias.corp.local'
+                theme={Preferences.THEMES.denim}
+            />,
+        );
+
+        await waitFor(() => {
+            expect(getByTestId('share_server_qr.server_url').props.children).toBe('public.example.com/team');
+            expect(getByText('https://public.example.com/team/landing')).toBeTruthy();
+        });
+        expect(getByTestId('share_server_qr.image').props.source.uri).toBe('https://internal-alias.corp.local/api/v4/server_qr?mode=landing&format=png');
+
+        fireEvent.press(getByTestId('share_server_qr.copy_url.button'));
+        expect(Clipboard.setString).toHaveBeenCalledWith('https://public.example.com/team');
+
+        fireEvent.press(getByTestId('share_server_qr.share_link.button'));
+        await waitFor(() => {
+            expect(Share.open).toHaveBeenCalledTimes(1);
+        });
+        expect(JSON.stringify(jest.mocked(Share.open).mock.calls[0][0])).toContain('https://public.example.com/team/landing');
+        dbSpy.mockRestore();
     });
 
     it('forwards preauth secret header over HTTPS only and never attaches Authorization', () => {

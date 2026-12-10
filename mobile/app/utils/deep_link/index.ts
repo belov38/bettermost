@@ -1,7 +1,6 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
-import Emm from '@mattermost/react-native-emm';
 import {match} from 'path-to-regexp';
 import {defineMessage, defineMessages, type IntlShape} from 'react-intl';
 import {Alert} from 'react-native';
@@ -23,7 +22,7 @@ import {fetchIsPlaybooksEnabled} from '@playbooks/database/queries/version';
 import {goToPlaybookRun} from '@playbooks/screens/navigation';
 import {getActiveServerUrl} from '@queries/app/servers';
 import {getCurrentUser, queryUsersByUsername} from '@queries/servers/user';
-import {navigateToRoot, updateParams} from '@screens/navigation';
+import {navigateToRoot, popToScreen, updateParams} from '@screens/navigation';
 import EphemeralStore from '@store/ephemeral_store';
 import {NavigationStore} from '@store/navigation_store';
 import {alertErrorWithFallback, errorBadChannel, errorUnkownUser} from '@utils/draft';
@@ -32,6 +31,7 @@ import {getIntlShape} from '@utils/general';
 import {logError} from '@utils/log';
 import {escapeRegex} from '@utils/markdown';
 import {addNewServer} from '@utils/server';
+import {isServerBlockedByManagedConfig} from '@utils/server/managed_config';
 import {removeProtocol, stripTrailingSlashes} from '@utils/url';
 import {
     TEAM_NAME_PATH_PATTERN,
@@ -305,16 +305,6 @@ const handleMobileQrLoginOnce = (serverUrl: string, token: string, intlShape?: I
     return entry.result;
 };
 
-const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
-
-const isServerBlockedByManagedConfig = (targetUrl: string): boolean => {
-    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
-    if (managedConfig?.allowOtherServers !== 'false' || !managedConfig?.serverUrl) {
-        return false;
-    }
-    return normalizeServerUrlForCompare(managedConfig.serverUrl) !== normalizeServerUrlForCompare(targetUrl);
-};
-
 export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: IntlShape, location?: string): Promise<DeepLinkResult> {
     try {
         if (deepLink.type === DeepLink.Invalid || !deepLink.data || !deepLink.data.serverUrl) {
@@ -325,17 +315,17 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
             return await handleMobileQrLoginOnce(deepLink.data.serverUrl, deepLink.data.token, intlShape);
         }
 
+        if (isServerBlockedByManagedConfig(deepLink.data.serverUrl)) {
+            const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
+            Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+            return {error: true, alertShown: true};
+        }
+
         const currentServerUrl = await getActiveServerUrl();
         const existingServerUrl = DatabaseManager.searchUrl(deepLink.data.serverUrl);
 
         // After checking the server for http & https then we add it
         if (!existingServerUrl) {
-            if (isServerBlockedByManagedConfig(deepLink.data.serverUrl)) {
-                const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
-                Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
-                return {error: true, alertShown: true};
-            }
-
             const theme = EphemeralStore.getTheme() || getDefaultThemeByAppearance();
 
             if (deepLink.type === DeepLink.MagicLink && 'token' in deepLink.data) {
@@ -346,16 +336,28 @@ export async function handleDeepLink(deepLink: DeepLinkWithData, intlShape?: Int
                 }
                 return {error: false};
             }
+            const nextServerParams = {
+                serverUrl: deepLink.data.serverUrl,
+                extra: deepLink,
+                launchType: currentServerUrl ? Launch.AddServerFromDeepLink : Launch.DeepLink,
+            };
             if (NavigationStore.getVisibleScreen() === Screens.SERVER) {
-                updateParams({
-                    serverUrl: deepLink.data.serverUrl,
-                    extra: deepLink,
-                    launchType: currentServerUrl ? Launch.AddServerFromDeepLink : Launch.DeepLink,
-                });
+                updateParams(nextServerParams);
             } else if (!NavigationStore.getScreensInStack().includes(Screens.SERVER)) {
                 addNewServer(theme, deepLink.data.serverUrl, undefined, deepLink);
+            } else if (deepLink.type === DeepLink.Server) {
+                await popToScreen(Screens.SERVER, {
+                    ...nextServerParams,
+                    isModal: Boolean(currentServerUrl),
+                });
             }
             return {error: false};
+        }
+
+        if (isServerBlockedByManagedConfig(existingServerUrl, undefined, {requireResolvedSchemeMatch: true})) {
+            const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
+            Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+            return {error: true, alertShown: true};
         }
 
         if (existingServerUrl !== currentServerUrl && NavigationStore.getVisibleScreen()) {
@@ -567,24 +569,20 @@ export function extractServerUrl(url: string) {
 
     if (matched) {
         const {path, subpath} = matched.params;
+        const segments = [
+            ...(path ? [path] : []),
+            ...(subpath || []),
+        ];
 
-        let extra = '';
-
-        if (!path || reservedWords.includes(path.toLowerCase())) {
-            return stripTrailingSlashes(matched.params.serverUrl);
+        if (segments.length > 0 && reservedWords.includes(segments[segments.length - 1].toLowerCase())) {
+            segments.pop();
         }
 
-        if (subpath && subpath.length > 0) {
-            const reservedIndex = subpath.findIndex((segment) => reservedWords.includes(segment.toLowerCase()));
-            const remaining = reservedIndex === -1 ? subpath : subpath.slice(0, reservedIndex);
-            extra = remaining.join('/');
+        if (segments.length > 0) {
+            return stripTrailingSlashes(`${matched.params.serverUrl}/${segments.join('/')}`);
         }
 
-        if (extra) {
-            return stripTrailingSlashes(`${matched.params.serverUrl}/${path}/${extra}`);
-        }
-
-        return stripTrailingSlashes(`${matched.params.serverUrl}/${path}`);
+        return stripTrailingSlashes(matched.params.serverUrl);
     }
 
     return deepLinkUrl;
