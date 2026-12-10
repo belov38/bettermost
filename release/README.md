@@ -54,6 +54,27 @@ the tag (`lib.sh` refuses a tree that differs from the tag outside `release/`).
 | `notes.py` | release notes from PR `release-note` blocks | — |
 | `publish.sh` | uploads `release/out/<v>/*` + `SHA256SUMS` to the GitHub release | — |
 
+## RuStore alpha
+
+Build the signed APK from a clean checkout of a commit on `main` that passed CI.
+Use the existing Android release keystore and a version code higher than any
+build already uploaded to RuStore.
+
+```bash
+RUSTORE_PROJECT_ID=<project-id> release/android-rustore.sh build 846
+release/android-rustore.sh verify 846 release/out/rustore/846/bettermost-rustore-846.apk
+```
+
+The build checks the signing certificate, application ID, version code and
+RuStore Push service before writing the APK, its checksum and build information
+to `release/out/rustore/<versionCode>/`. Set the Android signing paths and alias
+as described below. Upload the APK under **Testing → Alpha testing** in the
+[RuStore Console](https://console.rustore.ru/) and submit it for moderation.
+
+Register the APK signing certificate with the Push project. Keep the RuStore
+service token on the push proxy and verify message delivery on the installed
+alpha build. See [RuStore Push setup](../docs/RUSTORE_PUSH.md).
+
 ## Machine setup
 
 Signing settings live in `release/local.env` (gitignored); start from `local.env.example`.
