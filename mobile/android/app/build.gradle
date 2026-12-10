@@ -69,6 +69,8 @@ if (System.getenv("SENTRY_ENABLED") == "true") {
  */
 def enableSeparateBuildPerCPUArchitecture = project.hasProperty('separateApk') ? project.property('separateApk').toBoolean() : false
 def enableUniversalBuild = project.hasProperty('universalApk') ? project.property('universalApk').toBoolean() : false
+def rustoreProjectId = (findProperty('RUSTORE_PROJECT_ID') ?: System.getenv('RUSTORE_PROJECT_ID') ?: '').toString().trim()
+def rustorePushEnabled = !rustoreProjectId.isEmpty()
 def agConnectFile = file("agconnect-services.json")
 def enableHuaweiPush = agConnectFile.exists() || (findProperty("enableHuaweiPush")?.toString()?.toBoolean() == true)
 def huaweiPushVersion = "6.13.0.300"
@@ -125,6 +127,7 @@ android {
         testBuildType System.getProperty('testBuildType', 'debug')
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
+        buildConfigField "String", "RUSTORE_PROJECT_ID", "\"${rustoreProjectId.replace('\\', '\\\\').replace('"', '\\"')}\""
 
         // Detox is included as a source subproject (see android/settings.gradle).
         // Its build.gradle declares product flavors `full` and `coreNative` on a
@@ -190,6 +193,9 @@ android {
 
     sourceSets {
         main {
+            def rustoreSrc = rustorePushEnabled ? 'src/rustoreEnabled/java' : 'src/rustoreDisabled/java'
+            java.srcDirs += [rustoreSrc]
+            kotlin.srcDirs += [rustoreSrc]
             if (enableHuaweiPush) {
                 java.srcDirs += ['src/huawei/java']
                 kotlin.srcDirs += ['src/huawei/java']
@@ -246,11 +252,16 @@ dependencies {
     implementation 'com.google.android.material:material:1.12.0'
     implementation 'androidx.constraintlayout:constraintlayout:2.2.1'
     implementation "com.google.firebase:firebase-messaging:$firebaseVersion"
+    implementation 'androidx.work:work-runtime:2.11.2'
+    if (rustorePushEnabled) {
+        implementation("ru.rustore.sdk:pushclient:$rustorePushVersion") {
+            exclude group: 'ru.ok.tracer'
+        }
+    }
     if (enableHuaweiPush) {
         implementation "com.huawei.hms:push:${huaweiPushVersion}"
     }
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.json:json:20240303'
     // Detox: build from source via the `:detox` Gradle subproject defined in
     // android/settings.gradle. This activates detox/scripts/postinstall.js's
     // null-guard patch in FabricUIManagerIdlingResources.kt (see the comment in
@@ -285,6 +296,7 @@ dependencies {
     runtimeOnly('io.jsonwebtoken:jjwt-orgjson:0.12.5') {
         exclude(group: 'org.json', module: 'json') //provided by Android natively
     }
+    testImplementation 'org.json:json:20240303'
 }
 
 configurations.all {
@@ -425,3 +437,9 @@ if (enableHuaweiPush) {
 }
 
 apply plugin: 'com.google.gms.google-services'
+
+if (rustorePushEnabled) {
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.manifests.addStaticManifestFile("src/rustoreEnabled/AndroidManifest.xml")
+    }
+}

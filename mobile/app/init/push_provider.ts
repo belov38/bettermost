@@ -2,11 +2,18 @@
 // See LICENSE.txt for license information.
 
 import {nativeApplicationVersion} from 'expo-application';
-import {DeviceEventEmitter, NativeModules, Platform, type EmitterSubscription} from 'react-native';
+import {AppState, DeviceEventEmitter, Platform, type EmitterSubscription} from 'react-native';
 import {RESULTS, checkNotifications} from 'react-native-permissions';
 
 import {Device} from '@constants';
 import DatabaseManager from '@database/manager';
+import {
+    confirmAndroidPushTokenSynced,
+    getNativeAndroidPushProvider,
+    hasNativeAndroidSyncLease,
+    syncAndroidServerTokenWithLease,
+} from '@init/android_push_provider';
+import {syncAndroidBackgroundEligibility} from '@init/credentials';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken, getVoIPDeviceToken} from '@queries/app/global';
 import {getAllServersStrict} from '@queries/app/servers';
@@ -21,11 +28,13 @@ export type AndroidPushTokenEvent = {
     provider: string;
     deviceToken: string;
     sequence?: number;
+    generation?: number;
 };
 
 export type SyncSessionPropsOptions = {
     force?: boolean;
     groupLabel?: RequestGroupLabel;
+    foregroundOnly?: boolean;
 };
 
 export type SyncSessionPropsResult = {
@@ -52,6 +61,7 @@ type BettermostPushProviderNativeModule = {
 const SUPPORTED_ANDROID_PUSH_PREFIXES = new Set<string>([
     Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE,
     Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE,
+    Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
 ]);
 
 // Non-legacy Android vendor prefixes that older Mattermost/Bettermost servers
@@ -59,7 +69,71 @@ const SUPPORTED_ANDROID_PUSH_PREFIXES = new Set<string>([
 // requests and attached post-login via PUT /api/v4/users/sessions/device.
 const ALTERNATIVE_ANDROID_PUSH_PREFIXES = new Set<string>([
     Device.PUSH_NOTIFY_HUAWEI_REACT_NATIVE,
+    Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
 ]);
+
+const DEFAULT_FOREGROUND_RECONCILE_DELAY_MS = 35_000;
+const MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES = 3;
+const FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS = 5_000;
+const foregroundPushReconcileTimers = new Map<string, {timer: ReturnType<typeof setTimeout>; dueAtMs: number}>();
+const foregroundReconcileTransientRetries = new Map<string, number>();
+
+export const cancelForegroundPushReconciliation = (serverUrl: string): void => {
+    const existing = foregroundPushReconcileTimers.get(serverUrl);
+    if (existing !== undefined) {
+        clearTimeout(existing.timer);
+        foregroundPushReconcileTimers.delete(serverUrl);
+    }
+    foregroundReconcileTransientRetries.delete(serverUrl);
+};
+
+const scheduleForegroundPushReconciliation = (serverUrl: string, delayMs?: number, isTransientFailure = false): void => {
+    if (AppState.currentState !== 'active') {
+        return;
+    }
+
+    let boundedDelayMs = Math.max(1, Math.min(delayMs ?? DEFAULT_FOREGROUND_RECONCILE_DELAY_MS, DEFAULT_FOREGROUND_RECONCILE_DELAY_MS));
+    if (isTransientFailure) {
+        const currentRetries = foregroundReconcileTransientRetries.get(serverUrl) ?? 0;
+        const candidateDelayMs = (delayMs ?? 0) <= 1 ?
+            Math.min(FOREGROUND_RECONCILE_TRANSIENT_BACKOFF_MS * (currentRetries + 1), DEFAULT_FOREGROUND_RECONCILE_DELAY_MS) :
+            boundedDelayMs;
+        const existingTimer = foregroundPushReconcileTimers.get(serverUrl);
+        if (existingTimer !== undefined && existingTimer.dueAtMs >= Date.now() + candidateDelayMs) {
+            // Existing timer already covers or extends past this deadline; keep it without spending a retry slot.
+            return;
+        }
+        const nextRetry = currentRetries + 1;
+        if (nextRetry > MAX_FOREGROUND_RECONCILE_TRANSIENT_RETRIES) {
+            return;
+        }
+        foregroundReconcileTransientRetries.set(serverUrl, nextRetry);
+        boundedDelayMs = candidateDelayMs;
+    } else {
+        foregroundReconcileTransientRetries.delete(serverUrl);
+    }
+
+    const targetDueAtMs = Date.now() + boundedDelayMs;
+    const existing = foregroundPushReconcileTimers.get(serverUrl);
+    if (existing !== undefined) {
+        if (existing.dueAtMs >= targetDueAtMs) {
+            return;
+        }
+        clearTimeout(existing.timer);
+        foregroundPushReconcileTimers.delete(serverUrl);
+    }
+
+    const timer = setTimeout(() => {
+        foregroundPushReconcileTimers.delete(serverUrl);
+        if (AppState.currentState !== 'active' || !DatabaseManager.serverDatabases?.[serverUrl]) {
+            return;
+        }
+        syncSessionPropsForServer(serverUrl, {force: true, foregroundOnly: true}).catch((error) => {
+            logDebug('PushProvider.foregroundReconciliation', getFullErrorMessage(error));
+        });
+    }, boundedDelayMs);
+    foregroundPushReconcileTimers.set(serverUrl, {timer, dueAtMs: targetDueAtMs});
+};
 
 let latestDeviceToken = '';
 let confirmedTokensHydrated = false;
@@ -72,11 +146,7 @@ const inFlightSyncByServer = new Map<string, Promise<SyncSessionPropsResult>>();
 const serverLifecycleEpoch = new Map<string, number>();
 
 const getNativePushProvider = (): BettermostPushProviderNativeModule | undefined => {
-    if (Platform.OS !== 'android') {
-        return undefined;
-    }
-
-    return NativeModules.BettermostPushProvider as BettermostPushProviderNativeModule | undefined;
+    return getNativeAndroidPushProvider() as BettermostPushProviderNativeModule | undefined;
 };
 
 export const isSupportedAndroidPushPrefix = (prefix: string): boolean => {
@@ -170,9 +240,23 @@ export const clearServerDeviceTokenState = (serverUrl: string, lifecycleEpoch?: 
     const current = getCurrentServerEpoch(serverUrl);
     const nextEpoch = typeof lifecycleEpoch === 'number' && lifecycleEpoch > current ? lifecycleEpoch : current + 1;
     serverLifecycleEpoch.set(serverUrl, nextEpoch);
+    cancelForegroundPushReconciliation(serverUrl);
     pendingSyncServers.delete(serverUrl);
     syncedEntryByServer.delete(serverUrl);
     clearConfirmedServerAndroidPushToken(serverUrl, nextEpoch);
+};
+
+/**
+ * Resets cached JS confirmation tracking for a server URL right before a fresh
+ * login starts `loginEntry`, ensuring a new session on the same URL always
+ * attaches its device token once while still allowing post-login coalescing.
+ */
+export const resetServerSessionSyncConfirmation = (serverUrl: string): void => {
+    if (!serverUrl) {
+        return;
+    }
+    pendingSyncServers.delete(serverUrl);
+    syncedEntryByServer.delete(serverUrl);
 };
 
 // Lazily subscribe to DatabaseManager logout/removal events after module
@@ -416,6 +500,9 @@ export const resetDeviceTokenSyncState = (): void => {
     pendingSyncServers.clear();
     inFlightSyncByServer.clear();
     serverLifecycleEpoch.clear();
+    for (const url of Array.from(foregroundPushReconcileTimers.keys())) {
+        cancelForegroundPushReconciliation(url);
+    }
 };
 
 const isSessionStillValid = async (
@@ -447,12 +534,156 @@ const isSessionStillValid = async (
     return {valid: true, userId: currentUserId || startUserId};
 };
 
+const executeLeasedAndroidSessionPropsPut = async (
+    serverUrl: string,
+    options: SyncSessionPropsOptions,
+): Promise<SyncSessionPropsResult> => {
+    const {force = false, groupLabel, foregroundOnly = false} = options;
+    const startEpoch = getCurrentServerEpoch(serverUrl);
+
+    if (foregroundOnly && AppState.currentState !== 'active') {
+        return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+    }
+
+    const requiresClientSync = await syncAndroidBackgroundEligibility(serverUrl).catch(() => true);
+    const effectiveForegroundOnly = foregroundOnly || requiresClientSync || !serverUrl.trim().toLowerCase().startsWith('https://');
+    if (effectiveForegroundOnly && AppState.currentState !== 'active') {
+        return {error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+    }
+
+    let leaseResult: Awaited<ReturnType<typeof syncAndroidServerTokenWithLease>>;
+    try {
+        leaseResult = await syncAndroidServerTokenWithLease(
+            serverUrl,
+            async (exactToken) => {
+                let dispatched = false;
+                try {
+                    if (effectiveForegroundOnly && AppState.currentState !== 'active') {
+                        return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+                    }
+                    if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
+                        return {skipped: true};
+                    }
+                    if (!force && !(serverUrl in DatabaseManager.serverDatabases)) {
+                        return {skipped: true};
+                    }
+
+                    const {database} = DatabaseManager.getServerDatabaseAndOperator(serverUrl);
+                    const serverVersion = await getConfigValue(database, 'Version');
+                    const startUserId = (await getCurrentUserId(database).catch(() => '')) || '';
+                    const deviceToken = exactToken ?? '';
+                    const voipDeviceToken = await getVoIPDeviceToken();
+
+                    // Coalesce non-forced callers (e.g. post-login vendor attach after loginEntry's
+                    // first-connect sync) once the exact token is already confirmed for this session.
+                    if (!force && deviceToken) {
+                        const existingEntry = syncedEntryByServer.get(serverUrl);
+                        if (existingEntry?.token === deviceToken && (!startUserId || existingEntry.userId === startUserId) && !pendingSyncServers.has(serverUrl)) {
+                            return {skipped: true};
+                        }
+                    }
+
+                    if (isMinimumServerVersion(serverVersion, 10, 1, 0) || deviceToken) {
+                        const res = await checkNotifications();
+                        if (effectiveForegroundOnly && AppState.currentState !== 'active') {
+                            return {skipped: true, error: {status_code: 499, message: 'Foreground reconciliation postponed: app not active'}};
+                        }
+                        if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
+                            return {skipped: true};
+                        }
+                        const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
+                        const client = NetworkManager.getClient(serverUrl);
+                        dispatched = true;
+                        await client.setExtraSessionProps(
+                            deviceToken,
+                            !granted,
+                            nativeApplicationVersion,
+                            voipDeviceToken || undefined,
+                            groupLabel,
+                        );
+
+                        const sessionCheck = await isSessionStillValid(serverUrl, startEpoch, startUserId, !force);
+                        if (!sessionCheck.valid || getCurrentServerEpoch(serverUrl) !== startEpoch) {
+                            return {skipped: true};
+                        }
+                        if (deviceToken) {
+                            const nativeConfirmed = await confirmServerAndroidPushToken(serverUrl, deviceToken, sessionCheck.userId, startEpoch);
+                            if (!nativeConfirmed) {
+                                return {error: Object.assign(new Error('failed to persist confirmed server push token'), {status_code: 500})};
+                            }
+                            if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                                syncedEntryByServer.set(serverUrl, {token: deviceToken, userId: sessionCheck.userId});
+                                if (!latestDeviceToken || latestDeviceToken === deviceToken) {
+                                    pendingSyncServers.delete(serverUrl);
+                                }
+                            }
+                        }
+                        return {};
+                    }
+                    return {skipped: true};
+                } catch (error) {
+                    if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                        pendingSyncServers.add(serverUrl);
+                    }
+                    logDebug('error on setExtraSessionProps', getFullErrorMessage(error));
+                    return {error, preDispatchFailure: !dispatched};
+                }
+            },
+        );
+    } catch (error) {
+        leaseResult = {succeeded: false, error};
+    }
+
+    if (leaseResult.skipped) {
+        if (leaseResult.error) {
+            if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+                pendingSyncServers.add(serverUrl);
+            }
+            return {error: leaseResult.error};
+        }
+        return {};
+    }
+
+    if (!leaseResult.succeeded) {
+        const errStatus = (leaseResult.error as {status_code?: number} | undefined)?.status_code;
+        const isPostponedForBackground = errStatus === 499;
+        if (getCurrentServerEpoch(serverUrl) === startEpoch) {
+            pendingSyncServers.add(serverUrl);
+        }
+        if (!isPostponedForBackground && leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
+            scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs, true);
+        }
+        return {error: leaseResult.error};
+    }
+
+    if (leaseResult.needsDelayedReconciliation && leaseResult.foregroundReconciliationOnly) {
+        scheduleForegroundPushReconciliation(serverUrl, leaseResult.reconcileDelayMs, false);
+        return {};
+    }
+
+    cancelForegroundPushReconciliation(serverUrl);
+    if (leaseResult.latestToken) {
+        await confirmAndroidPushTokenSynced(leaseResult.latestToken).catch((error) => {
+            logDebug('PushProvider.confirmAndroidPushTokenSynced', getFullErrorMessage(error));
+        });
+    }
+    return {};
+};
+
 const executeSessionPropsPut = async (
     serverUrl: string,
     options: SyncSessionPropsOptions,
 ): Promise<SyncSessionPropsResult> => {
-    const {force = false, groupLabel} = options;
+    if (Platform.OS === 'android' && hasNativeAndroidSyncLease()) {
+        return executeLeasedAndroidSessionPropsPut(serverUrl, options);
+    }
+
+    const {force = false, groupLabel, foregroundOnly = false} = options;
     const startEpoch = getCurrentServerEpoch(serverUrl);
+
+    if (foregroundOnly && AppState.currentState !== 'active') {
+        return {error: {status_code: 499, message: 'Foreground sync postponed: app not active'}};
+    }
 
     if (force) {
         let fallbackToken = '';
@@ -471,6 +702,9 @@ const executeSessionPropsPut = async (
             }
 
             const res = await checkNotifications();
+            if (foregroundOnly && AppState.currentState !== 'active') {
+                return {error: {status_code: 499, message: 'Foreground sync postponed: app not active'}};
+            }
             const granted = res.status === RESULTS.GRANTED || res.status === RESULTS.LIMITED;
 
             if (getCurrentServerEpoch(serverUrl) !== startEpoch) {
@@ -611,9 +845,18 @@ export const syncSessionPropsForServer = (
     options: SyncSessionPropsOptions = {},
 ): Promise<SyncSessionPropsResult> => {
     ensureServerRemovedSubscribed();
+    if (Platform.OS === 'android' && hasNativeAndroidSyncLease()) {
+        // Native ServerSyncLeaseManager serializes ALL Android PUTs per (serverUrl, sessionEpoch)
+        // across both JS callers and native WorkManager background sync.
+        return executeLeasedAndroidSessionPropsPut(serverUrl, options);
+    }
+
     const existing = inFlightSyncByServer.get(serverUrl);
     if (existing) {
         return existing.then(() => {
+            if (options.foregroundOnly && AppState.currentState !== 'active') {
+                return {error: {status_code: 499, message: 'Foreground sync postponed: app not active'}};
+            }
             if (options.force || hasPendingDeviceTokenSync(serverUrl)) {
                 return syncSessionPropsForServer(serverUrl, options);
             }

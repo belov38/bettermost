@@ -15,7 +15,7 @@ import DatabaseManager from '@database/manager';
 import {getPreferenceValue} from '@helpers/api/preference';
 import {selectDefaultTeam} from '@helpers/api/team';
 import {DEFAULT_LOCALE} from '@i18n';
-import {syncSessionPropsForServer} from '@init/push_provider';
+import {cancelForegroundPushReconciliation, syncSessionPropsForServer} from '@init/push_provider';
 import NetworkManager from '@managers/network_manager';
 import {getDeviceToken} from '@queries/app/global';
 import {getChannelById, queryChannelsById, queryMyChannelsByChannelIds} from '@queries/servers/channel';
@@ -298,8 +298,10 @@ export async function entryInitialChannelId(database: Database, requestedChannel
     return myFirstTeamChannel?.id || '';
 }
 
-export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel) => {
-    return syncSessionPropsForServer(serverUrl, {force: true, groupLabel});
+export {cancelForegroundPushReconciliation};
+
+export const setExtraSessionProps = async (serverUrl: string, groupLabel?: RequestGroupLabel, foregroundOnly = false) => {
+    return syncSessionPropsForServer(serverUrl, {force: true, groupLabel, foregroundOnly});
 };
 
 export async function verifyPushProxy(serverUrl: string, groupLabel?: RequestGroupLabel) {

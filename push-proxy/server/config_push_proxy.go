@@ -13,6 +13,7 @@ import (
 
 type ConfigPushProxy struct {
 	AndroidPushSettings     []AndroidPushSettings
+	RuStorePushSettings     []RuStorePushSettings
 	ListenAddress           string
 	ThrottleVaryByHeader    string
 	LogFileLocation         string
@@ -44,6 +45,14 @@ type AndroidPushSettings struct {
 	Type                string
 	AndroidAPIKey       string `json:"AndroidApiKey"`
 	ServiceFileLocation string `json:"ServiceFileLocation"`
+}
+
+type RuStorePushSettings struct {
+	Type             string
+	ProjectID        string `json:"ProjectId"`
+	ServiceToken     string `json:"ServiceToken"`
+	ServiceTokenFile string `json:"ServiceTokenFile"`
+	Endpoint         string `json:"Endpoint,omitempty"`
 }
 
 type HuaweiPushSettings struct {

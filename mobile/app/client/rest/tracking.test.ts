@@ -22,6 +22,7 @@ jest.mock('react-native', () => ({
     DeviceEventEmitter: {
         emit: jest.fn(),
     },
+    NativeModules: {},
     Platform: {
         OS: 'ios',
         select: jest.fn(({ios, default: def}: any) => {
@@ -57,10 +58,14 @@ jest.mock('@utils/server', () => ({
     semverFromServerVersion: jest.fn((version) => version),
 }));
 
-jest.mock('@init/credentials', () => ({
-    setServerCredentials: jest.fn().mockResolvedValue(undefined),
-    setPreauthSecret: jest.fn().mockResolvedValue(true),
-}));
+jest.mock('@init/credentials', () => {
+    const actual = jest.requireActual('@init/credentials');
+    return {
+        ...actual,
+        setServerCredentials: jest.fn().mockResolvedValue(undefined),
+        setPreauthSecret: jest.fn().mockResolvedValue(true),
+    };
+});
 
 jest.mock('@managers/performance_metrics_manager', () => ({
     collectNetworkRequestData: jest.fn(),
@@ -973,6 +978,37 @@ describe('ClientTracking', () => {
             });
         });
 
+        it('should invalidate Android background push eligibility BEFORE publishing changed pre-auth header', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const originalPlatform = Platform.OS;
+            const originalModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                const events: string[] = [];
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: jest.fn(async (url: string, required: boolean) => {
+                        events.push(`invalidate:${url}:${required}`);
+                        return true;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+                apiClientMock.addHeaders.mockImplementationOnce(async () => {
+                    events.push('addHeaders');
+                });
+
+                await client.setPreauthSecretHeader('updated-secret');
+
+                expect(events).toEqual([`invalidate:${apiClientMock.baseUrl}:true`, 'addHeaders']);
+            } finally {
+                Platform.OS = originalPlatform;
+                NativeModules.AndroidPushProvider = originalModule;
+            }
+        });
+
         it('should not set the Authorization header when the bearer token is empty', () => {
             client.setClientCredentials('', 'shared-password');
 
@@ -1036,6 +1072,51 @@ describe('ClientTracking', () => {
             client.setClientCredentials('bearer3', undefined);
             expect(client.requestHeaders[ClientConstants.HEADER_AUTH]).toBe(`${ClientConstants.HEADER_BEARER} bearer3`);
             expect(client.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]).toBe('password2');
+        });
+    });
+
+    describe('setPreauthSecretHeader Android durable revocation', () => {
+        it('should refuse to publish preauth header on supported Android when native revocation fails and keep live state if rollback addHeaders fails', async () => {
+            const {NativeModules, Platform} = require('react-native');
+            const savedOS = Platform.OS;
+            const savedMod = NativeModules.BettermostPushProvider;
+            try {
+                Platform.OS = 'android';
+                const setReqMock = jest.fn();
+                NativeModules.BettermostPushProvider = {
+                    setServerRequiresClientSync: setReqMock,
+                };
+
+                // 1. Revocation returns false -> MUST throw before mutating requestHeaders or calling addHeaders.
+                setReqMock.mockResolvedValueOnce(false);
+                apiClientMock.addHeaders.mockClear();
+                await expect(client.setPreauthSecretHeader('provisional-secret')).rejects.toThrow('Failed to durably revoke');
+                expect(client.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]).toBeUndefined();
+                expect(apiClientMock.addHeaders).not.toHaveBeenCalled();
+
+                // 2. Revocation succeeds -> header is published.
+                setReqMock.mockResolvedValueOnce(true);
+                apiClientMock.addHeaders.mockResolvedValueOnce(undefined);
+                await client.setPreauthSecretHeader('provisional-secret');
+                expect(client.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]).toBe('provisional-secret');
+                expect(apiClientMock.addHeaders).toHaveBeenCalledWith({
+                    [ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]: 'provisional-secret',
+                });
+
+                // 3. Clearing header when addHeaders throws -> keeps requestHeaders intact and does not falsely clear live state.
+                apiClientMock.addHeaders.mockRejectedValueOnce(new Error('native addHeaders failed'));
+                await expect(client.setPreauthSecretHeader('')).rejects.toThrow('native addHeaders failed');
+                expect(client.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]).toBe('provisional-secret');
+
+                // 4. Subsequent clear succeeds -> removes header cleanly.
+                setReqMock.mockResolvedValueOnce(true);
+                apiClientMock.addHeaders.mockResolvedValueOnce(undefined);
+                await client.setPreauthSecretHeader('');
+                expect(client.requestHeaders[ClientConstants.HEADER_X_MATTERMOST_PREAUTH_SECRET]).toBeUndefined();
+            } finally {
+                Platform.OS = savedOS;
+                NativeModules.BettermostPushProvider = savedMod;
+            }
         });
     });
 

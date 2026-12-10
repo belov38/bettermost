@@ -417,8 +417,61 @@ object PushProviderManager {
                 putString("provider", result.provider)
                 putString("deviceToken", result.token)
                 putDouble("sequence", result.sequence.toDouble())
+                if (result.generation > 0L) {
+                    putDouble("generation", result.generation.toDouble())
+                }
             }
             ctx.emitDeviceEvent(TOKEN_EVENT_NAME, payload)
+        }
+    }
+
+    /**
+     * Records a token produced by the unified [PushChannelCoordinator] with a
+     * monotonic sequence number and generation, caching [lastToken] and
+     * optionally emitting [TOKEN_EVENT_NAME] to JS under [deliveryLock].
+     *
+     * Never assigns a newer sequence number to an older [generation] if a fresher
+     * rotation already recorded a higher generation, preventing stale `register()`
+     * resolutions from overwriting the cache or causing JS to discard newer events.
+     */
+    fun recordUnifiedToken(
+        providerPrefix: String,
+        token: String,
+        generation: Long,
+        emitEvent: Boolean,
+    ): PushTokenResult {
+        return synchronized(deliveryLock) {
+            val existing = synchronized(lock) { lastToken }
+            if (generation > 0L && existing != null && existing.generation > generation) {
+                return@synchronized existing
+            }
+            tokenSequence += 1
+            val next = PushTokenResult(
+                provider = providerPrefix,
+                token = token,
+                sequence = tokenSequence,
+                generation = generation,
+            )
+            synchronized(lock) {
+                lastToken = next
+            }
+            if (emitEvent) {
+                emitTokenEvent(next)
+            }
+            next
+        }
+    }
+
+    fun getLastCachedToken(expectedProvider: String? = null): PushTokenResult? {
+        return synchronized(lock) {
+            val current = lastToken ?: return@synchronized null
+            if (current.token.isEmpty()) {
+                return@synchronized null
+            }
+            if (expectedProvider != null && current.provider != expectedProvider) {
+                return@synchronized null
+            }
+            current
         }
     }
 

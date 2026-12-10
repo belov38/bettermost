@@ -6,10 +6,16 @@ import * as KeyChain from 'react-native-keychain';
 
 import {
     LEGACY_PREAUTH_SECRET_ACCOUNT,
+    beginPreauthTransition,
+    endPreauthTransition,
+    finishPreauthTransition,
     getAllServerCredentials,
     getLegacyPreauthSecret,
     getPreauthSecret,
     getServerCredentialEpoch,
+    lookupPreauthSecretStrict,
+    noteLivePreauthSecretHeader,
+    syncAndroidBackgroundEligibility,
     getServerCredentials,
     setPreauthSecret,
     setServerCredentials,
@@ -808,6 +814,215 @@ describe('credentials', () => {
             expect(removed).toBe(true);
             expect(order).toEqual(['reset-start', 'reset-done', 'set-B']);
             await expect(getServerCredentials(mockServerUrl)).resolves.toMatchObject({token: 'token-B'});
+        });
+    });
+
+    describe('Android background eligibility invalidation on preauth changes', () => {
+        it('should invalidate native background eligibility BEFORE KeyChain writes/clears and on strict lookup failure', async () => {
+            const {NativeModules} = require('react-native');
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                const order: string[] = [];
+                const setRequiresClientSyncMock = jest.fn(async (url: string, required: boolean) => {
+                    order.push(`invalidate:${url}:${required}`);
+                    return true;
+                });
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: setRequiresClientSyncMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                jest.mocked(KeyChain.setGenericPassword).mockImplementationOnce(async () => {
+                    order.push('keychain:set');
+                    return {service: mockServerUrl, storage: 'keychain' as any};
+                });
+                await expect(setPreauthSecret(mockServerUrl, mockPreauthSecret)).resolves.toBe(true);
+                expect(order).toEqual([`invalidate:${mockServerUrl}:true`, 'keychain:set']);
+
+                // Clear (including failure) invalidates BEFORE resetGenericPassword.
+                order.length = 0;
+                jest.mocked(KeyChain.resetGenericPassword).mockImplementationOnce(async () => {
+                    order.push('keychain:reset-fail');
+                    throw new Error('Keystore locked');
+                });
+                await expect(removePreauthSecret(mockServerUrl)).resolves.toBe(false);
+                expect(order).toEqual([`invalidate:${mockServerUrl}:true`, 'keychain:reset-fail']);
+
+                // Strict lookup failure invalidates eligibility conservatively and returns {ok: false}.
+                order.length = 0;
+                jest.mocked(KeyChain.getGenericPassword).mockRejectedValueOnce(new Error('Keystore read err'));
+                await expect(lookupPreauthSecretStrict(mockServerUrl)).resolves.toEqual({ok: false});
+                expect(order).toEqual([`invalidate:${mockServerUrl}:true`]);
+            } finally {
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
+        });
+
+        it('should prevent overlapping registration from re-enabling background workers across provisional live header and async preauth transitions', async () => {
+            const {NativeModules} = require('react-native');
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                let nativeRequiresClientSync = true;
+                const nativeCalls: boolean[] = [];
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: jest.fn(async (_url: string, required: boolean) => {
+                        nativeRequiresClientSync = required;
+                        nativeCalls.push(required);
+                        return true;
+                    }),
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                // 1. Normal HTTPS non-preauth server opts into background worker cleanly.
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(false);
+                expect(nativeRequiresClientSync).toBe(false);
+
+                // 2. Edit Server applies provisional preauth header to live client BEFORE KeyChain write.
+                //    Even though KeyChain is still empty, concurrent registration MUST NOT re-enable workers.
+                await noteLivePreauthSecretHeader(mockServerUrl, true);
+                expect(nativeRequiresClientSync).toBe(true);
+                jest.mocked(KeyChain.getGenericPassword).mockClear();
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(true);
+                expect(KeyChain.getGenericPassword).not.toHaveBeenCalled();
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // Reset live header and verify normal opt-in resumes when no transition is active.
+                await noteLivePreauthSecretHeader(mockServerUrl, false);
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(false);
+                expect(nativeRequiresClientSync).toBe(false);
+
+                // 3. Async invalidation vs re-enable race:
+                //    Registration starts KeyChain lookup BEFORE Edit Server begins preauth transition;
+                //    KeyChain returns empty AFTER setPreauthSecret/beginPreauthTransition invalidates.
+                let resolveKeychainLookup!: (val: false) => void;
+                let lookupStartedResolve!: () => void;
+                const lookupStarted = new Promise<void>((resolve) => {
+                    lookupStartedResolve = resolve;
+                });
+                jest.mocked(KeyChain.getGenericPassword).mockImplementationOnce(() => {
+                    lookupStartedResolve();
+                    return new Promise<false>((resolve) => {
+                        resolveKeychainLookup = resolve;
+                    });
+                });
+
+                const overlappingReg = syncAndroidBackgroundEligibility(mockServerUrl);
+                await lookupStarted;
+
+                // Edit Server starts preauth transition while registration's KeyChain lookup is in flight.
+                await beginPreauthTransition(mockServerUrl);
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // Overlapping registration's stale empty KeyChain read resolves -> MUST stay requiresClientSync=true!
+                resolveKeychainLookup(false);
+                await expect(overlappingReg).resolves.toBe(true);
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // While transition is still active (e.g. during ping/rollback), classification stays conservative.
+                jest.mocked(KeyChain.getGenericPassword).mockClear();
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(true);
+                expect(KeyChain.getGenericPassword).not.toHaveBeenCalled();
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // Once transition finishes cleanly with no stored/live preauth secret, normal HTTPS opt-in resumes.
+                endPreauthTransition(mockServerUrl);
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(false);
+                expect(nativeRequiresClientSync).toBe(false);
+                expect(nativeCalls[nativeCalls.length - 1]).toBe(false);
+            } finally {
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
+        });
+
+        it('should require durable native revocation before enabling preauth on Android and reclassify after Edit Server rollback to empty', async () => {
+            const {NativeModules} = require('react-native');
+            const savedPlatform = Platform.OS;
+            const savedModule = NativeModules.AndroidPushProvider;
+
+            try {
+                Platform.OS = 'android';
+                let nativeRequiresClientSync = false; // Server initially allowlisted as normal HTTPS.
+                const setRequiresClientSyncMock = jest.fn(async (_url: string, required: boolean) => {
+                    nativeRequiresClientSync = required;
+                    return true;
+                });
+                NativeModules.AndroidPushProvider = {
+                    register: jest.fn(),
+                    getActiveProvider: jest.fn(),
+                    setServerRequiresClientSync: setRequiresClientSyncMock,
+                    addListener: jest.fn(),
+                    removeListeners: jest.fn(),
+                };
+
+                // 1. Native revocation returns false -> noteLivePreauthSecretHeader(true) MUST reject
+                //    and setPreauthSecret MUST fail without writing KeyChain!
+                setRequiresClientSyncMock.mockResolvedValueOnce(false);
+                await expect(noteLivePreauthSecretHeader(mockServerUrl, true)).rejects.toThrow('Failed to durably revoke');
+                expect(nativeRequiresClientSync).toBe(false);
+
+                jest.mocked(KeyChain.setGenericPassword).mockClear();
+                setRequiresClientSyncMock.mockRejectedValueOnce(new Error('prefs commit failed'));
+                await expect(setPreauthSecret(mockServerUrl, mockPreauthSecret)).resolves.toBe(false);
+                expect(KeyChain.setGenericPassword).not.toHaveBeenCalled();
+
+                // 2. Edit Server provisional secret rejected -> rolled back to empty -> finishPreauthTransition
+                //    MUST reclassify normal HTTPS server back to background-eligible (requiresClientSync=false).
+                await beginPreauthTransition(mockServerUrl, {requireDurable: true});
+                expect(nativeRequiresClientSync).toBe(true);
+
+                await noteLivePreauthSecretHeader(mockServerUrl, true);
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // Validation fails, live header rolled back to empty, KeyChain remains empty.
+                await noteLivePreauthSecretHeader(mockServerUrl, false);
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(finishPreauthTransition(mockServerUrl, true)).resolves.toBe(false);
+                expect(nativeRequiresClientSync).toBe(false);
+
+                // 3. If rollback failed (shouldReclassify=false), normal HTTPS server stays safely disabled.
+                await beginPreauthTransition(mockServerUrl, {requireDurable: true});
+                expect(nativeRequiresClientSync).toBe(true);
+                await expect(finishPreauthTransition(mockServerUrl, false)).resolves.toBe(true);
+                expect(nativeRequiresClientSync).toBe(true);
+
+                // 4. Native opt-in failure MUST keep foreground-only classification (returns true, not false).
+                setRequiresClientSyncMock.mockRejectedValueOnce(new Error('prefs write failed'));
+                jest.mocked(KeyChain.getGenericPassword).mockResolvedValueOnce(false);
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(true);
+
+                // 5. Failed resetInternetCredentials MUST keep livePreauthSecretActive intact.
+                setRequiresClientSyncMock.mockResolvedValue(true);
+                await noteLivePreauthSecretHeader(mockServerUrl, true);
+                jest.mocked(KeyChain.resetInternetCredentials).mockRejectedValueOnce(new Error('Keystore locked'));
+                await expect(removeServerCredentials(mockServerUrl)).rejects.toThrow('Keystore locked');
+                jest.mocked(KeyChain.getGenericPassword).mockClear();
+                await expect(syncAndroidBackgroundEligibility(mockServerUrl)).resolves.toBe(true);
+                expect(KeyChain.getGenericPassword).not.toHaveBeenCalled();
+
+                // 6. No-worker platform (iOS) preserves existing behavior without rejecting.
+                Platform.OS = 'ios';
+                await expect(noteLivePreauthSecretHeader(mockServerUrl, true)).resolves.toBe(true);
+            } finally {
+                Platform.OS = savedPlatform;
+                NativeModules.AndroidPushProvider = savedModule;
+            }
         });
     });
 });

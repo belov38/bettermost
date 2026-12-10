@@ -635,4 +635,195 @@ describe('push_provider', () => {
 
         getClientSpy.mockRestore();
     });
+
+    it('should release Android lease without mutation and avoid replaying stale JS epoch when foreground callback skips', async () => {
+        const serverUrl = 'https://stale-lease.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        DatabaseManager.getServerDatabaseAndOperator = jest.fn(() => ({
+            database: {},
+            operator: {},
+        })) as any;
+        jest.mocked(getConfigValue).mockResolvedValue('10.5.0');
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-old');
+
+        let releaseLeaseWait!: () => void;
+        const leaseAcquireStarted = new Promise<void>((resolve) => {
+            let calls = 0;
+            NativeModules.BettermostPushProvider = {
+                setServerRequiresClientSync: jest.fn(async () => true),
+                confirmServerDeviceToken: jest.fn(async () => true),
+                clearConfirmedServerDeviceToken: jest.fn(),
+                acquireServerSyncLease: jest.fn(async (url: string) => {
+                    calls += 1;
+                    if (calls === 1) {
+                        resolve();
+                        await new Promise<void>((r) => {
+                            releaseLeaseWait = r;
+                        });
+                    }
+                    return {
+                        serverUrl: url,
+                        leaseId: `lease-${calls}`,
+                        prefixedToken: 'rustore_rn-v2:tok-1',
+                        generation: 1,
+                        sessionEpoch: calls,
+                    };
+                }),
+                releaseServerSyncLeaseWithoutMutation: jest.fn(async () => true),
+                completeServerSyncLease: jest.fn(async () => ({
+                    superseded: true,
+                    sessionSuperseded: true,
+                    latestPrefixedToken: 'rustore_rn-v2:tok-1',
+                    latestGeneration: 1,
+                    confirmedUpToLatest: false,
+                })),
+                confirmTokenSynced: jest.fn(async () => false),
+            };
+        });
+
+        const mockClient = {
+            setExtraSessionProps: jest.fn().mockResolvedValue({}),
+        };
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
+
+        // Start foreground sync under old JS session epoch 0 while lease acquisition is waiting.
+        const staleSyncPromise = syncSessionPropsForServer(serverUrl, {force: true});
+        await leaseAcquireStarted;
+
+        // Logout / relogin rotates the JS server epoch BEFORE the stale callback executes.
+        clearServerDeviceTokenState(serverUrl);
+        releaseLeaseWait();
+
+        await expect(staleSyncPromise).resolves.toEqual({});
+
+        // Stale callback MUST release lease without mutation, MUST NOT call completeServerSyncLease
+        // (no false SUCCESS), MUST NOT send a PUT, and MUST NOT replay under the new native epoch!
+        expect(mockClient.setExtraSessionProps).not.toHaveBeenCalled();
+        expect(NativeModules.BettermostPushProvider.acquireServerSyncLease).toHaveBeenCalledTimes(1);
+        expect(NativeModules.BettermostPushProvider.releaseServerSyncLeaseWithoutMutation).toHaveBeenCalledWith(serverUrl, 'lease-1');
+        expect(NativeModules.BettermostPushProvider.completeServerSyncLease).not.toHaveBeenCalled();
+        expect(NativeModules.BettermostPushProvider.confirmTokenSynced).not.toHaveBeenCalled();
+
+        getClientSpy.mockRestore();
+    });
+
+    it('should coalesce non-forced post-login Android leased sync with an already-confirmed first-connect PUT', async () => {
+        const serverUrl = 'https://coalesce-login.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        DatabaseManager.getServerDatabaseAndOperator = jest.fn(() => ({
+            database: {},
+            operator: {},
+        })) as any;
+        jest.mocked(getConfigValue).mockResolvedValue('10.5.0');
+        jest.mocked(getCurrentUserId).mockResolvedValue('user-1');
+
+        let leaseSeq = 0;
+        let activeLease = false;
+        const waiters: Array<() => void> = [];
+        NativeModules.BettermostPushProvider = {
+            setServerRequiresClientSync: jest.fn(async () => true),
+            confirmServerDeviceToken: jest.fn(async () => true),
+            clearConfirmedServerDeviceToken: jest.fn(),
+            acquireServerSyncLease: jest.fn(async (url: string) => {
+                if (activeLease) {
+                    await new Promise<void>((r) => waiters.push(r));
+                }
+                activeLease = true;
+                leaseSeq += 1;
+                return {
+                    serverUrl: url,
+                    leaseId: `lease-${leaseSeq}`,
+                    prefixedToken: 'rustore_rn-v2:vendor-1',
+                    generation: 1,
+                    sessionEpoch: 1,
+                };
+            }),
+            releaseServerSyncLeaseWithoutMutation: jest.fn(async () => {
+                activeLease = false;
+                waiters.shift()?.();
+                return true;
+            }),
+            completeServerSyncLease: jest.fn(async () => {
+                activeLease = false;
+                waiters.shift()?.();
+                return {
+                    superseded: false,
+                    latestPrefixedToken: 'rustore_rn-v2:vendor-1',
+                    latestGeneration: 1,
+                    confirmedUpToLatest: true,
+                };
+            }),
+            confirmTokenSynced: jest.fn(async () => true),
+        };
+
+        const mockClient = {
+            setExtraSessionProps: jest.fn().mockResolvedValue({}),
+        };
+        const getClientSpy = jest.spyOn(NetworkManager, 'getClient').mockReturnValue(mockClient as unknown as Client);
+
+        // First-connect starts forced PUT; post-login vendor attach calls non-forced sync concurrently.
+        const firstConnect = syncSessionPropsForServer(serverUrl, {force: true, groupLabel: 'Login'});
+        const postLoginAttach = syncSessionPropsForServer(serverUrl, {force: false});
+        await Promise.all([firstConnect, postLoginAttach]);
+
+        // Only ONE identical PUT was sent; second caller saw confirmed token and released without mutation.
+        expect(mockClient.setExtraSessionProps).toHaveBeenCalledTimes(1);
+        expect(NativeModules.BettermostPushProvider.releaseServerSyncLeaseWithoutMutation).toHaveBeenCalledTimes(1);
+
+        getClientSpy.mockRestore();
+    });
+
+    it('should return {error} when native lease acquisition rejects and avoid marking ambiguity on pre-dispatch errors', async () => {
+        const serverUrl = 'https://bridge-err.example.com';
+        DatabaseManager.serverDatabases = {
+            [serverUrl]: {database: {}} as ServerDatabase,
+        };
+        DatabaseManager.getServerDatabaseAndOperator = jest.fn(() => ({
+            database: {},
+            operator: {},
+        })) as any;
+
+        // 1. Native acquireServerSyncLease rejects (e.g. lease timeout or detached bridge) -> resolves {error}, never throws.
+        NativeModules.BettermostPushProvider = {
+            setServerRequiresClientSync: jest.fn(async () => true),
+            acquireServerSyncLease: jest.fn(async () => {
+                throw new Error('PUSH_PROVIDER_ACQUIRE_LEASE_TIMEOUT');
+            }),
+            completeServerSyncLease: jest.fn(),
+            releaseServerSyncLeaseWithoutMutation: jest.fn(),
+        };
+        const rejectRes = await syncSessionPropsForServer(serverUrl, {force: true});
+        expect(rejectRes.error).toBeInstanceOf(Error);
+        expect(hasPendingDeviceTokenSync(serverUrl)).toBe(true);
+
+        // 2. Pre-dispatch DB read failure (getConfigValue throws before client.setExtraSessionProps) ->
+        //    completeServerSyncLease receives ambiguousFailure=false so no spurious 35s reconciliation watermark is armed!
+        const completeMock = jest.fn(async () => ({
+            superseded: false,
+            latestPrefixedToken: 'rustore_rn-v2:tok-1',
+            latestGeneration: 1,
+            confirmedUpToLatest: false,
+        }));
+        NativeModules.BettermostPushProvider = {
+            setServerRequiresClientSync: jest.fn(async () => true),
+            acquireServerSyncLease: jest.fn(async () => ({
+                serverUrl,
+                leaseId: 'lease-predispatch',
+                prefixedToken: 'rustore_rn-v2:tok-1',
+                generation: 1,
+                sessionEpoch: 1,
+            })),
+            completeServerSyncLease: completeMock,
+            releaseServerSyncLeaseWithoutMutation: jest.fn(),
+        };
+        jest.mocked(getConfigValue).mockRejectedValueOnce(new Error('sqlite busy'));
+
+        const preDispatchRes = await syncSessionPropsForServer(serverUrl, {force: true});
+        expect(preDispatchRes.error).toBeInstanceOf(Error);
+        expect(completeMock).toHaveBeenCalledWith(serverUrl, 'lease-predispatch', 1, 1, false, false);
+    });
 });

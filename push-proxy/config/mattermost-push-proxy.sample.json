@@ -34,6 +34,7 @@
             "ServiceFileLocation":""
         }
     ],
+    "RuStorePushSettings": [],
     "EnableConsoleLog": true,
     "EnableFileLog": false,
     "LogFileLocation": "",

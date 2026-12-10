@@ -20,6 +20,7 @@ import com.wix.reactnativenotifications.core.notification.PushNotification
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import org.bettermost.mobile.push.AndroidPushChannelManager
 import org.bettermost.mobile.push.PushNotificationDispatcher
 import org.bettermost.mobile.push.PushProviderManager
 
@@ -152,6 +153,7 @@ class CustomPushNotification(
             queryActiveUserId: () -> String?,
             onStampVerifiedSessionUserId: (String) -> Unit,
             onDispatch: suspend () -> Unit,
+            shouldSuppressVerifiedBanner: (() -> Boolean)? = null,
         ): Boolean {
             val decision = applyVerificationBoundary(outcome, serverUrl, ackId, isIdLoaded)
             if (!decision.shouldProceed) {
@@ -163,6 +165,19 @@ class CustomPushNotification(
                 if (isIdLoaded && response != null) {
                     onMergeIdLoadedBundle(response)
                 }
+            }
+
+            // Cross-channel persistent banner dedupe (by serverUrl + verifiedUserId + postId)
+            // runs strictly AFTER cryptographic signature verification and ID-loaded hydration,
+            // ONLY for user-visible message banners, so the same post delivered across two
+            // temporarily accepted handover channels with different ack_ids renders once,
+            // while clear/session pushes and unsigned compat are never collapsed or poisoned.
+            if (
+                outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED &&
+                type == CustomPushNotificationHelper.PUSH_TYPE_MESSAGE &&
+                shouldSuppressVerifiedBanner?.invoke() == true
+            ) {
+                return false
             }
 
             if (type == CustomPushNotificationHelper.PUSH_TYPE_SESSION) {
@@ -223,8 +238,29 @@ class CustomPushNotification(
                 mNotificationProps = createProps(current)
             },
             onDispatch = {
-                finishProcessingNotification(serverUrl, type, channelId, notificationId)
+                finishProcessingNotification(
+                    serverUrl = serverUrl,
+                    type = type,
+                    channelId = channelId,
+                    notificationId = notificationId,
+                    shouldPostVerifiedNativeBanner = if (outcome.result == CustomPushNotificationHelper.SignatureVerificationResult.VERIFIED) {
+                        {
+                            val resolvedPostId = mNotificationProps.asBundle().getString("post_id") ?: postId
+                            val userScope = outcome.signedUserId?.takeIf { it.isNotBlank() }
+                                ?: outcome.currentUserId?.takeIf { it.isNotBlank() }
+                            AndroidPushChannelManager.getVerifiedBannerDeduplicator(mContext).shouldDisplayBanner(
+                                type = type,
+                                serverScope = serverUrl,
+                                userScope = userScope,
+                                postId = resolvedPostId,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
             },
+            shouldSuppressVerifiedBanner = { false },
         )
         if (!delivered) {
             TurboLog.i(
@@ -241,7 +277,13 @@ class CustomPushNotification(
         }
     }
 
-    private suspend fun finishProcessingNotification(serverUrl: String?, type: String?, channelId: String?, notificationId: Int) {
+    private suspend fun finishProcessingNotification(
+        serverUrl: String?,
+        type: String?,
+        channelId: String?,
+        notificationId: Int,
+        shouldPostVerifiedNativeBanner: (() -> Boolean)? = null,
+    ) {
         val isReactInit = mAppLifecycleFacade.isReactInitialized()
         val bundle = mNotificationProps.asBundle()
         val currentActivityName = mAppLifecycleFacade.runningReactContext?.currentActivity?.componentName?.className ?: ""
@@ -252,6 +294,12 @@ class CustomPushNotification(
         when (type) {
             CustomPushNotificationHelper.PUSH_TYPE_MESSAGE -> {
                 if (!isAppVisible || !isMainActivity) {
+                    // Reserve the verified cross-channel banner dedupe key ONLY on the native
+                    // banner posting path (never when MainActivity is visible and skips posting).
+                    if (shouldPostVerifiedNativeBanner != null && !shouldPostVerifiedNativeBanner()) {
+                        TurboLog.i("CustomPushNotification", "Suppressed duplicate verified native banner")
+                        return
+                    }
                     val createSummary = channelId?.let {
                         serverUrl?.let {
                             val notificationResult = dataHelper.fetchAndStoreDataForPushNotification(bundle, isReactInit)

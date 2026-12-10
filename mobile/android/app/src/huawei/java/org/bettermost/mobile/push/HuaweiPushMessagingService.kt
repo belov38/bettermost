@@ -28,9 +28,8 @@ class HuaweiPushMessagingService : HmsMessageService() {
         if (token.isNullOrBlank()) {
             return
         }
-        PushProviderManager.onProviderToken(
+        AndroidPushChannelManager.handleHuaweiNewToken(
             context = applicationContext,
-            providerPrefix = HuaweiPushProvider.PROVIDER_PREFIX,
             token = token,
         )
     }
@@ -42,9 +41,9 @@ class HuaweiPushMessagingService : HmsMessageService() {
         }
 
         // Accept incoming HMS messages while any active server session is still
-        // confirmed on huawei_rn or while huawei_rn is the active provider.
+        // confirmed on huawei_rn or while huawei_rn is the active/handover provider.
         // Per-server + per-channel signature verification runs in CustomPushNotification.
-        if (!PushProviderManager.shouldAcceptIncomingMessage(applicationContext, HuaweiPushProvider.PROVIDER_PREFIX)) {
+        if (!AndroidPushChannelManager.shouldAcceptIncomingMessage(applicationContext, HuaweiPushProvider.PROVIDER_PREFIX)) {
             TurboLog.i(TAG, "Ignoring Huawei data message because no active session uses huawei_rn")
             return
         }

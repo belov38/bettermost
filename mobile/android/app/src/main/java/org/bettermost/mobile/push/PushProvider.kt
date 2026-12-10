@@ -6,6 +6,7 @@ data class PushTokenResult(
     val provider: String,
     val token: String,
     val sequence: Long = 0L,
+    val generation: Long = 0L,
 )
 
 data class ParsedPushToken(

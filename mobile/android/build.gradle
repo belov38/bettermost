@@ -8,6 +8,7 @@ buildscript {
         kotlinVersion = "2.2.21"
         kotlin_version = kotlinVersion
         firebaseVersion = "24.1.0"
+        rustorePushVersion = "7.6.1"
         ndkVersion = "27.1.12297006"
     }
     repositories {
@@ -38,6 +39,9 @@ allprojects {
             url "$rootDir/../detox/node_modules/detox/Detox-android"
         }
         maven { url 'https://jitpack.io' }
+        if (!(findProperty('RUSTORE_PROJECT_ID') ?: System.getenv('RUSTORE_PROJECT_ID') ?: '').toString().trim().isEmpty()) {
+            maven { url 'https://nexus-external.rustore.ru/repository/maven-rustore-exposed/' }
+        }
     }
 }
 

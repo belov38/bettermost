@@ -9,6 +9,7 @@ import com.mattermost.helpers.DatabaseHelper
 import com.mattermost.helpers.QueryArgs
 import com.mattermost.helpers.mapCursor
 import com.nozbe.watermelondb.WMDatabase
+import org.json.JSONObject
 import java.util.Arrays
 
 internal fun DatabaseHelper.saveToDatabase(db: WMDatabase, data: ReadableMap, teamId: String?, channelId: String?, receivingThreads: Boolean) {
@@ -104,20 +105,83 @@ fun DatabaseHelper.getDatabaseForServer(context: Context?, serverUrl: String): W
     return null
 }
 
+sealed class DeviceTokenReadResult {
+    data class Found(val value: String) : DeviceTokenReadResult()
+    object Absent : DeviceTokenReadResult()
+    object Error : DeviceTokenReadResult()
+}
+
 fun DatabaseHelper.getDeviceToken(): String? {
-    try {
+    return when (val result = getDeviceTokenStrict()) {
+        is DeviceTokenReadResult.Found -> result.value
+        else -> null
+    }
+}
+
+fun DatabaseHelper.getDeviceTokenStrict(): DeviceTokenReadResult {
+    val db = defaultDatabase ?: return DeviceTokenReadResult.Error
+    return try {
         val query = "SELECT value FROM Global WHERE id=?"
-        defaultDatabase!!.rawQuery(query, arrayOf("deviceToken")).use { cursor ->
-            if (cursor.count == 1) {
-                cursor.moveToFirst()
-                return cursor.getString(0)
+        db.rawQuery(query, arrayOf("deviceToken")).use { cursor ->
+            when (cursor.count) {
+                0 -> DeviceTokenReadResult.Absent
+                1 -> {
+                    cursor.moveToFirst()
+                    val value = cursor.getString(0)
+                    if (value != null) DeviceTokenReadResult.Found(value) else DeviceTokenReadResult.Absent
+                }
+                else -> DeviceTokenReadResult.Error
             }
         }
     } catch (e: Exception) {
         e.printStackTrace()
+        DeviceTokenReadResult.Error
     }
+}
 
-    return null
+fun DatabaseHelper.getActiveServerUrlsOrNull(): List<String>? {
+    val db = defaultDatabase ?: return null
+    val urls = ArrayList<String>()
+    return try {
+        val query = "SELECT url FROM Servers WHERE last_active_at > 0 AND identifier != ''"
+        db.rawQuery(query).use { cursor ->
+            while (cursor.moveToNext()) {
+                val url = cursor.getString(0)
+                if (!url.isNullOrBlank()) {
+                    urls.add(url)
+                }
+            }
+        }
+        urls
+    } catch (e: Exception) {
+        e.printStackTrace()
+        null
+    }
+}
+
+fun DatabaseHelper.updateDeviceToken(prefixedToken: String): Boolean {
+    return try {
+        val db = defaultDatabase ?: return false
+        val encoded = JSONObject.quote(prefixedToken)
+        db.transaction {
+            var exists = false
+            db.rawQuery("SELECT id FROM Global WHERE id=?", arrayOf("deviceToken")).use { cursor ->
+                exists = cursor.count > 0
+            }
+            if (exists) {
+                db.execute("UPDATE Global SET value = ? WHERE id = ?", arrayOf(encoded, "deviceToken"))
+            } else {
+                db.execute(
+                    "INSERT INTO Global (id, value, _status, _changed) VALUES (?, ?, 'synced', '')",
+                    arrayOf("deviceToken", encoded),
+                )
+            }
+        }
+        true
+    } catch (e: Exception) {
+        e.printStackTrace()
+        false
+    }
 }
 
 fun find(db: WMDatabase, tableName: String, id: String?): ReadableMap? {

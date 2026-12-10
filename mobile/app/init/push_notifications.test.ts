@@ -7,10 +7,12 @@ import {storeDeviceToken} from '@actions/app/global';
 import {markChannelAsViewed} from '@actions/local/channel';
 import {attachAuditEventErrorReason, enqueueAuditEvent} from '@actions/local/ephemeral_mode/audit_queue';
 import {updateThread} from '@actions/local/thread';
+import {setExtraSessionProps} from '@actions/remote/entry/common';
 import {openNotification} from '@actions/remote/notifications';
 import {Device, Events, PushNotification, Screens} from '@constants';
 import {EphemeralModeAuditEventKind} from '@constants/ephemeral_mode';
 import DatabaseManager from '@database/manager';
+import {syncAndroidBackgroundEligibility} from '@init/credentials';
 import EphemeralModeManager from '@managers/ephemeral_mode_manager';
 import {getDeviceToken, getDeviceTokenStrict, getVoIPDeviceToken} from '@queries/app/global';
 import {getCurrentChannelId, getExpiredSession} from '@queries/servers/system';
@@ -65,7 +67,14 @@ jest.mock('react-native-notifications', () => ({
 jest.mock('@actions/app/global');
 jest.mock('@actions/local/channel');
 jest.mock('@actions/local/thread');
+jest.mock('@actions/remote/entry/common', () => ({
+    setExtraSessionProps: jest.fn().mockResolvedValue({}),
+}));
 jest.mock('@actions/remote/notifications');
+jest.mock('@init/credentials', () => ({
+    ...jest.requireActual('@init/credentials'),
+    syncAndroidBackgroundEligibility: jest.fn().mockResolvedValue(false),
+}));
 jest.mock('@utils/general', () => ({
     ...jest.requireActual('@utils/general'),
     isBetaApp: jest.fn(),
@@ -112,12 +121,20 @@ describe('PushNotifications', () => {
         jest.clearAllMocks();
         Platform.OS = 'ios';
         NativeModules.BettermostPushProvider = undefined;
+        NativeModules.AndroidPushProvider = undefined;
         DatabaseManager.serverDatabases = {};
+        jest.mocked(syncAndroidBackgroundEligibility).mockResolvedValue(false);
         jest.mocked(getDeviceToken).mockResolvedValue('');
         jest.mocked(getDeviceTokenStrict).mockResolvedValue('');
         jest.mocked(getVoIPDeviceToken).mockResolvedValue('');
         pushNotifications = require('./push_notifications').default;
+        pushNotifications.cleanup();
         pushNotifications.configured = false;
+        pushNotifications.activeAndroidProvider = undefined;
+        pushNotifications.lastRegisteredToken = undefined;
+        pushNotifications.registrationPromise = undefined;
+        pushNotifications.pendingSyncServers.clear();
+        pushNotifications.lastStoredAndroidGeneration = 0;
     });
 
     describe('init', () => {
@@ -156,6 +173,8 @@ describe('PushNotifications', () => {
 
         it('should store device token with correct prefix for Android', async () => {
             pushNotifications.configured = false;
+            pushNotifications.activeAndroidProvider = undefined;
+            pushNotifications.lastRegisteredToken = undefined;
             Platform.OS = 'android';
             const deviceToken = 'test-token';
 
@@ -164,6 +183,32 @@ describe('PushNotifications', () => {
             expect(storeDeviceToken).toHaveBeenCalledWith(
                 `${Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE}-v2:${deviceToken}`,
             );
+        });
+
+        it('should register RuStore channel via BettermostPushProvider without calling FCM registerRemoteNotifications', async () => {
+            Platform.OS = 'android';
+            const pushProvider: typeof import('./push_provider') = require('./push_provider');
+            const syncSpy = jest.spyOn(pushProvider, 'syncDeviceTokenWithServers').mockResolvedValue();
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE),
+                register: jest.fn().mockResolvedValue({
+                    provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                    deviceToken: 'rustore-token-1',
+                    generation: 1,
+                    sequence: 1,
+                }),
+                getLastRegisteredToken: jest.fn().mockResolvedValue(null),
+            };
+            mockNotifications.isRegisteredForRemoteNotifications.mockResolvedValueOnce(true);
+
+            await pushNotifications.registerIfNeeded();
+
+            expect(mockNotifications.registerRemoteNotifications).not.toHaveBeenCalled();
+            expect(storeDeviceToken).toHaveBeenCalledWith(
+                `${Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE}-v2:rustore-token-1`,
+            );
+            expect(syncSpy).toHaveBeenCalledWith('rustore_rn-v2:rustore-token-1');
+            syncSpy.mockRestore();
         });
 
         it('should register Huawei Push Kit instead of FCM when huawei_rn is the active Android provider', async () => {
@@ -184,6 +229,58 @@ describe('PushNotifications', () => {
             expect(storeDeviceToken).toHaveBeenCalledWith('huawei_rn-v2:hms-token-123');
         });
 
+        it('should not let a cold-start legacy FCM event overwrite RuStore while channel selection is in flight', async () => {
+            Platform.OS = 'android';
+            let resolveChannel!: (value: {provider: string; deviceToken: string; generation: number; sequence: number}) => void;
+            let markRegisterStarted!: () => void;
+            const registerStarted = new Promise<void>((resolve) => {
+                markRegisterStarted = resolve;
+            });
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(null),
+                register: jest.fn(() => {
+                    markRegisterStarted();
+                    return new Promise((resolve) => {
+                        resolveChannel = resolve;
+                    });
+                }),
+                getLastRegisteredToken: jest.fn().mockResolvedValue(null),
+            };
+            mockNotifications.isRegisteredForRemoteNotifications.mockResolvedValueOnce(true);
+
+            const registerRun = pushNotifications.registerIfNeeded();
+            await registerStarted;
+
+            // Legacy FCM fires before RuStore channel selection completes
+            const fcmRace = pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'legacy-fcm-race'});
+
+            resolveChannel({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'rustore-token-selected',
+                generation: 1,
+                sequence: 1,
+            });
+            await Promise.all([registerRun, fcmRace]);
+
+            expect(storeDeviceToken).toHaveBeenCalledTimes(1);
+            expect(storeDeviceToken).toHaveBeenCalledWith('rustore_rn-v2:rustore-token-selected');
+        });
+
+        it('should keep persisted RuStore provider protected from legacy FCM if channel registration fails', async () => {
+            Platform.OS = 'android';
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE),
+                register: jest.fn().mockRejectedValue(new Error('timeout')),
+                getLastRegisteredToken: jest.fn().mockResolvedValue(null),
+            };
+            mockNotifications.isRegisteredForRemoteNotifications.mockResolvedValueOnce(true);
+
+            await pushNotifications.registerIfNeeded();
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'legacy-fcm-after-timeout'});
+
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+        });
+
         it('should ignore FCM token registration while huawei_rn is active on Android', async () => {
             Platform.OS = 'android';
             NativeModules.BettermostPushProvider = {
@@ -193,6 +290,120 @@ describe('PushNotifications', () => {
             await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'fcm-token'});
 
             expect(storeDeviceToken).not.toHaveBeenCalled();
+        });
+
+        it('should accept FCM token rotation when native persisted provider is android_rn', async () => {
+            Platform.OS = 'android';
+            NativeModules.BettermostPushProvider = {
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_ANDROID_REACT_NATIVE),
+                register: jest.fn(),
+            };
+
+            await pushNotifications.onRemoteNotificationsRegistered({deviceToken: 'fcm-rotated-token'});
+
+            expect(storeDeviceToken).toHaveBeenCalledWith('android_rn-v2:fcm-rotated-token');
+        });
+
+        it('should postpone AppState resume sync and retain pending state if AppState leaves active during awaits', async () => {
+            Platform.OS = 'android';
+            AppState.currentState = 'active';
+            pushNotifications.lastRegisteredToken = 'rustore_rn-v2:resume-tok';
+            DatabaseManager.serverDatabases = {
+                'https://preauth-srv.example': {database: {}},
+            } as any;
+            pushNotifications.pendingSyncServers.add('https://preauth-srv.example');
+
+            const confirmMock = jest.fn().mockResolvedValue(true);
+            const scheduleMock = jest.fn().mockResolvedValue(true);
+            NativeModules.BettermostPushProvider = {
+                register: jest.fn(),
+                clearDeferredSyncForServer: jest.fn().mockResolvedValue(true),
+                confirmTokenSynced: confirmMock,
+                hasPendingTokenSync: jest.fn().mockResolvedValue(false),
+                scheduleBackgroundTokenSync: scheduleMock,
+            };
+
+            jest.mocked(syncAndroidBackgroundEligibility).mockImplementationOnce(async () => {
+                AppState.currentState = 'background';
+                return true;
+            });
+
+            await pushNotifications.onAppStateChange('active');
+
+            expect(setExtraSessionProps).not.toHaveBeenCalled();
+            expect(confirmMock).not.toHaveBeenCalled();
+            expect(scheduleMock).not.toHaveBeenCalled();
+            expect(pushNotifications.pendingSyncServers.has('https://preauth-srv.example')).toBe(true);
+
+            // Subsequent active resume retries with foregroundOnly=true and completes cleanly.
+            AppState.currentState = 'active';
+            jest.mocked(syncAndroidBackgroundEligibility).mockResolvedValueOnce(true);
+            jest.mocked(setExtraSessionProps).mockResolvedValueOnce({});
+            await pushNotifications.onAppStateChange('active');
+
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://preauth-srv.example', undefined, true);
+            expect(confirmMock).toHaveBeenCalledWith('rustore_rn-v2:resume-tok');
+            expect(pushNotifications.pendingSyncServers.size).toBe(0);
+        });
+
+        it('should also drain native-only pending servers after targeted JS pendingSyncServers resume', async () => {
+            Platform.OS = 'android';
+            AppState.currentState = 'active';
+            pushNotifications.lastRegisteredToken = 'rustore_rn-v2:resume-tok';
+            DatabaseManager.serverDatabases = {
+                'https://server-a.example': {database: {}},
+                'https://server-b.example': {database: {}},
+            } as any;
+            pushNotifications.pendingSyncServers.add('https://server-a.example');
+
+            const confirmMock = jest.fn().mockResolvedValue(true);
+            NativeModules.BettermostPushProvider = {
+                register: jest.fn(),
+                clearDeferredSyncForServer: jest.fn().mockResolvedValue(true),
+                confirmTokenSynced: confirmMock,
+                hasPendingTokenSync: jest.fn().mockResolvedValueOnce(true),
+            };
+            jest.mocked(setExtraSessionProps).mockResolvedValue({});
+
+            await pushNotifications.onAppStateChange('active');
+
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-a.example', undefined, true);
+            expect(setExtraSessionProps).toHaveBeenCalledWith('https://server-b.example', undefined, true);
+            expect(setExtraSessionProps).toHaveBeenCalledTimes(2);
+            expect(confirmMock).toHaveBeenCalledWith('rustore_rn-v2:resume-tok');
+        });
+
+        it('should prevent stale native generation from overwriting a newer generation in local storage', async () => {
+            Platform.OS = 'android';
+            let latestSnapshot = {
+                prefixedToken: 'rustore_rn-v2:tok-B',
+                generation: 2,
+            };
+            NativeModules.BettermostPushProvider = {
+                register: jest.fn(),
+                getActiveProvider: jest.fn().mockResolvedValue(Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE),
+                getLatestTokenSnapshot: jest.fn(async () => latestSnapshot),
+                hasPendingTokenSync: jest.fn().mockResolvedValue(false),
+            };
+
+            // Stale gen-1 event while native snapshot is already gen-2 tok-B must be skipped.
+            await pushNotifications.onAndroidProviderTokenRegistered({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'tok-A',
+                generation: 1,
+            });
+            expect(storeDeviceToken).not.toHaveBeenCalled();
+
+            // Current gen-2 tok-B succeeds.
+            jest.mocked(storeDeviceToken).mockResolvedValueOnce([] as any);
+            await pushNotifications.onAndroidProviderTokenRegistered({
+                provider: Device.PUSH_NOTIFY_RUSTORE_REACT_NATIVE,
+                deviceToken: 'tok-B',
+                generation: 2,
+            });
+            expect(storeDeviceToken).toHaveBeenCalledWith('rustore_rn-v2:tok-B');
+            expect(pushNotifications.lastRegisteredToken).toBe('rustore_rn-v2:tok-B');
+            latestSnapshot = {prefixedToken: 'rustore_rn-v2:tok-B', generation: 2};
         });
 
         it('should update stored token and resync connected servers on Huawei token rotation and provider switch', async () => {

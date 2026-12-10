@@ -96,6 +96,16 @@ func (s *Server) Start() {
 		s.pushTargets[settings.Type] = server
 	}
 
+	for _, settings := range s.cfg.RuStorePushSettings {
+		server := NewRuStoreNotificationServer(settings, s.logger, m, s.stats, s.cfg.SendTimeoutSec, s.cfg.RetryTimeoutSec)
+		err := server.Initialize()
+		if err != nil {
+			s.logger.Error("Failed to initialize client", mlog.Err(err))
+			continue
+		}
+		s.pushTargets[settings.Type] = server
+	}
+
 	for _, settings := range s.cfg.HuaweiPushSettings {
 		server := NewHuaweiNotificationServer(settings, s.logger, m, s.stats, s.cfg.SendTimeoutSec, s.cfg.RetryTimeoutSec)
 		err := server.Initialize()
