@@ -99,6 +99,9 @@ if [[ -n $marketing_version && ! $marketing_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ 
   echo "invalid MARKETING_VERSION '$marketing_version': expected X.Y.Z" >&2
   exit 1
 fi
+# MattermostShare uses GENERATE_INFOPLIST_FILE=YES with MARKETING_VERSION=1.0 in pbxproj,
+# so pass the parent app's short version to xcodebuild so extensions match the parent app.
+effective_marketing_version=${marketing_version:-$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$ROOT/mobile/ios/Mattermost/Info.plist")}
 
 log "ios: stamping CFBundleVersion=$build_number${marketing_version:+ CFBundleShortVersionString=$marketing_version}"
 mkdir -p "$plist_backup"
@@ -136,6 +139,7 @@ archive_args=(
   AppIdentifierPrefix="${APPLE_TEAM_ID}."
   TeamIdentifierPrefix="${APPLE_TEAM_ID}."
   CURRENT_PROJECT_VERSION="$build_number"
+  MARKETING_VERSION="$effective_marketing_version"
 )
 if [[ -n ${XCODE_CAS_PATH:-} ]]; then
   archive_args+=(

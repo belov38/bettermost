@@ -69,7 +69,7 @@ Signing settings live in `release/local.env` (gitignored); start from `local.env
 - **Android** (`ANDROID_KEYSTORE`, `ANDROID_KEYSTORE_PASS_FILE`, `ANDROID_KEY_ALIAS`): the
   release keystore. Back it up: without it existing installs cannot be updated. No Firebase
   config is shipped, so push notifications do not work in these builds.
-- **iOS TestFlight** (`APPLE_TEAM_ID`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` locally or `APPLE_API_KEY` PEM in GitHub secrets): an App Store Connect API key with App Manager / Developer access and registered App IDs for `org.bettermost.mobile`, `org.bettermost.mobile.NotificationService`, and `org.bettermost.mobile.Share`. No `.p12` certificate or manual provisioning profiles are needed.
+- **iOS TestFlight** (`APPLE_TEAM_ID`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `APPLE_API_KEY_PATH` locally or `APPLE_API_KEY` PEM in GitHub secrets): an App Store Connect API key with **Admin** access (Apple requires Admin for Cloud-Managed Distribution signing) and registered App IDs for `org.bettermost.mobile`, `org.bettermost.mobile.NotificationService`, and `org.bettermost.mobile.Share`. No `.p12` certificate or manual provisioning profiles are needed.
 - **Docker**: `docker login ghcr.io` with a token that has `write:packages`. A new package is
   private until its visibility is changed on GitHub. For the nightly workflow, give this repo
   write access in the package settings (Manage Actions access), or set a `GHCR_TOKEN` secret.
