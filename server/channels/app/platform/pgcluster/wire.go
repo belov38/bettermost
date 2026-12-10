@@ -35,18 +35,30 @@ const (
 	cleanupSweepBudget     = 5 * time.Second
 	cleanupMaxBatches      = 50
 
-	macKeyDomainPrefix = "bettermost-pgcluster-mac-v1:"
-	encKeyDomainPrefix = "bettermost-pgcluster-enc-v1:"
-	wireMACBytes       = 16
+	macKeyDomainPrefix    = "bettermost-pgcluster-mac-v1:"
+	encKeyDomainPrefix    = "bettermost-pgcluster-enc-v1:"
+	p2pEncKeyDomainPrefix = "bettermost-pgcluster-p2p-enc-v1:"
+	wireMACBytes          = 16
 
 	kindMessage    = "msg"
 	kindRef        = "ref"
+	kindP2P        = "p2p"
 	kindHello      = "hello"
 	kindPing       = "ping"
 	kindBye        = "bye"
 	kindConfig     = "cfg"
 	kindRPCRequest = "rpc_req"
 	kindRPCResult  = "rpc_res"
+
+	// Peer capability tokens advertised in presence beacon Props["caps"].
+	// Older Slice 1A peers ignore unknown Props on hello/ping envelopes, enabling
+	// zero-downtime rolling upgrades between legacy and Slice 1B+ pods.
+	CapP2PEncryption     = "p2p_enc"
+	CapAgentRunnerRouter = "agent_router_v1"
+
+	presenceCapsPropKey = "caps"
+	agentRunnerCmdEvent = model.ClusterEvent("agent_runner_cmd")
+	agentRunnerRepEvent = model.ClusterEvent("agent_runner_reply")
 )
 
 const maxClusterNameLen = 64
@@ -153,6 +165,10 @@ func deriveClusterEncKey(authKey []byte, fullClusterName string) []byte {
 	return deriveClusterSubkey(encKeyDomainPrefix, authKey, fullClusterName)
 }
 
+func deriveClusterP2PEncKey(authKey []byte, fullClusterName string) []byte {
+	return deriveClusterSubkey(p2pEncKeyDomainPrefix, authKey, fullClusterName)
+}
+
 func writeMACField(mac hash.Hash, b []byte) {
 	var lenBuf [8]byte
 	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(b)))
@@ -256,6 +272,46 @@ func decryptRPCPayload(encKey []byte, fullClusterName, reqID, op string, ciphert
 	nonce := ciphertext[:nonceSize]
 	sealed := ciphertext[nonceSize:]
 	aad := rpcPayloadAAD(fullClusterName, reqID, op)
+	return gcm.Open(nil, nonce, sealed, aad)
+}
+
+func p2pPayloadAAD(fullClusterName, channel, sourceID, msgID string) []byte {
+	return []byte(fullClusterName + "\x00" + channel + "\x00" + sourceID + "\x00" + msgID)
+}
+
+func encryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID, msgID string, plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, err
+	}
+	aad := p2pPayloadAAD(fullClusterName, channel, sourceID, msgID)
+	return gcm.Seal(nonce, nonce, plaintext, aad), nil
+}
+
+func decryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID, msgID string, ciphertext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(encKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(ciphertext) < nonceSize+gcm.Overhead() {
+		return nil, errors.New("encrypted P2P payload too short")
+	}
+	nonce := ciphertext[:nonceSize]
+	sealed := ciphertext[nonceSize:]
+	aad := p2pPayloadAAD(fullClusterName, channel, sourceID, msgID)
 	return gcm.Open(nil, nonce, sealed, aad)
 }
 

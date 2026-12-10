@@ -10,6 +10,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/plugin"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/app/agents"
 )
 
 func (s *Server) clusterInstallPluginHandler(msg *model.ClusterMessage) {
@@ -76,6 +77,10 @@ func (s *Server) registerClusterHandlers() {
 	s.platform.RegisterClusterMessageHandler(model.ClusterEventPluginEvent, s.clusterPluginEventHandler)
 	s.platform.RegisterClusterMessageHandler(clusterEventInvalidateChannelGuardCache, s.Channels().clusterInvalidateGuardCacheHandler)
 	s.platform.RegisterClusterMessageHandler(clusterEventAgentHarnessEnforceUserAccess, s.Channels().clusterEnforceAgentHarnessUserAccessHandler)
+	if router := s.Channels().agentRunnerRouter; router != nil {
+		s.platform.RegisterClusterMessageHandler(agents.ClusterEventAgentRunnerCommand, router.HandleClusterCommand)
+		s.platform.RegisterClusterMessageHandler(agents.ClusterEventAgentRunnerReply, router.HandleClusterReply)
+	}
 	s.platform.RegisterClusterMessageHandler(model.ClusterEventReloadSaml, s.clusterReloadSamlHandler)
 	s.platform.RegisterClusterMessageHandler(model.ClusterEventSharedChannelSyncTask, s.clusterSharedChannelSyncTaskHandler)
 

@@ -436,6 +436,7 @@ type AgentEnvironment struct {
 	LastActivityAt     int64                  `json:"last_activity_at"`
 	LastHeartbeatAt    int64                  `json:"last_heartbeat_at"`
 	ConnectedNodeId    string                 `json:"connected_node_id,omitempty"`
+	OwnerEpoch         int64                  `json:"owner_epoch,omitempty"`
 	Metadata           json.RawMessage        `json:"metadata"`
 	CreateAt           int64                  `json:"create_at"`
 	UpdateAt           int64                  `json:"update_at"`

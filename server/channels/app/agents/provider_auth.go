@@ -1322,9 +1322,73 @@ func (o *Orchestrator) StartProviderAuth(
 
 	connGen := o.gateway.CurrentConnGen(env.Id)
 	if connGen == 0 {
+		if o.runnerRouter != nil {
+			masterCtx := store.RequestContextWithMaster(rctx)
+			target, routeErr := o.resolveRemoteOwnerForEnv(masterCtx, env.Id, true)
+			if routeErr != nil {
+				return nil, routeErr
+			}
+			if target != "" {
+				ctx := rctx.Context()
+				if ctx == nil {
+					ctx = context.Background()
+				}
+				return o.runnerRouter.StartProviderAuth(ctx, target, userID, sessionID, env.Id, provider.Id, req)
+			}
+		}
 		return nil, ErrRunnerNotConnected
 	}
 
+	return o.startProviderAuthWithEnv(rctx, userID, sessionID, env, provider, connGen, req)
+}
+
+func (o *Orchestrator) startProviderAuthLocal(
+	rctx request.CTX,
+	userID, sessionID, envID, providerID string,
+	req StartProviderAuthRequest,
+) (*ProviderAuthAttemptView, error) {
+	if !req.Method.IsValid() || strings.TrimSpace(sessionID) == "" {
+		return nil, ErrProviderAuthInvalidReq
+	}
+	if req.Method == model.ProviderAuthMethodAPIKey && strings.TrimSpace(req.APIKey) == "" {
+		return nil, ErrProviderAuthInvalidReq
+	}
+	if req.Method == model.ProviderAuthMethodUpstreamAPIKey && (strings.TrimSpace(req.UpstreamID) == "" || strings.TrimSpace(req.APIKey) == "") {
+		return nil, ErrProviderAuthInvalidReq
+	}
+
+	env, provider, err := o.resolveOwnedProvider(rctx, userID, providerID)
+	if err != nil {
+		return nil, err
+	}
+	if envID != "" && env.Id != envID {
+		return nil, ErrProviderAuthNotFound
+	}
+	if !provider.Enabled {
+		return nil, ErrProviderAuthDisabled
+	}
+	if provider.DriverKind == model.AgentDriverOpenCode && req.Method == model.ProviderAuthMethodSignOut && strings.TrimSpace(req.UpstreamID) == "" {
+		return nil, ErrProviderAuthInvalidReq
+	}
+	if !providerSupportsAuthMethod(provider, req.Method) {
+		return nil, ErrProviderAuthUnsupported
+	}
+
+	connGen := o.gateway.CurrentConnGen(env.Id)
+	if connGen == 0 {
+		return nil, ErrRunnerNotConnected
+	}
+	return o.startProviderAuthWithEnv(rctx, userID, sessionID, env, provider, connGen, req)
+}
+
+func (o *Orchestrator) startProviderAuthWithEnv(
+	rctx request.CTX,
+	userID, sessionID string,
+	env *model.AgentEnvironment,
+	provider *model.AgentProviderInstance,
+	connGen uint64,
+	req StartProviderAuthRequest,
+) (*ProviderAuthAttemptView, error) {
 	// Bind the exact connection generation BEFORE sending so no replacement runner can receive or spoof this attempt (P1-3).
 	rec, err := o.providerAuth.reserveAttempt(userID, sessionID, env.Id, connGen, provider, req.Method, providerAuthDefaultTTLSeconds)
 	if err != nil {
@@ -1419,6 +1483,18 @@ func (o *Orchestrator) SubmitProviderAuthCallback(
 	if boundNodeID != "" && boundNodeID != o.providerAuth.nodeID {
 		if o.providerAuthRouter != nil {
 			if err := o.providerAuthRouter.SubmitProviderAuth(ctx, boundNodeID, env.Id, expectedGen, attemptID, req.CallbackURL); err != nil {
+				if isRoutingRetryablePeerErr(err) {
+					masterCtx := store.RequestContextWithMaster(rctx)
+					freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
+					if getErr != nil && !isStoreNotFound(getErr) {
+						return nil, getErr
+					}
+					if isStoreNotFound(getErr) || freshEnv == nil || freshEnv.ConnectedNodeId == "" || freshEnv.ConnectedNodeId != boundNodeID {
+						o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
+						return nil, ErrProviderAuthSessionEnd
+					}
+					return nil, ErrProviderAuthNodeMismatch
+				}
 				if errors.Is(err, ErrRunnerNotConnected) || errors.Is(err, ErrRunnerConnChanged) {
 					o.providerAuth.invalidateEnvForNode(env.Id, boundNodeID, expectedGen)
 					return nil, ErrProviderAuthSessionEnd
@@ -1482,6 +1558,17 @@ func (o *Orchestrator) CancelProviderAuthAttempt(
 	if boundNodeID != "" && boundNodeID != o.providerAuth.nodeID {
 		if o.providerAuthRouter != nil {
 			sendErr := o.providerAuthRouter.CancelProviderAuth(ctx, boundNodeID, env.Id, expectedGen, attemptID)
+			if isRoutingRetryablePeerErr(sendErr) {
+				masterCtx := store.RequestContextWithMaster(rctx)
+				freshEnv, getErr := o.store.GetEnvironment(masterCtx, env.Id)
+				if getErr != nil && !isStoreNotFound(getErr) {
+					return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, getErr)
+				}
+				if !isStoreNotFound(getErr) && freshEnv != nil && freshEnv.ConnectedNodeId == boundNodeID {
+					return nil, fmt.Errorf("%w: %w", ErrProviderAuthCancelFailed, sendErr)
+				}
+				return o.providerAuth.commitCanceledForSession(userID, sessionID, env.Id, provider.Id, attemptID)
+			}
 			if sendErr != nil && !errors.Is(sendErr, ErrRunnerNotConnected) && !errors.Is(sendErr, ErrRunnerConnChanged) {
 				return nil, fmt.Errorf("%w: %v", ErrProviderAuthCancelFailed, sendErr)
 			}

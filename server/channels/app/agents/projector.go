@@ -980,6 +980,19 @@ func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.Agen
 	}
 }
 
+// EvictRuns removes in-memory stream snapshots for the given run IDs without modifying
+// persisted posts or emitting WebSocket cancel events (e.g. after ownership moved to another pod).
+func (p *Projector) EvictRuns(runIDs []string) {
+	if p == nil || len(runIDs) == 0 {
+		return
+	}
+	p.mu.Lock()
+	for _, runID := range runIDs {
+		delete(p.streams, runID)
+	}
+	p.mu.Unlock()
+}
+
 // CancelStreamsForRuns finalizes any active in-memory streams matching the provided run IDs (e.g., on disconnect).
 func (p *Projector) CancelStreamsForRuns(rctx request.CTX, runIDs []string, reason string) {
 	for _, runID := range runIDs {

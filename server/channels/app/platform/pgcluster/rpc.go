@@ -191,6 +191,13 @@ type rpcSupportPacketRes struct {
 // --- Point-to-point messaging ---
 
 func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMessage) error {
+	return c.SendClusterMessageToNodeContext(c.currentRunCtx(), nodeID, msg)
+}
+
+// SendClusterMessageToNodeContext sends msg point-to-point to nodeID while bounding
+// both overflow inserts and pg_notify writes by the earlier of caller ctx and
+// outboundWriteTimeout (plus cluster shutdown cancellation).
+func (c *Cluster) SendClusterMessageToNodeContext(ctx context.Context, nodeID string, msg *model.ClusterMessage) error {
 	if msg == nil {
 		return errors.New("cluster message is nil")
 	}
@@ -203,14 +210,64 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 		return errors.New("cannot send point-to-point cluster message to self")
 	}
 
-	peers := c.livePeersSnapshot()
-	if _, ok := peers[nodeID]; !ok {
+	peerLive, peerSupportsP2P := c.peerHasCapability(nodeID, CapP2PEncryption)
+	if !peerLive {
 		return fmt.Errorf("target cluster peer %q is unknown or expired", nodeID)
 	}
 
-	ctx, cancel := context.WithTimeout(c.currentRunCtx(), c.outboundWriteTimeout)
-	defer cancel()
+	requiresP2PEncryption := msg.Event == agentRunnerCmdEvent || msg.Event == agentRunnerRepEvent
+	if requiresP2PEncryption && !peerSupportsP2P {
+		return fmt.Errorf("target cluster peer %q does not support encrypted point-to-point delivery", nodeID)
+	}
 
+	runCtx := c.currentRunCtx()
+	if ctx == nil {
+		ctx = runCtx
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, c.outboundWriteTimeout)
+	defer cancel()
+	if ctx != runCtx {
+		stop := context.AfterFunc(runCtx, cancel)
+		defer stop()
+	}
+
+	targetCh := c.nodeChannel(nodeID)
+	if peerSupportsP2P {
+		p2pKey := c.clusterP2PEncKey()
+		if len(p2pKey) > 0 {
+			plain, err := encodeStoredClusterMessage(&storedClusterMessage{
+				Event: msg.Event,
+				Props: msg.Props,
+				Data:  msg.Data,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to marshal point-to-point cluster message: %w", err)
+			}
+			const p2pAEADOverhead = 28 // 12-byte GCM nonce + 16-byte tag
+			if len(plain)+p2pAEADOverhead > c.maxPayloadBytes {
+				return fmt.Errorf("%w: size exceeds limit %d", errPayloadTooLarge, c.maxPayloadBytes)
+			}
+			msgID := model.NewId()
+			ciphertext, err := encryptP2PPayload(p2pKey, c.currentFullClusterName(), targetCh, selfID, msgID, plain)
+			if err != nil {
+				return fmt.Errorf("failed to encrypt point-to-point cluster message: %w", err)
+			}
+			env := &wireEnvelope{
+				Version:  wireVersion,
+				Kind:     kindP2P,
+				SourceID: selfID,
+				ReqID:    msgID,
+				Data:     ciphertext,
+			}
+			return c.sendEnvelope(sendCtx, targetCh, env, nil)
+		}
+		if requiresP2PEncryption {
+			return errors.New("cluster P2P encryption key is unavailable")
+		}
+	}
+
+	// Legacy fallback for non-agent events (e.g. PublishPluginClusterEvent) targeting an older
+	// pre-Slice-1B peer during a RollingUpdate, or when no cluster encryption key is configured.
 	env := &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindMessage,
@@ -219,7 +276,101 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 		Props:    msg.Props,
 		Data:     msg.Data,
 	}
-	return c.sendEnvelope(ctx, c.nodeChannel(nodeID), env, nil)
+	return c.sendEnvelope(sendCtx, targetCh, env, nil)
+}
+
+func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
+	p2pKey := c.clusterP2PEncKey()
+	if len(p2pKey) == 0 {
+		c.logWarn("Dropping encrypted P2P cluster message: encryption key unavailable",
+			mlog.String("source_id", env.SourceID),
+		)
+		return
+	}
+
+	if env.ReqID == "" {
+		c.logWarn("Dropping encrypted P2P cluster message with missing message ID",
+			mlog.String("source_id", env.SourceID),
+		)
+		return
+	}
+
+	// Executes on the dedicated per-sender p2pWorker shard: overflow SELECTs stay off the
+	// shared cache/WS fast lane while preserving strict per-sender FIFO ordering across
+	// interleaved overflow and inline P2P messages.
+	c.processP2PEnvelope(ctx, p2pKey, env)
+}
+
+func (c *Cluster) processP2PEnvelope(ctx context.Context, p2pKey []byte, env wireEnvelope) {
+	ciphertext := env.Data
+	fetchedOverflow := false
+	if env.Overflow && env.RefID != "" {
+		readCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
+		payload, err := c.fetchOverflowPayload(readCtx, env.RefID)
+		cancel()
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				c.logWarn("Cluster P2P overflow event row missing; skipping",
+					mlog.String("ref_id", env.RefID),
+					mlog.String("source_id", env.SourceID),
+				)
+			} else if ctx.Err() == nil {
+				c.logWarn("Failed to fetch cluster P2P overflow event payload",
+					mlog.String("ref_id", env.RefID),
+					mlog.String("source_id", env.SourceID),
+					mlog.Err(err),
+				)
+			}
+			return
+		}
+		ciphertext = payload
+		fetchedOverflow = true
+	}
+
+	plain, err := decryptP2PPayload(p2pKey, c.currentFullClusterName(), c.activeNodeCh, env.SourceID, env.ReqID, ciphertext)
+	if err != nil {
+		c.logWarn("Failed to decrypt cluster P2P message payload",
+			mlog.String("source_id", env.SourceID),
+			mlog.String("ref_id", env.RefID),
+			mlog.Err(err),
+		)
+		return
+	}
+
+	msg, err := decodeStoredClusterMessage(plain)
+	if err != nil {
+		c.logWarn("Failed to decode decrypted cluster P2P message payload",
+			mlog.String("source_id", env.SourceID),
+			mlog.String("ref_id", env.RefID),
+			mlog.Err(err),
+		)
+		return
+	}
+	// Dispatch before best-effort async overflow DELETE so cleanup never delays
+	// latency-sensitive replies or subsequent P2P messages from this sender.
+	c.dispatchClusterMessage(msg)
+
+	if fetchedOverflow && ctx.Err() == nil && c.p2pCleanupSem != nil {
+		select {
+		case c.p2pCleanupSem <- struct{}{}:
+			refID := env.RefID
+			rpcWG := c.rpcWG
+			if rpcWG != nil {
+				rpcWG.Add(1)
+			}
+			go func() {
+				if rpcWG != nil {
+					defer rpcWG.Done()
+				}
+				defer func() { <-c.p2pCleanupSem }()
+				delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
+				defer delCancel()
+				c.deleteOverflowPayload(delCtx, refID)
+			}()
+		default:
+			// Cleanup lane busy; periodic TTL sweep will collect this row.
+		}
+	}
 }
 
 // --- ConfigChanged & loop-free reload ---

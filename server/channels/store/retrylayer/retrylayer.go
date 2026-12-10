@@ -979,11 +979,74 @@ func (s *RetryLayerAgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, i
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ClaimEnvironmentOwnership(rctx request.CTX, envID string, nodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (int64, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ClaimEnvironmentOwnership(rctx, envID, nodeID, expectedTokenHash, status, heartbeatAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
 
 	tries := 0
 	for {
 		result, err := s.AgentHarnessStore.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, expectedNodeID, nextStatus, updateAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) ExpireEnvironmentGraceIfOwnerMatches(rctx request.CTX, envID string, expectedNodeID string, expectedEpoch int64, errorCode string, errorMessage string, nowMillis int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ExpireEnvironmentGraceIfOwnerMatches(rctx, envID, expectedNodeID, expectedEpoch, errorCode, errorMessage, nowMillis)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) UpdateEnvironmentStatusIfOwnerMatches(rctx request.CTX, envID string, expectedNodeID string, expectedEpoch int64, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfOwnerMatches(rctx, envID, expectedNodeID, expectedEpoch, status, heartbeatAt)
 		if err == nil {
 			return result, nil
 		}

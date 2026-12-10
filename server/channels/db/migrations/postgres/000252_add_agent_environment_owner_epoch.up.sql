@@ -1,0 +1,1 @@
+ALTER TABLE agentenvironments ADD COLUMN IF NOT EXISTS ownerepoch BIGINT NOT NULL DEFAULT 0;

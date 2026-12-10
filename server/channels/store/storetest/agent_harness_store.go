@@ -28,6 +28,7 @@ func TestAgentHarnessStore(t *testing.T, rctx request.CTX, ss store.Store) {
 	t.Run("Schedules", func(t *testing.T) { testAgentHarnessSchedules(t, rctx, ss) })
 	t.Run("ProviderAuthAttempts", func(t *testing.T) { testAgentHarnessProviderAuthAttempts(t, rctx, ss) })
 	t.Run("StaleOwnerReclaim", func(t *testing.T) { testAgentHarnessStaleOwnerReclaim(t, rctx, ss) })
+	t.Run("OwnerEpochFencing", func(t *testing.T) { testAgentHarnessOwnerEpochFencing(t, rctx, ss) })
 }
 
 func testAgentHarnessEnvironments(t *testing.T, rctx request.CTX, ss store.Store) {
@@ -1696,4 +1697,121 @@ func testAgentHarnessStaleOwnerReclaim(t *testing.T, rctx request.CTX, ss store.
 		require.NoError(t, err)
 		assert.NotEmpty(t, envs)
 	})
+}
+
+func testAgentHarnessOwnerEpochFencing(t *testing.T, rctx request.CTX, ss store.Store) {
+	hs := ss.AgentHarness()
+	now := model.GetMillis()
+
+	env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+		OwnerUserId:     model.NewId(),
+		Name:            "epoch-env",
+		ProvisionerKind: model.AgentProvisionerK8s,
+		Status:          model.AgentEnvStatusProvisioning,
+		AuthTokenHash:   "sha256-" + model.NewId(),
+		WorkspaceRoot:   "/workspace",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), env.OwnerEpoch)
+
+	// Claim 1 on node-a with matching token hash bumps epoch to 1.
+	epoch1, err := hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-a", env.AuthTokenHash, model.AgentEnvStatusWaking, now)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), epoch1)
+
+	// Claim with a mismatched/stale token hash is rejected without bumping epoch.
+	var nfErr *store.ErrNotFound
+	_, err = hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-stale", "sha256-wrong", model.AgentEnvStatusReady, now+5)
+	require.ErrorAs(t, err, &nfErr)
+
+	// Matching (node-a, epoch 1) status update succeeds.
+	ok, err := hs.UpdateEnvironmentStatusIfOwnerMatches(rctx, env.Id, "node-a", epoch1, model.AgentEnvStatusReady, now+10)
+	require.NoError(t, err)
+	assert.True(t, ok)
+
+	// Claim 2 on node-b bumps epoch to 2.
+	epoch2, err := hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-b", env.AuthTokenHash, model.AgentEnvStatusReady, now+20)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), epoch2)
+
+	// Stale (node-a, epoch 1) heartbeat/degrade and grace expiry are both fenced out.
+	ok, err = hs.UpdateEnvironmentStatusIfOwnerMatches(rctx, env.Id, "node-a", epoch1, model.AgentEnvStatusDegraded, 0)
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	// Seed active run, pending request, and auth attempt owned by node-b under epoch 2.
+	th, err := hs.SaveThread(rctx, &model.AgentThread{
+		OwnerUserId:   env.OwnerUserId,
+		EnvironmentId: env.Id,
+		ChannelId:     model.NewId(),
+		RootPostId:    model.NewId(),
+		BotUserId:     model.NewId(),
+		Title:         "epoch thread",
+		DriverKind:    model.AgentDriverCodex,
+	})
+	require.NoError(t, err)
+	run, err := hs.SaveRun(rctx, &model.AgentRun{
+		AgentThreadId: th.Id,
+		DriverKind:    model.AgentDriverCodex,
+		Status:        model.AgentRunStatusRunning,
+	})
+	require.NoError(t, err)
+	req, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+		RunId:         run.Id,
+		AgentThreadId: th.Id,
+		Kind:          model.AgentRuntimeRequestKindApproval,
+		Status:        model.AgentRuntimeRequestStatusPending,
+	})
+	require.NoError(t, err)
+
+	// Stale grace expiry from (node-a, epoch 1) and wrong-epoch (node-b, epoch 1) must be no-ops.
+	expired, err := hs.ExpireEnvironmentGraceIfOwnerMatches(rctx, env.Id, "node-a", epoch1, "runner_disconnected", "disconnected", now+30)
+	require.NoError(t, err)
+	assert.False(t, expired)
+
+	expired, err = hs.ExpireEnvironmentGraceIfOwnerMatches(rctx, env.Id, "node-b", epoch1, "runner_disconnected", "disconnected", now+30)
+	require.NoError(t, err)
+	assert.False(t, expired)
+
+	gotRun, err := hs.GetRun(rctx, run.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusRunning, gotRun.Status, "fenced grace expiry must not interrupt active run")
+	gotReq, err := hs.GetRuntimeRequest(rctx, req.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusPending, gotReq.Status, "fenced grace expiry must not expire pending request")
+
+	// Matching (node-b, epoch 2) grace expiry atomically interrupts run, expires request, clears owner, and bumps epoch to 3.
+	expired, err = hs.ExpireEnvironmentGraceIfOwnerMatches(rctx, env.Id, "node-b", epoch2, "runner_disconnected", "disconnected", now+40)
+	require.NoError(t, err)
+	assert.True(t, expired)
+
+	gotEnv, err := hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "", gotEnv.ConnectedNodeId)
+	assert.Equal(t, model.AgentEnvStatusDegraded, gotEnv.Status)
+	assert.Equal(t, int64(3), gotEnv.OwnerEpoch)
+
+	gotRun, err = hs.GetRun(rctx, run.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRunStatusInterrupted, gotRun.Status)
+	gotReq, err = hs.GetRuntimeRequest(rctx, req.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReq.Status)
+
+	// Re-running grace expiry for epoch 2 is now a no-op.
+	expired, err = hs.ExpireEnvironmentGraceIfOwnerMatches(rctx, env.Id, "node-b", epoch2, "runner_disconnected", "disconnected", now+50)
+	require.NoError(t, err)
+	assert.False(t, expired)
+
+	// Rotating the token bumps owner_epoch and rejects claims presenting the old token hash.
+	oldHash := env.AuthTokenHash
+	newHash := model.NewId() + "-rotated"
+	require.NoError(t, hs.RotateEnvironmentTokenHash(rctx, env.Id, newHash, now+60))
+	gotEnv, err = hs.GetEnvironment(rctx, env.Id)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), gotEnv.OwnerEpoch)
+	assert.Equal(t, newHash, gotEnv.AuthTokenHash)
+
+	_, err = hs.ClaimEnvironmentOwnership(rctx, env.Id, "node-a", oldHash, model.AgentEnvStatusReady, now+70)
+	require.ErrorAs(t, err, &nfErr, "claim with rotated-out token hash must fail with ErrNotFound")
 }

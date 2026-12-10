@@ -128,6 +128,7 @@ type Cluster struct {
 	cacheHealDone    chan struct{}
 	wg               sync.WaitGroup
 	rpcWG            *sync.WaitGroup
+	p2pWG            *sync.WaitGroup
 
 	sendMu                      sync.RWMutex
 	accepting                   atomic.Bool
@@ -141,10 +142,12 @@ type Cluster struct {
 	suppressedBestEffortDrops   atomic.Int64
 
 	fastLaneQueues []chan *wireEnvelope
+	p2pQueues      []chan *wireEnvelope
 	cacheHealCh    chan struct{}
 	helloWakeCh    chan struct{}
 	rpcSem         chan struct{}
 	rpcReplySem    chan struct{}
+	p2pCleanupSem  chan struct{}
 
 	pendingMu sync.Mutex
 	pending   map[string]*pendingRPC
@@ -190,6 +193,7 @@ func NewWithHost(host Host, opts ...Option) *Cluster {
 		handlers:                 make(map[model.ClusterEvent][]einterfaces.ClusterMessageHandler),
 		rpcSem:                   make(chan struct{}, defaultRPCLaneConcurrency),
 		rpcReplySem:              make(chan struct{}, defaultRPCReplyConcurrency),
+		p2pCleanupSem:            make(chan struct{}, defaultRPCReplyConcurrency),
 		pending:                  make(map[string]*pendingRPC),
 		peers:                    make(map[string]peerEntry),
 	}
@@ -312,6 +316,10 @@ func (c *Cluster) clusterEncKey() []byte {
 	return deriveClusterEncKey(c.clusterAuthKey(), c.currentFullClusterName())
 }
 
+func (c *Cluster) clusterP2PEncKey() []byte {
+	return deriveClusterP2PEncKey(c.clusterAuthKey(), c.currentFullClusterName())
+}
+
 // currentRunCtx returns the active cluster run context, or context.Background() if not yet started.
 func (c *Cluster) currentRunCtx() context.Context {
 	if h := c.activeRunCtx.Load(); h != nil && h.ctx != nil {
@@ -349,8 +357,22 @@ func (c *Cluster) RegisterClusterMessageHandler(event model.ClusterEvent, crm ei
 		return
 	}
 	c.handlersMu.Lock()
-	defer c.handlersMu.Unlock()
 	c.handlers[event] = append(c.handlers[event], crm)
+	c.handlersMu.Unlock()
+
+	if event == agentRunnerCmdEvent && c.startedAtomic.Load() {
+		c.lifecycleMu.Lock()
+		wake := c.helloWakeCh
+		c.lifecycleMu.Unlock()
+		c.scheduleHello(wake)
+	}
+}
+
+func (c *Cluster) hasClusterMessageHandler(event model.ClusterEvent) bool {
+	c.handlersMu.RLock()
+	n := len(c.handlers[event])
+	c.handlersMu.RUnlock()
+	return n > 0
 }
 
 func (c *Cluster) StartInterNodeCommunication() {
@@ -385,6 +407,8 @@ func (c *Cluster) StartInterNodeCommunication() {
 	c.writeCtx = writeCtx
 	c.writeCancel = writeCancel
 	c.rpcWG = &sync.WaitGroup{}
+	p2pWG := &sync.WaitGroup{}
+	c.p2pWG = p2pWG
 
 	c.connected.Store(false)
 	c.subscribed.Store(false)
@@ -406,10 +430,13 @@ func (c *Cluster) StartInterNodeCommunication() {
 
 	workerCount := max(runtime.NumCPU(), 4)
 	fastLaneQueues := make([]chan *wireEnvelope, workerCount)
+	p2pQueues := make([]chan *wireEnvelope, workerCount)
 	for i := range workerCount {
 		fastLaneQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
+		p2pQueues[i] = make(chan *wireEnvelope, defaultFastLaneShardQueueSize)
 	}
 	c.fastLaneQueues = fastLaneQueues
+	c.p2pQueues = p2pQueues
 	c.cacheHealCh = make(chan struct{}, 1)
 	cacheHealCh := c.cacheHealCh
 	cacheHealDone := make(chan struct{})
@@ -470,9 +497,17 @@ func (c *Cluster) StartInterNodeCommunication() {
 		go c.fastLaneWorker(runCtx, shardQ)
 	}
 
+	// Start dedicated sharded P2P/plugin workers (1 worker per per-sender FIFO shard queue) so P2P
+	// and broadcast plugin events preserve strict per-sender FIFO ordering without blocking cache/WS
+	// fast lanes. Tracked on p2pWG (bounded shutdown wait) so a stalled plugin callback cannot wedge Stop.
+	for _, p2pQ := range p2pQueues {
+		p2pWG.Add(1)
+		go c.p2pWorker(runCtx, p2pQ, p2pWG)
+	}
+
 	// Start listener notification reader (strictly draining notifyCh; never calls listener.Ping).
 	c.wg.Add(1)
-	go c.listenerLoop(runCtx, listener, fastLaneQueues, cacheHealCh, nodeID)
+	go c.listenerLoop(runCtx, listener, fastLaneQueues, p2pQueues, cacheHealCh, nodeID)
 
 	// Start separate periodic listener Ping loop so Ping() can never deadlock listenerLoop.
 	c.wg.Add(1)
@@ -641,7 +676,8 @@ func (c *Cluster) StopInterNodeCommunication() {
 	c.wg.Wait()
 
 	// 4b. Wait with a single bounded timeout for all goroutines that may touch sockets or
-	//     host callbacks (listener Close/Listen, leader unlock, config reload, in-flight RPCs).
+	//     host callbacks (listener Close/Listen, leader unlock, config reload, in-flight RPCs,
+	//     and P2P/plugin event workers).
 	var rpcDone chan struct{}
 	if rpcWG := c.rpcWG; rpcWG != nil {
 		rpcDone = make(chan struct{})
@@ -650,8 +686,17 @@ func (c *Cluster) StopInterNodeCommunication() {
 			close(rpcDone)
 		}()
 	}
+	var p2pDone chan struct{}
+	if p2pWG := c.p2pWG; p2pWG != nil {
+		c.p2pWG = nil
+		p2pDone = make(chan struct{})
+		go func() {
+			p2pWG.Wait()
+			close(p2pDone)
+		}()
+	}
 
-	if closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || cacheHealDone != nil || rpcDone != nil {
+	if closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || cacheHealDone != nil || rpcDone != nil || p2pDone != nil {
 		closeWait := c.listenerCloseWaitTimeout
 		if closeWait <= 0 {
 			closeWait = defaultListenerCloseWaitTimeout
@@ -659,7 +704,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 		closeTimer := time.NewTimer(closeWait)
 		waitBoundedShutdown := func() {
 			defer closeTimer.Stop()
-			for closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || cacheHealDone != nil || rpcDone != nil {
+			for closeDone != nil || subscribeDone != nil || leaderDone != nil || configReloadDone != nil || cacheHealDone != nil || rpcDone != nil || p2pDone != nil {
 				select {
 				case <-closeDone:
 					closeDone = nil
@@ -673,6 +718,8 @@ func (c *Cluster) StopInterNodeCommunication() {
 					cacheHealDone = nil
 				case <-rpcDone:
 					rpcDone = nil
+				case <-p2pDone:
+					p2pDone = nil
 				case <-closeTimer.C:
 					if closeDone != nil || subscribeDone != nil {
 						c.logWarn("Timed out waiting for PostgreSQL cluster listener shutdown",
@@ -683,6 +730,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 							mlog.Bool("config_reload_pending", configReloadDone != nil),
 							mlog.Bool("cache_heal_pending", cacheHealDone != nil),
 							mlog.Bool("rpc_pending", rpcDone != nil),
+							mlog.Bool("p2p_pending", p2pDone != nil),
 						)
 					} else {
 						c.logWarn("Timed out waiting for PostgreSQL cluster background tasks during shutdown",
@@ -691,6 +739,7 @@ func (c *Cluster) StopInterNodeCommunication() {
 							mlog.Bool("config_reload_pending", configReloadDone != nil),
 							mlog.Bool("cache_heal_pending", cacheHealDone != nil),
 							mlog.Bool("rpc_pending", rpcDone != nil),
+							mlog.Bool("p2p_pending", p2pDone != nil),
 						)
 					}
 					return
@@ -1073,6 +1122,11 @@ func (c *Cluster) sendEnvelope(ctx context.Context, channel string, env *wireEnv
 			SourceID: env.SourceID,
 			RefID:    refID,
 		}
+		if env.Event == model.ClusterEventPluginEvent {
+			// Tag overflow broadcast plugin events so receivers keep strict per-sender FIFO
+			// ordering with targeted P2P plugin events on the shared P2P/plugin shard worker.
+			refEnv.Event = env.Event
+		}
 	} else {
 		refEnv = wireEnvelope{
 			Version:  wireVersion,
@@ -1292,6 +1346,7 @@ func (c *Cluster) listenerLoop(
 	ctx context.Context,
 	listener *pq.Listener,
 	fastLaneQueues []chan *wireEnvelope,
+	p2pQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1310,7 +1365,7 @@ func (c *Cluster) listenerLoop(
 				// lib/pq emits a nil notification after ListenerEventReconnected.
 				continue
 			}
-			c.routeNotification(ctx, n, fastLaneQueues, cacheHealCh, selfNodeID)
+			c.routeNotification(ctx, n, fastLaneQueues, p2pQueues, cacheHealCh, selfNodeID)
 		}
 	}
 }
@@ -1355,6 +1410,7 @@ func (c *Cluster) routeNotification(
 	ctx context.Context,
 	n *pq.Notification,
 	fastLaneQueues []chan *wireEnvelope,
+	p2pQueues []chan *wireEnvelope,
 	cacheHealCh chan<- struct{},
 	selfNodeID string,
 ) {
@@ -1391,7 +1447,54 @@ func (c *Cluster) routeNotification(
 	switch env.Kind {
 	case kindRPCRequest:
 		c.dispatchRPCRequest(ctx, *env)
-	case kindMessage, kindRef, kindHello, kindPing, kindBye, kindConfig, kindRPCResult:
+	case kindP2P:
+		if c.activeNodeCh == "" || n.Channel != c.activeNodeCh {
+			c.logWarn("Rejected point-to-point cluster notification received on non-node channel",
+				mlog.String("channel", n.Channel),
+				mlog.String("source_id", env.SourceID),
+			)
+			return
+		}
+		q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
+		select {
+		case q <- env:
+		default:
+			c.logWarn("Cluster inbound P2P queue full; dropping P2P notification",
+				mlog.String("source_id", env.SourceID),
+			)
+		}
+	case kindMessage, kindRef:
+		if env.Event == model.ClusterEventPluginEvent && c.PeerSupportsCapability(env.SourceID, CapP2PEncryption) {
+			// Keep targeted P2P and broadcast plugin events from discovered Slice 1B+ peers on
+			// the same per-sender shard worker so a broadcast plugin event never overtakes an
+			// earlier targeted overflow event, while pre-discovery and legacy senders keep both
+			// inline and overflow plugin events in strict FIFO order on fastLaneQueues.
+			q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
+			select {
+			case q <- env:
+			default:
+				c.logWarn("Cluster inbound P2P/plugin queue full; dropping plugin notification",
+					mlog.String("kind", env.Kind),
+					mlog.String("event", string(env.Event)),
+					mlog.String("source_id", env.SourceID),
+				)
+			}
+			return
+		}
+		q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
+		select {
+		case q <- env:
+		default:
+			c.logWarn("Cluster inbound fast-lane queue full; dropping notification",
+				mlog.String("kind", env.Kind),
+				mlog.String("event", string(env.Event)),
+				mlog.String("source_id", env.SourceID),
+			)
+			if isCacheInvalidationEnvelope(env) {
+				c.scheduleCacheHeal(cacheHealCh, "inbound_queue_overflow")
+			}
+		}
+	case kindHello, kindPing, kindBye, kindConfig, kindRPCResult:
 		q := fastLaneQueues[fastLaneShardIndex(env.SourceID, len(fastLaneQueues))]
 		select {
 		case q <- env:
@@ -1413,6 +1516,28 @@ func (c *Cluster) routeNotification(
 			mlog.String("kind", env.Kind),
 			mlog.String("source_id", env.SourceID),
 		)
+	}
+}
+
+func (c *Cluster) p2pWorker(ctx context.Context, p2pCh <-chan *wireEnvelope, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case env := <-p2pCh:
+			if ctx.Err() != nil {
+				return
+			}
+			if env == nil {
+				continue
+			}
+			if env.Kind == kindP2P {
+				c.handleP2PEnvelope(ctx, *env)
+			} else {
+				c.handleFastLaneEnvelope(ctx, *env)
+			}
+		}
 	}
 }
 
@@ -1471,6 +1596,8 @@ func (c *Cluster) handleFastLaneEnvelope(ctx context.Context, env wireEnvelope) 
 			return
 		}
 		c.dispatchClusterMessage(msg)
+	case kindP2P:
+		c.handleP2PEnvelope(ctx, env)
 	case kindHello, kindPing, kindBye:
 		c.handlePresenceEnvelope(ctx, env)
 	case kindConfig:
