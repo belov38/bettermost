@@ -321,8 +321,9 @@ export default function agentHarness(
             lastSeq = incomingSeq;
         }
 
+        const isAuthoritativeTerminalText = (control === 'end' || control === 'done') && isSameRun;
         if (typeof data.next === 'string') {
-            if (incomingSeq === undefined || incomingSeq >= textSeq || control === 'start') {
+            if (incomingSeq === undefined || incomingSeq >= textSeq || control === 'start' || isAuthoritativeTerminalText) {
                 text = data.next;
                 if (incomingSeq !== undefined) {
                     textSeq = Math.max(textSeq, incomingSeq);
@@ -995,6 +996,18 @@ export default function agentHarness(
 
     case ActionTypes.AGENT_HARNESS_ENVIRONMENT_RECEIVED: {
         const env = action.data as AgentEnvironment | null;
+        if (env && state.environment && env.id === state.environment.id) {
+            const currentRev = typeof state.environment.update_at === 'number' && Number.isFinite(state.environment.update_at) ? state.environment.update_at : 0;
+            const incomingRev = typeof env.update_at === 'number' && Number.isFinite(env.update_at) ? env.update_at : 0;
+            if (currentRev > 0 && incomingRev > 0) {
+                if (incomingRev < currentRev) {
+                    return state;
+                }
+                if (incomingRev === currentRev && env.status !== state.environment.status) {
+                    return state;
+                }
+            }
+        }
         return {
             ...state,
             environment: env,
@@ -1016,10 +1029,17 @@ export default function agentHarness(
         const matchesEnv = Boolean(state.environment && (!data.environment_id || state.environment.id === data.environment_id));
         const incomingRevision = typeof data.status_revision === 'number' && Number.isFinite(data.status_revision) && data.status_revision > 0 ? data.status_revision : undefined;
         const currentRevision = matchesEnv && typeof state.environment?.update_at === 'number' && Number.isFinite(state.environment.update_at) ? state.environment.update_at : 0;
-        if (matchesEnv && incomingRevision !== undefined && currentRevision > 0 && incomingRevision < currentRevision) {
-            // Ignore stale cross-pod status broadcasts (e.g. delayed Pod A "degraded" arriving
-            // after Pod B published a higher-revision "ready") so status never regresses.
-            return state;
+        if (matchesEnv && incomingRevision !== undefined && currentRevision > 0) {
+            // Strict revision fencing: reject older revisions AND equal-revision conflicting transitions
+            // (status may only transition when incomingRevision > currentRevision).
+            if (incomingRevision < currentRevision) {
+                return state;
+            }
+            const hasConflictingStatus = data.status !== undefined && data.status !== state.environment?.status;
+            const hasProviders = Array.isArray(data.providers);
+            if (incomingRevision === currentRevision && (hasConflictingStatus || !hasProviders)) {
+                return state;
+            }
         }
         const nextEnv =
             matchesEnv && state.environment ?

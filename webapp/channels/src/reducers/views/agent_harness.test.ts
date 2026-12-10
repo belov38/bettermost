@@ -1718,6 +1718,59 @@ describe('reducers/views/agent_harness', () => {
         expect(state.environment?.status).toBe('ready');
         expect(state.environment?.update_at).toBe(2500);
 
+        // Equal-revision conflicting WS transition (status_revision=2500 degraded vs ready) MUST be rejected!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_rev_1',
+                status: 'degraded',
+                status_revision: 2500,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
+        // Stale or equal-revision conflicting REST environment snapshot MUST also be rejected!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_RECEIVED,
+            data: {
+                id: 'env_rev_1',
+                owner_user_id: 'u1',
+                name: 'Rev Env',
+                provisioner_kind: 'external',
+                status: 'degraded',
+                workspace_root: '/workspace',
+                idle_suspend_minutes: 30,
+                last_activity_at: 2400,
+                last_heartbeat_at: 2400,
+                create_at: 1000,
+                update_at: 2400,
+                delete_at: 0,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_RECEIVED,
+            data: {
+                id: 'env_rev_1',
+                owner_user_id: 'u1',
+                name: 'Rev Env',
+                provisioner_kind: 'external',
+                status: 'degraded',
+                workspace_root: '/workspace',
+                idle_suspend_minutes: 30,
+                last_activity_at: 2500,
+                last_heartbeat_at: 2500,
+                create_at: 1000,
+                update_at: 2500,
+                delete_at: 0,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
         // Newer status_revision=2600 IS accepted.
         state = agentHarnessReducer(state, {
             type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
@@ -1729,5 +1782,48 @@ describe('reducers/views/agent_harness', () => {
         });
         expect(state.environment?.status).toBe('degraded');
         expect(state.environment?.update_at).toBe(2600);
+    });
+
+    test('accepts cold terminal end text even when cold seq is lower than prior streamed seq', () => {
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_cold_end_1',
+                thread_id: 'th_cold_end_1',
+                run_id: 'run_cold_end_1',
+                control: 'start',
+                seq: 1,
+            },
+        });
+
+        // Streamed draft reaches seq=8 with longer draft text.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_cold_end_1',
+                thread_id: 'th_cold_end_1',
+                run_id: 'run_cold_end_1',
+                next: 'Longer preliminary streamed draft text',
+                seq: 8,
+            },
+        });
+        expect(state.streamsByPostId.post_cold_end_1.text).toBe('Longer preliminary streamed draft text');
+
+        // Cold Pod B emits authoritative terminal end at seq=1 with shorter corrected final_text.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_cold_end_1',
+                thread_id: 'th_cold_end_1',
+                run_id: 'run_cold_end_1',
+                control: 'end',
+                run_status: 'completed',
+                next: 'Short final',
+                seq: 1,
+            },
+        });
+        expect(state.streamsByPostId.post_cold_end_1.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post_cold_end_1.terminalStatus).toBe('completed');
+        expect(state.streamsByPostId.post_cold_end_1.text).toBe('Short final');
     });
 });

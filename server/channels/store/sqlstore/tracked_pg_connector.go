@@ -61,8 +61,18 @@ func (d *trackedPQDialer) DialContext(ctx context.Context, network, address stri
 	if err != nil {
 		return nil, err
 	}
+	// Apply the caller's acquisition deadline to the newly dialed net.Conn BEFORE pq runs
+	// TLS handshake, PostgreSQL startup/auth, and target_session_attrs checks so a stalled
+	// cold connection startup can never exceed BeginBounded's lockCtx budget (Major #4).
+	if dl, ok := ctx.Deadline(); ok {
+		_ = nc.SetDeadline(dl)
+	}
 	if slot, ok := ctx.Value(trackedNetConnSlotKey{}).(*trackedNetConnSlot); ok && slot != nil {
 		slot.set(nc)
+		if ctx.Err() != nil {
+			_ = nc.Close()
+			return nil, ctx.Err()
+		}
 	}
 	return nc, nil
 }
@@ -81,14 +91,41 @@ func newTrackedPQConnector(dsn string) (*trackedPQConnector, error) {
 }
 
 func (c *trackedPQConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	slot := &trackedNetConnSlot{}
-	dc, err := c.inner.Connect(context.WithValue(ctx, trackedNetConnSlotKey{}, slot))
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	slot := &trackedNetConnSlot{}
+	// Interrupt an in-flight TLS/PostgreSQL startup handshake promptly even if ctx is
+	// cancelled early (or carries no wall-clock deadline).
+	stopCancel := context.AfterFunc(ctx, func() {
+		if nc := slot.get(); nc != nil {
+			_ = nc.SetDeadline(time.Now().Add(-time.Second))
+		}
+	})
+	dc, err := c.inner.Connect(context.WithValue(ctx, trackedNetConnSlotKey{}, slot))
+	stopCancel()
+	nc := slot.get()
+	if err != nil {
+		if nc != nil {
+			_ = nc.Close()
+		}
+		return nil, err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		_ = dc.Close()
+		if nc != nil {
+			_ = nc.Close()
+		}
+		return nil, ctxErr
+	}
+	// Clear the startup deadline before returning the healthy connection to the pool so
+	// subsequent normal queries on this pooled connection are unaffected.
+	if nc != nil {
+		_ = nc.SetDeadline(time.Time{})
 	}
 	return &trackedDriverConn{
 		inner:   dc,
-		netConn: slot.get(),
+		netConn: nc,
 	}, nil
 }
 

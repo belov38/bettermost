@@ -323,6 +323,7 @@ export type AgentEnvironmentStatusUpdatedEventData = {
     environment_id?: string;
     status?: AgentEnvironmentStatus;
     last_heartbeat_at?: number;
+    status_revision?: number;
     workspace_root?: string;
     providers?: AgentProviderInstance[];
 };

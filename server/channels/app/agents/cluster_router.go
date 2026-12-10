@@ -49,12 +49,13 @@ const (
 	routerOpCancelProviderAuth   = "provider_auth_cancel"
 	routerOpGetRunStreamSnapshot = "get_run_stream_snapshot"
 
-	routerOpSteerTurn          = "steer_turn"
-	routerOpInterruptTurnAsync = "interrupt_turn_async"
-	routerOpProbeProviders     = "probe_providers"
-	routerOpUnloadThread       = "unload_thread"
-	routerOpGenerateTitle      = "generate_title"
-	routerOpCloseEnvironment   = "close_environment"
+	routerOpSteerTurn            = "steer_turn"
+	routerOpInterruptTurnAsync   = "interrupt_turn_async"
+	routerOpProbeProviders       = "probe_providers"
+	routerOpUnloadThread         = "unload_thread"
+	routerOpGenerateTitle        = "generate_title"
+	routerOpCloseEnvironment     = "close_environment"
+	routerOpAckDetachedSnapshots = "ack_detached_snapshots"
 )
 
 var (
@@ -104,13 +105,14 @@ type RunnerCommandRouter interface {
 
 	// Sync RPCs (bounded timeout, preserving connGen fencing and typed sentinel errors).
 	StartTurn(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload) (uint64, error)
-	StartTurnWithAdmission(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool) (uint64, error)
+	StartTurnWithAdmission(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool, observedEnvRev int64) (uint64, error)
 	SteerTurn(ctx context.Context, targetNodeID, envID string, payload ServerSteerTurnPayload) error
 	RespondRequest(ctx context.Context, targetNodeID, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	InterruptTurnSync(ctx context.Context, targetNodeID, envID string, payload ServerInterruptTurnPayload) error
 	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string, skipDrain bool) error
 	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
-	CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool) (bool, []*DetachedRunSnapshot, error)
+	CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot, error)
+	AckDetachedSnapshots(targetNodeID, envID string, runIDs []string) error
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	GetRunStreamSnapshot(ctx context.Context, targetNodeID, runID string) (*RunStreamSnapshot, bool, error)
 
@@ -125,13 +127,14 @@ type RunnerCommandRouter interface {
 // without re-routing (single-hop invariant).
 type LocalRunnerCommandHandler interface {
 	HandleRemoteStartTurn(ctx context.Context, envID string, payload ServerStartTurnPayload) (uint64, error)
-	HandleRemoteStartTurnWithAdmission(ctx context.Context, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool) (uint64, error)
+	HandleRemoteStartTurnWithAdmission(ctx context.Context, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool, observedEnvRev int64) (uint64, error)
 	HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error
 	HandleRemoteRespondRequest(ctx context.Context, envID string, payload ServerRespondRequestPayload) (*model.AgentRuntimeRequest, error)
 	HandleRemoteInterruptTurnSync(ctx context.Context, envID string, payload ServerInterruptTurnPayload) error
 	HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error
 	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool
-	HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool) (bool, []*DetachedRunSnapshot)
+	HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot)
+	HandleRemoteAckDetachedSnapshots(envID string, runIDs []string)
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
 	HandleRemoteCancelProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID string) error
@@ -167,6 +170,8 @@ type runnerClusterCommandWire struct {
 	IntentionalSuspend bool            `json:"intentional_suspend,omitempty"`
 	DetachOnly         bool            `json:"detach_only,omitempty"`
 	FreshlyAdmitted    bool            `json:"freshly_admitted,omitempty"`
+	ObservedEnvRev     int64           `json:"observed_env_rev,omitempty"`
+	RunIDs             []string        `json:"run_ids,omitempty"`
 	NoDrain            bool            `json:"no_drain,omitempty"`
 	CancelReason       string          `json:"cancel_reason,omitempty"`
 	ExpectedTokenHash  string          `json:"expected_token_hash,omitempty"`
@@ -729,10 +734,10 @@ func (r *ClusterRunnerRouter) sendAsync(targetNodeID string, cmd runnerClusterCo
 // --- RunnerCommandRouter outbound methods ---
 
 func (r *ClusterRunnerRouter) StartTurn(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload) (uint64, error) {
-	return r.StartTurnWithAdmission(ctx, targetNodeID, envID, payload, false)
+	return r.StartTurnWithAdmission(ctx, targetNodeID, envID, payload, false, 0)
 }
 
-func (r *ClusterRunnerRouter) StartTurnWithAdmission(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool) (uint64, error) {
+func (r *ClusterRunnerRouter) StartTurnWithAdmission(ctx context.Context, targetNodeID, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool, observedEnvRev int64) (uint64, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return 0, fmt.Errorf("marshal start_turn payload: %w", err)
@@ -742,6 +747,7 @@ func (r *ClusterRunnerRouter) StartTurnWithAdmission(ctx context.Context, target
 		Op:              routerOpStartTurn,
 		EnvID:           envID,
 		FreshlyAdmitted: freshlyAdmitted,
+		ObservedEnvRev:  observedEnvRev,
 		Payload:         raw,
 	})
 	if err != nil {
@@ -959,17 +965,18 @@ func (r *ClusterRunnerRouter) GenerateTitle(targetNodeID, envID string, payload 
 }
 
 func (r *ClusterRunnerRouter) CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error) {
-	applied, _, err := r.CloseEnvironmentWithSnapshots(ctx, targetNodeID, envID, intentionalSuspend, cancelReason, expectedTokenHash, false)
+	applied, _, err := r.CloseEnvironmentWithSnapshots(ctx, targetNodeID, envID, intentionalSuspend, cancelReason, expectedTokenHash, false, nil)
 	return applied, err
 }
 
-func (r *ClusterRunnerRouter) CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool) (bool, []*DetachedRunSnapshot, error) {
+func (r *ClusterRunnerRouter) CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot, error) {
 	timeout := min(r.commandRPCTimeout, defaultCloseEnvironmentRPCTimeout)
 	reply, err := r.callSync(ctx, targetNodeID, timeout, runnerClusterCommandWire{
 		Op:                 routerOpCloseEnvironment,
 		EnvID:              envID,
 		IntentionalSuspend: intentionalSuspend,
 		DetachOnly:         detachOnly,
+		RunIDs:             runIDs,
 		CancelReason:       cancelReason,
 		ExpectedTokenHash:  expectedTokenHash,
 	})
@@ -980,6 +987,17 @@ func (r *ClusterRunnerRouter) CloseEnvironmentWithSnapshots(ctx context.Context,
 		return false, nil, replyErr
 	}
 	return reply.Found, reply.DetachedSnapshots, nil
+}
+
+func (r *ClusterRunnerRouter) AckDetachedSnapshots(targetNodeID, envID string, runIDs []string) error {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	return r.sendAsync(targetNodeID, runnerClusterCommandWire{
+		Op:     routerOpAckDetachedSnapshots,
+		EnvID:  envID,
+		RunIDs: runIDs,
+	})
 }
 
 // --- Inbound cluster message handlers (non-blocking on cluster fast lane) ---
@@ -1102,6 +1120,8 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 			}
 		case routerOpCloseEnvironment:
 			_ = handler.HandleRemoteCloseEnvironment(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash)
+		case routerOpAckDetachedSnapshots:
+			handler.HandleRemoteAckDetachedSnapshots(cmd.EnvID, cmd.RunIDs)
 		}
 		return
 	}
@@ -1151,7 +1171,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		if err := json.Unmarshal(cmd.Payload, &p); err != nil {
 			execErr = fmt.Errorf("invalid start_turn payload: %w", err)
 		} else {
-			reply.ConnGen, execErr = handler.HandleRemoteStartTurnWithAdmission(execCtx, cmd.EnvID, p, cmd.FreshlyAdmitted)
+			reply.ConnGen, execErr = handler.HandleRemoteStartTurnWithAdmission(execCtx, cmd.EnvID, p, cmd.FreshlyAdmitted, cmd.ObservedEnvRev)
 		}
 
 	case routerOpSteerTurn:
@@ -1182,7 +1202,7 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 		execErr = handler.HandleRemoteCancelRun(execCtx, cmd.EnvID, cmd.ThreadID, cmd.RunID, cmd.CancelReason, cmd.NoDrain)
 
 	case routerOpCloseEnvironment:
-		reply.Found, reply.DetachedSnapshots = handler.HandleRemoteCloseEnvironmentWithSnapshots(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.DetachOnly)
+		reply.Found, reply.DetachedSnapshots = handler.HandleRemoteCloseEnvironmentWithSnapshots(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.DetachOnly, cmd.RunIDs)
 
 	case routerOpStartProviderAuth:
 		var req StartProviderAuthRequest

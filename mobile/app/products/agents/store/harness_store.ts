@@ -77,6 +77,19 @@ class HarnessStoreSingleton {
 
     setEnvironment = (serverUrl: string, environment: AgentEnvironment | null): void => {
         const subject = this.getSubject(serverUrl);
+        const currentEnv = subject.value.environment;
+        if (environment && currentEnv && environment.id === currentEnv.id) {
+            const currentRev = typeof currentEnv.update_at === 'number' && Number.isFinite(currentEnv.update_at) ? currentEnv.update_at : 0;
+            const incomingRev = typeof environment.update_at === 'number' && Number.isFinite(environment.update_at) ? environment.update_at : 0;
+            if (currentRev > 0 && incomingRev > 0) {
+                if (incomingRev < currentRev) {
+                    return;
+                }
+                if (incomingRev === currentRev && environment.status !== currentEnv.status) {
+                    return;
+                }
+            }
+        }
         subject.next({
             ...subject.value,
             environment,
@@ -99,13 +112,29 @@ class HarnessStoreSingleton {
     ): void => {
         const subject = this.getSubject(serverUrl);
         const current = subject.value;
+        const matchesEnv = Boolean(current.environment && (!data.environment_id || current.environment.id === data.environment_id));
+        const incomingRevision = typeof data.status_revision === 'number' && Number.isFinite(data.status_revision) && data.status_revision > 0 ? data.status_revision : undefined;
+        const currentRevision = matchesEnv && typeof current.environment?.update_at === 'number' && Number.isFinite(current.environment.update_at) ? current.environment.update_at : 0;
+        if (matchesEnv && incomingRevision !== undefined && currentRevision > 0) {
+            // Strict revision fencing matching webapp: reject older revisions and equal-revision
+            // conflicting status transitions so cross-pod degraded broadcasts never regress ready.
+            if (incomingRevision < currentRevision) {
+                return;
+            }
+            const hasConflictingStatus = data.status !== undefined && data.status !== current.environment?.status;
+            const hasProviders = Array.isArray(data.providers);
+            if (incomingRevision === currentRevision && (hasConflictingStatus || !hasProviders)) {
+                return;
+            }
+        }
         const nextEnv =
-            current.environment && (!data.environment_id || current.environment.id === data.environment_id) ?{
+            matchesEnv && current.environment ? {
                 ...current.environment,
                 status: data.status ?? current.environment.status,
                 last_heartbeat_at: data.last_heartbeat_at ?? current.environment.last_heartbeat_at,
                 workspace_root: data.workspace_root || current.environment.workspace_root,
-            } :current.environment;
+                update_at: incomingRevision === undefined ? current.environment.update_at : Math.max(currentRevision, incomingRevision),
+            } : current.environment;
 
         subject.next({
             ...current,

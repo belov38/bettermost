@@ -2180,10 +2180,26 @@ func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, 
 	return err
 }
 
-func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusReturning(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) (int64, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
+	rev, err := s.AgentHarnessStore.UpdateEnvironmentStatusReturning(rctx, id, status, connectedNodeID, heartbeatAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatusReturning", success, elapsed)
+	}
+	return rev, err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error) {
+	start := time.Now()
+
+	result, rev, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches(rctx, envID, expectedNodeID, status, heartbeatAt)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {
@@ -2193,13 +2209,13 @@ func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx 
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatusIfNodeMatches", success, elapsed)
 	}
-	return result, err
+	return result, rev, err
 }
 
-func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error) {
 	start := time.Now()
 
-	result, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
+	result, rev, err := s.AgentHarnessStore.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
 
 	elapsed := float64(time.Since(start)) / float64(time.Second)
 	if s.Root.Metrics != nil {
@@ -2209,7 +2225,7 @@ func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch
 		}
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpdateEnvironmentStatusIfNodeAndTokenMatch", success, elapsed)
 	}
-	return result, err
+	return result, rev, err
 }
 
 func (s *TimerLayerAgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {

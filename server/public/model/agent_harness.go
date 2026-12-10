@@ -804,23 +804,72 @@ const (
 
 // EncodePostRepairMarker returns the durable errorcode marker carrying reason for pending post repair.
 func EncodePostRepairMarker(reason string) string {
-	r := strings.TrimSpace(reason)
+	return encodePostRepairMarkerMeta(reason, "", "")
+}
+
+// EncodePostRepairMarkerWithOp returns a durable post-repair marker carrying both the clean reason
+// and an idempotent operation ID (graceOpID) so retry after an indeterminate COMMIT reply recovers
+// the exact committed run set without any DB schema migration (Major #1).
+func EncodePostRepairMarkerWithOp(reason, opID string) string {
+	return encodePostRepairMarkerMeta(reason, strings.TrimSpace(opID), "")
+}
+
+// EncodePostRepairMarkerWithOwner returns a durable post-repair marker carrying both the clean reason
+// and the previous socket-owning node ID so competing repair sweeps can coordinate warm-buffer
+// handoff before clearing the repair marker (Major #8).
+func EncodePostRepairMarkerWithOwner(reason, ownerNodeID string) string {
+	return encodePostRepairMarkerMeta(reason, "", strings.TrimSpace(ownerNodeID))
+}
+
+func encodePostRepairMarkerMeta(reason, opID, ownerNodeID string) string {
+	r, _, _, pending := DecodePostRepairMeta(strings.TrimSpace(reason))
+	if !pending {
+		r = strings.TrimSpace(reason)
+	}
 	if r == "" {
 		r = "runner_disconnected"
 	}
-	if trimmed, ok := strings.CutPrefix(r, AgentRunPostRepairMarkerPrefix); ok {
-		r = trimmed
-		if r == "" {
-			r = "runner_disconnected"
-		}
-	} else if r == LegacyOrphanPostPendingErrorCode {
-		r = "runner_disconnected"
+	suffix := ""
+	if opID != "" {
+		suffix = "|op:" + opID
+	} else if ownerNodeID != "" {
+		suffix = "|owner:" + ownerNodeID
 	}
-	maxReason := AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix)
+	maxReason := AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix) - len(suffix)
+	if maxReason < 1 {
+		suffix = ""
+		maxReason = AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix)
+	}
 	if len(r) > maxReason {
 		r = r[:maxReason]
 	}
-	return AgentRunPostRepairMarkerPrefix + r
+	return AgentRunPostRepairMarkerPrefix + r + suffix
+}
+
+// DecodePostRepairMeta strips any internal post-repair marker and optional |op:/|owner: metadata
+// from rawErrorCode, returning the clean machine reason, optional opID, optional ownerNodeID, and
+// whether durable post repair is still pending.
+func DecodePostRepairMeta(rawErrorCode string) (reason string, opID string, ownerNodeID string, pending bool) {
+	if rawErrorCode == LegacyOrphanPostPendingErrorCode {
+		return "", "", "", true
+	}
+	if rawErrorCode == "__bm_dispatched" {
+		return "", "", "", false
+	}
+	body, ok := strings.CutPrefix(rawErrorCode, AgentRunPostRepairMarkerPrefix)
+	if !ok {
+		return rawErrorCode, "", "", false
+	}
+	if base, meta, hasMeta := strings.Cut(body, "|"); hasMeta {
+		if id, isOp := strings.CutPrefix(meta, "op:"); isOp {
+			return base, id, "", true
+		}
+		if owner, isOwner := strings.CutPrefix(meta, "owner:"); isOwner {
+			return base, "", owner, true
+		}
+		return base, "", "", true
+	}
+	return body, "", "", true
 }
 
 // DecodePostRepairReason strips any internal post-repair marker from rawErrorCode, returning the
@@ -828,16 +877,8 @@ func EncodePostRepairMarker(reason string) string {
 // (LegacyOrphanPostPendingErrorCode), returns ("", true) so callers can still inspect ErrorMessage
 // (e.g., "Thread was deleted" -> "thread_deleted") before falling back to "runner_disconnected".
 func DecodePostRepairReason(rawErrorCode string) (string, bool) {
-	if rawErrorCode == LegacyOrphanPostPendingErrorCode {
-		return "", true
-	}
-	if reason, ok := strings.CutPrefix(rawErrorCode, AgentRunPostRepairMarkerPrefix); ok {
-		return reason, true
-	}
-	if rawErrorCode == "__bm_dispatched" {
-		return "", false
-	}
-	return rawErrorCode, false
+	reason, _, _, pending := DecodePostRepairMeta(rawErrorCode)
+	return reason, pending
 }
 
 // AgentRun represents a single turn execution within an AgentThread.
@@ -1042,6 +1083,7 @@ type RuntimeRequestReconcileResult struct {
 // and the exact subset of runs transitioned from active -> interrupted via UPDATE ... RETURNING.
 type GraceExpiryCleanupResult struct {
 	Cleared         bool
+	Recovered       bool
 	StatusRevision  int64
 	InterruptedRuns []*AgentRun
 }

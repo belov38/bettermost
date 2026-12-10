@@ -114,6 +114,9 @@ export interface Round {
  */
 export interface PostUpdateWebsocketMessage {
     post_id: string;
+    thread_id?: string;
+    run_id?: string;
+    seq?: number;
     next?: string; // Full accumulated message text
     control?: string; // Control signals: 'start', 'end', 'cancel', 'continue', 'reasoning_summary', 'reasoning_summary_done', 'tool_call', 'annotations'
     tool_call?: string; // JSON-encoded tool calls

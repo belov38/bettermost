@@ -5,9 +5,11 @@ package platform
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"iter"
 	"net"
 	"net/http"
@@ -1426,4 +1428,39 @@ func TestCloseAndRemoveConnClosesOnce(t *testing.T) {
 	assert.False(t, connIndex.Has(wc))
 	_, open := <-wc.send
 	assert.False(t, open)
+}
+
+func TestPublishWithContext_ProductionHubStallBoundsAndNeverPublishesPostTimeout(t *testing.T) {
+	stalledHub := &Hub{
+		broadcast: make(chan *model.WebSocketEvent, 1),
+		stop:      make(chan struct{}),
+	}
+	// Saturate the hub's broadcast buffer with no consumer to simulate a stalled production WebHub.
+	stalledHub.broadcast <- model.NewWebSocketEvent("filler", "", "", "u1", nil, "")
+
+	ps := &PlatformService{
+		hubs:     []*Hub{stalledHub},
+		hashSeed: maphash.MakeSeed(),
+	}
+
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsPostUpdate, "", "", "u1", nil, "")
+	evt.Add("control", "continue")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	err := ps.PublishWithContext(ctx, evt)
+	elapsed := time.Since(start)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, time.Second)
+
+	// Drain the filler and verify ZERO post-timeout event was enqueued!
+	filler := <-stalledHub.broadcast
+	assert.Equal(t, model.WebsocketEventType("filler"), filler.EventType())
+	select {
+	case leaked := <-stalledHub.broadcast:
+		t.Fatalf("unexpected post-timeout event published to hub: %+v", leaked)
+	case <-time.After(80 * time.Millisecond):
+	}
 }

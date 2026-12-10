@@ -889,5 +889,45 @@ describe('StreamingStoreSingleton', () => {
             subA.unsubscribe();
             subB.unsubscribe();
         });
+
+        it('treats cancel/end as strictly absorbing against delayed continue for the same run_id', () => {
+            streamingStore.handleWebSocketMessage(SERVER_URL, {
+                post_id: 'post-term-1',
+                run_id: 'run-term-1',
+                control: CONTROL_SIGNALS.START,
+            });
+            streamingStore.handleWebSocketMessage(SERVER_URL, {
+                post_id: 'post-term-1',
+                run_id: 'run-term-1',
+                next: 'Partial answer before cancel',
+            });
+            streamingStore.handleWebSocketMessage(SERVER_URL, {
+                post_id: 'post-term-1',
+                run_id: 'run-term-1',
+                control: CONTROL_SIGNALS.CANCEL,
+                next: 'Partial answer before cancel',
+            });
+
+            const afterCancel = streamingStore.getStreamingState(SERVER_URL, 'post-term-1');
+            expect(afterCancel?.generating).toBe(false);
+            expect(afterCancel?.message).toBe('Partial answer before cancel');
+
+            // Delayed cross-pod continue for the SAME run_id MUST be ignored (never sets generating=true or clears buffer).
+            streamingStore.handleWebSocketMessage(SERVER_URL, {
+                post_id: 'post-term-1',
+                run_id: 'run-term-1',
+                control: CONTROL_SIGNALS.CONTINUE,
+            });
+            streamingStore.handleWebSocketMessage(SERVER_URL, {
+                post_id: 'post-term-1',
+                run_id: 'run-term-1',
+                next: 'Late delta after cancel',
+            });
+
+            const afterDelayed = streamingStore.getStreamingState(SERVER_URL, 'post-term-1');
+            expect(afterDelayed?.generating).toBe(false);
+            expect(afterDelayed?.message).toBe('Partial answer before cancel');
+            expect(afterDelayed?.continueSeq).toBe(0);
+        });
     });
 });

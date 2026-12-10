@@ -145,7 +145,11 @@ func (m *memHarnessStore) UpdateEnvironment(_ request.CTX, env *model.AgentEnvir
 		}
 	}
 	existing.Metadata = nextMeta
-	existing.UpdateAt = cp.UpdateAt
+	nextRev := cp.UpdateAt
+	if nextRev <= existing.UpdateAt {
+		nextRev = existing.UpdateAt + 1
+	}
+	existing.UpdateAt = nextRev
 	return existing.Clone(), nil
 }
 
@@ -191,7 +195,12 @@ func (m *memHarnessStore) runTxMutex(runID string) *sync.Mutex {
 	return mu
 }
 
-func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+func (m *memHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+	_, err := m.UpdateEnvironmentStatusReturning(rctx, id, status, connectedNodeID, heartbeatAt)
+	return err
+}
+
+func (m *memHarnessStore) UpdateEnvironmentStatusReturning(_ request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) (int64, error) {
 	emu := m.envTxMutex(id)
 	emu.Lock()
 	defer emu.Unlock()
@@ -200,7 +209,7 @@ func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, stat
 	defer m.mu.Unlock()
 	existing, ok := m.envs[id]
 	if !ok || existing.DeleteAt != 0 {
-		return store.NewErrNotFound("AgentEnvironment", id)
+		return 0, store.NewErrNotFound("AgentEnvironment", id)
 	}
 	existing.Status = status
 	existing.ConnectedNodeId = connectedNodeID
@@ -212,7 +221,7 @@ func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, stat
 		now = existing.UpdateAt + 1
 	}
 	existing.UpdateAt = now
-	return nil
+	return now, nil
 }
 
 func (m *memHarnessStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, id string, workspaceRoot string, updateAt int64) error {
@@ -229,22 +238,26 @@ func (m *memHarnessStore) UpdateEnvironmentWorkspaceRoot(_ request.CTX, id strin
 	return nil
 }
 
-func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error) {
 	return m.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, "", status, heartbeatAt)
 }
 
-func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(_ request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(_ request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error) {
+	if envID == "" || expectedNodeID == "" {
+		return false, 0, nil
+	}
+	emu := m.envTxMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if envID == "" || expectedNodeID == "" {
-		return false, nil
-	}
 	existing, ok := m.envs[envID]
 	if !ok || existing.DeleteAt != 0 || existing.ConnectedNodeId != expectedNodeID {
-		return false, nil
+		return false, 0, nil
 	}
 	if expectedTokenHash != "" && existing.AuthTokenHash != expectedTokenHash {
-		return false, nil
+		return false, 0, nil
 	}
 	existing.Status = status
 	if heartbeatAt > 0 {
@@ -255,7 +268,7 @@ func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(_ request.C
 		now = existing.UpdateAt + 1
 	}
 	existing.UpdateAt = now
-	return true, nil
+	return true, now, nil
 }
 
 func (m *memHarnessStore) ClearEnvironmentConnectedNodeIfMatches(_ request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error) {
@@ -1601,7 +1614,7 @@ func (m *memHarnessStore) InterruptAllActiveRunsReturning(_ request.CTX, envID s
 		run.ErrorCode = errorCode
 		run.ErrorMessage = errorMessage
 		run.CompletedAt = completedAt
-		out = append(out, run.Clone())
+		out = append(out, cloneDecodedRun(run))
 	}
 	return out, nil
 }
@@ -1617,7 +1630,32 @@ func (m *memHarnessStore) ExpireDisconnectedEnvironmentForNode(_ request.CTX, en
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	env, ok := m.envs[envID]
-	if !ok || env == nil || env.DeleteAt != 0 || env.ConnectedNodeId != expectedNodeID {
+	if !ok || env == nil || env.DeleteAt != 0 {
+		return &model.GraceExpiryCleanupResult{Cleared: false}, nil
+	}
+	if env.ConnectedNodeId != expectedNodeID {
+		_, opID, _, _ := model.DecodePostRepairMeta(errorCode)
+		if opID != "" {
+			recovered := make([]*model.AgentRun, 0)
+			for _, run := range m.runs {
+				if run == nil || run.ErrorCode != errorCode {
+					continue
+				}
+				th := m.threads[run.AgentThreadId]
+				if th == nil || th.EnvironmentId != envID {
+					continue
+				}
+				recovered = append(recovered, cloneDecodedRun(run))
+			}
+			if len(recovered) > 0 {
+				return &model.GraceExpiryCleanupResult{
+					Cleared:         true,
+					Recovered:       true,
+					StatusRevision:  env.UpdateAt,
+					InterruptedRuns: recovered,
+				}, nil
+			}
+		}
 		return &model.GraceExpiryCleanupResult{Cleared: false}, nil
 	}
 	if completedAt <= 0 {
@@ -1636,7 +1674,7 @@ func (m *memHarnessStore) ExpireDisconnectedEnvironmentForNode(_ request.CTX, en
 		run.ErrorCode = errorCode
 		run.ErrorMessage = errorMessage
 		run.CompletedAt = completedAt
-		interrupted = append(interrupted, run.Clone())
+		interrupted = append(interrupted, cloneDecodedRun(run))
 	}
 	for _, req := range m.requests {
 		if req == nil {

@@ -220,8 +220,13 @@ func isReliableClusterPublish(message *model.WebSocketEvent) bool {
 		message.GetBroadcast().ReliableClusterSend
 }
 
+type contextClusterSender interface {
+	SendClusterMessageContext(ctx context.Context, msg *model.ClusterMessage) error
+}
+
 // PublishWithContext broadcasts message to local WebSocket hubs and the cluster transport bounded
-// by ctx so fenced database critical sections cannot block indefinitely on a stalled hub (Major #4).
+// by ctx so fenced database critical sections cannot block indefinitely on a stalled hub or cluster
+// queue (Majors #4 & #5).
 func (ps *PlatformService) PublishWithContext(ctx context.Context, message *model.WebSocketEvent) error {
 	if message == nil {
 		return nil
@@ -251,7 +256,14 @@ func (ps *PlatformService) PublishWithContext(ctx context.Context, message *mode
 			}
 		}
 	}
-	ps.SharedChannelSyncHandler(message, true)
+	// SharedChannelSyncHandler only processes channel-scoped events; skip it for user-scoped
+	// events (ChannelId == "") so synchronous shared-channel hooks cannot stall fenced broadcasts.
+	if message.GetBroadcast().ChannelId != "" {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ps.SharedChannelSyncHandler(message, true)
+	}
 
 	if cluster := ps.clusterIFace; cluster != nil {
 		if err := ctx.Err(); err != nil {
@@ -268,6 +280,9 @@ func (ps *PlatformService) PublishWithContext(ctx context.Context, message *mode
 		}
 		if isReliableClusterPublish(message) {
 			cm.SendType = model.ClusterSendReliable
+		}
+		if ctxCluster, ok := cluster.(contextClusterSender); ok {
+			return ctxCluster.SendClusterMessageContext(ctx, cm)
 		}
 		cluster.SendClusterMessage(cm)
 	}

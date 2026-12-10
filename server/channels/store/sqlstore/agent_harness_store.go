@@ -552,7 +552,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.Ag
 			"workspaceroot":      env.WorkspaceRoot,
 			"idlesuspendminutes": env.IdleSuspendMinutes,
 			"metadata":           sq.Expr(`CASE WHEN COALESCE(metadata->>'providers_probed', 'false') = 'true' THEN (?::jsonb || '{"providers_probed":true}'::jsonb) ELSE ?::jsonb END`, metaJSON, metaJSON),
-			"updateat":           env.UpdateAt,
+			"updateat":           sq.Expr("GREATEST(updateat + 1, ?)", env.UpdateAt),
 		}).
 		Where(sq.Eq{"id": env.Id, "deleteat": 0}).
 		Suffix(`RETURNING id, owneruserid, name, provisionerkind, status,
@@ -586,7 +586,7 @@ func (s *SqlAgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envI
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		Set("authtokenhash", newTokenHash).
-		Set("updateat", sq.Expr("GREATEST(updateat, ?)", updateAt)).
+		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", updateAt)).
 		Where(sq.Eq{"id": envID, "deleteat": 0})
 
 	res, err := s.GetMaster().ExecBuilder(query)
@@ -607,11 +607,16 @@ func (s *SqlAgentHarnessStore) RotateEnvironmentTokenHash(rctx request.CTX, envI
 }
 
 func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) error {
+	_, err := s.UpdateEnvironmentStatusReturning(rctx, id, status, connectedNodeID, heartbeatAt)
+	return err
+}
+
+func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusReturning(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) (int64, error) {
 	if !status.IsValid() {
-		return store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+		return 0, store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
 	}
 	if utf8.RuneCountInString(connectedNodeID) > model.AgentEnvConnectedNodeIdMaxRunes {
-		return store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", connectedNodeID)
+		return 0, store.NewErrInvalidInput("AgentEnvironment", "ConnectedNodeId", connectedNodeID)
 	}
 
 	now := model.GetMillis()
@@ -620,23 +625,20 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id stri
 		Set("status", string(status)).
 		Set("connectednodeid", connectedNodeID).
 		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", now)).
-		Where(sq.Eq{"id": id, "deleteat": 0})
+		Where(sq.Eq{"id": id, "deleteat": 0}).
+		Suffix("RETURNING updateat")
 	if heartbeatAt > 0 {
 		query = query.Set("lastheartbeatat", heartbeatAt)
 	}
 
-	res, err := s.GetMaster().ExecBuilder(query)
-	if err != nil {
-		return errors.Wrapf(err, "failed to update AgentEnvironment status id=%s", id)
+	var rev int64
+	if err := s.GetMaster().GetBuilder(&rev, query); err != nil {
+		if err == sql.ErrNoRows {
+			return 0, store.NewErrNotFound("AgentEnvironment", id)
+		}
+		return 0, errors.Wrapf(err, "failed to update AgentEnvironment status id=%s", id)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return errors.Wrap(err, "failed to read RowsAffected on AgentEnvironment status update")
-	}
-	if n == 0 {
-		return store.NewErrNotFound("AgentEnvironment", id)
-	}
-	return nil
+	return rev, nil
 }
 
 func (s *SqlAgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, id string, workspaceRoot string, updateAt int64) error {
@@ -651,7 +653,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentWorkspaceRoot(rctx request.CTX, 
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		Set("workspaceroot", trimmed).
-		Set("updateat", sq.Expr("GREATEST(updateat, ?)", updateAt)).
+		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", updateAt)).
 		Where(sq.Eq{"id": id, "deleteat": 0})
 
 	res, err := s.GetMaster().ExecBuilder(query)
@@ -674,7 +676,7 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(
 	expectedNodeID string,
 	status model.AgentEnvironmentStatus,
 	heartbeatAt int64,
-) (bool, error) {
+) (bool, int64, error) {
 	return s.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, envID, expectedNodeID, "", status, heartbeatAt)
 }
 
@@ -685,12 +687,12 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(
 	expectedTokenHash string,
 	status model.AgentEnvironmentStatus,
 	heartbeatAt int64,
-) (bool, error) {
+) (bool, int64, error) {
 	if envID == "" || expectedNodeID == "" {
-		return false, nil
+		return false, 0, nil
 	}
 	if !status.IsValid() {
-		return false, store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
+		return false, 0, store.NewErrInvalidInput("AgentEnvironment", "Status", string(status))
 	}
 
 	now := model.GetMillis()
@@ -707,20 +709,20 @@ func (s *SqlAgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(
 		Update(agentEnvironmentsTable).
 		Set("status", string(status)).
 		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", now)).
-		Where(where)
+		Where(where).
+		Suffix("RETURNING updateat")
 	if heartbeatAt > 0 {
 		query = query.Set("lastheartbeatat", heartbeatAt)
 	}
 
-	res, err := s.GetMaster().ExecBuilder(query)
-	if err != nil {
-		return false, errors.Wrapf(err, "failed to update AgentEnvironment status for env=%s node=%s", envID, expectedNodeID)
+	var rev int64
+	if err := s.GetMaster().GetBuilder(&rev, query); err != nil {
+		if err == sql.ErrNoRows {
+			return false, 0, nil
+		}
+		return false, 0, errors.Wrapf(err, "failed to update AgentEnvironment status for env=%s node=%s", envID, expectedNodeID)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Wrap(err, "failed to read RowsAffected on UpdateEnvironmentStatusIfNodeAndTokenMatch")
-	}
-	return n > 0, nil
+	return true, rev, nil
 }
 
 func (s *SqlAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(
@@ -900,7 +902,7 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 		SetMap(map[string]any{
 			"status":          string(model.AgentEnvStatusSuspended),
 			"connectednodeid": "",
-			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
+			"updateat":        sq.Expr("GREATEST(updateat + 1, ?)", nowMillis),
 		}).
 		Where(sq.Eq{"id": envID, "deleteat": 0})
 	if _, err = tx.ExecBuilder(updateQuery); err != nil {
@@ -1056,7 +1058,7 @@ func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
 		SetMap(map[string]any{
 			"connectednodeid": "",
 			"status":          string(model.AgentEnvStatusDegraded),
-			"updateat":        sq.Expr("GREATEST(updateat, ?)", nowMillis),
+			"updateat":        sq.Expr("GREATEST(updateat + 1, ?)", nowMillis),
 		}).
 		Where(sq.Eq{"id": envID, "connectednodeid": staleNodeID})
 	if _, err = tx.ExecBuilder(clearQuery); err != nil {
@@ -1077,7 +1079,7 @@ func (s *SqlAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, de
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		Set("deleteat", deleteAt).
-		Set("updateat", deleteAt).
+		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", deleteAt)).
 		Where(sq.Eq{"id": id, "deleteat": 0})
 
 	res, err := s.GetMaster().ExecBuilder(query)
@@ -2475,21 +2477,21 @@ func (s *SqlAgentHarnessStore) InterruptAllActiveRunsReturning(rctx request.CTX,
 		tx.PoisonAndClose()
 		return nil, errors.Wrapf(err, "failed to interrupt active AgentRuns for env=%s", envID)
 	}
+	out := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		m, mErr := rows[i].toModel()
+		if mErr != nil {
+			lockCancel()
+			return nil, mErr
+		}
+		out = append(out, m)
+	}
 	lockCancel()
 	tx.ctx = nil
 
 	if commitErr := tx.CommitWithAbsoluteDeadline(txDeadline, txCancel); commitErr != nil {
 		err = errors.Wrap(commitErr, "commit_transaction")
 		return nil, err
-	}
-
-	out := make([]*model.AgentRun, 0, len(rows))
-	for i := range rows {
-		m, mErr := rows[i].toModel()
-		if mErr != nil {
-			return nil, mErr
-		}
-		out = append(out, m)
 	}
 	return out, nil
 }
@@ -2547,13 +2549,17 @@ func (s *SqlAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(
 	tx.SetTransportDeadline(txDeadline)
 	tx.ctx = lockCtx
 
-	var connectedNodeID string
+	var envLockRow struct {
+		ConnectedNodeID string `db:"connectednodeid"`
+		Status          string `db:"status"`
+		UpdateAt        int64  `db:"updateat"`
+	}
 	lockEnvQuery := s.getQueryBuilder().
-		Select("connectednodeid").
+		Select("connectednodeid", "status", "updateat").
 		From(agentEnvironmentsTable).
 		Where(sq.Eq{"id": envID, "deleteat": 0}).
 		Suffix("FOR UPDATE")
-	if err = tx.GetBuilder(&connectedNodeID, lockEnvQuery); err != nil {
+	if err = tx.GetBuilder(&envLockRow, lockEnvQuery); err != nil {
 		lockCancel()
 		if err == sql.ErrNoRows {
 			tx.ClearTransportDeadline()
@@ -2563,11 +2569,7 @@ func (s *SqlAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(
 		tx.PoisonAndClose()
 		return nil, errors.Wrapf(err, "failed to lock AgentEnvironment id=%s on ExpireDisconnectedEnvironmentForNode", envID)
 	}
-	if connectedNodeID != expectedNodeID {
-		tx.ClearTransportDeadline()
-		lockCancel()
-		return &model.GraceExpiryCleanupResult{Cleared: false}, nil
-	}
+	connectedNodeID := envLockRow.ConnectedNodeID
 
 	subSQL, subArgs, err := s.getSubQueryBuilder().
 		Select("id").
@@ -2577,6 +2579,49 @@ func (s *SqlAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(
 	if err != nil {
 		lockCancel()
 		return nil, errors.Wrap(err, "failed to build thread subquery for ExpireDisconnectedEnvironmentForNode")
+	}
+
+	if connectedNodeID != expectedNodeID {
+		// Recovery path for an indeterminate COMMIT reply (Major #1): if a prior attempt with
+		// the exact same graceOpID already committed interrupts + ownership clear before its
+		// COMMIT reply was lost on the wire, recover the exact run set committed by that opID
+		// so the caller still runs onDisconnectExpiredRuns with its intact warm streams.
+		_, opID, _, _ := model.DecodePostRepairMeta(errorCode)
+		if opID != "" {
+			recoverQuery := s.getQueryBuilder().
+				Select(agentRunReturningCols).
+				From(agentRunsTable).
+				Where(sq.Eq{"errorcode": errorCode}).
+				Where(sq.Expr("agentthreadid IN ("+subSQL+")", subArgs...))
+			var recoveredRows []agentRunRow
+			if rErr := tx.SelectBuilder(&recoveredRows, recoverQuery); rErr != nil {
+				lockCancel()
+				tx.PoisonAndClose()
+				return nil, errors.Wrapf(rErr, "failed to recover graceOpID=%s runs on ExpireDisconnectedEnvironmentForNode env=%s", opID, envID)
+			}
+			if len(recoveredRows) > 0 {
+				recovered := make([]*model.AgentRun, 0, len(recoveredRows))
+				for i := range recoveredRows {
+					m, mErr := recoveredRows[i].toModel()
+					if mErr != nil {
+						lockCancel()
+						return nil, mErr
+					}
+					recovered = append(recovered, m)
+				}
+				tx.ClearTransportDeadline()
+				lockCancel()
+				return &model.GraceExpiryCleanupResult{
+					Cleared:         true,
+					Recovered:       true,
+					StatusRevision:  envLockRow.UpdateAt,
+					InterruptedRuns: recovered,
+				}, nil
+			}
+		}
+		tx.ClearTransportDeadline()
+		lockCancel()
+		return &model.GraceExpiryCleanupResult{Cleared: false}, nil
 	}
 
 	interruptQuery := s.getQueryBuilder().
@@ -2593,6 +2638,17 @@ func (s *SqlAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(
 		lockCancel()
 		tx.PoisonAndClose()
 		return nil, errors.Wrapf(err, "failed to interrupt active runs on ExpireDisconnectedEnvironmentForNode env=%s", envID)
+	}
+	// Decode ALL RETURNING rows BEFORE committing so any malformed row aborts and rolls back
+	// cleanly instead of returning an error after PostgreSQL has already committed (Major #1).
+	interrupted := make([]*model.AgentRun, 0, len(rows))
+	for i := range rows {
+		m, mErr := rows[i].toModel()
+		if mErr != nil {
+			lockCancel()
+			return nil, mErr
+		}
+		interrupted = append(interrupted, m)
 	}
 
 	expireReqQuery := s.getQueryBuilder().
@@ -2642,15 +2698,6 @@ func (s *SqlAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(
 	if commitErr := tx.CommitWithAbsoluteDeadline(txDeadline, txCancel); commitErr != nil {
 		err = errors.Wrap(commitErr, "commit_transaction")
 		return nil, err
-	}
-
-	interrupted := make([]*model.AgentRun, 0, len(rows))
-	for i := range rows {
-		m, mErr := rows[i].toModel()
-		if mErr != nil {
-			return nil, mErr
-		}
-		interrupted = append(interrupted, m)
 	}
 	return &model.GraceExpiryCleanupResult{
 		Cleared:         true,

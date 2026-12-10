@@ -218,7 +218,7 @@ func (f *fakeLocalRunnerHandler) HandleRemoteStartTurn(ctx context.Context, envI
 	return 42, nil
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteStartTurnWithAdmission(ctx context.Context, envID string, payload ServerStartTurnPayload, _ bool) (uint64, error) {
+func (f *fakeLocalRunnerHandler) HandleRemoteStartTurnWithAdmission(ctx context.Context, envID string, payload ServerStartTurnPayload, _ bool, _ int64) (uint64, error) {
 	return f.HandleRemoteStartTurn(ctx, envID, payload)
 }
 
@@ -325,9 +325,11 @@ func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, inte
 	return true
 }
 
-func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, _ bool) (bool, []*DetachedRunSnapshot) {
+func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, _ bool, _ []string) (bool, []*DetachedRunSnapshot) {
 	return f.HandleRemoteCloseEnvironment(envID, intentionalSuspend, cancelReason, expectedTokenHash), nil
 }
+
+func (f *fakeLocalRunnerHandler) HandleRemoteAckDetachedSnapshots(_ string, _ []string) {}
 
 func testRouterKey() []byte {
 	sum := sha256.Sum256([]byte("test-runner-router-signing-key-v1"))

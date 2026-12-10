@@ -6,6 +6,7 @@ package sqlstore
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -2037,6 +2038,128 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			assert.Empty(t, gotEnvAfter.ConnectedNodeId)
 			assert.Equal(t, model.AgentEnvStatusDegraded, gotEnvAfter.Status)
 			assert.Equal(t, res.StatusRevision, gotEnvAfter.UpdateAt)
+		})
+
+		t.Run("Round17_GraceOpRecoveryMonotonicConfigAndColdStartupStall", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "R17 GraceOp & Monotonic Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusReady,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   model.NewId(),
+			})
+			require.NoError(t, err)
+
+			// Major #2c: UpdateEnvironment config updates MUST advance UpdateAt monotonically (never move backward!).
+			rev1, err := hs.UpdateEnvironmentStatusReturning(rctx, env.Id, model.AgentEnvStatusReady, "pod-a", now+50)
+			require.NoError(t, err)
+			staleCfg := env.Clone()
+			staleCfg.Name = "Renamed Config"
+			staleCfg.UpdateAt = rev1 - 100
+			updatedCfg, err := hs.UpdateEnvironment(rctx, staleCfg)
+			require.NoError(t, err)
+			assert.Greater(t, updatedCfg.UpdateAt, rev1, "UpdateEnvironment must strictly advance updateat monotonically")
+
+			// Major #1: ExpireDisconnectedEnvironmentForNode with graceOpID commits interrupts + clears owner;
+			// retry after a simulated lost COMMIT reply MUST recover the exact committed run set via graceOpID
+			// even if Pod B already reconnected and claimed ownership!
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			activeRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusRunning,
+			})
+			require.NoError(t, err)
+			graceOpID := model.NewId()
+			opMarker := model.EncodePostRepairMarkerWithOp("runner_disconnected", graceOpID)
+			firstRes, err := hs.ExpireDisconnectedEnvironmentForNode(rctx, env.Id, "pod-a", opMarker, "Disconnected", now+100)
+			require.NoError(t, err)
+			require.True(t, firstRes.Cleared)
+			require.Len(t, firstRes.InterruptedRuns, 1)
+			assert.Equal(t, activeRun.Id, firstRes.InterruptedRuns[0].Id)
+
+			// Simulate Pod B taking ownership before Pod A retries after a lost COMMIT reply!
+			_, err = hs.UpdateEnvironmentStatusReturning(rctx, env.Id, model.AgentEnvStatusReady, "pod-b", now+200)
+			require.NoError(t, err)
+
+			retryRes, err := hs.ExpireDisconnectedEnvironmentForNode(rctx, env.Id, "pod-a", opMarker, "Disconnected", now+250)
+			require.NoError(t, err)
+			require.True(t, retryRes.Cleared, "retry with same graceOpID must recover already-committed run set")
+			require.True(t, retryRes.Recovered)
+			require.Len(t, retryRes.InterruptedRuns, 1)
+			assert.Equal(t, activeRun.Id, retryRes.InterruptedRuns[0].Id)
+			assert.Equal(t, opMarker, retryRes.InterruptedRuns[0].PostRepairRawCode)
+
+			// Major #4: Brand-new pooled connection whose TCP Connect succeeds immediately and then stalls
+			// during TLS/PostgreSQL startup MUST abort within BeginBounded's acquisition deadline!
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			var acceptedConns []net.Conn
+			var connMu sync.Mutex
+			t.Cleanup(func() {
+				_ = ln.Close()
+				connMu.Lock()
+				for _, c := range acceptedConns {
+					_ = c.Close()
+				}
+				connMu.Unlock()
+			})
+			go func() {
+				for {
+					c, aErr := ln.Accept()
+					if aErr != nil {
+						return
+					}
+					connMu.Lock()
+					acceptedConns = append(acceptedConns, c)
+					connMu.Unlock()
+					// Deliberately read startup bytes and never reply (simulating hung TLS/PG startup).
+					go func(nc net.Conn) {
+						buf := make([]byte, 512)
+						for {
+							if _, rErr := nc.Read(buf); rErr != nil {
+								return
+							}
+						}
+					}(c)
+				}
+			}()
+
+			_, rewriteDSN := parseAndRewritePostgresDSN(t, *sqlStore.settings.DataSource)
+			stallDSN := rewriteDSN(ln.Addr().String())
+			connFactory, err := newTrackedPQConnector(stallDSN)
+			require.NoError(t, err)
+			rawStallDB := sql.OpenDB(connFactory)
+			t.Cleanup(func() { _ = rawStallDB.Close() })
+			rawStallDB.SetMaxOpenConns(2)
+			stallWrapper := newSqlxDBWrapper(sqlx.NewDb(rawStallDB, model.DatabaseDriverPostgres), 5*time.Second, false)
+
+			acquireCtx, acquireCancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer acquireCancel()
+			txCtx, txCancel := context.WithCancel(context.Background())
+			defer txCancel()
+
+			start := time.Now()
+			tx, closeConn, beginErr := stallWrapper.BeginBounded(acquireCtx, txCtx, nil)
+			elapsed := time.Since(start)
+			if closeConn != nil {
+				closeConn()
+			}
+			if tx != nil {
+				_ = tx.Rollback()
+			}
+			require.Error(t, beginErr, "BeginBounded must fail promptly when cold TLS/PG startup stalls")
+			assert.Less(t, elapsed, 1500*time.Millisecond, "cold startup stall must abort within acquisition deadline, not connect_timeout")
 		})
 	})
 }

@@ -45,10 +45,53 @@ function mergeToolCallsById(existing: ToolCall[], incoming: ToolCall[]): ToolCal
     return merged;
 }
 
+const MAX_TERMINAL_RUN_RECORDS = 512;
+
 // Ephemeral per-post streaming state, scoped per server so two connected
 // accounts can stream concurrently without aliasing on shared post ids.
 class StreamingStoreSingleton {
     private streamingSubjects: {[serverUrl: string]: {[postId: string]: BehaviorSubject<StreamingState | undefined>}} = {};
+    private terminalRunsByServer: {[serverUrl: string]: Map<string, number>} = {};
+    private runIdByPost: {[serverUrl: string]: {[postId: string]: string}} = {};
+
+    private markRunTerminal = (serverUrl: string, runId: string): void => {
+        if (!runId) {
+            return;
+        }
+        let map = this.terminalRunsByServer[serverUrl];
+        if (!map) {
+            map = new Map<string, number>();
+            this.terminalRunsByServer[serverUrl] = map;
+        }
+        if (map.has(runId)) {
+            map.delete(runId);
+        }
+        map.set(runId, Date.now());
+        if (map.size > MAX_TERMINAL_RUN_RECORDS) {
+            const oldestKey = map.keys().next().value;
+            if (oldestKey !== undefined) {
+                map.delete(oldestKey);
+            }
+        }
+    };
+
+    private isRunTerminal = (serverUrl: string, runId?: string): boolean => {
+        if (!runId) {
+            return false;
+        }
+        return Boolean(this.terminalRunsByServer[serverUrl]?.has(runId));
+    };
+
+    private rememberPostRunId = (serverUrl: string, postId: string, runId?: string): string | undefined => {
+        if (!this.runIdByPost[serverUrl]) {
+            this.runIdByPost[serverUrl] = {};
+        }
+        if (runId) {
+            this.runIdByPost[serverUrl][postId] = runId;
+            return runId;
+        }
+        return this.runIdByPost[serverUrl][postId];
+    };
 
     private getSubject = (serverUrl: string, postId: string): BehaviorSubject<StreamingState | undefined> => {
         if (!this.streamingSubjects[serverUrl]) {
@@ -257,9 +300,25 @@ class StreamingStoreSingleton {
     };
 
     handleWebSocketMessage = (serverUrl: string, data: PostUpdateWebsocketMessage): void => {
-        const {post_id, next, control, reasoning, tool_call, annotations} = data;
+        const {post_id, run_id, next, control, reasoning, tool_call, annotations} = data;
 
         if (!post_id) {
+            return;
+        }
+
+        const effectiveRunId = this.rememberPostRunId(serverUrl, post_id, run_id);
+        const isTerminalControl = control === CONTROL_SIGNALS.END || control === CONTROL_SIGNALS.CANCEL;
+
+        // Terminal state is strictly absorbing for the same run_id: ignore any delayed
+        // cross-pod nonterminal event (e.g. "continue" arriving after "cancel") so it never
+        // sets generating=true or clears displayed buffers (Major #6).
+        if (!isTerminalControl && this.isRunTerminal(serverUrl, effectiveRunId)) {
+            logDebug('[StreamingStoreSingleton.handleWebSocketMessage] ignoring delayed event for terminal run', {
+                serverUrl,
+                postId: post_id,
+                runId: effectiveRunId,
+                control,
+            });
             return;
         }
 
@@ -269,7 +328,22 @@ class StreamingStoreSingleton {
             return;
         }
 
-        if (control === CONTROL_SIGNALS.END || control === CONTROL_SIGNALS.CANCEL) {
+        if (isTerminalControl) {
+            if (effectiveRunId) {
+                this.markRunTerminal(serverUrl, effectiveRunId);
+            }
+            if (typeof next === 'string') {
+                const state = this.getStreamingState(serverUrl, post_id) ?? this.makeDefaultState(post_id);
+                this.getSubject(serverUrl, post_id).next({
+                    ...state,
+                    message: next,
+                    generating: false,
+                    precontent: false,
+                    isReasoningLoading: false,
+                    stopped: false,
+                });
+                return;
+            }
             this.endStreaming(serverUrl, post_id);
             return;
         }
@@ -372,6 +446,8 @@ class StreamingStoreSingleton {
             subject.complete();
         }
         delete this.streamingSubjects[serverUrl];
+        delete this.terminalRunsByServer[serverUrl];
+        delete this.runIdByPost[serverUrl];
     };
 }
 

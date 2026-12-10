@@ -173,4 +173,59 @@ describe('harnessStore', () => {
         expect(state.runtimeRequestsById.req1?.status).toBe('approved');
         expect(state.runDetailsByRunId.run1?.requests[0].status).toBe('approved');
     });
+
+    it('enforces strict monotonic revision fencing on both WS and REST environment updates', () => {
+        harnessStore.setEnvironment(SERVER_A, {
+            ...sampleEnv,
+            id: 'env_rev_mobile',
+            status: 'ready',
+            update_at: 2500,
+        });
+
+        // Older WS degraded revision MUST be ignored.
+        harnessStore.handleEnvironmentStatusUpdated(SERVER_A, {
+            environment_id: 'env_rev_mobile',
+            status: 'degraded',
+            status_revision: 2200,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        // Equal-revision conflicting WS transition MUST be ignored.
+        harnessStore.handleEnvironmentStatusUpdated(SERVER_A, {
+            environment_id: 'env_rev_mobile',
+            status: 'degraded',
+            status_revision: 2500,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        // Stale and equal-revision conflicting REST updates MUST be ignored.
+        harnessStore.setEnvironment(SERVER_A, {
+            ...sampleEnv,
+            id: 'env_rev_mobile',
+            status: 'degraded',
+            update_at: 2400,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        harnessStore.setEnvironment(SERVER_A, {
+            ...sampleEnv,
+            id: 'env_rev_mobile',
+            status: 'degraded',
+            update_at: 2500,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        // Strictly newer WS revision IS accepted.
+        harnessStore.handleEnvironmentStatusUpdated(SERVER_A, {
+            environment_id: 'env_rev_mobile',
+            status: 'degraded',
+            status_revision: 2600,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('degraded');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2600);
+    });
 });

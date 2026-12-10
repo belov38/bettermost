@@ -775,14 +775,27 @@ func (c *Cluster) NotifyMsg(_ []byte) {
 }
 
 func (c *Cluster) SendClusterMessage(msg *model.ClusterMessage) {
+	_ = c.SendClusterMessageContext(context.Background(), msg)
+}
+
+// SendClusterMessageContext enqueues msg onto the cluster outbound channel bounded by ctx so
+// fenced database critical sections cannot block past their deadline on a saturated cluster queue
+// (Major #5).
+func (c *Cluster) SendClusterMessageContext(ctx context.Context, msg *model.ClusterMessage) error {
 	if msg == nil {
-		return
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	c.sendMu.RLock()
 	if !c.accepting.Load() {
 		c.sendMu.RUnlock()
-		return
+		return nil
 	}
 	ch := c.outboundCh
 	stopAccept := c.acceptStopCh
@@ -798,16 +811,15 @@ func (c *Cluster) SendClusterMessage(msg *model.ClusterMessage) {
 	select {
 	case ch <- item:
 		c.sendMu.RUnlock()
-		c.waitForOutboundDone(msg, done, outboundDone)
-		return
+		return c.waitForOutboundDoneContext(ctx, msg, done, outboundDone)
 	default:
 	}
 
-	// Queue is full: best-effort drops immediately; reliable waits briefly then schedules coalesced InvalidateAllCaches.
+	// Queue is full: best-effort drops immediately; reliable waits briefly bounded by ctx then schedules coalesced InvalidateAllCaches.
 	if msg.SendType == model.ClusterSendBestEffort && !msg.WaitForAllToSend {
 		c.sendMu.RUnlock()
 		c.logBestEffortDrop(msg)
-		return
+		return nil
 	}
 
 	timer := time.NewTimer(c.outboundReliableWait)
@@ -816,9 +828,13 @@ func (c *Cluster) SendClusterMessage(msg *model.ClusterMessage) {
 	select {
 	case ch <- item:
 		c.sendMu.RUnlock()
-		c.waitForOutboundDone(msg, done, outboundDone)
+		return c.waitForOutboundDoneContext(ctx, msg, done, outboundDone)
+	case <-ctx.Done():
+		c.sendMu.RUnlock()
+		return ctx.Err()
 	case <-stopAccept:
 		c.sendMu.RUnlock()
+		return nil
 	case <-timer.C:
 		c.pendingOutboundInvAll.Store(true)
 		select {
@@ -829,20 +845,26 @@ func (c *Cluster) SendClusterMessage(msg *model.ClusterMessage) {
 		c.logWarn("Cluster outbound queue saturated; dropped reliable message and scheduled coalesced InvalidateAllCaches",
 			msg.LogFields()...,
 		)
+		return nil
 	}
 }
 
-func (c *Cluster) waitForOutboundDone(msg *model.ClusterMessage, done <-chan struct{}, outboundDone <-chan struct{}) {
+func (c *Cluster) waitForOutboundDoneContext(ctx context.Context, msg *model.ClusterMessage, done <-chan struct{}, outboundDone <-chan struct{}) error {
 	if done == nil {
-		return
+		return nil
 	}
 	waitTimer := time.NewTimer(c.outboundWaitTimeout)
 	defer waitTimer.Stop()
 	select {
 	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	case <-outboundDone:
+		return nil
 	case <-waitTimer.C:
 		c.logWarn("Timed out waiting for outbound cluster message write", msg.LogFields()...)
+		return nil
 	}
 }
 

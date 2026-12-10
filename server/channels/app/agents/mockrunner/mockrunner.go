@@ -239,15 +239,20 @@ func (r *MockRunner) SimulateDisconnectAndReplayLast(ctx context.Context, runID 
 	includedTarget := false
 	for activeRunID := range r.activeRuns {
 		active = append(active, agents.ActiveRunCursor{
-			RunID:   activeRunID,
-			LastSeq: r.runSeq[activeRunID],
+			RunID:        activeRunID,
+			LastSeq:      r.runSeq[activeRunID],
+			LastAckedSeq: r.ackedSeq[activeRunID],
 		})
 		if activeRunID == runID {
 			includedTarget = true
 		}
 	}
 	if !includedTarget {
-		active = append(active, agents.ActiveRunCursor{RunID: runID, LastSeq: lastSeq})
+		active = append(active, agents.ActiveRunCursor{
+			RunID:        runID,
+			LastSeq:      lastSeq,
+			LastAckedSeq: r.ackedSeq[runID],
+		})
 	}
 	r.mu.Unlock()
 

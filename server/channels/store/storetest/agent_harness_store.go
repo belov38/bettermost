@@ -629,9 +629,10 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	assert.Equal(t, fencedRun.Id, queuedForEnv[0].Id)
 
 	// Wrong expectedNodeID must affect 0 rows across all fenced methods!
-	updWrong, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, "other-node", model.AgentEnvStatusDegraded, 0)
+	updWrong, wrongRev, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, "other-node", model.AgentEnvStatusDegraded, 0)
 	require.NoError(t, err)
 	assert.False(t, updWrong)
+	assert.Zero(t, wrongRev)
 	nExecWrong, err := hs.InterruptExecutingRunsForNode(rctx, attachedEnv.Id, "other-node", "server_restarted", "msg", model.GetMillis())
 	require.NoError(t, err)
 	assert.Zero(t, nExecWrong)
@@ -646,22 +647,26 @@ func testAgentHarnessThreads(t *testing.T, rctx request.CTX, ss store.Store) {
 	assert.False(t, clearedWrong)
 
 	// UpdateEnvironmentStatusIfNodeAndTokenMatch fences on BOTH connectednodeid and auth_token_hash.
-	tokenMatch, err := hs.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, attachedEnv.Id, nodeTag, attachedEnv.AuthTokenHash, model.AgentEnvStatusReady, model.GetMillis())
+	tokenMatch, readyRev, err := hs.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, attachedEnv.Id, nodeTag, attachedEnv.AuthTokenHash, model.AgentEnvStatusReady, model.GetMillis())
 	require.NoError(t, err)
 	assert.True(t, tokenMatch)
+	assert.Greater(t, readyRev, int64(0))
 
-	tokenMismatch, err := hs.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, attachedEnv.Id, nodeTag, "wrong_token_hash", model.AgentEnvStatusDegraded, model.GetMillis())
+	tokenMismatch, mismatchRev, err := hs.UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx, attachedEnv.Id, nodeTag, "wrong_token_hash", model.AgentEnvStatusDegraded, model.GetMillis())
 	require.NoError(t, err)
 	assert.False(t, tokenMismatch, "stale token hash must never update environment status")
+	assert.Zero(t, mismatchRev)
 
-	// UpdateEnvironmentStatusIfNodeMatches updates status while preserving connectednodeid.
-	updMatch, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, nodeTag, model.AgentEnvStatusDegraded, 0)
+	// UpdateEnvironmentStatusIfNodeMatches updates status while preserving connectednodeid and advancing updateat monotonically.
+	updMatch, degradedRev, err := hs.UpdateEnvironmentStatusIfNodeMatches(rctx, attachedEnv.Id, nodeTag, model.AgentEnvStatusDegraded, 0)
 	require.NoError(t, err)
 	assert.True(t, updMatch)
+	assert.Greater(t, degradedRev, readyRev)
 	envAfterUpd, err := hs.GetEnvironment(rctx, attachedEnv.Id)
 	require.NoError(t, err)
 	assert.Equal(t, model.AgentEnvStatusDegraded, envAfterUpd.Status)
 	assert.Equal(t, nodeTag, envAfterUpd.ConnectedNodeId)
+	assert.Equal(t, degradedRev, envAfterUpd.UpdateAt)
 
 	// InterruptExecutingRunsForNode interrupts ONLY executing runs and preserves queued runs!
 	nExecMatch, err := hs.InterruptExecutingRunsForNode(rctx, attachedEnv.Id, nodeTag, "server_restarted", "msg", model.GetMillis())

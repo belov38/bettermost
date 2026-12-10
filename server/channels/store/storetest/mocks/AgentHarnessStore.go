@@ -2256,8 +2256,36 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatus(rctx request.CTX, id string
 	return r0
 }
 
+// UpdateEnvironmentStatusReturning provides a mock function with given fields: rctx, id, status, connectedNodeID, heartbeatAt
+func (_m *AgentHarnessStore) UpdateEnvironmentStatusReturning(rctx request.CTX, id string, status model.AgentEnvironmentStatus, connectedNodeID string, heartbeatAt int64) (int64, error) {
+	ret := _m.Called(rctx, id, status, connectedNodeID, heartbeatAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateEnvironmentStatusReturning")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentEnvironmentStatus, string, int64) (int64, error)); ok {
+		return rf(rctx, id, status, connectedNodeID, heartbeatAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, model.AgentEnvironmentStatus, string, int64) int64); ok {
+		r0 = rf(rctx, id, status, connectedNodeID, heartbeatAt)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+
+	if rf, ok := ret.Get(1).(func(request.CTX, string, model.AgentEnvironmentStatus, string, int64) error); ok {
+		r1 = rf(rctx, id, status, connectedNodeID, heartbeatAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // UpdateEnvironmentStatusIfNodeMatches provides a mock function with given fields: rctx, envID, expectedNodeID, status, heartbeatAt
-func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.CTX, envID string, expectedNodeID string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, status, heartbeatAt)
 
 	if len(ret) == 0 {
@@ -2265,8 +2293,9 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.C
 	}
 
 	var r0 bool
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) (bool, error)); ok {
+	var r1 int64
+	var r2 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) (bool, int64, error)); ok {
 		return rf(rctx, envID, expectedNodeID, status, heartbeatAt)
 	}
 	if rf, ok := ret.Get(0).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) bool); ok {
@@ -2275,17 +2304,23 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeMatches(rctx request.C
 		r0 = ret.Get(0).(bool)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) int64); ok {
 		r1 = rf(rctx, envID, expectedNodeID, status, heartbeatAt)
 	} else {
-		r1 = ret.Error(1)
+		r1 = ret.Get(1).(int64)
 	}
 
-	return r0, r1
+	if rf, ok := ret.Get(2).(func(request.CTX, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+		r2 = rf(rctx, envID, expectedNodeID, status, heartbeatAt)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
 }
 
 // UpdateEnvironmentStatusIfNodeAndTokenMatch provides a mock function with given fields: rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt
-func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, error) {
+func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error) {
 	ret := _m.Called(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
 
 	if len(ret) == 0 {
@@ -2293,8 +2328,9 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx req
 	}
 
 	var r0 bool
-	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) (bool, error)); ok {
+	var r1 int64
+	var r2 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) (bool, int64, error)); ok {
 		return rf(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
 	}
 	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) bool); ok {
@@ -2303,13 +2339,19 @@ func (_m *AgentHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx req
 		r0 = ret.Get(0).(bool)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) int64); ok {
 		r1 = rf(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
 	} else {
-		r1 = ret.Error(1)
+		r1 = ret.Get(1).(int64)
 	}
 
-	return r0, r1
+	if rf, ok := ret.Get(2).(func(request.CTX, string, string, string, model.AgentEnvironmentStatus, int64) error); ok {
+		r2 = rf(rctx, envID, expectedNodeID, expectedTokenHash, status, heartbeatAt)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
 }
 
 // UpdateEnvironmentWorkspaceRoot provides a mock function with given fields: rctx, id, workspaceRoot, updateAt
