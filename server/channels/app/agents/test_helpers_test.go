@@ -192,7 +192,11 @@ func (m *memHarnessStore) UpdateEnvironmentStatus(_ request.CTX, id string, stat
 	if heartbeatAt > 0 {
 		existing.LastHeartbeatAt = heartbeatAt
 	}
-	existing.UpdateAt = model.GetMillis()
+	now := model.GetMillis()
+	if now <= existing.UpdateAt {
+		now = existing.UpdateAt + 1
+	}
+	existing.UpdateAt = now
 	return nil
 }
 
@@ -231,7 +235,11 @@ func (m *memHarnessStore) UpdateEnvironmentStatusIfNodeAndTokenMatch(_ request.C
 	if heartbeatAt > 0 {
 		existing.LastHeartbeatAt = heartbeatAt
 	}
-	existing.UpdateAt = model.GetMillis()
+	now := model.GetMillis()
+	if now <= existing.UpdateAt {
+		now = existing.UpdateAt + 1
+	}
+	existing.UpdateAt = now
 	return true, nil
 }
 
@@ -249,8 +257,8 @@ func (m *memHarnessStore) ClearEnvironmentConnectedNodeIfMatches(_ request.CTX, 
 	if nextStatus != "" {
 		existing.Status = nextStatus
 	}
-	if updateAt <= 0 {
-		updateAt = model.GetMillis()
+	if updateAt <= existing.UpdateAt {
+		updateAt = existing.UpdateAt + 1
 	}
 	existing.UpdateAt = updateAt
 	return true, nil
@@ -628,7 +636,11 @@ func (m *memHarnessStore) SetThreadArchived(_ request.CTX, id string, archivedAt
 		return store.NewErrNotFound("AgentThread", id)
 	}
 	existing.ArchivedAt = archivedAt
-	existing.UpdateAt = model.GetMillis()
+	now := model.GetMillis()
+	if now <= existing.UpdateAt {
+		now = existing.UpdateAt + 1
+	}
+	existing.UpdateAt = now
 	return nil
 }
 
@@ -1545,19 +1557,110 @@ func (m *memHarnessStore) ExpireRuntimeRequestAndReconcileRun(_ request.CTX, run
 	}, nil
 }
 
+func (m *memHarnessStore) InterruptAllActiveRunsReturning(_ request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) ([]*model.AgentRun, error) {
+	emu := m.envTxMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	out := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		run.Status = model.AgentRunStatusInterrupted
+		run.ErrorCode = errorCode
+		run.ErrorMessage = errorMessage
+		run.CompletedAt = completedAt
+		out = append(out, run.Clone())
+	}
+	return out, nil
+}
+
+func (m *memHarnessStore) ExpireDisconnectedEnvironmentForNode(_ request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (*model.GraceExpiryCleanupResult, error) {
+	if envID == "" || expectedNodeID == "" {
+		return &model.GraceExpiryCleanupResult{Cleared: false}, nil
+	}
+	emu := m.envTxMutex(envID)
+	emu.Lock()
+	defer emu.Unlock()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	env, ok := m.envs[envID]
+	if !ok || env == nil || env.DeleteAt != 0 || env.ConnectedNodeId != expectedNodeID {
+		return &model.GraceExpiryCleanupResult{Cleared: false}, nil
+	}
+	if completedAt <= 0 {
+		completedAt = model.GetMillis()
+	}
+	interrupted := make([]*model.AgentRun, 0)
+	for _, run := range m.runs {
+		if !run.Status.IsActive() {
+			continue
+		}
+		th := m.threads[run.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		run.Status = model.AgentRunStatusInterrupted
+		run.ErrorCode = errorCode
+		run.ErrorMessage = errorMessage
+		run.CompletedAt = completedAt
+		interrupted = append(interrupted, run.Clone())
+	}
+	for _, req := range m.requests {
+		if req == nil {
+			continue
+		}
+		th := m.threads[req.AgentThreadId]
+		if th == nil || th.EnvironmentId != envID {
+			continue
+		}
+		if req.Status == model.AgentRuntimeRequestStatusPending || req.IsDeliveryPending() {
+			req.Status = model.AgentRuntimeRequestStatusExpired
+			req.ResolvedAt = completedAt
+			req.DeliveryState = ""
+			req.DeliveryClaimToken = ""
+		}
+	}
+	env.ConnectedNodeId = ""
+	env.Status = model.AgentEnvStatusDegraded
+	rev := completedAt
+	if rev <= env.UpdateAt {
+		rev = env.UpdateAt + 1
+	}
+	env.UpdateAt = rev
+	return &model.GraceExpiryCleanupResult{
+		Cleared:         true,
+		StatusRevision:  rev,
+		InterruptedRuns: interrupted,
+	}, nil
+}
+
 func (m *memHarnessStore) ExecuteFencedForEnvAndRun(
 	rctx request.CTX,
 	envID string,
 	runID string,
 	expectedNodeID string,
 	requireNodeMatch bool,
-	fn func() error,
+	fn func(ctx context.Context) error,
 ) (bool, error) {
 	if envID == "" || runID == "" || fn == nil {
 		return false, nil
 	}
+	parentCtx := context.Background()
 	if rctx != nil && rctx.Context() != nil {
-		if err := rctx.Context().Err(); err != nil {
+		parentCtx = rctx.Context()
+		if err := parentCtx.Err(); err != nil {
 			return false, err
 		}
 	}
@@ -1575,7 +1678,10 @@ func (m *memHarnessStore) ExecuteFencedForEnvAndRun(
 	if !valid {
 		return false, nil
 	}
-	if err := fn(); err != nil {
+	pubCtx, pubCancel := context.WithTimeout(parentCtx, 500*time.Millisecond)
+	err := fn(pubCtx)
+	pubCancel()
+	if err != nil {
 		return false, err
 	}
 	return true, nil

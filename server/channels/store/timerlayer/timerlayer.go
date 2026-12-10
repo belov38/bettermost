@@ -1380,6 +1380,38 @@ func (s *TimerLayerAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, e
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) InterruptAllActiveRunsReturning(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) ([]*model.AgentRun, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.InterruptAllActiveRunsReturning(rctx, envID, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.InterruptAllActiveRunsReturning", success, elapsed)
+	}
+	return result, err
+}
+
+func (s *TimerLayerAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (*model.GraceExpiryCleanupResult, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.ExpireDisconnectedEnvironmentForNode(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ExpireDisconnectedEnvironmentForNode", success, elapsed)
+	}
+	return result, err
+}
+
 func (s *TimerLayerAgentHarnessStore) InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
 	start := time.Now()
 
@@ -1812,7 +1844,7 @@ func (s *TimerLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx r
 	return result, err
 }
 
-func (s *TimerLayerAgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func() error) (bool, error) {
+func (s *TimerLayerAgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func(ctx context.Context) error) (bool, error) {
 	start := time.Now()
 
 	result, err := s.AgentHarnessStore.ExecuteFencedForEnvAndRun(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)

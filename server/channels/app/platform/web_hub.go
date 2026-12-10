@@ -5,6 +5,7 @@ package platform
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"hash/maphash"
 	"iter"
@@ -563,6 +564,29 @@ func (h *Hub) Broadcast(message *model.WebSocketEvent) {
 		case h.broadcast <- message:
 		case <-h.stop:
 		}
+	}
+}
+
+// BroadcastWithContext enqueues message on the hub broadcast channel bounded by ctx so callers
+// holding database row locks (e.g. fenced agent approval projection) never block indefinitely
+// if the hub broadcast queue is stalled (Major #4).
+func (h *Hub) BroadcastWithContext(ctx context.Context, message *model.WebSocketEvent) error {
+	if h == nil || message == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case h.broadcast <- message:
+		if metrics := h.platform.metricsIFace; metrics != nil {
+			metrics.IncrementWebSocketBroadcastBufferSize(strconv.Itoa(h.connectionIndex), 1)
+		}
+		return nil
+	case <-h.stop:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

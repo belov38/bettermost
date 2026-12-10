@@ -218,6 +218,10 @@ func (f *fakeLocalRunnerHandler) HandleRemoteStartTurn(ctx context.Context, envI
 	return 42, nil
 }
 
+func (f *fakeLocalRunnerHandler) HandleRemoteStartTurnWithAdmission(ctx context.Context, envID string, payload ServerStartTurnPayload, _ bool) (uint64, error) {
+	return f.HandleRemoteStartTurn(ctx, envID, payload)
+}
+
 func (f *fakeLocalRunnerHandler) HandleRemoteSteerTurn(ctx context.Context, envID string, payload ServerSteerTurnPayload) error {
 	f.mu.Lock()
 	f.steers = append(f.steers, payload)
@@ -319,6 +323,10 @@ func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, inte
 	}{envID: envID, suspend: intentionalSuspend, reason: cancelReason, expectedTokenHash: expectedTokenHash})
 	f.mu.Unlock()
 	return true
+}
+
+func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, _ bool) (bool, []*DetachedRunSnapshot) {
+	return f.HandleRemoteCloseEnvironment(envID, intentionalSuspend, cancelReason, expectedTokenHash), nil
 }
 
 func testRouterKey() []byte {

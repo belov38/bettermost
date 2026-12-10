@@ -1632,7 +1632,7 @@ func (_m *AgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx request.CT
 }
 
 // ExecuteFencedForEnvAndRun provides a mock function with given fields: rctx, envID, runID, expectedNodeID, requireNodeMatch, fn
-func (_m *AgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func() error) (bool, error) {
+func (_m *AgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func(context.Context) error) (bool, error) {
 	ret := _m.Called(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
 
 	if len(ret) == 0 {
@@ -1641,21 +1641,69 @@ func (_m *AgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID s
 
 	var r0 bool
 	var r1 error
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, func() error) (bool, error)); ok {
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, func(context.Context) error) (bool, error)); ok {
 		return rf(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
 	}
-	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, func() error) bool); ok {
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, bool, func(context.Context) error) bool); ok {
 		r0 = rf(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
 	} else {
 		r0 = ret.Get(0).(bool)
 	}
 
-	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, func() error) error); ok {
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, bool, func(context.Context) error) error); ok {
 		r1 = rf(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
 	} else {
 		r1 = ret.Error(1)
 	}
 
+	return r0, r1
+}
+
+// InterruptAllActiveRunsReturning provides a mock function with given fields: rctx, envID, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) InterruptAllActiveRunsReturning(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) ([]*model.AgentRun, error) {
+	ret := _m.Called(rctx, envID, errorCode, errorMessage, completedAt)
+	if len(ret) == 0 {
+		panic("no return value specified for InterruptAllActiveRunsReturning")
+	}
+	var r0 []*model.AgentRun
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) ([]*model.AgentRun, error)); ok {
+		return rf(rctx, envID, errorCode, errorMessage, completedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, int64) []*model.AgentRun); ok {
+		r0 = rf(rctx, envID, errorCode, errorMessage, completedAt)
+	} else if ret.Get(0) != nil {
+		r0 = ret.Get(0).([]*model.AgentRun)
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, int64) error); ok {
+		r1 = rf(rctx, envID, errorCode, errorMessage, completedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// ExpireDisconnectedEnvironmentForNode provides a mock function with given fields: rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt
+func (_m *AgentHarnessStore) ExpireDisconnectedEnvironmentForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (*model.GraceExpiryCleanupResult, error) {
+	ret := _m.Called(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	if len(ret) == 0 {
+		panic("no return value specified for ExpireDisconnectedEnvironmentForNode")
+	}
+	var r0 *model.GraceExpiryCleanupResult
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) (*model.GraceExpiryCleanupResult, error)); ok {
+		return rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, string, string, string, int64) *model.GraceExpiryCleanupResult); ok {
+		r0 = rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	} else if ret.Get(0) != nil {
+		r0 = ret.Get(0).(*model.GraceExpiryCleanupResult)
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, string, string, string, int64) error); ok {
+		r1 = rf(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+	} else {
+		r1 = ret.Error(1)
+	}
 	return r0, r1
 }
 

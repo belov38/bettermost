@@ -471,6 +471,66 @@ type runStreamState struct {
 	flushTarget      string
 }
 
+// ContextEventPublisher is an optional extension of EventPublisher that supports context-bounded
+// publication so fenced database critical sections cannot block indefinitely on a stalled hub.
+type ContextEventPublisher interface {
+	PublishWithContext(ctx context.Context, evt *model.WebSocketEvent) error
+}
+
+// DetachedRunSnapshot preserves a warm stream's full text, flush/hydration origin, reasoning,
+// tool calls, and annotations after dropping it from Projector.streams (e.g. during bulk cancel,
+// cross-pod force-suspend, or retryable post repair, Major #8).
+type DetachedRunSnapshot struct {
+	RunID            string             `json:"run_id"`
+	Text             string             `json:"text,omitempty"`
+	IsUnhydratedTail bool               `json:"is_unhydrated_tail,omitempty"`
+	HasInflightFlush bool               `json:"has_inflight_flush,omitempty"`
+	FlushBase        string             `json:"flush_base,omitempty"`
+	FlushTail        string             `json:"flush_tail,omitempty"`
+	FlushTarget      string             `json:"flush_target,omitempty"`
+	Reasoning        string             `json:"reasoning,omitempty"`
+	ToolCalls        []AgentsToolCall   `json:"tool_calls,omitempty"`
+	Annotations      []AgentsAnnotation `json:"annotations,omitempty"`
+}
+
+// mergeDetachedSnapshotText merges a persisted post message with a detached warm snapshot,
+// reconciling any indeterminate in-flight pre-CAS flush or unhydrated tail verbatim (Majors #6 & #8).
+func mergeDetachedSnapshotText(persistedMsg string, snap *DetachedRunSnapshot) string {
+	if snap == nil {
+		return persistedMsg
+	}
+	if snap.HasInflightFlush {
+		switch persistedMsg {
+		case snap.FlushTarget:
+			rem := strings.TrimPrefix(snap.Text, snap.FlushTail)
+			return snap.FlushTarget + rem
+		case snap.FlushBase:
+			return persistedMsg + snap.Text
+		default:
+			rem := strings.TrimPrefix(snap.Text, snap.FlushTail)
+			return persistedMsg + rem
+		}
+	}
+	if snap.IsUnhydratedTail {
+		return persistedMsg + snap.Text
+	}
+	if len(snap.Text) > len(persistedMsg) {
+		return snap.Text
+	}
+	return persistedMsg
+}
+
+const (
+	maxTerminalRunRecords = 2048
+	terminalRunRecordTTL  = 15 * time.Minute
+)
+
+type terminalRunRecord struct {
+	lastSeq  int64
+	status   model.AgentRunStatus
+	markedAt time.Time
+}
+
 // Projector translates runner events into Agents 2.x + Harness WebSocket events,
 // batches in-memory streaming text into periodic post checkpoints, and builds ConversationResponse.
 type Projector struct {
@@ -480,8 +540,9 @@ type Projector struct {
 	checkpointInterval time.Duration
 	nowFn              func() time.Time
 
-	mu      sync.Mutex
-	streams map[string]*runStreamState
+	mu           sync.Mutex
+	streams      map[string]*runStreamState
+	terminalRuns map[string]terminalRunRecord
 }
 
 func NewProjector(cfg ProjectorConfig) *Projector {
@@ -500,6 +561,7 @@ func NewProjector(cfg ProjectorConfig) *Projector {
 		checkpointInterval: interval,
 		nowFn:              nowFn,
 		streams:            make(map[string]*runStreamState),
+		terminalRuns:       make(map[string]terminalRunRecord),
 	}
 }
 
@@ -508,6 +570,125 @@ func (st *runStreamState) fullTextLocked() string {
 		return st.text.String()
 	}
 	return st.pendingTail.String()
+}
+
+// reconcileHydratedTextLocked is the single centralized hydration reconciliation helper called by
+// EVERY delta, checkpoint, pre-CAS flush, and terminal hydration path. It reconciles any prior
+// indeterminate in-flight pre-CAS flush (flushBase, flushTail, flushTarget) against persistedMsg
+// before merging pendingTail so an intervening delta or terminal event after a failed-after-commit
+// flush NEVER duplicates flushTail (Major #6).
+func (st *runStreamState) reconcileHydratedTextLocked(persistedMsg string) {
+	if st.hasInflightFlush {
+		switch persistedMsg {
+		case st.flushTarget:
+			rem := strings.TrimPrefix(st.pendingTail.String(), st.flushTail)
+			st.text.Reset()
+			st.text.WriteString(st.flushTarget)
+			st.text.WriteString(rem)
+			st.pendingTail.Reset()
+		case st.flushBase:
+			st.text.Reset()
+			if persistedMsg != "" {
+				st.text.WriteString(persistedMsg)
+			}
+			if st.pendingTail.Len() > 0 {
+				st.text.WriteString(st.pendingTail.String())
+				st.pendingTail.Reset()
+			}
+		default:
+			rem := strings.TrimPrefix(st.pendingTail.String(), st.flushTail)
+			st.text.Reset()
+			if persistedMsg != "" {
+				st.text.WriteString(persistedMsg)
+			}
+			st.text.WriteString(rem)
+			st.pendingTail.Reset()
+		}
+		st.hydratedFromPost = true
+		st.hasInflightFlush = false
+		st.flushBase = ""
+		st.flushTail = ""
+		st.flushTarget = ""
+		return
+	}
+	if !st.hydratedFromPost {
+		st.text.Reset()
+		if persistedMsg != "" {
+			st.text.WriteString(persistedMsg)
+		}
+		if st.pendingTail.Len() > 0 {
+			st.text.WriteString(st.pendingTail.String())
+			st.pendingTail.Reset()
+		}
+		st.hydratedFromPost = true
+	}
+}
+
+func (st *runStreamState) detachSnapshotLocked() *DetachedRunSnapshot {
+	snap := &DetachedRunSnapshot{
+		RunID:            st.meta.RunID,
+		IsUnhydratedTail: !st.hydratedFromPost,
+		HasInflightFlush: st.hasInflightFlush,
+		FlushBase:        st.flushBase,
+		FlushTail:        st.flushTail,
+		FlushTarget:      st.flushTarget,
+		Reasoning:        st.reasoning.String(),
+		ToolCalls:        append([]AgentsToolCall(nil), st.toolCalls...),
+		Annotations:      append([]AgentsAnnotation(nil), st.annotations...),
+	}
+	if st.hydratedFromPost {
+		snap.Text = st.text.String()
+	} else {
+		snap.Text = st.pendingTail.String()
+	}
+	return snap
+}
+
+func (p *Projector) isRunTerminalLocked(runID string) bool {
+	if runID == "" || p.terminalRuns == nil {
+		return false
+	}
+	_, ok := p.terminalRuns[runID]
+	return ok
+}
+
+func (p *Projector) recordTerminalSeqLocked(runID string, status model.AgentRunStatus, baseSeq int64) int64 {
+	if p.terminalRuns == nil {
+		p.terminalRuns = make(map[string]terminalRunRecord)
+	}
+	now := p.nowFn()
+	if len(p.terminalRuns) >= maxTerminalRunRecords {
+		for k, rec := range p.terminalRuns {
+			if now.Sub(rec.markedAt) > terminalRunRecordTTL {
+				delete(p.terminalRuns, k)
+			}
+		}
+		if len(p.terminalRuns) >= maxTerminalRunRecords {
+			// Evict oldest entry to keep map strictly bounded.
+			var oldestKey string
+			var oldestTime time.Time
+			for k, rec := range p.terminalRuns {
+				if oldestKey == "" || rec.markedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = rec.markedAt
+				}
+			}
+			if oldestKey != "" {
+				delete(p.terminalRuns, oldestKey)
+			}
+		}
+	}
+	prevSeq := baseSeq
+	if prev, ok := p.terminalRuns[runID]; ok && prev.lastSeq > prevSeq {
+		prevSeq = prev.lastSeq
+	}
+	nextSeq := prevSeq + 1
+	p.terminalRuns[runID] = terminalRunRecord{
+		lastSeq:  nextSeq,
+		status:   status,
+		markedAt: now,
+	}
+	return nextSeq
 }
 
 func (p *Projector) getOrCreateLocked(meta RunProjectionMeta) *runStreamState {
@@ -735,6 +916,10 @@ func (p *Projector) HandleTextDeltaWithActiveCheck(rctx request.CTX, meta RunPro
 	var hydrated bool
 
 	p.mu.Lock()
+	if p.isRunTerminalLocked(meta.RunID) {
+		p.mu.Unlock()
+		return nil
+	}
 	existingStream := p.streams[meta.RunID]
 	needsHydrate := existingStream == nil || !existingStream.hydratedFromPost
 	p.mu.Unlock()
@@ -769,21 +954,13 @@ func (p *Projector) HandleTextDeltaWithActiveCheck(rctx request.CTX, meta RunPro
 	}
 
 	p.mu.Lock()
+	if p.isRunTerminalLocked(meta.RunID) {
+		p.mu.Unlock()
+		return nil
+	}
 	st := p.getOrCreateLocked(meta)
 	if !st.hydratedFromPost && hydrateResolved {
-		st.text.Reset()
-		if hydratedMsg != "" {
-			st.text.WriteString(hydratedMsg)
-		}
-		if st.pendingTail.Len() > 0 {
-			st.text.WriteString(st.pendingTail.String())
-			st.pendingTail.Reset()
-		}
-		st.hydratedFromPost = true
-		st.hasInflightFlush = false
-		st.flushBase = ""
-		st.flushTail = ""
-		st.flushTarget = ""
+		st.reconcileHydratedTextLocked(hydratedMsg)
 	}
 	if st.hydratedFromPost {
 		st.text.WriteString(delta)
@@ -825,19 +1002,7 @@ func (p *Projector) HandleTextDeltaWithActiveCheck(rctx request.CTX, meta RunPro
 					}
 					p.mu.Lock()
 					if !st.hydratedFromPost {
-						st.text.Reset()
-						if retryMsg != "" {
-							st.text.WriteString(retryMsg)
-						}
-						if st.pendingTail.Len() > 0 {
-							st.text.WriteString(st.pendingTail.String())
-							st.pendingTail.Reset()
-						}
-						st.hydratedFromPost = true
-						st.hasInflightFlush = false
-						st.flushBase = ""
-						st.flushTail = ""
-						st.flushTarget = ""
+						st.reconcileHydratedTextLocked(retryMsg)
 					}
 					fullText = st.text.String()
 					hydrated = st.hydratedFromPost
@@ -1015,14 +1180,30 @@ func (p *Projector) HandleRequestResolvedWithSiblings(
 	waitingStatus model.AgentRunStatus,
 	pendingSiblings []*model.AgentRuntimeRequest,
 ) {
-	if req == nil {
-		return
-	}
+	_ = p.HandleRequestResolvedWithSiblingsContext(context.Background(), meta, req, keepWaiting, waitingStatus, pendingSiblings)
+}
 
-	p.PublishRequestResolvedEvent(meta, req)
+// HandleRequestResolvedWithSiblingsContext is the context-bounded variant used inside fenced SQL
+// transactions so a stalled WebSocket hub broadcast hits ctx.Done() promptly and releases database
+// row locks, and strictly suppresses delayed "continue" for runs already marked terminal (Majors #4 & #5).
+func (p *Projector) HandleRequestResolvedWithSiblingsContext(
+	ctx context.Context,
+	meta RunProjectionMeta,
+	req *model.AgentRuntimeRequest,
+	keepWaiting bool,
+	waitingStatus model.AgentRunStatus,
+	pendingSiblings []*model.AgentRuntimeRequest,
+) error {
+	if req == nil {
+		return nil
+	}
 
 	tcs := runtimeRequestToToolCalls(req)
 	p.mu.Lock()
+	if p.isRunTerminalLocked(meta.RunID) {
+		p.mu.Unlock()
+		return nil
+	}
 	_, existed := p.streams[meta.RunID]
 	st := p.getOrCreateLocked(meta)
 	if keepWaiting {
@@ -1074,23 +1255,31 @@ func (p *Projector) HandleRequestResolvedWithSiblings(
 	toolCallsJSON, _ := marshalProjectedToolCalls(st.toolCalls, maxProjectedToolCallsBytes)
 	p.mu.Unlock()
 
-	p.publishRequestResolvedStreamUpdates(meta, seq, toolCallsJSON, !keepWaiting)
+	if err := p.publishRequestResolvedEventContext(ctx, meta, req); err != nil {
+		return err
+	}
+	return p.publishRequestResolvedStreamUpdatesContext(ctx, meta, seq, toolCallsJSON, !keepWaiting)
 }
 
 // PublishRequestResolvedEvent publishes the runtime_request_resolved WebSocket event
 // without mutating or creating any local in-memory stream entry.
 func (p *Projector) PublishRequestResolvedEvent(meta RunProjectionMeta, req *model.AgentRuntimeRequest) {
+	_ = p.publishRequestResolvedEventContext(context.Background(), meta, req)
+}
+
+func (p *Projector) publishRequestResolvedEventContext(ctx context.Context, meta RunProjectionMeta, req *model.AgentRuntimeRequest) error {
 	if p == nil || req == nil {
-		return
+		return nil
 	}
 	if p.publisher != nil && meta.OwnerUserID != "" {
 		evt := model.NewWebSocketEvent(model.WebsocketEventAgentRuntimeRequestResolved, "", "", meta.OwnerUserID, nil, "")
 		evt.Add("request", req)
-		p.publisher.Publish(evt)
+		return p.publishEventContext(ctx, evt)
 	}
+	return nil
 }
 
-func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, seq int64, toolCallsJSON []byte, emitContinue bool) {
+func (p *Projector) publishRequestResolvedStreamUpdatesContext(ctx context.Context, meta RunProjectionMeta, seq int64, toolCallsJSON []byte, emitContinue bool) error {
 	toolPayload := map[string]any{
 		"post_id":   meta.ResponsePostID,
 		"control":   "tool_call",
@@ -1103,10 +1292,12 @@ func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, 
 	if meta.RunID != "" {
 		toolPayload["run_id"] = meta.RunID
 	}
-	p.publishToolCallStatus(meta.OwnerUserID, toolPayload)
+	if err := p.publishToolCallStatusContext(ctx, meta.OwnerUserID, toolPayload); err != nil {
+		return err
+	}
 
 	if !emitContinue {
-		return
+		return nil
 	}
 	continuePayload := map[string]any{
 		"post_id": meta.ResponsePostID,
@@ -1119,7 +1310,7 @@ func (p *Projector) publishRequestResolvedStreamUpdates(meta RunProjectionMeta, 
 	if meta.RunID != "" {
 		continuePayload["run_id"] = meta.RunID
 	}
-	p.publishPostUpdate(meta.OwnerUserID, continuePayload)
+	return p.publishPostUpdateContext(ctx, meta.OwnerUserID, continuePayload)
 }
 
 // HandleRunTerminal finalizes the assistant post in Postgres, emits end/cancel WS events,
@@ -1192,19 +1383,7 @@ func (p *Projector) PersistRunTerminal(
 			if exists && st != nil {
 				p.mu.Lock()
 				if !st.hydratedFromPost {
-					st.text.Reset()
-					if baseMsg != "" {
-						st.text.WriteString(baseMsg)
-					}
-					if st.pendingTail.Len() > 0 {
-						st.text.WriteString(st.pendingTail.String())
-						st.pendingTail.Reset()
-					}
-					st.hydratedFromPost = true
-					st.hasInflightFlush = false
-					st.flushBase = ""
-					st.flushTail = ""
-					st.flushTarget = ""
+					st.reconcileHydratedTextLocked(baseMsg)
 				}
 				p.mu.Unlock()
 			} else {
@@ -1245,9 +1424,11 @@ func (p *Projector) PersistRunTerminal(
 			if fullText == "" {
 				fullText = finalTextFallback
 			}
+		} else if status == model.AgentRunStatusCompleted {
+			// On a cold pod (!startedFresh), an authoritative nonempty final_text from run.completed
+			// ALWAYS supersedes any stale DB checkpoint (even if shorter or rewritten, Major #7).
+			fullText = finalTextFallback
 		} else if fullText == "" || len(finalTextFallback) >= len(fullText) || strings.HasPrefix(finalTextFallback, fullText) {
-			// On a cold pod (!startedFresh) that hydrated from a stale DB checkpoint (e.g. "hel"),
-			// prefer the runner's authoritative final_text (e.g. "hello") instead of truncating (Major #7).
 			fullText = finalTextFallback
 		}
 	}
@@ -1308,6 +1489,21 @@ func (p *Projector) FinalizeTerminalPostWithoutLiveStream(
 	safeErrorMessage string,
 	errorCode ...string,
 ) (string, error) {
+	return p.FinalizeTerminalPostWithSnapshot(rctx, meta, status, preservedMessage, nil, safeErrorMessage, errorCode...)
+}
+
+// FinalizeTerminalPostWithSnapshot updates a response post with terminal metadata and any
+// detached warm non-text state (reasoning, tool calls, annotations) while NEVER inserting a
+// new live stream entry into p.streams (Major #8).
+func (p *Projector) FinalizeTerminalPostWithSnapshot(
+	rctx request.CTX,
+	meta RunProjectionMeta,
+	status model.AgentRunStatus,
+	preservedMessage string,
+	snap *DetachedRunSnapshot,
+	safeErrorMessage string,
+	errorCode ...string,
+) (string, error) {
 	p.DropRunStream(meta.RunID)
 
 	fullText := preservedMessage
@@ -1330,6 +1526,21 @@ func (p *Projector) FinalizeTerminalPostWithoutLiveStream(
 		if structured := ClassifyAgentFailureWithCode(rawErrorCode, safeErrorMessage, p.nowFn()); structured != nil {
 			props["agent_error_code"] = string(structured.Code)
 			props["agent_error_structured"] = structured.ToPropMap()
+		}
+	}
+	if snap != nil {
+		if snap.Reasoning != "" {
+			props["reasoning_summary"] = snap.Reasoning
+		}
+		if len(snap.ToolCalls) > 0 {
+			if raw, err := marshalProjectedToolCalls(snap.ToolCalls, maxProjectedToolCallsBytes); err == nil {
+				props["tool_calls"] = string(raw)
+			}
+		}
+		if len(snap.Annotations) > 0 {
+			if raw, err := json.Marshal(snap.Annotations); err == nil {
+				props["annotations"] = string(raw)
+			}
 		}
 	}
 
@@ -1387,21 +1598,6 @@ func (p *Projector) PreparePreCASFlush(runID string, persistedMsg string) (merge
 		return "", false, false
 	}
 	if st.hasInflightFlush {
-		if persistedMsg == st.flushTarget {
-			// Prior indeterminate UpdateResponsePost ALREADY committed flushTarget in Postgres!
-			rem := strings.TrimPrefix(st.pendingTail.String(), st.flushTail)
-			st.text.Reset()
-			st.text.WriteString(st.flushTarget)
-			st.text.WriteString(rem)
-			st.pendingTail.Reset()
-			st.hydratedFromPost = true
-			st.hasInflightFlush = false
-			st.flushBase = ""
-			st.flushTail = ""
-			st.flushTarget = ""
-			full := st.text.String()
-			return full, full != persistedMsg, true
-		}
 		if persistedMsg == st.flushBase {
 			// Prior UpdateResponsePost did NOT commit; retry with current pendingTail.
 			tail := st.pendingTail.String()
@@ -1413,18 +1609,9 @@ func (p *Projector) PreparePreCASFlush(runID string, persistedMsg string) (merge
 			st.flushTarget = target
 			return target, target != persistedMsg, true
 		}
-		// Persisted post changed concurrently to another value: consume flushTail conservatively
-		// without duplicating it and preserve only any newer deltas beyond flushTail.
-		rem := strings.TrimPrefix(st.pendingTail.String(), st.flushTail)
-		st.text.Reset()
-		st.text.WriteString(persistedMsg)
-		st.text.WriteString(rem)
-		st.pendingTail.Reset()
-		st.hydratedFromPost = true
-		st.hasInflightFlush = false
-		st.flushBase = ""
-		st.flushTail = ""
-		st.flushTarget = ""
+		// Either persistedMsg == st.flushTarget (indeterminate write committed!) or another writer
+		// updated the post concurrently: reconcile centrally via reconcileHydratedTextLocked (Major #6).
+		st.reconcileHydratedTextLocked(persistedMsg)
 		full := st.text.String()
 		return full, full != persistedMsg, true
 	}
@@ -1498,7 +1685,46 @@ func (p *Projector) DropRunStream(runID string) {
 	st.postMu.Unlock()
 }
 
-// PublishRunTerminal clears in-memory stream state and publishes WS end/cancel + conversation_updated.
+// DetachStreamSnapshot atomically removes runID from p.streams, marks it finalized, records its
+// last sequence for monotonic terminal publication, and returns its full detached snapshot
+// (text + hydration/flush origin + reasoning + tool calls + annotations, Major #8).
+func (p *Projector) DetachStreamSnapshot(runID string) (*DetachedRunSnapshot, bool) {
+	if p == nil || runID == "" {
+		return nil, false
+	}
+	p.mu.Lock()
+	st, ok := p.streams[runID]
+	if ok && st != nil {
+		delete(p.streams, runID)
+	}
+	p.mu.Unlock()
+	if !ok || st == nil {
+		return nil, false
+	}
+	st.postMu.Lock()
+	p.mu.Lock()
+	st.finalized = true
+	snap := st.detachSnapshotLocked()
+	if st.seq > 0 {
+		if p.terminalRuns == nil {
+			p.terminalRuns = make(map[string]terminalRunRecord)
+		}
+		if prev, exists := p.terminalRuns[runID]; !exists || st.seq > prev.lastSeq {
+			p.terminalRuns[runID] = terminalRunRecord{
+				lastSeq:  st.seq,
+				status:   model.AgentRunStatusInterrupted,
+				markedAt: p.nowFn(),
+			}
+		}
+	}
+	p.mu.Unlock()
+	st.postMu.Unlock()
+	return snap, true
+}
+
+// PublishRunTerminal clears in-memory stream state, records terminal absorbing state with a
+// strictly monotonic sequence (>= 1 even when bulk cancel already detached the stream), and
+// publishes WS end/cancel + conversation_updated (Major #5).
 // Call ONLY after UpdateRunStatus has committed the terminal state in Postgres.
 func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.AgentRunStatus, fullText string) {
 	var seq int64
@@ -1506,18 +1732,22 @@ func (p *Projector) PublishRunTerminal(meta RunProjectionMeta, status model.Agen
 	st, ok := p.streams[meta.RunID]
 	p.mu.Unlock()
 
-	if ok {
+	if ok && st != nil {
 		st.postMu.Lock()
 		p.mu.Lock()
 		st.finalized = true
 		st.status = status
-		st.seq++
-		seq = st.seq
+		seq = p.recordTerminalSeqLocked(meta.RunID, status, st.seq)
+		st.seq = seq
 		if cur, exists := p.streams[meta.RunID]; exists && cur == st {
 			delete(p.streams, meta.RunID)
 		}
 		p.mu.Unlock()
 		st.postMu.Unlock()
+	} else if meta.RunID != "" {
+		p.mu.Lock()
+		seq = p.recordTerminalSeqLocked(meta.RunID, status, 0)
+		p.mu.Unlock()
 	}
 
 	control := "end"
@@ -1562,38 +1792,29 @@ func (p *Projector) CancelStreamsForRuns(rctx request.CTX, runIDs []string, reas
 	}
 }
 
-// CancelRunWithResult immediately removes any live stream entry from p.streams (NEVER inserting a
-// phantom live stream on failure), attempts to finalize the response post preserving authoritative
-// persisted text + any buffered local deltas, ALWAYS publishes the terminal WS cancel control so
-// clients stop streaming, and returns any post-read/update error so callers retain durable post
-// repair markers and schedule retries (Major #8).
-func (p *Projector) CancelRunWithResult(rctx request.CTX, meta RunProjectionMeta, reason string) (string, error) {
+// CancelRunWithResult immediately detaches any live stream entry from p.streams (NEVER inserting a
+// phantom live stream on failure), merges any local or remote DetachedRunSnapshot (preserving
+// unhydrated tails, in-flight flush reconciliation, reasoning, tool calls, and annotations),
+// ALWAYS publishes the terminal WS cancel control with a valid monotonic seq, and returns the
+// full DetachedRunSnapshot + any post-read/update error for durable retry repair (Majors #5 & #8).
+func (p *Projector) CancelRunWithResult(rctx request.CTX, meta RunProjectionMeta, reason string) (*DetachedRunSnapshot, error) {
+	return p.CancelRunWithSnapshot(rctx, meta, nil, reason)
+}
+
+func (p *Projector) CancelRunWithSnapshot(rctx request.CTX, meta RunProjectionMeta, remoteSnap *DetachedRunSnapshot, reason string) (*DetachedRunSnapshot, error) {
 	if meta.RunID == "" {
-		return "", nil
+		return nil, nil
 	}
 
-	p.mu.Lock()
-	st, existed := p.streams[meta.RunID]
-	if existed && st != nil {
-		delete(p.streams, meta.RunID)
-	}
-	p.mu.Unlock()
-
-	var (
-		localText string
-		hydrated  bool
-	)
-	if existed && st != nil {
-		st.postMu.Lock()
-		p.mu.Lock()
-		st.finalized = true
-		hydrated = st.hydratedFromPost
-		localText = st.fullTextLocked()
-		p.mu.Unlock()
-		st.postMu.Unlock()
+	snap, existed := p.DetachStreamSnapshot(meta.RunID)
+	if !existed || snap == nil {
+		snap = remoteSnap
 	}
 
-	preservedText := localText
+	preservedText := ""
+	if snap != nil {
+		preservedText = snap.Text
+	}
 	postMissing := false
 	alreadyFinalized := false
 	if p.postReader != nil && meta.ResponsePostID != "" {
@@ -1602,27 +1823,16 @@ func (p *Projector) CancelRunWithResult(rctx request.CTX, meta RunProjectionMeta
 			if isStoreNotFound(postErr) {
 				postMissing = true
 			} else {
-				// Always publish cancel so clients clear streaming UI, and return error so
-				// durable post-repair retries once GetPost recovers (Major #8).
-				p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, localText)
-				return localText, postErr
+				// Always publish cancel (with valid monotonic seq) so clients clear streaming UI,
+				// and return the full DetachedRunSnapshot + error so durable repair merges the
+				// unhydrated tail and non-text state once GetPost recovers (Majors #5 & #8).
+				p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, preservedText)
+				return snap, postErr
 			}
 		} else if post == nil || post.DeleteAt != 0 {
 			postMissing = true
 		} else {
-			if existed {
-				if hydrated {
-					if len(post.Message) > len(localText) {
-						preservedText = post.Message
-					} else {
-						preservedText = localText
-					}
-				} else {
-					preservedText = post.Message + localText
-				}
-			} else {
-				preservedText = post.Message
-			}
+			preservedText = mergeDetachedSnapshotText(post.Message, snap)
 			if statusStr, _ := post.GetProp("harness_status").(string); model.AgentRunStatus(statusStr).IsTerminal() {
 				alreadyFinalized = true
 			}
@@ -1632,14 +1842,14 @@ func (p *Projector) CancelRunWithResult(rctx request.CTX, meta RunProjectionMeta
 	finalText := preservedText
 	if !postMissing && !alreadyFinalized {
 		var persistErr error
-		finalText, persistErr = p.FinalizeTerminalPostWithoutLiveStream(rctx, meta, model.AgentRunStatusInterrupted, preservedText, reason)
+		finalText, persistErr = p.FinalizeTerminalPostWithSnapshot(rctx, meta, model.AgentRunStatusInterrupted, preservedText, snap, reason)
 		if persistErr != nil && !isStoreNotFound(persistErr) {
 			p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, preservedText)
-			return preservedText, persistErr
+			return snap, persistErr
 		}
 	}
 	p.PublishRunTerminal(meta, model.AgentRunStatusInterrupted, finalText)
-	return finalText, nil
+	return snap, nil
 }
 
 // CancelRuns finalizes response posts and publishes WS cancel events for all provided runs,
@@ -1664,6 +1874,32 @@ func (p *Projector) PublishThreadUpdated(ownerUserID string, thread *model.Agent
 	p.publisher.Publish(evt)
 }
 
+func (p *Projector) publishEventContext(ctx context.Context, evt *model.WebSocketEvent) error {
+	if p.publisher == nil || evt == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ctxPub, ok := p.publisher.(ContextEventPublisher); ok {
+		return ctxPub.PublishWithContext(ctx, evt)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.publisher.Publish(evt)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (p *Projector) publishPostUpdate(ownerUserID string, data map[string]any) {
 	if p.publisher == nil || ownerUserID == "" {
 		return
@@ -1675,6 +1911,17 @@ func (p *Projector) publishPostUpdate(ownerUserID string, data map[string]any) {
 	p.publisher.Publish(evt)
 }
 
+func (p *Projector) publishPostUpdateContext(ctx context.Context, ownerUserID string, data map[string]any) error {
+	if p.publisher == nil || ownerUserID == "" {
+		return nil
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsPostUpdate, "", "", ownerUserID, nil, "")
+	for k, v := range data {
+		evt.Add(k, v)
+	}
+	return p.publishEventContext(ctx, evt)
+}
+
 func (p *Projector) publishToolCallStatus(ownerUserID string, data map[string]any) {
 	if p.publisher == nil || ownerUserID == "" {
 		return
@@ -1684,6 +1931,17 @@ func (p *Projector) publishToolCallStatus(ownerUserID string, data map[string]an
 		evt.Add(k, v)
 	}
 	p.publisher.Publish(evt)
+}
+
+func (p *Projector) publishToolCallStatusContext(ctx context.Context, ownerUserID string, data map[string]any) error {
+	if p.publisher == nil || ownerUserID == "" {
+		return nil
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsToolCallStatusUpdated, "", "", ownerUserID, nil, "")
+	for k, v := range data {
+		evt.Add(k, v)
+	}
+	return p.publishEventContext(ctx, evt)
 }
 
 func upsertToolCallLocked(st *runStreamState, tc AgentsToolCall) {

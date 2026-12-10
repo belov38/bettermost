@@ -179,44 +179,90 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 
 // --- Outbound routed command helpers (local fast-path -> live remote peer -> ErrRunnerNotConnected) ---
 
-// sendLocalStartTurnVerified enforces verified-absence admission at the exact start_turn send
-// boundary pinned to curGen: a pre-existing/recovered queued run (not freshly admitted on curGen)
-// MUST NOT be sent to a runner whose hello inventory is incomplete or unverified (protecting cold
-// pods with empty local dispatchedRuns maps across hello drain, timer drain, and remote RPC, Major #2).
-func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID string, payload ServerStartTurnPayload) (uint64, error) {
+// sendLocalStartTurnVerified enforces atomic claim/dispatch reservation and verified-absence
+// admission at the exact start_turn send boundary pinned to curGen under envMu + o.mu:
+//  1. If payload.RunID is already claimed (hello.active_runs) or dispatched/reserved on curGen,
+//     returns (curGen, nil) WITHOUT writing a duplicate server.start_turn!
+//  2. If freshlyAdmittedRemote is true and curGen completed a legacy incomplete hello, atomically
+//     records admittedOnGen[runID] = curGen so fresh remote StartTurn calls landing on non-owner
+//     Pod A succeed on owner Pod B's legacy socket (and subsequent retries stay admitted on curGen).
+//  3. Otherwise, pre-existing/recovered queued runs require a verified complete hello on curGen.
+//  4. Atomically reserves dispatchedRuns[runID] = curGen BEFORE releasing envMu, and rolls back
+//     the reservation ONLY on a definite CommandRejectedPreWrite error (Major #3).
+func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID string, payload ServerStartTurnPayload, freshlyAdmittedRemote bool) (uint64, error) {
 	if o.gateway == nil {
 		return 0, ErrRunnerNotConnected
 	}
-	curGen := o.gateway.CurrentConnGen(envID)
-	if curGen == 0 {
-		return 0, ErrRunnerNotConnected
+	var (
+		targetGen     uint64
+		alreadyActive bool
+		reserved      bool
+	)
+	_, reserveErr := o.gateway.WithEnvConnGen(envID, func(curGen uint64) (bool, error) {
+		if curGen == 0 {
+			return false, ErrRunnerNotConnected
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+
+		if payload.RunID != "" && o.dispatchedRuns[payload.RunID] == curGen {
+			targetGen = curGen
+			alreadyActive = true
+			return true, nil
+		}
+
+		verifiedHello := o.helloCompletedGen[envID] == curGen
+		legacyHelloReady := o.incompleteHelloGen[envID] == curGen
+		locallyAdmitted := payload.RunID != "" && o.admittedOnGen[payload.RunID] == curGen
+		if freshlyAdmittedRemote && legacyHelloReady && payload.RunID != "" {
+			o.admittedOnGen[payload.RunID] = curGen
+			locallyAdmitted = true
+		}
+		if !verifiedHello && !locallyAdmitted {
+			return false, ErrRunnerNotConnected
+		}
+
+		targetGen = curGen
+		if payload.RunID != "" {
+			o.dispatchedRuns[payload.RunID] = curGen
+			reserved = true
+		}
+		return true, nil
+	})
+	if reserveErr != nil {
+		return 0, reserveErr
 	}
-	o.mu.Lock()
-	verifiedHello := o.helloCompletedGen[envID] == curGen
-	freshlyAdmitted := payload.RunID != "" && o.admittedOnGen[payload.RunID] == curGen
-	o.mu.Unlock()
-	if !verifiedHello && !freshlyAdmitted {
-		return 0, ErrRunnerNotConnected
+	if alreadyActive {
+		return targetGen, nil
 	}
-	if err := o.gateway.SendCommandSyncForGen(ctx, envID, curGen, MsgServerStartTurn, payload); err != nil {
+
+	outcome, err := o.gateway.SendCommandSyncForGenWithOutcome(ctx, envID, targetGen, MsgServerStartTurn, payload)
+	if err != nil {
+		if reserved && outcome == CommandRejectedPreWrite && payload.RunID != "" {
+			o.mu.Lock()
+			if o.dispatchedRuns[payload.RunID] == targetGen {
+				delete(o.dispatchedRuns, payload.RunID)
+			}
+			o.mu.Unlock()
+		}
 		if errors.Is(err, ErrRunnerConnChanged) {
 			return 0, ErrRunnerNotConnected
 		}
 		return 0, err
 	}
-	return curGen, nil
+	return targetGen, nil
 }
 
-func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload) (uint64, bool, error) {
+func (o *Orchestrator) sendStartTurnToRunner(ctx context.Context, masterCtx request.CTX, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool) (uint64, bool, error) {
 	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload)
+		gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted)
 		return gen, false, err
 	}
 	if target := o.resolvePresentPeerForEnv(masterCtx, envID); target != "" {
 		if !o.runnerRouter.IsPeerLive(target) {
 			return 0, true, ErrPeerRoutingUnsupported
 		}
-		gen, err := o.runnerRouter.StartTurn(ctx, target, envID, payload)
+		gen, err := o.runnerRouter.StartTurnWithAdmission(ctx, target, envID, payload, freshlyAdmitted)
 		return gen, true, err
 	}
 	return 0, false, ErrRunnerNotConnected
@@ -360,8 +406,13 @@ func (o *Orchestrator) sendGenerateTitleToRunner(masterCtx request.CTX, envID st
 }
 
 func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env *model.AgentEnvironment, intentionalSuspend bool, cancelReason string) (bool, error) {
+	applied, _, err := o.closeEnvironmentAcrossClusterWithSnapshots(masterCtx, env, intentionalSuspend, cancelReason, false)
+	return applied, err
+}
+
+func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx request.CTX, env *model.AgentEnvironment, intentionalSuspend bool, cancelReason string, detachOnly bool) (bool, map[string]*DetachedRunSnapshot, error) {
 	if env == nil {
-		return true, nil
+		return true, nil, nil
 	}
 	// Fence token-rotation closes by the old token hash so a delayed close never kills a
 	// replacement runner using the rotated credential. Suspension/deletion/revocation passes
@@ -375,7 +426,7 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash)
 	}
 	if o.runnerRouter == nil {
-		return true, nil
+		return true, nil, nil
 	}
 	// Route CloseEnvironment to any remote peer named in ConnectedNodeId regardless of env.Status
 	// (including Provisioning/Waking sockets mid-hello and Degraded environments with active
@@ -384,26 +435,26 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	if target == "" || target == o.nodeID {
 		fresh, gErr := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id)
 		if gErr != nil {
-			return false, gErr
+			return false, nil, gErr
 		}
 		if fresh != nil {
 			target = strings.TrimSpace(fresh.ConnectedNodeId)
 		}
 	}
 	if target == "" || target == o.nodeID {
-		return true, nil
+		return true, nil, nil
 	}
 	if !o.runnerRouter.IsPeerLive(target) {
 		if o.runnerRouter.IsPeerPresent(target) {
-			return false, ErrPeerRoutingUnsupported
+			return false, nil, ErrPeerRoutingUnsupported
 		}
-		return false, ErrPeerUnavailable
+		return false, nil, ErrPeerUnavailable
 	}
 	baseCtx := context.Background()
 	if masterCtx != nil && masterCtx.Context() != nil {
 		baseCtx = masterCtx.Context()
 	}
-	applied, err := o.runnerRouter.CloseEnvironment(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash)
+	applied, remoteSnaps, err := o.runnerRouter.CloseEnvironmentWithSnapshots(baseCtx, target, env.Id, intentionalSuspend, cancelReason, expectedTokenHash, detachOnly)
 	if err != nil {
 		if o.host != nil && o.host.Logger() != nil {
 			o.host.Logger().Warn("Failed to route CloseEnvironment to peer node",
@@ -412,7 +463,7 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 				mlog.Err(err),
 			)
 		}
-		return false, err
+		return false, nil, err
 	}
 	if !applied && o.host != nil && o.host.Logger() != nil {
 		o.host.Logger().Debug("Remote CloseEnvironment fenced out by newer runner credential on peer",
@@ -420,7 +471,16 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 			mlog.String("target_node_id", target),
 		)
 	}
-	return true, nil
+	var snapMap map[string]*DetachedRunSnapshot
+	if len(remoteSnaps) > 0 {
+		snapMap = make(map[string]*DetachedRunSnapshot, len(remoteSnaps))
+		for _, s := range remoteSnaps {
+			if s != nil && s.RunID != "" {
+				snapMap[s.RunID] = s
+			}
+		}
+	}
+	return true, snapMap, nil
 }
 
 func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx request.CTX, envID, runID string) (*RunStreamSnapshot, bool) {
@@ -472,6 +532,10 @@ func (o *Orchestrator) getRunStreamSnapshotForEnv(ctx context.Context, masterCtx
 // --- LocalRunnerCommandHandler implementation (strictly single-hop local execution) ---
 
 func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, payload ServerStartTurnPayload) (uint64, error) {
+	return o.HandleRemoteStartTurnWithAdmission(ctx, envID, payload, false)
+}
+
+func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, envID string, payload ServerStartTurnPayload, freshlyAdmitted bool) (uint64, error) {
 	if o.gateway == nil {
 		return 0, ErrRunnerNotConnected
 	}
@@ -566,7 +630,7 @@ func (o *Orchestrator) HandleRemoteStartTurn(ctx context.Context, envID string, 
 		}
 	}
 
-	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload)
+	gen, err := o.sendLocalStartTurnVerified(ctx, envID, payload, freshlyAdmitted)
 	if err != nil {
 		return 0, err
 	}
@@ -721,16 +785,29 @@ func (o *Orchestrator) HandleRemoteGenerateTitle(envID string, payload ServerGen
 }
 
 func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool {
+	applied, _ := o.HandleRemoteCloseEnvironmentWithSnapshots(envID, intentionalSuspend, cancelReason, expectedTokenHash, false)
+	return applied
+}
+
+func (o *Orchestrator) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool) (bool, []*DetachedRunSnapshot) {
 	applied := true
 	if o.gateway != nil {
 		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash)
 	}
-	if applied && intentionalSuspend && cancelReason != "" {
-		var logger mlog.LoggerIFace
-		if o.host != nil {
-			logger = o.host.Logger()
+	if applied && intentionalSuspend {
+		if detachOnly {
+			// Cross-pod force-suspend/delete caller will finalize posts & clear repair markers
+			// using our detached warm buffers (text + unhydrated tail + reasoning + tool calls +
+			// annotations) so cold Pod B never overwrites warm Pod A's buffered state (Major #8).
+			return applied, o.detachTrackedEnvStreams(envID)
 		}
-		o.cancelTrackedEnvStreams(store.RequestContextWithMaster(request.EmptyContext(logger)), envID, sanitizeRunErrorMessage(cancelReason))
+		if cancelReason != "" {
+			var logger mlog.LoggerIFace
+			if o.host != nil {
+				logger = o.host.Logger()
+			}
+			o.cancelTrackedEnvStreams(store.RequestContextWithMaster(request.EmptyContext(logger)), envID, sanitizeRunErrorMessage(cancelReason))
+		}
 	}
-	return applied
+	return applied, nil
 }

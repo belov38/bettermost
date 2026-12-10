@@ -91,7 +91,7 @@ type RunnerGatewayConfig struct {
 	OnProviderAuthProgress  func(ctx context.Context, envID string, connGen uint64, progress *RunnerProviderAuthProgressPayload)
 	OnDisconnectExpired     func(ctx context.Context, envID string)
 	OnDisconnectExpiredGen  func(ctx context.Context, envID string, expiredGen uint64)
-	OnDisconnectExpiredRuns func(ctx context.Context, envID string, expiredGen uint64, interruptedRunIDs []string)
+	OnDisconnectExpiredRuns func(ctx context.Context, envID string, expiredGen uint64, interruptedRuns []*model.AgentRun)
 }
 
 type envRunKey struct {
@@ -1341,7 +1341,11 @@ func (g *RunnerGateway) handleHello(conn *runnerConn, envMsg *Envelope) {
 	})
 
 	providers, _ := g.cfg.Store.ListProviderInstancesByEnv(rctx, conn.envID)
-	g.publishEnvStatusForGen(conn.gen, conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers, effectiveWorkspaceRoot)
+	var statusRev int64
+	if committedEnv, envErr := g.cfg.Store.GetEnvironment(rctx, conn.envID); envErr == nil && committedEnv != nil {
+		statusRev = committedEnv.UpdateAt
+	}
+	g.publishEnvStatusForGen(conn.gen, conn.ownerUserID, conn.envID, model.AgentEnvStatusReady, now, providers, effectiveWorkspaceRoot, statusRev)
 
 	g.mu.Lock()
 	onReadyInfo := g.cfg.OnRunnerReadyWithInfo
@@ -1700,7 +1704,11 @@ func (g *RunnerGateway) handleDisconnect(conn *runnerConn) {
 		g.mu.Unlock()
 		return
 	}
-	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "")
+	var degradedRev int64
+	if freshEnv, gErr := g.cfg.Store.GetEnvironment(rctx, envID); gErr == nil && freshEnv != nil {
+		degradedRev = freshEnv.UpdateAt
+	}
+	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "", degradedRev)
 }
 
 func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expectedGen uint64, authTokenHash string) {
@@ -1764,47 +1772,27 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	now := model.GetMillis()
 	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
 
-	// Snapshot the exact active runs BEFORE running SQL-fenced interruption under emu so the
-	// post-emu callback operates strictly on this immutable interrupted run set and can NEVER
-	// touch a gen-2 run admitted after emu.Unlock() (Major #1).
-	preRuns, listErr := g.cfg.Store.ListActiveRunsByEnvironment(rctx, envID, false)
-	if listErr != nil {
-		g.logger().Warn("Failed to snapshot active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(listErr))
-		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
-		emu.Unlock()
-		return
-	}
-	interruptedRunIDs := make([]string, 0, len(preRuns))
-	for _, r := range preRuns {
-		if r != nil && r.Id != "" {
-			interruptedRunIDs = append(interruptedRunIDs, r.Id)
-		}
-	}
-
-	// SQL-fenced by connectednodeid == g.cfg.NodeID so if another HA node already accepted the runner,
-	// zero live runs or pending requests on the new node are touched.
-	// Encode the durable post-repair marker so any post-persistence failure in the callback
-	// recovers automatically via orphan-post repair (Major #8).
-	if _, err := g.cfg.Store.InterruptAllActiveRunsForNode(rctx, envID, g.cfg.NodeID, model.EncodePostRepairMarker("runner_disconnected"), sanitizeRunErrorMessage("runner_disconnected"), now); err != nil {
-		g.logger().Warn("Failed to interrupt active runs on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
-		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
-		emu.Unlock()
-		return
-	}
-	if _, err := g.cfg.Store.ExpireAllPendingRequestsForNode(rctx, envID, g.cfg.NodeID, now); err != nil {
-		g.logger().Warn("Failed to expire pending requests on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
-		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
-		emu.Unlock()
-		return
-	}
-	cleared, err := g.cfg.Store.ClearEnvironmentConnectedNodeIfMatches(rctx, envID, g.cfg.NodeID, model.AgentEnvStatusDegraded, now)
+	// Single atomic, bounded PostgreSQL transaction: locks AgentEnvironments FOR UPDATE, verifies
+	// ConnectedNodeId == g.cfg.NodeID, interrupts ONLY still-active runs via UPDATE ... RETURNING,
+	// expires pending/undelivered requests, and clears ConnectedNodeId + sets status='degraded'
+	// with a monotonic UpdateAt status_revision. Because all 4 steps commit or roll back atomically,
+	// a run that completed just before cleanup is NEVER returned in InterruptedRuns and retry after
+	// rollback never loses interrupted run IDs (Majors #1, #2, #4).
+	res, err := g.cfg.Store.ExpireDisconnectedEnvironmentForNode(
+		rctx,
+		envID,
+		g.cfg.NodeID,
+		model.EncodePostRepairMarker("runner_disconnected"),
+		sanitizeRunErrorMessage("runner_disconnected"),
+		now,
+	)
 	if err != nil {
-		g.logger().Warn("Failed to clear connected node on disconnect timeout; retrying", mlog.String("env_id", envID), mlog.Err(err))
+		g.logger().Warn("Failed atomic disconnect-timeout cleanup; retrying", mlog.String("env_id", envID), mlog.Err(err))
 		g.rescheduleGraceRetry(envID, ownerUserID, expectedGen, entry.authTokenHash)
 		emu.Unlock()
 		return
 	}
-	if !cleared {
+	if res == nil || !res.Cleared {
 		// Another HA node already claimed this environment; do not mark cursors terminal or emit stale events.
 		emu.Unlock()
 		return
@@ -1819,19 +1807,21 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 	}
 
 	if onExpiredRuns != nil {
-		onExpiredRuns(context.Background(), envID, expectedGen, interruptedRunIDs)
+		onExpiredRuns(context.Background(), envID, expectedGen, res.InterruptedRuns)
 	} else if onExpiredGen != nil {
 		onExpiredGen(context.Background(), envID, expectedGen)
 	} else if onExpired != nil {
 		onExpired(context.Background(), envID)
 	}
 
-	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "")
+	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "", res.StatusRevision)
 }
 
 // publishEnvStatusForGen orders generation-scoped environment status publications under a
-// dedicated leaf lock (statusPubMu) so a delayed gen-1 degraded broadcast after gen-2 connects
-// and publishes ready is suppressed and NEVER overwrites gen-2's ready status (Major #1).
+// dedicated leaf lock (statusPubMu), checks authoritative master DB status across pods before
+// broadcasting degraded (so a delayed Pod A grace expiry after Pod B accepted the runner NEVER
+// broadcasts stale degraded), and attaches the monotonic status_revision so clients also drop
+// any out-of-order stale events delivered asynchronously across cluster nodes (Major #2).
 func (g *RunnerGateway) publishEnvStatusForGen(
 	connGen uint64,
 	ownerUserID string,
@@ -1840,6 +1830,7 @@ func (g *RunnerGateway) publishEnvStatusForGen(
 	lastHeartbeatAt int64,
 	providers []*model.AgentProviderInstance,
 	workspaceRoot string,
+	statusRevision int64,
 ) {
 	g.statusPubMu.Lock()
 	defer g.statusPubMu.Unlock()
@@ -1853,12 +1844,24 @@ func (g *RunnerGateway) publishEnvStatusForGen(
 		if maxGen > connGen || (cur != nil && cur.gen >= connGen) {
 			return
 		}
+		if g.cfg.Store != nil {
+			rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+			if freshEnv, err := g.cfg.Store.GetEnvironment(rctx, envID); err == nil && freshEnv != nil {
+				// Another pod accepted the runner (ConnectedNodeId != "" or Ready) or a newer
+				// status revision committed after our degraded transition: suppress stale degraded!
+				if strings.TrimSpace(freshEnv.ConnectedNodeId) != "" ||
+					freshEnv.Status == model.AgentEnvStatusReady ||
+					(statusRevision > 0 && freshEnv.UpdateAt > statusRevision) {
+					return
+				}
+			}
+		}
 	} else if status == model.AgentEnvStatusReady {
 		if cur == nil || cur.gen != connGen || maxGen > connGen {
 			return
 		}
 	}
-	g.publishEnvironmentStatusWithWorkspaceRoot(ownerUserID, envID, status, lastHeartbeatAt, providers, workspaceRoot)
+	g.publishEnvironmentStatusWithRevision(ownerUserID, envID, status, lastHeartbeatAt, providers, workspaceRoot, statusRevision)
 }
 
 func (g *RunnerGateway) publishEnvironmentStatus(
@@ -1868,7 +1871,14 @@ func (g *RunnerGateway) publishEnvironmentStatus(
 	lastHeartbeatAt int64,
 	providers []*model.AgentProviderInstance,
 ) {
-	g.publishEnvironmentStatusWithWorkspaceRoot(ownerUserID, envID, status, lastHeartbeatAt, providers, "")
+	var statusRev int64
+	if g.cfg.Store != nil && envID != "" {
+		rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+		if freshEnv, err := g.cfg.Store.GetEnvironment(rctx, envID); err == nil && freshEnv != nil {
+			statusRev = freshEnv.UpdateAt
+		}
+	}
+	g.publishEnvironmentStatusWithRevision(ownerUserID, envID, status, lastHeartbeatAt, providers, "", statusRev)
 }
 
 func (g *RunnerGateway) publishEnvironmentStatusWithWorkspaceRoot(
@@ -1879,6 +1889,25 @@ func (g *RunnerGateway) publishEnvironmentStatusWithWorkspaceRoot(
 	providers []*model.AgentProviderInstance,
 	workspaceRoot string,
 ) {
+	var statusRev int64
+	if g.cfg.Store != nil && envID != "" {
+		rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+		if freshEnv, err := g.cfg.Store.GetEnvironment(rctx, envID); err == nil && freshEnv != nil {
+			statusRev = freshEnv.UpdateAt
+		}
+	}
+	g.publishEnvironmentStatusWithRevision(ownerUserID, envID, status, lastHeartbeatAt, providers, workspaceRoot, statusRev)
+}
+
+func (g *RunnerGateway) publishEnvironmentStatusWithRevision(
+	ownerUserID string,
+	envID string,
+	status model.AgentEnvironmentStatus,
+	lastHeartbeatAt int64,
+	providers []*model.AgentProviderInstance,
+	workspaceRoot string,
+	statusRevision int64,
+) {
 	if g.cfg.Publisher == nil || ownerUserID == "" {
 		return
 	}
@@ -1886,6 +1915,9 @@ func (g *RunnerGateway) publishEnvironmentStatusWithWorkspaceRoot(
 	evt.Add("environment_id", envID)
 	evt.Add("status", string(status))
 	evt.Add("last_heartbeat_at", lastHeartbeatAt)
+	if statusRevision > 0 {
+		evt.Add("status_revision", statusRevision)
+	}
 	if workspaceRoot != "" {
 		evt.Add("workspace_root", workspaceRoot)
 	}

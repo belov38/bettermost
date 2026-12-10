@@ -1848,7 +1848,7 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 
 			fenceDone := make(chan error, 1)
 			go func() {
-				executed, fErr := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-a", true, func() error {
+				executed, fErr := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-a", true, func(_ context.Context) error {
 					close(insideFn)
 					<-releaseFn
 					orderMu.Lock()
@@ -1894,7 +1894,7 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 
 			// 2) After InterruptAllActiveRuns committed terminal status, ExecuteFencedForEnvAndRun MUST abort!
 			calledAfterCancel := false
-			executedAfterCancel, err := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-a", true, func() error {
+			executedAfterCancel, err := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run.Id, "pod-a", true, func(_ context.Context) error {
 				calledAfterCancel = true
 				return nil
 			})
@@ -1911,13 +1911,109 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, hs.UpdateEnvironmentStatus(rctx, env.Id, model.AgentEnvStatusReady, "pod-b", now+20))
 			calledAfterHandoff := false
-			executedAfterHandoff, err := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run2.Id, "pod-a", true, func() error {
+			executedAfterHandoff, err := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run2.Id, "pod-a", true, func(_ context.Context) error {
 				calledAfterHandoff = true
 				return nil
 			})
 			require.NoError(t, err)
 			assert.False(t, executedAfterHandoff)
 			assert.False(t, calledAfterHandoff)
+
+			// 4) Stalled publication callback hits bounded pubCtx deadline and releases PG locks promptly!
+			startStall := time.Now()
+			executedStalled, stallErr := hs.ExecuteFencedForEnvAndRun(rctx, env.Id, run2.Id, "pod-b", true, func(pubCtx context.Context) error {
+				<-pubCtx.Done()
+				return pubCtx.Err()
+			})
+			elapsedStall := time.Since(startStall)
+			assert.False(t, executedStalled)
+			assert.ErrorIs(t, stallErr, context.DeadlineExceeded)
+			assert.Less(t, elapsedStall, 2*time.Second, "stalled callback must abort promptly via bounded pubCtx")
+
+			// Verify PG row lock was released cleanly by running InterruptAllActiveRunsReturning immediately!
+			completedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id,
+				DriverKind:    model.AgentDriverCodex,
+				Status:        model.AgentRunStatusCompleted,
+			})
+			require.NoError(t, err)
+			returnedRuns, err := hs.InterruptAllActiveRunsReturning(rctx, env.Id, "environment_suspended", "Suspended", now+30)
+			require.NoError(t, err)
+			require.Len(t, returnedRuns, 1, "InterruptAllActiveRunsReturning must return ONLY runs transitioned from active -> interrupted")
+			assert.Equal(t, run2.Id, returnedRuns[0].Id)
+			stillCompleted, err := hs.GetRun(rctx, completedRun.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusCompleted, stillCompleted.Status)
+		})
+
+		t.Run("ExpireDisconnectedEnvironmentForNode_AtomicReturningAndCompletedRunPreserved", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:     model.NewId(),
+				Name:            "R16 M1 Atomic Grace Env",
+				ProvisionerKind: model.AgentProvisionerExternal,
+				Status:          model.AgentEnvStatusDegraded,
+				ConnectedNodeId: "pod-a",
+				AuthTokenHash:   model.NewId(),
+			})
+			require.NoError(t, err)
+			initialUpdateAt := env.UpdateAt
+
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+
+			activeRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusWaitingApproval,
+			})
+			require.NoError(t, err)
+			completedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId: th.Id, DriverKind: model.AgentDriverCodex, Status: model.AgentRunStatusCompleted,
+			})
+			require.NoError(t, err)
+			pendReq, err := hs.SaveRuntimeRequest(rctx, &model.AgentRuntimeRequest{
+				RunId: activeRun.Id, AgentThreadId: th.Id, NativeRequestId: "r16_m1_pend",
+				Kind: model.AgentRuntimeRequestKindApproval, Status: model.AgentRuntimeRequestStatusPending,
+				Payload: json.RawMessage(`{}`),
+			})
+			require.NoError(t, err)
+
+			// Wrong node MUST NOT clear ownership, interrupt runs, or expire requests!
+			wrongRes, err := hs.ExpireDisconnectedEnvironmentForNode(rctx, env.Id, "wrong-pod", model.EncodePostRepairMarker("runner_disconnected"), "Disconnected", now+10)
+			require.NoError(t, err)
+			assert.False(t, wrongRes.Cleared)
+			assert.Empty(t, wrongRes.InterruptedRuns)
+			gotActiveBefore, _ := hs.GetRun(rctx, activeRun.Id)
+			assert.Equal(t, model.AgentRunStatusWaitingApproval, gotActiveBefore.Status)
+			gotReqBefore, _ := hs.GetRuntimeRequest(rctx, pendReq.Id)
+			assert.Equal(t, model.AgentRuntimeRequestStatusPending, gotReqBefore.Status)
+
+			// Matching node commits all 4 steps atomically: returns ONLY activeRun (NEVER completedRun),
+			// expires pendReq, clears ConnectedNodeId, and advances UpdateAt monotonically!
+			res, err := hs.ExpireDisconnectedEnvironmentForNode(rctx, env.Id, "pod-a", model.EncodePostRepairMarker("runner_disconnected"), "Disconnected", now+20)
+			require.NoError(t, err)
+			require.True(t, res.Cleared)
+			assert.Greater(t, res.StatusRevision, initialUpdateAt)
+			require.Len(t, res.InterruptedRuns, 1)
+			assert.Equal(t, activeRun.Id, res.InterruptedRuns[0].Id)
+
+			gotCompleted, err := hs.GetRun(rctx, completedRun.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRunStatusCompleted, gotCompleted.Status)
+			gotReqAfter, err := hs.GetRuntimeRequest(rctx, pendReq.Id)
+			require.NoError(t, err)
+			assert.Equal(t, model.AgentRuntimeRequestStatusExpired, gotReqAfter.Status)
+			gotEnvAfter, err := hs.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err)
+			assert.Empty(t, gotEnvAfter.ConnectedNodeId)
+			assert.Equal(t, model.AgentEnvStatusDegraded, gotEnvAfter.Status)
+			assert.Equal(t, res.StatusRevision, gotEnvAfter.UpdateAt)
 		})
 	})
 }

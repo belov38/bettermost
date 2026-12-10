@@ -469,6 +469,7 @@ type Orchestrator struct {
 	incompleteHelloGen      map[string]uint64                       // envID -> connGen whose runner.hello did not assert active_runs_complete
 	helloCompletedGen       map[string]uint64                       // envID -> connGen whose runner.hello finished registering verified active/resumed runs
 	pendingFinalTextByRun   map[string]string                       // runID -> warm un-checkpointed local streamed text captured before local offline cancel
+	pendingRepairSnapshots  map[string]*DetachedRunSnapshot         // runID -> full detached warm snapshot (text + hydration/flush origin + reasoning/toolCalls/annotations) for retry repair
 	queuedRunPrompt         map[string]StartTurnRequest             // runID -> prompt metadata for queued dispatch
 	handoffSeq              uint64                                  // monotonic sequence for thread/env handoff triggers
 	handoffReason           map[string]pendingHandoff               // threadID -> pending handoff reason + target driver + seq
@@ -545,6 +546,7 @@ func NewOrchestrator(cfg OrchestratorConfig) *Orchestrator {
 		incompleteHelloGen:      make(map[string]uint64),
 		helloCompletedGen:       make(map[string]uint64),
 		pendingFinalTextByRun:   make(map[string]string),
+		pendingRepairSnapshots:  make(map[string]*DetachedRunSnapshot),
 		queuedRunPrompt:         make(map[string]StartTurnRequest),
 		handoffReason:           make(map[string]pendingHandoff),
 		envReset:                make(map[string]envResetState),
@@ -1304,12 +1306,18 @@ func (o *Orchestrator) DeleteUserEnvironment(rctx request.CTX, ownerUserID strin
 	}
 
 	now := model.GetMillis()
-	_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, "environment_deleted")
-	preInterruptRuns, _ := o.store.ListActiveRunsByEnvironment(masterCtx, env.Id, false)
 	deleteErrCode := model.EncodePostRepairMarker("environment_deleted")
-	_, _ = o.store.InterruptAllActiveRuns(masterCtx, env.Id, deleteErrCode, sanitizeRunErrorMessage("environment_deleted"), now)
+	interruptedRuns, interruptErr := o.store.InterruptAllActiveRunsReturning(masterCtx, env.Id, deleteErrCode, sanitizeRunErrorMessage("environment_deleted"), now)
+	if interruptErr != nil {
+		// Never expire requests, publish cancel, finalize posts, or destroy the environment if
+		// the bulk-interrupt transaction rolled back or timed out (Major #9).
+		return interruptErr
+	}
 	_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
-	o.cancelEnvStreamsWithRepair(masterCtx, env.Id, preInterruptRuns, "environment_deleted", deleteErrCode, sanitizeRunErrorMessage("environment_deleted"))
+	// Close and detach warm buffers from any remote socket owner BEFORE finalizing posts and
+	// clearing durable repair markers so cold Pod B preserves warm Pod A's buffered state (Major #8).
+	_, remoteSnaps, _ := o.closeEnvironmentAcrossClusterWithSnapshots(masterCtx, env, true, "environment_deleted", true)
+	o.cancelEnvStreamsWithRepair(masterCtx, env.Id, interruptedRuns, remoteSnaps, "environment_deleted", deleteErrCode, sanitizeRunErrorMessage("environment_deleted"))
 	// Collect thread IDs owned by this environment before deletion so in-memory handoff maps
 	// (including entries added via MarkThreadHandoff without envID) are fully purged.
 	var envThreadIDs []string
@@ -1704,6 +1712,7 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 	}
 	var revocationErr error
 	cancelReason := ""
+	closedClusterInForce := false
 	if force {
 		reason := "environment_suspended"
 		errCode := model.EncodePostRepairMarker(reason)
@@ -1715,29 +1724,49 @@ func (o *Orchestrator) suspendEnvironmentByID(masterCtx request.CTX, envID strin
 		}
 		cancelReason = reason
 		var interruptDBErr, deliverErr, finalizeErr error
-		var preInterruptRuns []*model.AgentRun
+		var interruptedRuns []*model.AgentRun
 		if activeCount > 0 {
-			preInterruptRuns, _ = o.store.ListActiveRunsByEnvironment(masterCtx, env.Id, onlyIfDisallowed)
-			_, interruptDBErr = o.store.InterruptAllActiveRuns(masterCtx, env.Id, errCode, sanitizeRunErrorMessage(reason), now)
+			interruptedRuns, interruptDBErr = o.store.InterruptAllActiveRunsReturning(masterCtx, env.Id, errCode, sanitizeRunErrorMessage(reason), now)
+			if interruptDBErr != nil {
+				// Propagate bulk-interrupt DB failures on ALL force-suspend branches without expiring
+				// requests, publishing cancel, finalizing posts, or suspending the environment (Major #9).
+				return nil, interruptDBErr
+			}
 			_, _ = o.store.ExpireAllPendingRequests(masterCtx, env.Id, now)
 		}
-		// Always interrupt connected runner turns and cancel local streams on forced suspension,
-		// even when activeCount == 0 (e.g. another cluster node already marked the DB rows
-		// access_revoked_pending before this socket-owning node received the cluster revocation).
+		// Always interrupt connected runner turns on forced suspension, even when activeCount == 0
+		// (e.g. another cluster node already marked the DB rows access_revoked_pending before this
+		// socket-owning node received the cluster revocation).
 		if isSocketOwner {
-			var deliveredIDs []string
-			deliveredIDs, deliverErr = o.interruptConnectedRunsForEnv(masterCtx, env, reason, preInterruptRuns...)
-			if onlyIfDisallowed && len(deliveredIDs) > 0 {
-				finalizeErr = o.store.FinalizePendingRevokedRuns(masterCtx, env.Id, deliveredIDs)
+			if onlyIfDisallowed {
+				var deliveredIDs []string
+				deliveredIDs, deliverErr = o.interruptConnectedRunsForEnv(masterCtx, env, reason)
+				if len(deliveredIDs) > 0 {
+					finalizeErr = o.store.FinalizePendingRevokedRuns(masterCtx, env.Id, deliveredIDs)
+				}
+			} else {
+				_, deliverErr = o.interruptConnectedRunsForEnv(masterCtx, env, reason, interruptedRuns...)
 			}
 		}
-		o.cancelEnvStreamsWithRepair(masterCtx, env.Id, preInterruptRuns, reason, errCode, sanitizeRunErrorMessage(reason))
+		// Close and detach warm buffers from any remote socket owner BEFORE finalizing posts and
+		// clearing durable repair markers so cold Pod B preserves warm Pod A's buffered state (Major #8).
+		var remoteSnaps map[string]*DetachedRunSnapshot
+		_, remoteSnaps, _ = o.closeEnvironmentAcrossClusterWithSnapshots(masterCtx, env, true, cancelReason, true)
+		closedClusterInForce = true
+		o.cancelEnvStreamsWithRepair(masterCtx, env.Id, interruptedRuns, remoteSnaps, reason, errCode, sanitizeRunErrorMessage(reason))
+		if onlyIfDisallowed && activeCount == 0 && isSocketOwner {
+			// Another node may have already marked the DB rows access_revoked_pending before this
+			// socket-owning node received revocation; ensure any remaining local tracked streams are canceled.
+			o.cancelTrackedEnvStreams(masterCtx, env.Id, sanitizeRunErrorMessage(reason))
+		}
 		if onlyIfDisallowed {
-			revocationErr = errors.Join(interruptDBErr, deliverErr, finalizeErr)
+			revocationErr = errors.Join(deliverErr, finalizeErr)
 		}
 	}
 
-	_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, cancelReason)
+	if !closedClusterInForce {
+		_, _ = o.closeEnvironmentAcrossCluster(masterCtx, env, true, cancelReason)
+	}
 	if err := o.provisioner.Suspend(masterCtx.Context(), env); err != nil {
 		return nil, errors.Join(err, revocationErr)
 	}
@@ -2528,7 +2557,27 @@ func (o *Orchestrator) clearPendingFinalText(runID string) {
 	}
 	o.mu.Lock()
 	delete(o.pendingFinalTextByRun, runID)
+	delete(o.pendingRepairSnapshots, runID)
 	o.mu.Unlock()
+}
+
+func (o *Orchestrator) setPendingRepairSnapshot(runID string, snap *DetachedRunSnapshot) {
+	if runID == "" || snap == nil {
+		return
+	}
+	o.mu.Lock()
+	o.pendingRepairSnapshots[runID] = snap
+	o.mu.Unlock()
+}
+
+func (o *Orchestrator) pendingRepairSnapshot(runID string) *DetachedRunSnapshot {
+	if runID == "" {
+		return nil
+	}
+	o.mu.Lock()
+	snap := o.pendingRepairSnapshots[runID]
+	o.mu.Unlock()
+	return snap
 }
 
 // cancelThreadRunsOwnerAware routes remote-owned active run cancellations for ArchiveThread and
@@ -3591,7 +3640,7 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 	// Dispatch synchronously under thread lock so concurrent runner.hello / StartTurn cannot double-dispatch.
 	// If dispatch fails (disconnected, queue full, etc.), NEVER untrack an already-saved queued run:
 	// leave it queued without a dispatchedRuns entry so reconnect or a scheduled retry drains it cleanly!
-	gen, remote, err := o.dispatchRunToRunner(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns)
+	gen, remote, err := o.dispatchRunToRunnerWithAdmission(masterCtx, thread, run, req.Prompt, triggerPost, existingRuns, true)
 	if err != nil {
 		if errors.Is(err, ErrRunnerNotConnected) {
 			if !o.autoWakeManagedEnv(masterCtx, thread.EnvironmentId) {
@@ -3618,6 +3667,10 @@ func (o *Orchestrator) StartTurn(rctx request.CTX, threadID string, req StartTur
 }
 
 func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, triggerPost *model.Post, threadRuns []*model.AgentRun) (uint64, bool, error) {
+	return o.dispatchRunToRunnerWithAdmission(rctx, thread, run, prompt, triggerPost, threadRuns, false)
+}
+
+func (o *Orchestrator) dispatchRunToRunnerWithAdmission(rctx request.CTX, thread *model.AgentThread, run *model.AgentRun, prompt string, triggerPost *model.Post, threadRuns []*model.AgentRun, freshlyAdmitted bool) (uint64, bool, error) {
 	if triggerPost == nil && run.TriggerPostId != "" {
 		if p, err := o.host.GetPost(rctx, run.TriggerPostId); err == nil {
 			triggerPost = p
@@ -3768,7 +3821,7 @@ func (o *Orchestrator) dispatchRunToRunner(rctx request.CTX, thread *model.Agent
 		MCPURL:             mcpURL,
 	}
 
-	gen, remote, err := o.sendStartTurnToRunner(rctx.Context(), store.RequestContextWithMaster(rctx), thread.EnvironmentId, payload)
+	gen, remote, err := o.sendStartTurnToRunner(rctx.Context(), store.RequestContextWithMaster(rctx), thread.EnvironmentId, payload, freshlyAdmitted)
 	if err != nil {
 		return 0, remote, err
 	}
@@ -4906,51 +4959,64 @@ func (o *Orchestrator) applyRuntimeRequestDeliveredSideEffects(
 	}
 	hasOtherPending := len(pendingSiblings) > 0
 
-	projectLocked := func() error {
+	projectLocked := func(pubCtx context.Context) error {
 		if runIsTerminal {
 			return nil
 		}
-		// Verify local connection generation under g.mu (pure leaf lock, zero envMu inversion)
-		// while holding PostgreSQL AgentEnvironments FOR UPDATE -> AgentRuns FOR UPDATE so a
-		// concurrent cross-pod handoff or force-suspend on Pod B is strictly totally ordered
-		// with Pod A's "continue" publication (Major #4).
+		// Re-verify local connection generation while holding envMu (via WithCurrentConnGen)
+		// AND PostgreSQL AgentEnvironments FOR UPDATE -> AgentRuns FOR UPDATE, and publish using
+		// the strictly bounded pubCtx so a stalled hub broadcast NEVER retains PostgreSQL row locks
+		// or a writer pool connection indefinitely (Majors #4 & #5).
 		if o.gateway != nil && connGen > 0 && o.gateway.CurrentConnGen(thread.EnvironmentId) != connGen {
 			return nil
 		}
 		run.Status = derivedStatus
 		if len(resolvedSiblings) == 0 {
-			o.projector.HandleRequestResolvedWithSiblings(meta, req, hasOtherPending, derivedStatus, pendingSiblings)
-		} else {
-			o.projector.HandleRequestResolvedWithSiblings(meta, req, true, derivedStatus, pendingSiblings)
-			for i, sibling := range resolvedSiblings {
-				isLast := i == len(resolvedSiblings)-1
-				o.projector.HandleRequestResolvedWithSiblings(meta, sibling, hasOtherPending || !isLast, derivedStatus, pendingSiblings)
+			return o.projector.HandleRequestResolvedWithSiblingsContext(pubCtx, meta, req, hasOtherPending, derivedStatus, pendingSiblings)
+		}
+		if err := o.projector.HandleRequestResolvedWithSiblingsContext(pubCtx, meta, req, true, derivedStatus, pendingSiblings); err != nil {
+			return err
+		}
+		for i, sibling := range resolvedSiblings {
+			isLast := i == len(resolvedSiblings)-1
+			if err := o.projector.HandleRequestResolvedWithSiblingsContext(pubCtx, meta, sibling, hasOtherPending || !isLast, derivedStatus, pendingSiblings); err != nil {
+				return err
 			}
 		}
 		return nil
 	}
 
 	if !runIsTerminal {
-		if o.store != nil {
-			var logger mlog.LoggerIFace
-			if o.host != nil {
-				logger = o.host.Logger()
+		runFenced := func() (bool, error) {
+			if o.store != nil {
+				var logger mlog.LoggerIFace
+				if o.host != nil {
+					logger = o.host.Logger()
+				}
+				checkCtx := store.RequestContextWithMaster(request.EmptyContext(logger))
+				return o.store.ExecuteFencedForEnvAndRun(
+					checkCtx,
+					thread.EnvironmentId,
+					run.Id,
+					o.nodeID,
+					o.runnerRouter != nil,
+					projectLocked,
+				)
 			}
-			checkCtx := store.RequestContextWithMaster(request.EmptyContext(logger))
-			// Cross-pod PostgreSQL row-lock critical section (AgentEnvironments FOR UPDATE ->
-			// AgentRuns FOR UPDATE): verifies env active & non-suspended, ConnectedNodeId == o.nodeID
-			// (when clustered), and !run.Status.IsTerminal(), and executes projection + WS/cluster
-			// "continue" publish BEFORE releasing the row locks. Fail closed on any store error.
-			_, _ = o.store.ExecuteFencedForEnvAndRun(
-				checkCtx,
-				thread.EnvironmentId,
-				run.Id,
-				o.nodeID,
-				o.runnerRouter != nil,
-				projectLocked,
-			)
+			pubCtx, pubCancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			defer pubCancel()
+			if err := projectLocked(pubCtx); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if o.gateway != nil && connGen > 0 {
+			// Hold envMu via WithCurrentConnGen (strict canonical lock order:
+			// lockRun -> lockRequest -> envMu -> SQL FOR UPDATE -> g.mu / projector.mu) so a
+			// same-pod replacement socket cannot register while bounded approval publication runs!
+			_, _ = o.gateway.WithCurrentConnGen(thread.EnvironmentId, connGen, runFenced)
 		} else {
-			_ = projectLocked()
+			_, _ = runFenced()
 		}
 	}
 
@@ -6111,7 +6177,8 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 		if resolvedMsg == "" {
 			resolvedMsg = sanitizeRunErrorMessage(resolvedReason)
 		}
-		bestText := existingPostMsg
+		repairSnap := o.pendingRepairSnapshot(run.Id)
+		bestText := mergeDetachedSnapshotText(existingPostMsg, repairSnap)
 		if localText := o.pendingFinalText(run.Id); len(localText) > len(bestText) {
 			bestText = localText
 		}
@@ -6121,7 +6188,7 @@ func (o *Orchestrator) scheduleOrphanPostFinalizeRetryWithReason(
 		finalText := bestText
 		if !alreadyFinalized && !postMissing {
 			var err error
-			finalText, err = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, resolvedMsg, resolvedReason)
+			finalText, err = o.projector.FinalizeTerminalPostWithSnapshot(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, repairSnap, resolvedMsg, resolvedReason)
 			if err != nil && !isStoreNotFound(err) {
 				unlockRun()
 				unlockThread()
@@ -6285,14 +6352,15 @@ func (o *Orchestrator) repairPendingOrphanPosts(masterCtx request.CTX) {
 			if finalErrMsg == "" {
 				finalErrMsg = safeMsg
 			}
-			bestText := existingPostMsg
+			repairSnap := o.pendingRepairSnapshot(run.Id)
+			bestText := mergeDetachedSnapshotText(existingPostMsg, repairSnap)
 			if localText := o.pendingFinalText(run.Id); len(localText) > len(bestText) {
 				bestText = localText
 			}
 			finalText := bestText
 			if !alreadyFinalized && !postMissing {
 				var persistErr error
-				finalText, persistErr = o.projector.FinalizeTerminalPostWithoutLiveStream(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, finalErrMsg, finalCode)
+				finalText, persistErr = o.projector.FinalizeTerminalPostWithSnapshot(masterCtx, meta, model.AgentRunStatusInterrupted, bestText, repairSnap, finalErrMsg, finalCode)
 				if persistErr != nil && !isStoreNotFound(persistErr) {
 					unlockRun()
 					unlockThread()
@@ -6510,12 +6578,11 @@ func (o *Orchestrator) onDisconnectExpiredForGen(_ context.Context, envID string
 	o.cancelTrackedEnvStreamsForGen(rctx, envID, expiredGen, sanitizeRunErrorMessage("runner_disconnected"))
 }
 
-// onDisconnectExpiredRuns handles post-emu grace-expiry cleanup for the exact immutable set of
-// run IDs captured BEFORE InterruptAllActiveRunsForNode released envMu. It NEVER enumerates the
-// live tracking map (so a gen-2 queued run admitted after emu.Unlock() with no dispatchedRuns
-// entry can NEVER be touched), drops live streams even on GetPost failure, and retains durable
-// orphan-post repair work when terminal post persistence fails (Majors #1 & #8).
-func (o *Orchestrator) onDisconnectExpiredRuns(_ context.Context, envID string, expiredGen uint64, interruptedRunIDs []string) {
+// onDisconnectExpiredRuns handles post-emu grace-expiry cleanup strictly for the exact committed
+// runs transitioned from active -> interrupted by ExpireDisconnectedEnvironmentForNode's
+// UPDATE ... RETURNING. A run that completed before grace expiry or a gen-2 run admitted after
+// emu.Unlock() is NEVER in interruptedRuns and is NEVER touched (Majors #1 & #8).
+func (o *Orchestrator) onDisconnectExpiredRuns(_ context.Context, envID string, expiredGen uint64, interruptedRuns []*model.AgentRun) {
 	masterCtx := store.RequestContextWithMaster(request.EmptyContext(o.host.Logger()))
 	if o.gateway == nil || o.gateway.CurrentConnGen(envID) == 0 {
 		o.MarkEnvironmentReset(envID, HandoffTriggerEnvironmentReset)
@@ -6524,17 +6591,23 @@ func (o *Orchestrator) onDisconnectExpiredRuns(_ context.Context, envID string, 
 	repairMarker := model.EncodePostRepairMarker(reason)
 	safeMsg := sanitizeRunErrorMessage(reason)
 
-	for _, runID := range interruptedRunIDs {
-		if runID == "" {
+	for _, interruptedRun := range interruptedRuns {
+		if interruptedRun == nil || interruptedRun.Id == "" {
 			continue
 		}
+		runID := interruptedRun.Id
 		unlockRun := o.lockRun(runID)
 
-		freshRun, rErr := o.store.GetRun(masterCtx, runID)
-		if rErr == nil && freshRun != nil && freshRun.Status.IsActive() {
-			// Defense in depth: never touch a run that is still active in Postgres.
-			unlockRun()
-			continue
+		// Defense in depth: only act on runs confirmed interrupted in Postgres (never completed/active).
+		freshRun := interruptedRun
+		if o.store != nil {
+			if loaded, rErr := o.store.GetRun(masterCtx, runID); rErr == nil && loaded != nil {
+				freshRun = loaded
+				if loaded.Status != model.AgentRunStatusInterrupted {
+					unlockRun()
+					continue
+				}
+			}
 		}
 
 		o.mu.Lock()
@@ -6572,31 +6645,29 @@ func (o *Orchestrator) onDisconnectExpiredRuns(_ context.Context, envID string, 
 		}
 
 		var thread *model.AgentThread
-		if !hasMeta && freshRun != nil {
+		if o.store != nil && freshRun.AgentThreadId != "" {
 			if th, thErr := o.store.GetThread(masterCtx, freshRun.AgentThreadId); thErr == nil && th != nil {
 				thread = th
-				meta = RunProjectionMeta{
-					RunID:          freshRun.Id,
-					ThreadID:       th.Id,
-					OwnerUserID:    th.OwnerUserId,
-					ResponsePostID: freshRun.ResponsePostId,
+				if !hasMeta {
+					meta = RunProjectionMeta{
+						RunID:          freshRun.Id,
+						ThreadID:       th.Id,
+						OwnerUserID:    th.OwnerUserId,
+						ResponsePostID: freshRun.ResponsePostId,
+					}
+					hasMeta = true
 				}
-				hasMeta = true
-			}
-		} else if freshRun != nil {
-			if th, thErr := o.store.GetThread(masterCtx, freshRun.AgentThreadId); thErr == nil && th != nil {
-				thread = th
 			}
 		}
 
 		if hasMeta {
-			capturedText, cancelErr := o.projector.CancelRunWithResult(masterCtx, meta, safeMsg)
+			detachedSnap, cancelErr := o.projector.CancelRunWithResult(masterCtx, meta, safeMsg)
 			if cancelErr != nil && !isStoreNotFound(cancelErr) {
-				if capturedText != "" {
-					o.setPendingFinalText(runID, capturedText)
+				if detachedSnap != nil {
+					o.setPendingRepairSnapshot(runID, detachedSnap)
 				}
-				if freshRun != nil && thread != nil {
-					o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, freshRun, meta, reason, safeMsg, capturedText, 25*time.Millisecond)
+				if thread != nil {
+					o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, freshRun, meta, reason, safeMsg, "", 25*time.Millisecond)
 				}
 			} else if o.store != nil {
 				if _, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, runID, repairMarker, reason); finErr == nil {
@@ -7914,46 +7985,16 @@ func (o *Orchestrator) cancelTrackedEnvStreamsForGen(rctx request.CTX, envID str
 	}
 }
 
-// cancelEnvStreamsWithRepair cancels and untracks all runs interrupted by force-suspend or
-// environment deletion. It guarantees NO live stream remains in Projector.streams even when
-// GetPost/UpdateResponsePost fails, publishes cancel immediately, clears durable post-repair
-// markers on persistence success, and schedules automatic retry on transient post failures (Major #8).
-func (o *Orchestrator) cancelEnvStreamsWithRepair(
-	masterCtx request.CTX,
-	envID string,
-	preInterruptRuns []*model.AgentRun,
-	reason string,
-	errCode string,
-	safeMsg string,
-) {
-	_, hasRepairMarker := model.DecodePostRepairReason(errCode)
-	runByID := make(map[string]*model.AgentRun, len(preInterruptRuns))
-	orderedIDs := make([]string, 0, len(preInterruptRuns))
-	seen := make(map[string]struct{}, len(preInterruptRuns))
-	for _, r := range preInterruptRuns {
-		if r == nil || r.Id == "" {
-			continue
-		}
-		runByID[r.Id] = r
-		if _, ok := seen[r.Id]; !ok {
-			seen[r.Id] = struct{}{}
-			orderedIDs = append(orderedIDs, r.Id)
-		}
-	}
-
+// detachTrackedEnvStreams untracks all live streams on envID and detaches their full warm
+// DetachedRunSnapshot (text + hydration/flush origin + reasoning + tool calls + annotations)
+// without finalizing posts so a cross-pod force-suspend/delete caller on cold Pod B can merge
+// warm Pod A's buffered state BEFORE finalizing posts and clearing durable repair markers (Major #8).
+func (o *Orchestrator) detachTrackedEnvStreams(envID string) []*DetachedRunSnapshot {
 	o.mu.Lock()
 	set := o.activeEnvRuns[envID]
-	metaByID := make(map[string]RunProjectionMeta, len(set)+len(preInterruptRuns))
-	clearedIDs := make([]string, 0, len(set))
+	runIDs := make([]string, 0, len(set))
 	for id := range set {
-		if meta, ok := o.activeRunMeta[id]; ok {
-			metaByID[id] = meta
-		}
-		if _, ok := seen[id]; !ok {
-			seen[id] = struct{}{}
-			orderedIDs = append(orderedIDs, id)
-		}
-		clearedIDs = append(clearedIDs, id)
+		runIDs = append(runIDs, id)
 		delete(set, id)
 		delete(o.activeRunMeta, id)
 		delete(o.dispatchedRuns, id)
@@ -7966,12 +8007,66 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 	if len(set) == 0 {
 		delete(o.activeEnvRuns, envID)
 	}
-	// Also clear any preInterruptRuns entries that were tracked outside activeEnvRuns.
+	onUntracked := o.onRunUntracked
+	o.mu.Unlock()
+
+	if onUntracked != nil {
+		for _, id := range runIDs {
+			onUntracked(id)
+		}
+	}
+
+	snaps := make([]*DetachedRunSnapshot, 0, len(runIDs))
+	for _, runID := range runIDs {
+		unlockRun := o.lockRun(runID)
+		if snap, ok := o.projector.DetachStreamSnapshot(runID); ok && snap != nil {
+			snaps = append(snaps, snap)
+		}
+		unlockRun()
+	}
+	return snaps
+}
+
+// cancelEnvStreamsWithRepair cancels and untracks ONLY the runs confirmed interrupted by Postgres
+// during force-suspend or environment deletion. It merges any local or remote DetachedRunSnapshot
+// (preserving unhydrated tails, flush reconciliation, reasoning, tool calls, and annotations),
+// guarantees NO live stream remains in Projector.streams even when GetPost/UpdateResponsePost fails,
+// publishes cancel immediately with a valid monotonic seq, clears durable post-repair markers on
+// persistence success, and schedules automatic retry with full snapshot state on failure (Majors #8 & #9).
+func (o *Orchestrator) cancelEnvStreamsWithRepair(
+	masterCtx request.CTX,
+	envID string,
+	interruptedRuns []*model.AgentRun,
+	remoteSnapshots map[string]*DetachedRunSnapshot,
+	reason string,
+	errCode string,
+	safeMsg string,
+) {
+	_, hasRepairMarker := model.DecodePostRepairReason(errCode)
+	runByID := make(map[string]*model.AgentRun, len(interruptedRuns))
+	orderedIDs := make([]string, 0, len(interruptedRuns))
+	seen := make(map[string]struct{}, len(interruptedRuns))
+	for _, r := range interruptedRuns {
+		if r == nil || r.Id == "" {
+			continue
+		}
+		runByID[r.Id] = r
+		if _, ok := seen[r.Id]; !ok {
+			seen[r.Id] = struct{}{}
+			orderedIDs = append(orderedIDs, r.Id)
+		}
+	}
+
+	o.mu.Lock()
+	set := o.activeEnvRuns[envID]
+	metaByID := make(map[string]RunProjectionMeta, len(orderedIDs))
+	clearedIDs := make([]string, 0, len(orderedIDs))
 	for _, id := range orderedIDs {
-		if _, exists := metaByID[id]; !exists {
-			if meta, ok := o.activeRunMeta[id]; ok {
-				metaByID[id] = meta
-			}
+		if meta, ok := o.activeRunMeta[id]; ok {
+			metaByID[id] = meta
+		}
+		if set != nil {
+			delete(set, id)
 		}
 		if _, exists := o.activeRunMeta[id]; exists {
 			delete(o.activeRunMeta, id)
@@ -7983,6 +8078,9 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 			delete(o.runUploadQuotas, id)
 			clearedIDs = append(clearedIDs, id)
 		}
+	}
+	if set != nil && len(set) == 0 {
+		delete(o.activeEnvRuns, envID)
 	}
 	onUntracked := o.onRunUntracked
 	o.mu.Unlock()
@@ -7996,11 +8094,6 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 	for _, runID := range orderedIDs {
 		unlockRun := o.lockRun(runID)
 		run := runByID[runID]
-		if run == nil && o.store != nil {
-			if r, rErr := o.store.GetRun(masterCtx, runID); rErr == nil {
-				run = r
-			}
-		}
 		var thread *model.AgentThread
 		if run != nil && o.store != nil {
 			if th, thErr := o.store.GetThread(masterCtx, run.AgentThreadId); thErr == nil {
@@ -8018,14 +8111,19 @@ func (o *Orchestrator) cancelEnvStreamsWithRepair(
 			hasMeta = true
 		}
 
+		var remoteSnap *DetachedRunSnapshot
+		if remoteSnapshots != nil {
+			remoteSnap = remoteSnapshots[runID]
+		}
+
 		if hasMeta {
-			capturedText, cancelErr := o.projector.CancelRunWithResult(masterCtx, meta, safeMsg)
+			detachedSnap, cancelErr := o.projector.CancelRunWithSnapshot(masterCtx, meta, remoteSnap, safeMsg)
 			if cancelErr != nil && !isStoreNotFound(cancelErr) {
-				if capturedText != "" {
-					o.setPendingFinalText(runID, capturedText)
+				if detachedSnap != nil {
+					o.setPendingRepairSnapshot(runID, detachedSnap)
 				}
 				if hasRepairMarker && run != nil && thread != nil {
-					o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, run, meta, reason, safeMsg, capturedText, 25*time.Millisecond)
+					o.scheduleOrphanPostFinalizeRetryWithReason(envID, thread, run, meta, reason, safeMsg, "", 25*time.Millisecond)
 				}
 			} else if hasRepairMarker && o.store != nil {
 				if _, finErr := o.store.FinalizeOrphanPostPersisted(masterCtx, runID, errCode, reason); finErr == nil {

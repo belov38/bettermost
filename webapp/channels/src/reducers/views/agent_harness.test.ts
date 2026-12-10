@@ -1599,4 +1599,135 @@ describe('reducers/views/agent_harness', () => {
         expect(getVisibleStaticPages(makeLhsState('false')).map((p) => p.id)).not.toContain(LhsPage.AgentSchedules);
         expect(getVisibleStaticPages(makeLhsState('true')).map((p) => p.id)).toContain(LhsPage.AgentSchedules);
     });
+
+    test('terminal stream state is strictly absorbing against delayed cross-pod continue for the same run_id', () => {
+        let state = agentHarnessReducer(undefined, {type: '@@INIT'});
+
+        // Stream starts and then receives local cancel from Pod B (even with seq=1 or lower seq than delayed Pod A continue).
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_abs_1',
+                thread_id: 'th_abs_1',
+                run_id: 'run_abs_1',
+                control: 'start',
+                seq: 1,
+            },
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_abs_1',
+                thread_id: 'th_abs_1',
+                run_id: 'run_abs_1',
+                control: 'cancel',
+                run_status: 'interrupted',
+                next: 'partial',
+                seq: 2,
+            },
+        });
+        expect(state.streamsByPostId.post_abs_1.cancelled).toBe(true);
+        expect(state.streamsByPostId.post_abs_1.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post_abs_1.terminalStatus).toBe('interrupted');
+
+        // Delayed cross-pod "continue" (even carrying a higher seq!) for the SAME run_id MUST NOT clear terminal state!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_abs_1',
+                thread_id: 'th_abs_1',
+                run_id: 'run_abs_1',
+                control: 'continue',
+                seq: 5,
+            },
+        });
+        expect(state.streamsByPostId.post_abs_1.cancelled).toBe(true);
+        expect(state.streamsByPostId.post_abs_1.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post_abs_1.terminalStatus).toBe('interrupted');
+
+        // Also verify delayed "continue" after "end" (completed) is ignored for the same run_id.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_abs_2',
+                thread_id: 'th_abs_1',
+                run_id: 'run_abs_2',
+                control: 'end',
+                run_status: 'completed',
+                next: 'done',
+                seq: 1,
+            },
+        });
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_abs_2',
+                thread_id: 'th_abs_1',
+                run_id: 'run_abs_2',
+                control: 'continue',
+                seq: 3,
+            },
+        });
+        expect(state.streamsByPostId.post_abs_2.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post_abs_2.terminalStatus).toBe('completed');
+    });
+
+    test('rejects stale cross-pod environment status broadcasts with older status_revision', () => {
+        let state = agentHarnessReducer(undefined, {type: '@@INIT'});
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_RECEIVED,
+            data: {
+                id: 'env_rev_1',
+                owner_user_id: 'u1',
+                name: 'WS',
+                provisioner_kind: 'external',
+                status: 'ready',
+                workspace_root: '/workspace',
+                idle_suspend_minutes: 30,
+                last_activity_at: 1000,
+                last_heartbeat_at: 1000,
+                create_at: 1000,
+                update_at: 2000,
+                delete_at: 0,
+            },
+        });
+
+        // Pod B broadcasts ready at status_revision=2500.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_rev_1',
+                status: 'ready',
+                status_revision: 2500,
+                last_heartbeat_at: 2500,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
+        // Delayed Pod A degraded broadcast carrying older status_revision=2200 MUST be ignored!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_rev_1',
+                status: 'degraded',
+                status_revision: 2200,
+                last_heartbeat_at: 0,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
+        // Newer status_revision=2600 IS accepted.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_rev_1',
+                status: 'degraded',
+                status_revision: 2600,
+            },
+        });
+        expect(state.environment?.status).toBe('degraded');
+        expect(state.environment?.update_at).toBe(2600);
+    });
 });

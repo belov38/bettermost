@@ -1589,6 +1589,44 @@ func (s *RetryLayerAgentHarnessStore) InterruptAllActiveRuns(rctx request.CTX, e
 
 }
 
+func (s *RetryLayerAgentHarnessStore) InterruptAllActiveRunsReturning(rctx request.CTX, envID string, errorCode string, errorMessage string, completedAt int64) ([]*model.AgentRun, error) {
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.InterruptAllActiveRunsReturning(rctx, envID, errorCode, errorMessage, completedAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+}
+
+func (s *RetryLayerAgentHarnessStore) ExpireDisconnectedEnvironmentForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (*model.GraceExpiryCleanupResult, error) {
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.ExpireDisconnectedEnvironmentForNode(rctx, envID, expectedNodeID, errorCode, errorMessage, completedAt)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+}
+
 func (s *RetryLayerAgentHarnessStore) InterruptAllActiveRunsForNode(rctx request.CTX, envID string, expectedNodeID string, errorCode string, errorMessage string, completedAt int64) (int64, error) {
 
 	tries := 0
@@ -2140,7 +2178,7 @@ func (s *RetryLayerAgentHarnessStore) ConfirmRuntimeRequestDeliveryFenced(rctx r
 	return s.AgentHarnessStore.ConfirmRuntimeRequestDeliveryFenced(rctx, opts, deliverFn)
 }
 
-func (s *RetryLayerAgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func() error) (bool, error) {
+func (s *RetryLayerAgentHarnessStore) ExecuteFencedForEnvAndRun(rctx request.CTX, envID string, runID string, expectedNodeID string, requireNodeMatch bool, fn func(ctx context.Context) error) (bool, error) {
 	// Never retry blindly because fn performs a side-effecting publication.
 	return s.AgentHarnessStore.ExecuteFencedForEnvAndRun(rctx, envID, runID, expectedNodeID, requireNodeMatch, fn)
 }

@@ -4,6 +4,7 @@
 package platform
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -217,6 +218,60 @@ func isReliableClusterPublish(message *model.WebSocketEvent) bool {
 		message.EventType() == model.WebsocketEventGroupAdded ||
 		message.EventType() == model.WebsocketEventAddedToTeam ||
 		message.GetBroadcast().ReliableClusterSend
+}
+
+// PublishWithContext broadcasts message to local WebSocket hubs and the cluster transport bounded
+// by ctx so fenced database critical sections cannot block indefinitely on a stalled hub (Major #4).
+func (ps *PlatformService) PublishWithContext(ctx context.Context, message *model.WebSocketEvent) error {
+	if message == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if ps.metricsIFace != nil {
+		ps.metricsIFace.IncrementWebsocketEvent(message.EventType())
+	}
+	if ps.prePublishHook != nil {
+		ps.prePublishHook(message)
+	}
+	if message.GetBroadcast().UserId != "" {
+		if hub := ps.GetHubForUserId(message.GetBroadcast().UserId); hub != nil {
+			if err := hub.BroadcastWithContext(ctx, message); err != nil {
+				return err
+			}
+		}
+	} else {
+		for _, hub := range ps.hubs {
+			if err := hub.BroadcastWithContext(ctx, message); err != nil {
+				return err
+			}
+		}
+	}
+	ps.SharedChannelSyncHandler(message, true)
+
+	if cluster := ps.clusterIFace; cluster != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := message.ToJSON()
+		if err != nil {
+			mlog.Warn("Failed to encode message to JSON", mlog.Err(err))
+		}
+		cm := &model.ClusterMessage{
+			Event:    model.ClusterEventPublish,
+			SendType: model.ClusterSendBestEffort,
+			Data:     data,
+		}
+		if isReliableClusterPublish(message) {
+			cm.SendType = model.ClusterSendReliable
+		}
+		cluster.SendClusterMessage(cm)
+	}
+	return nil
 }
 
 func (ps *PlatformService) PublishSkipClusterSend(event *model.WebSocketEvent) {

@@ -1036,6 +1036,16 @@ type RuntimeRequestReconcileResult struct {
 	RunIsTerminal    bool
 }
 
+// GraceExpiryCleanupResult captures the single-transaction commit outcome of
+// ExpireDisconnectedEnvironmentForNode: whether ownership matched and was cleared,
+// the monotonic AgentEnvironments.UpdateAt revision committed for degraded status fencing,
+// and the exact subset of runs transitioned from active -> interrupted via UPDATE ... RETURNING.
+type GraceExpiryCleanupResult struct {
+	Cleared         bool
+	StatusRevision  int64
+	InterruptedRuns []*AgentRun
+}
+
 // AgentRuntimeRequest represents an interactive approval or user-input prompt within an active run.
 type AgentRuntimeRequest struct {
 	Id                 string                    `json:"id"`

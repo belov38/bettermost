@@ -238,6 +238,22 @@ export default function agentHarness(
         const prevSeq = typeof prev.lastSeq === 'number' && Number.isFinite(prev.lastSeq) ? prev.lastSeq : 0;
         const isTerminalControl = control === 'end' || control === 'cancel';
 
+        // Terminal state (completed/failed/interrupted/cancelled) is strictly absorbing for the same
+        // run_id: drop any delayed non-terminal chunk (e.g. an async cross-pod "continue" arriving
+        // after local "cancel") so it can NEVER clear terminal state or revive streaming.
+        const prevIsTerminal = Boolean(
+            existingStream && (
+                prev.cancelled ||
+                prev.terminalStatus === 'completed' ||
+                prev.terminalStatus === 'failed' ||
+                prev.terminalStatus === 'interrupted'
+            ),
+        );
+        const isSameRun = Boolean(!runId || !prev.runId || runId === prev.runId);
+        if (prevIsTerminal && isSameRun && !isTerminalControl) {
+            return state;
+        }
+
         // Ignore duplicate or out-of-order non-terminal sequenced chunks so deltas are never double-applied.
         // Exception: `continue` shares its seq with the paired `tool_call_status_updated` when a request resolves.
         if (control !== 'start' && !isTerminalControl && incomingSeq !== undefined) {
@@ -990,19 +1006,29 @@ export default function agentHarness(
             environment_id?: string;
             status?: AgentEnvironmentStatus;
             last_heartbeat_at?: number;
+            status_revision?: number;
             workspace_root?: string;
             providers?: AgentProviderInstance[];
         } | undefined;
         if (!data) {
             return state;
         }
+        const matchesEnv = Boolean(state.environment && (!data.environment_id || state.environment.id === data.environment_id));
+        const incomingRevision = typeof data.status_revision === 'number' && Number.isFinite(data.status_revision) && data.status_revision > 0 ? data.status_revision : undefined;
+        const currentRevision = matchesEnv && typeof state.environment?.update_at === 'number' && Number.isFinite(state.environment.update_at) ? state.environment.update_at : 0;
+        if (matchesEnv && incomingRevision !== undefined && currentRevision > 0 && incomingRevision < currentRevision) {
+            // Ignore stale cross-pod status broadcasts (e.g. delayed Pod A "degraded" arriving
+            // after Pod B published a higher-revision "ready") so status never regresses.
+            return state;
+        }
         const nextEnv =
-            state.environment && (!data.environment_id || state.environment.id === data.environment_id) ?
+            matchesEnv && state.environment ?
                 {
                     ...state.environment,
                     status: data.status ?? state.environment.status,
                     last_heartbeat_at: data.last_heartbeat_at ?? state.environment.last_heartbeat_at,
                     workspace_root: data.workspace_root || state.environment.workspace_root,
+                    update_at: incomingRevision === undefined ? state.environment.update_at : Math.max(currentRevision, incomingRevision),
                 } :
                 state.environment;
         const nextProviders = Array.isArray(data.providers) ? data.providers : null;

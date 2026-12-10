@@ -60,6 +60,10 @@ func (h *harnessAppHost) Publish(evt *model.WebSocketEvent) {
 	h.app().Publish(evt)
 }
 
+func (h *harnessAppHost) PublishWithContext(ctx context.Context, evt *model.WebSocketEvent) error {
+	return h.ch.srv.Platform().PublishWithContext(ctx, evt)
+}
+
 func (h *harnessAppHost) GetUserAgentHarnessAccessOverride(rctx request.CTX, userID string) (string, error) {
 	override, appErr := h.app().GetUserAgentHarnessAccessOverride(rctx, userID)
 	if appErr != nil {
