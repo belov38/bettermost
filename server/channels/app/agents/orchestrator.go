@@ -3894,6 +3894,15 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 	requestsByRun := make(map[string][]*model.AgentRuntimeRequest, len(runs))
 	postMessages := make(map[string]string, len(runs)*2)
 
+	// Share a single bounded snapshot deadline across the entire conversation overlay so a
+	// slow/unresponsive peer cannot multiply the 500ms timeout across many queued runs.
+	snapBaseCtx := rctx.Context()
+	if snapBaseCtx == nil {
+		snapBaseCtx = context.Background()
+	}
+	snapCtx, snapCancel := context.WithTimeout(snapBaseCtx, o.streamSnapshotBudget())
+	defer snapCancel()
+
 	for _, run := range runs {
 		if items, iErr := o.store.ListTurnItemsByRun(rctx, run.Id); iErr == nil {
 			itemsByRun[run.Id] = items
@@ -3912,8 +3921,8 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 			}
 			// For active runs, overlay the live in-memory stream snapshot (local or bounded
 			// cross-pod RPC from the runner-owning pod) when it has newer text than Postgres.
-			if run.Status.IsActive() {
-				if snap, ok := o.getRunStreamSnapshotForEnv(rctx.Context(), rctx, thread.EnvironmentId, run.Id); ok && snap != nil && snap.FullText != "" {
+			if run.Status.IsActive() && snapCtx.Err() == nil {
+				if snap, ok := o.getRunStreamSnapshotForEnv(snapCtx, rctx, thread.EnvironmentId, run.Id); ok && snap != nil && snap.FullText != "" {
 					if len(snap.FullText) > len(postMessages[run.ResponsePostId]) {
 						postMessages[run.ResponsePostId] = snap.FullText
 					}

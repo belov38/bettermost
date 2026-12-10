@@ -1596,6 +1596,14 @@ func (g *RunnerGateway) verifyConnOwnership(rctx request.CTX, conn *runnerConn) 
 	}
 	env, err := g.cfg.Store.GetEnvironment(store.RequestContextWithMaster(rctx), conn.envID)
 	if err != nil {
+		// Close the transport on transient DB lookup failure without evicting ownership state
+		// so the runner reconnects and replays from its last acknowledged sequence instead of
+		// stalling subsequent frames on out_of_order_seq.
+		g.logger().Warn("Transient environment ownership lookup failed during runner.event; closing socket for clean replay",
+			mlog.String("env_id", conn.envID),
+			mlog.Err(err),
+		)
+		conn.close()
 		return false
 	}
 	if env == nil || strings.TrimSpace(env.ConnectedNodeId) != g.cfg.NodeID || env.OwnerEpoch != epoch ||

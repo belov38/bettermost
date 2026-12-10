@@ -447,6 +447,9 @@ func (o *Orchestrator) HandleRemoteSubmitProviderAuth(ctx context.Context, envID
 	if o.gateway == nil {
 		return ErrRunnerNotConnected
 	}
+	if err := o.verifyRemoteHandlerOwnership(o.remoteMasterCtx(ctx), envID); err != nil {
+		return err
+	}
 	return o.gateway.SendCommandSyncForGen(ctx, envID, expectedGen, MsgServerProviderAuthSubmit, ServerProviderAuthSubmitPayload{
 		AttemptID:   attemptID,
 		CallbackURL: callbackURL,
@@ -456,6 +459,9 @@ func (o *Orchestrator) HandleRemoteSubmitProviderAuth(ctx context.Context, envID
 func (o *Orchestrator) HandleRemoteCancelProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID string) error {
 	if o.gateway == nil {
 		return ErrRunnerNotConnected
+	}
+	if err := o.verifyRemoteHandlerOwnership(o.remoteMasterCtx(ctx), envID); err != nil {
+		return err
 	}
 	return o.gateway.SendCommandSyncForGen(ctx, envID, expectedGen, MsgServerProviderAuthCancel, ServerProviderAuthCancelPayload{
 		AttemptID: attemptID,
