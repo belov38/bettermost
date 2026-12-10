@@ -579,8 +579,10 @@ func TestClusterRouting_HardeningInvariants(t *testing.T) {
 	h.bus.nodes["pod-a"] = savedPodA
 	h.bus.mu.Unlock()
 
-	// 2. Ownership transfers to Pod B while an interrupt RPC is delivered to former owner Pod A.
-	// Pod A MUST reject the stale forwarded interrupt with ErrPeerUnavailable and NOT cancel the run.
+	// 2. Ownership transfers to Pod B while Pod A still holds its stale connA open.
+	// Both forwarded AND direct InterruptThread calls on former owner Pod A MUST consult Postgres:
+	// - HandleRemoteInterruptThread rejects with ErrPeerUnavailable (never cancels).
+	// - Direct InterruptThread on Pod A routes to Pod B (connB receives server.interrupt_turn).
 	connB := h.connectRunnerTo(h.wsSrvB, h.token, false)
 	defer connB.Close()
 
@@ -589,6 +591,20 @@ func TestClusterRouting_HardeningInvariants(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, model.AgentRunStatusRunning, stillRunning.Status)
 
+	// 2b. Remote snapshot RPC arriving at former owner Pod A MUST NOT serve stale buffer after failover.
+	remoteSnap, remoteOK := h.podA.HandleRemoteGetRunStreamSnapshot(run.Id)
+	assert.False(t, remoteOK, "HandleRemoteGetRunStreamSnapshot must not serve former owner's stale buffer")
+	assert.Nil(t, remoteSnap)
+
+	// 2c. Direct InterruptThread on former owner Pod A forwards to new owner Pod B instead of stale connA.
+	interruptErrCh := make(chan error, 1)
+	go func() {
+		interruptErrCh <- h.podA.InterruptThread(h.rctx, th.Id, "direct_on_former_owner")
+	}()
+	intCmd := readRunnerEnvelope(t, connB)
+	require.Equal(t, MsgServerInterruptTurn, intCmd.Type)
+	require.NoError(t, <-interruptErrCh)
+
 	// 3. Stale stream snapshot on former owner Pod A MUST be evicted and NOT served after failover.
 	snapAfterFailover, ok := h.podA.GetRunStreamSnapshotWithContext(h.rctx, run.Id)
 	assert.False(t, ok, "former owner must not serve stale local snapshot after failover")
@@ -596,7 +612,13 @@ func TestClusterRouting_HardeningInvariants(t *testing.T) {
 	_, stillCachedLocally := h.podA.Projector().GetRunStreamSnapshot(run.Id)
 	assert.False(t, stillCachedLocally, "stale local stream buffer must be evicted")
 
-	// Clean up old connA socket.
+	// 3b. A runner.event sent on superseded connA MUST retire connA instead of projecting events.
+	dStale, _ := json.Marshal(TextDeltaData{Delta: "must be dropped"})
+	stalePayload, _ := json.Marshal(RunnerEventPayload{RunID: run.Id, ThreadID: th.Id, Kind: EventTextDelta, Data: dStale})
+	_ = connA.WriteJSON(Envelope{Type: MsgRunnerEvent, ID: model.NewId(), Seq: 3, Payload: stalePayload})
+	require.Eventually(t, func() bool {
+		return !h.podA.Gateway().IsConnected(h.env.Id)
+	}, 2*time.Second, 20*time.Millisecond, "superseded socket must self-retire on next runner.event")
 	_ = connA.Close()
 
 	// 4. Token rotation after epoch bump: rotate token from Pod A while runner is on Pod B.

@@ -1464,11 +1464,11 @@ func (c *Cluster) routeNotification(
 			)
 		}
 	case kindMessage, kindRef:
-		if env.Event == model.ClusterEventPluginEvent && (env.Kind == kindRef || c.PeerSupportsCapability(env.SourceID, CapP2PEncryption)) {
-			// Keep targeted P2P and broadcast plugin events from Slice 1B+ peers on the same
-			// per-sender shard worker so a broadcast plugin event never overtakes an earlier
-			// targeted overflow event, while legacy senders (whose untagged kindRef uses the
-			// fast lane) stay in strict FIFO order on fastLaneQueues during rolling upgrades.
+		if env.Event == model.ClusterEventPluginEvent && c.PeerSupportsCapability(env.SourceID, CapP2PEncryption) {
+			// Keep targeted P2P and broadcast plugin events from discovered Slice 1B+ peers on
+			// the same per-sender shard worker so a broadcast plugin event never overtakes an
+			// earlier targeted overflow event, while pre-discovery and legacy senders keep both
+			// inline and overflow plugin events in strict FIFO order on fastLaneQueues.
 			q := p2pQueues[fastLaneShardIndex(env.SourceID, len(p2pQueues))]
 			select {
 			case q <- env:

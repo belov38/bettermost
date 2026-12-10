@@ -109,9 +109,6 @@ func (o *Orchestrator) resolveRemoteOwnerForEnv(masterCtx request.CTX, envID str
 	if envID == "" || o.runnerRouter == nil {
 		return "", nil
 	}
-	if o.gateway != nil && o.gateway.IsConnected(envID) {
-		return "", nil
-	}
 	env, err := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), envID)
 	if err != nil {
 		if isStoreNotFound(err) {
@@ -466,10 +463,38 @@ func (o *Orchestrator) HandleRemoteCancelProviderAuth(ctx context.Context, envID
 }
 
 func (o *Orchestrator) HandleRemoteGetRunStreamSnapshot(runID string) (*RunStreamSnapshot, bool) {
-	if o.projector == nil {
+	if o.projector == nil || runID == "" {
 		return nil, false
 	}
-	return o.projector.GetRunStreamSnapshot(runID)
+	snap, ok := o.projector.GetRunStreamSnapshot(runID)
+	if !ok || snap == nil {
+		return nil, false
+	}
+	if o.store != nil {
+		snapCtx, cancel := context.WithTimeout(context.Background(), o.streamSnapshotBudget())
+		defer cancel()
+		masterCtx := o.remoteMasterCtx(snapCtx)
+		run, err := o.store.GetRun(masterCtx, runID)
+		if err != nil {
+			return nil, false
+		}
+		if run == nil || !run.Status.IsActive() {
+			o.projector.EvictRuns([]string{runID})
+			return nil, false
+		}
+		thread, err := o.store.GetThread(masterCtx, run.AgentThreadId)
+		if err != nil || thread == nil {
+			return nil, false
+		}
+		env, err := o.store.GetEnvironment(masterCtx, thread.EnvironmentId)
+		if err != nil || env == nil || strings.TrimSpace(env.ConnectedNodeId) != o.nodeID {
+			if err == nil {
+				o.projector.EvictRuns([]string{runID})
+			}
+			return nil, false
+		}
+	}
+	return snap, true
 }
 
 func isRoutingRetryablePeerErr(err error) bool {
