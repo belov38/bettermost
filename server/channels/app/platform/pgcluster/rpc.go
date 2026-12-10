@@ -221,10 +221,12 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 		if err != nil {
 			return fmt.Errorf("failed to marshal point-to-point cluster message: %w", err)
 		}
-		if len(plain) > c.maxPayloadBytes {
+		const p2pAEADOverhead = 28 // 12-byte GCM nonce + 16-byte tag
+		if len(plain)+p2pAEADOverhead > c.maxPayloadBytes {
 			return fmt.Errorf("%w: size exceeds limit %d", errPayloadTooLarge, c.maxPayloadBytes)
 		}
-		ciphertext, err := encryptP2PPayload(p2pKey, c.currentFullClusterName(), targetCh, selfID, plain)
+		msgID := model.NewId()
+		ciphertext, err := encryptP2PPayload(p2pKey, c.currentFullClusterName(), targetCh, selfID, msgID, plain)
 		if err != nil {
 			return fmt.Errorf("failed to encrypt point-to-point cluster message: %w", err)
 		}
@@ -232,6 +234,7 @@ func (c *Cluster) SendClusterMessageToNode(nodeID string, msg *model.ClusterMess
 			Version:  wireVersion,
 			Kind:     kindP2P,
 			SourceID: selfID,
+			ReqID:    msgID,
 			Data:     ciphertext,
 		}
 		return c.sendEnvelope(ctx, targetCh, env, nil)
@@ -257,7 +260,15 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 		return
 	}
 
+	if env.ReqID == "" {
+		c.logWarn("Dropping encrypted P2P cluster message with missing message ID",
+			mlog.String("source_id", env.SourceID),
+		)
+		return
+	}
+
 	ciphertext := env.Data
+	fetchedOverflow := false
 	if env.Overflow && env.RefID != "" {
 		readCtx, cancel := context.WithTimeout(ctx, defaultOverflowReadTimeout)
 		payload, err := c.fetchOverflowPayload(readCtx, env.RefID)
@@ -278,16 +289,10 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 			return
 		}
 		ciphertext = payload
-
-		refID := env.RefID
-		go func() {
-			delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
-			defer delCancel()
-			c.deleteOverflowPayload(delCtx, refID)
-		}()
+		fetchedOverflow = true
 	}
 
-	plain, err := decryptP2PPayload(p2pKey, c.currentFullClusterName(), c.activeNodeCh, env.SourceID, ciphertext)
+	plain, err := decryptP2PPayload(p2pKey, c.currentFullClusterName(), c.activeNodeCh, env.SourceID, env.ReqID, ciphertext)
 	if err != nil {
 		c.logWarn("Failed to decrypt cluster P2P message payload",
 			mlog.String("source_id", env.SourceID),
@@ -295,6 +300,28 @@ func (c *Cluster) handleP2PEnvelope(ctx context.Context, env wireEnvelope) {
 			mlog.Err(err),
 		)
 		return
+	}
+
+	if fetchedOverflow && ctx.Err() == nil {
+		select {
+		case c.rpcReplySem <- struct{}{}:
+			refID := env.RefID
+			rpcWG := c.rpcWG
+			if rpcWG != nil {
+				rpcWG.Add(1)
+			}
+			go func() {
+				if rpcWG != nil {
+					defer rpcWG.Done()
+				}
+				defer func() { <-c.rpcReplySem }()
+				delCtx, delCancel := context.WithTimeout(ctx, rpcOverflowDeleteTimeout)
+				defer delCancel()
+				c.deleteOverflowPayload(delCtx, refID)
+			}()
+		default:
+			// Cleanup lane busy; periodic TTL sweep will collect this row.
+		}
 	}
 
 	msg, err := decodeStoredClusterMessage(plain)

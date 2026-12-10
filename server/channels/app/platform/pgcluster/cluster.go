@@ -1396,7 +1396,7 @@ func (c *Cluster) routeNotification(
 	case kindRPCRequest:
 		c.dispatchRPCRequest(ctx, *env)
 	case kindP2P:
-		if n.Channel != c.activeNodeCh {
+		if c.activeNodeCh == "" || n.Channel != c.activeNodeCh {
 			c.logWarn("Rejected point-to-point cluster notification received on non-node channel",
 				mlog.String("channel", n.Channel),
 				mlog.String("source_id", env.SourceID),

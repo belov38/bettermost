@@ -1460,25 +1460,41 @@ func TestP2PRejectsBroadcastChannelAndTamperedCiphertext(t *testing.T) {
 
 	// 1. Send kindP2P on broadcast channel (must be rejected).
 	bcastCh := nodeA.broadcastChannel()
-	ctBroadcast, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), bcastCh, nodeA.GetClusterId(), plain)
+	msgID1 := model.NewId()
+	ctBroadcast, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), bcastCh, nodeA.GetClusterId(), msgID1, plain)
 	require.NoError(t, err)
 	require.NoError(t, nodeA.sendEnvelope(context.Background(), bcastCh, &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindP2P,
 		SourceID: nodeA.GetClusterId(),
+		ReqID:    msgID1,
 		Data:     ctBroadcast,
 	}, nil))
 
 	// 2. Send kindP2P on nodeB channel with tampered ciphertext (must fail GCM auth).
 	nodeBCh := nodeA.nodeChannel(nodeB.GetClusterId())
-	ctNodeB, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), nodeBCh, nodeA.GetClusterId(), plain)
+	msgID2 := model.NewId()
+	ctNodeB, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), nodeBCh, nodeA.GetClusterId(), msgID2, plain)
 	require.NoError(t, err)
 	ctNodeB[len(ctNodeB)-1] ^= 0xff
 	require.NoError(t, nodeA.sendEnvelope(context.Background(), nodeBCh, &wireEnvelope{
 		Version:  wireVersion,
 		Kind:     kindP2P,
 		SourceID: nodeA.GetClusterId(),
+		ReqID:    msgID2,
 		Data:     ctNodeB,
+	}, nil))
+
+	// 3. Send kindP2P on nodeB channel with mismatched ReqID (simulating cross-message overflow ciphertext replay).
+	msgID3 := model.NewId()
+	ctReplayed, err := encryptP2PPayload(nodeA.clusterP2PEncKey(), nodeA.currentFullClusterName(), nodeBCh, nodeA.GetClusterId(), msgID3, plain)
+	require.NoError(t, err)
+	require.NoError(t, nodeA.sendEnvelope(context.Background(), nodeBCh, &wireEnvelope{
+		Version:  wireVersion,
+		Kind:     kindP2P,
+		SourceID: nodeA.GetClusterId(),
+		ReqID:    model.NewId(), // distinct from msgID3 bound in AAD
+		Data:     ctReplayed,
 	}, nil))
 
 	select {

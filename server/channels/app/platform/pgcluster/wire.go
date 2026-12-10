@@ -265,11 +265,11 @@ func decryptRPCPayload(encKey []byte, fullClusterName, reqID, op string, ciphert
 	return gcm.Open(nil, nonce, sealed, aad)
 }
 
-func p2pPayloadAAD(fullClusterName, channel, sourceID string) []byte {
-	return []byte(fullClusterName + "\x00" + channel + "\x00" + sourceID)
+func p2pPayloadAAD(fullClusterName, channel, sourceID, msgID string) []byte {
+	return []byte(fullClusterName + "\x00" + channel + "\x00" + sourceID + "\x00" + msgID)
 }
 
-func encryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID string, plaintext []byte) ([]byte, error) {
+func encryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID, msgID string, plaintext []byte) ([]byte, error) {
 	block, err := aes.NewCipher(encKey)
 	if err != nil {
 		return nil, err
@@ -282,11 +282,11 @@ func encryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID string,
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	aad := p2pPayloadAAD(fullClusterName, channel, sourceID)
+	aad := p2pPayloadAAD(fullClusterName, channel, sourceID, msgID)
 	return gcm.Seal(nonce, nonce, plaintext, aad), nil
 }
 
-func decryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID string, ciphertext []byte) ([]byte, error) {
+func decryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID, msgID string, ciphertext []byte) ([]byte, error) {
 	block, err := aes.NewCipher(encKey)
 	if err != nil {
 		return nil, err
@@ -301,7 +301,7 @@ func decryptP2PPayload(encKey []byte, fullClusterName, channel, sourceID string,
 	}
 	nonce := ciphertext[:nonceSize]
 	sealed := ciphertext[nonceSize:]
-	aad := p2pPayloadAAD(fullClusterName, channel, sourceID)
+	aad := p2pPayloadAAD(fullClusterName, channel, sourceID, msgID)
 	return gcm.Open(nil, nonce, sealed, aad)
 }
 
