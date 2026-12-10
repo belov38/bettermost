@@ -215,6 +215,19 @@ describe('components/AdminSidebar', () => {
         expect(sessionAttributesIndex).toBe(attributeManagementIndex + 1);
     });
 
+    test('shows Mobile Security once when unlicensed without duplicate discovery entry', () => {
+        renderWithContext(
+            <AdminSidebar
+                {...defaultProps}
+                license={{IsLicensed: 'false'}}
+                buildEnterpriseReady={false}
+            />,
+        );
+
+        const mobileSecurityEntries = screen.getAllByText('Mobile Security');
+        expect(mobileSecurityEntries).toHaveLength(1);
+    });
+
     describe('generateIndex', () => {
         const props: Props = {
             license: {},

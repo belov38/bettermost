@@ -10551,6 +10551,34 @@
     "defaultMessage": "Site Configuration > File Sharing and Downloads > Allow File Downloads on Mobile",
     "description": "Breadcrumb path to another System Console setting, inserted as a bold link into the Secure File Preview help text; the segment names should match how those admin console pages are translated."
   },
+  "admin.mobileSecurity.mobileQRLogin.enableDescription": {
+    "defaultMessage": "When enabled, signed-in users on the web or desktop app can show a one-time QR code. Scanning it with the phone's camera opens the Bettermost mobile app and signs in with the same account. Codes can be used once and expire quickly. The mobile session lasts as long as the mobile session length set in {sessionLengths}.",
+    "description": "Admin console help text under the Enable Mobile Sign-In by QR Code toggle on the Mobile Security page; {sessionLengths} is replaced with a link to the Session Lengths settings page."
+  },
+  "admin.mobileSecurity.mobileQRLogin.enableTitle": {
+    "defaultMessage": "Enable Mobile Sign-In by QR Code:",
+    "description": "Label for the toggle on the Mobile Security admin page that lets users sign in to the mobile app by scanning a QR code shown on a computer."
+  },
+  "admin.mobileSecurity.mobileQRLogin.expiryDescription": {
+    "defaultMessage": "How long a sign-in QR code stays valid. Must be between 60 and 120 seconds.",
+    "description": "Admin console help text under the QR code expiry setting on the Mobile Security page."
+  },
+  "admin.mobileSecurity.mobileQRLogin.expiryPlaceholder": {
+    "defaultMessage": "E.g.: 90",
+    "description": "Placeholder example value in the QR code expiry number field on the Mobile Security admin page."
+  },
+  "admin.mobileSecurity.mobileQRLogin.expiryRange": {
+    "defaultMessage": "Must be a number between 60 and 120 seconds.",
+    "description": "Validation error shown when the QR code expiry entered on the Mobile Security admin page is outside the allowed range."
+  },
+  "admin.mobileSecurity.mobileQRLogin.expiryTitle": {
+    "defaultMessage": "QR Code Expiry (seconds):",
+    "description": "Label for the number field on the Mobile Security admin page that sets how many seconds a sign-in QR code stays valid."
+  },
+  "admin.mobileSecurity.mobileQRLogin.sessionLengths": {
+    "defaultMessage": "Session Lengths",
+    "description": "Link text inserted into the QR sign-in help text; the name of the Session Lengths admin console page, which should match how that page is translated."
+  },
   "admin.mobileSecurity.screenCaptureDescription": {
     "defaultMessage": "Blocks screenshots and screen recordings when using the mobile app. Screenshots will appear blank, and screen recordings will blur (iOS) or show a black screen (Android). Also applies when switching apps.",
     "description": "Admin console help text under the Prevent Screen Capture toggle on the Mobile Security page; describes platform-specific behavior on iOS and Android."
@@ -10570,6 +10598,14 @@
   "admin.mobileSecurity.sections.intune.description": {
     "defaultMessage": "Configure Microsoft Intune Mobile Application Management (MAM) for App Protection Policies.",
     "description": "Subtitle text under the Microsoft Intune section header on the Mobile Security admin page; MAM is a Microsoft acronym."
+  },
+  "admin.mobileSecurity.sections.mobileQRLogin.description": {
+    "defaultMessage": "Let users sign in to the mobile app by scanning a QR code shown in the web or desktop app.",
+    "description": "Subtitle under the 'Sign in from a workstation' section header on the Mobile Security admin page."
+  },
+  "admin.mobileSecurity.sections.mobileQRLogin.title": {
+    "defaultMessage": "Sign in from a workstation",
+    "description": "Section title for the workstation-to-mobile QR sign-in settings on the Mobile Security admin page."
   },
   "admin.mobileSecurity.secureFilePreviewDescription": {
     "defaultMessage": "Prevents file downloads, previews, and sharing for most file types, even if {mobileAllowDownloads} is enabled. Allows in-app previews for PDFs, videos, and images only. Files are stored temporarily in the app's cache and cannot be exported or shared.",
