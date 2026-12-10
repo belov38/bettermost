@@ -16598,10 +16598,12 @@ func TestCrossPod_Round24CodexFindings(t *testing.T) {
 		for _, item := range aiThreads {
 			byID[item.ID] = item
 		}
+		require.Contains(t, byID, thRedacted.Id, "expected thRedacted in GetAIThreads result")
 		assert.Equal(t, "", byID[thRedacted.Id].Message,
 			"GetAIThreads must fail closed and NOT fall back to thread.Title when display root post is empty and raw master read fails")
 		assert.Equal(t, "", byID[thRedacted.Id].Title,
 			"GetAIThreads must clear unredacted prompt-derived title when display root post is empty and raw master read fails")
+		require.Contains(t, byID, thAttachOnly.Id, "expected thAttachOnly in GetAIThreads result")
 		assert.Equal(t, "Uploaded diagram", byID[thAttachOnly.Id].Message,
 			"genuinely empty attachment-only root post (confirmed by raw master read) may still fall back to title")
 		assert.Equal(t, "Uploaded diagram", byID[thAttachOnly.Id].Title)
@@ -16826,6 +16828,7 @@ func TestCrossPod_Round25CodexFindings(t *testing.T) {
 		for _, r := range conv.Rounds {
 			roundsByID[r.ID] = r
 		}
+		require.Contains(t, roundsByID, termRun.Id, "expected round for terminal run")
 		assert.Equal(t, "", roundsByID[termRun.Id].Text,
 			"confirmed terminal post with shorter CLEAR_ALL final_text must override longer older text turn item")
 		foundTermTurn := false
@@ -16839,6 +16842,7 @@ func TestCrossPod_Round25CodexFindings(t *testing.T) {
 		}
 		require.True(t, foundTermTurn, "expected assistant turn for terminal run")
 
+		require.Contains(t, roundsByID, activeRun.Id, "expected round for single-node active run")
 		assert.Equal(t, "explicit item text", roundsByID[activeRun.Id].Text,
 			"single-node (runnerRouter == nil) non-terminal run must preserve original explicit text-item precedence")
 	})
@@ -16897,10 +16901,12 @@ func TestCrossPod_Round25CodexFindings(t *testing.T) {
 		for _, item := range aiThreads {
 			byID[item.ID] = item
 		}
+		require.Contains(t, byID, thEmptyDisplay.Id, "expected thEmptyDisplay in GetAIThreads result")
 		assert.Equal(t, "", byID[thEmptyDisplay.Id].Message,
 			"GetAIThreads preview must be empty when display root is empty and raw read fails")
 		assert.Equal(t, "", byID[thEmptyDisplay.Id].Title,
 			"GetAIThreads title must fail closed unconditionally even when title filter returns non-identity labeled string")
+		require.Contains(t, byID, thBothFail.Id, "expected thBothFail in GetAIThreads result")
 		assert.Equal(t, "", byID[thBothFail.Id].Message,
 			"GetAIThreads preview must fail closed when both display and raw post reads fail")
 		assert.Equal(t, "", byID[thBothFail.Id].Title,
@@ -16915,5 +16921,307 @@ func TestCrossPod_Round25CodexFindings(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "", convBothFail.Title,
 			"GetConversation title must fail closed when both display and raw post reads fail")
+	})
+}
+
+// round26RawOnlyHost implements RawPostReader WITHOUT DisplayPostFilter (Round 26 Major #4).
+type round26RawOnlyHost struct {
+	*fakeAppHost
+	displayPostOverride map[string]*model.Post
+	rawPostOverride     map[string]*model.Post
+	rawPostErr          map[string]error
+}
+
+func (h *round26RawOnlyHost) GetPost(rctx request.CTX, postID string) (*model.Post, error) {
+	if p, ok := h.displayPostOverride[postID]; ok {
+		return p.Clone(), nil
+	}
+	return h.fakeAppHost.GetPost(rctx, postID)
+}
+
+func (h *round26RawOnlyHost) GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	if err, ok := h.rawPostErr[postID]; ok {
+		return nil, err
+	}
+	if p, ok := h.rawPostOverride[postID]; ok {
+		return p.Clone(), nil
+	}
+	return h.fakeAppHost.GetPost(rctx, postID)
+}
+
+// TestCrossPod_Round26CodexFindings provides deterministic regression coverage for all 4
+// GetConversation edge cases from Codex Re-check v26:
+//   - Major #1: GetPost succeeds then GetPostMasterRaw returns ErrNotFound (or DeleteAt > 0) ->
+//     respAccessible = false, suppressing ALL text, snapshots, and older turn items.
+//   - Major #2: confirmed terminal post (harness_status terminal) is unconditionally decisive
+//     regardless of run.Status (even while run.Status == running) AND including empty "" text!
+//   - Major #3: while PostRepairPending / repair marker is set on an interrupted run, a longer
+//     nonterminal checkpoint containing CLEAR_ALL takes precedence over an older draft text item.
+//   - Major #4: a host implementing RawPostReader WITHOUT DisplayPostFilter fails closed instead
+//     of returning unfiltered raw master bytes when master revision differs from GetPost.
+func TestCrossPod_Round26CodexFindings(t *testing.T) {
+	clearAllFilter := func(post *model.Post) *model.Post {
+		if strings.Contains(post.Message, "CLEAR_ALL") {
+			post.Message = ""
+			return post
+		}
+		post.Message = strings.ReplaceAll(post.Message, "TOP_SECRET", "[REDACTED]")
+		return post
+	}
+
+	assertRunEmpty := func(t *testing.T, conv *ConversationResponse, runID string, msg string) {
+		t.Helper()
+		roundsByID := make(map[string]ConversationRound, len(conv.Rounds))
+		for _, r := range conv.Rounds {
+			roundsByID[r.ID] = r
+		}
+		require.Contains(t, roundsByID, runID, "expected round for run %s (%s)", runID, msg)
+		assert.Equal(t, "", roundsByID[runID].Text, "round text must be empty (%s)", msg)
+		foundTurn := false
+		for _, turn := range conv.Turns {
+			if turn.ID == runID {
+				foundTurn = true
+				for _, blk := range turn.Content {
+					assert.Equal(t, "", blk.Text, "assistant turn must be empty (%s)", msg)
+				}
+			}
+		}
+		require.True(t, foundTurn, "expected assistant turn for run %s (%s)", runID, msg)
+	}
+
+	t.Run("Major1_master_raw_not_found_or_soft_deleted_suppresses_all_response_text", func(t *testing.T) {
+		for _, mode := range []string{"err_not_found", "soft_deleted"} {
+			t.Run(mode, func(t *testing.T) {
+				memStore := newMemHarnessStore()
+				baseHost := newFakeAppHost()
+				rootID := model.NewId()
+				respID := model.NewId()
+				host := &round26RawOnlyHost{
+					fakeAppHost: baseHost,
+					displayPostOverride: map[string]*model.Post{
+						respID: {Id: respID, UpdateAt: 100, Message: "earlier display text"},
+					},
+					rawPostOverride: map[string]*model.Post{},
+					rawPostErr:      map[string]error{},
+				}
+				if mode == "err_not_found" {
+					host.rawPostErr[respID] = store.NewErrNotFound("Post", respID)
+				} else {
+					host.rawPostOverride[respID] = &model.Post{Id: respID, UpdateAt: 200, DeleteAt: 200, Message: "deleted post text"}
+				}
+				baseHost.mu.Lock()
+				baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "prompt"}
+				baseHost.mu.Unlock()
+
+				orch := NewOrchestrator(OrchestratorConfig{
+					Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+				})
+				t.Cleanup(orch.Shutdown)
+
+				rctx := request.EmptyContext(host.Logger())
+				ownerID := model.NewId()
+				env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+				require.NoError(t, err)
+				th, err := memStore.SaveThread(rctx, &model.AgentThread{
+					OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+					RootPostId: rootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+					Title: "prompt",
+				})
+				require.NoError(t, err)
+				run, err := memStore.SaveRun(rctx, &model.AgentRun{
+					AgentThreadId: th.Id, ResponsePostId: respID, DriverKind: model.AgentDriverCodex,
+					Status: model.AgentRunStatusRunning,
+				})
+				require.NoError(t, err)
+				_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+					RunId: run.Id, NativeItemId: "txt_deleted", Ordinal: 1,
+					Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
+					Payload: json.RawMessage(`{"text":"older turn item must be suppressed"}`),
+				})
+				require.NoError(t, err)
+
+				conv, err := orch.GetConversation(rctx, th.Id)
+				require.NoError(t, err)
+				assertRunEmpty(t, conv, run.Id, mode)
+			})
+		}
+	})
+
+	t.Run("Major2_confirmed_terminal_post_unconditionally_decisive_while_running_and_when_empty", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		rootID := model.NewId()
+		runningWindowRespID := model.NewId()
+		emptyTerminalRespID := model.NewId()
+		host := &round25DisplayHost{
+			fakeAppHost: baseHost,
+			filterFn:    clearAllFilter,
+		}
+		baseHost.mu.Lock()
+		baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "prompt"}
+		// (a) Terminal post written BEFORE AgentRuns.Status flips from running -> completed:
+		baseHost.posts[runningWindowRespID] = &model.Post{
+			Id: runningWindowRespID, UpdateAt: 200, Message: "CLEAR_ALL",
+			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusCompleted)},
+		}
+		// (b) Terminal run with empty "" authoritative terminal post:
+		baseHost.posts[emptyTerminalRespID] = &model.Post{
+			Id: emptyTerminalRespID, UpdateAt: 300, Message: "",
+			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusCompleted)},
+		}
+		baseHost.mu.Unlock()
+
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		th, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: rootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "prompt",
+		})
+		require.NoError(t, err)
+
+		// (a) run.Status is STILL running while confirmed terminal post has shorter CLEAR_ALL!
+		runWindow, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: runningWindowRespID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+		_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId: runWindow.Id, NativeItemId: "txt_long_draft", Ordinal: 1,
+			Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
+			Payload: json.RawMessage(`{"text":"very long TOP_SECRET draft persisted before finalization"}`),
+		})
+		require.NoError(t, err)
+
+		// (b) Terminal run with empty "" terminal post + nonempty older draft item!
+		runEmpty, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: emptyTerminalRespID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusCompleted, CompletedAt: model.GetMillis(),
+		})
+		require.NoError(t, err)
+		_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId: runEmpty.Id, NativeItemId: "txt_nonempty_draft", Ordinal: 1,
+			Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
+			Payload: json.RawMessage(`{"text":"nonempty draft that must NOT override empty terminal post"}`),
+		})
+		require.NoError(t, err)
+
+		conv, err := orch.GetConversation(rctx, th.Id)
+		require.NoError(t, err)
+		assertRunEmpty(t, conv, runWindow.Id, "running status with confirmed terminal CLEAR_ALL post")
+		assertRunEmpty(t, conv, runEmpty.Id, "terminal run with empty authoritative terminal post")
+	})
+
+	t.Run("Major3_repair_pending_interrupted_run_preserves_longer_checkpoint_precedence", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		rootID := model.NewId()
+		respID := model.NewId()
+		host := &round25DisplayHost{
+			fakeAppHost: baseHost,
+			filterFn:    clearAllFilter,
+		}
+		baseHost.mu.Lock()
+		baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "prompt"}
+		// Nonterminal response post with longer checkpoint containing CLEAR_ALL (repair not yet finalized):
+		baseHost.posts[respID] = &model.Post{
+			Id: respID, UpdateAt: 200, Message: "sensitive prefix CLEAR_ALL",
+			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+		}
+		baseHost.mu.Unlock()
+
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		th, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: rootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "prompt",
+		})
+		require.NoError(t, err)
+
+		runRepair, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId:     th.Id,
+			ResponsePostId:    respID,
+			DriverKind:        model.AgentDriverCodex,
+			Status:            model.AgentRunStatusInterrupted,
+			ErrorCode:         model.EncodePostRepairMarker("user_stopped"),
+			PostRepairPending: true,
+			CompletedAt:       model.GetMillis(),
+		})
+		require.NoError(t, err)
+		_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId: runRepair.Id, NativeItemId: "txt_older_prefix", Ordinal: 1,
+			Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
+			Payload: json.RawMessage(`{"text":"sensitive prefix"}`),
+		})
+		require.NoError(t, err)
+
+		conv, err := orch.GetConversation(rctx, th.Id)
+		require.NoError(t, err)
+		assertRunEmpty(t, conv, runRepair.Id, "interrupted repair-pending run with longer CLEAR_ALL checkpoint")
+	})
+
+	t.Run("Major4_raw_only_host_without_display_filter_fails_closed_on_revision_mismatch", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		rootID := model.NewId()
+		respID := model.NewId()
+		host := &round26RawOnlyHost{
+			fakeAppHost: baseHost,
+			displayPostOverride: map[string]*model.Post{
+				respID: {
+					Id: respID, UpdateAt: 100, Message: "[REDACTED] prefix",
+					Props: model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+				},
+			},
+			rawPostOverride: map[string]*model.Post{
+				respID: {
+					Id: respID, UpdateAt: 200, Message: "UNFILTERED TOP_SECRET newer master bytes",
+					Props: model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+				},
+			},
+		}
+		baseHost.mu.Lock()
+		baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "prompt"}
+		baseHost.mu.Unlock()
+
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		th, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: rootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "prompt",
+		})
+		require.NoError(t, err)
+		run, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: respID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+
+		conv, err := orch.GetConversation(rctx, th.Id)
+		require.NoError(t, err)
+		assertRunEmpty(t, conv, run.Id, "raw-only host without DisplayPostFilter must fail closed on revision mismatch")
 	})
 }

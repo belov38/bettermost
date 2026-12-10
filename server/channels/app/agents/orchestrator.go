@@ -5703,6 +5703,17 @@ func isConfirmedTerminalResponsePost(post *model.Post) bool {
 	return model.AgentRunStatus(statusStr).IsTerminal()
 }
 
+func isRunPostRepairPending(run *model.AgentRun) bool {
+	if run == nil {
+		return false
+	}
+	if run.PostRepairPending {
+		return true
+	}
+	_, _, _, pending := model.DecodePostRepairMeta(run.ErrorCode)
+	return pending
+}
+
 func (o *Orchestrator) GetAIThreads(rctx request.CTX, ownerUserID string) ([]RawAIThread, error) {
 	archived := false
 	threads, err := o.store.ListThreadsByOwner(rctx, ownerUserID, model.AgentThreadListOptions{
@@ -5766,12 +5777,18 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 		var rawRespErr error
 		respAccessible := true
 		if run.ResponsePostId != "" {
-			if p, pErr := o.host.GetPost(rctx, run.ResponsePostId); pErr == nil && p != nil {
+			if p, pErr := o.host.GetPost(rctx, run.ResponsePostId); pErr == nil && p != nil && p.DeleteAt == 0 {
 				respPost = p
 				rawRespPost, rawRespErr = o.getPostMasterRaw(rctx, run.ResponsePostId)
+				if (rawRespErr != nil && isStoreNotFound(rawRespErr)) || (rawRespPost != nil && rawRespPost.DeleteAt != 0) {
+					// Authoritative master read proves the response post was deleted after the
+					// earlier display read: suppress ALL response text, snapshots, and turn items
+					// (Round 26 Major #1).
+					respAccessible = false
+				}
 			} else {
 				// Response post is deleted, forbidden, or suppressed: do not leak text turn items
-				// or live stream snapshots for an inaccessible post (Major #3).
+				// or live stream snapshots for an inaccessible post.
 				respAccessible = false
 			}
 		}
@@ -5833,21 +5850,20 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 			}
 		}
 
-		// Select the single authoritative raw response text before display filtering (Round 25 Majors #1 & #2):
+		// Select the single authoritative raw response text before display filtering (Round 26 Majors #1-#4):
 		//   1. Start with persisted text turn items (if any).
-		//   2. When the run is terminal AND the response post is confirmed terminal (harness_status is
-		//      terminal), the confirmed terminal post takes STRICT precedence over older text turn items
-		//      regardless of byte length (so a shorter authoritative final_text or CLEAR_ALL always wins).
+		//   2. A confirmed terminal response post (isConfirmedTerminalResponsePost) is UNCONDITIONALLY
+		//      decisive — regardless of run.Status (which updates after the terminal post write) and
+		//      including empty "" text — so neither older draft items nor live snapshots can override it.
 		//   3. For non-terminal/unconfirmed posts:
 		//      - If there are no text items, use the response post.
-		//      - In clustered mode (runnerRouter != nil) on an active run, prefer raw master Posts.Message
-		//        when strictly longer than older text items (preventing checkpointed text from falling back
-		//        to an earlier unredacted text item).
-		//      - Preserve single-node (runnerRouter == nil) precedence for non-terminal/ordinary runs when
-		//        explicit text items are present and not superseded by a confirmed terminal post.
+		//      - While active in clustered mode OR while PostRepairPending is set, prefer raw master
+		//        Posts.Message when strictly longer than older text items (so a checkpoint containing
+		//        CLEAR_ALL is never bypassed during active streaming or pending post repair).
+		//      - Preserve single-node (runnerRouter == nil) precedence for ordinary non-repair runs.
 		//      - If GetPostMasterRaw failed while display respPost.Message == "", fail closed on the post.
-		//   4. In clustered mode on an active run, prefer live snapshot FullText when strictly longer than
-		//      the selected raw candidate.
+		//   4. Unless a confirmed terminal post already won, prefer active live snapshot FullText when
+		//      strictly longer than the selected raw candidate.
 		type textSource uint8
 		const (
 			textSourceNone textSource = iota
@@ -5860,16 +5876,18 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 		if authRawText != "" {
 			authSource = textSourceItems
 		}
+		terminalPostAuthoritative := false
 		if run.ResponsePostId != "" && respPost != nil {
 			if rawRespErr == nil && rawRespPost != nil {
 				switch {
-				case run.Status.IsTerminal() && isConfirmedTerminalResponsePost(rawRespPost) && rawRespPost.Message != "":
+				case isConfirmedTerminalResponsePost(rawRespPost):
 					authRawText = rawRespPost.Message
 					authSource = textSourcePost
+					terminalPostAuthoritative = true
 				case authSource == textSourceNone:
 					authRawText = rawRespPost.Message
 					authSource = textSourcePost
-				case o.runnerRouter != nil && run.Status.IsActive() && len(rawRespPost.Message) > len(authRawText):
+				case ((o.runnerRouter != nil && run.Status.IsActive()) || isRunPostRepairPending(run)) && len(rawRespPost.Message) > len(authRawText):
 					authRawText = rawRespPost.Message
 					authSource = textSourcePost
 				}
@@ -5878,15 +5896,19 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 				// letting an older text turn item resurrect text that MessagesWillBeConsumed cleared.
 				authRawText = ""
 				authSource = textSourcePost
-			} else if run.Status.IsTerminal() && isConfirmedTerminalResponsePost(respPost) {
+				if isConfirmedTerminalResponsePost(respPost) {
+					terminalPostAuthoritative = true
+				}
+			} else if isConfirmedTerminalResponsePost(respPost) {
 				authRawText = respPost.Message
 				authSource = textSourcePost
+				terminalPostAuthoritative = true
 			} else if authSource == textSourceNone {
 				authRawText = respPost.Message
 				authSource = textSourcePost
 			}
 		}
-		if snap != nil && snap.FullText != "" && run.ResponsePostId != "" {
+		if !terminalPostAuthoritative && snap != nil && snap.FullText != "" && run.ResponsePostId != "" {
 			if len(snap.FullText) > len(authRawText) {
 				authRawText = snap.FullText
 				authSource = textSourceSnapshot
@@ -5895,15 +5917,28 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 
 		// Filter the single authoritative raw text ONCE, bound strictly to the EXACT winning
 		// post revision (never substituting a stale earlier GetPost display string when rawRespPost
-		// or a live snapshot won selection) (Round 25 Major #1).
+		// or a live snapshot won selection, and NEVER leaking unfiltered master bytes on a host
+		// implementing RawPostReader without DisplayPostFilter) (Round 25 Major #1 & Round 26 Major #4).
 		var filteredText string
 		if authSource != textSourceNone {
+			_, hasFilter := o.host.(DisplayPostFilter)
+			_, hasRawReader := o.host.(RawPostReader)
 			if rawRespErr == nil && rawRespPost != nil {
-				if _, hasFilter := o.host.(DisplayPostFilter); hasFilter {
+				switch {
+				case hasFilter:
 					filteredText = o.filterDisplayTextForPost(rctx, rawRespPost, authRawText)
-				} else if authSource == textSourcePost && respPost != nil && respPost.UpdateAt == rawRespPost.UpdateAt && respPost.Message != rawRespPost.Message {
-					filteredText = respPost.Message
-				} else {
+				case hasRawReader:
+					// Host separates raw master reads from display-filtered GetPost reads but lacks
+					// DisplayPostFilter: only return display-authorized GetPost text matching the
+					// winning raw revision; otherwise re-verify via GetPost or fail closed ("").
+					if authSource == textSourcePost {
+						if respPost != nil && respPost.UpdateAt == rawRespPost.UpdateAt {
+							filteredText = respPost.Message
+						} else if freshDisp, fErr := o.host.GetPost(rctx, run.ResponsePostId); fErr == nil && freshDisp != nil && freshDisp.DeleteAt == 0 && freshDisp.UpdateAt == rawRespPost.UpdateAt {
+							filteredText = freshDisp.Message
+						}
+					}
+				default:
 					filteredText = authRawText
 				}
 			} else if authSource == textSourcePost {
@@ -5911,17 +5946,19 @@ func (o *Orchestrator) GetConversation(rctx request.CTX, threadID string) (*Conv
 					filteredText = respPost.Message
 				}
 			} else if authRawText != "" {
-				filterBase := respPost
-				if filterBase == nil {
-					filterBase = &model.Post{
-						Id:        run.Id,
-						ChannelId: thread.ChannelId,
-						RootId:    thread.RootPostId,
-						UserId:    thread.BotUserId,
-						Type:      model.PostTypeLLMBot,
+				if hasFilter || !hasRawReader {
+					filterBase := respPost
+					if filterBase == nil {
+						filterBase = &model.Post{
+							Id:        run.Id,
+							ChannelId: thread.ChannelId,
+							RootId:    thread.RootPostId,
+							UserId:    thread.BotUserId,
+							Type:      model.PostTypeLLMBot,
+						}
 					}
+					filteredText = o.filterDisplayTextForPost(rctx, filterBase, authRawText)
 				}
-				filteredText = o.filterDisplayTextForPost(rctx, filterBase, authRawText)
 			}
 		}
 
