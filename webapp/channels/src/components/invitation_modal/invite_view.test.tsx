@@ -508,4 +508,148 @@ describe('InviteView', () => {
         expect(screen.queryByText('Only users who meet the membership requirements can be added to this team.')).not.toBeInTheDocument();
         expect(screen.queryByText('People who use this link must meet the membership requirements to join.')).not.toBeInTheDocument();
     });
+
+    it('shows Show QR code button for open teams when caller has invite_user permission and uses canonical SiteURL', async () => {
+        props = {
+            ...defaultProps,
+            inviteType: InviteType.MEMBER,
+            currentTeam: {id: 'team1', display_name: 'Team One', invite_id: 'inv123', type: 'O', group_constrained: false} as Team,
+        };
+
+        const stateWithInvitePermission = {
+            ...state,
+            entities: {
+                ...state.entities,
+                general: {
+                    ...state.entities.general,
+                    config: {
+                        ...state.entities.general.config,
+                        SiteURL: 'https://chat.example.com/mm/',
+                    },
+                },
+                roles: {
+                    roles: {
+                        system_user: {
+                            permissions: ['invite_user'],
+                        },
+                    },
+                },
+            },
+        };
+
+        const {store} = renderWithContext(
+            <InviteView {...props}/>,
+            stateWithInvitePermission,
+        );
+
+        const qrButton = screen.getByTestId('InviteView__showQRCode');
+        expect(qrButton).toBeInTheDocument();
+
+        await userEvent.click(qrButton);
+
+        const modalEntry = store.getState().views.modals.modalState.server_qr;
+        expect(modalEntry).toBeDefined();
+        expect(modalEntry.open).toBe(true);
+        expect(modalEntry.dialogProps).toMatchObject({
+            teamId: 'team1',
+            teamDisplayName: 'Team One',
+            inviteUrl: 'https://chat.example.com/mm/signup_user_complete/?id=inv123',
+            initialScope: 'team',
+            isStacked: true,
+        });
+    });
+
+    it('hides Show QR code button when lacking invite_user permission, missing invite_id, group-constrained, invite-only, guest invite, or missing SiteURL', () => {
+        const stateWithInvitePermission = {
+            ...state,
+            entities: {
+                ...state.entities,
+                general: {
+                    ...state.entities.general,
+                    config: {
+                        ...state.entities.general.config,
+                        SiteURL: 'https://chat.example.com',
+                    },
+                },
+                roles: {
+                    roles: {
+                        system_user: {
+                            permissions: ['invite_user'],
+                        },
+                    },
+                },
+            },
+        };
+
+        // Missing invite_user permission
+        const openTeamProps: Props = {
+            ...defaultProps,
+            inviteType: InviteType.MEMBER,
+            currentTeam: {id: 'team1', display_name: 'Team One', invite_id: 'inv123', type: 'O', group_constrained: false} as Team,
+        };
+        const stateWithoutPermission = {
+            ...state,
+            entities: {
+                ...state.entities,
+                general: {
+                    ...state.entities.general,
+                    config: {
+                        ...state.entities.general.config,
+                        SiteURL: 'https://chat.example.com',
+                    },
+                },
+            },
+        };
+        const {unmount: unmountNoPerm} = renderWithContext(<InviteView {...openTeamProps}/>, stateWithoutPermission);
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+        unmountNoPerm();
+
+        // Missing invite_id
+        const {unmount: unmountNoInviteId} = renderWithContext(
+            <InviteView
+                {...openTeamProps}
+                currentTeam={{...openTeamProps.currentTeam, invite_id: ''}}
+            />,
+            stateWithInvitePermission,
+        );
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+        unmountNoInviteId();
+
+        // Group-constrained team
+        const {unmount: unmountConstrained} = renderWithContext(
+            <InviteView
+                {...openTeamProps}
+                currentTeam={{...openTeamProps.currentTeam, group_constrained: true}}
+            />,
+            stateWithInvitePermission,
+        );
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+        unmountConstrained();
+
+        // Invite-only team (type: 'I')
+        const {unmount: unmountInviteOnly} = renderWithContext(
+            <InviteView
+                {...openTeamProps}
+                currentTeam={{...openTeamProps.currentTeam, type: 'I'}}
+            />,
+            stateWithInvitePermission,
+        );
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+        unmountInviteOnly();
+
+        // Guest invite
+        const {unmount: unmountGuest} = renderWithContext(
+            <InviteView
+                {...openTeamProps}
+                inviteType={InviteType.GUEST}
+            />,
+            stateWithInvitePermission,
+        );
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+        unmountGuest();
+
+        // Missing SiteURL
+        renderWithContext(<InviteView {...openTeamProps}/>, state);
+        expect(screen.queryByTestId('InviteView__showQRCode')).not.toBeInTheDocument();
+    });
 });

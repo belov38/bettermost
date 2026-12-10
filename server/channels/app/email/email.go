@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mattermost/rsc/qr"
 	"github.com/pkg/errors"
 
 	"github.com/mattermost/mattermost/server/public/model"
@@ -510,6 +511,28 @@ func (es *Service) checkSenderInviteRateLimit(rctx request.CTX, senderUserID, te
 	return nil
 }
 
+const inviteQREmbeddedFilename = "invite-qr.png"
+
+func attachInviteQR(rctx request.CTX, data templates.Data, embeddedFiles map[string]io.Reader, siteURL, buttonURL string) {
+	if err := model.ValidateServerQRSiteURL(siteURL); err != nil {
+		rctx.Logger().Warn("Skipping invite QR code due to invalid SiteURL", mlog.Err(err))
+		return
+	}
+	if strings.TrimSpace(buttonURL) == "" {
+		return
+	}
+	code, err := qr.Encode(buttonURL, qr.M)
+	if err != nil {
+		rctx.Logger().Warn("Failed to encode invite QR code", mlog.Err(err))
+		return
+	}
+	embeddedFiles[inviteQREmbeddedFilename] = bytes.NewReader(code.PNG())
+	data.Props["ShowInviteQR"] = true
+	data.Props["InviteQRTitle"] = i18n.T("api.templates.invite_body.qr_title")
+	data.Props["InviteQRSubTitle"] = i18n.T("api.templates.invite_body.qr_subtitle")
+	data.Props["InviteQRAlt"] = i18n.T("api.templates.invite_body.qr_alt")
+}
+
 func (es *Service) SendInviteEmails(rctx request.CTX, inviteData InviteEmailData) error {
 	if err := es.checkInviteRateLimit(rctx, inviteData); err != nil {
 		return err
@@ -559,14 +582,18 @@ func (es *Service) SendInviteEmails(rctx request.CTX, inviteData InviteEmailData
 			queryString.Add("t", token.Token)
 			queryString.Add("md", "email")
 			queryString.Add("sbr", es.GetTrackFlowStartedByRole(inviteData.IsFirstAdmin, inviteData.IsSystemAdmin))
-			data.Props["ButtonURL"] = fmt.Sprintf("%s/signup_user_complete/?%s", inviteData.SiteURL, queryString.Encode())
+			buttonURL := fmt.Sprintf("%s/signup_user_complete/?%s", inviteData.SiteURL, queryString.Encode())
+			data.Props["ButtonURL"] = buttonURL
+
+			embeddedFiles := make(map[string]io.Reader)
+			attachInviteQR(rctx, data, embeddedFiles, inviteData.SiteURL, buttonURL)
 
 			body, err := es.templatesContainer.RenderToString("invite_body", data)
 			if err != nil {
 				rctx.Logger().Error("Failed to send invite email successfully ", mlog.Err(err))
 			}
 
-			if err := es.sendMail(invite, subject, body, "InviteEmail"); err != nil {
+			if err := es.SendMailWithEmbeddedFiles(invite, subject, body, embeddedFiles, "", "", "", "InviteEmail"); err != nil {
 				rctx.Logger().Error("Failed to send invite email successfully ", mlog.Err(err))
 				if inviteData.ErrorWhenNotSent {
 					return SendMailError
@@ -854,7 +881,8 @@ func (es *Service) SendInviteEmailsToTeamAndChannels(rctx request.CTX, inviteDat
 			continue
 		}
 
-		data.Props["ButtonURL"] = fmt.Sprintf("%s/signup_user_complete/?d=%s&t=%s&sbr=%s", inviteData.SiteURL, url.QueryEscape(tokenData), url.QueryEscape(token.Token), es.GetTrackFlowStartedByRole(inviteData.IsFirstAdmin, inviteData.IsSystemAdmin))
+		buttonURL := fmt.Sprintf("%s/signup_user_complete/?d=%s&t=%s&sbr=%s", inviteData.SiteURL, url.QueryEscape(tokenData), url.QueryEscape(token.Token), es.GetTrackFlowStartedByRole(inviteData.IsFirstAdmin, inviteData.IsSystemAdmin))
+		data.Props["ButtonURL"] = buttonURL
 
 		senderPhoto := ""
 		embeddedFiles := make(map[string]io.Reader)
@@ -866,6 +894,7 @@ func (es *Service) SendInviteEmailsToTeamAndChannels(rctx request.CTX, inviteDat
 				}
 			}
 		}
+		attachInviteQR(rctx, data, embeddedFiles, inviteData.SiteURL, buttonURL)
 		pData := postData{
 			SenderName:  inviteData.SenderName,
 			Message:     template.HTML(inviteData.Message),

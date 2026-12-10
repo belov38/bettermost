@@ -40,8 +40,8 @@ type State = {
 function safeRedirect(path: string) {
     const url = new URL(path);
 
-    // Remove '/landing' from the end of the pathname
-    url.pathname = url.pathname.slice(0, -'/landing'.length);
+    // Remove '/landing' (case-insensitive, with optional trailing slash) from the end of the pathname
+    url.pathname = url.pathname.replace(/\/landing\/?$/i, '') || '/';
 
     const hash = url.hash.slice(1);
     const baseUrl = new URL(url.pathname, url.origin);
@@ -54,8 +54,9 @@ function safeRedirect(path: string) {
     let redirectUrl;
 
     try {
-        // Attempt to construct URL from hash (handles both absolute and relative URLs)
-        redirectUrl = new URL(hash, baseUrl);
+        // Resolve relative hash paths (without leading '/') under baseUrl's subpath directory
+        const resolutionBase = baseUrl.pathname.endsWith('/') ? baseUrl : new URL(`${baseUrl.pathname}/`, baseUrl.origin);
+        redirectUrl = new URL(hash, resolutionBase);
     } catch {
         // Invalid hash, return safe default
         return baseUrl.href;
@@ -211,9 +212,10 @@ export default class LinkingLandingPage extends PureComponent<Props, State> {
                         this.setPreference(LandingPreferenceTypes.MATTERMOSTAPP, true);
                         this.setState({redirectPage: true, navigating: true});
                         if (UserAgent.isMobile()) {
-                            if (UserAgent.isAndroid()) {
+                            const downloadLink = this.getDownloadLink();
+                            if (UserAgent.isAndroid() && downloadLink) {
                                 const timeout = setTimeout(() => {
-                                    window.location.replace(this.getDownloadLink()!);
+                                    window.location.replace(downloadLink);
                                 }, 2000);
                                 window.addEventListener('blur', () => {
                                     clearTimeout(timeout);
@@ -231,12 +233,12 @@ export default class LinkingLandingPage extends PureComponent<Props, State> {
 
     getDownloadLink = () => {
         if (UserAgent.isIos()) {
-            return this.props.iosAppLink;
+            return this.props.iosAppLink?.trim();
         } else if (UserAgent.isAndroid()) {
-            return this.props.androidAppLink;
+            return this.props.androidAppLink?.trim();
         }
 
-        return this.props.desktopAppLink;
+        return this.props.desktopAppLink?.trim();
     };
 
     handleBrandImageError = () => {
@@ -349,16 +351,20 @@ export default class LinkingLandingPage extends PureComponent<Props, State> {
                             id='get_app.redirectedInMoments'
                             defaultMessage='You will be redirected in a few moments.'
                         />
-                        <br/>
-                        {this.renderDownloadLinkText()}
-                        {'\u00A0'}
-                        <br className='mobile-only'/>
-                        <a href={downloadLink}>
-                            <FormattedMessage
-                                id='get_app.downloadTheAppNow'
-                                defaultMessage='Download the app now.'
-                            />
-                        </a>
+                        {downloadLink && (
+                            <>
+                                <br/>
+                                {this.renderDownloadLinkText()}
+                                {'\u00A0'}
+                                <br className='mobile-only'/>
+                                <a href={downloadLink}>
+                                    <FormattedMessage
+                                        id='get_app.downloadTheAppNow'
+                                        defaultMessage='Download the app now.'
+                                    />
+                                </a>
+                            </>
+                        )}
                     </div>
                 </h1>
             );

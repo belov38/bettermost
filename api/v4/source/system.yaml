@@ -1,3 +1,56 @@
+  /api/v4/server_qr:
+    get:
+      tags:
+        - system
+      summary: Get server onboarding QR code
+      description: >
+        Returns a reusable QR code image encoding the server's configured `SiteURL`
+        onboarding link so users can add the server on mobile or desktop without
+        typing the URL.
+
+        ##### Permissions
+
+        None. Authentication is not required for this endpoint.
+      operationId: GetServerQR
+      security: []
+      parameters:
+        - name: mode
+          in: query
+          description: >
+            Target URL mode encoded in the QR code. `landing` (default) encodes
+            `<SiteURL>/landing`; `app` encodes `bettermost://<host>[/<subpath>]`.
+          required: false
+          schema:
+            type: string
+            enum:
+              - landing
+              - app
+            default: landing
+        - name: format
+          in: query
+          description: Output image format (`png` default or `svg`).
+          required: false
+          schema:
+            type: string
+            enum:
+              - png
+              - svg
+            default: png
+      responses:
+        "200":
+          description: Server onboarding QR code image
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/svg+xml:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
   /api/v4/system/timezones:
     get:
       tags:

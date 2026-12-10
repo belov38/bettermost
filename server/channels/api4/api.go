@@ -382,6 +382,7 @@ func Init(srv *app.Server) (*API, error) {
 	api.InitDataRetention()
 	api.InitEphemeralMode()
 	api.InitBrand()
+	api.InitServerQR()
 	api.InitJob()
 	api.InitRecap()
 	api.InitScheduledRecap()

@@ -1,0 +1,157 @@
+// Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
+// See LICENSE.txt for license information.
+
+.ServerQRModal {
+    &__body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding-bottom: 16px;
+        gap: 16px;
+        text-align: center;
+    }
+
+    &__panel {
+        display: flex;
+        width: 100%;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+    }
+
+    &__instructions {
+        margin: 0;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+    }
+
+    &__tabs {
+        display: inline-flex;
+        padding: 3px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: var(--radius-m);
+        background: rgba(var(--center-channel-color-rgb), 0.04);
+        gap: 4px;
+    }
+
+    &__tab {
+        padding: 6px 14px;
+        border: 0;
+        border-radius: var(--radius-s);
+        background: transparent;
+        color: rgba(var(--center-channel-color-rgb), 0.72);
+        cursor: pointer;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 18px;
+
+        &:hover {
+            color: var(--center-channel-color);
+        }
+
+        &--active {
+            background: var(--center-channel-bg);
+            box-shadow: var(--elevation-1);
+            color: var(--center-channel-color);
+        }
+    }
+
+    &__modeGroup {
+        display: flex;
+        width: 100%;
+        flex-direction: column;
+        gap: 8px;
+        text-align: left;
+    }
+
+    &__modeOption {
+        display: flex;
+        align-items: flex-start;
+        padding: 10px 12px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: var(--radius-m);
+        margin: 0;
+        cursor: pointer;
+        font-weight: normal;
+        gap: 10px;
+
+        &--active {
+            border-color: var(--button-bg);
+            background: rgba(var(--button-bg-rgb), 0.06);
+        }
+
+        input[type='radio'] {
+            margin: 3px 0 0;
+            cursor: pointer;
+        }
+    }
+
+    &__modeText {
+        display: flex;
+        min-width: 0;
+        flex-direction: column;
+        color: var(--center-channel-color);
+        font-size: 14px;
+        font-weight: 600;
+        gap: 2px;
+        line-height: 20px;
+    }
+
+    &__modeHint {
+        color: rgba(var(--center-channel-color-rgb), 0.64);
+        font-size: 12px;
+        font-weight: normal;
+        line-height: 16px;
+        overflow-wrap: anywhere;
+    }
+
+    &__stage {
+        display: flex;
+        width: 240px;
+        height: 240px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.16);
+        border-radius: var(--radius-m);
+    }
+
+    &__qr {
+        width: 100%;
+        height: 100%;
+        box-sizing: border-box;
+        padding: 8px;
+        border-radius: var(--radius-m);
+
+        // The code is scanned by a camera, so it must stay dark on light in every theme.
+        background: #fff;
+        image-rendering: pixelated;
+    }
+
+    &__error {
+        padding: 0 16px;
+        margin: 0;
+        color: var(--error-text, var(--color-danger));
+    }
+
+    &__urlPreview {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 12px;
+        border: 1px solid rgba(var(--center-channel-color-rgb), 0.12);
+        border-radius: var(--radius-s);
+        background: rgba(var(--center-channel-color-rgb), 0.04);
+        color: rgba(var(--center-channel-color-rgb), 0.8);
+        font-family: monospace;
+        font-size: 12px;
+        line-height: 18px;
+        overflow-wrap: anywhere;
+        user-select: all;
+    }
+
+    &__actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+    }
+}

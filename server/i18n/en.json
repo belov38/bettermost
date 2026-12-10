@@ -5083,6 +5083,16 @@
     "description": "Critical log message when the HTTP server fails to start; %v is the underlying error. Seen by system admins in server logs."
   },
   {
+    "id": "api.server_qr.encode.app_error",
+    "translation": "Failed to generate QR code.",
+    "description": "API error returned when the server fails to encode a QR code image."
+  },
+  {
+    "id": "api.server_qr.site_url_not_set.app_error",
+    "translation": "Server QR code requires SiteURL to be configured.",
+    "description": "API error returned when requesting a server or team invite QR code before SiteURL is configured on the server."
+  },
+  {
     "id": "api.shared_channel.attachment.creator_id_required.app_error",
     "translation": "FileInfo.CreatorId is required.",
     "description": "API validation error for shared-channel file sync when the file's CreatorId field is missing; 'FileInfo.CreatorId' is a struct field name, do not translate it."
@@ -5341,6 +5351,11 @@
     "id": "api.team.invite_members_to_team_and_channels.invalid_body.app_error",
     "translation": "Invalid request body.",
     "description": "API error when the JSON body of an invite-members-to-team-and-channels request cannot be parsed."
+  },
+  {
+    "id": "api.team.invite_qr.invite_id_missing.app_error",
+    "translation": "This team does not have an invite link configured.",
+    "description": "API error returned when requesting a team invite QR code for a team whose invite ID is empty."
   },
   {
     "id": "api.team.is_team_creation_allowed.disabled.app_error",
@@ -5736,6 +5751,21 @@
     "id": "api.templates.invite_body.button",
     "translation": "Join now",
     "description": "Button label in the team invitation email that accepts the invite and opens Mattermost."
+  },
+  {
+    "id": "api.templates.invite_body.qr_alt",
+    "translation": "QR code to join Bettermost",
+    "description": "Image alt text for the inline invitation QR code in team invitation emails."
+  },
+  {
+    "id": "api.templates.invite_body.qr_subtitle",
+    "translation": "Point your phone's camera at this code to open the invite in Bettermost.",
+    "description": "Helper text below the inline QR code heading in team invitation emails."
+  },
+  {
+    "id": "api.templates.invite_body.qr_title",
+    "translation": "Scan with your phone to join",
+    "description": "Heading below the inline QR code in team invitation emails prompting the recipient to scan it with a mobile device."
   },
   {
     "id": "api.templates.invite_body.subTitle",

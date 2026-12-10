@@ -507,6 +507,10 @@ export default class Client4 {
         return `${this.getBrandRoute()}/image?t=${timestamp}`;
     }
 
+    getServerQRUrl = (mode: 'landing' | 'app' = 'landing', format: 'png' | 'svg' = 'png') => {
+        return `${this.getBaseRoute()}/server_qr${buildQueryString({mode, format})}`;
+    };
+
     getDataRetentionRoute() {
         return `${this.getBaseRoute()}/data_retention`;
     }
@@ -1759,6 +1763,10 @@ export default class Client4 {
         }
 
         return `${this.getTeamRoute(teamId)}/image${buildQueryString(params)}`;
+    };
+
+    getTeamInviteQRUrl = (teamId: string, format: 'png' | 'svg' = 'png') => {
+        return `${this.getTeamRoute(teamId)}/invite_qr${buildQueryString({format})}`;
     };
 
     setTeamIcon = (teamId: string, imageData: File) => {

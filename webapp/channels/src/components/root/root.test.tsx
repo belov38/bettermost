@@ -6,6 +6,7 @@ import type {RouteComponentProps} from 'react-router-dom';
 import {bindActionCreators} from 'redux';
 
 import * as GlobalActions from 'actions/global_actions';
+import BrowserStore from 'stores/browser_store';
 
 import testConfigureStore from 'packages/mattermost-redux/test/test_store';
 import {renderWithContext, waitFor} from 'tests/react_testing_utils';
@@ -275,6 +276,42 @@ describe('components/Root', () => {
             await waitFor(() => {
                 expect(props.history.push).not.toHaveBeenCalled();
             });
+        });
+
+        test('should not rewrite a first visit to mixed-case /LANDING/', async () => {
+            localStorage.clear();
+            expect(BrowserStore.hasSeenLandingPage()).toBeFalsy();
+
+            const loadRecentlyUsedCustomEmojis = jest.fn();
+            const historyPush = jest.fn();
+            const historyReplace = jest.fn();
+            const props = {
+                ...landingProps,
+                actions: {
+                    ...landingProps.actions,
+                    loadRecentlyUsedCustomEmojis,
+                },
+                ...{
+                    location: {
+                        pathname: '/LANDING/',
+                        search: '',
+                    },
+                    history: {
+                        push: historyPush,
+                        replace: historyReplace,
+                    } as unknown as RouteComponentProps['history'],
+                } as RouteComponentProps,
+            };
+
+            renderWithContext(<Root {...props}/>);
+
+            await waitFor(() => {
+                expect(loadRecentlyUsedCustomEmojis).toHaveBeenCalled();
+            });
+
+            expect(historyPush).not.toHaveBeenCalled();
+            expect(historyReplace).not.toHaveBeenCalled();
+            expect(BrowserStore.hasSeenLandingPage()).toBeFalsy();
         });
     });
 });

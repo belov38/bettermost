@@ -16,6 +16,8 @@ import {getCurrentUser, getStatusForUserId} from 'mattermost-redux/selectors/ent
 import {openModal} from 'actions/views/modals';
 import {makeGetCustomStatus, isCustomStatusExpired, isCustomStatusEnabled} from 'selectors/views/custom_status';
 
+import {buildServerOnboardingUrls} from 'components/server_qr_modal/server_qr_modal';
+
 import type {GlobalState} from 'types/store';
 
 import UserAccountMenu from './user_account_menu';
@@ -45,6 +47,7 @@ function makeMapStateToProps() {
             isCustomStatusEnabled: isCustomStatusEnabled(state),
             timezone: getCurrentTimezone(state),
             isMobileQRLoginEnabled: config.EnableMobileQRLogin === 'true' && Boolean(config.SiteURL?.trim()),
+            isServerQREnabled: Boolean(buildServerOnboardingUrls(config.SiteURL ?? '')),
         };
     };
 }
