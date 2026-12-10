@@ -101,6 +101,10 @@ const mobileQrMessages = defineMessages({
         id: 'mobile_qr_login.confirm.sign_in',
         defaultMessage: 'Sign in',
     },
+    emmDenied: {
+        id: 'mobile.server_url.deeplink.emm.denied',
+        defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+    },
 });
 
 const alertMobileQrLoginError = (intl: IntlShape, error: unknown) => {
@@ -192,6 +196,10 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
 
     const intl = intlShape || getIntlShape(DEFAULT_LOCALE);
     const previewResponse = await getMobileQrLoginPreview(serverUrl, token);
+    if ('emmDenied' in previewResponse) {
+        Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+        return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
+    }
     if ('error' in previewResponse) {
         logError('Failed to preview mobile QR login', getFullErrorMessage(previewResponse.error));
         alertMobileQrLoginError(intl, previewResponse.error);
@@ -215,6 +223,10 @@ const handleMobileQrLogin = async (serverUrl: string, token: string, intlShape?:
     }
 
     const result = await mobileQrLogin(serverUrl, token);
+    if (result.emmDenied) {
+        Alert.alert('', intl.formatMessage(mobileQrMessages.emmDenied), [{text: intl.formatMessage(mobileQrMessages.ok)}]);
+        return {result: {error: true, alertShown: true, signedIn: false}, redeemAttempted: false};
+    }
     if (result.alreadySignedIn) {
         await alertMobileQrAlreadySignedIn(result.alreadySignedIn, intlShape);
         return {result: {error: false, signedIn: false}, redeemAttempted: Boolean(result.redeemAttempted)};

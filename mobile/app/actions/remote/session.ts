@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import Emm from '@mattermost/react-native-emm';
 import {defineMessages, type IntlShape} from 'react-intl';
 import {Alert, DeviceEventEmitter, type AlertButton} from 'react-native';
 
@@ -36,7 +37,7 @@ import {scheduleExpiredNotification} from '@utils/notification';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {type SAMLChallenge} from '@utils/saml_challenge';
 import {getCSRFFromCookie} from '@utils/security';
-import {getServerUrlAfterRedirect} from '@utils/url';
+import {getServerUrlAfterRedirect, removeProtocol} from '@utils/url';
 
 import {loginEntry} from './entry';
 import {cancelForegroundPushReconciliation} from './entry/common';
@@ -560,6 +561,16 @@ export const magicLinkLogin = async (serverUrl: string, token: string): Promise<
     }
 };
 
+const normalizeServerUrlForCompare = (value: string) => removeProtocol(value).replace(/\/+$/, '').toLowerCase();
+
+const isServerBlockedByManagedConfig = (targetUrl: string): boolean => {
+    const managedConfig = Emm.getManagedConfig<ManagedConfig>();
+    if (managedConfig?.allowOtherServers !== 'false' || !managedConfig?.serverUrl) {
+        return false;
+    }
+    return normalizeServerUrlForCompare(managedConfig.serverUrl) !== normalizeServerUrlForCompare(targetUrl);
+};
+
 const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string} | {error: unknown}> => {
     const httpsHeadRequest = await getServerUrlAfterRedirect(serverUrl, false);
     if (httpsHeadRequest.error || !httpsHeadRequest.url || !httpsHeadRequest.url.toLowerCase().startsWith('https://')) {
@@ -568,10 +579,18 @@ const resolveMobileQrServerUrl = async (serverUrl: string): Promise<{url: string
     return {url: httpsHeadRequest.url};
 };
 
-export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {error: unknown}> => {
+export const getMobileQrLoginPreview = async (serverUrl: string, token: string): Promise<{preview: MobileQrLoginPreview; serverUrl: string} | {alreadySignedIn: string} | {emmDenied: true} | {error: unknown}> => {
+    if (isServerBlockedByManagedConfig(serverUrl)) {
+        return {emmDenied: true};
+    }
+
     const resolved = await resolveMobileQrServerUrl(serverUrl);
     if ('error' in resolved) {
         return {error: resolved.error};
+    }
+
+    if (isServerBlockedByManagedConfig(resolved.url)) {
+        return {emmDenied: true};
     }
 
     // createClient replaces a loaded server's client, which would drop its credentials.
@@ -606,12 +625,20 @@ const runSerializedMobileQrForResolvedServer = <T>(resolvedServerUrl: string, ta
     return run;
 };
 
-export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; redeemAttempted?: boolean}> => {
+export const mobileQrLogin = async (serverUrl: string, token: string): Promise<LoginActionResponse & {alreadySignedIn?: string; emmDenied?: boolean; redeemAttempted?: boolean}> => {
+    if (isServerBlockedByManagedConfig(serverUrl)) {
+        return {emmDenied: true, failed: true, redeemAttempted: false};
+    }
+
     const resolved = await resolveMobileQrServerUrl(serverUrl);
     if ('error' in resolved) {
         return {error: resolved.error, failed: true, redeemAttempted: false};
     }
     const serverUrlToUse = resolved.url;
+
+    if (isServerBlockedByManagedConfig(serverUrlToUse)) {
+        return {emmDenied: true, failed: true, redeemAttempted: false};
+    }
 
     return runSerializedMobileQrForResolvedServer(serverUrlToUse, async () => {
         // Re-check after URL resolution and queue entry in case another sign-in completed while resolving redirects.

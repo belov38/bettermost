@@ -1,6 +1,7 @@
 // Copyright (c) 2015-present Mattermost, Inc. All Rights Reserved.
 // See LICENSE.txt for license information.
 
+import Emm from '@mattermost/react-native-emm';
 import {createIntl} from 'react-intl';
 import {Alert, DeviceEventEmitter, Platform} from 'react-native';
 
@@ -957,6 +958,41 @@ describe('Session Actions', () => {
                 createDbSpy.mockRestore();
             }
         });
+        it('should deny mobileQrLogin without contacting the server when EMM restricts to another server', async () => {
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://allowed.example.com',
+            } as ManagedConfig);
+
+            try {
+                const result = await mobileQrLogin(qrServerUrl, qrToken);
+
+                expect(result).toEqual({emmDenied: true, failed: true, redeemAttempted: false});
+                expect(getServerUrlAfterRedirect).not.toHaveBeenCalled();
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+                expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
+
+        it('should deny mobileQrLogin when an EMM-allowed server redirects to a different host', async () => {
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://allowed.example.com',
+            } as ManagedConfig);
+            jest.mocked(getServerUrlAfterRedirect).mockResolvedValueOnce({url: 'https://other.example.com'});
+
+            try {
+                const result = await mobileQrLogin('allowed.example.com', qrToken);
+
+                expect(result).toEqual({emmDenied: true, failed: true, redeemAttempted: false});
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+                expect(mockClient.loginByMobileQrToken).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
+        });
     });
 
     describe('getMobileQrLoginPreview', () => {
@@ -1019,6 +1055,24 @@ describe('Session Actions', () => {
             expect(NetworkManager.createClient).not.toHaveBeenCalled();
             expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
             expect('error' in result && result.error).toBeInstanceOf(Error);
+        });
+
+        it('should deny preview without contacting the server when EMM restricts to another server', async () => {
+            const emmSpy = jest.spyOn(Emm, 'getManagedConfig').mockReturnValue({
+                allowOtherServers: 'false',
+                serverUrl: 'https://allowed.example.com',
+            } as ManagedConfig);
+
+            try {
+                const result = await getMobileQrLoginPreview(qrServerUrl, qrToken);
+
+                expect(result).toEqual({emmDenied: true});
+                expect(getServerUrlAfterRedirect).not.toHaveBeenCalled();
+                expect(NetworkManager.createClient).not.toHaveBeenCalled();
+                expect(mockClient.getMobileQrLoginPreview).not.toHaveBeenCalled();
+            } finally {
+                emmSpy.mockRestore();
+            }
         });
 
         it('should return the client error so the status code can be inspected', async () => {
