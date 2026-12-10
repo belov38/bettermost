@@ -489,6 +489,28 @@ tracked_prs:
     title: "Improve input handling for plugin post updates and pluginapi flow dialogs"
     notes: "Applied with git am (author preserved)."
 
+  - repo: mattermost/mattermost
+    pr: 40437
+    status: adapted
+    category: feature
+    upstream_state_at_import: open
+    upstream_head_sha: 5fcad64328b26a370ce06f99406bbcc2a61c2b0c
+    bettermost_commit: "5a402e2a, a51d9b8f, aba88a49, ec46d226, b1cbc686"
+    date: "2026-12-10"
+    title: "Sign in to the mobile app with a QR code from a workstation session"
+    notes: "Adapted across server, OpenAPI, and webapp: emits bettermost:// deep links, defaults ServiceSettings.EnableMobileQRLogin to true (with SiteURL visibility guard on the Account Menu item), unlocks environment/mobile_security in System Console without an Enterprise license (hiding mobile_security_feature_discovery, gating General/Intune sections on license tiers, and fixing AdminSidebar.visibleSections boolean isHidden handling), uses Bettermost branding in i18n/OpenAPI/UI copy, and addresses upstream CodeRabbit findings (translatable MobileQRLogin section title, in-process SMTP test in email_test.go failing instead of skipping on missing delivery, generic instructions on expired modal, request-sequence guards instead of isMounted, and local/remote/non-interactive source session checks)."
+
+  - repo: mattermost/mattermost-mobile
+    pr: 10395
+    status: adapted
+    category: feature
+    upstream_state_at_import: open
+    upstream_head_sha: a3262d36554ac4c0e428f1f2f7b9ce3e9478787c
+    bettermost_commit: "567d1c85, 01a0ceb6"
+    date: "2026-12-10"
+    title: "Sign in with a QR code from a workstation session via mattermost:// deep link"
+    notes: "Adapted for Bettermost Mobile: accepts bettermost:// and https:// QR deep links, preserves Android RuStore Push handling (getDeviceTokenForLogin + post-login syncSessionPropsForServer), adapts +native-intent.ts redirectSystemPath (preserving #10409) with alertShown suppression, adds post-resolve DatabaseManager.searchUrl guard before NetworkManager.createClient in getMobileQrLoginPreview/mobileQrLogin, tracks redeemAttempted accurately only once loginByMobileQrToken is invoked, handles cold-start launch.ts signedIn routing accurately on refused/cancelled QR links, awaits setServerCredentials and rolls back Keychain credentials on post-redeem failure (01a0ceb6), and uses Bettermost-branded i18n strings."
+
 skipped_prs:
   - repo: mattermost/mattermost
     pr: 38572
