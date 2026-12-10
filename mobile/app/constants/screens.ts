@@ -61,6 +61,7 @@ const REACTIONS = 'reactions';
 const REPORT_PROBLEM = 'report_problem';
 const RESCHEDULE_DRAFT = 'reschedule_draft';
 const SAVED_MESSAGES = 'saved_messages';
+const SCAN_SERVER_QR = 'scan_server_qr';
 const SCHEDULED_POST_OPTIONS = 'scheduled_post_options';
 const SEARCH = 'search';
 const SELECT_TEAM = 'select_team';
@@ -149,6 +150,7 @@ export default {
     REPORT_PROBLEM,
     RESCHEDULE_DRAFT,
     SAVED_MESSAGES,
+    SCAN_SERVER_QR,
     SCHEDULED_POST_OPTIONS,
     SEARCH,
     SELECT_TEAM,
@@ -201,6 +203,7 @@ export const MODAL_SCREENS = new Set<string>([
     PDF_VIEWER,
     RESCHEDULE_DRAFT,
     JOIN_TEAM,
+    SCAN_SERVER_QR,
     SETTINGS,
     SHARE_SERVER_QR,
 ]);

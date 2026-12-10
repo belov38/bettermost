@@ -5,7 +5,7 @@ import {useManagedConfig} from '@mattermost/react-native-emm';
 import {useNavigation} from 'expo-router';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {defineMessage, useIntl} from 'react-intl';
-import {Alert, BackHandler, View} from 'react-native';
+import {Alert, BackHandler, Modal, Platform, View} from 'react-native';
 import {KeyboardAwareScrollView} from 'react-native-keyboard-controller';
 import Animated from 'react-native-reanimated';
 import urlParse from 'url-parse';
@@ -26,7 +26,10 @@ import WebsocketManager from '@managers/websocket_manager';
 import {getActiveServerUrl, getAllServers, getServerByDisplayName, getServerByIdentifier} from '@queries/app/servers';
 import Background from '@screens/background';
 import {navigateBack, navigateToRoot, navigateToScreen} from '@screens/navigation';
+import ScanServerQr, {type ValidScannedQrResult} from '@screens/scan_server_qr';
+import {completeMobileQrSignInNavigation} from '@screens/scan_server_qr/helpers';
 import EphemeralStore from '@store/ephemeral_store';
+import {alertInvalidDeepLink, handleDeepLink} from '@utils/deep_link';
 import {getErrorMessage, preauthSecretInvalidMessage} from '@utils/errors';
 import {canReceiveNotifications} from '@utils/push_proxy';
 import {getLoginScreen, loginOptions} from '@utils/server';
@@ -57,7 +60,10 @@ type ConnectOptions = {
     autoDeriveDisplayName?: boolean;
     preauthSecret?: string;
     disableBaseUrlRetry?: boolean;
+    switchIfAlreadyConnected?: boolean;
 };
+
+const SCANNER_DISMISS_FALLBACK_MS = 350;
 
 const getFallbackDisplayName = (serverUrl: string) => {
     const parsed = urlParse(normalizeServerInputUrl(serverUrl));
@@ -142,17 +148,24 @@ const Server = ({
     const [urlError, setUrlError] = useState<string | undefined>();
     const [preauthSecretError, setPreauthSecretError] = useState<string | undefined>();
     const [showAdvancedOptions, setShowAdvancedOptions] = useState<boolean>(false);
+    const [scannerVisible, setScannerVisible] = useState<boolean>(false);
+    const [isScannedServer, setIsScannedServer] = useState<boolean>(false);
     const styles = getStyleSheet(theme);
     const {formatMessage} = intl;
     const disableServerUrl = isManagedServerRestricted(managedConfig);
     const additionalServer = launchType === Launch.AddServerFromDeepLink || launchType === Launch.AddServer;
     const mountedRef = useRef(true);
+    const managedConfigRef = useRef(managedConfig);
+    managedConfigRef.current = managedConfig;
     const attemptIdRef = useRef(0);
     const lastAutoConnectUrlRef = useRef<string | null>(null);
     const lastEmmDeniedUrlRef = useRef<string | null>(null);
     const lastTargetUrlRef = useRef<string | null>(null);
+    const pendingScannerActionRef = useRef<(() => void) | null>(null);
+    const scannerDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const deepLinkServerUrl = (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) ? (extra as DeepLinkWithData | undefined)?.data?.serverUrl : undefined;
     const isServerDeepLink = (launchType === Launch.DeepLink || launchType === Launch.AddServerFromDeepLink) && extra?.type === DeepLink.Server && Boolean(deepLinkServerUrl);
+    const isAutoDisplayNameEligible = isServerDeepLink || isScannedServer;
 
     const animatedStyles = useScreenTransitionAnimation(animated);
 
@@ -269,12 +282,18 @@ const Server = ({
     }, [managedConfig?.allowOtherServers, managedConfig?.serverUrl, managedConfig?.serverName, defaultServerUrl, deepLinkServerUrl, launchType, launchError, isServerDeepLink]);
 
     useEffect(() => {
-        if (url && (displayName || isServerDeepLink) && !urlError && !preauthSecretError) {
+        if (url && (displayName || isAutoDisplayNameEligible) && !urlError && !preauthSecretError) {
             setButtonDisabled(false);
         } else {
             setButtonDisabled(true);
         }
-    }, [url, displayName, isServerDeepLink, urlError, preauthSecretError]);
+    }, [url, displayName, isAutoDisplayNameEligible, urlError, preauthSecretError]);
+
+    useEffect(() => {
+        if (disableServerUrl && scannerVisible) {
+            setScannerVisible(false);
+        }
+    }, [disableServerUrl, scannerVisible]);
 
     useEffect(() => {
         const unsubscribe = navigation.addListener('beforeRemove', (e) => {
@@ -311,6 +330,11 @@ const Server = ({
         return () => {
             mountedRef.current = false;
             attemptIdRef.current += 1;
+            pendingScannerActionRef.current = null;
+            if (scannerDismissTimerRef.current) {
+                clearTimeout(scannerDismissTimerRef.current);
+                scannerDismissTimerRef.current = null;
+            }
             backHandler.remove();
             clearTimeout(registerTimeout);
         };
@@ -392,7 +416,7 @@ const Server = ({
         setConnecting(true);
 
         const effectiveDisplayName = options?.displayName ?? displayName;
-        const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || (!effectiveDisplayName.trim() && isServerDeepLink));
+        const autoDeriveDisplayName = Boolean(options?.autoDeriveDisplayName || (!effectiveDisplayName.trim() && isAutoDisplayNameEligible));
         const attemptPreauthSecret = (options?.preauthSecret === undefined ? preauthSecret : options.preauthSecret).trim();
 
         if (!autoDeriveDisplayName) {
@@ -419,9 +443,137 @@ const Server = ({
             displayName: effectiveDisplayName || undefined,
             autoDeriveDisplayName,
             preauthSecret: attemptPreauthSecret,
-            disableBaseUrlRetry: options?.disableBaseUrlRetry ?? isServerDeepLink,
+            disableBaseUrlRetry: options?.disableBaseUrlRetry ?? isAutoDisplayNameEligible,
+            switchIfAlreadyConnected: options?.switchIfAlreadyConnected ?? isAutoDisplayNameEligible,
         }, attemptId);
     };
+
+    const clearScannerDismissTimer = useCallback(() => {
+        if (scannerDismissTimerRef.current) {
+            clearTimeout(scannerDismissTimerRef.current);
+            scannerDismissTimerRef.current = null;
+        }
+    }, []);
+
+    const flushPendingScannerAction = useCallback(() => {
+        clearScannerDismissTimer();
+        const action = pendingScannerActionRef.current;
+        pendingScannerActionRef.current = null;
+        if (action && mountedRef.current) {
+            action();
+        }
+    }, [clearScannerDismissTimer]);
+
+    const scheduleAfterScannerDismiss = useCallback((action: () => void) => {
+        clearScannerDismissTimer();
+        if (Platform.OS === 'ios') {
+            // Defer alerts and navigation until the native iOS Modal finishes dismissing so UIKit does not drop them.
+            pendingScannerActionRef.current = action;
+            scannerDismissTimerRef.current = setTimeout(flushPendingScannerAction, SCANNER_DISMISS_FALLBACK_MS);
+            return;
+        }
+        action();
+    }, [clearScannerDismissTimer, flushPendingScannerAction]);
+
+    const processScannedQr = async (scanned: ValidScannedQrResult) => {
+        if (!mountedRef.current) {
+            return;
+        }
+
+        const currentManagedConfig = managedConfigRef.current;
+
+        if (scanned.type === 'mobile_qr_login') {
+            cancelActiveAttempt();
+            const result = await handleDeepLink(scanned.deepLink, intl);
+            if (result.signedIn) {
+                await completeMobileQrSignInNavigation(result.needsEntry);
+            } else if (mountedRef.current && result.error && !result.alertShown) {
+                alertInvalidDeepLink(intl);
+            }
+            return;
+        }
+
+        if (isServerBlockedByManagedConfig(scanned.serverUrl, currentManagedConfig)) {
+            cancelActiveAttempt();
+            Alert.alert('', intl.formatMessage({
+                id: 'mobile.server_url.deeplink.emm.denied',
+                defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+            }));
+            return;
+        }
+
+        const existingServerUrl = DatabaseManager.searchUrl(scanned.serverUrl);
+        if (existingServerUrl) {
+            if (isServerBlockedByManagedConfig(existingServerUrl, currentManagedConfig, {requireResolvedSchemeMatch: true})) {
+                cancelActiveAttempt();
+                Alert.alert('', intl.formatMessage({
+                    id: 'mobile.server_url.deeplink.emm.denied',
+                    defaultMessage: 'This app is controlled by an EMM and the DeepLink server url does not match the EMM allowed server',
+                }));
+                return;
+            }
+
+            cancelActiveAttempt();
+            const switchAttemptId = attemptIdRef.current;
+            const currentActiveUrl = await getActiveServerUrl();
+            if (!isAttemptCurrent(switchAttemptId)) {
+                return;
+            }
+            if (existingServerUrl !== currentActiveUrl) {
+                await DatabaseManager.setActiveServerDatabase(existingServerUrl);
+                if (!isAttemptCurrent(switchAttemptId)) {
+                    return;
+                }
+                WebsocketManager.initializeClient(existingServerUrl, 'DeepLink');
+            }
+            if (isModal) {
+                await navigateToRoot();
+            } else {
+                navigateToScreen(Screens.HOME, {launchType: Launch.Normal, serverUrl: existingServerUrl}, true);
+            }
+            return;
+        }
+
+        cancelActiveAttempt();
+        setIsScannedServer(true);
+        setUrl(scanned.serverUrl);
+        setDisplayName('');
+        setPreauthSecret('');
+        setShowAdvancedOptions(false);
+        setUrlError(undefined);
+        setDisplayNameError(undefined);
+        setPreauthSecretError(undefined);
+        lastTargetUrlRef.current = getServerAttemptKey(scanned.serverUrl, currentManagedConfig);
+
+        handleConnect(scanned.serverUrl, {
+            displayName: undefined,
+            autoDeriveDisplayName: true,
+            preauthSecret: '',
+            disableBaseUrlRetry: true,
+            switchIfAlreadyConnected: true,
+        });
+    };
+
+    const processScannedQrRef = useRef(processScannedQr);
+    processScannedQrRef.current = processScannedQr;
+
+    const handleOpenScanner = useCallback(() => {
+        if (disableServerUrl || connecting) {
+            return;
+        }
+        setScannerVisible(true);
+    }, [connecting, disableServerUrl]);
+
+    const handleCloseScanner = useCallback(() => {
+        setScannerVisible(false);
+    }, []);
+
+    const handleQrScanned = useCallback((scanned: ValidScannedQrResult) => {
+        setScannerVisible(false);
+        scheduleAfterScannerDismiss(() => {
+            processScannedQrRef.current(scanned);
+        });
+    }, [scheduleAfterScannerDismiss]);
 
     const handleDisplayNameTextChanged = useCallback((text: string) => {
         setDisplayName(text);
@@ -429,6 +581,7 @@ const Server = ({
     }, []);
 
     const handleUrlTextChanged = useCallback((text: string) => {
+        setIsScannedServer(false);
         setUrlError(undefined);
         setUrl(text);
     }, []);
@@ -517,7 +670,7 @@ const Server = ({
                 return;
             }
             setConnecting(false);
-            if (isServerDeepLink) {
+            if (connectOptions?.switchIfAlreadyConnected ?? isAutoDisplayNameEligible) {
                 const currentActiveUrl = await getActiveServerUrl();
                 if (!isAttemptCurrent(attemptId)) {
                     return;
@@ -708,6 +861,7 @@ const Server = ({
                         handleDisplayNameTextChanged={handleDisplayNameTextChanged}
                         handlePreauthSecretTextChanged={handlePreauthSecretTextChanged}
                         handleUrlTextChanged={handleUrlTextChanged}
+                        onScanQr={handleOpenScanner}
                         preauthSecret={preauthSecret}
                         preauthSecretError={preauthSecretError}
                         setShowAdvancedOptions={setShowAdvancedOptions}
@@ -724,6 +878,22 @@ const Server = ({
                     </View>
                 </KeyboardAwareScrollView>
             </Animated.View>
+            <Modal
+                animationType='slide'
+                onDismiss={flushPendingScannerAction}
+                onRequestClose={handleCloseScanner}
+                presentationStyle='fullScreen'
+                statusBarTranslucent={true}
+                visible={scannerVisible}
+            >
+                {scannerVisible && (
+                    <ScanServerQr
+                        onClose={handleCloseScanner}
+                        onScanned={handleQrScanned}
+                        theme={theme}
+                    />
+                )}
+            </Modal>
         </View>
     );
 };

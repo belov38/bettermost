@@ -219,6 +219,17 @@ describe('navigation', () => {
             });
         });
 
+        it('should resolve SCAN_SERVER_QR to the modals route and push /(modals)/scan_server_qr', () => {
+            expect(getExpoRouterPath(Screens.SCAN_SERVER_QR)).toBe('/(modals)/scan_server_qr');
+
+            navigateToScreen(Screens.SCAN_SERVER_QR);
+
+            expect(router.push).toHaveBeenCalledWith({
+                pathname: '/(modals)/scan_server_qr',
+                params: {},
+            });
+        });
+
         it('should navigate to authenticated screen by default', () => {
             navigateToScreen(Screens.CHANNEL, {channelId: 'abc123'});
 
