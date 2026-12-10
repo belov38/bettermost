@@ -602,14 +602,15 @@ func TestAgentHarnessDisplayFilteringWithMessagesWillBeConsumed(t *testing.T) {
 
 	sharedSigner := agents.NewScopedTokenSigner(th.Server.Store().System(), agents.DefaultScopedRunTokenTTL)
 	orch := agents.NewOrchestrator(agents.OrchestratorConfig{
-		Store:              th.Server.Store().AgentHarness(),
-		SystemStore:        th.Server.Store().System(),
-		TokenSigner:        sharedSigner,
-		Host:               &harnessAppHost{ch: th.App.Channels()},
-		Provisioner:        agents.NewBYOProvisioner(),
-		RunnerRouter:       router,
-		ProviderAuthRouter: router,
-		NodeID:             ps.NodeID(),
+		Store:               th.Server.Store().AgentHarness(),
+		SystemStore:         th.Server.Store().System(),
+		TokenSigner:         sharedSigner,
+		Host:                &harnessAppHost{ch: th.App.Channels()},
+		Provisioner:         agents.NewBYOProvisioner(),
+		RunnerRouter:        router,
+		ProviderAuthRouter:  router,
+		NodeID:              ps.NodeID(),
+		PostCheckpointEvery: time.Hour,
 	})
 	router.BindLocalHandler(orch)
 	t.Cleanup(orch.Shutdown)
@@ -819,25 +820,31 @@ startedLive:
 		}
 		require.NotNil(t, liveRound, "expected live run round (%s)", phase)
 		assert.Equal(t, "", liveRound.Text, "mixed-source round text must stay empty/redacted (%s)", phase)
+		foundTurn := false
 		for _, turn := range convMixed.Turns {
 			if turn.ID == runLive.Id {
+				foundTurn = true
 				for _, blk := range turn.Content {
 					assert.NotContains(t, blk.Text, "TOP_SECRET", "assistant turn must not resurrect redacted text item (%s)", phase)
 					assert.NotContains(t, blk.Text, "live prefix", "assistant turn must not resurrect earlier prefix (%s)", phase)
 				}
 			}
 		}
+		require.True(t, foundTurn, "expected matching assistant turn for runLive (%s)", phase)
 	}
 
-	// (a) Before checkpointing (Posts.Message still shorter than live snapshot):
+	// (a) Before checkpointing: explicitly prove Posts.Message is strictly shorter than the full
+	// live snapshot (guaranteed by PostCheckpointEvery: time.Hour) before asserting!
+	const fullLiveSnapshot = "live prefix TOP_SECRET live tail CLEAR_ALL"
+	rawLivePostBefore, err := th.Server.Store().Post().GetSingle(rctx, runLive.ResponsePostId, true)
+	require.NoError(t, err)
+	require.Less(t, len(rawLivePostBefore.Message), len(fullLiveSnapshot),
+		"pre-checkpoint raw post must be strictly shorter than the live snapshot")
 	assertMixedCleared("before_checkpoint")
 
-	// (b) After checkpointing the exact live snapshot text ("live prefix TOP_SECRET live tail CLEAR_ALL")
-	// into Posts.Message so len(snapshot) == len(post):
-	rawLivePost, err := th.Server.Store().Post().GetSingle(rctx, runLive.ResponsePostId, true)
-	require.NoError(t, err)
-	checkpointedPost := rawLivePost.Clone()
-	checkpointedPost.Message = "live prefix TOP_SECRET live tail CLEAR_ALL"
+	// (b) After checkpointing the exact live snapshot text into Posts.Message so len(snapshot) == len(post):
+	checkpointedPost := rawLivePostBefore.Clone()
+	checkpointedPost.Message = fullLiveSnapshot
 	_, _, appErr = th.App.UpdatePost(rctx, checkpointedPost, nil)
 	require.Nil(t, appErr)
 

@@ -16616,3 +16616,304 @@ func TestCrossPod_Round24CodexFindings(t *testing.T) {
 		assert.Equal(t, "Uploaded diagram", convAttachOnly.Title)
 	})
 }
+
+type round25DisplayHost struct {
+	*fakeAppHost
+	displayPostOverride map[string]*model.Post
+	rawPostOverride     map[string]*model.Post
+	failDisplayPostIDs  map[string]bool
+	failRawPostIDs      map[string]bool
+	filterFn            func(post *model.Post) *model.Post
+}
+
+func (h *round25DisplayHost) GetPost(rctx request.CTX, postID string) (*model.Post, error) {
+	if h.failDisplayPostIDs[postID] {
+		return nil, errors.New("injected display GetPost failure")
+	}
+	if p, ok := h.displayPostOverride[postID]; ok {
+		return p.Clone(), nil
+	}
+	p, err := h.fakeAppHost.GetPost(rctx, postID)
+	if err != nil {
+		return nil, err
+	}
+	if h.filterFn != nil {
+		return h.filterFn(p.Clone()), nil
+	}
+	return p, nil
+}
+
+func (h *round25DisplayHost) GetPostMasterRaw(rctx request.CTX, postID string) (*model.Post, error) {
+	if h.failRawPostIDs[postID] {
+		return nil, errors.New("injected raw GetPostMasterRaw failure")
+	}
+	if p, ok := h.rawPostOverride[postID]; ok {
+		return p.Clone(), nil
+	}
+	return h.fakeAppHost.GetPost(rctx, postID)
+}
+
+func (h *round25DisplayHost) FilterPostForDisplay(_ request.CTX, post *model.Post) *model.Post {
+	if post == nil {
+		return nil
+	}
+	cp := post.Clone()
+	if h.filterFn != nil {
+		return h.filterFn(cp)
+	}
+	return cp
+}
+
+// TestCrossPod_Round25CodexFindings provides deterministic regression coverage for all
+// display-redaction findings from Codex Re-check v25:
+//   - Major #1: source selection and FilterPostForDisplay are bound to the EXACT SAME post
+//     revision (when GetPost returns earlier "prefix" and GetPostMasterRaw returns newer
+//     "prefix CLEAR_ALL", both round and turn return "" rather than stale "prefix").
+//   - Major #2: a confirmed terminal response post takes strict precedence over longer older
+//     text turn items (so a shorter authoritative final_text containing CLEAR_ALL always wins),
+//     while single-node (runnerRouter == nil) non-terminal runs preserve text-item precedence.
+//   - Major #3: empty redacted display root fails closed UNCONDITIONALLY even with a non-identity
+//     title filter ("[LABEL] " + title), and when BOTH display and raw post reads fail transiently,
+//     both GetAIThreads and GetConversation fail closed with empty title/preview.
+func TestCrossPod_Round25CodexFindings(t *testing.T) {
+	clearAllFilter := func(post *model.Post) *model.Post {
+		if strings.Contains(post.Message, "CLEAR_ALL") {
+			post.Message = ""
+			return post
+		}
+		post.Message = strings.ReplaceAll(post.Message, "TOP_SECRET", "[REDACTED]")
+		return post
+	}
+
+	t.Run("Major1_binds_display_filtering_to_winning_raw_master_revision", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		rootID := model.NewId()
+		respID := model.NewId()
+		host := &round25DisplayHost{
+			fakeAppHost: baseHost,
+			displayPostOverride: map[string]*model.Post{
+				respID: {
+					Id: respID, UpdateAt: 100, Message: "visible prefix",
+					Props: model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+				},
+			},
+			rawPostOverride: map[string]*model.Post{
+				respID: {
+					Id: respID, UpdateAt: 200, Message: "visible prefix CLEAR_ALL",
+					Props: model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+				},
+			},
+			filterFn: clearAllFilter,
+		}
+		baseHost.mu.Lock()
+		baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "user prompt"}
+		baseHost.mu.Unlock()
+
+		bus := newInMemoryClusterBus()
+		router := NewClusterRunnerRouter(ClusterRunnerRouterConfig{
+			Transport: bus.addNode("pod-a"), KeyFn: testRouterKey, ClusterNameFn: func() string { return "r25-m1" }, Logger: host.Logger(),
+		})
+		t.Cleanup(router.Close)
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), RunnerRouter: router, NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		th, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: rootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "user prompt",
+		})
+		require.NoError(t, err)
+		run, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: respID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+
+		conv, err := orch.GetConversation(rctx, th.Id)
+		require.NoError(t, err)
+		require.Len(t, conv.Rounds, 1)
+		assert.Equal(t, "", conv.Rounds[0].Text,
+			"when raw master post wins selection at newer rev 200 with CLEAR_ALL, round must NOT return stale rev 100 GetPost prefix")
+		foundTurn := false
+		for _, turn := range conv.Turns {
+			if turn.ID == run.Id {
+				foundTurn = true
+				for _, blk := range turn.Content {
+					assert.Equal(t, "", blk.Text, "assistant turn must NOT return stale rev 100 GetPost prefix")
+				}
+			}
+		}
+		require.True(t, foundTurn, "expected assistant turn for run")
+	})
+
+	t.Run("Major2_confirmed_terminal_post_overrides_longer_older_text_item_and_single_node_preserved", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		rootID := model.NewId()
+		termRespID := model.NewId()
+		singleNodeRespID := model.NewId()
+		host := &round25DisplayHost{
+			fakeAppHost: baseHost,
+			filterFn:    clearAllFilter,
+		}
+		baseHost.mu.Lock()
+		baseHost.posts[rootID] = &model.Post{Id: rootID, Message: "hello"}
+		// Shorter authoritative final_text containing CLEAR_ALL persisted to confirmed terminal post.
+		baseHost.posts[termRespID] = &model.Post{
+			Id: termRespID, UpdateAt: 300, Message: "CLEAR_ALL",
+			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusCompleted)},
+		}
+		// Non-terminal single-node post longer than completed text item.
+		baseHost.posts[singleNodeRespID] = &model.Post{
+			Id: singleNodeRespID, UpdateAt: 100, Message: "longer nonterminal checkpoint text",
+			Props: model.StringInterface{"harness_status": string(model.AgentRunStatusRunning)},
+		}
+		baseHost.mu.Unlock()
+
+		// Single-node orchestrator (RunnerRouter == nil) exercises BOTH:
+		//   (a) confirmed terminal post overrides longer older text item, AND
+		//   (b) non-terminal single-node run preserves explicit text item precedence!
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "single-node",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+		th, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: rootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "hello",
+		})
+		require.NoError(t, err)
+
+		termRun, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: termRespID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusCompleted, CompletedAt: model.GetMillis(),
+		})
+		require.NoError(t, err)
+		_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId: termRun.Id, NativeItemId: "txt_old_long", Ordinal: 1,
+			Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
+			Payload: json.RawMessage(`{"text":"very long TOP_SECRET older draft text item persisted before final_text"}`),
+		})
+		require.NoError(t, err)
+
+		activeRun, err := memStore.SaveRun(rctx, &model.AgentRun{
+			AgentThreadId: th.Id, ResponsePostId: singleNodeRespID, DriverKind: model.AgentDriverCodex,
+			Status: model.AgentRunStatusRunning,
+		})
+		require.NoError(t, err)
+		_, err = memStore.UpsertTurnItem(rctx, &model.AgentTurnItem{
+			RunId: activeRun.Id, NativeItemId: "txt_single_node", Ordinal: 1,
+			Kind: model.AgentTurnItemKindText, Status: model.AgentTurnItemStatusCompleted,
+			Payload: json.RawMessage(`{"text":"explicit item text"}`),
+		})
+		require.NoError(t, err)
+
+		conv, err := orch.GetConversation(rctx, th.Id)
+		require.NoError(t, err)
+		roundsByID := make(map[string]ConversationRound, len(conv.Rounds))
+		for _, r := range conv.Rounds {
+			roundsByID[r.ID] = r
+		}
+		assert.Equal(t, "", roundsByID[termRun.Id].Text,
+			"confirmed terminal post with shorter CLEAR_ALL final_text must override longer older text turn item")
+		foundTermTurn := false
+		for _, turn := range conv.Turns {
+			if turn.ID == termRun.Id {
+				foundTermTurn = true
+				for _, blk := range turn.Content {
+					assert.Equal(t, "", blk.Text, "assistant turn must not resurrect older longer text item over confirmed terminal post")
+				}
+			}
+		}
+		require.True(t, foundTermTurn, "expected assistant turn for terminal run")
+
+		assert.Equal(t, "explicit item text", roundsByID[activeRun.Id].Text,
+			"single-node (runnerRouter == nil) non-terminal run must preserve original explicit text-item precedence")
+	})
+
+	t.Run("Major3_unconditional_fail_closed_with_non_identity_title_filter_and_double_read_failure", func(t *testing.T) {
+		memStore := newMemHarnessStore()
+		baseHost := newFakeAppHost()
+		emptyDisplayRootID := model.NewId()
+		bothFailRootID := model.NewId()
+		host := &round25DisplayHost{
+			fakeAppHost: baseHost,
+			displayPostOverride: map[string]*model.Post{
+				emptyDisplayRootID: {Id: emptyDisplayRootID, Message: ""},
+			},
+			failRawPostIDs: map[string]bool{
+				emptyDisplayRootID: true,
+				bothFailRootID:     true,
+			},
+			failDisplayPostIDs: map[string]bool{
+				bothFailRootID: true,
+			},
+			// Non-identity filter that mutates every non-empty title while keeping sensitive words!
+			filterFn: func(post *model.Post) *model.Post {
+				if post.Message != "" {
+					post.Message = "[LABEL] " + post.Message
+				}
+				return post
+			},
+		}
+		orch := NewOrchestrator(OrchestratorConfig{
+			Store: memStore, Host: host, Provisioner: NewBYOProvisioner(), NodeID: "pod-a",
+		})
+		t.Cleanup(orch.Shutdown)
+
+		rctx := request.EmptyContext(host.Logger())
+		ownerID := model.NewId()
+		env, _, err := orch.EnsureUserEnvironment(rctx, ownerID)
+		require.NoError(t, err)
+
+		thEmptyDisplay, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: emptyDisplayRootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "sensitive secret prompt",
+		})
+		require.NoError(t, err)
+		thBothFail, err := memStore.SaveThread(rctx, &model.AgentThread{
+			OwnerUserId: ownerID, EnvironmentId: env.Id, ChannelId: model.NewId(),
+			RootPostId: bothFailRootID, BotUserId: model.NewId(), DriverKind: model.AgentDriverCodex,
+			Title: "another sensitive prompt",
+		})
+		require.NoError(t, err)
+
+		aiThreads, err := orch.GetAIThreads(rctx, ownerID)
+		require.NoError(t, err)
+		byID := make(map[string]RawAIThread, len(aiThreads))
+		for _, item := range aiThreads {
+			byID[item.ID] = item
+		}
+		assert.Equal(t, "", byID[thEmptyDisplay.Id].Message,
+			"GetAIThreads preview must be empty when display root is empty and raw read fails")
+		assert.Equal(t, "", byID[thEmptyDisplay.Id].Title,
+			"GetAIThreads title must fail closed unconditionally even when title filter returns non-identity labeled string")
+		assert.Equal(t, "", byID[thBothFail.Id].Message,
+			"GetAIThreads preview must fail closed when both display and raw post reads fail")
+		assert.Equal(t, "", byID[thBothFail.Id].Title,
+			"GetAIThreads title must fail closed when both display and raw post reads fail")
+
+		convEmptyDisplay, err := orch.GetConversation(rctx, thEmptyDisplay.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "", convEmptyDisplay.Title,
+			"GetConversation title must fail closed unconditionally even with non-identity title filter")
+
+		convBothFail, err := orch.GetConversation(rctx, thBothFail.Id)
+		require.NoError(t, err)
+		assert.Equal(t, "", convBothFail.Title,
+			"GetConversation title must fail closed when both display and raw post reads fail")
+	})
+}

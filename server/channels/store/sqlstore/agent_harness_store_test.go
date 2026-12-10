@@ -3206,56 +3206,37 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 		})
 
 		t.Run("Round24_Minor5_idle_tx_automatic_ROLLBACK_with_withheld_reply_poisons_and_returns_promptly", func(t *testing.T) {
-			dsn := model.SafeDereference(sqlStore.settings.DataSource)
-			require.NotEmpty(t, dsn)
-			targetHostPort, rewriteDSN := parseAndRewritePostgresDSN(t, dsn)
-
-			var armRollbackSuppress atomic.Bool
+			// Self-contained plaintext PostgreSQL v3 loopback responder (sslmode=disable) so this
+			// wire-level test is completely immune to TLS-required base DSNs (Round 25 Minor #5).
 			autoRollbackSeenCh := make(chan struct{}, 1)
-			releaseProxy := make(chan struct{})
+			releaseServer := make(chan struct{})
 
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
-			var proxyWG sync.WaitGroup
+			var srvWG sync.WaitGroup
 			t.Cleanup(func() {
-				close(releaseProxy)
+				close(releaseServer)
 				_ = ln.Close()
-				proxyWG.Wait()
+				srvWG.Wait()
 			})
 
-			proxyWG.Go(func() {
+			writePGMsg := func(conn net.Conn, msgType byte, body []byte) error {
+				hdr := make([]byte, 5+len(body))
+				hdr[0] = msgType
+				binary.BigEndian.PutUint32(hdr[1:5], uint32(4+len(body)))
+				copy(hdr[5:], body)
+				_, wErr := conn.Write(hdr)
+				return wErr
+			}
+
+			srvWG.Go(func() {
 				for {
 					clientConn, aErr := ln.Accept()
 					if aErr != nil {
 						return
 					}
-					proxyWG.Go(func() {
+					srvWG.Go(func() {
 						defer clientConn.Close()
-						serverConn, dialErr := net.DialTimeout("tcp", targetHostPort, 5*time.Second)
-						if dialErr != nil {
-							return
-						}
-						defer serverConn.Close()
-
-						var suppressReply atomic.Bool
-						proxyWG.Go(func() {
-							buf := make([]byte, 4096)
-							for {
-								n, rErr := serverConn.Read(buf)
-								if n > 0 && !suppressReply.Load() {
-									if _, wErr := clientConn.Write(buf[:n]); wErr != nil {
-										return
-									}
-								}
-								if rErr != nil {
-									if !suppressReply.Load() {
-										_ = clientConn.Close()
-									}
-									return
-								}
-							}
-						})
-
 						var hdr4 [4]byte
 						for {
 							if _, rErr := io.ReadFull(clientConn, hdr4[:]); rErr != nil {
@@ -3269,13 +3250,21 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 							if _, rErr := io.ReadFull(clientConn, body); rErr != nil {
 								return
 							}
-							if _, wErr := serverConn.Write(append(hdr4[:], body...)); wErr != nil {
-								return
-							}
+							// Reject SSLRequest cleanly if ever probed.
 							if pktLen == 8 && binary.BigEndian.Uint32(body) == 80877103 {
+								if _, wErr := clientConn.Write([]byte{'N'}); wErr != nil {
+									return
+								}
 								continue
 							}
 							break
+						}
+						// AuthenticationOk + ReadyForQuery('I')
+						if wErr := writePGMsg(clientConn, 'R', []byte{0, 0, 0, 0}); wErr != nil {
+							return
+						}
+						if wErr := writePGMsg(clientConn, 'Z', []byte{'I'}); wErr != nil {
+							return
 						}
 
 						var msgHdr [5]byte
@@ -3292,17 +3281,26 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 							if _, rErr := io.ReadFull(clientConn, payload); rErr != nil {
 								return
 							}
-							if armRollbackSuppress.Load() && (msgType == 'Q' || msgType == 'P') && bytes.Contains(bytes.ToUpper(payload), []byte("ROLLBACK")) {
-								suppressReply.Store(true)
+							if msgType == 'X' {
+								return
+							}
+							upper := bytes.ToUpper(payload)
+							if msgType == 'Q' && bytes.Contains(upper, []byte("BEGIN")) {
+								if wErr := writePGMsg(clientConn, 'C', []byte("BEGIN\x00")); wErr != nil {
+									return
+								}
+								if wErr := writePGMsg(clientConn, 'Z', []byte{'T'}); wErr != nil {
+									return
+								}
+								continue
+							}
+							if (msgType == 'Q' || msgType == 'P') && bytes.Contains(upper, []byte("ROLLBACK")) {
 								select {
 								case autoRollbackSeenCh <- struct{}{}:
 								default:
 								}
-								_, _ = serverConn.Write(append(msgHdr[:], payload...))
-								<-releaseProxy
-								return
-							}
-							if _, wErr := serverConn.Write(append(msgHdr[:], payload...)); wErr != nil {
+								// Withhold ROLLBACK reply until cleanup closes/poisons the socket!
+								<-releaseServer
 								return
 							}
 						}
@@ -3310,8 +3308,8 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 				}
 			})
 
-			proxyDSN := rewriteDSN(ln.Addr().String())
-			baseConn, err := newTrackedPQConnector(proxyDSN)
+			loopbackDSN := "postgres://test:test@" + ln.Addr().String() + "/test?sslmode=disable"
+			baseConn, err := newTrackedPQConnector(loopbackDSN)
 			require.NoError(t, err)
 
 			// Wrap trackedPQConnector so BeginTx passes a non-cancelled ctx to lib/pq's watchCancel
@@ -3329,20 +3327,19 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			txCtx, txCancel := context.WithCancel(context.Background())
 			defer txCancel()
 
-			armRollbackSuppress.Store(true)
 			tx, closeConn, err := wrapper.BeginBounded(acquireCtx, txCtx, nil)
 			require.NoError(t, err)
 			tx.trackedConn = connWrap.lastTracked.Load()
 			require.NotNil(t, tx.trackedConn)
 			tx.SetTransportDeadline(time.Now().Add(5 * time.Second))
 
-			// Cancel the idle transaction's lifetime context -> wait for proxy to explicitly observe
-			// database/sql's automatic ROLLBACK frame while withholding the server's reply!
+			// Cancel the idle transaction's lifetime context -> wait for loopback PG responder to
+			// explicitly observe database/sql's automatic ROLLBACK frame while withholding its reply!
 			txCancel()
 			select {
 			case <-autoRollbackSeenCh:
 			case <-time.After(3 * time.Second):
-				t.Fatal("proxy did not observe automatic ROLLBACK frame after cancelling idle tx lifetime context")
+				t.Fatal("loopback PG responder did not observe automatic ROLLBACK frame after cancelling idle tx lifetime context")
 			}
 
 			// Now invoke deferred cleanup while the automatic ROLLBACK reply is withheld:
