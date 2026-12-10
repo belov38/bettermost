@@ -47,6 +47,7 @@ var configSensitivePaths = map[string]bool{
 	"SqlSettings.DataSource":                                 true,
 	"SqlSettings.DataSourceReplicas":                         true,
 	"SqlSettings.DataSourceSearchReplicas":                   true,
+	"ClusterSettings.ListenerDataSource":                     true,
 	"EmailSettings.SMTPPassword":                             true,
 	"GitLabSettings.Secret":                                  true,
 	"GoogleSettings.Secret":                                  true,

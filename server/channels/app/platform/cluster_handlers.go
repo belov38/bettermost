@@ -154,13 +154,17 @@ func (ps *PlatformService) InvalidateAllCachesSkipSend() *model.AppError {
 	if err := ps.statusCache.Purge(); err != nil {
 		ps.logger.Warn("Failed to clear the status cache", mlog.Err(err))
 	}
-	ps.Store.Team().ClearCaches()
-	ps.Store.Channel().ClearCaches()
-	ps.Store.User().ClearCaches()
-	ps.Store.Post().ClearCaches()
-	ps.Store.FileInfo().ClearCaches()
-	ps.Store.Webhook().ClearCaches()
-	ps.Store.DeliveryTracking().ClearCaches()
+	if lcl, ok := ps.Store.(interface{ InvalidateLocal() }); ok {
+		lcl.InvalidateLocal()
+	} else {
+		ps.Store.Team().ClearCaches()
+		ps.Store.Channel().ClearCaches()
+		ps.Store.User().ClearCaches()
+		ps.Store.Post().ClearCaches()
+		ps.Store.FileInfo().ClearCaches()
+		ps.Store.Webhook().ClearCaches()
+		ps.Store.DeliveryTracking().ClearCaches()
+	}
 
 	if err := linkCache.Purge(); err != nil {
 		ps.logger.Warn("Failed to clear the link cache", mlog.Err(err))

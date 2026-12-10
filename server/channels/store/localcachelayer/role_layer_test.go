@@ -12,8 +12,10 @@ import (
 	"github.com/mattermost/mattermost/server/public/model"
 	"github.com/mattermost/mattermost/server/public/shared/mlog"
 	"github.com/mattermost/mattermost/server/public/shared/request"
+	"github.com/mattermost/mattermost/server/v8/channels/store"
 	"github.com/mattermost/mattermost/server/v8/channels/store/storetest"
 	"github.com/mattermost/mattermost/server/v8/channels/store/storetest/mocks"
+	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
 func TestRoleStore(t *testing.T) {
@@ -128,4 +130,59 @@ func TestRoleStoreGetByNamesCache(t *testing.T) {
 		assert.ElementsMatch(t, []*model.Role{&fakeRole, &fakeRole2}, roles)
 		mockStore.Role().(*mocks.RoleStore).AssertNumberOfCalls(t, "GetByNames", 2)
 	})
+}
+
+type failOnSendCluster struct {
+	einterfaces.ClusterInterface
+	t *testing.T
+}
+
+func (f *failOnSendCluster) RegisterClusterMessageHandler(_ model.ClusterEvent, _ einterfaces.ClusterMessageHandler) {
+}
+
+func (f *failOnSendCluster) SendClusterMessage(msg *model.ClusterMessage) {
+	f.t.Errorf("InvalidateLocal must not broadcast cluster messages, got event %q", msg.Event)
+}
+
+func TestInvalidateLocalPurgesRoleCachesWithoutClusterBroadcast(t *testing.T) {
+	logger := mlog.CreateConsoleTestLogger(t)
+	rctx := request.TestContext(t)
+
+	mockStore := getMockStore(t)
+	mockRoleStore := mockStore.Role().(*mocks.RoleStore)
+	mockRoleStore.On("ChannelHigherScopedPermissions", []string{"role-name"}).Return(map[string]*model.RolePermissions{
+		"role-name": {RoleID: "123", Permissions: []string{"create_post"}},
+	}, nil)
+
+	clusterStub := &failOnSendCluster{t: t}
+	cachedStore, err := NewLocalCacheLayer(mockStore, nil, clusterStub, getMockCacheProvider(), logger)
+	require.NoError(t, err)
+
+	// Populate both roleCache and rolePermissionsCache.
+	_, err = cachedStore.Role().GetByName(rctx, "role-name")
+	require.NoError(t, err)
+	_, err = cachedStore.Role().GetByName(rctx, "role-name")
+	require.NoError(t, err)
+	mockRoleStore.AssertNumberOfCalls(t, "GetByName", 1)
+
+	_, err = cachedStore.Role().ChannelHigherScopedPermissions([]string{"role-name"})
+	require.NoError(t, err)
+	_, err = cachedStore.Role().ChannelHigherScopedPermissions([]string{"role-name"})
+	require.NoError(t, err)
+	mockRoleStore.AssertNumberOfCalls(t, "ChannelHigherScopedPermissions", 1)
+
+	// Verify value receiver satisfies interface{ InvalidateLocal() } (matching ps.Store).
+	var st store.Store = cachedStore
+	invalidator, ok := st.(interface{ InvalidateLocal() })
+	require.True(t, ok, "LocalCacheStore value must satisfy interface{ InvalidateLocal() }")
+	invalidator.InvalidateLocal()
+
+	// Subsequent reads must miss cache and hit backing store without broadcasting.
+	_, err = cachedStore.Role().GetByName(rctx, "role-name")
+	require.NoError(t, err)
+	mockRoleStore.AssertNumberOfCalls(t, "GetByName", 2)
+
+	_, err = cachedStore.Role().ChannelHigherScopedPermissions([]string{"role-name"})
+	require.NoError(t, err)
+	mockRoleStore.AssertNumberOfCalls(t, "ChannelHigherScopedPermissions", 2)
 }

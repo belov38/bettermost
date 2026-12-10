@@ -806,6 +806,64 @@ func (s *LocalCacheStore) doClearCacheCluster(cache cache.Cache) {
 	}
 }
 
+func (s LocalCacheStore) doClearCacheLocal(c cache.Cache) {
+	if c == nil {
+		return
+	}
+	if err := c.Purge(); err != nil {
+		s.logger.Warn("Error while purging cache", mlog.Err(err), mlog.String("cache_name", c.Name()))
+	}
+}
+
+// InvalidateLocal purges every cache held by LocalCacheStore on this node
+// without broadcasting any cluster invalidation messages.
+func (s LocalCacheStore) InvalidateLocal() {
+	s.doClearCacheLocal(s.reactionCache)
+	s.doClearCacheLocal(s.schemeCache)
+	s.doClearCacheLocal(s.roleCache)
+	s.doClearCacheLocal(s.rolePermissionsCache)
+	s.doClearCacheLocal(s.fileInfoCache)
+	s.doClearCacheLocal(s.webhookCache)
+	s.doClearCacheLocal(s.emojiCacheById)
+	s.doClearCacheLocal(s.emojiIdCacheByName)
+	s.doClearCacheLocal(s.channelMemberCountsCache)
+	s.doClearCacheLocal(s.channelPinnedPostCountsCache)
+	s.doClearCacheLocal(s.channelGuestCountCache)
+	s.doClearCacheLocal(s.channelByIdCache)
+	s.doClearCacheLocal(s.channelMembersForUserCache)
+	s.doClearCacheLocal(s.channelMemberRolesCache)
+	s.doClearCacheLocal(s.channelMembersNotifyPropsCache)
+	s.doClearCacheLocal(s.channelByNameCache)
+	s.doClearCacheLocal(s.postLastPostsCache)
+	s.doClearCacheLocal(s.termsOfServiceCache)
+	s.doClearCacheLocal(s.lastPostTimeCache)
+	s.doClearCacheLocal(s.userProfileByIdsCache)
+	s.doClearCacheLocal(s.allUserCache)
+	s.doClearCacheLocal(s.profilesInChannelCache)
+	s.doClearCacheLocal(s.teamAllTeamIdsForUserCache)
+	s.doClearCacheLocal(s.userAutoTranslationCache)
+	s.doClearCacheLocal(s.postTranslationEtagCache)
+	s.doClearCacheLocal(s.contentFlaggingCache)
+	s.doClearCacheLocal(s.deliveryTrackingCache)
+	if s.deliveryTracking != nil {
+		if s.deliveryTracking.trackedChannels != nil {
+			s.deliveryTracking.trackedChannels.Purge()
+		}
+		if s.deliveryTracking.trackableChannels != nil {
+			s.deliveryTracking.trackableChannels.Purge()
+		}
+	}
+	s.doClearCacheLocal(s.readReceiptCache)
+	s.doClearCacheLocal(s.readReceiptPostReadersCache)
+	s.doClearCacheLocal(s.readReceiptPostUnreadCountCache)
+	s.doClearCacheLocal(s.temporaryPostCache)
+	s.doClearCacheLocal(s.sessionAttributeCache)
+	s.doClearCacheLocal(s.propertyFieldCache)
+	s.doClearCacheLocal(s.accessControlPolicyEtagCache)
+	s.doClearCacheLocal(s.userPropertyValuesEpochCache)
+	s.doClearCacheLocal(s.userAttributesCache)
+}
+
 func (s *LocalCacheStore) Invalidate() {
 	s.doClearCacheCluster(s.reactionCache)
 	s.doClearCacheCluster(s.schemeCache)

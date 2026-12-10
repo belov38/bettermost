@@ -525,7 +525,8 @@
         "EnableGossipCompression": null,
         "EnableGossipEncryption": null,
         "ReadOnlyConfig": null,
-        "GossipPort": null
+        "GossipPort": null,
+        "ListenerDataSource": null
     },
     "MetricsSettings": {
         "Enable": null,

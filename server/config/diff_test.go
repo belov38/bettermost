@@ -218,6 +218,27 @@ func TestDiffSanitized(t *testing.T) {
 			"",
 		},
 		{
+			"sensitive ClusterSettings.ListenerDataSource",
+			func() *model.Config {
+				cfg := defaultConfigGen()
+				cfg.ClusterSettings.ListenerDataSource = new("postgres://u:base@db:5432/bm")
+				return cfg
+			}(),
+			func() *model.Config {
+				cfg := defaultConfigGen()
+				cfg.ClusterSettings.ListenerDataSource = new("postgres://u:actual@db:5432/bm")
+				return cfg
+			}(),
+			ConfigDiffs{
+				{
+					Path:      "ClusterSettings.ListenerDataSource",
+					BaseVal:   model.FakeSetting,
+					ActualVal: model.FakeSetting,
+				},
+			},
+			"",
+		},
+		{
 			"sensitive SqlSettings.DataSourceReplicas",
 			func() *model.Config {
 				cfg := defaultConfigGen()

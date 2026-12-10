@@ -35,6 +35,7 @@ func TestDesanitize(t *testing.T) {
 	actual.GitLabSettings.Secret = new("secret")
 	actual.OpenIdSettings.Secret = new("secret")
 	actual.SqlSettings.DataSource = new("data_source")
+	actual.ClusterSettings.ListenerDataSource = new("postgres://u:secret@db:5432/bm?sslmode=require")
 	actual.ElasticsearchSettings.Password = new("password")
 	actual.ServiceSettings.GoogleDeveloperKey = new("google_developer_key")
 	actual.ServiceSettings.GiphySdkKey = new("giphy_sdk_key")
@@ -68,6 +69,7 @@ func TestDesanitize(t *testing.T) {
 	target.GitLabSettings.Secret = model.NewPointer(model.FakeSetting)
 	target.OpenIdSettings.Secret = model.NewPointer(model.FakeSetting)
 	target.SqlSettings.DataSource = model.NewPointer(model.FakeSetting)
+	target.ClusterSettings.ListenerDataSource = model.NewPointer(model.FakeSetting)
 	target.ElasticsearchSettings.Password = model.NewPointer(model.FakeSetting)
 	target.ServiceSettings.GoogleDeveloperKey = model.NewPointer(model.FakeSetting)
 	target.ServiceSettings.GiphySdkKey = model.NewPointer(model.FakeSetting)
@@ -100,6 +102,7 @@ func TestDesanitize(t *testing.T) {
 	assert.Equal(t, *actual.GitLabSettings.Secret, *target.GitLabSettings.Secret)
 	assert.Equal(t, *actual.OpenIdSettings.Secret, *target.OpenIdSettings.Secret)
 	assert.Equal(t, *actual.SqlSettings.DataSource, *target.SqlSettings.DataSource)
+	assert.Equal(t, *actual.ClusterSettings.ListenerDataSource, *target.ClusterSettings.ListenerDataSource)
 	assert.Equal(t, *actual.ElasticsearchSettings.Password, *target.ElasticsearchSettings.Password)
 	assert.Equal(t, *actual.ServiceSettings.GoogleDeveloperKey, *target.ServiceSettings.GoogleDeveloperKey)
 	assert.Equal(t, *actual.ServiceSettings.GiphySdkKey, *target.ServiceSettings.GiphySdkKey)
@@ -108,6 +111,56 @@ func TestDesanitize(t *testing.T) {
 	assert.Equal(t, actual.SqlSettings.ReplicaLagSettings, target.SqlSettings.ReplicaLagSettings)
 	assert.Equal(t, actual.ServiceSettings.SplitKey, target.ServiceSettings.SplitKey)
 	assert.Equal(t, actual.PluginSettings.Plugins, target.PluginSettings.Plugins)
+}
+
+func TestDesanitizeClusterListenerDataSource(t *testing.T) {
+	t.Run("restores FakeSetting from actual without mutating actual", func(t *testing.T) {
+		actual := &model.Config{}
+		actual.ClusterSettings.ListenerDataSource = new("postgres://u:secret@db:5432/bm?sslmode=require")
+
+		target := &model.Config{}
+		target.ClusterSettings.ListenerDataSource = new(model.FakeSetting)
+
+		Desanitize(actual, target)
+
+		require.NotNil(t, target.ClusterSettings.ListenerDataSource)
+		assert.Equal(t, "postgres://u:secret@db:5432/bm?sslmode=require", *target.ClusterSettings.ListenerDataSource)
+		assert.NotSame(t, actual.ClusterSettings.ListenerDataSource, target.ClusterSettings.ListenerDataSource)
+	})
+
+	t.Run("preserves non-FakeSetting target value", func(t *testing.T) {
+		actual := &model.Config{}
+		actual.ClusterSettings.ListenerDataSource = new("postgres://old:secret@db:5432/bm")
+
+		target := &model.Config{}
+		target.ClusterSettings.ListenerDataSource = new("postgres://new:secret@db:5432/bm")
+
+		Desanitize(actual, target)
+
+		require.NotNil(t, target.ClusterSettings.ListenerDataSource)
+		assert.Equal(t, "postgres://new:secret@db:5432/bm", *target.ClusterSettings.ListenerDataSource)
+	})
+
+	t.Run("handles nil pointers safely", func(t *testing.T) {
+		assert.NotPanics(t, func() {
+			Desanitize(&model.Config{}, &model.Config{})
+		})
+
+		targetWithFake := &model.Config{}
+		targetWithFake.ClusterSettings.ListenerDataSource = new(model.FakeSetting)
+		assert.NotPanics(t, func() {
+			Desanitize(&model.Config{}, targetWithFake)
+		})
+		assert.Equal(t, model.FakeSetting, *targetWithFake.ClusterSettings.ListenerDataSource)
+
+		actualWithValue := &model.Config{}
+		actualWithValue.ClusterSettings.ListenerDataSource = new("postgres://u:secret@db:5432/bm")
+		targetNil := &model.Config{}
+		assert.NotPanics(t, func() {
+			Desanitize(actualWithValue, targetNil)
+		})
+		assert.Nil(t, targetNil.ClusterSettings.ListenerDataSource)
+	})
 }
 
 // TestDesanitizeRemovesAllFakeSettings verifies that every field masked by

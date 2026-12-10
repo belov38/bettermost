@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"errors"
 	"fmt"
 	"hash/maphash"
@@ -679,6 +680,14 @@ func (ps *PlatformService) CacheProvider() cache.Provider {
 // SetSqlStore is used for plugin testing
 func (ps *PlatformService) SetSqlStore(s *sqlstore.SqlStore) {
 	ps.sqlStore = s
+}
+
+// MasterDB returns the underlying primary *sql.DB handle, or nil if the SQL store is not initialized.
+func (ps *PlatformService) MasterDB() *sql.DB {
+	if ps == nil || ps.sqlStore == nil || ps.sqlStore.GetMaster() == nil || ps.sqlStore.GetMaster().DB() == nil {
+		return nil
+	}
+	return ps.sqlStore.GetMaster().DB().DB
 }
 
 func (ps *PlatformService) SetSharedChannelService(s SharedChannelServiceIFace) {

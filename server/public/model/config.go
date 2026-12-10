@@ -1240,6 +1240,7 @@ type ClusterSettings struct {
 	EnableGossipEncryption  *bool   `access:"environment_high_availability,write_restrictable,cloud_restrictable"`
 	ReadOnlyConfig          *bool   `access:"environment_high_availability,write_restrictable,cloud_restrictable"`
 	GossipPort              *int    `access:"environment_high_availability,write_restrictable,cloud_restrictable"` // telemetry: none
+	ListenerDataSource      *string `access:"environment_high_availability,write_restrictable,cloud_restrictable"` // telemetry: none
 }
 
 func (s *ClusterSettings) SetDefaults() {
@@ -1289,6 +1290,10 @@ func (s *ClusterSettings) SetDefaults() {
 
 	if s.GossipPort == nil {
 		s.GossipPort = new(8074)
+	}
+
+	if s.ListenerDataSource == nil {
+		s.ListenerDataSource = new("")
 	}
 }
 
@@ -6161,6 +6166,10 @@ func (o *Config) Sanitize(pluginManifests []*Manifest, opts *SanitizeOptions) {
 
 	if o.SqlSettings.DataSource != nil {
 		*o.SqlSettings.DataSource = sanitizeDataSourceField(*o.SqlSettings.DataSource, "SqlSettings.DataSource")
+	}
+
+	if o.ClusterSettings.ListenerDataSource != nil && *o.ClusterSettings.ListenerDataSource != "" {
+		*o.ClusterSettings.ListenerDataSource = sanitizeDataSourceField(*o.ClusterSettings.ListenerDataSource, "ClusterSettings.ListenerDataSource")
 	}
 
 	if o.ElasticsearchSettings.Password != nil {
