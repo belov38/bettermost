@@ -307,7 +307,7 @@ export default function MobileQRLoginModal({onExited, onHide}: Props) {
                 ) : (
                     <>
                         <p className='MobileQRLoginModal__instructions'>
-                            {state.status === 'ready' ? (
+                            {state.status === 'ready' && !isExpired ? (
                                 <FormattedMessage
                                     id='mobile_qr_login_modal.instructions'
                                     defaultMessage="Scan this code with your phone's camera to sign in to the Bettermost mobile app. The code works once and expires in {seconds, plural, one {# second} other {# seconds}}. Don't share it."

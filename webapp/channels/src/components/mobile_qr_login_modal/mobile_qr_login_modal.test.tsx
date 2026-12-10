@@ -88,6 +88,7 @@ describe('MobileQRLoginModal', () => {
         await flush();
 
         expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,FIRST');
+        expect(screen.getByText(/expires in 60 seconds/)).toBeInTheDocument();
 
         await act(async () => {
             jest.advanceTimersByTime(60_000);
@@ -96,6 +97,8 @@ describe('MobileQRLoginModal', () => {
         expect(screen.queryByRole('img')).not.toBeInTheDocument();
         expect(screen.getByRole('status')).toHaveTextContent('This code has expired.');
         expect(screen.queryByText(/Expires in/)).not.toBeInTheDocument();
+        expect(screen.getByText("Scan the code with your phone's camera to sign in to the Bettermost mobile app. The code works once and expires quickly. Don't share it.")).toBeInTheDocument();
+        expect(screen.queryByText(/expires in 60 seconds/)).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', {name: 'Generate new code'}));
         await flush();
@@ -103,6 +106,7 @@ describe('MobileQRLoginModal', () => {
         expect(createToken).toHaveBeenCalledTimes(2);
         expect(screen.getByRole('img')).toHaveAttribute('src', 'data:image/png;base64,SECOND');
         expect(screen.queryByText('This code has expired.')).not.toBeInTheDocument();
+        expect(screen.getByText(/expires in 60 seconds/)).toBeInTheDocument();
     });
 
     test('shows a session error without a retry button on 403', async () => {
