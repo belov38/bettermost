@@ -1,0 +1,18 @@
+{{- if .Values.localS3.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "bettermost.s3Name" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s3
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "bettermost.s3SelectorLabels" . | nindent 4 }}
+  ports:
+    - name: s3
+      port: {{ .Values.localS3.port }}
+      targetPort: s3
+      protocol: TCP
+{{- end }}

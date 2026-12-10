@@ -1,0 +1,21 @@
+{{- if and .Values.localS3.enabled (not .Values.localS3.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "bettermost.s3Name" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s3
+  annotations:
+    # Holds every uploaded file: never deleted by helm uninstall.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    {{- toYaml .Values.localS3.persistence.accessModes | nindent 4 }}
+  {{- with .Values.localS3.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.localS3.persistence.size }}
+{{- end }}

@@ -1,0 +1,241 @@
+{{- include "bettermost.validate" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bettermost.serverName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: server
+spec:
+  {{- if not .Values.hpa.enabled }}
+  replicas: {{ .Values.server.replicas }}
+  {{- end }}
+  # Server pods keep no local state (files live in S3, plugins are re-synced
+  # from it into emptyDir), so a new pod can start before an old one stops.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "bettermost.serverSelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bettermost.serverSelectorLabels" . | nindent 8 }}
+        {{- with .Values.server.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.server.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "bettermost.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ .Values.server.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.server.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.server.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.server.affinity }}
+        {{- toYaml .Values.server.affinity | nindent 8 }}
+        {{- else }}
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "bettermost.serverSelectorLabels" . | nindent 20 }}
+        {{- end }}
+      {{- if .Values.server.topologySpread.enabled }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "bettermost.serverSelectorLabels" . | nindent 14 }}
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "bettermost.serverSelectorLabels" . | nindent 14 }}
+      {{- end }}
+      containers:
+        - name: bettermost
+          image: {{ include "bettermost.image" . }}
+          imagePullPolicy: {{ include "bettermost.imagePullPolicy" . }}
+          {{- with .Values.server.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: 8065
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: MM_SERVICESETTINGS_LISTENADDRESS
+              value: ":8065"
+            {{- with .Values.siteUrl }}
+            - name: MM_SERVICESETTINGS_SITEURL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: MM_SERVICESETTINGS_DRAINDELAYSECONDS
+              value: {{ .Values.server.drainDelaySeconds | quote }}
+            - name: MM_SERVICESETTINGS_GRACEFULSHUTDOWNTIMEOUTSECONDS
+              value: {{ .Values.server.gracefulShutdownTimeoutSeconds | quote }}
+            # Logs go to stdout only; the pod has no log volume.
+            - name: MM_LOGSETTINGS_ENABLECONSOLE
+              value: "true"
+            - name: MM_LOGSETTINGS_ENABLEFILE
+              value: "false"
+            - name: MM_SQLSETTINGS_DRIVERNAME
+              value: "postgres"
+            - name: MM_SQLSETTINGS_DATASOURCE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.key }}
+            {{- if .Values.database.configInDatabase }}
+            - name: MM_CONFIG
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.key }}
+            {{- end }}
+            - name: MM_CLUSTERSETTINGS_ENABLE
+              value: {{ include "bettermost.clusterEnabled" . | quote }}
+            - name: MM_CLUSTERSETTINGS_CLUSTERNAME
+              value: {{ default .Release.Name .Values.cluster.name | quote }}
+            {{- with .Values.cluster.listenerDataSource.existingSecret }}
+            - name: MM_CLUSTERSETTINGS_LISTENERDATASOURCE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.cluster.listenerDataSource.key }}
+            {{- end }}
+            - name: MM_FILESETTINGS_DRIVERNAME
+              value: "amazons3"
+            {{- if .Values.localS3.enabled }}
+            - name: MM_FILESETTINGS_AMAZONS3ENDPOINT
+              value: {{ printf "%s.%s.svc.cluster.local:%d" (include "bettermost.s3Name" .) .Release.Namespace (int .Values.localS3.port) | quote }}
+            - name: MM_FILESETTINGS_AMAZONS3BUCKET
+              value: {{ .Values.localS3.bucket | quote }}
+            - name: MM_FILESETTINGS_AMAZONS3REGION
+              value: "us-east-1"
+            - name: MM_FILESETTINGS_AMAZONS3SSL
+              value: "false"
+            - name: MM_FILESETTINGS_AMAZONS3ACCESSKEYID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.s3SecretName" . }}
+                  key: accessKeyId
+            - name: MM_FILESETTINGS_AMAZONS3SECRETACCESSKEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.s3SecretName" . }}
+                  key: secretAccessKey
+            {{- else }}
+            - name: MM_FILESETTINGS_AMAZONS3ENDPOINT
+              value: {{ .Values.s3.endpoint | quote }}
+            - name: MM_FILESETTINGS_AMAZONS3BUCKET
+              value: {{ .Values.s3.bucket | quote }}
+            - name: MM_FILESETTINGS_AMAZONS3REGION
+              value: {{ .Values.s3.region | quote }}
+            - name: MM_FILESETTINGS_AMAZONS3SSL
+              value: {{ .Values.s3.useSSL | toString | quote }}
+            - name: MM_FILESETTINGS_AMAZONS3PATHPREFIX
+              value: {{ .Values.s3.pathPrefix | quote }}
+            {{- with .Values.s3.existingSecret }}
+            - name: MM_FILESETTINGS_AMAZONS3ACCESSKEYID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.s3.accessKeyIdKey }}
+            - name: MM_FILESETTINGS_AMAZONS3SECRETACCESSKEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . }}
+                  key: {{ $.Values.s3.secretAccessKeyKey }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.agents.enabled }}
+            - name: MM_HARNESSSETTINGS_ENABLE
+              value: "true"
+            - name: MM_HARNESSSETTINGS_PROVISIONERMODE
+              value: "k8s"
+            - name: MM_HARNESSSETTINGS_RUNNERIMAGE
+              value: {{ .Values.agents.runnerImage | quote }}
+            - name: MM_HARNESSSETTINGS_RUNNERWSENDPOINTURL
+              value: {{ include "bettermost.runnerWsEndpointUrl" . | quote }}
+            - name: MM_HARNESSSETTINGS_K8S_ENABLE
+              value: "true"
+            - name: MM_HARNESSSETTINGS_K8S_NAMESPACE
+              value: {{ .Values.agents.runnersNamespace | quote }}
+            - name: MM_HARNESSSETTINGS_K8S_RUNNERIMAGE
+              value: {{ .Values.agents.runnerImage | quote }}
+            {{- with .Values.agents.storageClassName }}
+            - name: MM_HARNESSSETTINGS_K8S_STORAGECLASSNAME
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.server.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.server.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Readiness turns 503 STARTING/DRAINING so the pod leaves Service
+          # endpoints on SIGTERM; liveness stays 200 while draining.
+          readinessProbe:
+            httpGet:
+              path: /api/v4/system/ping?readiness=true
+              port: http
+            {{- toYaml .Values.server.readinessProbe | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /api/v4/system/ping
+              port: http
+            {{- toYaml .Values.server.livenessProbe | nindent 12 }}
+          {{- with .Values.server.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: plugins
+              mountPath: /mattermost/plugins
+            - name: client-plugins
+              mountPath: /mattermost/client/plugins
+      volumes:
+        # Plugins are re-synced from the S3 file store on start, so they need
+        # no persistent volume.
+        - name: plugins
+          emptyDir:
+            sizeLimit: {{ .Values.server.pluginsSizeLimit }}
+        - name: client-plugins
+          emptyDir:
+            sizeLimit: {{ .Values.server.pluginsSizeLimit }}

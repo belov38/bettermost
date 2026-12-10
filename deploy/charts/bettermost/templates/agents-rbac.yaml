@@ -1,0 +1,80 @@
+{{- if .Values.agents.enabled }}
+{{- $ns := required "agents.runnersNamespace is required" .Values.agents.runnersNamespace }}
+{{- if .Values.agents.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+---
+{{- end }}
+# Least-privilege access for the server's K8sProvisioner, scoped to the runners
+# namespace: exactly the verbs it calls, and no list/watch on Secrets.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "bettermost.serverName" . }}-agent-provisioner
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "create", "patch", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "bettermost.serverName" . }}-agent-provisioner
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "bettermost.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "bettermost.serverName" . }}-agent-provisioner
+{{- if .Values.agents.networkPolicy.enabled }}
+---
+# Runner pods dial the server Service directly. Network policies are additive,
+# so this allow rule sits next to any default-deny policy on the runners.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "bettermost.serverName" . }}-runner-egress
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: bettermost-agent-runner
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              {{- include "bettermost.serverSelectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: 8065
+{{- end }}
+{{- end }}

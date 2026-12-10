@@ -1,0 +1,4 @@
+# 1-pod quickstart: built-in versitygw S3, no PDB, cluster mode off.
+siteUrl: https://chat.example.com
+database:
+  existingSecret: bettermost-db

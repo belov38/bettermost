@@ -1,0 +1,15 @@
+apiVersion: v2
+name: bettermost
+description: Bettermost team chat with stateless, horizontally scalable server pods and a built-in S3 (versitygw) file store.
+type: application
+version: 0.1.0
+# Pin image.tag to a stable release that includes PostgreSQL-only HA once one is published.
+appVersion: "nightly"
+home: https://github.com/belov38/bettermost
+sources:
+  - https://github.com/belov38/bettermost
+  - https://github.com/versity/versitygw
+keywords:
+  - chat
+  - bettermost
+  - high-availability

@@ -1,0 +1,8 @@
+# 2 replicas on built-in versitygw with in-cluster AI Agents runners.
+siteUrl: https://chat.example.com
+server:
+  replicas: 2
+database:
+  existingSecret: bettermost-db
+agents:
+  enabled: true

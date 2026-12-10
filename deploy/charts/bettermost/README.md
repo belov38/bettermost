@@ -1,0 +1,108 @@
+# Bettermost Helm chart
+
+Runs Bettermost on any standard Kubernetes distribution (EKS, GKE, AKS, kubeadm, OpenShift, k3s, kind). The chart picks no cloud, domain, StorageClass or IngressClass for you; each is a value.
+
+What it deploys:
+
+- **Server pods** (`Deployment`, `RollingUpdate` with `maxUnavailable: 0`) that hold no state: uploaded files live in S3, plugins are re-synced from S3 into `emptyDir` volumes on start, and logs go to stdout. No server pod mounts a PersistentVolumeClaim, so scaling from 1 to N replicas needs no migration and no `Recreate` rollout.
+- **A built-in S3 file store** (on by default): one [versitygw](https://github.com/versity/versitygw) pod (Apache-2.0, `posix` backend) on one `ReadWriteOnce` volume. It serves the S3 API inside the cluster and stores each object as an ordinary file under `/data/<bucket>/`, so a backup is a copy of a directory.
+- Optional `PodDisruptionBudget`, `HorizontalPodAutoscaler`, `Ingress`, and AI Agents RBAC.
+
+The chart does not run PostgreSQL. Use any PostgreSQL 18 or later (RDS, Aurora, Cloud SQL, Azure Flexible Server, CloudNativePG, Zalando, Bitnami, self-hosted).
+
+## Quickstart: one pod
+
+```sh
+kubectl create namespace chat
+kubectl -n chat create secret generic bettermost-db \
+  --from-literal=uri='postgres://mmuser:PASSWORD@postgres.example.internal:5432/bettermost?sslmode=require'
+
+helm install chat deploy/charts/bettermost -n chat \
+  --set database.existingSecret=bettermost-db \
+  --set siteUrl=https://chat.example.com
+```
+
+The DSN in the Secret is used for both the data (`MM_SQLSETTINGS_DATASOURCE`) and the configuration (`MM_CONFIG`), so settings saved in the System Console are stored in PostgreSQL. A CloudNativePG `<cluster>-app` Secret works as-is (`database.key: uri`).
+
+The first account created becomes the system admin. Without an Ingress, reach the server with `kubectl -n chat port-forward svc/chat-bettermost-server 8065:8065`.
+
+## Several replicas on the built-in S3
+
+```sh
+helm upgrade chat deploy/charts/bettermost -n chat --reuse-values --set server.replicas=3
+```
+
+With more than one replica (or with the HPA on) the chart:
+
+- turns on PostgreSQL-only clustering (`MM_CLUSTERSETTINGS_ENABLE=true`, `MM_CLUSTERSETTINGS_CLUSTERNAME` = release name): WebSocket events, cache invalidation and config reloads reach every pod over `LISTEN/NOTIFY`, with no Redis or gossip ports;
+- renders a `PodDisruptionBudget` (`minAvailable: 1`);
+- spreads pods across nodes and zones with *soft* rules (`ScheduleAnyway`, `preferredDuringScheduling…`), so a single-node cluster still runs every replica.
+
+Each pod gets a unique node ID from its pod name (`POD_NAME`).
+
+The built-in versitygw is still one pod on one volume: uploads and downloads pause while it restarts or moves to another node. That is fine for a small team. For storage that survives losing a node, use an external S3 service.
+
+## Cloud HA: external S3 and PgBouncer
+
+```yaml
+# values-prod.yaml
+siteUrl: https://chat.example.com
+server:
+  replicas: 3
+database:
+  existingSecret: bettermost-db          # may point at PgBouncer / RDS Proxy (transaction mode)
+cluster:
+  listenerDataSource:
+    existingSecret: bettermost-db-direct # direct, session-mode DSN to the primary
+localS3:
+  enabled: false
+s3:
+  endpoint: s3.amazonaws.com             # or <account>.r2.cloudflarestorage.com, storage.googleapis.com, a Garage/MinIO host
+  bucket: my-bettermost-files
+  region: eu-west-1
+  existingSecret: bettermost-s3          # keys accessKeyId / secretAccessKey; omit to use IRSA / Workload Identity
+ingress:
+  enabled: true
+  className: nginx
+  host: chat.example.com
+  tls:
+    secretName: chat-example-com-tls
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+```
+
+Clustering uses `LISTEN/NOTIFY` and session advisory locks, which a transaction pooler breaks. When `database.existingSecret` goes through PgBouncer or RDS Proxy in transaction mode, set `cluster.listenerDataSource` to a direct session-mode DSN to the primary.
+
+WebSockets stay open for hours. Raise your ingress controller's or load balancer's idle timeouts: the annotations above are for ingress-nginx; AWS ALB uses `alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=3600`.
+
+## Rollouts and draining
+
+On `SIGTERM` the readiness probe (`/api/v4/system/ping?readiness=true`) returns `503 DRAINING`, so the pod leaves the Service; the listener keeps serving for `server.drainDelaySeconds` (5), then in-flight requests get `server.gracefulShutdownTimeoutSeconds` (25). Client and runner WebSockets close with `1001` and reconnect to another pod. The liveness probe (`/api/v4/system/ping`) stays `200` while draining. Keep `server.terminationGracePeriodSeconds` (45) at least the sum of both plus ~15 s.
+
+## AI Agents
+
+```yaml
+agents:
+  enabled: true
+  runnersNamespace: bettermost-runners   # create it first: deploy/k8s/agents/00-namespace.yaml (or agents.createNamespace=true)
+```
+
+This sets the server's `HarnessSettings` for the Kubernetes provisioner and creates, in the runners namespace, a `Role` and `RoleBinding` for the server's ServiceAccount (the same least-privilege verbs as `deploy/k8s/agents/01-rbac.yaml`) and a `NetworkPolicy` that lets runner pods reach the server pods on port 8065. Runners dial the in-cluster Service by default, `ws://<release>-bettermost-server.<namespace>.svc.cluster.local:8065/api/v4/harness/runner/ws`; set `agents.runnerWsEndpointUrl` to use a public `wss://` URL instead. A runner may connect to any server pod: requests reaching other pods are forwarded to the pod that holds its WebSocket.
+
+## Calls
+
+Voice and video calls inside a multi-replica deployment need an external `rtcd` service; the chart does not deploy one.
+
+## Built-in S3 notes
+
+- **Credentials** are generated on first install into the `<release>-bettermost-s3` Secret and reused on upgrade. GitOps tools that render without cluster access (Argo CD) would regenerate them on every sync: create the Secret yourself (keys `accessKeyId`, `secretAccessKey`) and set `localS3.existingSecret`.
+- **Uninstall keeps** the versitygw PVC and its credentials Secret (`helm.sh/resource-policy: keep`). Delete them by hand to drop the files.
+- **Filesystem:** versitygw stores object metadata in extended attributes. On a filesystem without xattr support add `localS3.posixArgs: ["--nometa"]`.
+- **OpenShift:** the `restricted` SCC assigns its own UID; set `server.podSecurityContext` and `localS3.podSecurityContext` to `{}`.
+- **Moving to external S3 later:** copy the bucket (for example `rclone sync` from the versitygw Service to the new bucket), then `helm upgrade --set localS3.enabled=false` with the `s3.*` values.
+
+## Testing the chart
+
+`deploy/charts/bettermost/tests/verify.sh` lints and renders the chart with each file in `ci/` and checks the properties above (no server PVC, soft spreading, PDB and clustering on with replicas, required values fail early). It needs `helm`, and validates against the Kubernetes schemas when `kubeconform` is installed.
