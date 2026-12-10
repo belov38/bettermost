@@ -222,7 +222,8 @@ const determineRoute = async (props: LaunchProps): Promise<ExpoRouterLaunchResul
                 } else if (extra.type === DeepLink.Server) {
                     const normalizedExisting = serverUrl ? removeProtocol(serverUrl).replace(/\/+$/, '').toLowerCase() : '';
                     const normalizedDeepLink = extra.data?.serverUrl ? removeProtocol(extra.data.serverUrl).replace(/\/+$/, '').toLowerCase() : '';
-                    if (serverUrl && normalizedExisting === normalizedDeepLink) {
+                    const existingCredentials = (serverUrl && normalizedExisting === normalizedDeepLink) ? await getServerCredentials(serverUrl) : null;
+                    if (serverUrl && normalizedExisting === normalizedDeepLink && existingCredentials) {
                         const activeServerUrl = await getActiveServerUrl();
                         if (activeServerUrl !== serverUrl) {
                             await DatabaseManager.setActiveServerDatabase(serverUrl);

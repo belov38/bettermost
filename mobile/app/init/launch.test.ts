@@ -562,4 +562,30 @@ describe('determineInitialExpoRoute with a Server onboarding deep link', () => {
             emmSpy.mockRestore();
         }
     });
+
+    it('should preserve DeepLink.Server and route straight to /(unauthenticated)/server when searchUrl matches a known server with missing credentials and onboarding is unviewed', async () => {
+        const prevShowOnboarding = LocalConfig.ShowOnboarding;
+        (LocalConfig as {ShowOnboarding: boolean}).ShowOnboarding = true;
+        jest.mocked(getOnboardingViewed).mockResolvedValue(false);
+        jest.mocked(Linking.getInitialURL).mockResolvedValue('bettermost://known.example.com/landing');
+        searchUrlSpy.mockReturnValue('https://known.example.com');
+        jest.mocked(getActiveServerUrl).mockResolvedValue(undefined);
+        jest.mocked(getServerCredentials).mockResolvedValue(null);
+        jest.mocked(getAllServerCredentials).mockResolvedValue([]);
+
+        try {
+            const result = await determineInitialExpoRoute();
+
+            expect(setActiveSpy).not.toHaveBeenCalled();
+            expect(result.route).toBe('/(unauthenticated)/server');
+            expect(result.params.launchType).toBe(Launch.DeepLink);
+            expect(result.params.serverUrl).toBeUndefined();
+            expect(result.params.extra).toEqual(expect.objectContaining({
+                type: DeepLink.Server,
+                data: {serverUrl: 'known.example.com'},
+            }));
+        } finally {
+            (LocalConfig as {ShowOnboarding: boolean}).ShowOnboarding = prevShowOnboarding;
+        }
+    });
 });
