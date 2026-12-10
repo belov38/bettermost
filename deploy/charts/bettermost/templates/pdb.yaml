@@ -1,0 +1,13 @@
+{{- if or .Values.pdb.enabled (eq (include "bettermost.multiReplica" .) "true") }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "bettermost.serverName" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "bettermost.serverSelectorLabels" . | nindent 6 }}
+{{- end }}

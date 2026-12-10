@@ -1,0 +1,24 @@
+Bettermost {{ .Chart.AppVersion }} is installing as {{ include "bettermost.serverName" . }} in {{ .Release.Namespace }}.
+
+Server replicas: {{ if .Values.hpa.enabled }}{{ .Values.hpa.minReplicas }}-{{ .Values.hpa.maxReplicas }} (HPA){{ else }}{{ .Values.server.replicas }}{{ end }}
+Cluster mode:    {{ include "bettermost.clusterEnabled" . }}
+File store:      {{ if .Values.localS3.enabled }}built-in versitygw ({{ include "bettermost.s3Name" . }}:{{ .Values.localS3.port }}, bucket {{ .Values.localS3.bucket }}){{ else }}external S3 ({{ .Values.s3.endpoint }}/{{ .Values.s3.bucket }}){{ end }}
+
+Watch the rollout:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "bettermost.serverName" . }}
+
+{{- if .Values.ingress.enabled }}
+
+Open {{ if .Values.ingress.tls.secretName }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }} and create the first account (it becomes the system admin).
+{{- else }}
+
+Reach it locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "bettermost.serverName" . }} 8065:{{ .Values.service.port }}
+then open http://localhost:8065 and create the first account (it becomes the system admin).
+{{- end }}
+{{- if and .Values.localS3.enabled (eq (include "bettermost.multiReplica" .) "true") }}
+
+Note: the built-in versitygw is a single pod on one ReadWriteOnce volume. File
+uploads pause while it restarts. For storage that survives node loss, use an
+external S3 service (localS3.enabled=false).
+{{- end }}

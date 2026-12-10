@@ -1,0 +1,207 @@
+# Default values for the Bettermost chart.
+# Nothing here is tied to a cloud, domain, StorageClass or IngressClass: every
+# such choice is a value. See README.md for quickstart and HA examples.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/belov38/bettermost
+  # Defaults to the chart appVersion.
+  tag: ""
+  # Defaults to Always for the moving "nightly"/"latest" tags, IfNotPresent otherwise.
+  pullPolicy: ""
+imagePullSecrets: []
+
+# Public URL users reach the server at, e.g. https://chat.example.com.
+# Empty leaves ServiceSettings.SiteURL to the database-backed config.
+siteUrl: ""
+
+# PostgreSQL. The chart does not run a database: point it at RDS, Cloud SQL,
+# Azure Flexible Server, CloudNativePG, Zalando, Bitnami, or any PostgreSQL.
+database:
+  # Secret holding the SQL DSN (postgres://user:pass@host:5432/db?sslmode=require).
+  # CloudNativePG's `<cluster>-app` Secret works as-is with key `uri`.
+  existingSecret: ""
+  key: uri
+  # Store the server configuration in the same database (MM_CONFIG) so a config
+  # change made on one pod reloads on every pod. Required for replicas > 1.
+  configInDatabase: true
+
+server:
+  replicas: 1
+  # Extra env vars appended to the server container, e.g.
+  # - name: MM_EMAILSETTINGS_SMTPSERVER
+  #   value: smtp.example.com
+  extraEnv: []
+  extraEnvFrom: []
+  resources:
+    requests:
+      cpu: 100m
+      memory: 384Mi
+    limits:
+      memory: 2Gi
+  podAnnotations: {}
+  podLabels: {}
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 2000
+    runAsGroup: 2000
+    fsGroup: 2000
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  # Replaces the chart's soft (preferred) pod anti-affinity when set.
+  affinity: {}
+  # Spread pods across nodes and zones when possible. Soft (ScheduleAnyway), so a
+  # single-node cluster still schedules every replica.
+  topologySpread:
+    enabled: true
+  priorityClassName: ""
+  # Graceful drain on SIGTERM: readiness turns 503 DRAINING, the listener keeps
+  # serving for drainDelaySeconds, then in-flight requests get
+  # gracefulShutdownTimeoutSeconds. Keep terminationGracePeriodSeconds >=
+  # drainDelaySeconds + gracefulShutdownTimeoutSeconds + ~15s teardown.
+  drainDelaySeconds: 5
+  gracefulShutdownTimeoutSeconds: 25
+  terminationGracePeriodSeconds: 45
+  readinessProbe:
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    failureThreshold: 1
+    timeoutSeconds: 5
+  livenessProbe:
+    initialDelaySeconds: 60
+    periodSeconds: 30
+    failureThreshold: 3
+    timeoutSeconds: 5
+  # Size of the emptyDir volumes that hold plugins synced from the file store.
+  pluginsSizeLimit: 1Gi
+
+service:
+  type: ClusterIP
+  port: 8065
+  annotations: {}
+
+serviceAccount:
+  create: true
+  # Defaults to <fullname>-server.
+  name: ""
+  annotations: {}
+
+# PostgreSQL-only clustering (LISTEN/NOTIFY + advisory locks; no Redis or gossip ports).
+cluster:
+  # null = on automatically when server.replicas > 1 or the HPA is enabled.
+  enabled: null
+  # Isolates clusters sharing one database. Defaults to the release name.
+  name: ""
+  # Direct, session-mode PostgreSQL DSN for LISTEN/NOTIFY and advisory locks when
+  # database.existingSecret goes through PgBouncer or RDS Proxy in transaction mode.
+  listenerDataSource:
+    existingSecret: ""
+    key: uri
+
+# Built-in S3 file store: one versitygw (Apache-2.0) pod serving the S3 API over
+# a single ReadWriteOnce volume, storing objects as plain files. Server pods
+# always use the S3 API, so going from 1 to N server replicas moves no files.
+localS3:
+  enabled: true
+  image:
+    repository: versity/versitygw
+    tag: v1.11.0
+    pullPolicy: IfNotPresent
+  port: 7070
+  bucket: bettermost
+  # Secret with keys accessKeyId and secretAccessKey. Empty = generate one on
+  # install and keep it across upgrades.
+  existingSecret: ""
+  persistence:
+    size: 20Gi
+    # Empty uses the cluster's default StorageClass.
+    storageClass: ""
+    accessModes: ["ReadWriteOnce"]
+    # Bind to a pre-created PVC instead of creating one.
+    existingClaim: ""
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 512Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  # Global versitygw flags (before the backend), e.g. ["--log-level", "debug"].
+  extraArgs: []
+  # posix backend flags, e.g. ["--nometa"] on filesystems without xattr support.
+  posixArgs: []
+
+# External S3-compatible store (AWS S3, Cloudflare R2, GCS interoperability,
+# Garage, MinIO, ...). Used when localS3.enabled is false.
+s3:
+  # Host[:port] without scheme, e.g. s3.amazonaws.com or <account>.r2.cloudflarestorage.com.
+  endpoint: ""
+  bucket: ""
+  region: ""
+  useSSL: true
+  pathPrefix: ""
+  # Secret with keys accessKeyId and secretAccessKey. Leave empty only on AWS
+  # with IRSA / EC2 IAM credentials (GCS interoperability requires an HMAC Secret).
+  existingSecret: ""
+  accessKeyIdKey: accessKeyId
+  secretAccessKeyKey: secretAccessKey
+
+pdb:
+  # Rendered whenever replicas > 1 (or the HPA is enabled), or when this is true.
+  enabled: false
+  minAvailable: 1
+
+hpa:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 75
+
+ingress:
+  enabled: false
+  # Empty uses the cluster's default IngressClass.
+  className: ""
+  host: ""
+  # WebSockets need long-lived connections. Add the annotations your controller
+  # needs, e.g. for ingress-nginx:
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  #   nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  #   nginx.ingress.kubernetes.io/proxy-body-size: "100m"
+  annotations: {}
+  tls:
+    # Secret holding the certificate for host; empty disables TLS on the Ingress.
+    secretName: ""
+
+# Native AI Agents: per-user runner StatefulSets in a separate namespace.
+agents:
+  enabled: false
+  # Must already exist (see deploy/k8s/agents/00-namespace.yaml) unless createNamespace.
+  runnersNamespace: bettermost-runners
+  createNamespace: false
+  runnerImage: ghcr.io/belov38/bettermost-runner:nightly
+  # Empty uses the cluster's default StorageClass for runner workspaces.
+  storageClassName: ""
+  # Where runners dial the server (must be wss:// or https://; K8sProvisioner refuses
+  # non-loopback plaintext ws://). Empty derives wss://<siteUrl>/api/v4/harness/runner/ws.
+  runnerWsEndpointUrl: ""
+  # Baseline NetworkPolicy for runner pods (deny ingress; allow DNS, public HTTPS/WSS
+  # excluding RFC1918/metadata/CGNAT, and this release's Bettermost server pods).
+  networkPolicy:
+    enabled: true

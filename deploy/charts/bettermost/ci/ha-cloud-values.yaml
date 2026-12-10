@@ -1,0 +1,28 @@
+# 3-pod cloud HA: external S3, PgBouncer for SQL, direct session DSN for the cluster listener.
+siteUrl: https://chat.example.com
+server:
+  replicas: 3
+database:
+  existingSecret: bettermost-db
+cluster:
+  listenerDataSource:
+    existingSecret: bettermost-db-direct
+    key: uri
+localS3:
+  enabled: false
+s3:
+  endpoint: s3.amazonaws.com
+  bucket: my-bettermost-files
+  region: eu-west-1
+  useSSL: true
+  existingSecret: bettermost-s3
+hpa:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 6
+ingress:
+  enabled: true
+  className: nginx
+  host: chat.example.com
+  tls:
+    secretName: chat-example-com-tls

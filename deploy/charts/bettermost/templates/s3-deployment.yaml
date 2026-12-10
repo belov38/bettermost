@@ -1,0 +1,115 @@
+{{- if .Values.localS3.enabled }}
+{{- $bucket := required "localS3.bucket is required" .Values.localS3.bucket }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "bettermost.s3Name" . }}
+  labels:
+    {{- include "bettermost.labels" . | nindent 4 }}
+    app.kubernetes.io/component: s3
+spec:
+  # One writer on a ReadWriteOnce volume: the old pod must stop before the new
+  # one mounts it. Server pods ride out the short gap with S3 client retries.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "bettermost.s3SelectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "bettermost.s3SelectorLabels" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.localS3.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.localS3.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.localS3.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.localS3.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      initContainers:
+        # With the posix backend a bucket is a top-level directory.
+        - name: create-bucket
+          image: "{{ .Values.localS3.image.repository }}:{{ .Values.localS3.image.tag }}"
+          imagePullPolicy: {{ .Values.localS3.image.pullPolicy }}
+          {{- with .Values.localS3.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          command: ["sh", "-c", "mkdir -p /data/{{ $bucket }}"]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      containers:
+        - name: versitygw
+          image: "{{ .Values.localS3.image.repository }}:{{ .Values.localS3.image.tag }}"
+          imagePullPolicy: {{ .Values.localS3.image.pullPolicy }}
+          {{- with .Values.localS3.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - --port
+            - ":{{ .Values.localS3.port }}"
+            - --health
+            - /health
+            {{- range .Values.localS3.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+            - posix
+            {{- range .Values.localS3.posixArgs }}
+            - {{ . | quote }}
+            {{- end }}
+            - /data
+          env:
+            - name: ROOT_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.s3SecretName" . }}
+                  key: accessKeyId
+            - name: ROOT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "bettermost.s3SecretName" . }}
+                  key: secretAccessKey
+          ports:
+            - name: s3
+              containerPort: {{ .Values.localS3.port }}
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: s3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: s3
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          {{- with .Values.localS3.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "bettermost.s3Name" .) .Values.localS3.persistence.existingClaim }}
+{{- end }}

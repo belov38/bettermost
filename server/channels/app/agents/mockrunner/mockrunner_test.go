@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -303,4 +304,32 @@ func TestMockRunnerTurnApprovalAndReconnectReplay(t *testing.T) {
 	mu.Lock()
 	assert.Equal(t, 1, completedCount, "replayed terminal frame must be deduplicated as no-op")
 	mu.Unlock()
+}
+
+func TestMockRunnerReportsServerCloseCode(t *testing.T) {
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		// Read runner.hello, then go away the way a draining server pod does.
+		_, _, _ = conn.ReadMessage()
+		_ = conn.WriteControl(websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.CloseGoingAway, "server shutting down"),
+			time.Now().Add(time.Second))
+	}))
+	defer srv.Close()
+
+	r := New(Config{WSSURL: "ws" + strings.TrimPrefix(srv.URL, "http"), Token: "t", EnvironmentID: "env"})
+	require.NoError(t, r.Connect(context.Background()))
+	defer r.Close()
+
+	select {
+	case err := <-r.Disconnected():
+		assert.True(t, websocket.IsCloseError(err, websocket.CloseGoingAway), "want close 1001, got %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not report the server close")
+	}
 }
