@@ -17,6 +17,7 @@ type Props = {
     onLogin: () => void;
     onLogout: () => void;
     onRemove: () => void;
+    onShareQr: () => void;
     progress: Animated.AnimatedInterpolation<number>;
     server: ServersModel;
 }
@@ -25,13 +26,13 @@ const styles = StyleSheet.create({
     container: {
         flexDirection: 'row',
         marginLeft: 12,
-        width: OPTION_SIZE * 3,
+        width: OPTION_SIZE * 4,
     },
     left: {borderTopLeftRadius: 8, borderBottomLeftRadius: 8},
     right: {borderTopRightRadius: 8, borderBottomRightRadius: 8},
 });
 
-const ServerOptions = ({onEdit, onLogin, onLogout, onRemove, progress, server}: Props) => {
+const ServerOptions = ({onEdit, onLogin, onLogout, onRemove, onShareQr, progress, server}: Props) => {
     const intl = useIntl();
     const theme = useTheme();
     const isLoggedIn = server.lastActiveAt > 0;
@@ -51,12 +52,21 @@ const ServerOptions = ({onEdit, onLogin, onLogout, onRemove, progress, server}: 
     return (
         <View style={styles.container}>
             <Option
+                color={theme.buttonBg}
+                icon='share-variant-outline'
+                onPress={onShareQr}
+                positionX={OPTION_SIZE * 4}
+                progress={progress}
+                style={styles.left}
+                testID={`${serverItem}.share_qr.option`}
+                text={intl.formatMessage({id: 'servers.share_qr', defaultMessage: 'Share QR'})}
+            />
+            <Option
                 color={changeOpacity(theme.centerChannelColor, 0.48)}
                 icon='pencil-outline'
                 onPress={onEdit}
                 positionX={OPTION_SIZE * 3}
                 progress={progress}
-                style={styles.left}
                 testID={`${serverItem}.edit.option`}
                 text={intl.formatMessage({id: 'servers.edit', defaultMessage: 'Edit'})}
             />

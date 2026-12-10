@@ -12,9 +12,11 @@ import SettingContainer from '@components/settings/container';
 import SettingItem from '@components/settings/item';
 import {Screens} from '@constants';
 import {useServerDisplayName, useServerUrl} from '@context/server';
+import {useTheme} from '@context/theme';
 import useAndroidHardwareBackHandler from '@hooks/android_back_handler';
 import {usePreventDoubleTap} from '@hooks/utils';
 import {navigateBack, navigateToSettingsScreen} from '@screens/navigation';
+import {shareServerQr} from '@utils/server';
 
 import ReportProblem from './report_problem';
 
@@ -27,6 +29,7 @@ type SettingsProps = {
 
 const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: SettingsProps) => {
     const intl = useIntl();
+    const theme = useTheme();
     const serverUrl = useServerUrl();
     const serverDisplayName = useServerDisplayName();
 
@@ -51,6 +54,10 @@ const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: Sett
     const goToAdvancedSettings = usePreventDoubleTap(useCallback(() => {
         navigateToSettingsScreen(Screens.SETTINGS_ADVANCED);
     }, []));
+
+    const openShareServerQr = usePreventDoubleTap(useCallback(() => {
+        shareServerQr(theme, serverUrl, serverName);
+    }, [serverName, serverUrl, theme]));
 
     const openAgentEnvironment = usePreventDoubleTap(useCallback(() => {
         goToAgentEnvironment();
@@ -85,6 +92,11 @@ const Settings = ({helpLink, showHelp, siteName, isHarnessEnabled = false}: Sett
                 onPress={goToAdvancedSettings}
                 optionName='advanced_settings'
                 testID='settings.advanced_settings.option'
+            />
+            <SettingItem
+                onPress={openShareServerQr}
+                optionName='share_server_qr'
+                testID='settings.share_server_qr.option'
             />
             <SettingItem
                 icon='information-outline'

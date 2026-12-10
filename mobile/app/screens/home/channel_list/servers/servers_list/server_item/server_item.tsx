@@ -22,7 +22,7 @@ import {subscribeServerUnreadAndMentions, type UnreadObserverArgs} from '@databa
 import {useIsTablet} from '@hooks/device';
 import useDidMount from '@hooks/did_mount';
 import {dismissBottomSheet, updateParams} from '@screens/navigation';
-import {alertServerLogout, alertServerRemove, editServer, loginToServer} from '@utils/server';
+import {alertServerLogout, alertServerRemove, editServer, loginToServer, shareServerQr} from '@utils/server';
 import {changeOpacity, makeStyleSheetFromTheme} from '@utils/theme';
 import {typography} from '@utils/typography';
 import {removeProtocol, stripTrailingSlashes} from '@utils/url';
@@ -244,6 +244,11 @@ const ServerItem = ({
         editServer(theme, server.id);
     }, [server.id, theme]);
 
+    const handleShareQr = useCallback(() => {
+        DeviceEventEmitter.emit(Events.SWIPEABLE, '');
+        shareServerQr(theme, server.url, displayName);
+    }, [displayName, server.url, theme]);
+
     const handleLogout = useCallback(async () => {
         alertServerLogout(server.displayName, logoutServer, intl);
     }, [server.displayName, logoutServer, intl]);
@@ -288,11 +293,12 @@ const ServerItem = ({
                 onLogin={handleLogin}
                 onLogout={handleLogout}
                 onRemove={handleRemove}
+                onShareQr={handleShareQr}
                 progress={progress}
                 server={server}
             />
         );
-    }, [handleEdit, handleLogin, handleLogout, handleRemove, server]);
+    }, [handleEdit, handleLogin, handleLogout, handleRemove, handleShareQr, server]);
 
     useEffect(() => {
         const listener = DeviceEventEmitter.addListener(Events.SWIPEABLE, (url: string) => {

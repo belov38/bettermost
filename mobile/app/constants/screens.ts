@@ -65,6 +65,7 @@ const SCHEDULED_POST_OPTIONS = 'scheduled_post_options';
 const SEARCH = 'search';
 const SELECT_TEAM = 'select_team';
 const SERVER = 'server';
+const SHARE_SERVER_QR = 'share_server_qr';
 const SETTINGS = '(settings)';
 const SETTINGS_ADVANCED = 'settings_advanced';
 const SETTINGS_DISPLAY = 'settings_display';
@@ -152,6 +153,7 @@ export default {
     SEARCH,
     SELECT_TEAM,
     SERVER,
+    SHARE_SERVER_QR,
     SETTINGS,
     SETTINGS_ADVANCED,
     SETTINGS_DISPLAY,
@@ -200,6 +202,7 @@ export const MODAL_SCREENS = new Set<string>([
     RESCHEDULE_DRAFT,
     JOIN_TEAM,
     SETTINGS,
+    SHARE_SERVER_QR,
 ]);
 
 export const SCREENS_AS_BOTTOM_SHEET = new Set<string>([
@@ -225,6 +228,7 @@ export const SCREENS_AS_BOTTOM_SHEET = new Set<string>([
 export const UNAUTHENTICATED_SCREENS = new Set<string>([
     ONBOARDING,
     SERVER,
+    SHARE_SERVER_QR,
     LOGIN,
     SSO,
     MFA,

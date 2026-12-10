@@ -66,7 +66,13 @@ const ServerOption = ({color, icon, onPress, positionX, progress, style, testID,
                         name={icon}
                         size={24}
                     />
-                    <Text style={styles.text}>{text}</Text>
+                    <Text
+                        numberOfLines={1}
+                        adjustsFontSizeToFit={true}
+                        style={styles.text}
+                    >
+                        {text}
+                    </Text>
                 </RectButton>
             </View>
         </Animated.View>
