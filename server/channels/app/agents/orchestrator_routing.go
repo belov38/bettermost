@@ -314,7 +314,11 @@ func (o *Orchestrator) closeEnvironmentAcrossCluster(masterCtx request.CTX, env 
 	// disconnect/grace state on the peer).
 	target := strings.TrimSpace(env.ConnectedNodeId)
 	if target == "" || target == o.nodeID {
-		if fresh, gErr := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id); gErr == nil && fresh != nil {
+		fresh, gErr := o.store.GetEnvironment(store.RequestContextWithMaster(masterCtx), env.Id)
+		if gErr != nil {
+			return false, gErr
+		}
+		if fresh != nil {
 			target = strings.TrimSpace(fresh.ConnectedNodeId)
 		}
 	}

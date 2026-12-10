@@ -4438,13 +4438,18 @@ func (o *Orchestrator) onRunnerReadyWithInfo(_ context.Context, envID string, co
 
 	// Track runner's advertised capability separately from reconcileEligible so a transient GetRun
 	// error suppresses orphan reconciliation WITHOUT granting a modern runner the legacy approval path.
-	o.mu.Lock()
-	if advertisedActiveRunsComplete {
-		delete(o.incompleteHelloGen, envID)
-	} else {
-		o.incompleteHelloGen[envID] = connGen
+	// Guard against an older delayed hello overwriting a newer connection's fallback state.
+	if o.gateway == nil || o.gateway.CurrentConnGen(envID) == connGen {
+		o.mu.Lock()
+		if advertisedActiveRunsComplete {
+			if cur, ok := o.incompleteHelloGen[envID]; ok && cur <= connGen {
+				delete(o.incompleteHelloGen, envID)
+			}
+		} else if o.incompleteHelloGen[envID] < connGen {
+			o.incompleteHelloGen[envID] = connGen
+		}
+		o.mu.Unlock()
 	}
-	o.mu.Unlock()
 
 	// Mark all runs explicitly reported by runner.hello.active_runs at connGen.
 	for runID := range activeRunIDs {
