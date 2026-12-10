@@ -2161,6 +2161,201 @@ func TestAgentHarnessStoreStaleOwnerReclaimRowLock(t *testing.T) {
 			require.Error(t, beginErr, "BeginBounded must fail promptly when cold TLS/PG startup stalls")
 			assert.Less(t, elapsed, 1500*time.Millisecond, "cold startup stall must abort within acquisition deadline, not connect_timeout")
 		})
+
+		t.Run("Round18_Major2_Major3_Major4_MonotonicWritersSaveRunRevAndCheckTSAStall", func(t *testing.T) {
+			now := model.GetMillis()
+			env, err := hs.SaveEnvironment(rctx, &model.AgentEnvironment{
+				OwnerUserId:        model.NewId(),
+				Name:               "Round18 PG Env",
+				ProvisionerKind:    model.AgentProvisionerExternal,
+				Status:             model.AgentEnvStatusReady,
+				ConnectedNodeId:    "pod-a",
+				AuthTokenHash:      model.NewId(),
+				WorkspaceRoot:      "/workspace",
+				IdleSuspendMinutes: 10,
+				LastActivityAt:     now - 20*60*1000,
+				LastHeartbeatAt:    now - 20*60*1000,
+				CreateAt:           now - 30*60*1000,
+				UpdateAt:           now,
+			})
+			require.NoError(t, err)
+
+			// Major #2c: TouchEnvironmentActivityReturning advances updateat strictly monotonically
+			// even when passed an older timestamp (at <= env.UpdateAt).
+			touchRev, err := hs.TouchEnvironmentActivityReturning(rctx, env.Id, env.UpdateAt-500)
+			require.NoError(t, err)
+			assert.Greater(t, touchRev, env.UpdateAt, "TouchEnvironmentActivity must monotonically advance updateat")
+
+			// Major #2c: UpsertProviderInstancesForEnvReturning advances updateat strictly monotonically
+			// and returns the exact committed row fields from the same SQL statement.
+			provEnv, err := hs.UpsertProviderInstancesForEnvReturning(rctx, env.Id, []*model.AgentProviderInstance{{
+				DriverKind:  model.AgentDriverCodex,
+				InstanceKey: "default",
+				DisplayName: "Codex",
+				Enabled:     true,
+				Status:      "ready",
+				AuthStatus:  model.AgentAuthStatusAuthenticated,
+			}})
+			require.NoError(t, err)
+			require.NotNil(t, provEnv)
+			assert.Equal(t, env.OwnerUserId, provEnv.OwnerUserId)
+			assert.Equal(t, model.AgentEnvStatusReady, provEnv.Status)
+			assert.Greater(t, provEnv.UpdateAt, touchRev, "UpsertProviderInstancesForEnv must monotonically advance updateat")
+
+			// Major #3: SaveRun atomically captures parent environment's committed owner & revision inside SQL tx.
+			th, err := hs.SaveThread(rctx, &model.AgentThread{
+				OwnerUserId:   env.OwnerUserId,
+				EnvironmentId: env.Id,
+				ChannelId:     model.NewId(),
+				RootPostId:    model.NewId(),
+				BotUserId:     model.NewId(),
+				Title:         "R18 SaveRun Rev",
+				DriverKind:    model.AgentDriverCodex,
+			})
+			require.NoError(t, err)
+			savedRun, err := hs.SaveRun(rctx, &model.AgentRun{
+				AgentThreadId:  th.Id,
+				ResponsePostId: model.NewId(),
+				DriverKind:     model.AgentDriverCodex,
+				Status:         model.AgentRunStatusQueued,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, "pod-a", savedRun.AdmittedEnvNodeID, "SaveRun must capture parent ConnectedNodeId atomically")
+			assert.Equal(t, provEnv.UpdateAt, savedRun.AdmittedEnvRevision, "SaveRun must capture parent UpdateAt revision atomically")
+			require.NoError(t, hs.UpdateRunStatus(rctx, savedRun.Id, model.AgentRunStatusCompleted, "", "", "", nil, now+10))
+
+			// Major #2: ReclaimStaleEnvironment returns monotonic StatusRevision from RETURNING updateat.
+			reclaimRes, err := hs.ReclaimStaleEnvironment(rctx, env.Id, "pod-a", provEnv.UpdateAt+1000, now+20, "server_restarted", "restarted")
+			require.NoError(t, err)
+			require.True(t, reclaimRes.Reclaimed)
+			assert.Greater(t, reclaimRes.StatusRevision, provEnv.UpdateAt, "ReclaimStaleEnvironment must populate monotonic StatusRevision")
+
+			// Major #2: ClaimIdleEnvironmentForSuspendReturning returns monotonic statusRev.
+			freshEnv, err := hs.GetEnvironment(rctx, env.Id)
+			require.NoError(t, err)
+			claimed, claimRev, err := hs.ClaimIdleEnvironmentForSuspendReturning(rctx, env.Id, freshEnv.LastActivityAt, freshEnv.LastActivityAt+20*60*1000)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			assert.Greater(t, claimRev, reclaimRes.StatusRevision, "ClaimIdleEnvironmentForSuspendReturning must return monotonic statusRev")
+
+			// Major #4: Real TCP server completing the PostgreSQL startup/auth handshake WITHOUT sending
+			// default_transaction_read_only ParameterStatus, then withholding the target_session_attrs
+			// (show transaction_read_only / checkTSA) response with connect_timeout=30 configured
+			// (which causes pq/conn.go:301 to call cn.c.SetDeadline(time.Time{}) right before checkTSA).
+			// acquiringNetConn MUST clamp that clear so BeginBounded aborts promptly within acquireCtx!
+			_, rewriteDSN := parseAndRewritePostgresDSN(t, *sqlStore.settings.DataSource)
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			var sawCheckTSA atomic.Bool
+			var proxyMu sync.Mutex
+			var proxyConns []net.Conn
+			t.Cleanup(func() {
+				_ = ln.Close()
+				proxyMu.Lock()
+				for _, c := range proxyConns {
+					_ = c.Close()
+				}
+				proxyMu.Unlock()
+			})
+
+			go func() {
+				for {
+					clientConn, aErr := ln.Accept()
+					if aErr != nil {
+						return
+					}
+					proxyMu.Lock()
+					proxyConns = append(proxyConns, clientConn)
+					proxyMu.Unlock()
+
+					go func(nc net.Conn) {
+						defer func() { _ = nc.Close() }()
+						// Read initial PostgreSQL StartupMessage (or SSLRequest followed by StartupMessage).
+						var hdr [8]byte
+						if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
+							return
+						}
+						msgLen := int(binary.BigEndian.Uint32(hdr[0:4]))
+						protoCode := binary.BigEndian.Uint32(hdr[4:8])
+						if protoCode == 80877103 { // SSLRequest
+							if _, wErr := nc.Write([]byte{'N'}); wErr != nil {
+								return
+							}
+							if _, rErr := io.ReadFull(nc, hdr[:]); rErr != nil {
+								return
+							}
+							msgLen = int(binary.BigEndian.Uint32(hdr[0:4]))
+						}
+						if msgLen > 8 && msgLen < 64*1024 {
+							rem := make([]byte, msgLen-8)
+							if _, rErr := io.ReadFull(nc, rem); rErr != nil {
+								return
+							}
+						}
+						// Send AuthenticationOk ('R', len=8, status=0) + ReadyForQuery ('Z', len=5, 'I')
+						// omitting default_transaction_read_only ParameterStatus so pq runs checkTSA!
+						startupResp := []byte{
+							'R', 0, 0, 0, 8, 0, 0, 0, 0,
+							'Z', 0, 0, 0, 5, 'I',
+						}
+						if _, wErr := nc.Write(startupResp); wErr != nil {
+							return
+						}
+						// Read pq's checkTSA query ("show transaction_read_only") and stall indefinitely!
+						buf := make([]byte, 4096)
+						for {
+							n, rErr := nc.Read(buf)
+							if n > 0 && bytes.Contains(bytes.ToLower(buf[:n]), []byte("transaction_read_only")) {
+								sawCheckTSA.Store(true)
+							}
+							if rErr != nil {
+								return
+							}
+						}
+					}(clientConn)
+				}
+			}()
+
+			baseProxyDSN := rewriteDSN(ln.Addr().String())
+			var checkTSADSN string
+			if strings.HasPrefix(baseProxyDSN, "postgres://") || strings.HasPrefix(baseProxyDSN, "postgresql://") {
+				u, uErr := url.Parse(baseProxyDSN)
+				require.NoError(t, uErr)
+				q := u.Query()
+				q.Set("sslmode", "disable")
+				q.Set("connect_timeout", "30")
+				q.Set("target_session_attrs", "read-write")
+				u.RawQuery = q.Encode()
+				checkTSADSN = u.String()
+			} else {
+				checkTSADSN = baseProxyDSN + " sslmode=disable connect_timeout=30 target_session_attrs=read-write"
+			}
+
+			tsaConnector, err := newTrackedPQConnector(checkTSADSN)
+			require.NoError(t, err)
+			rawTSADB := sql.OpenDB(tsaConnector)
+			t.Cleanup(func() { _ = rawTSADB.Close() })
+			rawTSADB.SetMaxOpenConns(2)
+			tsaWrapper := newSqlxDBWrapper(sqlx.NewDb(rawTSADB, model.DatabaseDriverPostgres), 5*time.Second, false)
+
+			acquireCtx, acquireCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			defer acquireCancel()
+			txCtx, txCancel := context.WithCancel(context.Background())
+			defer txCancel()
+
+			start := time.Now()
+			tx, closeConn, beginErr := tsaWrapper.BeginBounded(acquireCtx, txCtx, nil)
+			elapsed := time.Since(start)
+			if tx != nil {
+				_ = tx.Rollback()
+			}
+			if closeConn != nil {
+				closeConn()
+			}
+			require.True(t, sawCheckTSA.Load(), "server must have completed PostgreSQL startup and intercepted pq checkTSA (show transaction_read_only)")
+			require.Error(t, beginErr, "BeginBounded must abort promptly when pq checkTSA stalls even with connect_timeout=30")
+			assert.Less(t, elapsed, 1500*time.Millisecond, "checkTSA stall must abort within acquireCtx budget, never hang past pq deadline clear")
+		})
 	})
 }
 

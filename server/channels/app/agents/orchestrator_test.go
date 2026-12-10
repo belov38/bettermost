@@ -73,6 +73,9 @@ func (f *fakeAppHost) GetUserAgentHarnessAccessOverride(_ request.CTX, userID st
 func (h *fakeAppHost) Config() *model.Config           { return h.cfg }
 func (h *fakeAppHost) Logger() mlog.LoggerIFace        { return h.logger }
 func (h *fakeAppHost) Publish(e *model.WebSocketEvent) { h.pub.Publish(e) }
+func (f *fakeAppHost) PublishWithContext(ctx context.Context, e *model.WebSocketEvent) error {
+	return f.pub.PublishWithContext(ctx, e)
+}
 
 func (h *fakeAppHost) EnsureSystemAgentBot(_ request.CTX, username, displayName string) (*model.Bot, error) {
 	h.mu.Lock()

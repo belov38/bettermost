@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -1888,6 +1889,10 @@ func (p *Projector) CancelRuns(rctx request.CTX, metas []RunProjectionMeta, reas
 	}
 }
 
+// ErrContextPublishUnsupported is returned when fenced context-bounded publication is attempted
+// against an EventPublisher that does not implement ContextEventPublisher (Major #5).
+var ErrContextPublishUnsupported = errors.New("event publisher does not support context-bounded publish")
+
 // PublishThreadUpdated emits the Harness extension agent_thread_updated event scoped to ownerUserID.
 func (p *Projector) PublishThreadUpdated(ownerUserID string, thread *model.AgentThread, action string) {
 	if p.publisher == nil || ownerUserID == "" || thread == nil {
@@ -1896,6 +1901,28 @@ func (p *Projector) PublishThreadUpdated(ownerUserID string, thread *model.Agent
 	evt := model.NewWebSocketEvent(model.WebsocketEventAgentThreadUpdated, "", "", ownerUserID, nil, "")
 	evt.Add("thread", thread)
 	evt.Add("action", action)
+	p.publisher.Publish(evt)
+}
+
+// PublishConversationUpdatedContext emits the conversation-level resync event bounded by ctx
+// so a still-stalled WebSocket hub cannot hang the caller's HTTP response (CodeRabbit #4874552572).
+func (p *Projector) PublishConversationUpdatedContext(ctx context.Context, ownerUserID, conversationID string) error {
+	if p.publisher == nil || ownerUserID == "" || conversationID == "" {
+		return nil
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsConversationUpdated, "", "", ownerUserID, nil, "")
+	evt.Add("conversation_id", conversationID)
+	return p.publishEventContext(ctx, evt)
+}
+
+// PublishConversationUpdated emits the conversation-level resync event so clients refetch full
+// thread, run, and runtime-request state (Major #5).
+func (p *Projector) PublishConversationUpdated(ownerUserID, conversationID string) {
+	if p.publisher == nil || ownerUserID == "" || conversationID == "" {
+		return
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsConversationUpdated, "", "", ownerUserID, nil, "")
+	evt.Add("conversation_id", conversationID)
 	p.publisher.Publish(evt)
 }
 
@@ -1912,11 +1939,9 @@ func (p *Projector) publishEventContext(ctx context.Context, evt *model.WebSocke
 	if ctxPub, ok := p.publisher.(ContextEventPublisher); ok {
 		return ctxPub.PublishWithContext(ctx, evt)
 	}
-	// Never spawn a detached fire-and-forget goroutine that could publish AFTER ctx expires and
-	// the SQL fence releases (Major #5). Non-context test publishers execute synchronously only
-	// when ctx is still live.
-	p.publisher.Publish(evt)
-	return nil
+	// Never fall back to unbounded synchronous Publish or spawn a detached goroutine while holding
+	// fenced SQL row locks; require ContextEventPublisher so callers trigger post-fence resync (Major #5).
+	return ErrContextPublishUnsupported
 }
 
 func (p *Projector) publishPostUpdate(ownerUserID string, data map[string]any) {

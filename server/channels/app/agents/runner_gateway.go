@@ -339,6 +339,7 @@ type RunnerGateway struct {
 	envMaxConnGen    map[string]uint64
 	probedEnvs       map[string]bool
 	graceTimers      map[string]graceEntry
+	graceRecoveries  map[string]*time.Timer
 	disconnecting    map[string]disconnectingEntry
 	suspendingEnvs   map[string]struct{}
 	envLocks         map[string]*sync.Mutex
@@ -375,15 +376,16 @@ func NewRunnerGateway(cfg RunnerGatewayConfig) *RunnerGateway {
 				WriteLocalizedAppError(w, r, "RunnerGateway.ServeRunnerWS", "api.agent_harness.ws_upgrade.app_error", status)
 			},
 		},
-		seqs:           newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
-		conns:          make(map[string]*runnerConn),
-		envMaxConnGen:  make(map[string]uint64),
-		probedEnvs:     make(map[string]bool),
-		graceTimers:    make(map[string]graceEntry),
-		disconnecting:  make(map[string]disconnectingEntry),
-		suspendingEnvs: make(map[string]struct{}),
-		envLocks:       make(map[string]*sync.Mutex),
-		runLocks:       make(map[envRunKey]*runLockEntry),
+		seqs:            newSeqTracker(cfg.TerminalSeqTTL, cfg.TerminalSeqMaxEntries),
+		conns:           make(map[string]*runnerConn),
+		envMaxConnGen:   make(map[string]uint64),
+		probedEnvs:      make(map[string]bool),
+		graceTimers:     make(map[string]graceEntry),
+		graceRecoveries: make(map[string]*time.Timer),
+		disconnecting:   make(map[string]disconnectingEntry),
+		suspendingEnvs:  make(map[string]struct{}),
+		envLocks:        make(map[string]*sync.Mutex),
+		runLocks:        make(map[envRunKey]*runLockEntry),
 	}
 }
 
@@ -969,21 +971,40 @@ func (g *RunnerGateway) CloseEnvironmentFenced(envID string, intentionalSuspend 
 }
 
 // DisconnectAll closes all currently connected runners without permanently shutting down the gateway.
+// Serializes connection removal under each environment's envMu (after snapshotting under g.mu) so
+// DisconnectAll never races with WithCurrentConnGen during bounded approval publication (Major #6).
 func (g *RunnerGateway) DisconnectAll() {
+	type targetConn struct {
+		envID string
+		gen   uint64
+	}
 	g.mu.Lock()
 	for id, entry := range g.graceTimers {
 		entry.timer.Stop()
 		delete(g.graceTimers, id)
 	}
-	conns := make([]*runnerConn, 0, len(g.conns))
+	targets := make([]targetConn, 0, len(g.conns))
 	for id, conn := range g.conns {
-		g.suspendingEnvs[id] = struct{}{}
-		conns = append(conns, conn)
-		delete(g.conns, id)
+		targets = append(targets, targetConn{envID: id, gen: conn.gen})
 	}
 	g.mu.Unlock()
 
-	for _, conn := range conns {
+	removed := make([]*runnerConn, 0, len(targets))
+	for _, target := range targets {
+		emu := g.envMutex(target.envID)
+		emu.Lock()
+		g.mu.Lock()
+		cur := g.conns[target.envID]
+		if cur != nil && cur.gen == target.gen {
+			g.suspendingEnvs[target.envID] = struct{}{}
+			delete(g.conns, target.envID)
+			removed = append(removed, cur)
+		}
+		g.mu.Unlock()
+		emu.Unlock()
+	}
+
+	for _, conn := range removed {
 		if g.cfg.OnRunnerDisconnect != nil {
 			g.cfg.OnRunnerDisconnect(context.Background(), conn.envID, conn.gen)
 		}
@@ -991,25 +1012,50 @@ func (g *RunnerGateway) DisconnectAll() {
 	}
 }
 
-// Shutdown permanently stops all grace timers and closes all runner connections cleanly.
+// Shutdown permanently stops all grace timers, committed-op recoveries, and runner connections cleanly.
+// Serializes connection removal under each environment's envMu (after snapshotting under g.mu) so
+// Shutdown never races with WithCurrentConnGen during bounded approval publication (Major #6).
 func (g *RunnerGateway) Shutdown() {
+	type targetConn struct {
+		envID string
+		gen   uint64
+	}
 	g.mu.Lock()
 	g.closed = true
 	for id, entry := range g.graceTimers {
 		entry.timer.Stop()
 		delete(g.graceTimers, id)
 	}
-	conns := make([]*runnerConn, 0, len(g.conns))
+	for opID, timer := range g.graceRecoveries {
+		if timer != nil {
+			timer.Stop()
+		}
+		delete(g.graceRecoveries, opID)
+	}
+	targets := make([]targetConn, 0, len(g.conns))
 	for id, conn := range g.conns {
-		conns = append(conns, conn)
-		delete(g.conns, id)
+		targets = append(targets, targetConn{envID: id, gen: conn.gen})
 	}
 	g.mu.Unlock()
+
+	removed := make([]*runnerConn, 0, len(targets))
+	for _, target := range targets {
+		emu := g.envMutex(target.envID)
+		emu.Lock()
+		g.mu.Lock()
+		cur := g.conns[target.envID]
+		if cur != nil && cur.gen == target.gen {
+			delete(g.conns, target.envID)
+			removed = append(removed, cur)
+		}
+		g.mu.Unlock()
+		emu.Unlock()
+	}
 
 	// Send 1001 close frames concurrently so slow/blocked runner sockets share one 250 ms
 	// deadline budget instead of serializing during pod teardown.
 	var wg sync.WaitGroup
-	for _, conn := range conns {
+	for _, conn := range removed {
 		wg.Go(conn.closeGoingAway)
 	}
 	wg.Wait()
@@ -1760,26 +1806,160 @@ func (g *RunnerGateway) rescheduleGraceRetry(envID, ownerUserID string, expected
 		retryDelay = 25 * time.Millisecond
 	}
 
+	// Schedule committed-operation recovery on an independent map (g.graceRecoveries) keyed by
+	// graceOpID so a subsequent reconnect on this pod (which cancels g.graceTimers[envID]) NEVER
+	// kills recovery of an already-committed grace expiry whose COMMIT reply was lost (Major #1).
+	g.scheduleGraceRecovery(envID, ownerUserID, expectedGen, graceOpID, retryDelay)
+}
+
+func (g *RunnerGateway) scheduleGraceRecovery(envID, ownerUserID string, expectedGen uint64, graceOpID string, delay time.Duration) {
+	if graceOpID == "" {
+		return
+	}
+	if delay <= 0 {
+		delay = 25 * time.Millisecond
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
 		return
 	}
-	if _, reconnected := g.conns[envID]; reconnected {
-		return
+	if prev, ok := g.graceRecoveries[graceOpID]; ok && prev != nil {
+		prev.Stop()
 	}
-	if _, exists := g.graceTimers[envID]; exists {
-		return
-	}
-	timer := time.AfterFunc(retryDelay, func() {
-		g.onGraceExpired(envID, ownerUserID, expectedGen)
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		g.runGraceRecovery(envID, ownerUserID, expectedGen, graceOpID, delay, func() *time.Timer { return timer })
 	})
-	g.graceTimers[envID] = graceEntry{
-		gen:           expectedGen,
-		authTokenHash: authTokenHash,
-		graceOpID:     graceOpID,
-		timer:         timer,
+	g.graceRecoveries[graceOpID] = timer
+}
+
+func (g *RunnerGateway) runGraceRecovery(envID, ownerUserID string, expectedGen uint64, graceOpID string, prevDelay time.Duration, selfFn func() *time.Timer) {
+	emu := g.envMutex(envID)
+	emu.Lock()
+
+	g.mu.Lock()
+	if g.graceRecoveries[graceOpID] == selfFn() {
+		delete(g.graceRecoveries, graceOpID)
 	}
+	if g.closed {
+		g.mu.Unlock()
+		emu.Unlock()
+		return
+	}
+	reconnected := g.conns[envID] != nil || g.envMaxConnGen[envID] > expectedGen
+	onExpiredRuns := g.cfg.OnDisconnectExpiredRuns
+	onExpiredGen := g.cfg.OnDisconnectExpiredGen
+	onExpired := g.cfg.OnDisconnectExpired
+	afterDBHook := g.onAfterGraceDBCleanup
+	g.mu.Unlock()
+
+	marker := model.EncodePostRepairMarkerWithOpAndOwner("runner_disconnected", graceOpID, g.cfg.NodeID)
+	rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
+
+	if reconnected {
+		// The runner already reconnected on a newer generation (cancelling g.graceTimers[envID]).
+		// Release envMu immediately so we NEVER interfere with the live connection or its runs,
+		// and perform a read-only recovery lookup strictly for runs already committed with this
+		// exact graceOpID marker so warm streams for those interrupted runs are still flushed (Major #1).
+		emu.Unlock()
+		matched, err := g.findCommittedGraceRunsByMarker(rctx, marker)
+		if err != nil {
+			g.logger().Warn("Failed read-only grace recovery lookup after reconnect; retrying",
+				mlog.String("env_id", envID),
+				mlog.String("grace_op_id", graceOpID),
+				mlog.Err(err),
+			)
+			nextDelay := min(prevDelay*2, 2*time.Second)
+			g.scheduleGraceRecovery(envID, ownerUserID, expectedGen, graceOpID, nextDelay)
+			return
+		}
+		if len(matched) == 0 {
+			return
+		}
+		if onExpiredRuns != nil {
+			onExpiredRuns(context.Background(), envID, expectedGen, matched)
+		} else if onExpiredGen != nil {
+			onExpiredGen(context.Background(), envID, expectedGen)
+		} else if onExpired != nil {
+			onExpired(context.Background(), envID)
+		}
+		return
+	}
+
+	now := model.GetMillis()
+	res, err := g.cfg.Store.ExpireDisconnectedEnvironmentForNode(
+		rctx,
+		envID,
+		g.cfg.NodeID,
+		marker,
+		sanitizeRunErrorMessage("runner_disconnected"),
+		now,
+	)
+	if err != nil {
+		g.logger().Warn("Failed atomic disconnect-timeout recovery retry; rescheduling",
+			mlog.String("env_id", envID),
+			mlog.String("grace_op_id", graceOpID),
+			mlog.Err(err),
+		)
+		nextDelay := min(prevDelay*2, 2*time.Second)
+		g.scheduleGraceRecovery(envID, ownerUserID, expectedGen, graceOpID, nextDelay)
+		emu.Unlock()
+		return
+	}
+	if res == nil || !res.Cleared {
+		emu.Unlock()
+		return
+	}
+
+	g.seqs.markEnvActiveTerminal(envID, time.Now())
+	emu.Unlock()
+
+	if afterDBHook != nil {
+		afterDBHook(envID, expectedGen)
+	}
+
+	if onExpiredRuns != nil {
+		onExpiredRuns(context.Background(), envID, expectedGen, res.InterruptedRuns)
+	} else if onExpiredGen != nil {
+		onExpiredGen(context.Background(), envID, expectedGen)
+	} else if onExpired != nil {
+		onExpired(context.Background(), envID)
+	}
+
+	g.publishEnvStatusForGen(expectedGen, ownerUserID, envID, model.AgentEnvStatusDegraded, 0, nil, "", res.StatusRevision)
+}
+
+func (g *RunnerGateway) findCommittedGraceRunsByMarker(rctx request.CTX, exactMarker string) ([]*model.AgentRun, error) {
+	if g.cfg.Store == nil || exactMarker == "" {
+		return nil, nil
+	}
+	const batchSize = 200
+	var (
+		matched          []*model.AgentRun
+		afterCompletedAt int64
+		afterID          string
+	)
+	for range 20 {
+		runs, err := g.cfg.Store.ListRunsPendingPostFinalization(rctx, model.AgentRunPostRepairMarkerPrefix, afterCompletedAt, afterID, batchSize)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range runs {
+			if r == nil {
+				continue
+			}
+			afterCompletedAt = r.CompletedAt
+			afterID = r.Id
+			if r.PostRepairRawCode == exactMarker {
+				matched = append(matched, r)
+			}
+		}
+		if len(runs) < batchSize {
+			break
+		}
+	}
+	return matched, nil
 }
 
 func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen uint64) {
@@ -1831,7 +2011,7 @@ func (g *RunnerGateway) onGraceExpired(envID, ownerUserID string, expectedGen ui
 		rctx,
 		envID,
 		g.cfg.NodeID,
-		model.EncodePostRepairMarkerWithOp("runner_disconnected", graceOpID),
+		model.EncodePostRepairMarkerWithOpAndOwner("runner_disconnected", graceOpID, g.cfg.NodeID),
 		sanitizeRunErrorMessage("runner_disconnected"),
 		now,
 	)
@@ -1915,41 +2095,6 @@ func (g *RunnerGateway) publishEnvStatusForGen(
 	g.publishEnvironmentStatusWithRevision(ownerUserID, envID, status, lastHeartbeatAt, providers, workspaceRoot, statusRevision)
 }
 
-func (g *RunnerGateway) publishEnvironmentStatus(
-	ownerUserID string,
-	envID string,
-	status model.AgentEnvironmentStatus,
-	lastHeartbeatAt int64,
-	providers []*model.AgentProviderInstance,
-) {
-	var statusRev int64
-	if g.cfg.Store != nil && envID != "" {
-		rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
-		if freshEnv, err := g.cfg.Store.GetEnvironment(rctx, envID); err == nil && freshEnv != nil {
-			statusRev = freshEnv.UpdateAt
-		}
-	}
-	g.publishEnvironmentStatusWithRevision(ownerUserID, envID, status, lastHeartbeatAt, providers, "", statusRev)
-}
-
-func (g *RunnerGateway) publishEnvironmentStatusWithWorkspaceRoot(
-	ownerUserID string,
-	envID string,
-	status model.AgentEnvironmentStatus,
-	lastHeartbeatAt int64,
-	providers []*model.AgentProviderInstance,
-	workspaceRoot string,
-) {
-	var statusRev int64
-	if g.cfg.Store != nil && envID != "" {
-		rctx := store.RequestContextWithMaster(request.EmptyContext(g.logger()))
-		if freshEnv, err := g.cfg.Store.GetEnvironment(rctx, envID); err == nil && freshEnv != nil {
-			statusRev = freshEnv.UpdateAt
-		}
-	}
-	g.publishEnvironmentStatusWithRevision(ownerUserID, envID, status, lastHeartbeatAt, providers, workspaceRoot, statusRev)
-}
-
 func (g *RunnerGateway) publishEnvironmentStatusWithRevision(
 	ownerUserID string,
 	envID string,
@@ -1962,13 +2107,21 @@ func (g *RunnerGateway) publishEnvironmentStatusWithRevision(
 	if g.cfg.Publisher == nil || ownerUserID == "" {
 		return
 	}
+	// Never emit an unversioned environment status event (which could bypass client revision
+	// fencing) and never perform a separate GetEnvironment reread (which could attach a later
+	// peer's revision to an earlier status, Major #2).
+	if statusRevision <= 0 {
+		g.logger().Debug("Skipping environment status publish without committed status_revision",
+			mlog.String("env_id", envID),
+			mlog.String("status", string(status)),
+		)
+		return
+	}
 	evt := model.NewWebSocketEvent(model.WebsocketEventAgentEnvironmentStatusUpdated, "", "", ownerUserID, nil, "")
 	evt.Add("environment_id", envID)
 	evt.Add("status", string(status))
 	evt.Add("last_heartbeat_at", lastHeartbeatAt)
-	if statusRevision > 0 {
-		evt.Add("status_revision", statusRevision)
-	}
+	evt.Add("status_revision", statusRevision)
 	if workspaceRoot != "" {
 		evt.Add("workspace_root", workspaceRoot)
 	}

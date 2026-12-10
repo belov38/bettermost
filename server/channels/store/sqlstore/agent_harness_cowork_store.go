@@ -200,10 +200,14 @@ func (s *SqlAgentHarnessStore) SaveRunIfScheduleClaimHeld(rctx request.CTX, run 
 	}
 
 	// Enforce global canonical lock order: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE)
-	// -> AgentRuns so scheduled turn admission can never deadlock with ConfirmRuntimeRequestDeliveryFenced (Major #1).
-	if _, err = s.lockEnvAndThreadShareTx(tx, run.AgentThreadId, true, "SaveRunIfScheduleClaimHeld"); err != nil {
+	// -> AgentRuns so scheduled turn admission can never deadlock with ConfirmRuntimeRequestDeliveryFenced
+	// (Major #1), and atomically capture the parent environment's committed owner & revision (Major #3).
+	_, envOwnerNodeID, envRevision, err := s.lockEnvAndThreadShareTx(tx, run.AgentThreadId, true, "SaveRunIfScheduleClaimHeld")
+	if err != nil {
 		return nil, err
 	}
+	run.AdmittedEnvNodeID = envOwnerNodeID
+	run.AdmittedEnvRevision = envRevision
 
 	insertQuery := s.getQueryBuilder().
 		Insert(agentRunsTable).

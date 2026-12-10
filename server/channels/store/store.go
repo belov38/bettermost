@@ -128,8 +128,10 @@ type AgentHarnessStore interface {
 	UpdateEnvironmentStatusIfNodeAndTokenMatch(rctx request.CTX, envID string, expectedNodeID string, expectedTokenHash string, status model.AgentEnvironmentStatus, heartbeatAt int64) (bool, int64, error)
 	ClearEnvironmentConnectedNodeIfMatches(rctx request.CTX, envID string, expectedNodeID string, nextStatus model.AgentEnvironmentStatus, updateAt int64) (bool, error)
 	TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error
+	TouchEnvironmentActivityReturning(rctx request.CTX, id string, at int64) (int64, error)
 	ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error)
 	ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error)
+	ClaimIdleEnvironmentForSuspendReturning(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, int64, error)
 	ListEnvironmentsByNode(rctx request.CTX, nodeID string, staleBeforeMillis int64) ([]*model.AgentEnvironment, error)
 	ListStaleOwnedEnvironments(rctx request.CTX, excludeNodeID string, staleBeforeMillis int64, limit int) ([]*model.AgentEnvironment, error)
 	ReclaimStaleEnvironment(rctx request.CTX, envID, staleNodeID string, staleBeforeMillis, nowMillis int64, errorCode, errorMessage string) (*model.AgentEnvironmentReclaimResult, error)
@@ -137,6 +139,7 @@ type AgentHarnessStore interface {
 
 	// ProviderInstances
 	UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error
+	UpsertProviderInstancesForEnvReturning(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) (*model.AgentEnvironment, error)
 	ListProviderInstancesByEnv(rctx request.CTX, envID string) ([]*model.AgentProviderInstance, error)
 
 	// Threads

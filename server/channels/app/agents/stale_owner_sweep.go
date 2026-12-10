@@ -106,7 +106,7 @@ func (o *Orchestrator) reclaimStaleEnvironment(masterCtx request.CTX, env *model
 		if rerr != nil || res == nil || !res.Reclaimed {
 			return rerr
 		}
-		o.gateway.publishEnvironmentStatus(env.OwnerUserId, env.Id, model.AgentEnvStatusDegraded, 0, nil)
+		o.gateway.publishEnvironmentStatusWithRevision(env.OwnerUserId, env.Id, model.AgentEnvStatusDegraded, 0, nil, "", res.StatusRevision)
 		o.MarkEnvironmentReset(env.Id, HandoffTriggerEnvironmentReset)
 		// Do NOT call o.providerAuth.invalidateEnv here (S25c): it is DB-backed and fenced on THIS
 		// pod's node ID, so it does nothing for the stale node (the reclaim transaction already

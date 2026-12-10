@@ -767,6 +767,11 @@ func (s *SqlAgentHarnessStore) ClearEnvironmentConnectedNodeIfMatches(
 }
 
 func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
+	_, err := s.TouchEnvironmentActivityReturning(rctx, id, at)
+	return err
+}
+
+func (s *SqlAgentHarnessStore) TouchEnvironmentActivityReturning(rctx request.CTX, id string, at int64) (int64, error) {
 	if at <= 0 {
 		at = model.GetMillis()
 	}
@@ -774,21 +779,18 @@ func (s *SqlAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id str
 	query := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		Set("lastactivityat", sq.Expr("GREATEST(lastactivityat, ?)", at)).
-		Set("updateat", sq.Expr("GREATEST(updateat, ?)", at)).
-		Where(sq.Eq{"id": id, "deleteat": 0})
+		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", at)).
+		Where(sq.Eq{"id": id, "deleteat": 0}).
+		Suffix("RETURNING updateat")
 
-	res, err := s.GetMaster().ExecBuilder(query)
-	if err != nil {
-		return errors.Wrapf(err, "failed to touch AgentEnvironment activity id=%s", id)
+	var rev int64
+	if err := s.GetMaster().GetBuilder(&rev, query); err != nil {
+		if err == sql.ErrNoRows {
+			return 0, store.NewErrNotFound("AgentEnvironment", id)
+		}
+		return 0, errors.Wrapf(err, "failed to touch AgentEnvironment activity id=%s", id)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return errors.Wrap(err, "failed to read RowsAffected on TouchEnvironmentActivity")
-	}
-	if n == 0 {
-		return store.NewErrNotFound("AgentEnvironment", id)
-	}
-	return nil
+	return rev, nil
 }
 
 func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
@@ -827,8 +829,13 @@ func (s *SqlAgentHarnessStore) ListIdleEnvironments(rctx request.CTX, nowMillis 
 }
 
 func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	claimed, _, err := s.ClaimIdleEnvironmentForSuspendReturning(rctx, envID, expectedLastActivityAt, nowMillis)
+	return claimed, err
+}
+
+func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspendReturning(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, int64, error) {
 	if envID == "" {
-		return false, nil
+		return false, 0, nil
 	}
 	if nowMillis <= 0 {
 		nowMillis = model.GetMillis()
@@ -839,7 +846,7 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 	// runs COUNT with a fresh statement snapshot (avoiding Postgres READ COMMITTED UPDATE snapshot race).
 	tx, err := s.GetMaster().Begin()
 	if err != nil {
-		return false, errors.Wrap(err, "begin_transaction")
+		return false, 0, errors.Wrap(err, "begin_transaction")
 	}
 	defer finalizeTransactionX(tx, &err)
 
@@ -857,9 +864,9 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 	if err = tx.GetBuilder(&envRow, lockQuery); err != nil {
 		if err == sql.ErrNoRows {
 			err = nil
-			return false, nil
+			return false, 0, nil
 		}
-		return false, errors.Wrapf(err, "failed to lock AgentEnvironment for idle suspend id=%s", envID)
+		return false, 0, errors.Wrapf(err, "failed to lock AgentEnvironment for idle suspend id=%s", envID)
 	}
 
 	isAwake := false
@@ -870,14 +877,14 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 		}
 	}
 	if !isAwake || envRow.IdleSuspendMinutes <= 0 || envRow.LastActivityAt != expectedLastActivityAt {
-		return false, nil
+		return false, 0, nil
 	}
 	refActivity := envRow.LastActivityAt
 	if refActivity == 0 {
 		refActivity = envRow.CreateAt
 	}
 	if refActivity > nowMillis-int64(envRow.IdleSuspendMinutes)*60000 {
-		return false, nil
+		return false, 0, nil
 	}
 
 	// Fresh statement snapshot AFTER acquiring FOR UPDATE sees every SaveRun committed before or during lock wait.
@@ -891,12 +898,13 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 			"r.status":        activeAgentRunStatuses,
 		})
 	if err = tx.GetBuilder(&activeCount, activeQuery); err != nil {
-		return false, errors.Wrapf(err, "failed to count active runs during idle suspend claim id=%s", envID)
+		return false, 0, errors.Wrapf(err, "failed to count active runs during idle suspend claim id=%s", envID)
 	}
 	if activeCount > 0 {
-		return false, nil
+		return false, 0, nil
 	}
 
+	var statusRev int64
 	updateQuery := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
@@ -904,14 +912,15 @@ func (s *SqlAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, 
 			"connectednodeid": "",
 			"updateat":        sq.Expr("GREATEST(updateat + 1, ?)", nowMillis),
 		}).
-		Where(sq.Eq{"id": envID, "deleteat": 0})
-	if _, err = tx.ExecBuilder(updateQuery); err != nil {
-		return false, errors.Wrapf(err, "failed to claim idle AgentEnvironment for suspend id=%s", envID)
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("RETURNING updateat")
+	if err = tx.GetBuilder(&statusRev, updateQuery); err != nil {
+		return false, 0, errors.Wrapf(err, "failed to claim idle AgentEnvironment for suspend id=%s", envID)
 	}
 	if err = tx.Commit(); err != nil {
-		return false, errors.Wrap(err, "commit_transaction")
+		return false, 0, errors.Wrap(err, "commit_transaction")
 	}
-	return true, nil
+	return true, statusRev, nil
 }
 
 // ListEnvironmentsByNode lists every live environment owned by nodeID, without any heartbeat
@@ -1053,6 +1062,7 @@ func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
 		return nil, err
 	}
 
+	var statusRev int64
 	clearQuery := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		SetMap(map[string]any{
@@ -1060,14 +1070,16 @@ func (s *SqlAgentHarnessStore) ReclaimStaleEnvironment(
 			"status":          string(model.AgentEnvStatusDegraded),
 			"updateat":        sq.Expr("GREATEST(updateat + 1, ?)", nowMillis),
 		}).
-		Where(sq.Eq{"id": envID, "connectednodeid": staleNodeID})
-	if _, err = tx.ExecBuilder(clearQuery); err != nil {
+		Where(sq.Eq{"id": envID, "connectednodeid": staleNodeID}).
+		Suffix("RETURNING updateat")
+	if err = tx.GetBuilder(&statusRev, clearQuery); err != nil {
 		return nil, errors.Wrapf(err, "failed to clear stale owner of AgentEnvironment id=%s node=%s", envID, staleNodeID)
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, errors.Wrap(err, "commit_transaction")
 	}
 	result.Reclaimed = true
+	result.StatusRevision = statusRev
 	return result, nil
 }
 
@@ -1099,24 +1111,29 @@ func (s *SqlAgentHarnessStore) DeleteEnvironment(rctx request.CTX, id string, de
 // --- ProviderInstances ---
 
 func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+	_, err := s.UpsertProviderInstancesForEnvReturning(rctx, envID, instances)
+	return err
+}
+
+func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnvReturning(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) (*model.AgentEnvironment, error) {
 	// Validate the entire batch upfront before opening a transaction so invalid or nil entries fail atomically.
 	prepared := make([]*model.AgentProviderInstance, 0, len(instances))
 	for _, rawInst := range instances {
 		if rawInst == nil {
-			return store.NewErrInvalidInput("AgentProviderInstance", "instance", "nil")
+			return nil, store.NewErrInvalidInput("AgentProviderInstance", "instance", "nil")
 		}
 		inst := rawInst.Clone()
 		inst.EnvironmentId = envID
 		inst.PreSave()
 		if appErr := inst.IsValid(); appErr != nil {
-			return appErr
+			return nil, appErr
 		}
 		prepared = append(prepared, inst)
 	}
 
 	tx, err := s.GetMaster().Begin()
 	if err != nil {
-		return errors.Wrap(err, "begin_transaction")
+		return nil, errors.Wrap(err, "begin_transaction")
 	}
 	defer finalizeTransactionX(tx, &err)
 
@@ -1129,36 +1146,52 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		ToSql()
 	if buildErr != nil {
 		err = errors.Wrap(buildErr, "failed to build environment lock sql")
-		return err
+		return nil, err
 	}
 	var lockedEnvID string
 	if err = tx.Get(&lockedEnvID, lockSQL, lockArgs...); err != nil {
 		if err == sql.ErrNoRows {
 			err = store.NewErrNotFound("AgentEnvironment", envID)
-			return err
+			return nil, err
 		}
-		return errors.Wrapf(err, "failed to lock AgentEnvironment id=%s", envID)
+		return nil, errors.Wrapf(err, "failed to lock AgentEnvironment id=%s", envID)
 	}
 
+	nowMillis := model.GetMillis()
 	markProbedQuery := s.getQueryBuilder().
 		Update(agentEnvironmentsTable).
 		Set("metadata", sq.Expr(`COALESCE(metadata, '{}'::jsonb) || '{"providers_probed":true}'::jsonb`)).
-		Where(sq.Eq{"id": envID, "deleteat": 0})
+		Set("updateat", sq.Expr("GREATEST(updateat + 1, ?)", nowMillis)).
+		Where(sq.Eq{"id": envID, "deleteat": 0}).
+		Suffix("RETURNING id, owneruserid, status, lastheartbeatat, updateat")
+	var updatedEnvRow struct {
+		Id              string `db:"id"`
+		OwnerUserId     string `db:"owneruserid"`
+		Status          string `db:"status"`
+		LastHeartbeatAt int64  `db:"lastheartbeatat"`
+		UpdateAt        int64  `db:"updateat"`
+	}
 
 	if len(prepared) == 0 {
 		delQuery := s.getQueryBuilder().
 			Delete(agentProviderInstancesTbl).
 			Where(sq.Eq{"environmentid": envID})
 		if _, err = tx.ExecBuilder(delQuery); err != nil {
-			return errors.Wrapf(err, "failed to clear AgentProviderInstances for env=%s", envID)
+			return nil, errors.Wrapf(err, "failed to clear AgentProviderInstances for env=%s", envID)
 		}
-		if _, err = tx.ExecBuilder(markProbedQuery); err != nil {
-			return errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
+		if err = tx.GetBuilder(&updatedEnvRow, markProbedQuery); err != nil {
+			return nil, errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
 		}
 		if err = tx.Commit(); err != nil {
-			return errors.Wrap(err, "commit_transaction")
+			return nil, errors.Wrap(err, "commit_transaction")
 		}
-		return nil
+		return &model.AgentEnvironment{
+			Id:              updatedEnvRow.Id,
+			OwnerUserId:     updatedEnvRow.OwnerUserId,
+			Status:          model.AgentEnvironmentStatus(updatedEnvRow.Status),
+			LastHeartbeatAt: updatedEnvRow.LastHeartbeatAt,
+			UpdateAt:        updatedEnvRow.UpdateAt,
+		}, nil
 	}
 
 	keptIDs := make([]string, 0, len(prepared))
@@ -1166,12 +1199,12 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		capsJSON, marshalErr := json.Marshal(inst.Capabilities)
 		if marshalErr != nil {
 			err = errors.Wrap(marshalErr, "failed to marshal provider capabilities")
-			return err
+			return nil, err
 		}
 		modelsJSON, marshalErr := json.Marshal(inst.Models)
 		if marshalErr != nil {
 			err = errors.Wrap(marshalErr, "failed to marshal provider models")
-			return err
+			return nil, err
 		}
 
 		upsertSQL, args, buildErr := s.getQueryBuilder().
@@ -1217,12 +1250,12 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 			ToSql()
 		if buildErr != nil {
 			err = errors.Wrap(buildErr, "failed to build provider upsert sql")
-			return err
+			return nil, err
 		}
 
 		var persistedID string
 		if err = tx.Get(&persistedID, upsertSQL, args...); err != nil {
-			return errors.Wrapf(err, "failed to upsert AgentProviderInstance env=%s key=%s", envID, inst.InstanceKey)
+			return nil, errors.Wrapf(err, "failed to upsert AgentProviderInstance env=%s key=%s", envID, inst.InstanceKey)
 		}
 		keptIDs = append(keptIDs, persistedID)
 	}
@@ -1232,17 +1265,23 @@ func (s *SqlAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, e
 		Where(sq.Eq{"environmentid": envID}).
 		Where(sq.NotEq{"id": keptIDs})
 	if _, err = tx.ExecBuilder(cleanupQuery); err != nil {
-		return errors.Wrapf(err, "failed to prune stale AgentProviderInstances for env=%s", envID)
+		return nil, errors.Wrapf(err, "failed to prune stale AgentProviderInstances for env=%s", envID)
 	}
 
-	if _, err = tx.ExecBuilder(markProbedQuery); err != nil {
-		return errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
+	if err = tx.GetBuilder(&updatedEnvRow, markProbedQuery); err != nil {
+		return nil, errors.Wrapf(err, "failed to persist providers_probed marker for env=%s", envID)
 	}
 
 	if err = tx.Commit(); err != nil {
-		return errors.Wrap(err, "commit_transaction")
+		return nil, errors.Wrap(err, "commit_transaction")
 	}
-	return nil
+	return &model.AgentEnvironment{
+		Id:              updatedEnvRow.Id,
+		OwnerUserId:     updatedEnvRow.OwnerUserId,
+		Status:          model.AgentEnvironmentStatus(updatedEnvRow.Status),
+		LastHeartbeatAt: updatedEnvRow.LastHeartbeatAt,
+		UpdateAt:        updatedEnvRow.UpdateAt,
+	}, nil
 }
 
 func (s *SqlAgentHarnessStore) ListProviderInstancesByEnv(rctx request.CTX, envID string) ([]*model.AgentProviderInstance, error) {
@@ -1988,10 +2027,14 @@ func (s *SqlAgentHarnessStore) SaveRun(rctx request.CTX, run *model.AgentRun) (*
 
 	// Enforce global canonical lock order: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE)
 	// -> AgentRuns, eliminating any lock-ordering cycle with ConfirmRuntimeRequestDeliveryFenced
-	// (AgentEnvironments FOR UPDATE -> AgentThreads FOR UPDATE) (Major #1).
-	if _, err = s.lockEnvAndThreadShareTx(tx, run.AgentThreadId, true, "SaveRun"); err != nil {
+	// (AgentEnvironments FOR UPDATE -> AgentThreads FOR UPDATE) (Major #1), and atomically capture
+	// the parent environment's committed owner & revision inside this admission transaction (Major #3).
+	_, envOwnerNodeID, envRevision, err := s.lockEnvAndThreadShareTx(tx, run.AgentThreadId, true, "SaveRun")
+	if err != nil {
 		return nil, err
 	}
+	run.AdmittedEnvNodeID = envOwnerNodeID
+	run.AdmittedEnvRevision = envRevision
 
 	query := s.getQueryBuilder().
 		Insert(agentRunsTable).
@@ -2763,11 +2806,12 @@ func (s *SqlAgentHarnessStore) lockAndVerifyEnvNodeTx(
 
 // lockEnvAndThreadShareTx enforces the global canonical PostgreSQL lock hierarchy:
 // AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE) -> AgentRuns -> AgentRuntimeRequests.
-// It resolves the thread's EnvironmentId first, locks AgentEnvironments FOR SHARE, then locks
-// AgentThreads FOR SHARE and revalidates EnvironmentId under lock (Major #1).
-func (s *SqlAgentHarnessStore) lockEnvAndThreadShareTx(tx *sqlxTxWrapper, threadID string, requireUnarchived bool, opName string) (string, error) {
+// It resolves the thread's EnvironmentId first, locks AgentEnvironments FOR SHARE (returning its
+// committed ConnectedNodeId and UpdateAt revision), then locks AgentThreads FOR SHARE and
+// revalidates EnvironmentId under lock (Major #1 & #3).
+func (s *SqlAgentHarnessStore) lockEnvAndThreadShareTx(tx *sqlxTxWrapper, threadID string, requireUnarchived bool, opName string) (string, string, int64, error) {
 	if threadID == "" {
-		return "", store.NewErrNotFound("AgentThread", threadID)
+		return "", "", 0, store.NewErrNotFound("AgentThread", threadID)
 	}
 	var envID string
 	lookupQuery := s.getQueryBuilder().
@@ -2776,23 +2820,27 @@ func (s *SqlAgentHarnessStore) lockEnvAndThreadShareTx(tx *sqlxTxWrapper, thread
 		Where(sq.Eq{"id": threadID, "deleteat": 0})
 	if err := tx.GetBuilder(&envID, lookupQuery); err != nil {
 		if err == sql.ErrNoRows {
-			return "", store.NewErrNotFound("AgentThread", threadID)
+			return "", "", 0, store.NewErrNotFound("AgentThread", threadID)
 		}
-		return "", errors.Wrapf(err, "failed to look up AgentThread environment id=%s on %s", threadID, opName)
+		return "", "", 0, errors.Wrapf(err, "failed to look up AgentThread environment id=%s on %s", threadID, opName)
 	}
 
+	var lockedEnv struct {
+		Id              string `db:"id"`
+		ConnectedNodeId string `db:"connectednodeid"`
+		UpdateAt        int64  `db:"updateat"`
+	}
 	if envID != "" {
 		lockEnvQuery := s.getQueryBuilder().
-			Select("id").
+			Select("id", "connectednodeid", "updateat").
 			From(agentEnvironmentsTable).
 			Where(sq.Eq{"id": envID, "deleteat": 0}).
 			Suffix("FOR SHARE")
-		var lockedEnvID string
-		if envErr := tx.GetBuilder(&lockedEnvID, lockEnvQuery); envErr != nil {
+		if envErr := tx.GetBuilder(&lockedEnv, lockEnvQuery); envErr != nil {
 			if envErr == sql.ErrNoRows {
-				return "", store.NewErrNotFound("AgentEnvironment", envID)
+				return "", "", 0, store.NewErrNotFound("AgentEnvironment", envID)
 			}
-			return "", errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on %s", envID, opName)
+			return "", "", 0, errors.Wrapf(envErr, "failed to lock parent AgentEnvironment id=%s on %s", envID, opName)
 		}
 	}
 
@@ -2808,17 +2856,17 @@ func (s *SqlAgentHarnessStore) lockEnvAndThreadShareTx(tx *sqlxTxWrapper, thread
 	}
 	if err := tx.GetBuilder(&lockedThread, lockThreadQuery); err != nil {
 		if err == sql.ErrNoRows {
-			return "", store.NewErrNotFound("AgentThread", threadID)
+			return "", "", 0, store.NewErrNotFound("AgentThread", threadID)
 		}
-		return "", errors.Wrapf(err, "failed to lock parent AgentThread id=%s on %s", threadID, opName)
+		return "", "", 0, errors.Wrapf(err, "failed to lock parent AgentThread id=%s on %s", threadID, opName)
 	}
 	if lockedThread.EnvironmentId != envID {
-		return "", store.NewErrConflict("AgentThread", errors.New("thread environment changed concurrently"), "id="+threadID)
+		return "", "", 0, store.NewErrConflict("AgentThread", errors.New("thread environment changed concurrently"), "id="+threadID)
 	}
 	if requireUnarchived && lockedThread.ArchivedAt != 0 {
-		return "", store.ErrAgentThreadArchived
+		return "", "", 0, store.ErrAgentThreadArchived
 	}
-	return lockedThread.EnvironmentId, nil
+	return lockedThread.EnvironmentId, lockedEnv.ConnectedNodeId, lockedEnv.UpdateAt, nil
 }
 
 func (s *SqlAgentHarnessStore) InterruptRunIfEnvNodeMatches(
@@ -3240,7 +3288,7 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequest(rctx request.CTX, req *model.A
 
 	// Enforce global canonical lock order: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE)
 	// before checking run activity and inserting the pending request (Major #1).
-	if _, err = s.lockEnvAndThreadShareTx(tx, req.AgentThreadId, false, "SaveRuntimeRequest"); err != nil {
+	if _, _, _, err = s.lockEnvAndThreadShareTx(tx, req.AgentThreadId, false, "SaveRuntimeRequest"); err != nil {
 		return nil, err
 	}
 
@@ -3404,7 +3452,7 @@ func (s *SqlAgentHarnessStore) SaveRuntimeRequestAndReconcileRun(rctx request.CT
 
 	// Strict global lock hierarchy: AgentEnvironments (FOR SHARE) -> AgentThreads (FOR SHARE) ->
 	// AgentRuns (FOR UPDATE) -> AgentRuntimeRequests (Major #1).
-	if _, err = s.lockEnvAndThreadShareTx(tx, req.AgentThreadId, false, "SaveRuntimeRequestAndReconcileRun"); err != nil {
+	if _, _, _, err = s.lockEnvAndThreadShareTx(tx, req.AgentThreadId, false, "SaveRuntimeRequestAndReconcileRun"); err != nil {
 		return nil, err
 	}
 

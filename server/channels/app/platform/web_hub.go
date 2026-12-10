@@ -6,6 +6,7 @@ package platform
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"hash/maphash"
 	"iter"
@@ -579,12 +580,12 @@ func (h *Hub) BroadcastWithContext(ctx context.Context, message *model.WebSocket
 	}
 	select {
 	case h.broadcast <- message:
-		if metrics := h.platform.metricsIFace; metrics != nil {
-			metrics.IncrementWebSocketBroadcastBufferSize(strconv.Itoa(h.connectionIndex), 1)
+		if h.platform != nil && h.platform.metricsIFace != nil {
+			h.platform.metricsIFace.IncrementWebSocketBroadcastBufferSize(strconv.Itoa(h.connectionIndex), 1)
 		}
 		return nil
 	case <-h.stop:
-		return nil
+		return errors.New("websocket hub stopped")
 	case <-ctx.Done():
 		return ctx.Err()
 	}

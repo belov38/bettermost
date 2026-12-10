@@ -448,6 +448,7 @@ type AgentEnvironment struct {
 // heartbeat fresh, or environment deleted); the counts are zero in that case.
 type AgentEnvironmentReclaimResult struct {
 	Reclaimed               bool
+	StatusRevision          int64
 	InterruptedRuns         int64
 	ExpiredRequests         int64
 	InvalidatedAuthAttempts int64
@@ -821,6 +822,13 @@ func EncodePostRepairMarkerWithOwner(reason, ownerNodeID string) string {
 	return encodePostRepairMarkerMeta(reason, "", strings.TrimSpace(ownerNodeID))
 }
 
+// EncodePostRepairMarkerWithOpAndOwner returns a durable post-repair marker carrying the clean
+// reason, the idempotent grace operation ID, AND the warm socket-owning node ID so BOTH
+// indeterminate-commit recovery AND competing sweep warm-buffer coordination work together (Major #1).
+func EncodePostRepairMarkerWithOpAndOwner(reason, opID, ownerNodeID string) string {
+	return encodePostRepairMarkerMeta(reason, strings.TrimSpace(opID), strings.TrimSpace(ownerNodeID))
+}
+
 func encodePostRepairMarkerMeta(reason, opID, ownerNodeID string) string {
 	r, _, _, pending := DecodePostRepairMeta(strings.TrimSpace(reason))
 	if !pending {
@@ -829,26 +837,37 @@ func encodePostRepairMarkerMeta(reason, opID, ownerNodeID string) string {
 	if r == "" {
 		r = "runner_disconnected"
 	}
-	suffix := ""
+	var suffix strings.Builder
 	if opID != "" {
-		suffix = "|op:" + opID
-	} else if ownerNodeID != "" {
-		suffix = "|owner:" + ownerNodeID
+		suffix.WriteString("|op:")
+		suffix.WriteString(opID)
 	}
-	maxReason := AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix) - len(suffix)
+	if ownerNodeID != "" {
+		suffix.WriteString("|owner:")
+		suffix.WriteString(ownerNodeID)
+	}
+	suf := suffix.String()
+	maxReason := AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix) - len(suf)
 	if maxReason < 1 {
-		suffix = ""
-		maxReason = AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix)
+		// Fall back to preserving ownerNodeID or opID if combined metadata exceeds column budget.
+		if opID != "" && len(AgentRunPostRepairMarkerPrefix)+1+len("|op:")+len(opID) <= AgentRunErrorCodeMaxRunes {
+			suf = "|op:" + opID
+		} else if ownerNodeID != "" && len(AgentRunPostRepairMarkerPrefix)+1+len("|owner:")+len(ownerNodeID) <= AgentRunErrorCodeMaxRunes {
+			suf = "|owner:" + ownerNodeID
+		} else {
+			suf = ""
+		}
+		maxReason = AgentRunErrorCodeMaxRunes - len(AgentRunPostRepairMarkerPrefix) - len(suf)
 	}
 	if len(r) > maxReason {
 		r = r[:maxReason]
 	}
-	return AgentRunPostRepairMarkerPrefix + r + suffix
+	return AgentRunPostRepairMarkerPrefix + r + suf
 }
 
 // DecodePostRepairMeta strips any internal post-repair marker and optional |op:/|owner: metadata
-// from rawErrorCode, returning the clean machine reason, optional opID, optional ownerNodeID, and
-// whether durable post repair is still pending.
+// segments from rawErrorCode, returning the clean machine reason, optional opID, optional
+// ownerNodeID, and whether durable post repair is still pending.
 func DecodePostRepairMeta(rawErrorCode string) (reason string, opID string, ownerNodeID string, pending bool) {
 	if rawErrorCode == LegacyOrphanPostPendingErrorCode {
 		return "", "", "", true
@@ -860,16 +879,16 @@ func DecodePostRepairMeta(rawErrorCode string) (reason string, opID string, owne
 	if !ok {
 		return rawErrorCode, "", "", false
 	}
-	if base, meta, hasMeta := strings.Cut(body, "|"); hasMeta {
-		if id, isOp := strings.CutPrefix(meta, "op:"); isOp {
-			return base, id, "", true
+	parts := strings.Split(body, "|")
+	base := parts[0]
+	for _, part := range parts[1:] {
+		if id, isOp := strings.CutPrefix(part, "op:"); isOp && opID == "" {
+			opID = id
+		} else if owner, isOwner := strings.CutPrefix(part, "owner:"); isOwner && ownerNodeID == "" {
+			ownerNodeID = owner
 		}
-		if owner, isOwner := strings.CutPrefix(meta, "owner:"); isOwner {
-			return base, "", owner, true
-		}
-		return base, "", "", true
 	}
-	return body, "", "", true
+	return base, opID, ownerNodeID, true
 }
 
 // DecodePostRepairReason strips any internal post-repair marker from rawErrorCode, returning the
@@ -883,22 +902,24 @@ func DecodePostRepairReason(rawErrorCode string) (string, bool) {
 
 // AgentRun represents a single turn execution within an AgentThread.
 type AgentRun struct {
-	Id                string          `json:"id"`
-	AgentThreadId     string          `json:"agent_thread_id"`
-	TriggerPostId     string          `json:"trigger_post_id,omitempty"`
-	ResponsePostId    string          `json:"response_post_id,omitempty"`
-	NativeTurnId      string          `json:"native_turn_id,omitempty"`
-	DriverKind        AgentDriverKind `json:"driver_kind"`
-	Model             string          `json:"model,omitempty"`
-	Status            AgentRunStatus  `json:"status"`
-	ErrorCode         string          `json:"error_code,omitempty"`
-	ErrorMessage      string          `json:"error_message,omitempty"`
-	Usage             AgentTokenUsage `json:"usage"`
-	StartedAt         int64           `json:"started_at"`
-	CompletedAt       int64           `json:"completed_at"`
-	CreateAt          int64           `json:"create_at"`
-	PostRepairPending bool            `json:"-"`
-	PostRepairRawCode string          `json:"-"`
+	Id                  string          `json:"id"`
+	AgentThreadId       string          `json:"agent_thread_id"`
+	TriggerPostId       string          `json:"trigger_post_id,omitempty"`
+	ResponsePostId      string          `json:"response_post_id,omitempty"`
+	NativeTurnId        string          `json:"native_turn_id,omitempty"`
+	DriverKind          AgentDriverKind `json:"driver_kind"`
+	Model               string          `json:"model,omitempty"`
+	Status              AgentRunStatus  `json:"status"`
+	ErrorCode           string          `json:"error_code,omitempty"`
+	ErrorMessage        string          `json:"error_message,omitempty"`
+	Usage               AgentTokenUsage `json:"usage"`
+	StartedAt           int64           `json:"started_at"`
+	CompletedAt         int64           `json:"completed_at"`
+	CreateAt            int64           `json:"create_at"`
+	PostRepairPending   bool            `json:"-"`
+	PostRepairRawCode   string          `json:"-"`
+	AdmittedEnvNodeID   string          `json:"-"`
+	AdmittedEnvRevision int64           `json:"-"`
 }
 
 func (r *AgentRun) PreSave() {

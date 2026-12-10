@@ -103,6 +103,7 @@ describe('harnessStore', () => {
         harnessStore.handleEnvironmentStatusUpdated(SERVER_A, {
             environment_id: 'env1',
             status: 'ready',
+            status_revision: 1001,
             last_heartbeat_at: 9999,
             providers: [{
                 id: 'prov1',
@@ -215,6 +216,32 @@ describe('harnessStore', () => {
             id: 'env_rev_mobile',
             status: 'degraded',
             update_at: 2500,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        // Unversioned (missing or 0 status_revision) conflicting WS updates MUST be rejected once a positive revision is stored!
+        harnessStore.handleEnvironmentStatusUpdated(SERVER_A, {
+            environment_id: 'env_rev_mobile',
+            status: 'degraded',
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        harnessStore.handleEnvironmentStatusUpdated(SERVER_A, {
+            environment_id: 'env_rev_mobile',
+            status: 'degraded',
+            status_revision: 0,
+        });
+        expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
+        expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);
+
+        // Unversioned (update_at=0) conflicting REST snapshot MUST also be rejected!
+        harnessStore.setEnvironment(SERVER_A, {
+            ...sampleEnv,
+            id: 'env_rev_mobile',
+            status: 'degraded',
+            update_at: 0,
         });
         expect(harnessStore.getState(SERVER_A).environment?.status).toBe('ready');
         expect(harnessStore.getState(SERVER_A).environment?.update_at).toBe(2500);

@@ -292,12 +292,17 @@ func (m *memHarnessStore) ClearEnvironmentConnectedNodeIfMatches(_ request.CTX, 
 	return true, nil
 }
 
-func (m *memHarnessStore) TouchEnvironmentActivity(_ request.CTX, id string, at int64) error {
+func (m *memHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id string, at int64) error {
+	_, err := m.TouchEnvironmentActivityReturning(rctx, id, at)
+	return err
+}
+
+func (m *memHarnessStore) TouchEnvironmentActivityReturning(_ request.CTX, id string, at int64) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	existing, ok := m.envs[id]
 	if !ok || existing.DeleteAt != 0 {
-		return store.NewErrNotFound("AgentEnvironment", id)
+		return 0, store.NewErrNotFound("AgentEnvironment", id)
 	}
 	if at <= 0 {
 		at = model.GetMillis()
@@ -305,10 +310,9 @@ func (m *memHarnessStore) TouchEnvironmentActivity(_ request.CTX, id string, at 
 	if at > existing.LastActivityAt {
 		existing.LastActivityAt = at
 	}
-	if at > existing.UpdateAt {
-		existing.UpdateAt = at
-	}
-	return nil
+	nextRev := max(existing.UpdateAt+1, at)
+	existing.UpdateAt = nextRev
+	return nextRev, nil
 }
 
 func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) ([]*model.AgentEnvironment, error) {
@@ -333,44 +337,48 @@ func (m *memHarnessStore) ListIdleEnvironments(_ request.CTX, nowMillis int64) (
 	return out, nil
 }
 
-func (m *memHarnessStore) ClaimIdleEnvironmentForSuspend(_ request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+func (m *memHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, error) {
+	claimed, _, err := m.ClaimIdleEnvironmentForSuspendReturning(rctx, envID, expectedLastActivityAt, nowMillis)
+	return claimed, err
+}
+
+func (m *memHarnessStore) ClaimIdleEnvironmentForSuspendReturning(_ request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if envID == "" {
-		return false, nil
+		return false, 0, nil
 	}
 	if nowMillis <= 0 {
 		nowMillis = model.GetMillis()
 	}
 	env, ok := m.envs[envID]
 	if !ok || env.DeleteAt != 0 || env.IdleSuspendMinutes <= 0 {
-		return false, nil
+		return false, 0, nil
 	}
 	if env.Status != model.AgentEnvStatusReady && env.Status != model.AgentEnvStatusDegraded {
-		return false, nil
+		return false, 0, nil
 	}
 	if env.LastActivityAt != expectedLastActivityAt {
-		return false, nil
+		return false, 0, nil
 	}
 	last := env.LastActivityAt
 	if last == 0 {
 		last = env.CreateAt
 	}
 	if last > nowMillis-int64(env.IdleSuspendMinutes)*60000 {
-		return false, nil
+		return false, 0, nil
 	}
 	for _, run := range m.runs {
 		th := m.threads[run.AgentThreadId]
 		if th != nil && th.EnvironmentId == envID && run.Status.IsActive() {
-			return false, nil
+			return false, 0, nil
 		}
 	}
 	env.Status = model.AgentEnvStatusSuspended
 	env.ConnectedNodeId = ""
-	if nowMillis > env.UpdateAt {
-		env.UpdateAt = nowMillis
-	}
-	return true, nil
+	nextRev := max(env.UpdateAt+1, nowMillis)
+	env.UpdateAt = nextRev
+	return true, nextRev, nil
 }
 
 func (m *memHarnessStore) ListEnvironmentsByNode(_ request.CTX, nodeID string, _ int64) ([]*model.AgentEnvironment, error) {
@@ -436,8 +444,9 @@ func (m *memHarnessStore) ReclaimStaleEnvironment(_ request.CTX, envID, staleNod
 	result.InvalidatedAuthAttempts = m.invalidateProviderAuthAttemptsLocked(envID, staleNodeID, 0, 0, nowMillis)
 	env.ConnectedNodeId = ""
 	env.Status = model.AgentEnvStatusDegraded
-	env.UpdateAt = max(env.UpdateAt, nowMillis)
+	env.UpdateAt = max(env.UpdateAt+1, nowMillis)
 	result.Reclaimed = true
+	result.StatusRevision = env.UpdateAt
 	return result, nil
 }
 
@@ -456,12 +465,17 @@ func (m *memHarnessStore) DeleteEnvironment(_ request.CTX, id string, deleteAt i
 	return nil
 }
 
-func (m *memHarnessStore) UpsertProviderInstancesForEnv(_ request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+func (m *memHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) error {
+	_, err := m.UpsertProviderInstancesForEnvReturning(rctx, envID, instances)
+	return err
+}
+
+func (m *memHarnessStore) UpsertProviderInstancesForEnvReturning(_ request.CTX, envID string, instances []*model.AgentProviderInstance) (*model.AgentEnvironment, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	env, ok := m.envs[envID]
 	if !ok || env.DeleteAt != 0 {
-		return store.NewErrNotFound("AgentEnvironment", envID)
+		return nil, store.NewErrNotFound("AgentEnvironment", envID)
 	}
 	existingByKey := map[string]string{}
 	for _, prev := range m.providers[envID] {
@@ -477,7 +491,7 @@ func (m *memHarnessStore) UpsertProviderInstancesForEnv(_ request.CTX, envID str
 		}
 		cp.PreSave()
 		if err := cp.IsValid(); err != nil {
-			return err
+			return nil, err
 		}
 		next = append(next, cp)
 	}
@@ -492,7 +506,8 @@ func (m *memHarnessStore) UpsertProviderInstancesForEnv(_ request.CTX, envID str
 			env.Metadata = encoded
 		}
 	}
-	return nil
+	env.UpdateAt = max(env.UpdateAt+1, model.GetMillis())
+	return env.Clone(), nil
 }
 
 func (m *memHarnessStore) ListProviderInstancesByEnv(_ request.CTX, envID string) ([]*model.AgentProviderInstance, error) {
@@ -781,11 +796,23 @@ func (m *memHarnessStore) SaveRun(_ request.CTX, run *model.AgentRun) (*model.Ag
 	if th.ArchivedAt != 0 {
 		return nil, store.ErrAgentThreadArchived
 	}
+	var envOwnerNodeID string
+	var envRev int64
+	if th.EnvironmentId != "" {
+		env, envOK := m.envs[th.EnvironmentId]
+		if !envOK || env.DeleteAt != 0 {
+			return nil, store.NewErrNotFound("AgentEnvironment", th.EnvironmentId)
+		}
+		envOwnerNodeID = env.ConnectedNodeId
+		envRev = env.UpdateAt
+	}
 	cp := run.Clone()
 	cp.PreSave()
 	if err := cp.IsValid(); err != nil {
 		return nil, err
 	}
+	cp.AdmittedEnvNodeID = envOwnerNodeID
+	cp.AdmittedEnvRevision = envRev
 	m.runs[cp.Id] = cp
 	return cp.Clone(), nil
 }
@@ -2585,6 +2612,16 @@ func (f *fakeEventPublisher) Publish(evt *model.WebSocketEvent) {
 		userID = evt.GetBroadcast().UserId
 	}
 	f.events = append(f.events, recordedWSEvent{Event: evt, UserID: userID})
+}
+
+func (f *fakeEventPublisher) PublishWithContext(ctx context.Context, evt *model.WebSocketEvent) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	f.Publish(evt)
+	return nil
 }
 
 func (f *fakeEventPublisher) Events() []recordedWSEvent {

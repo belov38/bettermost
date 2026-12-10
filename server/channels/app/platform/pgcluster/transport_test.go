@@ -2233,3 +2233,33 @@ func TestStalledCacheHealDoesNotHangShutdown(t *testing.T) {
 		"expected bounded shutdown timeout warning; logs:\n%s", host.logger.dumpAll())
 	release()
 }
+
+func TestSendClusterMessageContext_SaturatedOutboundReturnsErrorInsteadOfSilentDrop(t *testing.T) {
+	c := &Cluster{
+		outboundCh:           make(chan outboundItem, 1),
+		acceptStopCh:         make(chan struct{}),
+		outboundDone:         make(chan struct{}),
+		invAllWakeCh:         make(chan struct{}, 1),
+		outboundReliableWait: 5 * time.Second,
+		outboundWaitTimeout:  5 * time.Second,
+	}
+	c.accepting.Store(true)
+	// Saturate outboundCh with no consumer.
+	c.outboundCh <- outboundItem{msg: &model.ClusterMessage{Event: model.ClusterEventPublish}}
+
+	for _, sendType := range []string{model.ClusterSendBestEffort, model.ClusterSendReliable} {
+		t.Run("sendType="+sendType, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := c.SendClusterMessageContext(ctx, &model.ClusterMessage{
+				Event:    model.ClusterEventPublish,
+				SendType: sendType,
+				Data:     []byte(`{"event":"custom_mattermost-ai_post_update"}`),
+			})
+			elapsed := time.Since(start)
+			require.ErrorIs(t, err, context.DeadlineExceeded, "saturated SendClusterMessageContext must return error instead of silently dropping and returning nil")
+			assert.Less(t, elapsed, time.Second)
+		})
+	}
+}

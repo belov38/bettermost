@@ -167,6 +167,8 @@ func (o *Orchestrator) releaseRemoteRunTracking(envID, runID string) {
 	delete(o.queuedRunPrompt, runID)
 	delete(o.dispatchedRuns, runID)
 	delete(o.admittedOnGen, runID)
+	delete(o.admittedEnvRevByRun, runID)
+	delete(o.pendingRemoteAdmission, runID)
 	delete(o.dispatchedHandoff, runID)
 	if set := o.activeEnvRuns[envID]; set != nil {
 		delete(set, runID)
@@ -217,10 +219,11 @@ func (o *Orchestrator) sendLocalStartTurnVerified(ctx context.Context, envID str
 		helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
 		locallyAdmitted := payload.RunID != "" && o.admittedOnGen[payload.RunID] == curGen
 		if freshlyAdmittedRemote && helloAccepted && payload.RunID != "" && prevGen == 0 {
-			// Fence fresh remote admission against reconnects: if the current socket's hello
-			// committed a strictly newer environment revision than the caller observed at admission,
-			// reject fresh admission on an incomplete-hello socket (Major #3).
-			if observedEnvRev == 0 || helloRev == 0 || observedEnvRev >= helloRev {
+			// On an incomplete/legacy hello socket (!verifiedHello), strictly REQUIRE a positive
+			// observedEnvRev captured atomically inside SaveRun that is >= this socket's helloRev
+			// so an unversioned (0) or delayed gen-1 RPC can NEVER grant fresh admission on a
+			// later incomplete gen-2 socket (Major #3).
+			if verifiedHello || (observedEnvRev > 0 && helloRev > 0 && observedEnvRev >= helloRev) {
 				o.admittedOnGen[payload.RunID] = curGen
 				locallyAdmitted = true
 			}
@@ -421,14 +424,9 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 	if env == nil {
 		return true, nil, "", nil
 	}
-	// Fence token-rotation closes by the old token hash so a delayed close never kills a
-	// replacement runner using the rotated credential. Suspension/deletion/revocation passes
-	// an empty fence so any active socket (including an older revoked socket whose prior close
-	// was lost) is closed and its live streams are canceled.
-	expectedTokenHash := ""
-	if !intentionalSuspend {
-		expectedTokenHash = env.AuthTokenHash
-	}
+	// Always fence remote socket closure to the intended environment credential hash so a delayed
+	// close RPC can NEVER kill a healthy replacement runner authenticated with a rotated token (Major #8).
+	expectedTokenHash := strings.TrimSpace(env.AuthTokenHash)
 	if o.gateway != nil {
 		o.gateway.CloseEnvironmentFenced(env.Id, intentionalSuspend, expectedTokenHash)
 	}
@@ -446,6 +444,9 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 		}
 		if fresh != nil {
 			target = strings.TrimSpace(fresh.ConnectedNodeId)
+			if expectedTokenHash == "" {
+				expectedTokenHash = strings.TrimSpace(fresh.AuthTokenHash)
+			}
 		}
 	}
 	if target == "" || target == o.nodeID {
@@ -491,10 +492,11 @@ func (o *Orchestrator) closeEnvironmentAcrossClusterWithSnapshots(masterCtx requ
 }
 
 // fetchRemoteOwnerDetachedSnapshot idempotently retrieves a warm owner node's cached detached
-// snapshot for runID (used by retry/sweep repair when the initial transfer RPC failed or a
-// competing sweep runs before transfer completes, Major #8).
-func (o *Orchestrator) fetchRemoteOwnerDetachedSnapshot(masterCtx request.CTX, ownerNodeID, envID, runID, reason string) (*DetachedRunSnapshot, bool, error) {
-	if o.runnerRouter == nil || ownerNodeID == "" || ownerNodeID == o.nodeID {
+// snapshot for runID via the dedicated run-scoped FetchDetachedRunSnapshots RPC with ZERO
+// socket-close / connection-lifecycle side effects so a healthy replacement runner connected to
+// ownerNodeID is NEVER disconnected by a repair retry or competing sweep (Major #8).
+func (o *Orchestrator) fetchRemoteOwnerDetachedSnapshot(masterCtx request.CTX, ownerNodeID, envID, runID, _ string) (*DetachedRunSnapshot, bool, error) {
+	if o.runnerRouter == nil || ownerNodeID == "" || ownerNodeID == o.nodeID || runID == "" {
 		return nil, false, nil
 	}
 	if !o.runnerRouter.IsPeerLive(ownerNodeID) {
@@ -505,7 +507,7 @@ func (o *Orchestrator) fetchRemoteOwnerDetachedSnapshot(masterCtx request.CTX, o
 	if masterCtx != nil && masterCtx.Context() != nil {
 		baseCtx = masterCtx.Context()
 	}
-	_, snaps, err := o.runnerRouter.CloseEnvironmentWithSnapshots(baseCtx, ownerNodeID, envID, true, reason, "", true, []string{runID})
+	snaps, err := o.runnerRouter.FetchDetachedRunSnapshots(baseCtx, ownerNodeID, envID, []string{runID})
 	if err != nil {
 		return nil, true, err
 	}
@@ -668,18 +670,31 @@ func (o *Orchestrator) HandleRemoteStartTurnWithAdmission(ctx context.Context, e
 						o.setThreadHandoff(threadID, envID, payload.Handoff.Reason, payload.DriverKind)
 					}
 					if freshlyAdmitted && payload.RunID != "" && o.gateway != nil {
-						_, _ = o.gateway.WithEnvConnGenAndRev(envID, func(curGen uint64, helloRev int64) (bool, error) {
+						_, admitErr := o.gateway.WithEnvConnGenAndRev(envID, func(curGen uint64, helloRev int64) (bool, error) {
 							if curGen == 0 {
-								return false, nil
+								return false, ErrRunnerNotConnected
 							}
 							o.mu.Lock()
 							defer o.mu.Unlock()
+							verifiedHello := o.helloCompletedGen[envID] == curGen
 							helloAccepted := o.helloAcceptedGen[envID] == curGen || o.incompleteHelloGen[envID] == curGen
-							if helloAccepted && o.dispatchedRuns[payload.RunID] == 0 && (observedEnvRev == 0 || helloRev == 0 || observedEnvRev >= helloRev) {
+							if !helloAccepted {
+								return false, ErrRunnerNotConnected
+							}
+							if !verifiedHello {
+								// Require a positive matching revision fence on incomplete sockets (Major #3).
+								if o.dispatchedRuns[payload.RunID] != 0 || observedEnvRev <= 0 || helloRev <= 0 || observedEnvRev < helloRev {
+									return false, ErrRunnerConnChanged
+								}
+								o.admittedOnGen[payload.RunID] = curGen
+							} else if o.dispatchedRuns[payload.RunID] == 0 {
 								o.admittedOnGen[payload.RunID] = curGen
 							}
 							return true, nil
 						})
+						if admitErr != nil {
+							return 0, admitErr
+						}
 					}
 					return 0, nil
 				}
@@ -850,26 +865,41 @@ func (o *Orchestrator) HandleRemoteCloseEnvironment(envID string, intentionalSus
 }
 
 func (o *Orchestrator) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot) {
+	// Reject unfenced remote socket closure (empty expectedTokenHash) so a stale close RPC can
+	// never kill a healthy replacement runner (Major #8). Still return explicitly requested
+	// confirmed run snapshots when detachOnly is set.
+	if expectedTokenHash == "" {
+		if detachOnly && len(runIDs) > 0 {
+			return false, o.detachTrackedEnvStreamsForRuns(envID, runIDs)
+		}
+		return false, nil
+	}
 	applied := true
 	if o.gateway != nil {
 		applied = o.gateway.CloseEnvironmentFenced(envID, intentionalSuspend, expectedTokenHash)
 	}
-	if applied && intentionalSuspend {
-		if detachOnly {
-			// Cross-pod force-suspend/delete/sweep caller will finalize posts & clear repair markers
-			// using our idempotently cached detached warm buffers (restricted to confirmed runIDs
-			// when provided) until acknowledged via HandleRemoteAckDetachedSnapshots (Major #8).
-			return applied, o.detachTrackedEnvStreamsForRuns(envID, runIDs)
+	if intentionalSuspend && detachOnly {
+		// Always return snapshots ONLY for the explicitly confirmed runIDs (empty runIDs is a strict
+		// no-op, Major #7), even if socket closure was fenced out by a newer replacement runner (Major #8).
+		return applied, o.detachTrackedEnvStreamsForRuns(envID, runIDs)
+	}
+	if applied && intentionalSuspend && cancelReason != "" {
+		var logger mlog.LoggerIFace
+		if o.host != nil {
+			logger = o.host.Logger()
 		}
-		if cancelReason != "" {
-			var logger mlog.LoggerIFace
-			if o.host != nil {
-				logger = o.host.Logger()
-			}
-			o.cancelTrackedEnvStreams(store.RequestContextWithMaster(request.EmptyContext(logger)), envID, sanitizeRunErrorMessage(cancelReason))
-		}
+		o.cancelTrackedEnvStreams(store.RequestContextWithMaster(request.EmptyContext(logger)), envID, sanitizeRunErrorMessage(cancelReason))
 	}
 	return applied, nil
+}
+
+// HandleRemoteFetchDetachedSnapshots retrieves/detaches warm snapshots strictly for the requested
+// confirmed runIDs with ZERO socket-close or connection-lifecycle side effects (Majors #7 & #8).
+func (o *Orchestrator) HandleRemoteFetchDetachedSnapshots(envID string, runIDs []string) []*DetachedRunSnapshot {
+	if len(runIDs) == 0 {
+		return nil
+	}
+	return o.detachTrackedEnvStreamsForRuns(envID, runIDs)
 }
 
 func (o *Orchestrator) HandleRemoteAckDetachedSnapshots(_ string, runIDs []string) {

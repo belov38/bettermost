@@ -49,13 +49,14 @@ const (
 	routerOpCancelProviderAuth   = "provider_auth_cancel"
 	routerOpGetRunStreamSnapshot = "get_run_stream_snapshot"
 
-	routerOpSteerTurn            = "steer_turn"
-	routerOpInterruptTurnAsync   = "interrupt_turn_async"
-	routerOpProbeProviders       = "probe_providers"
-	routerOpUnloadThread         = "unload_thread"
-	routerOpGenerateTitle        = "generate_title"
-	routerOpCloseEnvironment     = "close_environment"
-	routerOpAckDetachedSnapshots = "ack_detached_snapshots"
+	routerOpSteerTurn              = "steer_turn"
+	routerOpInterruptTurnAsync     = "interrupt_turn_async"
+	routerOpProbeProviders         = "probe_providers"
+	routerOpUnloadThread           = "unload_thread"
+	routerOpGenerateTitle          = "generate_title"
+	routerOpCloseEnvironment       = "close_environment"
+	routerOpFetchDetachedSnapshots = "fetch_detached_snapshots"
+	routerOpAckDetachedSnapshots   = "ack_detached_snapshots"
 )
 
 var (
@@ -112,6 +113,7 @@ type RunnerCommandRouter interface {
 	CancelRun(ctx context.Context, targetNodeID, envID, threadID, runID, reason string, skipDrain bool) error
 	CloseEnvironment(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) (bool, error)
 	CloseEnvironmentWithSnapshots(ctx context.Context, targetNodeID, envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot, error)
+	FetchDetachedRunSnapshots(ctx context.Context, targetNodeID, envID string, runIDs []string) ([]*DetachedRunSnapshot, error)
 	AckDetachedSnapshots(targetNodeID, envID string, runIDs []string) error
 	StartProviderAuth(ctx context.Context, targetNodeID, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	GetRunStreamSnapshot(ctx context.Context, targetNodeID, runID string) (*RunStreamSnapshot, bool, error)
@@ -134,6 +136,7 @@ type LocalRunnerCommandHandler interface {
 	HandleRemoteCancelRun(ctx context.Context, envID, threadID, runID, reason string, skipDrain bool) error
 	HandleRemoteCloseEnvironment(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string) bool
 	HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, detachOnly bool, runIDs []string) (bool, []*DetachedRunSnapshot)
+	HandleRemoteFetchDetachedSnapshots(envID string, runIDs []string) []*DetachedRunSnapshot
 	HandleRemoteAckDetachedSnapshots(envID string, runIDs []string)
 	HandleRemoteStartProviderAuth(ctx context.Context, userID, sessionID, envID, providerID string, req StartProviderAuthRequest) (*ProviderAuthAttemptView, error)
 	HandleRemoteSubmitProviderAuth(ctx context.Context, envID string, expectedGen uint64, attemptID, callbackURL string) error
@@ -989,6 +992,25 @@ func (r *ClusterRunnerRouter) CloseEnvironmentWithSnapshots(ctx context.Context,
 	return reply.Found, reply.DetachedSnapshots, nil
 }
 
+func (r *ClusterRunnerRouter) FetchDetachedRunSnapshots(ctx context.Context, targetNodeID, envID string, runIDs []string) ([]*DetachedRunSnapshot, error) {
+	if len(runIDs) == 0 {
+		return nil, nil
+	}
+	timeout := min(r.commandRPCTimeout, defaultCloseEnvironmentRPCTimeout)
+	reply, err := r.callSync(ctx, targetNodeID, timeout, runnerClusterCommandWire{
+		Op:     routerOpFetchDetachedSnapshots,
+		EnvID:  envID,
+		RunIDs: runIDs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if replyErr := decodeRouterError(reply.ErrCode, reply.ErrMsg); replyErr != nil {
+		return nil, replyErr
+	}
+	return reply.DetachedSnapshots, nil
+}
+
 func (r *ClusterRunnerRouter) AckDetachedSnapshots(targetNodeID, envID string, runIDs []string) error {
 	if len(runIDs) == 0 {
 		return nil
@@ -1203,6 +1225,10 @@ func (r *ClusterRunnerRouter) executeInboundCommand(cmd runnerClusterCommandWire
 
 	case routerOpCloseEnvironment:
 		reply.Found, reply.DetachedSnapshots = handler.HandleRemoteCloseEnvironmentWithSnapshots(cmd.EnvID, cmd.IntentionalSuspend, cmd.CancelReason, cmd.ExpectedTokenHash, cmd.DetachOnly, cmd.RunIDs)
+
+	case routerOpFetchDetachedSnapshots:
+		reply.DetachedSnapshots = handler.HandleRemoteFetchDetachedSnapshots(cmd.EnvID, cmd.RunIDs)
+		reply.Found = len(reply.DetachedSnapshots) > 0
 
 	case routerOpStartProviderAuth:
 		var req StartProviderAuthRequest

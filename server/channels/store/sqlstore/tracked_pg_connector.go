@@ -22,21 +22,99 @@ import (
 
 type trackedNetConnSlotKey struct{}
 
+type acquiringNetConn struct {
+	net.Conn
+	mu              sync.Mutex
+	acquiring       bool
+	hasDeadline     bool
+	acquireDeadline time.Time
+}
+
+func newAcquiringNetConn(nc net.Conn, deadline time.Time, hasDeadline bool) *acquiringNetConn {
+	ac := &acquiringNetConn{
+		Conn:            nc,
+		acquiring:       true,
+		hasDeadline:     hasDeadline,
+		acquireDeadline: deadline,
+	}
+	if hasDeadline {
+		_ = nc.SetDeadline(deadline)
+	}
+	return ac
+}
+
+func (c *acquiringNetConn) clampDeadlineLocked(t time.Time) time.Time {
+	if c.acquiring && c.hasDeadline {
+		if t.IsZero() || t.After(c.acquireDeadline) {
+			return c.acquireDeadline
+		}
+	}
+	return t
+}
+
+func (c *acquiringNetConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	eff := c.clampDeadlineLocked(t)
+	c.mu.Unlock()
+	return c.Conn.SetDeadline(eff)
+}
+
+func (c *acquiringNetConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	eff := c.clampDeadlineLocked(t)
+	c.mu.Unlock()
+	return c.Conn.SetReadDeadline(eff)
+}
+
+func (c *acquiringNetConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	eff := c.clampDeadlineLocked(t)
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(eff)
+}
+
+func (c *acquiringNetConn) finishAcquire() {
+	c.mu.Lock()
+	c.acquiring = false
+	c.mu.Unlock()
+	_ = c.Conn.SetDeadline(time.Time{})
+}
+
 type trackedNetConnSlot struct {
-	mu sync.Mutex
-	nc net.Conn
+	mu      sync.Mutex
+	ac      *acquiringNetConn
+	aborted bool
 }
 
-func (s *trackedNetConnSlot) set(nc net.Conn) {
+func (s *trackedNetConnSlot) set(ac *acquiringNetConn) bool {
 	s.mu.Lock()
-	s.nc = nc
+	if s.aborted {
+		s.mu.Unlock()
+		if ac != nil {
+			_ = ac.Conn.Close()
+		}
+		return false
+	}
+	s.ac = ac
 	s.mu.Unlock()
+	return true
 }
 
-func (s *trackedNetConnSlot) get() net.Conn {
+func (s *trackedNetConnSlot) get() *acquiringNetConn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.nc
+	return s.ac
+}
+
+func (s *trackedNetConnSlot) abort() {
+	s.mu.Lock()
+	s.aborted = true
+	ac := s.ac
+	s.mu.Unlock()
+	if ac != nil {
+		_ = ac.Conn.SetDeadline(time.Now().Add(-time.Second))
+		_ = ac.Conn.Close()
+	}
 }
 
 // trackedPQDialer records the underlying TCP net.Conn created by pq.Connector.Connect so
@@ -61,20 +139,26 @@ func (d *trackedPQDialer) DialContext(ctx context.Context, network, address stri
 	if err != nil {
 		return nil, err
 	}
-	// Apply the caller's acquisition deadline to the newly dialed net.Conn BEFORE pq runs
-	// TLS handshake, PostgreSQL startup/auth, and target_session_attrs checks so a stalled
-	// cold connection startup can never exceed BeginBounded's lockCtx budget (Major #4).
-	if dl, ok := ctx.Deadline(); ok {
-		_ = nc.SetDeadline(dl)
-	}
+	// Wrap the newly dialed net.Conn in an un-clearable acquisition deadline guard BEFORE pq runs
+	// TLS handshake, PostgreSQL startup/auth, and target_session_attrs (SHOW transaction_read_only)
+	// checks. Even when connect_timeout causes pq/conn.go to call SetDeadline(time.Time{}) after
+	// startup and before checkTSA, acquiringNetConn clamps the deadline so cold acquisition can
+	// never exceed BeginBounded's lockCtx budget (Major #4).
+	dl, hasDL := ctx.Deadline()
+	ac := newAcquiringNetConn(nc, dl, hasDL)
 	if slot, ok := ctx.Value(trackedNetConnSlotKey{}).(*trackedNetConnSlot); ok && slot != nil {
-		slot.set(nc)
-		if ctx.Err() != nil {
-			_ = nc.Close()
-			return nil, ctx.Err()
+		if !slot.set(ac) {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			return nil, context.Canceled
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			slot.abort()
+			return nil, ctxErr
 		}
 	}
-	return nc, nil
+	return ac, nil
 }
 
 type trackedPQConnector struct {
@@ -95,37 +179,39 @@ func (c *trackedPQConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, err
 	}
 	slot := &trackedNetConnSlot{}
-	// Interrupt an in-flight TLS/PostgreSQL startup handshake promptly even if ctx is
-	// cancelled early (or carries no wall-clock deadline).
+	// Interrupt an in-flight TLS/PostgreSQL startup/checkTSA handshake immediately on ctx.Done()
+	// by closing the underlying socket (even if pq cleared its own deadline before checkTSA).
 	stopCancel := context.AfterFunc(ctx, func() {
-		if nc := slot.get(); nc != nil {
-			_ = nc.SetDeadline(time.Now().Add(-time.Second))
-		}
+		slot.abort()
 	})
 	dc, err := c.inner.Connect(context.WithValue(ctx, trackedNetConnSlotKey{}, slot))
 	stopCancel()
-	nc := slot.get()
+	ac := slot.get()
+	var rawNC net.Conn
+	if ac != nil {
+		rawNC = ac.Conn
+	}
 	if err != nil {
-		if nc != nil {
-			_ = nc.Close()
+		if rawNC != nil {
+			_ = rawNC.Close()
 		}
 		return nil, err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		_ = dc.Close()
-		if nc != nil {
-			_ = nc.Close()
+		if rawNC != nil {
+			_ = rawNC.Close()
 		}
 		return nil, ctxErr
 	}
-	// Clear the startup deadline before returning the healthy connection to the pool so
-	// subsequent normal queries on this pooled connection are unaffected.
-	if nc != nil {
-		_ = nc.SetDeadline(time.Time{})
+	// Release the acquisition clamp and clear the startup deadline before returning the healthy
+	// connection to the pool so subsequent normal queries on this pooled connection are unaffected.
+	if ac != nil {
+		ac.finishAcquire()
 	}
 	return &trackedDriverConn{
 		inner:   dc,
-		netConn: nc,
+		netConn: rawNC,
 	}, nil
 }
 

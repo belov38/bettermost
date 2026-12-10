@@ -151,7 +151,7 @@ describe('reducers/views/agent_harness', () => {
         });
         state = agentHarnessReducer(state, {
             type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
-            data: {environment_id: 'env1', status: 'ready', last_heartbeat_at: 999},
+            data: {environment_id: 'env1', status: 'ready', last_heartbeat_at: 999, status_revision: 3},
         });
         expect(state.environment?.status).toBe('ready');
         expect(state.environment?.last_heartbeat_at).toBe(999);
@@ -1771,6 +1771,49 @@ describe('reducers/views/agent_harness', () => {
         expect(state.environment?.status).toBe('ready');
         expect(state.environment?.update_at).toBe(2500);
 
+        // Unversioned (missing or 0 status_revision) conflicting WS transition MUST be rejected once a positive revision is stored!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_rev_1',
+                status: 'degraded',
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
+            data: {
+                environment_id: 'env_rev_1',
+                status: 'degraded',
+                status_revision: 0,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
+        // Unversioned (update_at=0) conflicting REST environment snapshot MUST also be rejected!
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_RECEIVED,
+            data: {
+                id: 'env_rev_1',
+                owner_user_id: 'u1',
+                name: 'Rev Env',
+                provisioner_kind: 'external',
+                status: 'degraded',
+                workspace_root: '/workspace',
+                idle_suspend_minutes: 30,
+                last_activity_at: 2500,
+                last_heartbeat_at: 2500,
+                create_at: 1000,
+                update_at: 0,
+                delete_at: 0,
+            },
+        });
+        expect(state.environment?.status).toBe('ready');
+        expect(state.environment?.update_at).toBe(2500);
+
         // Newer status_revision=2600 IS accepted.
         state = agentHarnessReducer(state, {
             type: ActionTypes.AGENT_HARNESS_ENVIRONMENT_STATUS_UPDATED,
@@ -1825,5 +1868,49 @@ describe('reducers/views/agent_harness', () => {
         expect(state.streamsByPostId.post_cold_end_1.isStreaming).toBe(false);
         expect(state.streamsByPostId.post_cold_end_1.terminalStatus).toBe('completed');
         expect(state.streamsByPostId.post_cold_end_1.text).toBe('Short final');
+    });
+
+    test('accepts cold terminal cancel text even when cold seq is lower than prior streamed seq', () => {
+        let state = agentHarnessReducer(initialAgentHarnessState, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_cold_cancel_1',
+                thread_id: 'th_cold_cancel_1',
+                run_id: 'run_cold_cancel_1',
+                control: 'start',
+                seq: 1,
+            },
+        });
+
+        // Streamed draft reaches seq=20 on Pod A.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_cold_cancel_1',
+                thread_id: 'th_cold_cancel_1',
+                run_id: 'run_cold_cancel_1',
+                next: 'Preliminary draft at seq 20',
+                seq: 20,
+            },
+        });
+        expect(state.streamsByPostId.post_cold_cancel_1.text).toBe('Preliminary draft at seq 20');
+
+        // Cold Pod B emits authoritative terminal cancel at seq=1 with authoritative persisted text.
+        state = agentHarnessReducer(state, {
+            type: ActionTypes.AGENT_HARNESS_POST_UPDATE,
+            data: {
+                post_id: 'post_cold_cancel_1',
+                thread_id: 'th_cold_cancel_1',
+                run_id: 'run_cold_cancel_1',
+                control: 'cancel',
+                run_status: 'interrupted',
+                next: 'Authoritative cancelled text',
+                seq: 1,
+            },
+        });
+        expect(state.streamsByPostId.post_cold_cancel_1.isStreaming).toBe(false);
+        expect(state.streamsByPostId.post_cold_cancel_1.cancelled).toBe(true);
+        expect(state.streamsByPostId.post_cold_cancel_1.terminalStatus).toBe('interrupted');
+        expect(state.streamsByPostId.post_cold_cancel_1.text).toBe('Authoritative cancelled text');
     });
 });

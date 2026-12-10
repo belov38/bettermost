@@ -900,6 +900,22 @@ func (s *TimerLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx reques
 	return result, err
 }
 
+func (s *TimerLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspendReturning(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, int64, error) {
+	start := time.Now()
+
+	claimed, rev, err := s.AgentHarnessStore.ClaimIdleEnvironmentForSuspendReturning(rctx, envID, expectedLastActivityAt, nowMillis)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.ClaimIdleEnvironmentForSuspendReturning", success, elapsed)
+	}
+	return claimed, rev, err
+}
+
 func (s *TimerLayerAgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
 	start := time.Now()
 
@@ -2148,6 +2164,22 @@ func (s *TimerLayerAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX,
 	return err
 }
 
+func (s *TimerLayerAgentHarnessStore) TouchEnvironmentActivityReturning(rctx request.CTX, id string, at int64) (int64, error) {
+	start := time.Now()
+
+	rev, err := s.AgentHarnessStore.TouchEnvironmentActivityReturning(rctx, id, at)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.TouchEnvironmentActivityReturning", success, elapsed)
+	}
+	return rev, err
+}
+
 func (s *TimerLayerAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
 	start := time.Now()
 
@@ -2354,6 +2386,22 @@ func (s *TimerLayerAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request
 		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpsertProviderInstancesForEnv", success, elapsed)
 	}
 	return err
+}
+
+func (s *TimerLayerAgentHarnessStore) UpsertProviderInstancesForEnvReturning(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) (*model.AgentEnvironment, error) {
+	start := time.Now()
+
+	result, err := s.AgentHarnessStore.UpsertProviderInstancesForEnvReturning(rctx, envID, instances)
+
+	elapsed := float64(time.Since(start)) / float64(time.Second)
+	if s.Root.Metrics != nil {
+		success := "false"
+		if err == nil {
+			success = "true"
+		}
+		s.Root.Metrics.ObserveStoreMethodDuration("AgentHarnessStore.UpsertProviderInstancesForEnvReturning", success, elapsed)
+	}
+	return result, err
 }
 
 func (s *TimerLayerAgentHarnessStore) UpsertTurnItem(rctx request.CTX, item *model.AgentTurnItem) (*model.AgentTurnItem, error) {

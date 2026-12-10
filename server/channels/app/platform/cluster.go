@@ -272,6 +272,7 @@ func (ps *PlatformService) PublishWithContext(ctx context.Context, message *mode
 		data, err := message.ToJSON()
 		if err != nil {
 			mlog.Warn("Failed to encode message to JSON", mlog.Err(err))
+			return err
 		}
 		cm := &model.ClusterMessage{
 			Event:    model.ClusterEventPublish,
@@ -284,7 +285,9 @@ func (ps *PlatformService) PublishWithContext(ctx context.Context, message *mode
 		if ctxCluster, ok := cluster.(contextClusterSender); ok {
 			return ctxCluster.SendClusterMessageContext(ctx, cm)
 		}
-		cluster.SendClusterMessage(cm)
+		// Never fall back to unbounded synchronous cluster.SendClusterMessage while callers hold
+		// fenced SQL row locks (Major #5).
+		return errors.New("cluster transport does not support context-bounded send")
 	}
 	return nil
 }

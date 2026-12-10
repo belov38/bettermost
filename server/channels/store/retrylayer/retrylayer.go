@@ -959,6 +959,27 @@ func (s *RetryLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx reques
 
 }
 
+func (s *RetryLayerAgentHarnessStore) ClaimIdleEnvironmentForSuspendReturning(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, int64, error) {
+
+	tries := 0
+	for {
+		claimed, rev, err := s.AgentHarnessStore.ClaimIdleEnvironmentForSuspendReturning(rctx, envID, expectedLastActivityAt, nowMillis)
+		if err == nil {
+			return claimed, rev, nil
+		}
+		if !isRepeatableError(err) {
+			return claimed, rev, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return claimed, rev, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
 
 	tries := 0
@@ -2561,6 +2582,27 @@ func (s *RetryLayerAgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX,
 
 }
 
+func (s *RetryLayerAgentHarnessStore) TouchEnvironmentActivityReturning(rctx request.CTX, id string, at int64) (int64, error) {
+
+	tries := 0
+	for {
+		rev, err := s.AgentHarnessStore.TouchEnvironmentActivityReturning(rctx, id, at)
+		if err == nil {
+			return rev, nil
+		}
+		if !isRepeatableError(err) {
+			return rev, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return rev, err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
 func (s *RetryLayerAgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
 
 	tries := 0
@@ -2828,6 +2870,27 @@ func (s *RetryLayerAgentHarnessStore) UpsertProviderInstancesForEnv(rctx request
 		if tries >= 3 {
 			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
 			return err
+		}
+		timepkg.Sleep(100 * timepkg.Millisecond)
+	}
+
+}
+
+func (s *RetryLayerAgentHarnessStore) UpsertProviderInstancesForEnvReturning(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) (*model.AgentEnvironment, error) {
+
+	tries := 0
+	for {
+		result, err := s.AgentHarnessStore.UpsertProviderInstancesForEnvReturning(rctx, envID, instances)
+		if err == nil {
+			return result, nil
+		}
+		if !isRepeatableError(err) {
+			return result, err
+		}
+		tries++
+		if tries >= 3 {
+			err = errors.Wrap(err, "giving up after 3 consecutive repeatable transaction failures")
+			return result, err
 		}
 		timepkg.Sleep(100 * timepkg.Millisecond)
 	}

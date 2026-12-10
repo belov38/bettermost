@@ -25,10 +25,12 @@ import (
 // inMemoryClusterBus simulates multi-node point-to-point ClusterInterface messaging in unit tests
 // and captures raw wire ClusterMessages for confidentiality assertions.
 type inMemoryClusterBus struct {
-	mu       sync.RWMutex
-	nodes    map[string]*inMemoryClusterNode
-	captured []*model.ClusterMessage
-	dropNext bool
+	mu             sync.RWMutex
+	nodes          map[string]*inMemoryClusterNode
+	captured       []*model.ClusterMessage
+	dropNext       bool
+	dropNextReply  bool
+	onReplyDropped func()
 }
 
 func newInMemoryClusterBus() *inMemoryClusterBus {
@@ -158,14 +160,25 @@ func (n *inMemoryClusterNode) SendClusterMessageToNode(targetNodeID string, msg 
 		maps.Copy(cloned.Props, msg.Props)
 	}
 	n.bus.captured = append(n.bus.captured, cloned)
-	drop := n.bus.dropNext
-	n.bus.dropNext = false
+	drop := false
+	var replyDroppedCb func()
+	if n.bus.dropNext {
+		drop = true
+		n.bus.dropNext = false
+	} else if n.bus.dropNextReply && msg.Event == ClusterEventAgentRunnerReply {
+		drop = true
+		n.bus.dropNextReply = false
+		replyDroppedCb = n.bus.onReplyDropped
+	}
 	n.bus.mu.Unlock()
 
 	if target == nil || !target.live.Load() {
 		return fmt.Errorf("target peer %q is offline", targetNodeID)
 	}
 	if drop {
+		if replyDroppedCb != nil {
+			replyDroppedCb()
+		}
 		return nil
 	}
 
@@ -327,6 +340,10 @@ func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironment(envID string, inte
 
 func (f *fakeLocalRunnerHandler) HandleRemoteCloseEnvironmentWithSnapshots(envID string, intentionalSuspend bool, cancelReason, expectedTokenHash string, _ bool, _ []string) (bool, []*DetachedRunSnapshot) {
 	return f.HandleRemoteCloseEnvironment(envID, intentionalSuspend, cancelReason, expectedTokenHash), nil
+}
+
+func (f *fakeLocalRunnerHandler) HandleRemoteFetchDetachedSnapshots(_ string, _ []string) []*DetachedRunSnapshot {
+	return nil
 }
 
 func (f *fakeLocalRunnerHandler) HandleRemoteAckDetachedSnapshots(_ string, _ []string) {}

@@ -29,6 +29,7 @@ import (
 	"github.com/mattermost/mattermost/server/public/shared/request"
 	platform_mocks "github.com/mattermost/mattermost/server/v8/channels/app/platform/mocks"
 	"github.com/mattermost/mattermost/server/v8/channels/testlib"
+	"github.com/mattermost/mattermost/server/v8/einterfaces"
 )
 
 func dummyWebsocketHandler(t *testing.T) http.HandlerFunc {
@@ -1463,4 +1464,67 @@ func TestPublishWithContext_ProductionHubStallBoundsAndNeverPublishesPostTimeout
 		t.Fatalf("unexpected post-timeout event published to hub: %+v", leaked)
 	case <-time.After(80 * time.Millisecond):
 	}
+}
+
+type legacyOnlyClusterStub struct {
+	einterfaces.ClusterInterface
+	syncSendCalled bool
+}
+
+func (c *legacyOnlyClusterStub) SendClusterMessage(_ *model.ClusterMessage) {
+	c.syncSendCalled = true
+}
+
+type saturatedContextClusterStub struct {
+	einterfaces.ClusterInterface
+	sendCh chan *model.ClusterMessage
+}
+
+func (c *saturatedContextClusterStub) SendClusterMessageContext(ctx context.Context, msg *model.ClusterMessage) error {
+	select {
+	case c.sendCh <- msg:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestPublishWithContext_ClusterSaturationAndNoSyncFallback(t *testing.T) {
+	healthyHub := &Hub{
+		broadcast: make(chan *model.WebSocketEvent, 4),
+		stop:      make(chan struct{}),
+	}
+
+	// 1. Cluster transport WITHOUT SendClusterMessageContext MUST return an error instead of
+	// falling back to unbounded synchronous SendClusterMessage while holding SQL locks (Major #5).
+	legacyCluster := &legacyOnlyClusterStub{}
+	psLegacy := &PlatformService{
+		hubs:         []*Hub{healthyHub},
+		hashSeed:     maphash.MakeSeed(),
+		clusterIFace: legacyCluster,
+	}
+	evt := model.NewWebSocketEvent(model.WebsocketEventAgentsPostUpdate, "", "", "u1", nil, "")
+	evt.Add("control", "continue")
+	err := psLegacy.PublishWithContext(context.Background(), evt)
+	require.Error(t, err, "PublishWithContext must reject non-context cluster transport")
+	assert.False(t, legacyCluster.syncSendCalled, "PublishWithContext must never invoke unbounded SendClusterMessage fallback")
+	<-healthyHub.broadcast // drain local enqueue
+
+	// 2. Saturated context-aware cluster transport MUST return ctx.Err() promptly (never drop silently and return nil).
+	satCluster := &saturatedContextClusterStub{
+		sendCh: make(chan *model.ClusterMessage, 1),
+	}
+	satCluster.sendCh <- &model.ClusterMessage{Event: model.ClusterEventPublish}
+	psSat := &PlatformService{
+		hubs:         []*Hub{healthyHub},
+		hashSeed:     maphash.MakeSeed(),
+		clusterIFace: satCluster,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = psSat.PublishWithContext(ctx, evt)
+	elapsed := time.Since(start)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, elapsed, time.Second)
 }

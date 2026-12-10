@@ -81,7 +81,22 @@ class HarnessStoreSingleton {
         if (environment && currentEnv && environment.id === currentEnv.id) {
             const currentRev = typeof currentEnv.update_at === 'number' && Number.isFinite(currentEnv.update_at) ? currentEnv.update_at : 0;
             const incomingRev = typeof environment.update_at === 'number' && Number.isFinite(environment.update_at) ? environment.update_at : 0;
-            if (currentRev > 0 && incomingRev > 0) {
+            if (currentRev > 0) {
+                // Once a positive revision is stored, reject unversioned (<= 0) conflicting updates,
+                // older revisions, and equal-revision conflicting transitions (Major #2).
+                if (incomingRev <= 0) {
+                    if (environment.status !== currentEnv.status) {
+                        return;
+                    }
+                    subject.next({
+                        ...subject.value,
+                        environment: {
+                            ...environment,
+                            update_at: currentRev,
+                        },
+                    });
+                    return;
+                }
                 if (incomingRev < currentRev) {
                     return;
                 }
@@ -115,16 +130,24 @@ class HarnessStoreSingleton {
         const matchesEnv = Boolean(current.environment && (!data.environment_id || current.environment.id === data.environment_id));
         const incomingRevision = typeof data.status_revision === 'number' && Number.isFinite(data.status_revision) && data.status_revision > 0 ? data.status_revision : undefined;
         const currentRevision = matchesEnv && typeof current.environment?.update_at === 'number' && Number.isFinite(current.environment.update_at) ? current.environment.update_at : 0;
-        if (matchesEnv && incomingRevision !== undefined && currentRevision > 0) {
-            // Strict revision fencing matching webapp: reject older revisions and equal-revision
-            // conflicting status transitions so cross-pod degraded broadcasts never regress ready.
-            if (incomingRevision < currentRevision) {
-                return;
-            }
+        if (matchesEnv && currentRevision > 0) {
             const hasConflictingStatus = data.status !== undefined && data.status !== current.environment?.status;
             const hasProviders = Array.isArray(data.providers);
-            if (incomingRevision === currentRevision && (hasConflictingStatus || !hasProviders)) {
-                return;
+            if (incomingRevision === undefined) {
+                // Once a positive revision is stored, reject unversioned conflicting updates
+                // (and unversioned status-only updates) matching webapp (Major #2).
+                if (hasConflictingStatus || !hasProviders) {
+                    return;
+                }
+            } else {
+                // Strict revision fencing matching webapp: reject older revisions and equal-revision
+                // conflicting status transitions so cross-pod degraded broadcasts never regress ready.
+                if (incomingRevision < currentRevision) {
+                    return;
+                }
+                if (incomingRevision === currentRevision && (hasConflictingStatus || !hasProviders)) {
+                    return;
+                }
             }
         }
         const nextEnv =

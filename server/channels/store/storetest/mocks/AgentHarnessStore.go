@@ -104,6 +104,39 @@ func (_m *AgentHarnessStore) ClaimIdleEnvironmentForSuspend(rctx request.CTX, en
 	return r0, r1
 }
 
+// ClaimIdleEnvironmentForSuspendReturning provides a mock function with given fields: rctx, envID, expectedLastActivityAt, nowMillis
+func (_m *AgentHarnessStore) ClaimIdleEnvironmentForSuspendReturning(rctx request.CTX, envID string, expectedLastActivityAt int64, nowMillis int64) (bool, int64, error) {
+	ret := _m.Called(rctx, envID, expectedLastActivityAt, nowMillis)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ClaimIdleEnvironmentForSuspendReturning")
+	}
+
+	var r0 bool
+	var r1 int64
+	var r2 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, int64) (bool, int64, error)); ok {
+		return rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64, int64) bool); ok {
+		r0 = rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64, int64) int64); ok {
+		r1 = rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	} else {
+		r1 = ret.Get(1).(int64)
+	}
+	if rf, ok := ret.Get(2).(func(request.CTX, string, int64, int64) error); ok {
+		r2 = rf(rctx, envID, expectedLastActivityAt, nowMillis)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
 // ClaimScheduleExecution provides a mock function with given fields: rctx, id, claimToken, nowMillis, staleAfterMillis
 func (_m *AgentHarnessStore) ClaimScheduleExecution(rctx request.CTX, id string, claimToken string, nowMillis int64, staleAfterMillis int64) (bool, error) {
 	ret := _m.Called(rctx, id, claimToken, nowMillis, staleAfterMillis)
@@ -2208,6 +2241,33 @@ func (_m *AgentHarnessStore) TouchEnvironmentActivity(rctx request.CTX, id strin
 	return r0
 }
 
+// TouchEnvironmentActivityReturning provides a mock function with given fields: rctx, id, at
+func (_m *AgentHarnessStore) TouchEnvironmentActivityReturning(rctx request.CTX, id string, at int64) (int64, error) {
+	ret := _m.Called(rctx, id, at)
+
+	if len(ret) == 0 {
+		panic("no return value specified for TouchEnvironmentActivityReturning")
+	}
+
+	var r0 int64
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) (int64, error)); ok {
+		return rf(rctx, id, at)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, int64) int64); ok {
+		r0 = rf(rctx, id, at)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, int64) error); ok {
+		r1 = rf(rctx, id, at)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
 // UpdateEnvironment provides a mock function with given fields: rctx, env
 func (_m *AgentHarnessStore) UpdateEnvironment(rctx request.CTX, env *model.AgentEnvironment) (*model.AgentEnvironment, error) {
 	ret := _m.Called(rctx, env)
@@ -2524,6 +2584,35 @@ func (_m *AgentHarnessStore) UpsertProviderInstancesForEnv(rctx request.CTX, env
 	}
 
 	return r0
+}
+
+// UpsertProviderInstancesForEnvReturning provides a mock function with given fields: rctx, envID, instances
+func (_m *AgentHarnessStore) UpsertProviderInstancesForEnvReturning(rctx request.CTX, envID string, instances []*model.AgentProviderInstance) (*model.AgentEnvironment, error) {
+	ret := _m.Called(rctx, envID, instances)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpsertProviderInstancesForEnvReturning")
+	}
+
+	var r0 *model.AgentEnvironment
+	var r1 error
+	if rf, ok := ret.Get(0).(func(request.CTX, string, []*model.AgentProviderInstance) (*model.AgentEnvironment, error)); ok {
+		return rf(rctx, envID, instances)
+	}
+	if rf, ok := ret.Get(0).(func(request.CTX, string, []*model.AgentProviderInstance) *model.AgentEnvironment); ok {
+		r0 = rf(rctx, envID, instances)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*model.AgentEnvironment)
+		}
+	}
+	if rf, ok := ret.Get(1).(func(request.CTX, string, []*model.AgentProviderInstance) error); ok {
+		r1 = rf(rctx, envID, instances)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
 }
 
 // UpsertTurnItem provides a mock function with given fields: rctx, item

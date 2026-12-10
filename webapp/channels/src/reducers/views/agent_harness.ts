@@ -321,7 +321,7 @@ export default function agentHarness(
             lastSeq = incomingSeq;
         }
 
-        const isAuthoritativeTerminalText = (control === 'end' || control === 'done') && isSameRun;
+        const isAuthoritativeTerminalText = (isTerminalControl || control === 'done') && isSameRun;
         if (typeof data.next === 'string') {
             if (incomingSeq === undefined || incomingSeq >= textSeq || control === 'start' || isAuthoritativeTerminalText) {
                 text = data.next;
@@ -999,7 +999,21 @@ export default function agentHarness(
         if (env && state.environment && env.id === state.environment.id) {
             const currentRev = typeof state.environment.update_at === 'number' && Number.isFinite(state.environment.update_at) ? state.environment.update_at : 0;
             const incomingRev = typeof env.update_at === 'number' && Number.isFinite(env.update_at) ? env.update_at : 0;
-            if (currentRev > 0 && incomingRev > 0) {
+            if (currentRev > 0) {
+                // Once a positive revision is stored, reject unversioned (<= 0) conflicting updates,
+                // older revisions, and equal-revision conflicting transitions (Major #2).
+                if (incomingRev <= 0) {
+                    if (env.status !== state.environment.status) {
+                        return state;
+                    }
+                    return {
+                        ...state,
+                        environment: {
+                            ...env,
+                            update_at: currentRev,
+                        },
+                    };
+                }
                 if (incomingRev < currentRev) {
                     return state;
                 }
@@ -1029,16 +1043,24 @@ export default function agentHarness(
         const matchesEnv = Boolean(state.environment && (!data.environment_id || state.environment.id === data.environment_id));
         const incomingRevision = typeof data.status_revision === 'number' && Number.isFinite(data.status_revision) && data.status_revision > 0 ? data.status_revision : undefined;
         const currentRevision = matchesEnv && typeof state.environment?.update_at === 'number' && Number.isFinite(state.environment.update_at) ? state.environment.update_at : 0;
-        if (matchesEnv && incomingRevision !== undefined && currentRevision > 0) {
-            // Strict revision fencing: reject older revisions AND equal-revision conflicting transitions
-            // (status may only transition when incomingRevision > currentRevision).
-            if (incomingRevision < currentRevision) {
-                return state;
-            }
+        if (matchesEnv && currentRevision > 0) {
             const hasConflictingStatus = data.status !== undefined && data.status !== state.environment?.status;
             const hasProviders = Array.isArray(data.providers);
-            if (incomingRevision === currentRevision && (hasConflictingStatus || !hasProviders)) {
-                return state;
+            if (incomingRevision === undefined) {
+                // Once a positive revision is stored, reject unversioned conflicting updates
+                // (and unversioned status-only updates) so unversioned events never bypass the fence (Major #2).
+                if (hasConflictingStatus || !hasProviders) {
+                    return state;
+                }
+            } else {
+                // Strict revision fencing: reject older revisions AND equal-revision conflicting transitions
+                // (status may only transition when incomingRevision > currentRevision).
+                if (incomingRevision < currentRevision) {
+                    return state;
+                }
+                if (incomingRevision === currentRevision && (hasConflictingStatus || !hasProviders)) {
+                    return state;
+                }
             }
         }
         const nextEnv =
